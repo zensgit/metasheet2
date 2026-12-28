@@ -13,10 +13,12 @@ const {
   CONFIRMED_IDENTITY_UPDATE_TYPE,
   DECISIONS,
   DENORMALIZED_PLM_FIELD_IDS,
+  EXISTING_ROW_RECORD_REF,
   IDENTITY_FIELD_IDS,
   StockPreparationConflictPlannerError,
   __internals,
   planStockPreparationConflicts,
+  saysYesToIdentityUpdates,
   summarizeConflictPlanForEvidence,
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-conflict-planner.cjs'))
 
@@ -256,9 +258,9 @@ function testConfirmedIdentityUpdates() {
     ['another version, and PLM sent no name', bolt, { ...nut, componentName: undefined, nameAndSpec: undefined, sourceVersion: 'V9' }],
   ]) assert.deepEqual([clearedOf(existing, next, extra).cleared, clearedOf(existing, next, extra).spec], [false, undefined], why)
   assert.equal(clearedOf(bolt, { ...nut, nameAndSpec: 'Nut M10', spec: 'M10' }).spec, 'M10')
-  // An update nobody was asked about never empties the column.
-  const [unasked] = byDecision(planOf({ ...bolt, componentName: 'Nut' }, { ...nut, totalQuantity: 9 }), DECISIONS.UPDATE)
-  assert.equal('componentSpec' in unasked.patch, false)
+  // An update nobody was asked about never empties the column: under the same name the row is held as well.
+  const samePlan = planOf({ ...bolt, componentName: 'Nut' }, { ...nut, totalQuantity: 9 })
+  assert.deepEqual([samePlan.counts.update, summarizeConflictPlanForEvidence(samePlan).identityChanges], [0, { rowCount: 1, changedFieldCounts: { componentSpec: 1 }, clearedSpecCount: 1, onlyHolds: true }])
 
   // Next to any other held row the page must not ask, and that other row stays held whatever the flag says.
   const duplicate = row({ componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
@@ -689,26 +691,29 @@ function testDuplicateResolutionEvidenceValuesFree() {
   }
 }
 
-function testKeepMultipleRowsCleanToCollisionHolds() {
+function testKeepMultipleRowsBesideAnEarlierCleanRow() {
   const duplicateKey = 'DUP-CLEAN-TO-COLLISION'
   const duplicateA = row({ idempotencyKey: duplicateKey, componentSourceId: 'PART-DUP-A', parentSourceId: 'PARENT-A', pathTokens: ['ROOT', 'PARENT-A', 'PART-DUP'] })
   const duplicateB = row({ ...duplicateA, componentSourceId: 'PART-DUP-B', parentSourceId: 'PARENT-B', pathTokens: ['ROOT', 'PARENT-B', 'PART-DUP'] })
 
-  const plan = planStockPreparationConflicts({
+  const planBeside = (earlier) => planStockPreparationConflicts({
     expandedRows: [duplicateA, duplicateB],
-    existingRows: [{ ...duplicateA, idempotencyKey: duplicateKey, notes: 'already written clean row' }],
+    existingRows: [{ ...earlier, idempotencyKey: duplicateKey, notes: 'already written clean row' }],
     duplicatePolicyReview: duplicatePolicyReviewFor(duplicateKey, 'keep_multiple_rows', 'table_scope'),
     runId: 'run-d3-clean-collision',
     plannedAt: '2026-06-07T09:00:00.000Z',
   })
 
-  assert.equal(plan.valid, false)
-  assert.equal(plan.counts.add, 0, 'clean-to-collision must not silently add re-keyed rows')
-  assert.equal(plan.counts.inactive, 0, 'clean-to-collision must not orphan the existing base-key row')
-  assert.equal(plan.counts.manual_confirm, 1)
-  const resolution = summarizeConflictPlanForEvidence(plan).duplicateExpandedKeyResolution
-  assert.equal(resolution.heldGroupCount, 1)
-  assert.equal(resolution.heldReasonCounts.clean_to_collision_requires_review, 1)
+  // It is the one of the two lines whose place it has, and it stays under its own key; only the other line is new.
+  for (const [earlier, other] of [[duplicateA, 'PART-DUP-B'], [duplicateB, 'PART-DUP-A']]) {
+    const plan = planBeside(earlier)
+    assert.equal(plan.valid, true)
+    assert.deepEqual([plan.counts.skip, plan.counts.add, plan.counts.inactive], [1, 1, 0])
+    assert.equal(byDecision(plan, DECISIONS.SKIP)[0].idempotencyKey, duplicateKey)
+    assert.equal(byDecision(plan, DECISIONS.ADD)[0].record.componentSourceId, other)
+    const resolution = summarizeConflictPlanForEvidence(plan).duplicateExpandedKeyResolution
+    assert.deepEqual([resolution.resolvedGroupCount, resolution.heldGroupCount], [1, 0])
+  }
 }
 
 function testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain() {
@@ -746,7 +751,7 @@ function testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain() {
   assert.equal(keptAgain.counts.inactive, 1)
 
   const corrected = pull({ expandedRows: [duplicateA], existingRows: written })
-  assert.equal(corrected.counts.inactive, 2, 'once PLM has one row again, the two kept ones are gone')
+  assert.deepEqual([corrected.counts.skip, corrected.counts.inactive, corrected.counts.add], [1, 1, 0], 'once PLM has one row again, only the other kept one is gone')
 }
 
 // While a group is held, the rows that PLM still has stay and only the one that left goes.
@@ -808,6 +813,409 @@ function testARowThatLeftAHeldGroupIsGone() {
   const first = byDecision(plan(byDetail, [], duplicatePolicyReviewFor(base.idempotencyKey, 'keep_multiple_rows', 'run_only')), DECISIONS.ADD).map((entry) => entry.record)
   assert.deepEqual(first.map((entry) => entry.idempotencyKey.includes('::duplicate:sortLine:')), [true, true, true])
   assert.equal(plan([byDetail[0], byDetail[2]], first).counts.inactive, 1)
+}
+
+// 「几条都留着」 and the pulls after it: what a person filled in stays with its LINE. `sheet` plays the writer: one row
+// per key, decisions in their order, and `chunk` stops a run after that many of them (a large pull that broke off).
+function keptSheet({ number = false, part = 'PART-KEPT' } = {}) {
+  const base = row({ componentSourceId: part, pathTokens: [part] })
+  const lineOf = ([sortLine, quantity, extra]) => ({
+    ...base, ...(sortLine === null ? {} : { sortLine }), rawQuantity: quantity, totalQuantity: quantity, ...extra,
+  })
+  const sheet = {
+    base,
+    rows: [],
+    plan: (lines, { keep = true, yes = false, ...extra } = {}) => planStockPreparationConflicts({
+      expandedRows: lines.map(lineOf),
+      existingRows: clone(sheet.rows),
+      runId: 'run-kept-sheet',
+      plannedAt: '2026-12-28T09:00:00.000Z',
+      ...(keep ? { duplicatePolicyReview: duplicatePolicyReviewFor(base.idempotencyKey) } : {}),
+      // The column 当前组件排序号 of a customer pack: then the sheet itself says which line a row is.
+      ...(number ? {
+        extensionFieldIds: ['ext_componentSortNo'],
+        installedFieldProperties: [installedPackColumn('ext_componentSortNo', 'number')],
+      } : {}),
+      ...(yes ? { acceptIdentityUpdates: true } : {}),
+      ...extra,
+    }),
+    write(plan, chunk = plan.decisions.length) {
+      for (const decision of plan.decisions.slice(0, chunk)) {
+        const found = sheet.rows.find((entry) => entry.idempotencyKey === decision.idempotencyKey)
+        if (decision.decision === DECISIONS.ADD) {
+          assert.equal(found, undefined, 'an added row never lands on a row that is there')
+          sheet.rows.push({ ...decision.record })
+        } else if (decision.patch) Object.assign(found, decision.patch)
+      }
+      assert.equal(new Set(sheet.rows.map((entry) => entry.idempotencyKey)).size, sheet.rows.length, 'one row per key')
+      return sheet
+    },
+    pull(lines, options = {}) {
+      const plan = sheet.plan(lines, options)
+      assert.equal(plan.valid, true, `${JSON.stringify(lines)}: ${JSON.stringify(plan.summary.conflictTypes)}`)
+      sheet.write(plan, options.chunk)
+      return plan
+    },
+    // Each active row as 「quantity: what a person wrote」, the inactive ones behind a minus.
+    fill: () => sheet.rows.forEach((entry) => { entry.notes = entry.notes || `for ${entry.rawQuantity}` }),
+    state: () => sheet.rows.map((entry) => `${entry.active === false ? '-' : ''}${entry.rawQuantity}: ${entry.notes || ''}`).sort(),
+    settled(lines, options) {
+      const { counts } = sheet.plan(lines, options)
+      assert.deepEqual([counts.add, counts.update, counts.inactive, counts.manual_confirm], [0, 0, 0, 0], `the next pull of ${JSON.stringify(lines)} has nothing to write`)
+      return sheet
+    },
+  }
+  return sheet
+}
+
+function written(lines, options) {
+  const sheet = keptSheet(options)
+  sheet.pull(lines)
+  sheet.fill()
+  return sheet
+}
+
+function testAKeptGroupThatShrinksKeepsTheRowOfTheLineThatStays() {
+  for (const number of [false, true]) {
+    // One line left, whichever it is; the group needs no decision any more.
+    for (const [left, state] of [[[[10, 2]], ['-3: for 3', '2: for 2']], [[[20, 3]], ['-2: for 2', '3: for 3']]]) {
+      const sheet = written([[10, 2], [20, 3]], { number })
+      const plan = sheet.pull(left, { keep: false })
+      assert.deepEqual([plan.counts.add, plan.counts.inactive, plan.counts.skip], [0, 1, 1])
+      assert.deepEqual(sheet.state(), state)
+      sheet.settled(left, { keep: false })
+    }
+    // Its quantity changed as well: the number still says which line it is.
+    const changed = written([[10, 2], [20, 3]], { number })
+    changed.pull([[20, 7]], { keep: false })
+    assert.deepEqual(changed.state(), ['-2: for 2', '7: for 3'])
+    changed.settled([[20, 7]], { keep: false })
+    // Three to two, with new numbers: the quantities say which.
+    const renumbered = written([[10, 2], [20, 3], [30, 4]], { number })
+    renumbered.pull([[1, 2], [2, 4]])
+    assert.deepEqual(renumbered.state(), ['-3: for 3', '2: for 2', '4: for 4'])
+    renumbered.settled([[1, 2], [2, 4]])
+    // Every line renumbered, none gone.
+    const all = written([[10, 2], [20, 3]], { number })
+    all.pull([[1, 3], [2, 2]])
+    assert.deepEqual(all.state(), ['2: for 2', '3: for 3'])
+    all.settled([[1, 3], [2, 2]])
+    // Only quantities changed.
+    const edited = written([[10, 1], [20, 2], [30, 4]], { number })
+    edited.pull([[10, 3], [20, 2], [30, 8]])
+    assert.deepEqual(edited.state(), ['2: for 2', '3: for 1', '8: for 4'])
+    // All gone and back.
+    const back = written([[10, 2], [20, 3]], { number })
+    back.pull([])
+    assert.deepEqual(back.state(), ['-2: for 2', '-3: for 3'])
+    back.pull([[20, 3]], { keep: false })
+    assert.deepEqual(back.state(), ['-2: for 2', '3: for 3'])
+  }
+}
+
+function testARowWrittenAloneStaysWhenItsPartGetsMoreLines() {
+  for (const number of [false, true]) {
+    const sheet = written([[10, 2]], { number })
+    assert.equal(sheet.rows[0].idempotencyKey, sheet.base.idempotencyKey)
+    assert.equal(sheet.plan([[10, 2], [20, 3]], { keep: false }).valid, false, 'the group is still asked about')
+    const two = [[10, 2], [20, 3]]
+    assert.equal(sheet.pull(two).counts.add, 1)
+    assert.deepEqual(sheet.state(), ['2: for 2', '3: '])
+    assert.equal(sheet.rows[0].idempotencyKey, sheet.base.idempotencyKey, 'a row keeps its key')
+    sheet.settled(two)
+    sheet.fill()
+    // 1 -> 2 -> 1 -> 2
+    sheet.pull([[10, 2]], { keep: false })
+    assert.deepEqual(sheet.state(), ['-3: for 3', '2: for 2'])
+    sheet.settled([[10, 2]], { keep: false })
+    sheet.pull(two)
+    assert.deepEqual(sheet.state(), ['2: for 2', '3: for 3'])
+    sheet.settled(two)
+    // The first line goes instead, and comes back.
+    sheet.pull([[20, 3]], { keep: false })
+    assert.deepEqual(sheet.state(), ['-2: for 2', '3: for 3'])
+    sheet.settled([[20, 3]], { keep: false })
+    sheet.pull(two)
+    assert.deepEqual(sheet.state(), number ? ['2: for 2', '3: for 3'] : ['-2: for 2', '2: ', '3: for 3'], 'a quantity alone brings no old entries back')
+    sheet.settled(two)
+
+    // The line of the row got another number: its quantity says so.
+    const later = written([[10, 2]], { number })
+    later.pull([[1, 3], [2, 2]])
+    assert.deepEqual(later.state(), ['2: for 2', '3: '])
+    later.settled([[1, 3], [2, 2]])
+
+    // Equal quantities do not tell which new line should inherit the old entries.
+    const alike = written([[10, 5]], { number })
+    const pair = [[20, 5], [10, 5]]
+    if (number) {
+      alike.pull(pair)
+      assert.deepEqual(alike.state(), ['5: ', '5: for 5'])
+      alike.settled(pair)
+      alike.pull([[10, 5]], { keep: false })
+      assert.deepEqual(alike.state(), ['-5: ', '5: for 5'])
+    } else {
+      for (const order of [pair, pair.slice().reverse()]) {
+        const { identityChanges } = summarizeConflictPlanForEvidence(alike.plan(order))
+        assert.deepEqual(identityChanges, { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 1, replacedLineCount: 2, onlyHolds: true })
+      }
+      alike.pull(pair, { yes: true })
+      assert.deepEqual(alike.state(), ['-5: for 5', '5: ', '5: '])
+      alike.settled(pair)
+    }
+
+    // An inactive row is neither in the way nor brought back.
+    const inactive = written([[10, 9]], { number })
+    inactive.pull([])
+    inactive.pull(two)
+    assert.deepEqual(inactive.state(), ['-9: for 9', '2: ', '3: '])
+    inactive.settled(two)
+  }
+  // The number the sheet itself shows decides where the quantity changed too.
+  const shown = written([[10, 2]], { number: true })
+  shown.pull([[10, 7], [20, 2.5]])
+  assert.deepEqual(shown.state(), ['2.5: ', '7: for 2'])
+
+  // Two rows under the clean key are still a hold of their own.
+  const twice = written([[10, 2]])
+  twice.rows.push({ ...twice.rows[0] })
+  const plan = twice.plan([[10, 2], [20, 3]])
+  assert.deepEqual(byDecision(plan, DECISIONS.MANUAL_CONFIRM).map((entry) => entry.conflictSummary.type), ['duplicate_existing_key'])
+  assert.deepEqual([plan.valid, plan.counts.update, plan.counts.inactive], [false, 0, 0])
+}
+
+function testUnchangedKeptRowsArePairedRegardlessOfReadOrder() {
+  const lines = Array.from({ length: 1000 }, (_, i) => [i + 1, i % 7 + 1])
+  const sheet = written(lines)
+  sheet.settled(lines.slice().reverse())
+  const grown = sheet.plan([[1001, 1], ...lines])
+  assert.deepEqual([grown.counts.skip, grown.counts.add, grown.counts.manual_confirm], [1000, 1, 0])
+  const changed = sheet.plan([[1, 99], ...lines.slice(1)])
+  assert.deepEqual([changed.counts.skip, changed.counts.update, changed.counts.manual_confirm], [999, 1, 0])
+  const left = lines.slice(100).reverse()
+  const shrunk = sheet.pull(left)
+  assert.deepEqual([shrunk.counts.skip, shrunk.counts.inactive], [900, 100])
+  sheet.settled(left)
+}
+
+function testAReplacementRowWrittenBeforeUpgradeKeepsItsEntries() {
+  // The previous planner retired BOTH kept rows and wrote one new, clean row in the same pull.
+  const prior = written([[10, 2], [20, 3]])
+  prior.pull([], { runId: 'shrank' })
+  const clean = written([[10, 2]]).rows[0]
+  prior.rows.push({ ...clean, notes: 'filled again', lastPlmRefreshRunId: 'shrank' })
+  prior.settled([[10, 2]])
+  const edited = prior.plan([[10, 5]])
+  assert.deepEqual([edited.counts.update, edited.counts.manual_confirm], [1, 0])
+  assert.equal(byDecision(edited, DECISIONS.UPDATE)[0].idempotencyKey, clean.idempotencyKey)
+  prior.pull([[10, 2], [20, 3]])
+  assert.equal(prior.rows.find((entry) => entry.active && entry.rawQuantity === 2).notes, 'filled again')
+  prior.settled([[10, 2], [20, 3]])
+
+  // A later refresh of the clean row also wins, but an earlier write can be left over from an interrupted replacement.
+  prior.rows[1].active = false
+  Object.assign(prior.rows[2], { lastPlmRefreshRunId: 'edited', lastPlmRefreshAt: '2026-12-29T09:00:00.000Z' })
+  prior.settled([[10, 2]])
+  prior.rows[2].lastPlmRefreshAt = '2026-12-27T09:00:00.000Z'
+  assert.equal(prior.plan([[10, 2]]).counts.manual_confirm, 2)
+}
+
+function testASingleReparentedLineCanCarryPastItsOldInactiveRows() {
+  const source = row({ demandDate: '2027-01-05', [EXISTING_ROW_RECORD_REF]: { id: 'source-row', version: 1 } })
+  const parent = row({ componentSourceId: 'ASSEMBLY', rawQuantity: 1, totalQuantity: 1 })
+  const target = row({ parentSourceId: 'ASSEMBLY', pathTokens: ['ASSEMBLY', 'PART-A'], sortLine: 30 })
+  const plan = (expandedRows, existingRows) => planStockPreparationConflicts({
+    expandedRows, existingRows, preserveReparentedPrepFields: true,
+    duplicatePolicyReview: duplicatePolicyReviewFor(target.idempotencyKey),
+    runId: 'move-back', plannedAt: '2026-12-28T10:00:00.000Z',
+  })
+  const history = byDecision(plan([{ ...target, sortLine: 10 }, { ...target, sortLine: 20 }], []), DECISIONS.ADD)
+    .map(({ record }) => ({ ...record, active: false, demandDate: '2026-12-01' }))
+  assert.equal(history.length, 2)
+  for (const sortLine of [30, 10]) {
+    const moved = plan([parent, { ...target, sortLine }], [source, parent, ...history])
+    assert.equal(moved.valid, true, JSON.stringify(moved.summary.conflictTypes))
+    const [add] = byDecision(moved, DECISIONS.ADD)
+    assert.deepEqual([add.idempotencyKey, add.prepFieldsFromKey], [target.idempotencyKey, source.idempotencyKey])
+    assert.deepEqual(byDecision(moved, DECISIONS.INACTIVE).map((entry) => entry.idempotencyKey), [source.idempotencyKey])
+  }
+}
+
+function testAReusedLineNumberSurvivesDeletionOfTheInactiveRows() {
+  const sheet = written([[10, 2], [20, 3]])
+  sheet.pull([[10, 3]], { yes: true })
+  sheet.rows = sheet.rows.filter((entry) => entry.active)
+  sheet.fill()
+  sheet.pull([[10, 8]])
+  assert.deepEqual(sheet.state(), ['8: for 3'])
+}
+
+function testRowsWhoseLineCannotBeToldAreAskedAbout() {
+  const cases = [
+    ['the first line went and the second took its number, or the second went and the first changed', [[10, 2], [20, 3]], [[10, 3]], 2, 1],
+    ['two lines exchanged their quantities, or their numbers', [[10, 2], [20, 3]], [[10, 3], [20, 2]], 2, 2],
+    ['the same beside a third line that changed', [[10, 2], [20, 3], [30, 4]], [[10, 3], [20, 2], [30, 9]], 2, 2],
+    ['the first line went, one was added at the end, and all got new numbers', [[1, 2], [2, 3], [3, 4]], [[1, 3], [2, 4], [3, 9]], 3, 3],
+    ['another number and another quantity', [[10, 2], [20, 3]], [[10, 2], [70, 9]], 1, 1],
+    ['a single row, and neither line is like it', [[10, 2]], [[70, 8], [80, 9]], 1, 2],
+    ['two rows alike with new numbers', [[10, 5], [20, 5]], [[1, 5], [2, 5]], 2, 2],
+  ]
+  for (const number of [false, true]) {
+    for (const [why, before, after, rowCount, lineCount] of cases) {
+      const sheet = written(before, { number })
+      const held = sheet.plan(after)
+      assert.equal(held.valid, false, why)
+      assert.deepEqual([held.counts.add, held.counts.inactive, held.counts.manual_confirm], [0, 0, rowCount + lineCount], why)
+      const { identityChanges } = summarizeConflictPlanForEvidence(held)
+      assert.deepEqual(identityChanges, { rowCount: 0, changedFieldCounts: {}, replacedRowCount: rowCount, replacedLineCount: lineCount, onlyHolds: true }, why)
+      for (const notYes of ['true', 1]) assert.deepEqual(sheet.plan(after, { acceptIdentityUpdates: notYes }), held)
+      const answer = { acceptIdentityUpdates: true, replacedRowCount: rowCount }
+      assert.equal(saysYesToIdentityUpdates(answer, identityChanges), true)
+      for (const other of [undefined, 0, rowCount + 1]) {
+        assert.equal(saysYesToIdentityUpdates({ ...answer, replacedRowCount: other }, identityChanges), false, 'only with the number that was shown')
+      }
+
+      // The yes: nothing that was filled in moves to another line; it stays readable in the old rows.
+      const accepted = sheet.plan(after, { yes: true })
+      assert.equal(accepted.valid, true, why)
+      assert.deepEqual([accepted.counts.add, accepted.counts.inactive], [lineCount, rowCount], why)
+      assert.equal(accepted.decisions.slice(0, rowCount).every((entry) => entry.decision === DECISIONS.INACTIVE), true, 'the old rows go first')
+      const filled = new Map(sheet.rows.map((entry) => [entry.idempotencyKey, entry.notes]))
+      // However far the run got, the next pull of the same lines gives no old entry to a line, asks again or finishes.
+      for (let chunk = 0; chunk <= accepted.decisions.length; chunk += 1) {
+        const broken = keptSheet({ number })
+        broken.rows = clone(sheet.rows)
+        broken.write(accepted, chunk)
+        const next = broken.plan(after)
+        if (!next.valid) assert.equal(summarizeConflictPlanForEvidence(next).identityChanges.onlyHolds, true)
+        broken.write(next.valid ? next : broken.plan(after, { yes: true }))
+        const kept = broken.rows.filter((entry) => entry.active !== false && entry.notes)
+        assert.equal(broken.rows.filter((entry) => entry.active !== false).length, after.length, why)
+        assert.equal(kept.length, before.length - rowCount, `${why}: broken off after ${chunk}`)
+        for (const entry of broken.rows) assert.equal(entry.notes, filled.get(entry.idempotencyKey), 'the entries stay where they were typed')
+        broken.settled(after)
+      }
+    }
+  }
+
+  // The sheet does not say which line the first row is: the second row alone does not decide it.
+  const unknown = written([[10, 2]])
+  unknown.pull([[10, 2], [20, 3]])
+  unknown.fill()
+  assert.equal(unknown.plan([[10, 3]]).counts.manual_confirm, 3)
+  // A line that is exactly a row that left is not an old row under a new number.
+  const returned = written([[10, 5], [20, 5]])
+  returned.pull([[10, 5]], { keep: false })
+  assert.equal(returned.plan([[20, 5]], { keep: false }).counts.manual_confirm, 2)
+
+  // Beside any other held row there is nothing to say yes to.
+  const sheet = written([[10, 2], [20, 3]])
+  const mixed = sheet.plan([[10, 3]], { rowErrors: [{ type: 'invalid_quantity', field: 'quantity', depth: 1 }] })
+  assert.equal(summarizeConflictPlanForEvidence(mixed).identityChanges.onlyHolds, false)
+  assert.equal(/PART-KEPT|P-001|for 2/.test(JSON.stringify(summarizeConflictPlanForEvidence(mixed))), false, 'values-free')
+
+  // Its old rows are not offered to the new lines either.
+  const carrying = sheet.plan([[10, 3]], { yes: true, carryPolicy: { carryKey: 'component_source_id' } })
+  assert.deepEqual([carrying.valid, carrying.summary.carry.counts.carryViaConfirm], [true, 0])
+}
+
+function testAnInterruptedReplacementNeverRevivesAnEarlierGeneration() {
+  const original = [[10, 1], [20, 2]]
+  const swapped = [[10, 2], [20, 1]]
+  for (const number of [false, true]) {
+    // The small lane reuses the same run id. After just the first retire, the still-active
+    // original row cannot take the other row's line number and silently keep its old notes.
+    const single = written([[10, 1]], { number })
+    single.pull(original)
+    single.fill()
+    const remaining = [[20, 1]]
+    const first = single.plan(remaining, { yes: true, plannedAt: '2026-12-28T09:02:00.000Z' })
+    assert.equal(first.counts.inactive, 2)
+    single.write(first, 1)
+    const again = single.plan(remaining, { plannedAt: '2026-12-28T09:03:00.000Z' })
+    assert.equal(again.counts.manual_confirm, 2)
+    single.pull(remaining, { yes: true, plannedAt: '2026-12-28T09:04:00.000Z' })
+    assert.deepEqual(single.state(), ['-1: for 1', '-2: for 2', '1: '])
+    single.settled(remaining)
+    if (!number) {
+      const unknown = written([[10, 1]])
+      unknown.pull(original)
+      unknown.fill()
+      unknown.pull([[10, 3]], { yes: true, chunk: 1, plannedAt: '2026-12-28T09:02:00.000Z' })
+      assert.equal(unknown.plan([[10, 3]]).counts.manual_confirm, 2, 'an unrelated retired line still proves a replacement began')
+    }
+
+    for (const missing of [false, true]) {
+      // In the second history PLM dropped both rows before the swapped pair appeared.
+      // These pulls reuse the same run id, just as successive ordinary pulls can.
+      const sheet = written(original, { number })
+      if (missing) sheet.pull([], { plannedAt: '2026-12-28T09:00:30.000Z' })
+      const swap = sheet.pull(swapped, {
+        plannedAt: '2026-12-28T09:01:00.000Z', ...(missing ? {} : { runId: 'swap', yes: true }),
+      })
+      assert.deepEqual([swap.counts.inactive, swap.counts.add], [missing ? 0 : 2, 2])
+      sheet.fill()
+      const options = { plannedAt: '2026-12-28T09:02:00.000Z', ...(missing ? {} : { runId: 'swap-back' }) }
+      assert.equal(sheet.plan(original, options).valid, false, 'swapping back needs another confirmation')
+      const back = sheet.plan(original, { ...options, yes: true })
+      assert.equal(back.valid, true)
+      assert.deepEqual(back.decisions.slice(0, 4).map((entry) => entry.decision),
+        [DECISIONS.INACTIVE, DECISIONS.INACTIVE, DECISIONS.ADD, DECISIONS.ADD])
+
+      // Both swapped rows have gone. The original rows agree exactly with the incoming lines,
+      // but the approved replacement calls for blank rows. Earlier notes stay in history.
+      for (const chunk of [2, 3]) {
+        const broken = keptSheet({ number })
+        broken.rows = clone(sheet.rows)
+        broken.write(back, chunk)
+        const retry = { plannedAt: '2026-12-28T09:03:00.000Z', ...(missing ? {} : { runId: 'retry' }) }
+        const next = broken.plan(original, retry)
+        if (!next.valid) assert.equal(summarizeConflictPlanForEvidence(next).identityChanges.onlyHolds, true)
+        broken.pull(original, { ...retry, yes: !next.valid })
+        assert.deepEqual(broken.state(), ['-1: for 1', '-1: for 1', '-2: for 2', '-2: for 2', '1: ', '2: '],
+          `stopped after ${chunk - 2} adds, sort number column: ${number}, original went missing: ${missing}`)
+        broken.settled(original, { plannedAt: '2026-12-28T09:04:00.000Z' })
+      }
+
+      // Once the replacement finishes, a normal shrink and return restores just the latest notes.
+      sheet.write(back)
+      const activeKeys = () => sheet.rows.filter((entry) => entry.active).map((entry) => entry.idempotencyKey)
+      const latest = activeKeys()
+      for (const entry of sheet.rows) if (entry.active) entry.notes = `new for ${entry.rawQuantity}`
+      sheet.pull([original[0]], { keep: false, plannedAt: '2026-12-28T09:03:00.000Z' })
+      assert.deepEqual(sheet.state(), ['-1: for 1', '-1: for 1', '-2: for 2', '-2: for 2', '-2: new for 2', '1: new for 1'])
+      sheet.pull(original, { plannedAt: '2026-12-28T09:04:00.000Z' })
+      assert.deepEqual(activeKeys(), latest)
+      assert.deepEqual(sheet.state(), ['-1: for 1', '-1: for 1', '-2: for 2', '-2: for 2', '1: new for 1', '2: new for 2'])
+      sheet.settled(original, { plannedAt: '2026-12-28T09:05:00.000Z' })
+    }
+  }
+}
+
+function testASpecificationThatLeftUnderTheSameNameIsAskedAbout() {
+  const valve = row({ componentSourceId: 'PART-VALVE', pathTokens: ['PART-VALVE'], componentName: 'Valve', nameAndSpec: 'Valve' })
+  const existing = { ...valve, componentSpec: 'DN50', ext_nameAndSpec: 'Valve DN50', notes: 'typed by a person' }
+  const planOf = (extra, stored = existing) => planStockPreparationConflicts({
+    expandedRows: [valve], existingRows: [stored], specificationFromName: true, runId: 'run-spec', plannedAt: '2026-12-28T09:00:00.000Z', ...extra,
+  })
+  const held = planOf()
+  assert.equal(held.counts.manual_confirm, 1, 'PLM dropped the specification: somebody is asked')
+  const { identityChanges } = summarizeConflictPlanForEvidence(held)
+  assert.deepEqual(identityChanges, { rowCount: 1, changedFieldCounts: { componentSpec: 1 }, clearedSpecCount: 1, onlyHolds: true })
+  assert.equal(saysYesToIdentityUpdates({ acceptIdentityUpdates: true }, identityChanges), false)
+  assert.equal(saysYesToIdentityUpdates({ acceptIdentityUpdates: true, clearedSpecCount: 1 }, identityChanges), true)
+  const [update] = byDecision(planOf({ acceptIdentityUpdates: true }), DECISIONS.UPDATE)
+  assert.deepEqual([update.patch.componentSpec, update.changedFields, update.conflictSummary.type], [null, ['componentSpec'], CONFIRMED_IDENTITY_UPDATE_TYPE])
+  assertNoHumanFields(update.patch, 'cleared specification')
+  // Also where the sheet keeps the old full name (the large pull does not write that column).
+  assert.equal(planOf({}, { ...existing, ...update.patch }).counts.skip, 1, 'the next pull has nothing left to ask')
+
+  for (const [why, stored, extra] of [
+    ['nothing shows where it came from', { ...existing, ext_nameAndSpec: undefined }],
+    ['it did not come from the name', { ...existing, componentSpec: 'typed by a person' }],
+    ['the deployment has a specification column', existing, { specificationFromName: false }],
+    ['the table leaves PLM changes alone', existing, { conflictStrategy: { ...STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.conflictStrategy, refreshPlmSystemFields: false } }],
+  ]) assert.deepEqual([planOf(extra, stored).counts.skip, why], [1, why])
 }
 
 function testKeepMultipleRowsWithoutStableDiscriminatorHolds() {
@@ -2122,9 +2530,18 @@ function main() {
   testDuplicateExpandedKeyDiagnosticsValuesFree()
   testKeepMultipleRowsResolvesSurgically()
   testDuplicateResolutionEvidenceValuesFree()
-  testKeepMultipleRowsCleanToCollisionHolds()
+  testKeepMultipleRowsBesideAnEarlierCleanRow()
   testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain()
   testARowThatLeftAHeldGroupIsGone()
+  testAKeptGroupThatShrinksKeepsTheRowOfTheLineThatStays()
+  testARowWrittenAloneStaysWhenItsPartGetsMoreLines()
+  testAReplacementRowWrittenBeforeUpgradeKeepsItsEntries()
+  testUnchangedKeptRowsArePairedRegardlessOfReadOrder()
+  testASingleReparentedLineCanCarryPastItsOldInactiveRows()
+  testAReusedLineNumberSurvivesDeletionOfTheInactiveRows()
+  testRowsWhoseLineCannotBeToldAreAskedAbout()
+  testAnInterruptedReplacementNeverRevivesAnEarlierGeneration()
+  testASpecificationThatLeftUnderTheSameNameIsAskedAbout()
   testKeepMultipleRowsWithoutStableDiscriminatorHolds()
   testSourceCorrectionRequiredHoldsWithExplicitReason()
   testUnimplementedDuplicatePoliciesRemainHeldAsUnsupported()

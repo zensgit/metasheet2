@@ -13,6 +13,7 @@
 
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
+import stockPreparationTemplates from '../../plugins/plugin-integration-core/lib/stock-preparation-templates.cjs'
 
 import {
   getObjectFieldId,
@@ -1170,8 +1171,9 @@ describe('plan integrity', () => {
   })
 
   test('the human band is imported from the plugin template, not restated', () => {
+    assert.strictEqual(HUMAN_PRESERVED_FIELD_IDS, stockPreparationTemplates.HUMAN_PRESERVED_FIELD_IDS)
     assert.ok(HUMAN_PRESERVED_FIELD_IDS.includes('notes'))
     assert.ok(HUMAN_PRESERVED_FIELD_IDS.includes('warehouseConfirmation'))
-    assert.equal(HUMAN_PRESERVED_FIELD_IDS.length, 8)
+    assert.ok(HUMAN_PRESERVED_FIELD_IDS.includes('actualArrivalDate'))
   })
 })

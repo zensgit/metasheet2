@@ -130,7 +130,7 @@ export interface StockPreparationLargeBomPullState {
   applyCounts: StockPreparationLargeBomApplyCounts | null
   /** > 0 only once the post-expansion plan is known; what routes the run to `confirm_required`. */
   manualConfirmCount: number
-  /** With `confirm_required`: how many of those rows are parts renamed in PLM, which this pull asks about once nothing else is held. */
+  /** With `confirm_required`: how many of those rows this pull asks about itself once nothing else is held (parts renamed in PLM, rows that nobody can pair). */
   identityRows: number
   /** Clamped server error code, for `stockPrepErrorPlain` — never a raw message. */
   errorCode: string | null
@@ -258,7 +258,7 @@ export interface StockPreparationLargeBomPullOptions {
     planned: ReturnType<typeof plannedCountsOf>,
     kept: StockPreparationKeptDuplicates,
   ) => Promise<StockPreparationWriteAnswer>
-  /** Asked INSTEAD of both when the plan holds only parts renamed in PLM. Absent = nothing is written. */
+  /** Asked INSTEAD of both when the plan holds only rows that this question covers (`identityChangesOf`). Absent = nothing is written. */
   confirmIdentityChanges?: (
     planned: ReturnType<typeof plannedCountsOf>,
     notes: StockPreparationWriteNotes,

@@ -84,7 +84,7 @@ const lockLib = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs
 const { HUMAN_PRESERVED_FIELD_IDS, MACHINE_WRITEBACK_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 const { __internals: auditInternals } = require(path.join(LIB, 'stock-preparation-audit-store.cjs'))
 const { assertHostFencedWriteSupported } = require(path.join(LIB, 'stock-preparation-apply-writer.cjs'))
-const { CHANGE_PLAN_UPDATE_TYPE, CONFIRMED_IDENTITY_UPDATE_TYPE, EXISTING_ROW_RECORD_REF } = require(path.join(LIB, 'stock-preparation-conflict-planner.cjs'))
+const { CHANGE_PLAN_UPDATE_TYPE, CONFIRMED_IDENTITY_UPDATE_TYPE, CONFIRMED_REPLACEMENT_TYPE, EXISTING_ROW_RECORD_REF } = require(path.join(LIB, 'stock-preparation-conflict-planner.cjs'))
 const kit = require('./support/stock-preparation-sheet-repair-kit.cjs')
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
 const lockKit = require('./support/stock-preparation-project-write-lock-kit.cjs')
@@ -592,6 +592,7 @@ test('MS-01 what a BACKUP may hold of the three RUN stamp cells: only a cell tha
   const writers = [
     '',
     '{"type":"missing_from_plm"}',
+    '{"type":"confirmed_duplicate_replacement"}',
     '{"type":"plm_system_refresh","changedFields":["totalQuantity"]}',
     '{"type":"plm_system_refresh","changedFields":["componentName","material","ext_componentSortNo","ext_nameAndSpec"]}',
     '{"type":"plm_system_refresh","changedFields":[]}',
@@ -618,6 +619,7 @@ test('MS-01 what a BACKUP may hold of the three RUN stamp cells: only a cell tha
   refused('a list item that is a number', { summary: '{"type":"plm_system_refresh","changedFields":[7]}' })
   refused('changedFields that is not a list', { summary: '{"type":"plm_system_refresh","changedFields":"material"}' })
   refused('a key no writer writes beside a known type', { summary: '{"type":"missing_from_plm","drawing":"D100-01-03"}' })
+  refused('a confirmed replacement carrying free text', { summary: '{"type":"confirmed_duplicate_replacement","notes":"SENTINEL"}' })
   refused('a key with a space', { summary: '{"type":"missing_from_plm","SENTINEL key":1}' })
   refused('a key in CJK', { summary: '{"type":"missing_from_plm","SENTINEL备注":1}' })
   refused('a key of the type missing', { summary: '{"type":"plm_system_refresh"}' })
@@ -709,10 +711,13 @@ test('MS-02 the gate\'s grammars are the WRITERS\' own: every stamp the real pla
   // Every producer of a stamp cell is one of these four `runPatch` calls (and `runPatch` writes the cells as handed).
   assert.deepEqual(
     Array.from(planner.matchAll(/runPatch\(runId, plannedAt, DECISIONS\.([A-Z_]+)(?:, JSON\.stringify\(\{ ([^}]*) \}\))?\)/g)).map((match) => [match[1], match[2] || '']).sort(),
-    [['ADD', ''], ['INACTIVE', 'type: \'missing_from_plm\''], ['UPDATE', 'type, changedFields: changed'], ['UPDATE', 'type: CHANGE_PLAN_UPDATE_TYPE, changePlanId, changedFields: changed']].sort(),
+    [['ADD', ''], ['INACTIVE', 'type'], ['UPDATE', 'type, changedFields: changed'], ['UPDATE', 'type: CHANGE_PLAN_UPDATE_TYPE, changePlanId, changedFields: changed']].sort(),
   )
   assert.equal(planner.split('runPatch(').length - 1, 5, 'four calls and the definition: no other producer')
-  // The `type` of the one variable stamp: an ordinary refresh by default, the confirmed one from its one caller.
+  // INACTIVE distinguishes a confirmed replacement from a line temporarily absent from PLM.
+  assert.equal(CONFIRMED_REPLACEMENT_TYPE, 'confirmed_duplicate_replacement')
+  assert.ok(planner.includes("const type = replaced ? CONFIRMED_REPLACEMENT_TYPE : 'missing_from_plm'"))
+  // UPDATE is an ordinary refresh by default, or a confirmed identity update.
   assert.deepEqual(
     Array.from(planner.matchAll(/makeUpdateDecision\([^)]*\)/g)).map((match) => match[0]).sort(),
     [
