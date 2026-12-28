@@ -6,10 +6,12 @@
  *      loading / error / empty states; picking a run overlays a per-step STATUS on the top-level cards only when
  *      result i ↔ card `${i}` holds (same count, same type at every position); otherwise it says the rule may
  *      have changed. Values-free: no step output / step error / execution error text is ever rendered.
- *   B. Templates A 「备料 BOM 每日拉取」 and B 「拉取失败告警」 — open only while the editor's own gating session
- *      feature is on (otherwise listed locked with the reason); a template opens a NEW draft in the advanced
- *      editor and never saves; template → save ≡ the same rule built by hand in the Form (deep-equal +
- *      JSON.stringify-equal).
+ *   B. Templates A 「备料 BOM 每日拉取」 and B 「拉取失败告警」, plus 「按编号查询并填入」,
+ *      「定时查询，有数据就通知」 and 「到期提醒」 — open only while every feature the template names is on
+ *      (otherwise listed locked, and the reason names what is missing; a template with no feature is always
+ *      open). A template opens a NEW draft in the advanced editor and never saves; template → save ≡ the same
+ *      rule built by hand in the Form (deep-equal + JSON.stringify-equal) for A, B, and the two connection
+ *      templates.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive } from 'vue'
@@ -29,7 +31,9 @@ import {
   AUTOMATION_RECIPES,
   AUTOMATION_RULE_TEMPLATES,
   automationRuleTemplateOffers,
+  automationTemplateLockedReason,
   buildAutomationTemplateSeed,
+  type AutomationRuleTemplate,
 } from '../src/multitable/automationRecipes'
 import { formatBusinessTimestamp } from '../src/multitable/utils/business-timezone'
 import { automationLabel } from '../src/multitable/utils/meta-automation-labels'
@@ -43,6 +47,26 @@ vi.mock('../src/stores/featureFlags', () => ({
 }))
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+
+const listReads = vi.hoisted(() => vi.fn(async () => [] as unknown[]))
+const listSystems = vi.hoisted(() => vi.fn(async () => [] as unknown[]))
+
+vi.mock('../src/services/integration/readSourceConfigs', async () => {
+  const actual = await vi.importActual<typeof import('../src/services/integration/readSourceConfigs')>(
+    '../src/services/integration/readSourceConfigs',
+  )
+  return {
+    ...actual,
+    listReadSourceConfigs: async (...args: unknown[]) => (await listReads(...args) as unknown[]).flatMap((row) => actual.normalizeReadSourceConfigRow(row) ?? []),
+  }
+})
+
+vi.mock('../src/services/integration/workbench', async () => {
+  const actual = await vi.importActual<typeof import('../src/services/integration/workbench')>(
+    '../src/services/integration/workbench',
+  )
+  return { ...actual, listAutomationConnections: listSystems }
+})
 
 const TIMEOUT_MS = 30_000
 const OUTPUT_MARKER = 'OUTPUT_MARKER_1d_values'
@@ -128,6 +152,10 @@ function resetFlags() {
 beforeEach(() => {
   useLocale().setLocale('en')
   resetFlags()
+  listReads.mockReset()
+  listReads.mockResolvedValue([])
+  listSystems.mockReset()
+  listSystems.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -410,16 +438,74 @@ describe('manager → flow view → 最近执行', () => {
 
 // ── B. Templates A / B ───────────────────────────────────────────────────────────────────────────────────
 
+const LOOKUP_FEATURES = ['integrationAutomationCallConnection', 'automationStepOutputs', 'integrationAutomationRowWriteBack'] as const
+const SCHEDULED_FEATURES = [
+  'integrationAutomationCallConnection',
+  'automationStepOutputs',
+  'integrationAutomationCallConnectionSchedule',
+  'integrationAutomationStepConditions',
+] as const
+
+function ruleTemplate(key: string): AutomationRuleTemplate {
+  const found = AUTOMATION_RULE_TEMPLATES.find((item) => item.key === key)
+  if (!found) throw new Error(key)
+  return found
+}
+
 describe('rule templates (pure)', () => {
-  it('two templates, each gated by the session feature the editor gates its trigger / action on', () => {
-    expect(AUTOMATION_RULE_TEMPLATES.map((t) => [t.key, t.requiredFeature])).toEqual([
-      ['stock-prep-daily-pull', 'integrationAutomationRunAction'],
-      ['stock-prep-pull-failed-alert', 'integrationAutomationRunEvent'],
+  it('lists every template with the features it needs, and opens only when all of them are on', () => {
+    expect(AUTOMATION_RULE_TEMPLATES.map((t) => [t.key, [...t.requiredFeatures]])).toEqual([
+      ['stock-prep-daily-pull', ['integrationAutomationRunAction']],
+      ['stock-prep-pull-failed-alert', ['integrationAutomationRunEvent']],
+      ['external-lookup-fill', [...LOOKUP_FEATURES]],
+      ['scheduled-read-notify', [...SCHEDULED_FEATURES]],
+      ['date-reminder', []],
     ])
-    const offers = (on: string[]) => automationRuleTemplateOffers((f) => on.includes(f)).map((o) => [o.template.key, o.open])
-    expect(offers([])).toEqual([['stock-prep-daily-pull', false], ['stock-prep-pull-failed-alert', false]])
-    expect(offers(['integrationAutomationRunAction'])).toEqual([['stock-prep-daily-pull', true], ['stock-prep-pull-failed-alert', false]])
-    expect(offers(['integrationAutomationRunEvent'])).toEqual([['stock-prep-daily-pull', false], ['stock-prep-pull-failed-alert', true]])
+    const rows = (on: string[]) => automationRuleTemplateOffers((f) => on.includes(f)).map((o) => [o.template.key, o.open])
+    expect(rows([])).toEqual([
+      ['stock-prep-daily-pull', false],
+      ['stock-prep-pull-failed-alert', false],
+      ['external-lookup-fill', false],
+      ['scheduled-read-notify', false],
+      ['date-reminder', true],
+    ])
+    expect(rows(['integrationAutomationRunAction'])).toEqual([
+      ['stock-prep-daily-pull', true],
+      ['stock-prep-pull-failed-alert', false],
+      ['external-lookup-fill', false],
+      ['scheduled-read-notify', false],
+      ['date-reminder', true],
+    ])
+    expect(rows(['integrationAutomationRunEvent'])).toEqual([
+      ['stock-prep-daily-pull', false],
+      ['stock-prep-pull-failed-alert', true],
+      ['external-lookup-fill', false],
+      ['scheduled-read-notify', false],
+      ['date-reminder', true],
+    ])
+    expect(rows([...LOOKUP_FEATURES]).find((row) => row[0] === 'external-lookup-fill')).toEqual(['external-lookup-fill', true])
+    expect(rows([...SCHEDULED_FEATURES]).find((row) => row[0] === 'scheduled-read-notify')).toEqual(['scheduled-read-notify', true])
+    for (const feature of LOOKUP_FEATURES) {
+      const on = new Set<string>(LOOKUP_FEATURES.filter((item) => item !== feature))
+      const offer = automationRuleTemplateOffers((f) => on.has(f))
+        .find((item) => item.template.key === 'external-lookup-fill')!
+      expect(offer.open, feature).toBe(false)
+      expect(offer.missingFeatures).toEqual([feature])
+      expect(automationTemplateLockedReason(offer, false)).toBe(`Not available: the switch is off (${feature}).`)
+    }
+    for (const feature of SCHEDULED_FEATURES) {
+      const on = new Set<string>(SCHEDULED_FEATURES.filter((item) => item !== feature))
+      const offer = automationRuleTemplateOffers((f) => on.has(f))
+        .find((item) => item.template.key === 'scheduled-read-notify')!
+      expect(offer.open, feature).toBe(false)
+      expect(offer.missingFeatures).toEqual([feature])
+      expect(automationTemplateLockedReason(offer, false)).toBe(`Not available: the switch is off (${feature}).`)
+    }
+    const allOff = automationRuleTemplateOffers(() => false)
+    expect(allOff.find((item) => item.template.key === 'external-lookup-fill')!.missingFeatures).toEqual([...LOOKUP_FEATURES])
+    expect(allOff.find((item) => item.template.key === 'scheduled-read-notify')!.missingFeatures).toEqual([...SCHEDULED_FEATURES])
+    expect(allOff.find((item) => item.template.key === 'date-reminder')!.open).toBe(true)
+    expect(automationTemplateLockedReason(allOff[0], false)).toContain('integrationAutomationRunAction')
     // the quick-form recipes are untouched (their own spec pins quick-form-only types)
     expect(AUTOMATION_RECIPES.map((r) => r.key)).toEqual(['created-notify', 'updated-notify', 'field-changed-update'])
   })
@@ -446,6 +532,101 @@ describe('rule templates (pure)', () => {
     expect(seed.actionType).toBe('send_notification')
     // a fresh object each call (the editor mutates its draft in place)
     expect(buildAutomationTemplateSeed(AUTOMATION_RULE_TEMPLATES[1], true).triggerConfig).not.toBe(seed.triggerConfig)
+  })
+
+  it('external-lookup-fill seed: hourly preset, empty connection, empty row input and write-back', () => {
+    const seed = buildAutomationTemplateSeed(ruleTemplate('external-lookup-fill'), true)
+    const action = {
+      type: 'call_connection',
+      config: {
+        rowInput: { columns: {}, writeBack: {} },
+        operation: { kind: 'read_source_config', configId: '', workspaceId: null },
+        inputs: {},
+      },
+    }
+    expect(seed).toEqual({
+      name: '按编号查询并填入',
+      triggerType: 'schedule.cron',
+      triggerConfig: { cron: '0 * * * *', timezone: 'Asia/Shanghai' },
+      actionType: 'call_connection',
+      actionConfig: action.config,
+      actions: [action],
+    })
+    expect(buildAutomationTemplateSeed(ruleTemplate('external-lookup-fill'), false).name).toBe('Look up by number and fill in')
+    const again = buildAutomationTemplateSeed(ruleTemplate('external-lookup-fill'), true)
+    expect(again.triggerConfig).not.toBe(seed.triggerConfig)
+    expect(again.actions).not.toBe(seed.actions)
+    expect(again.actions[0]).not.toBe(seed.actions[0])
+    expect(again.actions[0].config).not.toBe(seed.actions[0].config)
+    expect(again.actionConfig).not.toBe(seed.actionConfig)
+    const rowOf = (item: typeof seed) => (item.actions[0].config as { rowInput: object; operation: object })
+    expect(rowOf(again).rowInput).not.toBe(rowOf(seed).rowInput)
+    expect(rowOf(again).operation).not.toBe(rowOf(seed).operation)
+  })
+
+  it('scheduled-read-notify seed: 08:00, named read, branch on that step\'s count, notice with no recipient', () => {
+    const seed = buildAutomationTemplateSeed(ruleTemplate('scheduled-read-notify'), true)
+    const message = automationLabel('recipe.scheduledReadNotifyMessage', true)
+    const read = {
+      type: 'call_connection',
+      config: {
+        stepKey: 'lookup',
+        operation: { kind: 'read_source_config', configId: '', workspaceId: null },
+        inputs: {},
+      },
+    }
+    const branch = {
+      type: 'condition_branch',
+      config: {
+        branches: [{
+          key: 'branch_1',
+          conditions: {
+            conjunction: 'AND',
+            conditions: [{ fieldId: 'steps.lookup.output.count', operator: 'greater_than', value: 0 }],
+          },
+          actions: [{ type: 'send_notification', config: { userIds: [], message } }],
+        }],
+      },
+    }
+    expect(seed).toEqual({
+      name: '定时查询，有数据就通知',
+      triggerType: 'schedule.cron',
+      triggerConfig: { cron: '0 8 * * *', timezone: 'Asia/Shanghai' },
+      actionType: 'call_connection',
+      actionConfig: read.config,
+      actions: [read, branch],
+    })
+    expect(message).toBe('定时查询有结果。')
+    expect(message).not.toContain('{{')
+    expect(buildAutomationTemplateSeed(ruleTemplate('scheduled-read-notify'), false).name).toBe('On a schedule, look up and notify when there are rows')
+    const again = buildAutomationTemplateSeed(ruleTemplate('scheduled-read-notify'), true)
+    expect(again.triggerConfig).not.toBe(seed.triggerConfig)
+    expect(again.actions).not.toBe(seed.actions)
+    expect(again.actions[0].config).not.toBe(seed.actions[0].config)
+    expect(again.actions[1]).not.toBe(seed.actions[1])
+    expect(again.actions[1].config).not.toBe(seed.actions[1].config)
+  })
+
+  it('date-reminder seed: empty date column, notice with no recipient, no feature so it stays open', () => {
+    const template = ruleTemplate('date-reminder')
+    expect(template.requiredFeatures).toEqual([])
+    const seed = buildAutomationTemplateSeed(template, true)
+    const message = automationLabel('recipe.dateReminderMessage', true)
+    const action = { type: 'send_notification', config: { userIds: [], message } }
+    expect(seed).toEqual({
+      name: '到期提醒',
+      triggerType: 'schedule.date_field',
+      triggerConfig: { dateFieldId: '', direction: 'before', offsetDays: 0, timezone: 'Asia/Shanghai' },
+      actionType: 'send_notification',
+      actionConfig: action.config,
+      actions: [action],
+    })
+    expect(message).toBe('本表有一个日期到期了。')
+    expect(message).not.toContain('{{')
+    expect(buildAutomationTemplateSeed(template, false).name).toBe('Date reminder')
+    const again = buildAutomationTemplateSeed(template, true)
+    expect(again.triggerConfig).not.toBe(seed.triggerConfig)
+    expect(again.actions[0].config).not.toBe(seed.actions[0].config)
   })
 })
 
@@ -513,6 +694,101 @@ describe('manager: 从模板新建', () => {
     expect(checked).toEqual(['failed'])
     expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
   }, TIMEOUT_MS)
+
+  function lockedNames(text: string | null | undefined): string[] {
+    const match = /\(([^)]*)\)/.exec(text ?? '')
+    return (match?.[1] ?? '').split(', ').filter(Boolean)
+  }
+
+  function turnOn(features: readonly string[]) {
+    for (const feature of features) flags[feature] = true
+  }
+
+  async function listed(on: readonly string[] = []) {
+    turnOn(on)
+    const harness = managerClient([], [])
+    const mounted = mountManager({ client: harness.client })
+    await flushPromises()
+    const panel = await openTemplates(mounted.container)
+    return { ...harness, ...mounted, panel }
+  }
+
+  it('each missing feature locks that template and the reason names only what is off', async () => {
+    const none = await listed()
+    expect(lockedNames(q(none.panel, '[data-automation-template="external-lookup-fill"] [data-template-locked-reason]')?.textContent))
+      .toEqual([...LOOKUP_FEATURES])
+    expect(lockedNames(q(none.panel, '[data-automation-template="scheduled-read-notify"] [data-template-locked-reason]')?.textContent))
+      .toEqual([...SCHEDULED_FEATURES])
+    const dateCard = q(none.panel, '[data-automation-template="date-reminder"]') as HTMLButtonElement
+    expect(dateCard.disabled).toBe(false)
+    expect(dateCard.getAttribute('data-template-locked')).toBeNull()
+    expect(q(none.panel, '[data-automation-template="date-reminder"] [data-template-locked-reason]')).toBeNull()
+
+    for (const features of [LOOKUP_FEATURES, SCHEDULED_FEATURES]) {
+      const key = features === LOOKUP_FEATURES ? 'external-lookup-fill' : 'scheduled-read-notify'
+      for (const missing of features) {
+        for (const app of mountedApps.splice(0)) app.unmount()
+        document.body.innerHTML = ''
+        resetFlags()
+        const { panel } = await listed(features.filter((feature) => feature !== missing))
+        const card = q(panel, `[data-automation-template="${key}"]`) as HTMLButtonElement
+        expect(card.disabled, missing).toBe(true)
+        expect(card.getAttribute('data-template-locked'), missing).toBe('true')
+        expect(lockedNames(q(panel, `[data-automation-template="${key}"] [data-template-locked-reason]`)?.textContent), missing)
+          .toEqual([missing])
+      }
+    }
+  }, TIMEOUT_MS)
+
+  async function openTemplate(key: string, on: readonly string[]) {
+    const { container, calls } = await listed(on)
+    const card = q(container, `[data-automation-template="${key}"]`) as HTMLButtonElement
+    expect(card.disabled, key).toBe(false)
+    expect(card.getAttribute('data-template-locked'), key).toBeNull()
+    await click(card)
+    expect(q(container, '.meta-rule-editor__title')?.textContent).toContain('New Automation Rule')
+    expect(container.querySelectorAll('[data-action="save-block-reason"]').length, key).toBeGreaterThan(0)
+    ;(q(container, '[data-action="save"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(calls.filter((call) => call.method !== 'GET'), key).toEqual([])
+    return container
+  }
+
+  it('按编号查询并填入 opens a new draft (GET only) and save stays blocked while the read is empty', async () => {
+    const container = await openTemplate('external-lookup-fill', LOOKUP_FEATURES)
+    expect(epSelectValue(selectOf(container, 'triggerType'))).toBe('schedule.cron')
+    expect(epSelectValue(selectOf(container, 'cronPreset'))).toBe('0 * * * *')
+    expect(q(container, '[data-action-config="call_connection"]')).not.toBeNull()
+    expect(q(container, '[data-field="callConnectionRead"]')).not.toBeNull()
+    expect(q(container, '[data-field="callConnectionRowInput"]')).not.toBeNull()
+  }, TIMEOUT_MS)
+
+  it('定时查询，有数据就通知 opens a new draft (GET only) and save stays blocked while the read is empty', async () => {
+    const container = await openTemplate('scheduled-read-notify', SCHEDULED_FEATURES)
+    expect(epSelectValue(selectOf(container, 'cronPreset'))).toBe('custom')
+    expect((q(container, '[data-field="cronExpression"] input, input[data-field="cronExpression"]') as HTMLInputElement).value).toBe('0 8 * * *')
+    expect((q(container, '[data-field="callConnectionStepKey"] input, input[data-field="callConnectionStepKey"]') as HTMLInputElement).value).toBe('lookup')
+    expect(epSelectValue(q(container, '[data-branch-condition-index="0"] [data-condition-field]'))).toBe('steps.lookup.output.count')
+    expect(epSelectValue(q(container, '[data-branch-condition-index="0"] [data-condition-operator]'))).toBe('greater_than')
+    const userIds = q(container, '[data-field="branchNotificationUserIds"] input, input[data-field="branchNotificationUserIds"]') as HTMLInputElement
+    expect(userIds.value).toBe('')
+    expect(branchMessageInput(container).value).toBe(automationLabel('recipe.scheduledReadNotifyMessage', false))
+  }, TIMEOUT_MS)
+
+  it('到期提醒 opens with no switch on (GET only) and save stays blocked with no recipient', async () => {
+    const container = await openTemplate('date-reminder', [])
+    expect(epSelectValue(selectOf(container, 'triggerType'))).toBe('schedule.date_field')
+    expect(epSelectValue(selectOf(container, 'dateFieldId'))).toBe('')
+    const userIds = q(container, '[data-field="notificationUserIds"] textarea, textarea[data-field="notificationUserIds"], [data-field="notificationUserIds"] input, input[data-field="notificationUserIds"]') as HTMLInputElement
+    expect(userIds.value).toBe('')
+    expect((q(container, '[data-field="notificationMessage"] textarea, textarea[data-field="notificationMessage"]') as HTMLTextAreaElement).value)
+      .toBe(automationLabel('recipe.dateReminderMessage', false))
+    // with a recipient, the empty date column alone still blocks the save
+    setText(container, 'notificationUserIds', 'user_1')
+    await flushPromises()
+    expect(Array.from(container.querySelectorAll('[data-action="save-block-reason"]')).map((el) => el.textContent?.trim()))
+      .toEqual(['No date field is selected.'])
+  }, TIMEOUT_MS)
 })
 
 // ── Template → save ≡ hand-built Form rule ─────────────────────────────────────────────────────────────
@@ -557,6 +833,93 @@ function setText(c: HTMLElement, field: string, value: string) {
 function selectOf(c: HTMLElement, field: string): Element {
   const el = q(c, `[data-field="${field}"]`)!
   return el.classList.contains('el-select') ? el : (el.closest('.el-select') ?? el)
+}
+
+const CONNECTION_SYSTEMS = [{ id: 'sys_1', access: 'own', name: 'Main' }]
+const LOOKUP_READ = {
+  id: 'cfg_items',
+  systemId: 'sys_1',
+  object: 'Items',
+  mode: 'single_record',
+  status: 'approved',
+  workspaceId: 'ws_1',
+  config: { keyField: 'itemNo', fieldMap: [{ target: 'itemNo' }, { target: 'qty' }] },
+}
+const LIST_READ = {
+  id: 'cfg_list',
+  systemId: 'sys_1',
+  object: 'Items',
+  mode: 'list_page',
+  status: 'approved',
+  workspaceId: 'ws_1',
+  config: { keyField: null, fieldMap: [{ target: 'itemNo' }, { target: 'qty' }] },
+}
+
+function useReads(rows: unknown[]) {
+  listReads.mockResolvedValue(rows)
+  listSystems.mockResolvedValue(CONNECTION_SYSTEMS)
+}
+
+function setField(c: ParentNode, field: string, value: string) {
+  setText(c as HTMLElement, field, value)
+  const el = q(c, `[data-field="${field}"] textarea, [data-field="${field}"] input, textarea[data-field="${field}"], input[data-field="${field}"]`) as HTMLInputElement
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+function actionTypeAt(c: ParentNode, index: number): Element {
+  const el = c.querySelectorAll('.meta-rule-editor__action-row .meta-rule-editor__action-header .el-select')[index]
+  if (!el) throw new Error(`action type select ${index} missing`)
+  return el
+}
+
+function branchMessageInput(c: ParentNode): HTMLInputElement {
+  const box = c.querySelector('[data-branch-action-index="0"]')
+  if (!box) throw new Error('branch action missing')
+  const input = Array.from(box.querySelectorAll('input')).find((el) =>
+    !el.closest('.el-select')
+    && !el.closest('[data-field="branchNotificationUserIds"]')
+    && el.dataset.field !== 'branchNotificationUserIds'
+    && !el.closest('[data-field="branchNotificationRecipientSearch"]'),
+  )
+  if (!(input instanceof HTMLInputElement)) throw new Error('branch message input missing')
+  return input
+}
+
+function setBranchMessage(c: ParentNode, value: string) {
+  const input = branchMessageInput(c)
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function setConditionNumber(c: ParentNode, value: string) {
+  const input = c.querySelector('[data-branch-condition-index="0"] [data-condition-value="number"] input, [data-branch-condition-index="0"] input[data-condition-value="number"]') as HTMLInputElement | null
+  if (!input) throw new Error('number condition input missing')
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+/** What an author fills on 「按编号查询并填入」: the sheet column, the row key, the read, and the write-back. */
+async function fillLookup(c: HTMLElement) {
+  await flushPromises()
+  ;(q(c, '[data-field="callConnectionRowAdd"]') as HTMLButtonElement).click()
+  await flushPromises()
+  setField(c, 'callConnectionRowName', 'code')
+  await flushPromises()
+  epSetSelect(q(c, '[data-field="callConnectionRowField"]'), 'fld_2')
+  await flushPromises()
+  epSetSelect(q(c, '[data-field="callConnectionKeyMode"]'), 'row')
+  await flushPromises()
+  epSetSelect(q(c, '[data-field="callConnectionKeyRow"]'), '{{row.code}}')
+  await flushPromises()
+  epSetSelect(q(c, '[data-field="callConnectionRead"]'), 'cfg_items')
+  await flushPromises()
+  const addWrite = q(c, '[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement
+  expect(addWrite.disabled, 'write-back add').toBe(false)
+  addWrite.click()
+  await flushPromises()
+  epSetSelect(q(c, '[data-field="callConnectionWriteBackColumn"]'), 'itemNo')
+  epSetSelect(q(c, '[data-field="callConnectionWriteBackField"]'), 'fld_2')
+  await flushPromises()
 }
 
 async function save(c: HTMLElement, saved: ReturnType<typeof vi.fn>) {
@@ -683,5 +1046,129 @@ describe('template → save ≡ the same rule built by hand in the Form', () => 
     await flushPromises()
     expect((q(t.container, '[data-field="name"] input, input[data-field="name"]') as HTMLInputElement).value).toBe('Stored')
     expect(q(t.container, '[data-action-config="run_integration_job"]')).toBeNull()
+  }, TIMEOUT_MS)
+
+  it('按编号查询并填入, once the empty parts are filled, saves the same payload as a rule built by hand', async () => {
+    for (const feature of LOOKUP_FEATURES) flags[feature] = true
+    useReads([LOOKUP_READ])
+    const seed = buildAutomationTemplateSeed(ruleTemplate('external-lookup-fill'), false)
+    const savedT = vi.fn()
+    const savedH = vi.fn()
+    const t = mountEditor({ seedRule: seed, onSave: savedT })
+    await fillLookup(t.container)
+    const fromTemplate = await save(t.container, savedT)
+    t.unmount()
+
+    useReads([LOOKUP_READ])
+    const hand = mountEditor({ onSave: savedH })
+    await flushPromises()
+    setText(hand.container, 'name', seed.name)
+    epSetSelect(selectOf(hand.container, 'triggerType'), 'schedule.cron')
+    await flushPromises()
+    epSetSelect(actionTypeAt(hand.container, 0), 'call_connection')
+    await flushPromises()
+    await fillLookup(hand.container)
+
+    const byHand = await save(hand.container, savedH)
+    expect(fromTemplate).toEqual(byHand)
+    expect(JSON.stringify(fromTemplate)).toBe(JSON.stringify(byHand))
+    expect(fromTemplate.enabled).toBe(false)
+    expect(fromTemplate.triggerConfig).toEqual({ cron: '0 * * * *', timezone: 'Asia/Shanghai' })
+    expect(fromTemplate.actions).toEqual([{
+      type: 'call_connection',
+      config: {
+        rowInput: { columns: { code: 'fld_2' }, writeBack: { fld_2: 'itemNo' } },
+        operation: { kind: 'read_source_config', configId: 'cfg_items', workspaceId: 'ws_1' },
+        inputs: { key: '{{row.code}}' },
+      },
+    }])
+  }, TIMEOUT_MS)
+
+  it('定时查询，有数据就通知, once the empty parts are filled, saves the same payload as a rule built by hand', async () => {
+    for (const feature of SCHEDULED_FEATURES) flags[feature] = true
+    useReads([LIST_READ])
+    const seed = buildAutomationTemplateSeed(ruleTemplate('scheduled-read-notify'), false)
+    const message = automationLabel('recipe.scheduledReadNotifyMessage', false)
+    const savedT = vi.fn()
+    const savedH = vi.fn()
+    const t = mountEditor({ seedRule: seed, onSave: savedT })
+    await flushPromises()
+    epSetSelect(q(t.container, '[data-field="callConnectionRead"]'), 'cfg_list')
+    await flushPromises()
+    // the read is chosen, the recipient inside the branch is not: that alone still blocks the save
+    const reasons = () => Array.from(t.container.querySelectorAll('[data-action="save-block-reason"]')).map((el) => el.textContent?.trim())
+    expect(reasons()).toEqual(['A notification inside a branch has no recipient.'])
+    expect((q(t.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+    setText(t.container, 'branchNotificationUserIds', 'user_1')
+    setBranchMessage(t.container, ' ')
+    await flushPromises()
+    expect(reasons()).toEqual(['A notification inside a branch has no message.'])
+    setBranchMessage(t.container, message)
+    await flushPromises()
+    const fromTemplate = await save(t.container, savedT)
+    t.unmount()
+
+    useReads([LIST_READ])
+    const hand = mountEditor({ onSave: savedH })
+    await flushPromises()
+    setText(hand.container, 'name', seed.name)
+    epSetSelect(selectOf(hand.container, 'triggerType'), 'schedule.cron')
+    await flushPromises()
+    epSetSelect(selectOf(hand.container, 'cronPreset'), 'custom')
+    await flushPromises()
+    setText(hand.container, 'cronExpression', '0 8 * * *')
+    epSetSelect(actionTypeAt(hand.container, 0), 'call_connection')
+    await flushPromises()
+    setField(hand.container, 'callConnectionStepKey', 'lookup')
+    await flushPromises()
+    ;(q(hand.container, '[data-action="add-action"]') as HTMLButtonElement).click()
+    await flushPromises()
+    epSetSelect(actionTypeAt(hand.container, 1), 'condition_branch')
+    await flushPromises()
+    ;(q(hand.container, '[data-action="add-branch-condition"]') as HTMLButtonElement).click()
+    await flushPromises()
+    epSetSelect(q(hand.container, '[data-branch-condition-index="0"] [data-condition-field]'), 'steps.lookup.output.count')
+    await flushPromises()
+    epSetSelect(q(hand.container, '[data-branch-condition-index="0"] [data-condition-operator]'), 'greater_than')
+    await flushPromises()
+    setConditionNumber(hand.container, '0')
+    await flushPromises()
+    epSetSelect(q(hand.container, '[data-branch-action-index="0"] .el-select'), 'send_notification')
+    await flushPromises()
+    setBranchMessage(hand.container, message)
+    setText(hand.container, 'branchNotificationUserIds', 'user_1')
+    await flushPromises()
+    epSetSelect(q(hand.container, '[data-field="callConnectionRead"]'), 'cfg_list')
+    await flushPromises()
+
+    const byHand = await save(hand.container, savedH)
+    expect(fromTemplate).toEqual(byHand)
+    expect(JSON.stringify(fromTemplate)).toBe(JSON.stringify(byHand))
+    expect(fromTemplate.enabled).toBeUndefined()
+    expect(fromTemplate.executionMode).toBe('workflow_job_v1')
+    expect(fromTemplate.triggerConfig).toEqual({ cron: '0 8 * * *', timezone: 'Asia/Shanghai' })
+    expect(fromTemplate.actions).toEqual([
+      {
+        type: 'call_connection',
+        config: {
+          stepKey: 'lookup',
+          operation: { kind: 'read_source_config', configId: 'cfg_list', workspaceId: 'ws_1' },
+          inputs: {},
+        },
+      },
+      {
+        type: 'condition_branch',
+        config: {
+          branches: [{
+            key: 'branch_1',
+            conditions: {
+              conjunction: 'AND',
+              conditions: [{ fieldId: 'steps.lookup.output.count', operator: 'greater_than', value: 0 }],
+            },
+            actions: [{ type: 'send_notification', config: { userIds: ['user_1'], message } }],
+          }],
+        },
+      },
+    ])
   }, TIMEOUT_MS)
 })

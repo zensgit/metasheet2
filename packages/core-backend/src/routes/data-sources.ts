@@ -35,6 +35,7 @@ import {
   K3_DESTINATION_MARKER_IMMUTABLE_MESSAGE,
 } from '../data-adapters/k3-destination-write-fence'
 import { DATA_SOURCE_DEFAULT_LIMIT, DATA_SOURCE_MAX_ROWS } from '../data-adapters/BaseAdapter'
+import { changedSettings, SECRET_MASK, settingsWithoutSecrets } from '../data-adapters/connection-secrets'
 
 const logger = new Logger('DataSourcesRouter')
 
@@ -459,11 +460,13 @@ export function isReadOnlySql(raw: string): boolean {
   return /^\s*(select|with|explain|show)\b/i.test(sql)
 }
 
-// Helper to sanitize config for response (remove credentials)
+// Helper to sanitize config for a response or an audit row (remove credentials, also those kept in the connection)
 function sanitizeConfig(config: DataSourceConfig): Omit<DataSourceConfig, 'credentials'> & { hasCredentials: boolean } {
   const { credentials, ...rest } = config
   return {
     ...rest,
+    connection: settingsWithoutSecrets(config.connection ?? {}),
+    ...(config.options ? { options: settingsWithoutSecrets(config.options) } : {}),
     hasCredentials: !!credentials && Object.keys(credentials).length > 0
   }
 }
@@ -848,6 +851,21 @@ export function dataSourcesRouter(): Router {
         })
       }
 
+      // The user and password in an address are shown as ***. They do not go along to another address.
+      const connection = changedSettings(oldConfig.connection, parse.data.connection ?? {})
+      const options = changedSettings(oldConfig.options ?? {}, parse.data.options ?? {})
+      const masked = Object.entries({ connection, options }).flatMap(([part, changed]) =>
+        Object.keys(changed).filter((name) => String(changed[name]).includes(SECRET_MASK)).map((name) => `${part}.${name}`))
+      if (masked.length > 0) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `${masked[0]}: ${SECRET_MASK} stands for a stored credential. Enter the credential itself to change this setting.`
+          }
+        })
+      }
+
       const newConfig: DataSourceConfig = {
         ...oldConfig,
         ...parse.data,
@@ -856,8 +874,8 @@ export function dataSourcesRouter(): Router {
         // database} would otherwise drop encrypt / trustServerCertificate / tlsMinVersion / tlsCiphers
         // / legacyTls / timeouts (weakening cert validation or breaking legacy TLS). Removing a
         // connection key requires an explicit delete, not a partial PUT.
-        connection: { ...oldConfig.connection, ...parse.data.connection },
-        options: { ...oldConfig.options, ...parse.data.options },
+        connection: { ...oldConfig.connection, ...connection },
+        options: { ...oldConfig.options, ...options },
         poolConfig: { ...oldConfig.poolConfig, ...parse.data.poolConfig },
         id // Preserve original ID
       }

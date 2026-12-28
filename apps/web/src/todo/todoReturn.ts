@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { Router } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, type RouteLocationNormalized, type Router } from 'vue-router'
 import { readAuthSessionSignature } from '../composables/authPrincipal'
 import { onTodoSessionChange } from './session'
 import type { TodoDueFilter } from './todoDue'
@@ -33,10 +33,26 @@ function sameSession(snapshot: Snapshot): boolean {
 }
 
 export function installTodoReturn(router: Router): () => void {
-  const stopSession = onTodoSessionChange(clearTrusted)
-  const stopNavigation = router.afterEach((to, from, failure) => {
-    const candidate = pending
+  // Two clicks can share a URL and finish in either order. The router keeps the same
+  // location object from beforeEach to afterEach for each navigation.
+  let latest: { to: RouteLocationNormalized, snapshot: Snapshot | null } | null = null
+  const stopSession = onTodoSessionChange(() => {
+    latest = null
+    clearTrusted()
+  })
+  const stopStart = router.beforeEach((to) => {
+    latest = { to, snapshot: pending }
     pending = null
+  })
+  const stopNavigation = router.afterEach((to, from, failure) => {
+    if (isNavigationFailure(failure, NavigationFailureType.duplicated)) {
+      // Duplicate navigations skip beforeEach, leaving the click unclaimed.
+      pending = null
+      return
+    }
+    if (latest?.to !== to) return
+    const candidate = latest.snapshot
+    latest = null
     if (failure) return
     const toDetail = to.name === 'approval-detail' || to.name === 'task-detail'
     armed = to.name === 'todo-center' && cameFromTodo(from.fullPath) ? hop.value : null
@@ -45,6 +61,7 @@ export function installTodoReturn(router: Router): () => void {
     hop.value = from.name === 'todo-center' && toDetail && clicked ? candidate : null
   })
   return () => {
+    stopStart()
     stopNavigation()
     stopSession()
     clearTrusted()

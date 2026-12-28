@@ -113,7 +113,7 @@ function parseMigrateList(text) {
 function loadSupersededLegacyNames() {
   const providerPath = path.join(REPO_ROOT, 'packages/core-backend/src/db/migration-provider.ts')
   const source = readFileSync(providerPath, 'utf8')
-  const match = source.match(/SUPERSEDED_LEGACY_SQL_MIGRATIONS\s*=\s*\[([\s\S]*?)\]/)
+  const match = stripComments(source).match(/SUPERSEDED_LEGACY_SQL_MIGRATIONS\s*=\s*\[([\s\S]*?)\]/)
   if (!match) return new Set()
   return new Set([...match[1].matchAll(/'([^']+)'/g)].map((it) => it[1]))
 }

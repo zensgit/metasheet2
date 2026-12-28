@@ -167,10 +167,10 @@
     <label v-else-if="field.type === 'boolean'" class="meta-cell-editor__check">
       <input
         type="checkbox"
-        :checked="scalarActive ? !!scalarValue : !!modelValue"
+        :checked="checkboxChecked"
         @change="onBooleanChange($event)"
       />
-      <span>{{ (scalarActive ? scalarValue : modelValue) ? l('cell.yes') : l('cell.no') }}</span>
+      <span>{{ checkboxChecked ? l('cell.yes') : l('cell.no') }}</span>
     </label>
 
     <!-- select -->
@@ -394,6 +394,7 @@ import { linkActionLabel as formatLinkActionLabel } from '../../utils/link-field
 import {
   formatDateOnlyValue,
   formatFieldDisplay,
+  isCheckboxChecked,
   locationAddressValue,
   locationValueFromAddress,
 } from '../../utils/field-display'
@@ -768,6 +769,7 @@ function onDateTimeBlur(e: FocusEvent) {
   onScalarBlur(e)
 }
 const scalarValue = computed(() => scalarBinding.value.value)
+const checkboxChecked = computed(() => isCheckboxChecked(scalarActive.value ? scalarValue.value : props.modelValue))
 
 function commitDateOrChoice(next: string | string[]) {
   const invalidDate = props.field.type === 'date' && typeof next === 'string' && next !== ''

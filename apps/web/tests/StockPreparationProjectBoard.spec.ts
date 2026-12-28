@@ -5,9 +5,7 @@ import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
 // 项目备料页 — THE PAGE, and the four claims it must not get wrong.
 //
-//   B-01 WHO SEES IT. The tab is ABSENT for a read-only operator and for an integration:* holder,
-//        present for the operator tier, and it is the LANDING tab for an operator while a platform
-//        admin keeps today's landing (数据冲突确认).
+//   B-01 An operator and a platform admin start on the project list. Read-only users cannot open it.
 //   B-02 THE HANDOFF BUTTON IS OPTIONAL. A deployment whose handoff route is missing (404), not
 //        wired (501) or unconfigured (`configured:false`) renders NO 通知下一步 control and says so
 //        in 轮到谁 — the page works whether or not that slice has merged.
@@ -82,7 +80,6 @@ import {
   canOpenStockPrepProjectBoard,
   canOpenStockPrepYidaEntries,
   canRunStockPrepProjectSync,
-  landsOnStockPrepProjectBoard,
   STOCK_PREP_OPERATOR_PULL_ACTION_ID,
   STOCK_PREP_OPERATOR_PULL_STEPS,
   STOCK_PREP_PLATFORM_ADMIN_PULL_STEPS,
@@ -257,6 +254,7 @@ interface RouteOptions {
 /** Route the mocked apiFetch by path so a spec can vary one endpoint without restating the others. */
 function routeApi(options: RouteOptions = {}): void {
   h.apiFetch.mockImplementation(async (path: string) => {
+    if (path.includes('/target?') || path.endsWith('/target')) return notFound('STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
     if (path.includes('/operator/projects')) {
       // FAITHFUL TO THE SERVER CONTRACT, and B-11 depends on it: `fillTarget` rides the U2 opt-in,
       // so the un-opted-in read 项目备料页 makes (see the view's `loadDirectory`) carries NO handle at
@@ -874,23 +872,12 @@ describe('项目备料页 — the operator project board', () => {
     }
   })
 
-  // P1-1 / D2=A (2026-09-08). This case is about WHOSE LANDING IS WHOSE, and both halves still say
-  // exactly that — the keys they name moved:
-  //   * the operator lands on 今天要处理 rather than 项目备料. Same component, same pixels: P0 already
-  //     rendered the task home inside the board whenever no project was open, and P1-1 gave that
-  //     page its own rail item. `landsOnStockPrepProjectBoard` — the tier predicate, unchanged — is
-  //     still asserted, because it is still what decides that this actor gets the operator landing.
-  //   * the platform admin no longer keeps 数据冲突确认. That is the D2 ruling itself: landing an admin
-  //     on an empty queue was the documented dead end (设计稿 §2.3 A1). They land on 开始使用 here
-  //     because this file's `routeApi` answers the deployment preflight with `{}`, i.e. not ready —
-  //     and a not-ready (or unreadable) deployment lands on the wizard, never on the health page.
-  it('B-01: an operator LANDS on 项目列表; a platform admin lands where D2 sends them', async () => {
+  it('B-01: operators and platform admins both land on 项目列表', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
     let root = mount(StockPreparationWorkspace)
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
-    expect(landsOnStockPrepProjectBoard({ roles: h.roles, permissions: h.permissions })).toBe(true)
     // ...and 项目备料 joins the rail only once a project is open.
     expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
     remount()
@@ -899,8 +886,7 @@ describe('项目备料页 — the operator project board', () => {
     h.roles = ['admin']
     root = mount(StockPreparationWorkspace)
     await flush()
-    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('getting-started')
-    expect(landsOnStockPrepProjectBoard({ roles: h.roles, permissions: h.permissions })).toBe(false)
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
   })
 
   it('B-01: the pull control follows the SERVER split, and the two vocabularies are byte-mirrored', () => {
@@ -1392,6 +1378,37 @@ describe('项目备料页 — the operator project board', () => {
     expect(stages.mock.calls).toEqual(governed === 'yes' ? [['refresh-queue']] : [])
   })
 
+  // The board answers the same for a sheet it could not read; then the sheet's own count is null.
+  it.each([
+    [0, '这个项目的表里还没有数据', '暂时读不到'],
+    [null, '暂时读不到', '还没有数据'],
+  ])('the rules say that the sheet is empty only when it was counted (%s)', async (rowCount, says, not) => {
+    routeApi({ board: () => notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') })
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue({ ...todoTarget, rowCount }) } })
+    const card = root.querySelector<HTMLElement>(rulesCard)!
+    expect(card.dataset.governed).toBe('unknown')
+    expect(card.textContent).toContain(says)
+    expect(card.textContent).not.toContain(not)
+    // The page says the same, and only offers to pull what is known to be missing.
+    const empty = root.querySelector('[data-testid="stock-prep-project-board-empty"]')!
+    expect(empty.textContent).toContain(rowCount === 0 ? '还没有数据' : '读不到不等于没有')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]') !== null).toBe(rowCount === 0)
+  })
+
+  it('a board that failed for another reason does not also say that there is no data', async () => {
+    routeApi({ board: () => new Response(JSON.stringify({ ok: false, error: { code: 'SOME_FAILURE', message: 'synthetic' } }), { status: 500 }) })
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue({ ...todoTarget, rowCount: 0 }) } })
+    expect(root.querySelector('[data-testid="stock-prep-project-board-error"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-empty"]')).toBeNull()
+  })
+
+  it.each(['OPERATOR_SCOPE_TENANT_REQUIRED', 'TENANT_CONTEXT_REQUIRED', 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'])('an account that may not see the project is not told to pull it (%s)', async (code) => {
+    routeApi({ board: () => new Response(JSON.stringify({ ok: false, error: { code, message: 'refused' } }), { status: 403 }) })
+    const root = await mountBoard()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-error"]')?.textContent).toContain('工厂')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-empty"]')).toBeNull()
+  })
+
   it('asks before unsaved rules are collapsed, or left for the home page, another project or a changed address', async () => {
     routeRules()
     const projectNo = ref(PROJECT_NO)
@@ -1790,6 +1807,36 @@ describe('项目备料页 — the operator project board', () => {
     expect(updateProjectFields).not.toHaveBeenCalled()
   })
 
+  it('keeps an edited project note when leaving is declined and returns home silently after reverting it', async () => {
+    const getProjectFields = vi.fn().mockResolvedValue({
+      status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true },
+    })
+    const select = vi.fn()
+    const root = await mountBoard({
+      projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), getProjectFields }, onSelectProjectNo: select,
+    })
+    const note = '[data-testid="stock-prep-project-fields-note"]'
+    const back = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const input = root.querySelector<HTMLInputElement>(note)!
+      input.value = 'edited draft'
+      input.dispatchEvent(new Event('input'))
+      back.click()
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(select).not.toHaveBeenCalled()
+      expect(root.querySelector<HTMLInputElement>(note)?.value).toBe('edited draft')
+      input.value = 'saved'
+      input.dispatchEvent(new Event('input'))
+      back.click()
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(select).toHaveBeenCalledWith('')
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    } finally { confirm.mockRestore() }
+  })
+
   it('opens the rules on this page without dropping unsaved project fields', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
     const state = { status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true } }
@@ -1976,12 +2023,149 @@ describe('项目备料页 — the operator project board', () => {
     ).not.toBeNull()
   })
 
+  it('while the background pull runs the board says so and offers no second pull; when it breaks off it reads the project again', async () => {
+    let boardReads = 0
+    h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/operator/projects')) return ok(directoryPayload())
+      if (path.includes('/board')) { boardReads += 1; return ok(boardPayload({ pendingDecisionCount: 0 })) }
+      if (path.includes('/handoff')) return new Response('', { status: 404 })
+      return ok({})
+    })
+    let breakOff: (error: Error) => void = () => {}
+    const root = await mountBoard({
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} }),
+      }),
+      largeBomApi: { ...largeBomApiDouble(), runApplyChunk: vi.fn(() => new Promise((_resolve, reject) => { breakOff = reject })) },
+      largeBomPollWait: async () => {},
+    })
+    await runPullPanel(root)
+    const text = (id: string) => root.querySelector(`[data-testid="stock-prep-project-board-${id}"]`)?.textContent?.trim()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('applying')
+    expect(text('posture')).toBe('正在跑')
+    expect(text('next-step')).toContain('写完之前请不要关闭、刷新或离开这一页')
+    expect(text('next-step-action')).toBeUndefined()
+    const before = boardReads
+    breakOff(new Error('synthetic network failure'))
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('failed')
+    expect(boardReads).toBeGreaterThan(before)
+    expect(text('posture')).not.toBe('正在跑')
+  })
+
+  it('the button of the next step pulls the project on screen, not the number typed into the box, and is away while another project is written', async () => {
+    h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/target?') || path.endsWith('/target')) return notFound('STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
+      if (path.includes('/operator/projects')) return ok(directoryPayload())
+      if (path.includes('/board')) return ok(boardPayload({ pendingDecisionCount: 0, pulledRowCount: 0, activePulledRowCount: 0 }))
+      if (path.includes('/handoff')) return new Response('', { status: 404 })
+      return ok({})
+    })
+    const dryRun = vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} })
+    let finish: (value: unknown) => void = () => {}
+    const root = await mountBoard({
+      syncApi: syncApiDouble({ dryRun }),
+      largeBomApi: { ...largeBomApiDouble(), runApplyChunk: vi.fn(() => new Promise((resolve) => { finish = resolve })) },
+      largeBomPollWait: async () => {},
+    })
+    const action = () => root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]') as HTMLButtonElement | null
+    expect(action()?.textContent).toContain('拉取')
+    await runPullPanel(root, 'PRJ-OTHER')
+    expect(action(), 'pressing it would cut the write of PRJ-OTHER off').toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-writing"]')?.textContent).toContain('项目「PRJ-OTHER」还在这一页后台拉取')
+    finish({ jobId: 'apply_1', status: 'succeeded', counts: { created: 620, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 0 } })
+    await flush()
+    const box = root.querySelector('[data-testid="stock-prep-project-sync-project-no"]') as HTMLInputElement
+    expect(box.value).toBe('PRJ-OTHER')
+    box.value = ''
+    box.dispatchEvent(new Event('input'))
+    await flush()
+    action()!.click()
+    await flush()
+    expect(dryRun.mock.calls.map(([projectNo]) => projectNo), 'also with an emptied box').toEqual(['PRJ-OTHER', PROJECT_NO])
+  })
+
+  it('a background pull started for another project does not put this board in the running state', async () => {
+    const root = await mountBoard({
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} }),
+      }),
+      largeBomApi: { ...largeBomApiDouble(), runApplyChunk: vi.fn(() => new Promise(() => {})) },
+      largeBomPollWait: async () => {},
+    })
+    await runPullPanel(root, 'PRJ-OTHER')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('applying')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()).toBe('可以导出')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')?.getAttribute('data-next-step')).toBe('clear')
+  })
+
+  it('says nothing about data before the board has answered', async () => {
+    const routed = h.apiFetch.getMockImplementation()!
+    let answer = (): void => {}
+    h.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.includes('/operator/projects')) await new Promise<void>((done) => { answer = done })
+      return path.includes('/board') ? notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') : routed(path, init)
+    })
+    const root = await mountBoard()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-empty"]')).toBeNull()
+    answer()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-empty"]')?.textContent).toContain('还没有数据')
+  })
+
+  it.each([0, null])('while the first pull is being written in the background, nothing on the page says that there is no data, or to pull or reload (sheet count %s)', async (rowCount) => {
+    routeApi({ board: () => notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') })
+    const root = await mountBoard({
+      projectTargetApi: { get: vi.fn().mockResolvedValue({ ...todoTarget, rowCount }) },
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} }),
+      }),
+      largeBomApi: { ...largeBomApiDouble(), runApplyChunk: vi.fn(() => new Promise(() => {})) },
+      largeBomPollWait: async () => {},
+    })
+    const says = () => root.querySelector(rulesCard)?.textContent
+    expect(says()).toContain(rowCount === 0 ? '这个项目的表里还没有数据' : '暂时读不到')
+    await runPullPanel(root)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')?.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('applying')
+    expect(says()).not.toContain('还没有数据')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-empty"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-error"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')?.getAttribute('data-next-step')).toBe('running')
+  })
+
+  it('a held pull of another project opens the queue on that project, not on the one that is open', async () => {
+    const onNavigateStage = vi.fn()
+    const root = await mountBoard({
+      onNavigateStage,
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok_abc', counts: { add: 4, update: 0, skip: 0, inactive: 0, manual_confirm: 5 }, evidence: {} }),
+        reconcile: vi.fn().mockResolvedValue({ counts: { created: 2, existing: 0, pending: 2 } }),
+      }),
+    })
+    await runPullPanel(root, 'PRJ-OTHER')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent, 'what the run itself found is said').toContain('等您拿主意 2 件')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-open-queue"]')!.click()
+    expect(onNavigateStage).toHaveBeenCalledWith('confirmation-queue', 'PRJ-OTHER')
+  })
+
   // ---- B-14: THE EMPTY STATE POINTS AT THE FIX, WHICH IS DIRECTLY BELOW IT --------------------
   //
   // The board reused the DIRECTORY's three-way empty state, which was written for the confirmation
   // queue — a page with no pull button, where 「请管理员先把项目同步进来」 is genuinely the next
   // step. Here it is a dead end pointing away from the answer: 从PLM拉取数据 renders six inches
   // below, and this operator may press it.
+
+  it('uses a known ledger count on an empty board and opens the project queue', async () => {
+    routeApi({ board: notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND'),
+      directory: { projects: [{ projectNo: PROJECT_NO, pendingDecisionCount: 2, openRefreshHoldCount: 0 }] } })
+    const onNavigateStage = vi.fn()
+    const root = await mountBoard({ onNavigateStage })
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')?.textContent).toContain('有 2 件')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-next-step-action"]')!.click()
+    expect(onNavigateStage).toHaveBeenCalledWith('confirmation-queue', PROJECT_NO)
+  })
 
   it('B-14: a 404 tells the operator to pull it in, and names the control below', async () => {
     routeApi({ board: notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') })
@@ -2025,7 +2209,7 @@ describe('项目备料页 — the operator project board', () => {
     const root = await mountBoard()
     const banner = root.querySelector('[data-testid="stock-prep-project-board-error"]') as HTMLElement
     expect(banner).not.toBeNull()
-    expect(banner.textContent).toContain('不属于任何一家工厂')
+    expect(banner.textContent).toContain('没有确定是哪家工厂')
     expect(banner.textContent, 'retrying is precisely what will not help').toContain('再试也一样')
     expect(banner.textContent, 'the read generic must not answer this').not.toContain('请稍后再试一次')
     expect(banner.textContent, 'and this page writes nothing').not.toContain('没有保存成功')
@@ -3104,6 +3288,20 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-empty-state="directory_unavailable"]')).not.toBeNull()
   })
 
+  it.each([
+    ['OPERATOR_SCOPE_TENANT_REQUIRED', '这次登录没有确定是哪家工厂', '项目清单暂时读不到'],
+    ['OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED', '系统没能确认这个账号属于这家工厂', '项目清单暂时读不到'],
+    ['SOME_FAILURE', '这不影响您用项目号直接打开', '工厂'],
+  ])('the home page says why there is no list: the account itself is refused, or only this read failed (%s)', async (code, says, not) => {
+    h.apiFetch.mockImplementation(async (path: string) => path.includes('/operator/projects')
+      ? new Response(JSON.stringify({ ok: false, error: { code, message: 'refused' } }), { status: 403 })
+      : path.includes('/target') ? notFound('STOCK_PREPARATION_PROJECT_SHEETS_DISABLED') : ok({}))
+    const root = await mountBoard({ projectNo: '' })
+    const empty = root.querySelector('[data-empty-state="directory_unavailable"]')
+    expect(empty?.textContent).toContain(says)
+    expect(empty?.textContent).not.toContain(not)
+  })
+
   it('does not follow a stale board read with a handoff request in a different login', async () => {
     const old = localStorage.getItem('auth_token')
     try {
@@ -3268,10 +3466,10 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   it.each([
-    { name: 'a cancelled write after creating the sheet', created: true, blocked: false, rereads: 1 },
-    { name: 'a blocked preview after creating the sheet', created: true, blocked: true, rereads: 1 },
-    { name: 'a cancelled write on an existing sheet', created: false, blocked: false, rereads: 0 },
-  ])('re-reads the home list only when the run changed it: $name', async ({ created, blocked, rereads }) => {
+    { name: 'a cancelled write after creating the sheet', created: true, blocked: false },
+    { name: 'a blocked preview after creating the sheet', created: true, blocked: true },
+    { name: 'a cancelled write on an existing sheet', created: false, blocked: false },
+  ])('re-reads the home list once, because it lists how the last pull ended: $name', async ({ created, blocked }) => {
     const newProject = 'SYN-NEW-1'
     let exists = !created
     const state = () => (exists ? todoTarget : { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
@@ -3307,8 +3505,8 @@ describe('项目备料页 — the operator project board', () => {
     expect(syncApi.apply).not.toHaveBeenCalled()
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
     expect(root.textContent).toContain(created ? '项目表已建立' : '已取消本次写入')
-    expect(listReads() - before.list).toBe(rereads)
-    expect(directoryReads() - before.directory).toBe(rereads)
+    expect(listReads() - before.list).toBe(1)
+    expect(directoryReads() - before.directory).toBe(1)
   })
 
   /** Pull a project that has no sheet yet from the home page, answering its write question when there is one. */
@@ -3388,6 +3586,8 @@ describe('项目备料页 — the operator project board', () => {
     { error: new TypeError('synthetic connection reset'), says: '没能读到这个项目的备料表状态,这次没有拉取,什么都没有改动。' },
     { error: new StockPreparationProjectTargetCallError(500, 'GET', { code: 'SOME_FAILURE' }),
       says: '没能读到这个项目的备料表状态,这次没有拉取,什么都没有改动。请再试一次;一直这样就把报错代码给管理员。 (SOME_FAILURE)' },
+    { error: new StockPreparationProjectTargetCallError(403, 'GET', { code: 'OPERATOR_SCOPE_TENANT_REQUIRED' }),
+      says: '这次登录没有确定是哪家工厂,所以看不到具体项目的数据。这不是故障,再试也一样。页面顶部可以选组织的,请先选好;没有得选,就用您工厂发的账号重新登录。如果这就是工厂发给您的账号,请管理员给它指定所属组织。' },
   ])('a sheet state that could not be read: the home page asks for the error code only when it shows one ($error.message)', async ({ error, says }) => {
     expect((await firstHomePull({ probe: async () => { throw error } })).error).toBe(says)
   })
@@ -3528,7 +3728,7 @@ describe('项目备料页 — the operator project board', () => {
   // it in place instead of asking the shell for another tab. The count and the sentence are the P0
   // assertions, unchanged.
   it('P0-3/P1-2: names the real count when decisions are pending, and the press opens 面板 2 IN PLACE — no tab switch', async () => {
-    routeApi({ board: ok(boardPayload({ pendingDecisionCount: 3 })) })
+    routeApi({ board: ok(boardPayload({ pendingDecisionCount: 3, pulledRowCount: 0, activePulledRowCount: 0 })) })
     const navigateStageSpy = vi.fn()
     const root = await mountBoard({ onNavigateStage: navigateStageSpy })
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
@@ -3612,7 +3812,7 @@ describe('项目备料页 — the operator project board', () => {
     // this pass — this pins it stays there rather than re-derives it).
     expect(box.textContent).toContain('整个项目在补齐前一行都写不进去')
     // I-4's NEW bottom closure line (线框 D ③): no "mark done" button exists, and the card says so.
-    expect(box.textContent).toContain('回到上面点「同步一次」')
+    expect(box.textContent).toContain('回到上面点「从PLM拉取数据」')
     expect(box.textContent).toContain('不用在这里标记完成')
     // I-20: the summary's own tooltip — what the COUNT means.
     const summary = box.querySelector('summary') as HTMLElement
@@ -3726,6 +3926,7 @@ describe('项目备料页 — the operator project board', () => {
    *  disagree for a moment — the operator has just confirmed the last row — and the page must notice. */
   function routeApiWithConfirmPanel(state: ConfirmPanelState): void {
     h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/target?') || path.endsWith('/target')) return notFound('STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
       if (path.includes('/operator/projects')) {
         const directory = directoryPayload() as Record<string, unknown>
         if (state.ledgerReady === false) directory.ledgerReady = false
@@ -3772,7 +3973,7 @@ describe('项目备料页 — the operator project board', () => {
     // I-3: the collapsed panel explains itself AND names the step the design says is missed most often.
     const note = root.querySelector('[data-testid="stock-prep-project-board-confirm-note"]') as HTMLElement
     expect(note, '线框 C draws this sentence in BOTH states').not.toBeNull()
-    expect(note.textContent).toContain('同步一次')
+    expect(note.textContent).toContain('回到上面点「从PLM拉取数据」')
     expect(
       root.querySelector('[data-testid="stock-prep-confirmation-queue"]'),
       'nothing composed until the operator asks',
@@ -3859,6 +4060,86 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
   })
 
+  /** The sheet state answers until `hold`; from then on every read stays open. */
+  function holdableSheet() {
+    const sheet = { status: 'active', sheetId: SHEET_ID, viewId: VIEW_ID, lastPullOutcome: 'applied', lastPullCode: null, may: { create: false, archive: false, restore: false } }
+    const control = { hold: false }
+    const get = vi.fn(() => control.hold ? new Promise(() => {}) : Promise.resolve(sheet))
+    return { control, get, api: { get, create: vi.fn(), list: vi.fn().mockResolvedValue({ count: 0, limit: 200, items: [] }) } }
+  }
+
+  it('a refresh shows the new counts and the new sheet state together, never one beside the old other', async () => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const sheet = { status: 'active', sheetId: SHEET_ID, viewId: VIEW_ID, lastPullOutcome: 'applied', lastPullCode: null as string | null, may: { create: false, archive: false, restore: false } }
+    let answer: (() => void) | null = null
+    let hold = false
+    const get = vi.fn(() => new Promise((resolve) => {
+      if (hold) answer = () => resolve({ ...sheet })
+      else resolve({ ...sheet })
+    }))
+    const root = await mountBoard({ projectTargetApi: { get, create: vi.fn(), list: vi.fn().mockResolvedValue({ count: 0, limit: 200, items: [] }) } })
+    const word = () => root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()
+    const before = word()
+    expect(before).toContain('2')
+    toggleConfirmPanel(root)
+    await flush()
+
+    // A colleague decided both rows, and that write broke off. The counts answer before the sheet state.
+    hold = true
+    state.byStatus = { confirmed: 2, pending: 0 }
+    state.boardPending = 0
+    ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
+    await flush()
+    expect(answer, 'the sheet state is asked for again').not.toBeNull()
+    expect(word(), 'neither 可以导出 nor an unknown state meanwhile').toBe(before)
+    Object.assign(sheet, { lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' })
+    answer!()
+    await flush()
+    expect(word()).toBe('上次没有写完')
+  })
+
+  it('leaving during a refresh does not lock the buttons of the next project', async () => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const { control, api } = holdableSheet()
+    const root = await mountBoard({ projectTargetApi: api })
+    toggleConfirmPanel(root)
+    await flush()
+    const switchProject = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!
+    control.hold = true
+    Object.assign(state, { boardPending: 0, byStatus: { confirmed: 2, pending: 0 } })
+    ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
+    await flush()
+    expect(switchProject().disabled, 'the refresh waits for the sheet state').toBe(true)
+    ;(root.querySelector('[data-testid="stock-prep-project-board-back-home"]') as HTMLButtonElement).click()
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-card-open"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-title"]')).not.toBeNull()
+    expect(switchProject().disabled).toBe(false)
+  })
+
+  it('after a pull the earlier sheet state proves nothing, so the page waits for the new one', async () => {
+    const { control, api } = holdableSheet()
+    const root = await mountBoard({
+      projectTargetApi: api,
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} }),
+      }),
+      largeBomApi: largeBomApiDouble({ onApplied: () => { control.hold = true } }),
+      largeBomPollWait: async () => {},
+    })
+    const word = () => root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()
+    expect(word()).toBe('可以导出')
+    await runPullPanel(root)
+    // The project has its own sheet, so the panel asks before it pulls again.
+    ;(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt-confirm"]') as HTMLButtonElement).click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('done')
+    expect(word()).toBe('看不到进度')
+  })
+
   it('P1-2 (线框 D ④): 回到上面再同步一次 scrolls up AND runs the sync — it never navigates away', async () => {
     const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 2, pending: 0 } }
     routeApiWithConfirmPanel(state)
@@ -3891,6 +4172,34 @@ describe('项目备料页 — the operator project board', () => {
     expect(navigateStageSpy, 'never asked the shell to switch tabs — the panel already IS 上面').not.toHaveBeenCalled()
   })
 
+  it('shows the decisions just queued by a held pull even while the board still reports zero', async () => {
+    routeApiWithConfirmPanel({ boardPending: 0, byStatus: { confirmed: 0, pending: 2 } })
+    const syncApi = syncApiDouble({
+      dryRun: vi.fn().mockResolvedValue({ status: 'manual_confirm_required', canApply: true, counts: { manual_confirm: 2 } }),
+      reconcile: vi.fn().mockResolvedValue({ counts: { pending: 2 } }),
+    })
+    const root = await mountBoard({ syncApi })
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-run"]')!.click()
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')?.textContent).toContain('有 2 件'))
+  })
+
+  it.each([[1, 'resync'], [0, 'clear']])('P1-2 (§4.2 rule 4): after a held run with %s row(s) waiting there, a count that drops to zero reads as %s', async (waiting, step) => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const syncApi = syncApiDouble({
+      dryRun: vi.fn().mockResolvedValue({ status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok', counts: { manual_confirm: 1 } }),
+      // The run's own reconcile closed the old rows; what is held now is of a kind that page does not take, or one row waits.
+      reconcile: vi.fn().mockResolvedValue({ counts: { pending: waiting, confirmed: 0 }, evidence: { outOfScopeManualConfirm: waiting ? {} : { lineage_mismatch: 1 } } }),
+    })
+    const root = await mountBoard({ syncApi })
+    state.boardPending = 0 // what the board reads after the run
+    ;(root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.getAttribute('data-verdict')).toBe('held'))
+    await flush()
+    const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
+    expect(bar.getAttribute('data-next-step')).toBe(step)
+  })
+
   it('P1-2 (R-11): 面板 2 carries no control whose click goes nowhere, and no second way to change project', async () => {
     // The account that would see the most: platform-admin capabilities on top of the operator tier.
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'integration:admin']
@@ -3915,7 +4224,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelectorAll('[data-testid="stock-prep-project-board-export"]').length).toBe(1)
   })
 
-  it('P1-2: 去装:开始使用 inside 面板 2 still reaches 开始使用 — the host forwards navigate-stage', async () => {
+  it('P1-2: the host forwards navigate-stage from the 去「部署」 button in 面板 2', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:admin']
     routeApiWithConfirmPanel({ boardPending: 2, byStatus: {}, ledgerReady: false })
     const navigateStageSpy = vi.fn()
@@ -3931,7 +4240,7 @@ describe('项目备料页 — the operator project board', () => {
     await flush()
     // NOT a dead button: unlike the two admin-action emitters (absent above), this one rides the
     // `navigate-stage` this host already emits to the shell, and it is re-emitted verbatim.
-    // P1-1 renamed the destination — 开始使用 is a rail item of its own now and the install page
+    // P1-1 renamed the destination — 「部署」 is a rail item of its own now and the install page
     // no longer renders the wizard — so the stage name that reaches the shell moved with it. The
     // forwarding this case exists to pin (host re-emits the child's event unchanged) is unaffected.
     expect(navigateStageSpy).toHaveBeenCalledWith('getting-started')

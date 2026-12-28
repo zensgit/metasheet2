@@ -910,6 +910,11 @@ const candidateChoices = reactive<Record<string, StockPrepChangePlanCandidateCho
 const conclusion = ref('')
 const notes = ref('')
 const reviewTypedNo = ref('')
+// Only decisions that can be submitted, excluding filters, previews and identity checks.
+const hasDecisionDraft = computed(() => Boolean(conclusion.value || notes.value.trim() || dispatchChoice.value)
+  || reductionKeep.value || reductionAmounts.value.some(amount => amount.trim())
+  || Object.values(candidateChoices).some(choice => choice.note?.trim()))
+defineExpose({ hasDecisionDraft })
 const proposalSeen = reactive(new Map<number, string[]>())
 let readingKey: string | null = null
 let readingSheet: string | null = null
@@ -2294,7 +2299,7 @@ onBeforeUnmount(() => {
   border-radius: 5px; background: var(--ms-bg-card); padding: 5px 10px;
 }
 .sp-plan > .sp-plan__head { justify-content: space-between; }
-.sp-plan .sp-plan__title { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 20px; line-height: 1.35; }
+.sp-plan .sp-plan__title { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: var(--ms-font-size-section-title); line-height: 1.35; }
 .sp-plan__caption { margin: 4px 0 0; color: var(--ms-text-2); font-size: 13px; }
 .sp-plan__choices { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .sp-plan__choices .sp-plan__choice, .sp-plan__choices :deep(.sp-refresh__inline-keep) {
@@ -2345,7 +2350,6 @@ onBeforeUnmount(() => {
   .sp-plan__comparison thead th:nth-child(1) { width: 23%; }
   .sp-plan__comparison thead th:nth-child(2) { width: 30%; }
   .sp-plan__comparison thead th:nth-child(3) { width: 30%; }
-  .sp-plan__comparison .record-title, .sp-plan__comparison .record-value { font-size: 16px; }
 }
 .sp-plan__comparison .sp-plan__table :is(th, td) {
   padding: 9px 12px; border: 0; border-bottom: 1px solid var(--ms-border-1); overflow-wrap: anywhere;
@@ -2431,7 +2435,7 @@ onBeforeUnmount(() => {
 
 .sp-plan__table {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .sp-plan__table th,
@@ -2499,7 +2503,7 @@ onBeforeUnmount(() => {
 
 .sp-plan__current { container: sp-current / inline-size; min-width: 0; overflow-wrap: anywhere; }
 .sp-plan__current :is(.sp-plan__conclusion, .sp-plan__typed input) { min-width: 0; }
-.sp-plan__current .sp-plan__table { width: 100%; line-height: 1.6; font-size: 13px; }
+.sp-plan__current .sp-plan__table { width: 100%; line-height: 1.6; }
 .sp-plan__current .sp-plan__table :is(th, td) { padding: 7px 9px; border-color: var(--ms-border-1, #dce4ee); }
 .sp-plan__current .sp-plan__table th { background: var(--ms-bg-page, #f6f8fb); }
 .sp-plan__current .sp-plan__table td:nth-child(6) { font-weight: 600; }

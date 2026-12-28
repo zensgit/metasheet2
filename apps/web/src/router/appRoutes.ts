@@ -219,7 +219,7 @@ export const appRoutes: RouteRecordRaw[] = [
     // integration:write, and this comment names them rather than claiming they do not exist:
     //   * a bookmark / printed runbook on '/data-sources' now meets the workbench guard and is
     //     bounced to the home path instead of rendering the page;
-    //   * 备料向导①'s link is exactly that case — 交付指南 lists 「开始使用」 as a surface a
+    //   * 备料向导①'s link is exactly that case — 交付指南 lists 「部署」 as a surface a
     //     `stock-prep:admin` holder sees (customer-delivery-guide-20260904.md 的可见项表格; the
     //     harness's `stockadmin` actor holds stock-prep:admin and nothing else), and that holder
     //     has no integration:write. StockPreparationGettingStarted.vue therefore renders that
@@ -286,6 +286,12 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Notification Settings', titleZh: '通知设置', requiresAuth: true }
   },
   {
+    path: '/employee-directory',
+    name: 'employee-directory',
+    component: () => import('../views/EmployeeDirectoryView.vue'),
+    meta: { title: 'Employee Directory', titleZh: '内部通讯录', requiresAuth: true },
+  },
+  {
     path: '/admin/users',
     name: 'user-management',
     component: () => import('../views/UserManagementView.vue'),
@@ -306,7 +312,7 @@ export const appRoutes: RouteRecordRaw[] = [
   {
     path: '/admin/directory',
     name: AppRouteNames.DIRECTORY_MANAGEMENT,
-    component: () => import('../views/DirectoryManagementView.vue'),
+    component: () => import('../components/directory/SessionBoundDirectory.vue'),
     meta: { title: 'Directory Management', titleZh: '目录同步', requiresAuth: true, requiresAdmin: true }
   },
   {
@@ -415,6 +421,7 @@ export const appRoutes: RouteRecordRaw[] = [
     path: '/todo',
     name: 'todo-center',
     component: () => import('../todo/views/TodoCenterView.vue'),
+    props: to => ({ dueLink: typeof to.query.due === 'string' ? to.query.due : undefined }),
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
   },
   {

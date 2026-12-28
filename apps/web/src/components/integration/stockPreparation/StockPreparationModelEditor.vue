@@ -89,6 +89,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { AssistantModel, AssistantModelAdmin, AssistantModelProfile } from '../../../multitable/api/assistantModelCenter'
@@ -121,6 +122,9 @@ const history = ref(props.model?.custom?.history ?? false)
 const results = ref(props.model?.custom?.results ?? false)
 const details = ref(props.model?.custom?.details ?? false)
 const authorized = ref(false)
+const inputs = [label, modelId, baseUrl, timeout, chat, quick, history, results, details]
+const initial = inputs.map(input => input.value)
+useWorkbenchDraft(() => !!secret.value?.value || inputs.some((input, i) => input.value !== initial[i]))
 const host = computed(() => {
   try { return new URL(baseUrl.value.trim()).host } catch { return '' }
 })

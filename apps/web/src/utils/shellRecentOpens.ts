@@ -19,7 +19,7 @@
  *
  * What is recorded (see `resolveShellRecentOpenFromRoute`): platform apps, multitable bases and
  * the plugin pages of the 更多 menu. Entries that are always on the bar (考勤, 审批中心, 待办中心,
- * 任务, 流程, 备料工作台, the 多维表 list page) are not: their routes are not in the allowlist.
+ * 任务, 流程, 备料工作台) are recorded for mobile only. The 多维表 list page is not in the allowlist.
  *
  * Dependency-light on purpose: App.vue imports this, and most shell specs replace `useAuth` and
  * `vue-router` with small stubs. The user id comes from `authPrincipal.ts`, which nothing stubs.
@@ -38,7 +38,7 @@ export interface ShellRecentOpen {
   viewId?: string
 }
 
-/** How many entries are kept per person. The menu shows the first `SHELL_RECENT_MENU_LIMIT`. */
+/** How many entries are kept per person per category. The desktop menu shows the first `SHELL_RECENT_MENU_LIMIT`. */
 export const SHELL_RECENT_STORE_LIMIT = 20
 export const SHELL_RECENT_MENU_LIMIT = 8
 
@@ -107,21 +107,28 @@ function entryKey(entry: Pick<ShellRecentOpen, 'kind' | 'id'>): string {
   return `${entry.kind}\u0000${entry.id}`
 }
 
-/** Newest first, one entry per kind+id (the newest), at most the store limit. */
+/** Newest first, one entry per kind+id (the newest), at most the store limit per category. */
 function normalizeEntries(entries: readonly unknown[]): ShellRecentOpen[] {
   const valid = entries
     .map(sanitizeEntry)
     .filter((entry): entry is ShellRecentOpen => entry !== null)
     .sort((left, right) => Date.parse(right.openedAt) - Date.parse(left.openedAt))
   const seen = new Set<string>()
+  const counts = { app: 0, base: 0 }
   const unique: ShellRecentOpen[] = []
   for (const entry of valid) {
     const key = entryKey(entry)
     if (seen.has(key)) continue
+    // The six mobile-only pages must not displace desktop entries.
+    if (entry.kind !== 'page' || !isMobileRecentPage(entry.id)) {
+      const group = entry.kind === 'base' ? 'base' : 'app'
+      if (counts[group] >= SHELL_RECENT_STORE_LIMIT) continue
+      counts[group] += 1
+    }
     seen.add(key)
     unique.push(entry)
   }
-  return unique.slice(0, SHELL_RECENT_STORE_LIMIT)
+  return unique
 }
 
 /** The current user's list, newest first. Empty when no user is known. */
@@ -169,10 +176,19 @@ export function recordShellRecentOpen(
 // the router (the workbench's base opens), so a focused shell records nothing from either source.
 let recordingAllowed: () => boolean = () => true
 
+// Switching bases in the workbench can leave the URL unchanged.
+let currentBase: { id: string; userId: string } | undefined
+
+export function currentShellRecentBaseId(): string | undefined {
+  return currentBase?.userId === readShellRecentUserId() ? currentBase.id : undefined
+}
+
 /** A base was opened (the workbench has resolved which base it is showing). */
 export function recordShellRecentBaseOpen(baseId: string, sheetId: string, viewId: string): void {
   try {
     if (!recordingAllowed()) return
+    const userId = readShellRecentUserId()
+    if (userId) currentBase = { id: baseId, userId }
     recordShellRecentOpen({ kind: 'base', id: baseId, sheetId, viewId })
   } catch {
     // Recording is best-effort and must never disturb the workbench.
@@ -199,6 +215,30 @@ export function shellRecentPageIdFromPluginPath(path: string): string | null {
 export const SHELL_RECENT_PLM_PAGE_ID = 'plm'
 export const SHELL_RECENT_DATA_FACTORY_PAGE_ID = 'data-factory'
 
+const mobilePageByRoute = new Map([
+  ['attendance', 'attendance'],
+  ['attendance-admin-group-schedule', 'attendance'],
+  ['attendance-admin-group-calendar', 'attendance'],
+  ['attendance-admin-group-rules', 'attendance'],
+  ['integration-stock-preparation', 'stock-prep'],
+  ['todo-center', 'todo'],
+  ['approval-list', 'approvals'],
+  ['approval-create', 'approvals'],
+  ['approval-detail', 'approvals'],
+  ['approval-attendance', 'approvals'],
+  ['tasks', 'tasks'],
+  ['tasks-settings', 'tasks'],
+  ['task-detail', 'tasks'],
+  ['task-list-detail', 'tasks'],
+  ['workflow-list', 'workflows'],
+  ['workflow-designer', 'workflows'],
+])
+const mobilePageIds = new Set(mobilePageByRoute.values())
+
+export function isMobileRecentPage(id: string): boolean {
+  return mobilePageIds.has(id)
+}
+
 type RouteLike = {
   name?: unknown
   path?: unknown
@@ -213,13 +253,15 @@ function firstParam(value: unknown): string {
 /**
  * Which recent entry a navigation to `to` is, or null when the destination is not recorded.
  *
- * An ALLOWLIST of route names. Anything not named here is not recorded: the entries that are
- * always on the bar, the 多维表 list page, admin pages, the apps catalog page itself. Bases are
+ * An ALLOWLIST of route names. Anything not named here is not recorded: this includes the
+ * 多维表 list page, admin pages, the apps catalog page itself. Bases are
  * not recorded from the route at all: a sheet link does not always carry its base, so a base is
  * recorded by the multitable workbench once it has resolved which base it shows.
  */
 export function resolveShellRecentOpenFromRoute(to: RouteLike): { kind: ShellRecentKind; id: string } | null {
   const name = typeof to.name === 'string' ? to.name : ''
+  const page = mobilePageByRoute.get(name)
+  if (page) return { kind: 'page', id: page }
   const params = to.params ?? {}
   switch (name) {
     case 'platform-app-shell': {
@@ -253,8 +295,9 @@ type RouterLike = {
  */
 export function installShellRecentRecorder(router: RouterLike, shouldRecord: () => boolean = () => true): void {
   recordingAllowed = shouldRecord
-  router.afterEach((to, _from, failure) => {
+  router.afterEach((to, from, failure) => {
     if (failure) return
+    if (to.name !== 'multitable' || to.path !== from.path) currentBase = undefined
     try {
       if (!shouldRecord()) return
       const open = resolveShellRecentOpenFromRoute(to)

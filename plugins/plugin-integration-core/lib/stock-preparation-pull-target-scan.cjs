@@ -147,7 +147,12 @@ function createPullTargetScanCache({
 } = {}) {
   const entries = new Map()
   return {
-    async resolve(key, run) {
+    forgetSheet(sheetId) {
+      for (const [key, entry] of entries) {
+        if (entry.sheetId === sheetId) entries.delete(key)
+      }
+    },
+    async resolve(key, run, sheetId) {
       if (!(ttlMs > 0)) return run()
       const nowMs = now()
       const hit = entries.get(key)
@@ -161,10 +166,11 @@ function createPullTargetScanCache({
         entries.delete(oldest.value)
       }
       const promise = run()
-      entries.set(key, { expiresAt: nowMs + ttlMs, promise })
+      entries.set(key, { expiresAt: nowMs + ttlMs, promise, sheetId })
+      const forget = () => { if (entries.get(key)?.promise === promise) entries.delete(key) }
       promise.then(
-        (result) => { if (!result || result.failed === true) entries.delete(key) },
-        () => { entries.delete(key) },
+        (result) => { if (!result || result.failed === true) forget() },
+        forget,
       )
       return promise
     },
@@ -536,7 +542,7 @@ async function scanPullTargetProjects(recordsApi, ownSheet, boundTarget, narrowi
   if (!cache || typeof cache.resolve !== 'function') return run()
   // The key is the (proved-own) sheet, the read, and the bindings it was read through — a rebound
   // target is a different read and must not be answered from the old one's window.
-  return cache.resolve(JSON.stringify([ownSheet.sheetId, narrowTo, bindings]), run)
+  return cache.resolve(JSON.stringify([ownSheet.sheetId, narrowTo, bindings]), run, ownSheet.sheetId)
 }
 
 async function runPullTargetScan(recordsApi, ownSheet, bindings, narrowTo) {

@@ -248,6 +248,7 @@ function expectedBomRelations(s: { objectId: string; plugin: string | null }) {
     componentNameFieldId: phys(s.objectId, 'componentName'),
     componentSpecFieldId: phys(s.objectId, 'componentSpec'),
     totalQuantityFieldId: phys(s.objectId, 'totalQuantity'),
+    projectNoFieldId: phys(s.objectId, 'projectNo'),
   }
 }
 /** Verify both reader capabilities separately from the older response hashes. */

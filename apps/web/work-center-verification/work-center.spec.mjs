@@ -2,6 +2,7 @@ import { expect } from '@playwright/test'
 import { test } from './fixture.mjs'
 
 const menu = (page) => page.locator('[data-shell-nav-menu-trigger="work-center"]')
+const burger = (page) => page.locator('.nav-burger')
 
 for (const width of [1360, 390]) {
   test(`keeps personal reminders separate at width ${width}`, async ({ page, openWork }, testInfo) => {
@@ -9,7 +10,13 @@ for (const width of [1360, 390]) {
     await openWork()
     await expect(page.getByTestId('todo-center-item')).toHaveCount(8)
     await expect(page.getByTestId('todo-center-item-view-only')).toHaveCount(1)
-    await expect(page.getByTestId('nav-work-center')).toHaveAttribute('href', '/todo')
+    const inbox = page.getByTestId(width > 768 ? 'nav-work-center' : 'nav-mobile-todo')
+    await expect(inbox).toHaveAttribute('href', '/todo')
+    if (width <= 768) {
+      await expect(inbox.getByRole('img')).toHaveText('8')
+      await expect(menu(page)).toBeHidden()
+      await burger(page).click()
+    }
     await menu(page).click()
     for (const [key, href, count] of [
       ['todo-center', '/todo', 8],
@@ -29,7 +36,8 @@ for (const width of [1360, 390]) {
     await page.screenshot({ path: testInfo.outputPath('menu.png'), animations: 'disabled' })
     await page.getByTestId('nav-tasks').click()
     await expect(page).toHaveURL(/\/tasks$/)
-    await page.getByTestId('nav-work-center').click()
+    await expect(page.getByTestId('nav-tasks')).toBeHidden()
+    await inbox.click()
     await expect(page).toHaveURL(/\/todo$/)
   })
 }
@@ -164,6 +172,8 @@ test('a task-only badge 401 preserves the active editor until recovery', async (
 test('shows process steps inside My to-dos and keeps approvals separate on a narrow screen', async ({ page, openWork }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 800 })
   await openWork({ handler: true })
+  await expect(page.getByTestId('nav-mobile-todo').getByRole('img')).toHaveText('9')
+  await burger(page).click()
   await expect(page.getByTestId('nav-work-center-count')).toHaveText('9')
   await menu(page).click()
   const inbox = page.getByTestId('nav-todo-center')
@@ -173,7 +183,8 @@ test('shows process steps inside My to-dos and keeps approvals separate on a nar
   await expect(page.getByTestId('nav-approvals').locator('.work-center-nav__count')).toHaveText('3')
   await expect(page.getByTestId('nav-tasks').locator('.work-center-nav__count')).toHaveText('5')
   await page.screenshot({ path: testInfo.outputPath('menu.png'), animations: 'disabled' })
-  await menu(page).click()
+  await burger(page).click()
+  await expect(menu(page)).toBeHidden()
   await page.getByTestId('todo-filter-handler').click()
   await expect(page.getByTestId('todo-center-item')).toHaveCount(1)
   await expect(page.getByTestId('todo-center-item')).toHaveAttribute('href', '/approvals/apv_mock_4')

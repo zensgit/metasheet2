@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App as VueApp } from 'vue'
+import { createApp, h, nextTick, type App as VueApp } from 'vue'
 import StockPreparationYidaPreviewPanel from '../src/components/integration/stockPreparation/StockPreparationYidaPreviewPanel.vue'
+import { provideWorkbenchDrafts } from '../src/components/integration/stockPreparation/workbenchDrafts'
 import { parseYidaRuleTemplate } from '../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
 import { useLocale } from '../src/composables/useLocale'
 import { buildYidaSetupConfig, defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS } from '../src/services/integration/yidaSetupMapping'
@@ -470,6 +471,35 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('initialized').textContent).toContain('保存配置不会向宜搭发送数据')
     expect(q('owner-open')).toBeTruthy()
     expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('guards rows edited back on step 3 while step 4 is saving without autosave', async () => {
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp({
+      setup() {
+        provideWorkbenchDrafts(zh => zh)
+        return () => h(StockPreparationYidaPreviewPanel)
+      },
+    })
+    app.mount(root)
+    await flush(); await fillStep1(); await testOk()
+    await click('next'); await type('map-options-8', 'normal\nrush')
+    await click('next'); await click('run')
+    await click('next'); await type('review', 'SYN-REVIEW')
+    let reply!: (response: Response) => void
+    fetchSpy.mockReturnValueOnce(new Promise<Response>(resolve => { reply = resolve }))
+    await click('save-submit')
+    await click('prev')
+    expect(shownSteps()).toEqual([3])
+    await type('rows', '[]')
+    reply(json(initialized(), 201))
+    await flush()
+    expect(q('initialized')).toBeTruthy()
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(canLeave()).toBe(false)
+    await type('rows', sentBody(2).draft.rowsText)
+    expect(canLeave()).toBe(true)
   })
 
   // R-107 revision: a blank organization input is an explicit omission (no key, never '' or a default organization).

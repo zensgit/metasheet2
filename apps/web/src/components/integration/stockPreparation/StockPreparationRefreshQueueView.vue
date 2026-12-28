@@ -22,7 +22,7 @@
     <header class="sp-refresh__header">
       <h2>{{ bi('物料变更确认', 'Material Changes') }}</h2>
       <p class="sp-refresh__lead" data-testid="stock-prep-refresh-lead">
-        {{ bi('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。', 'For projects using batch refresh, a pull stops as a whole when materials do not match last time. Handle them here; until then the pull writes nothing new.') }}
+        {{ bi('开启了分批拉取的项目，遇到需要确认的物料变更时，整次拉取会停住，确认前不会写入新数据。请在这里处理。PLM 里已移除的行不会让拉取停下，系统会把这些行标成无效。', 'For projects using batch refresh, changes requiring confirmation pause the entire pull. Until you resolve them here, the pull writes nothing new. Rows removed in PLM are marked inactive without pausing the pull.') }}
       </p>
       <p class="sp-refresh__other" data-testid="stock-prep-refresh-other-page">
         {{ bi('先处理完这一页。再同步后，同一个物料出现好几行、系统拿不准的，到另一页处理：', 'Finish this page first. After the next sync, rows where one material appears several times are handled on the other page:') }}
@@ -129,6 +129,7 @@
            be written, confirmed or ended until the unfinished execution is closed. -->
       <StockPreparationRefreshRecoveryCard
         v-if="recoveryShown"
+        ref="recoveryCard"
         :project-no="openedProjectNo"
         :api="api"
         :generation="recoveryGeneration"
@@ -420,6 +421,7 @@
            RA-03 is the dormancy tripwire). -->
       <StockPreparationRefreshChangePlan
         v-if="changePlanShown"
+        ref="changePlan"
         v-show="!deferredView && !staleDispatchReload"
         :project-no="openedProjectNo"
         :api="api"
@@ -740,12 +742,15 @@ const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessi
 const drafts = createRuleDraftSession(sessionCurrent)
 const draftSuspended = drafts.suspended
 provide(ruleDraftKey, drafts)
-const unsaved = computed(() => drafts.dirty.value || rulesSaving.value)
+const changePlan = ref<InstanceType<typeof StockPreparationRefreshChangePlan> | null>(null)
+const recoveryCard = ref<InstanceType<typeof StockPreparationRefreshRecoveryCard> | null>(null)
+const unsaved = computed(() => drafts.dirty.value || rulesSaving.value || changePlan.value?.hasDecisionDraft
+  || recoveryCard.value?.hasRunbookDraft || Object.values(endOutcome).some(Boolean))
 function confirmRuleLeave(): boolean {
   if (!sessionCurrent() || !unsaved.value) return true
   return window.confirm(rulesSaving.value
     ? bi('正在保存本单方案，离开后将无法核对保存结果。仍要离开吗？', 'The plan is being saved. Leave without verifying the result?')
-    : bi('本单还有未保存的方案修改。离开将丢弃这些修改，仍要离开吗？', 'Leave this order and discard your unsaved plan changes?'))
+    : bi('本单还有未保存的修改。离开将丢弃这些修改，仍要离开吗？', 'Leave this order and discard your unsaved changes?'))
 }
 defineExpose({ confirmRuleLeave })
 function warnBeforeUnload(event: BeforeUnloadEvent) {
@@ -1670,9 +1675,9 @@ onBeforeUnmount(() => {
 <style scoped>
 /* Type sizes, spacing and card treatment follow StockPreparationOperatorHome. */
 .sp-refresh {
-  --ms-border-1: var(--ms-border-light, #e3e9f1);
+  --ms-border-1: var(--ms-border-light);
   --control: color-mix(in srgb, var(--ms-text-2) 30%, var(--ms-border-1));
-  --blue: var(--sp-accent, var(--ms-color-primary, #245dce));
+  --blue: var(--ms-color-primary);
   --wash: color-mix(in srgb, var(--blue) 6%, var(--ms-bg-card));
   display: flex;
   flex-direction: column;
@@ -1686,8 +1691,8 @@ onBeforeUnmount(() => {
 .sp-refresh :is(h2, h4, p, ul, ol) { margin: 0; }
 
 .sp-refresh__header { display: grid; gap: 6px; margin-bottom: 4px; }
-.sp-refresh__header h2 { font-size: clamp(22px, 2.1vw, 29px); font-weight: 700; line-height: 1.35; }
-.sp-refresh__lead { max-width: 52em; font-size: 16px; }
+.sp-refresh__header h2 { font-size: var(--ms-font-size-page-title); font-weight: 700; line-height: 1.35; }
+.sp-refresh__lead { max-width: 52em; }
 .sp-refresh__other { color: var(--ms-text-2); }
 
 .sp-refresh__expired,
@@ -1697,34 +1702,33 @@ onBeforeUnmount(() => {
 .sp-refresh__preview-again {
   box-sizing: border-box;
   min-width: 0;
-  padding: 18px clamp(14px, 2vw, 24px);
+  padding: var(--ms-space-4);
   border: 1px solid var(--ms-border-1);
   border-radius: 12px;
   background: var(--ms-bg-card);
 }
-.sp-refresh__state { font-size: 15px; }
-.sp-refresh__state--empty { padding-block: 34px; text-align: center; }
+.sp-refresh__state--empty { padding-block: 24px; text-align: center; }
 .sp-refresh__state--empty .sp-refresh__button { margin-top: 16px; }
 
 .sp-refresh__head,
 .sp-refresh__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.sp-refresh__project { font-size: 17px; font-weight: 650; }
-.sp-refresh__count { color: light-dark(#985300, #f8c36c); font-weight: 600; }
+.sp-refresh__project { font-size: 15px; font-weight: 650; }
+.sp-refresh__count { color: var(--sp-warning); font-weight: 600; }
 
 .sp-refresh__note,
 .sp-refresh__pages,
 .sp-refresh__evidence { color: var(--ms-text-2); }
 .sp-refresh__notice { padding: 10px 14px; border-radius: 8px; background: var(--wash); }
-.sp-refresh__error { padding: 11px 14px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-danger, #c45656) 9%, var(--ms-bg-card)); color: var(--ms-color-danger, #c45656); }
+.sp-refresh__error { padding: 11px 14px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-danger) 8%, var(--ms-bg-card)); color: var(--sp-danger); }
 .sp-refresh__error .sp-refresh__hint { color: var(--ms-text-1); }
-.sp-refresh__warning { color: var(--ms-color-danger, #c45656); }
+.sp-refresh__warning { color: var(--ms-color-danger); }
 .sp-refresh__hint { display: block; color: var(--ms-text-2); font-size: 13px; }
 .sp-refresh__token { margin-inline: 4px; color: var(--ms-text-2); font-family: var(--ms-font-mono, monospace); font-size: 12px; word-break: break-all; }
 .sp-refresh__part { font-weight: 500; }
 
 .sp-refresh__button {
-  min-height: 38px;
-  padding: 6px 15px;
+  min-height: var(--ms-control-height);
+  padding: 4px 12px;
   border: 1px solid var(--control);
   border-radius: 8px;
   background: var(--ms-bg-card);
@@ -1734,16 +1738,16 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .sp-refresh__button:enabled:hover { border-color: var(--blue); color: var(--blue); }
-.sp-refresh__button--tinted:enabled { border-color: transparent; background: color-mix(in srgb, var(--blue) 10%, var(--ms-bg-card)); color: var(--blue); }
+.sp-refresh__button--tinted:enabled { border-color: transparent; background: color-mix(in srgb, var(--blue) 8%, var(--ms-bg-card)); color: var(--blue); }
 .sp-refresh__button--primary:enabled,
-.sp-refresh__button--primary:enabled:hover { border-color: var(--ms-color-primary, #245dce); background: var(--ms-color-primary, #245dce); color: #fff; }
+.sp-refresh__button--primary:enabled:hover { border-color: var(--ms-color-primary); background: var(--ms-color-primary); color: #fff; }
 /* A decision that is ready to send further up keeps the one solid button. */
 .sp-refresh:has(:is(.sp-plan__button--primary, .sp-recovery__button--primary):enabled) .sp-refresh__next:enabled {
-  border-color: transparent; background: color-mix(in srgb, var(--blue) 10%, var(--ms-bg-card)); color: var(--blue);
+  border-color: transparent; background: color-mix(in srgb, var(--blue) 8%, var(--ms-bg-card)); color: var(--blue);
 }
 .sp-refresh__link,
-.sp-refresh__inline-keep { padding: 3px 0; border: 0; background: transparent; color: var(--blue); font: inherit; text-align: start; cursor: pointer; }
-.sp-refresh__inline-keep { display: block; font-size: 13px; }
+.sp-refresh__inline-keep { padding: 3px 0; border: 0; background: transparent; color: var(--blue); font: inherit; font-size: 14px; text-align: start; cursor: pointer; }
+.sp-refresh__inline-keep { display: block; }
 .sp-refresh :is(.sp-refresh__link, .sp-refresh__inline-keep):enabled:hover { text-decoration: underline; }
 .sp-refresh__button:disabled, .sp-refresh__link:disabled { opacity: .55; cursor: not-allowed; }
 .sp-refresh__inline-keep:disabled { color: var(--ms-text-2); cursor: default; }
@@ -1752,7 +1756,7 @@ onBeforeUnmount(() => {
 .sp-refresh__holds { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0; list-style: none; }
 .sp-refresh__hold { display: flex; flex-direction: column; gap: 10px; }
 .sp-refresh__hold:focus { outline: 2px solid var(--blue); outline-offset: 3px; scroll-margin-block-start: 16px; }
-.sp-refresh__hold-title { font-size: 16px; font-weight: 650; }
+.sp-refresh__hold-title { font-size: var(--ms-font-size-section-title); font-weight: 650; }
 .sp-refresh__hold > .sp-refresh__actions + .sp-refresh__actions { padding-top: 12px; border-top: 1px solid var(--ms-border-1); }
 
 .sp-refresh__scroll { container: hold-table / inline-size; min-width: 0; overflow-x: auto; border: 1px solid var(--ms-border-1); border-radius: 8px; }
@@ -1760,7 +1764,7 @@ onBeforeUnmount(() => {
 .sp-refresh__table :is(th, td) { padding: 9px 12px; border-top: 1px solid var(--ms-border-1); text-align: start; vertical-align: top; }
 .sp-refresh__table th { border-top: 0; background: var(--ms-bg-page); color: var(--ms-text-2); font-weight: 500; white-space: nowrap; }
 .sp-refresh__table td { min-width: 5em; }
-.sp-refresh__table td[data-comparison-status='differs'] { color: light-dark(#985300, #f8c36c); font-weight: 600; }
+.sp-refresh__table td[data-comparison-status='differs'] { color: var(--sp-warning); font-weight: 600; }
 /* Before and now stay side by side on a phone instead of scrolling out of view. */
 @container hold-table (max-width: 560px) {
   .sp-refresh__table, .sp-refresh__table tbody { display: block; }
@@ -1775,7 +1779,7 @@ onBeforeUnmount(() => {
 .sp-refresh__deferred > .sp-refresh__button { justify-self: start; }
 .sp-refresh__deferred ul { padding: 0; list-style: none; }
 .sp-refresh__deferred li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-block: 8px; border-top: 1px solid var(--ms-border-1); }
-.sp-refresh__deferred-badge { display: inline-block; margin-inline-start: 8px; padding: 2px 8px; border-radius: 8px; background: color-mix(in srgb, #eb9b18 14%, var(--ms-bg-card)); font-size: 13px; font-weight: 500; }
+.sp-refresh__deferred-badge { display: inline-block; margin-inline-start: 8px; padding: 2px 8px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-warning) 14%, var(--ms-bg-card)); font-size: 13px; font-weight: 500; }
 .sp-refresh__deferred-detail { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 600; }
 
 .sp-refresh__preview-again { display: grid; justify-items: start; gap: 8px; border-color: var(--blue); }
@@ -1788,8 +1792,8 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   width: 230px;
   max-width: 100%;
-  min-height: 38px;
-  padding: 6px 12px;
+  min-height: var(--ms-control-height);
+  padding: 4px 10px;
   border: 1px solid var(--control);
   border-radius: 8px;
   background: var(--ms-bg-card);

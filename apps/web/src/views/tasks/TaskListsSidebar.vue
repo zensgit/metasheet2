@@ -1,6 +1,6 @@
 <template>
   <aside class="tasks-lists" data-testid="tasks-lists-sidebar" aria-labelledby="tasks-lists-heading">
-    <h2 id="tasks-lists-heading" class="tasks-lists__heading">{{ t.sidebarHeading }}</h2>
+    <h2 id="tasks-lists-heading" class="tasks-lists__heading" :hidden="props.compact">{{ t.sidebarHeading }}</h2>
 
     <form class="tasks-lists__create" data-testid="tasks-lists-create-form" @submit.prevent="onCreate">
       <label for="tasks-lists-create-input">{{ t.sidebarCreateLabel }}</label>
@@ -92,7 +92,7 @@
  * as it does for every list change) and opens the new list. A create answered after the sidebar
  * was left only tells the bus.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useLocale } from '../../composables/useLocale'
 import { TASKS_EN, TASKS_ZH, codeMessage, type TasksText } from '../../tasks/labels'
@@ -100,10 +100,11 @@ import { createTaskList, listTaskLists, type CollectionResult, type TaskList, ty
 import { notifyListsChanged, onListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 
-const props = defineProps<{ captureReader: () => (() => boolean) | null }>()
+const props = defineProps<{ captureReader: () => (() => boolean) | null; compact?: boolean }>()
 
 const emit = defineEmits<{
   (event: 'org-missing'): void
+  (event: 'create-error'): void
 }>()
 
 const router = useRouter()
@@ -132,6 +133,9 @@ const moreFailed = ref(false)
 const newName = ref('')
 const creating = ref(false)
 const createError = ref<CreateError | null>(null)
+watch(createError, (error) => {
+  if (error) emit('create-error')
+})
 
 // Late-result guards: every read compares the generation it started under (a re-read or leaving
 // the page advances it); a create compares its token (leaving the page advances it).
@@ -317,6 +321,10 @@ onBeforeUnmount(() => {
   min-width: 200px;
 }
 
+.tasks-lists[hidden] {
+  display: none;
+}
+
 .tasks-lists__heading {
   margin: 0;
   font-size: 1rem;
@@ -365,6 +373,14 @@ onBeforeUnmount(() => {
 
   .tasks-lists__item {
     overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 640px) {
+  .tasks-lists__archived-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
 }
 </style>

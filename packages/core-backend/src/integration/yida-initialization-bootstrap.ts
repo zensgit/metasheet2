@@ -3,6 +3,7 @@ import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertInTransaction } from '../multitable/pg-transaction-guard'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { lockNamespaceAdmissionReads } from '../rbac/namespace-admission'
 
 // ENCRYPTION_NOT_READY: the initialize path refused before any writer because the host's
 // ENCRYPTION_KEY / ENCRYPTION_SALT fail the production checks, or are public or obviously invalid for a
@@ -90,6 +91,9 @@ export async function provisionYidaInitializationAnchor(
       const isolation = await trx.query("SELECT current_setting('transaction_isolation') AS isolation")
       if (isolation.rows.length !== 1 || isolation.rows[0]?.isolation !== 'read committed') throw new YidaInitializationError('UNAVAILABLE')
       await assertInTransaction(trx, 'Yida initialization bootstrap')
+      // Recycle takes this key exclusively before locking users. Take it before
+      // grants here, since purge removes those grants after locking users.
+      await lockNamespaceAdmissionReads(trx, fixed.ownerId)
       try { await assertAutomationIntegrationActor(trx, { actorId: fixed.ownerId, tenantId: fixed.tenantId, workspaceId: null }) }
       catch (error) {
         if (error && typeof error === 'object' && !types.isProxy(error)

@@ -29,7 +29,7 @@
 // The signature is what enforces it: the argument is a `{ roles, permissions }` SNAPSHOT
 // (`useAuth().getAccessSnapshot()`), not a probe function, so no caller can hand these predicates the
 // expanding ladder even by accident. `stockPrepPermissionMatrix.spec.ts` F-09/F-10 then assert the
-// two sides agree as a UNIVERSAL equality — every actor, every gate, every landing key, every
+// two sides agree as a UNIVERSAL equality — every actor, every gate, every
 // capability set — including the four principals that used to separate them: a bare
 // `integration:admin`, `stock-prep:*`, `*:*` without an admin role, and `stock-prep:write`.
 
@@ -284,7 +284,7 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     control: null,
   }),
   Object.freeze({
-    // 项目备料页 — ONE PROJECT'S BOARD, the operator's landing view. VALUE-BEARING (this project's
+    // 项目备料页 — the board for an open project. VALUE-BEARING (this project's
     // number and name), so it rides OPERATE for the same reason valueEntry, export and the project
     // directory do. It belongs in this manifest because it is gated on a stock-prep code and has a
     // control of its own — the reverse assertion in the matrix suite (every OPERATE-gated
@@ -1053,35 +1053,7 @@ export function canOpenStockPrepProjectBoard(snapshot: StockPrepAccessSnapshot):
   return satisfiesStockPrepAccess(snapshot, STOCK_PREP_OPERATE)
 }
 
-/**
- * 项目备料页 — whose LANDING tab it is.
- *
- * The shell's rule is "the landing tab is the first VISIBLE tab", and that rule alone would put every
- * principal on the board. A platform admin is folded out: their job on this page is the queue and the
- * install/health surfaces, and D2 (`stockPrepLandingKey` below) sends them there. An operator lands
- * on the board, because it is the page they came for.
- *
- * The platform-admin fold is unreachable from `stockPrepLandingKey` — the workbench-admin ceiling
- * admits them one branch earlier — and is kept because the SHELL calls this predicate directly in its
- * own fallback branch, where nothing else excludes them. It is also exactly the shape the plugin's
- * `stockPrepWorkbenchLandingKey` describes in its own comment, so the two stay readable together.
- */
-export function landsOnStockPrepProjectBoard(snapshot: StockPrepAccessSnapshot): boolean {
-  if (holdsPlatformAdmin(snapshot)) return false
-  return canOpenStockPrepProjectBoard(snapshot)
-}
-
-// ---------------------------------------------------------------------------
-// P1-1 — THE LEFT RAIL (设计稿 §2.2) AND THE LANDING RULING (D2)
-// ---------------------------------------------------------------------------
-//
-// The tab strip became a grouped vertical rail. Structurally it is still ONE tablist of the same
-// tabs under the same testids; what is new is that the grouping, the per-item gate and the landing
-// item are now DATA rather than three restatements spread across a template, a computed and a
-// predicate. The manifest below is that data, and it is mirrored byte-for-byte by
-// `plugins/plugin-integration-core/lib/stock-preparation-workbench-access.cjs`
-// (`STOCK_PREP_RAIL_GROUPS` / `stockPrepWorkbenchLandingKey`) with `stockPrepPermissionMatrix.spec.ts`
-// F-01 asserting the equality — the same cross-side tripwire the capability manifest above keeps.
+// The rail groups and gates mirror the plugin manifest. The initial view is a UI choice.
 //
 // WHY A GATE TOKEN RATHER THAN A FUNCTION REFERENCE. The mirror has to be comparable as plain data,
 // and a function cannot cross that boundary. The token is resolved by `canOpenStockPrepRailItem`
@@ -1131,7 +1103,7 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
   Object.freeze({
     group: 'work',
     items: Object.freeze([
-      // 今天要处理 — the operator's landing. It renders the SAME component `project-board` does
+      // 项目列表 — the default for everyone with access. It renders the SAME component `project-board` does
       // (StockPreparationProjectBoardView with an empty projectNo), so the P0 「无 projectNo 即首页」
       // behaviour is not reimplemented here: this key just addresses it directly.
       Object.freeze({ key: 'home', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
@@ -1171,14 +1143,14 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
 ])
 
 /**
- * 今天要处理 — same tier as 项目备料, because it is the same component reading the same directory.
+ * 项目列表 — same tier as 项目备料, because it is the same component reading the same directory.
  * Delegated rather than restated so the two can never be gated differently.
  */
 export function canOpenStockPrepHome(snapshot: StockPrepAccessSnapshot): boolean {
   return canOpenStockPrepProjectBoard(snapshot)
 }
 
-/** 开始使用 — the wizard. */
+/** 部署 — the wizard. */
 export function canOpenStockPrepGettingStarted(snapshot: StockPrepAccessSnapshot): boolean {
   return canOpenStockPrepInstallView(snapshot)
 }
@@ -1272,60 +1244,4 @@ export function canOpenStockPrepRailItem(
   // An unknown token is a refusal, never a looser default — the same posture the server's
   // `satisfiesStockPrepAccess` takes for a mistyped code.
   return false
-}
-
-export type StockPrepLandingKey = 'getting-started' | 'ops' | 'home' | 'confirmation-queue'
-
-/** Every value `stockPrepLandingKey` can return, in decision order. Mirrored server-side. */
-export const STOCK_PREP_LANDING_KEYS: readonly StockPrepLandingKey[] = Object.freeze([
-  'getting-started',
-  'ops',
-  'home',
-  'confirmation-queue',
-])
-
-/**
- * D2=A — WHERE EACH PRINCIPAL LANDS.
- *
- * `deploymentReady` is the shell's reading of the EXISTING read-tier preflight
- * (`readStockPreparationPreflight`, `preflight.ready && preflight.blockerCount === 0`). It is a
- * THREE-valued input on purpose:
- *
- *   true   the deployment answered and it is installed          -> 记录与排查 (「总览」)
- *   false  the deployment answered and it is not installed yet  -> 开始使用
- *   null   we could not read it (403, 500, offline, not asked)  -> 开始使用
- *
- * `null` deliberately lands on 开始使用 rather than 记录与排查: 「看不到」 is not 「装完了」, and an
- * admin sent to a health page about a deployment nobody could read would be told a deployment story
- * we do not actually have. Sending them to the wizard costs one click and states the truth.
- *
- * A non-admin never reaches the preflight branch at all — the argument is not consulted for them —
- * so no operator's landing depends on a read they cannot make.
- */
-export function stockPrepLandingKey(
-  snapshot: StockPrepAccessSnapshot,
-  deploymentReady: boolean | null,
-): StockPrepLandingKey {
-  if (canOpenStockPrepInstallView(snapshot)) {
-    return deploymentReady === true ? 'ops' : 'getting-started'
-  }
-  // 一线 (operate ∧ read, no workbench-admin ceiling) lands on 今天要处理 — the page they came for.
-  // `landsOnStockPrepProjectBoard` is reused verbatim rather than re-derived: the tier is identical,
-  // only the key it names moved from 项目备料 to 今天要处理 (which renders the same component with no
-  // project open, exactly what 项目备料 did on a bare mount before this wave).
-  if (landsOnStockPrepProjectBoard(snapshot)) return 'home'
-  // Everyone else — the values-free `stock-prep:read` queue watcher — keeps today's landing.
-  return 'confirmation-queue'
-}
-
-/**
- * 开始使用 is this principal's landing. Named separately because D2 is stated in those words and a
- * spec that asserts the ruling should be able to say so; it is one expression over the resolver
- * above, so the two can never disagree.
- */
-export function landsOnStockPrepGettingStarted(
-  snapshot: StockPrepAccessSnapshot,
-  deploymentReady: boolean | null,
-): boolean {
-  return stockPrepLandingKey(snapshot, deploymentReady) === 'getting-started'
 }

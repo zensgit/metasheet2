@@ -3,12 +3,14 @@ import express from 'express'
 import request from 'supertest'
 import { Client } from 'pg'
 import { sql, type Kysely } from 'kysely'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { query, transaction } from '../../src/db/pg'
 import { db } from '../../src/db/db'
 import { ApiTokenService } from '../../src/multitable/api-token-service'
+import { fixtureIssuanceCredential } from '../helpers/api-token-issuance-credential'
 import { authService } from '../../src/auth/AuthService'
 import { restoreDeprovisionEvent } from '../../src/directory/deprovision-evidence-api'
+import { provisionYidaInitializationAnchor } from '../../src/integration/yida-initialization-bootstrap'
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { applyRecycleMove, applyRecycleRestore, applyRecyclePurge, applyRecycleRescrub, listDueRecycleUsers, purgeDueRecycleUsers } from '../../src/admin/user-recycle'
 import { up, down } from '../../src/db/migrations/zzzz20261031120000_add_users_recycle_bin'
@@ -86,6 +88,42 @@ describe('recycle review against a fresh migrated synthetic PostgreSQL database'
     }
   })
 
+  it('waits for YiDa registration to commit and protects the owner even in a legacy recycle bin', async () => {
+    const userId = await seedUser(true)
+    const tenantId = randomUUID()
+    await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [userId, tenantId])
+    const registrar = new Client({ connectionString: process.env.DATABASE_URL })
+    await registrar.connect()
+    await registrar.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    try {
+      await provisionYidaInitializationAnchor({ database: { transaction: work => work(registrar) } }, { ownerId: userId, tenantId })
+      const pending = move(userId)
+      await vi.waitFor(async () => {
+        const blocked = await registrar.query(`SELECT 1 FROM pg_locks
+          WHERE NOT granted AND locktype = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
+        expect(blocked.rows).toHaveLength(1)
+      }, { timeout: 5000 })
+      await registrar.query('COMMIT')
+      expect(await pending).toMatchObject({ ok: false, code: 'YIDA_OWNER_PROTECTED' })
+    } finally {
+      await registrar.query('ROLLBACK')
+      await registrar.end()
+    }
+
+    const input = { userId, actorId: 'synthetic-operator', index: 0 }
+    const legacy = await query(`UPDATE users SET deleted_at = NOW() - INTERVAL '40 days', purge_after = NOW() - INTERVAL '10 days',
+      active_before_delete = TRUE, is_active = FALSE WHERE id = $1 AND deleted_at IS NULL AND is_active`, [userId])
+    expect(legacy.rowCount).toBe(1)
+    expect(await transaction(client => applyRecyclePurge(client, input))).toMatchObject({ ok: false, code: 'YIDA_OWNER_PROTECTED' })
+    const other = await seedUser()
+    expect((await move(other, new Date(Date.now() - 40 * 86400000))).ok).toBe(true)
+    await purgeDueRecycleUsers()
+    expect((await query('SELECT purged_at IS NOT NULL AS purged FROM users WHERE id = $1', [other])).rows[0].purged).toBe(true)
+    expect((await transaction(client => applyRecycleRestore(client, input))).ok).toBe(true)
+    expect((await query('SELECT email, is_active, deleted_at, purged_at FROM users WHERE id = $1', [userId])).rows)
+      .toEqual([{ email: `${userId}@example.test`, is_active: true, deleted_at: null, purged_at: null }])
+  })
+
   it('supersedes old recovery evidence and advances generation for move, restore and purge', async () => {
     const userId = await seedUser()
     const eventId = await seedEvidence(userId)
@@ -132,10 +170,59 @@ describe('recycle review against a fresh migrated synthetic PostgreSQL database'
     }])
   })
 
+  it('scrubs a local member profile without treating it as a login binding', async () => {
+    const userId = await seedUser()
+    const integrationId = randomUUID()
+    const accountId = randomUUID()
+    await query("INSERT INTO directory_integrations(id, org_id, provider, name, corp_id, sync_enabled) VALUES ($1::uuid, $1::text, 'local', $1::text, 'local:' || $1::text, FALSE)", [integrationId])
+    await query(`INSERT INTO directory_accounts(id, integration_id, provider, external_user_id, external_key, name, is_active)
+      VALUES ($1, $2::uuid, 'local', $3, $2::text || ':' || $3, 'Synthetic', FALSE)`, [accountId, integrationId, userId])
+    await query(`INSERT INTO directory_account_links(directory_account_id, local_user_id, link_status, match_strategy)
+      VALUES ($1, $2, 'profile', 'local_member_profile')`, [accountId, userId])
+    expect((await move(userId)).ok).toBe(true)
+    const purged = await transaction(client => applyRecyclePurge(client, {
+      userId, actorId: 'synthetic-operator', index: 0, passwordHash: 'synthetic-unusable',
+    }))
+    expect(purged.ok).toBe(true)
+    expect((await query(`SELECT a.name, a.is_active, l.link_status, l.local_user_id
+      FROM directory_accounts a JOIN directory_account_links l ON l.directory_account_id = a.id
+      WHERE a.id = $1`, [accountId])).rows).toEqual([{
+      name: '已清除用户', is_active: false, link_status: 'unlinked', local_user_id: null,
+    }])
+  })
+
+  it('retains published work emails on restore and removes only the purged user’s contacts across organizations', async () => {
+    const userId = await seedUser()
+    const otherId = await seedUser()
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    await query(`INSERT INTO user_orgs (user_id, org_id, is_active)
+      VALUES ($1, $3, TRUE), ($1, $4, FALSE), ($2, $3, TRUE)`, [userId, otherId, orgA, orgB])
+    await query(
+      `INSERT INTO directory_member_contacts (user_id, org_id, work_email)
+       VALUES ($1, $3, 'first@example.test'), ($1, $4, 'former@example.test'), ($2, $3, 'other@example.test')`,
+      [userId, otherId, orgA, orgB],
+    )
+    const contacts = async (id: string) => (await query(
+      'SELECT org_id, work_email FROM directory_member_contacts WHERE user_id = $1 ORDER BY work_email', [id],
+    )).rows
+    const input = { userId, actorId: 'synthetic-operator', index: 0 }
+    expect((await move(userId)).ok).toBe(true)
+    expect((await transaction(client => applyRecycleRestore(client, input))).ok).toBe(true)
+    expect(await contacts(userId)).toEqual([
+      { org_id: orgA, work_email: 'first@example.test' },
+      { org_id: orgB, work_email: 'former@example.test' },
+    ])
+    expect((await move(userId)).ok).toBe(true)
+    expect((await transaction(client => applyRecyclePurge(client, { ...input, passwordHash: 'synthetic-unusable' }))).ok).toBe(true)
+    expect(await contacts(userId)).toEqual([])
+    expect(await contacts(otherId)).toEqual([{ org_id: orgA, work_email: 'other@example.test' }])
+  })
+
   it('revokes tokens on recycling and fails closed on a recycled or purged creator even if active', async () => {
     const service = new ApiTokenService(db)
     const userId = await seedUser()
-    const token = await service.createToken(userId, { name: 'Synthetic', scopes: ['records:read'] })
+    const token = await service.createToken(userId, { name: 'Synthetic', scopes: ['records:read'] }, await fixtureIssuanceCredential(db, userId))
     expect((await service.validateToken(token.plainTextToken)).valid).toBe(true)
     expect((await move(userId)).ok).toBe(true)
     expect((await query('SELECT revoked FROM multitable_api_tokens WHERE id = $1', [token.token.id])).rows).toEqual([{ revoked: true }])

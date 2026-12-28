@@ -32,6 +32,7 @@ export type UserRecycleLabelKey =
   | 'moved'
   | 'restored'
   | 'purged'
+  | 'yidaOwnerProtected'
   | 'unknownActor'
 
 const ZH: Record<UserRecycleLabelKey, string> = {
@@ -64,6 +65,7 @@ const ZH: Record<UserRecycleLabelKey, string> = {
   moved: '已移入回收站：成功 {ok}，失败 {fail}',
   restored: '已恢复：成功 {ok}，失败 {fail}',
   purged: '已清除：成功 {ok}，失败 {fail}',
+  yidaOwnerProtected: '此账号已登记为宜搭负责人，请通过重置密码交接账号，不要删除。已在回收站的请先恢复。',
   unknownActor: '未知',
 }
 
@@ -97,6 +99,7 @@ const EN: Record<UserRecycleLabelKey, string> = {
   moved: 'Moved to the recycle bin: {ok} succeeded, {fail} failed',
   restored: 'Restored: {ok} succeeded, {fail} failed',
   purged: 'Purged: {ok} succeeded, {fail} failed',
+  yidaOwnerProtected: 'This account is registered as the YiDa owner, so reset its password to hand it over instead of deleting it. If it is in the recycle bin, restore it first.',
   unknownActor: 'Unknown',
 }
 

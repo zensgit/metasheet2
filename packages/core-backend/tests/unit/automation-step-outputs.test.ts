@@ -19,6 +19,7 @@ import * as stepOutputs from '../../src/multitable/automation-step-outputs'
 import {
   EXECUTION_STEP_OUTPUTS_MAX_BYTES,
   STEP_KEY_MAX_PER_RULE,
+  STEP_OUTPUT_LARGE_MAX_ROWS,
   STEP_OUTPUT_MAX_BYTES,
   STEP_OUTPUT_MAX_ROWS,
   STEP_OUTPUT_OUTCOMES,
@@ -29,6 +30,7 @@ import {
   createRunValueStoreFromRule,
   deriveStepOutputPlan,
   isUsableBusinessKey,
+  measureStepOutput,
   parseStepOutputReference,
   requireBusinessKey,
   runWithStepOutputs,
@@ -569,6 +571,24 @@ describe('5 ★ G12 container layer: rows, bytes, execution total, step-key coun
     expect(store.counts().outputs).toBe(3)
   })
 
+  it('measures and stores at most 1,000 rows when opted in, with the same byte budgets', async () => {
+    expect(STEP_OUTPUT_LARGE_MAX_ROWS).toBe(1000)
+    expect(code(() => measureStepOutput(rowsOf(101), ['c']))).toBe('RUN_VALUE_OUTPUT_TOO_LARGE')
+    expect(code(() => measureStepOutput(rowsOf(1001), ['c'], STEP_OUTPUT_LARGE_MAX_ROWS))).toBe('RUN_VALUE_OUTPUT_TOO_LARGE')
+    await runWithStepOutputs(scopeA, oneColumnPlan(6), (store) => {
+      const rows = rowsOf(1000)
+      const bytes = measureStepOutput(rows, ['c'], STEP_OUTPUT_LARGE_MAX_ROWS)
+      store.publish('k0', rows)
+      expect(code(() => store.publish('k1', rowsOf(1001)))).toBe('RUN_VALUE_OUTPUT_TOO_LARGE')
+      expect(code(() => store.publish('k1', oneRowOfBytes(STEP_OUTPUT_MAX_BYTES + 1)))).toBe('RUN_VALUE_OUTPUT_TOO_LARGE')
+      expect(store.counts()).toEqual({ outputs: 1, rows: 1000, bytes })
+      store.publish('k1', oneRowOfBytes(STEP_OUTPUT_MAX_BYTES - bytes))
+      for (const key of ['k2', 'k3', 'k4']) store.publish(key, oneRowOfBytes(STEP_OUTPUT_MAX_BYTES))
+      expect(code(() => store.publish('k5', []))).toBe('RUN_VALUE_OUTPUT_TOO_LARGE')
+      expect(store.counts()).toEqual({ outputs: 5, rows: 1004, bytes: EXECUTION_STEP_OUTPUTS_MAX_BYTES })
+    }, STEP_OUTPUT_LARGE_MAX_ROWS)
+  })
+
   it('an output of exactly 1 MiB publishes; one byte more fails (bytes, not characters)', () => {
     const store = createRunValueStoreFromRule(scopeA, oneColumnPlan(4))
     store.publish('k0', oneRowOfBytes(STEP_OUTPUT_MAX_BYTES))
@@ -740,6 +760,7 @@ describe('8 step.output builder: closed key set, closed outcome/reason, no sprea
       operation_not_found: 'skipped', operation_not_approved: 'skipped', operation_changed: 'skipped',
       kind_not_admitted: 'skipped', system_inactive: 'skipped', mode_not_admitted: 'skipped', page_not_admitted: 'skipped', columns_not_admitted: 'skipped',
       system_unavailable: 'skipped', system_overrides_request: 'skipped', read_authorization_required: 'skipped',
+      operation_not_shared: 'skipped',
       write_gate_refused: 'skipped', adapter_refused: 'skipped', busy: 'skipped',
       config_invalid: 'not_started', port_inactive: 'not_started', authority_unavailable: 'not_started',
       input_unresolved: 'not_started', row_unavailable: 'not_started',

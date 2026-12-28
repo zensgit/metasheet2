@@ -76,6 +76,7 @@ const h_ = vi.hoisted(() => ({
   listTaskListItems: vi.fn(),
   listTaskListEvents: vi.fn(),
   // FE-6: the members dialog on the list page.
+  searchPeople: vi.fn(),
   listTaskListMembers: vi.fn(),
   addTaskListMember: vi.fn(),
   changeTaskListMemberRole: vi.fn(),
@@ -154,6 +155,7 @@ vi.mock('../src/tasks/tasksApi', async () => {
     listTaskListItems: h_.listTaskListItems,
     listTaskListEvents: h_.listTaskListEvents,
     // FE-6: the members dialog on the list page.
+    searchPeople: h_.searchPeople,
     listTaskListMembers: h_.listTaskListMembers,
     addTaskListMember: h_.addTaskListMember,
     changeTaskListMemberRole: h_.changeTaskListMemberRole,
@@ -202,6 +204,7 @@ import TasksSettingsView from '../src/views/tasks/TasksSettingsView.vue'
 import TasksTodoBadge from '../src/tasks/TasksTodoBadge.vue'
 import TaskListView from '../src/views/tasks/TaskListView.vue'
 import { useLocale } from '../src/composables/useLocale'
+import * as taskListReturn from '../src/tasks/taskListReturn'
 import {
   TASKS_CODE_KEYS,
   TASKS_EN,
@@ -439,6 +442,7 @@ beforeEach(() => {
   h_.unarchiveTaskList.mockReset().mockResolvedValue({ kind: 'ok', list: listFixture('tl_1', 'List One', 'owner') })
   h_.listTaskListItems.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
   h_.listTaskListEvents.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
+  h_.searchPeople.mockReset()
   h_.listTaskListMembers.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
   h_.addTaskListMember.mockReset().mockResolvedValue({ kind: 'ok', id: 'tl_1', members: [] })
   h_.changeTaskListMemberRole.mockReset().mockResolvedValue({ kind: 'ok', id: 'tl_1', members: [] })
@@ -503,23 +507,37 @@ describe('labels — key parity between the ZH and EN tables', () => {
 // One fixed argument list per format function. The runtime check that this table covers every
 // FMT key keeps a new function from slipping past the three checks below.
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
+  replaceCreateDraft: ['Task One'],
   completedAt: ['2026-10-01 17:30'],
+  membersRoleKept: [1],
   assigneeRemoveNamed: ['u2'],
+  assigneeReplaceNamed: ['u2'],
+  assigneeReplacePrompt: ['u2', 'u3'],
   followerRemoveNamed: ['u2'],
   commentEditNamed: ['u2'],
   commentDeleteNamed: ['u2'],
   subtaskProgress: [2, 5],
+  assigneeProgress: [2, 3],
+  assigneeProgressLabel: [2, 3],
+  childToggleNamed: ['Part', false, 2],
   badgeUnavailable: ['X'],
   badgeLoading: ['X'],
   badgeOff: ['X'],
   versionConflict: [7],
   descriptionCount: [12, 20000],
+  rowCompleteNamed: ['Task One'],
+  rowReopenNamed: ['Task One'],
   listsRemoveFrom: ['List One'],
   listRemoveTaskNamed: ['Task One'],
+  listItemsHiddenByFilter: [2],
   membersRoleFor: ['u2'],
   membersRemoveNamed: ['u2'],
   membersTransferNamed: ['u2'],
   membersTransferPrompt: ['u2'],
+  membersRemovePending: ['Alex'],
+  membersAddResult: [2, 0],
+  membersAddFailed: [1, 'Alex', 2],
+  membersAddUnknown: [1, 'Alex', 2],
   groupsItemCount: [3],
   groupsMoveUpNamed: ['Task One'],
   groupsMoveDownNamed: ['Task One'],
@@ -535,34 +553,51 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   groupsColumnMovedTo: ['Group A', 2],
   groupsHiddenByFilter: [2],
   groupsHiddenBySearch: [2],
+  groupsHiddenByDueFilter: [2],
   listTruncated: [100, 250],
 }
 
 describe('labels — every value is in its own language', () => {
+  it('names the subtask action and distinguishes repeated titles in both languages', () => {
+    expect(TASKS_FMT_ZH.childToggleNamed('Part', false)).toBe('完成子任务「Part」')
+    expect(TASKS_FMT_ZH.childToggleNamed('Part', true, 2)).toBe('重启子任务「Part」（第 2 项）')
+    expect(TASKS_FMT_EN.childToggleNamed('Part', false, 2)).toBe('Complete subtask "Part" (item 2)')
+    expect(TASKS_FMT_EN.childToggleNamed('Part', true)).toBe('Reopen subtask "Part"')
+  })
+
   it('uses the displayed person label in all task detail action names', () => {
     const label = 'Shared label · u2'
     expect([
       TASKS_FMT_ZH.assigneeRemoveNamed(label),
+      TASKS_FMT_ZH.assigneeReplaceNamed(label),
       TASKS_FMT_ZH.followerRemoveNamed(label),
       TASKS_FMT_ZH.commentEditNamed(label),
       TASKS_FMT_ZH.commentDeleteNamed(label),
     ]).toEqual([
       '移除负责人「Shared label · u2」',
+      '换人，原负责人「Shared label · u2」',
       '移除关注人「Shared label · u2」',
       '编辑「Shared label · u2」的评论',
       '删除「Shared label · u2」的评论',
     ])
     expect([
       TASKS_FMT_EN.assigneeRemoveNamed(label),
+      TASKS_FMT_EN.assigneeReplaceNamed(label),
       TASKS_FMT_EN.followerRemoveNamed(label),
       TASKS_FMT_EN.commentEditNamed(label),
       TASKS_FMT_EN.commentDeleteNamed(label),
     ]).toEqual([
       'Remove assignee "Shared label · u2"',
+      'Replace assignee "Shared label · u2"',
       'Remove follower "Shared label · u2"',
       'Edit comment by "Shared label · u2"',
       'Delete comment by "Shared label · u2"',
     ])
+  })
+
+  it('names both sides of the replacement in order in both languages', () => {
+    expect(TASKS_FMT_ZH.assigneeReplacePrompt('Alex', 'Sam')).toBe('把「Alex」未完成的部分交给「Sam」？')
+    expect(TASKS_FMT_EN.assigneeReplacePrompt('Alex', 'Sam')).toBe('Transfer unfinished work from "Alex" to "Sam"?')
   })
 
   it('every ZH string contains CJK', () => {
@@ -619,6 +654,10 @@ describe('labels — every value is in its own language', () => {
     expect(TASKS_FMT_EN.versionConflict(7)).toContain('7')
     expect(TASKS_FMT_ZH.subtaskProgress(2, 5)).toBe('子任务已完成 2/5')
     expect(TASKS_FMT_EN.subtaskProgress(2, 5)).toBe('Subtasks completed 2/5')
+    expect(TASKS_FMT_ZH.rowCompleteNamed('X')).toBe('完成任务「X」')
+    expect(TASKS_FMT_EN.rowCompleteNamed('X')).toBe('Complete task "X"')
+    expect(TASKS_FMT_ZH.rowReopenNamed('X')).toBe('重启任务「X」')
+    expect(TASKS_FMT_EN.rowReopenNamed('X')).toBe('Reopen task "X"')
   })
 })
 
@@ -669,11 +708,29 @@ describe('codeMessage', () => {
     })
   })
 
+  it('shares bilingual create assignee controls and inactive member messages', () => {
+    expect([TASKS_ZH, TASKS_EN].map(labels => [
+      labels.createAssigneesLabel, labels.createAssignSelf, labels.pickAssignee, codeMessage('INACTIVE_ORG_MEMBER', labels),
+    ])).toEqual([
+      ['负责人', '我', '选择负责人', '该用户不在当前组织或已停用'],
+      ['Assignees', 'Me', 'Choose assignees', 'This user is not in the current organization or has been deactivated'],
+    ])
+  })
+
   it('ASSIGNEE_TASK_ACCESS_REQUIRED renders its own copy in both languages', () => {
     expect(TASKS_CODE_KEYS.ASSIGNEE_TASK_ACCESS_REQUIRED).toBe('codeAssigneeTaskAccessRequired')
     expect(codeMessage('ASSIGNEE_TASK_ACCESS_REQUIRED', TASKS_ZH)).toBe('对方还不能使用任务功能，请管理员先为其开通任务权限。')
     expect(codeMessage('ASSIGNEE_TASK_ACCESS_REQUIRED', TASKS_EN)).toBe(
       "This person can't use tasks yet. Ask an administrator to give them task access.",
+    )
+  })
+
+  it('distinguishes replacement conflicts in both languages', () => {
+    expect(codeMessage('ASSIGNEES_CHANGED', TASKS_ZH)).toBe('负责人名单已变化，请核对后重新选择。')
+    expect(codeMessage('ASSIGNEES_CHANGED', TASKS_EN)).toBe('The assignee list has changed. Check it and choose again.')
+    expect(codeMessage('ASSIGNEE_COMPLETED', TASKS_ZH)).toBe('此人或任务已完成，不能换人。')
+    expect(codeMessage('ASSIGNEE_COMPLETED', TASKS_EN)).toBe(
+      "This assignee's part or the entire task is already complete. You can no longer replace this assignee.",
     )
   })
 })
@@ -747,6 +804,120 @@ describe('EN locale — TasksView list page renders no CJK', () => {
     expect(must(el, 'tasks-view-switch-assigned').textContent).toBe('Assigned to me')
     expect(must(el, 'tasks-create-title').getAttribute('placeholder')).toBe('New task title')
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
+  it('the group selector, due headings and task counts', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-23T12:00:00Z'))
+      h_.resolveViewerTimeZone.mockReturnValue('UTC')
+      const dated = (id: string, day: string) => ({ ...listItem({ id }), due_date: day, due_time: null, time_zone: 'UTC' })
+      h_.listTasks.mockResolvedValue({
+        kind: 'ok',
+        items: [
+          dated('past', '2026-12-22'), dated('today', '2026-12-23'), dated('tomorrow', '2026-12-24'),
+          dated('week', '2026-12-25'), dated('later', '2026-12-28'),
+          { ...dated('earlier', '2026-12-22'), status: 'done' },
+          listItem({ id: 'none-1' }), listItem({ id: 'none-2' }),
+        ],
+      })
+      const el = await mountViewAt('/tasks')
+      const select = must(el, 'tasks-group-by') as HTMLSelectElement
+      expect(select.labels?.[0]?.textContent).toBe('Group by')
+      expect(Array.from(select.options, (option) => option.text)).toEqual(['Default', 'Due date'])
+      select.value = 'due'
+      select.dispatchEvent(new Event('change'))
+      await flush()
+
+      const groups = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="tasks-list-group"]'))
+      expect(groups.map((group) => group.querySelector('h2')?.textContent)).toEqual([
+        'Overdue', 'Today', 'Tomorrow', 'This week', 'Later', 'Earlier', 'No due date',
+      ])
+      expect(groups.map((group) => must(group, 'tasks-list-group-count').textContent))
+        .toEqual([1, 1, 1, 1, 1, 1, 2].map(TASKS_FMT_EN.groupsItemCount))
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the due filter and the order, their notes, the empty line, the created notice and the unsupported line', async () => {
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [], total: 0, nextCursor: null })
+    h_.createTask.mockResolvedValue({ kind: 'ok', id: 'n1' })
+    const el = await mountViewAt('/tasks')
+    const choose = async (testid: string, value: string) => {
+      const select = must(el, testid) as HTMLSelectElement
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      await flush()
+    }
+    const due = must(el, 'tasks-due-filter') as HTMLSelectElement
+    const sort = must(el, 'tasks-sort') as HTMLSelectElement
+    expect([due, sort].map((select) => select.labels?.[0]?.textContent)).toEqual(['Due date', 'Order'])
+    expect(Array.from(due.options, (option) => option.text)).toEqual(['Any', 'Overdue', 'Due today', 'Due tomorrow', 'Due this week', 'No due date'])
+    expect(Array.from(sort.options, (option) => option.text)).toEqual(['Default', 'Latest update', 'Newest', 'Earliest due'])
+
+    await choose('tasks-due-filter', 'overdue')
+    await choose('tasks-sort', 'due_asc')
+    must(el, 'tasks-due-filter-note')
+    must(el, 'tasks-sort-note')
+    expect(must(el, 'tasks-list-empty').textContent?.trim()).toBe('No tasks match the current filters')
+    typeInto(el, 'tasks-create-title', 'New one')
+    await submitForm(el, 'tasks-create-form')
+    expect(must(el, 'tasks-create-hidden-text').textContent?.trim()).toBe('Task created. The current due date filter does not show it.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+
+    h_.listTasks.mockResolvedValue({ kind: 'unsupported' })
+    await choose('tasks-due-filter', 'week')
+    expect(must(el, 'tasks-list-error').textContent?.trim()).toBe(
+      'The server does not support this due date filter or order yet. Please change your choice.',
+    )
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
+  it('done_week distinguishes due and completion dates in both languages', async () => {
+    const when = '2026-12-23T14:37:00Z'
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [{ ...listItem({ status: 'done' }), completed_at: when }] })
+    const el = await mountViewAt('/tasks')
+    try {
+      await click(el, 'tasks-status-switch-all')
+      const due = must(el, 'tasks-due-filter') as HTMLSelectElement
+      expect(due.labels?.[0]?.textContent).toBe('Due or completion date')
+      expect(Array.from(due.options, (option) => option.text)).toEqual([
+        'Any', 'Overdue', 'Due today', 'Due tomorrow', 'Due this week', 'This week\'s completed', 'No due date',
+      ])
+      due.value = 'done_week'
+      due.dispatchEvent(new Event('change'))
+      await flush()
+      typeInto(el, 'tasks-create-title', 'New one')
+      await submitForm(el, 'tasks-create-form')
+      expect(must(el, 'tasks-due-filter-note').textContent?.trim()).toBe('Uses the actual completion time. The week starts on Monday.')
+      expect(must(el, 'tasks-list-item-completed-at').textContent?.trim()).toBe(`Completed at ${formatViewerInstant(when, undefined, 'en-US')}`)
+      expect(must(el, 'tasks-create-hidden-text').textContent?.trim()).toBe(
+        'Task created. The new task is incomplete, so it is hidden by the "This week\'s completed" filter.',
+      )
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+
+      setLocale('zh-CN')
+      await flush()
+      expect(due.labels?.[0]?.textContent).toBe('截止或完成日期')
+      expect(due.selectedOptions[0]?.text).toBe('本周完成')
+      expect(must(el, 'tasks-due-filter-note').textContent?.trim()).toBe('按实际完成时间筛选，本周从周一算起。')
+      expect(must(el, 'tasks-list-item-completed-at').textContent?.trim()).toBe(`已完成于 ${formatViewerInstant(when)}`)
+      expect(must(el, 'tasks-create-hidden-text').textContent?.trim()).toBe('任务已创建。新任务尚未完成，当前筛选为「本周完成」，所以列表中不显示它。')
+
+      h_.listTasks.mockResolvedValue({ kind: 'unsupported' })
+      await click(el, 'tasks-view-switch-created')
+      expect(must(el, 'tasks-list-error').textContent?.trim()).toBe('服务器暂不支持「本周完成」筛选或所选的排序方式，请更改选择。')
+      setLocale('en')
+      await flush()
+      expect(must(el, 'tasks-list-error').textContent?.trim()).toBe(
+        'The server does not support the "This week\'s completed" filter or the selected order yet. Please change your choice.',
+      )
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    } finally {
+      window.localStorage.removeItem('metasheet.tasks.statusFilter')
+    }
   })
 
   it('empty state', async () => {
@@ -947,6 +1118,50 @@ describe('EN locale — TasksView detail page renders no CJK', () => {
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
   })
 
+  it('shows the comment time and names both comment textareas in English', async () => {
+    const item = comment()
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [item], total: 1 })
+    const el = await mountViewAt('/tasks/t1')
+
+    expect(must(el, 'tasks-detail-comment-time').textContent).toBe(formatViewerInstant(item.createdAt, undefined, 'en-US'))
+    expect(must(el, 'tasks-detail-comment-input').getAttribute('aria-label')).toBe('Comment text')
+    await click(el, 'tasks-detail-comment-edit')
+    expect(must(el, 'tasks-detail-comment-edit-input').getAttribute('aria-label')).toBe('Edit comment text')
+  })
+
+  it('shows the comment delete confirmation in English', async () => {
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()], total: 1 })
+    const el = await mountViewAt('/tasks/t1')
+
+    await click(el, 'tasks-detail-comment-delete')
+    expect(must(el, 'tasks-detail-comment-delete-prompt').textContent).toBe('Delete this comment? This cannot be undone.')
+    expect(must(el, 'tasks-detail-comment-delete-confirm-yes').textContent).toBe('Confirm delete')
+    expect(must(el, 'tasks-detail-comment-delete-confirm-cancel').textContent).toBe('Cancel')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
+  it('uses the same accessible prompt for editing and leaving a comment in English', async () => {
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()], total: 1 })
+    const el = await mountViewAt('/tasks/t1')
+    await click(el, 'tasks-detail-comment-edit')
+    typeInto(el, 'tasks-detail-comment-edit-input', 'Changed')
+    await click(el, 'tasks-detail-comment-edit-cancel')
+    expect(must(el, 'tasks-description-leave').textContent).toContain('Discard changes to this comment?')
+    expect(must(el, 'tasks-description-continue').textContent).toBe('Continue editing')
+    expect(must(el, 'tasks-description-discard').textContent).toBe('Discard changes')
+    await click(el, 'tasks-description-continue')
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-comment-edit-input'))
+    const leave = router!.push('/tasks')
+    await flush(30)
+    const prompt = must(el, 'tasks-description-leave')
+    expect(prompt.textContent).toContain('You have unsaved comments.')
+    expect(prompt.textContent).not.toContain('this task')
+    expect(prompt.classList.contains('tasks-view__batch')).toBe(true)
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    await click(el, 'tasks-description-discard')
+    await leave
+  })
+
   it('the depth row: a space after the label, as after every other label', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail() })
     const el = await mountViewAt('/tasks/t1')
@@ -1040,6 +1255,8 @@ describe('EN locale — TasksView detail page renders no CJK', () => {
 
     await click(el, 'tasks-detail-delete')
     await click(el, 'tasks-detail-delete-confirm-yes')
+    expect(must(el, 'tasks-description-leave').textContent).toContain('You have unsaved comments.')
+    await click(el, 'tasks-description-discard')
     expect(must(el, 'tasks-detail-delete-error').textContent?.trim()).toBe('Delete the subtasks first')
 
     await click(el, 'tasks-detail-complete-button')
@@ -1295,6 +1512,21 @@ describe('TasksTodoBadge', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('locale flip after mount — TasksView', () => {
+  it('viewerCompleted | the title describes the waiting status in both languages and the status can wrap', async () => {
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [{ ...listItem(), viewerCompleted: true }] })
+    const el = await mountViewAt('/tasks')
+    const link = must(el, 'tasks-list-item-link')
+    expect(link.getAttribute('href')).toBe('/tasks/t1')
+    const status = document.getElementById(link.getAttribute('aria-describedby')!)
+    expect(status?.textContent).toBe('我的部分已完成，等待其他人')
+    setLocale('en')
+    await flush()
+    expect(status?.textContent).toBe('My part is complete. Waiting for others.')
+    expect(status?.classList.contains('tasks-view__item-status')).toBe(true)
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/\.tasks-view__item-status\s*\{[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
   it('detail: chrome, the due display, and a stored inline error code all re-render', async () => {
     h_.setParent.mockResolvedValue({ kind: 'validation', code: 'INVALID_PARENT' })
     const el = await mountViewAt('/tasks/t1')
@@ -1320,6 +1552,20 @@ describe('locale flip after mount — TasksView', () => {
     await flush()
     expect(el.querySelector('h1')?.textContent).toBe('任务详情')
     expect(must(el, 'tasks-detail-parent-error').textContent?.trim()).toBe('无效的父任务')
+  })
+
+  it('detail: the back link to a named list follows the locale', async () => {
+    const origin = vi.spyOn(taskListReturn, 'taskListOrigin').mockReturnValue('tl_1')
+    try {
+      const el = await mountViewAt('/tasks/t1')
+      expect(must(el, 'tasks-detail-back-link').textContent).toContain('返回清单')
+
+      setLocale('en')
+      await flush()
+      expect(must(el, 'tasks-detail-back-link').textContent).toContain('Back to the list')
+    } finally {
+      origin.mockRestore()
+    }
   })
 
   it('detail: the viewer-local instants follow the locale too', async () => {
@@ -2024,6 +2270,7 @@ describe('EN locale — the list page renders no CJK', () => {
     const el = await mountListPage()
 
     await click(el, 'tasks-list-detail-rename')
+    typeInto(el, 'tasks-list-detail-rename-input', 'Renamed')
     for (const [result, copy] of [
       [{ kind: 'validation', code: 'INVALID_NAME' }, 'The name cannot be empty'],
       [{ kind: 'validation', code: 'NAME_TOO_LONG' }, 'The name is too long'],
@@ -2102,6 +2349,63 @@ describe('ZH locale — the list page renders CJK (positive control)', () => {
 })
 
 describe('locale flip after mount — the list page', () => {
+  it('translates the sort control, personal note and partial due order', async () => {
+    h_.listTaskListItems.mockResolvedValue({ kind: 'ok', items: [listItem()], total: 2 })
+    const el = await mountListPage()
+    const sort = must(el, 'tasks-list-detail-sort') as HTMLSelectElement
+    sort.value = 'due'
+    sort.dispatchEvent(new Event('change'))
+    for (const [locale, label, list, due, note, scope] of [
+      ['zh-CN', '排序', '清单顺序', '最早截止', '仅影响您看到的顺序', '搜索、筛选和排序仅限已加载的任务。'],
+      ['en', 'Sort', 'List order', 'Earliest due', 'Only changes the order you see', 'Search, filters and sorting apply only to loaded tasks.'],
+    ] as const) {
+      setLocale(locale)
+      await flush()
+      expect(sort.labels?.[0]?.textContent?.trim()).toBe(label)
+      expect(Array.from(sort.options, option => [option.value, option.text])).toEqual([['list', list], ['due', due]])
+      expect(sort.value).toBe('due')
+      expect(el.querySelector('small#tasks-list-detail-sort-note')?.textContent?.trim()).toBe(note)
+      expect(must(el, 'tasks-list-detail-filter-scope').textContent?.trim()).toBe(scope)
+    }
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
+  it('translates the list filters, loaded scope, hidden count and empty result', async () => {
+    h_.listTaskListItems.mockResolvedValue({
+      kind: 'ok', items: [listItem(), listItem({ id: 't2', title: 'Task Two', status: 'done' })], total: 3,
+    })
+    const el = await mountListPage()
+    const search = must(el, 'tasks-list-detail-search') as HTMLInputElement
+    const status = must(el, 'tasks-list-detail-status') as HTMLSelectElement
+    status.value = 'done'
+    status.dispatchEvent(new Event('change'))
+    typeInto(el, 'tasks-list-detail-search', 'One')
+    for (const [locale, t, hidden] of [
+      ['zh-CN', TASKS_ZH, '另有 2 项不在当前筛选结果中'],
+      ['en', TASKS_EN, '2 tasks are hidden by the current filters.'],
+    ] as const) {
+      setLocale(locale)
+      await flush()
+      expect(search.labels?.[0]?.textContent?.trim()).toBe(t.searchLabel)
+      expect(status.labels?.[0]?.textContent?.trim()).toBe(t.statusFilterLabel)
+      expect(Array.from(status.options, option => [option.value, option.text])).toEqual([
+        ['open', t.statusFilterOpen], ['done', t.statusFilterDone], ['all', t.statusFilterAll],
+      ])
+      expect(must(el, 'tasks-list-detail-filter-scope').textContent?.trim()).toBe(t.listFilterLoadedOnly)
+      expect(must(el, 'tasks-groups-hidden-by-filter').textContent?.trim()).toBe(hidden)
+      expect(must(el, 'tasks-list-detail-items-filtered-empty').textContent?.trim()).toBe(t.listItemsFilteredEmpty)
+      expect(must(el, 'tasks-list-detail-clear-filters').textContent?.trim()).toBe(t.listClearFilters)
+    }
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    typeInto(el, 'tasks-list-detail-search', 'Two')
+    await flush()
+    expect(must(el, 'tasks-groups-hidden-by-filter').textContent?.trim()).toBe('1 task is hidden by the current filters.')
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(search.value).toBe('')
+    expect(status.value).toBe('all')
+    expect(shown(el, 'tasks-groups-hidden-by-filter')).toBeNull()
+  })
+
   it('the role, the controls, the items copy, the banner and an event word re-render', async () => {
     h_.listTaskListItems.mockResolvedValue({ kind: 'ok', items: [listItem()], total: 1 })
     h_.listTaskListEvents.mockResolvedValue({ kind: 'ok', items: FE5_EVENTS.slice(0, 1), total: 1 })
@@ -2159,6 +2463,13 @@ describe('labels — the members dialog format functions', () => {
       expect(TASKS_FMT_EN[key]('u_42'), key).toContain('u_42')
     }
   })
+
+  it('distinguishes a failed addition from an unknown outcome and includes both counts', () => {
+    expect(TASKS_FMT_ZH.membersAddFailed(1, 'Alex', 2)).toBe('所选人员中 1 人已在清单中，添加「Alex」失败，2 人未处理')
+    expect(TASKS_FMT_EN.membersAddFailed(1, 'Alex', 2)).toBe('Of the people chosen, 1 is on the list, "Alex" could not be added, and 2 were not processed.')
+    expect(TASKS_FMT_ZH.membersAddUnknown(2, 'Alex', 1)).toBe('所选人员中 2 人已在清单中，「Alex」的添加结果未知，1 人未处理')
+    expect(TASKS_FMT_EN.membersAddUnknown(2, 'Alex', 1)).toBe('Of the people chosen, 2 are on the list, the result for "Alex" is unknown, and 1 was not processed.')
+  })
 })
 
 describe('EN locale — the members dialog renders no CJK', () => {
@@ -2187,6 +2498,9 @@ describe('EN locale — the members dialog renders no CJK', () => {
     expect(must(u2, 'tasks-list-member-remove').textContent?.trim()).toBe('Remove')
     expect(must(u2, 'tasks-list-member-transfer').getAttribute('aria-label')).toBe('Transfer ownership to "u2"')
     expect(must(u2, 'tasks-list-member-transfer').textContent?.trim()).toBe('Make owner')
+    expect(must(el, 'tasks-list-add-member-pick').textContent?.trim()).toBe('Choose by name')
+    expect(must(el, 'tasks-list-add-member-toggle').textContent?.trim()).toBe('Add by user ID')
+    await click(el, 'tasks-list-add-member-toggle')
     expect(must(el, 'tasks-list-add-member-input').getAttribute('placeholder')).toBe('User ID')
     expect(must(el, 'tasks-list-add-member-submit').textContent?.trim()).toBe('Add member')
     expect(must(el, 'tasks-list-members-close').textContent?.trim()).toBe('Close')
@@ -2242,6 +2556,7 @@ describe('EN locale — the members dialog renders no CJK', () => {
 
   it('errors — the add form (five kinds), a row, the leave button and the banner (404, 403, failure)', async () => {
     const el = await openMembersDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     for (const [result, copy] of [
       [{ kind: 'validation', code: 'INVALID_MEMBER' }, 'Invalid user'],
       [{ kind: 'validation', code: 'INVALID_ROLE' }, 'Invalid role'],
@@ -2310,10 +2625,66 @@ describe('ZH locale — the members dialog renders CJK (positive control)', () =
 })
 
 describe('locale flip after mount — the members dialog', () => {
+  it('the picker, pending names, failure and retry result follow the current locale', async () => {
+    h_.listTaskListMembers.mockResolvedValue({ kind: 'ok', items: FE6_ROSTER, total: 3 })
+    h_.searchPeople.mockResolvedValue({
+      kind: 'ok',
+      items: [
+        { id: 'u7', name: 'Alex', detail: '', canUseTasks: false },
+        { id: 'u1', name: 'Alexander', detail: '', canUseTasks: true },
+      ],
+      hasMore: false,
+      requiresQuery: false,
+    })
+    h_.addTaskListMember.mockResolvedValueOnce({ kind: 'validation', code: 'INVALID_MEMBER' })
+      .mockResolvedValueOnce({ kind: 'ok', id: 'tl_1', members: [...FE6_ROSTER, memberRow('u7', 'read')] })
+    const el = await openMembersDialog()
+    expect(must(el, 'tasks-list-add-member-pick').textContent?.trim()).toBe('按姓名选择')
+    await click(el, 'tasks-list-add-member-pick')
+    const picker = must(el, 'task-people-picker')
+    expect(picker.getAttribute('aria-label')).toBe('选择清单成员')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      typeInto(picker, 'task-people-picker-search', 'Alex')
+      await vi.advanceTimersByTimeAsync(300)
+      await flush()
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(picker.textContent).toContain('已是成员')
+    const label = must(picker, 'task-people-picker-no-access').closest('label')
+    expect(label?.title).toBe('加入清单不会自动开通任务权限')
+    setLocale('en')
+    await flush()
+    expect(picker.getAttribute('aria-label')).toBe('Choose list members')
+    expect(picker.textContent).toContain('Already a member')
+    expect(label?.title).toBe('Joining the list does not automatically grant task access.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    await click(picker, 'task-people-picker-check')
+    await click(picker, 'task-people-picker-confirm')
+    expect(must(el, 'tasks-list-add-member-discard').getAttribute('aria-label')).toBe('Remove "Alex" from pending members')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('Of the people chosen, 0 are on the list, "Alex" could not be added, and 0 were not processed.')
+    expect(must(el, 'tasks-list-add-member-error').textContent?.trim()).toBe('Invalid user')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    setLocale('zh-CN')
+    await flush()
+    expect(must(el, 'tasks-list-add-member-discard').getAttribute('aria-label')).toBe('从待添加名单移除「Alex」')
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('所选人员中 0 人已在清单中，添加「Alex」失败，0 人未处理')
+    expect(must(el, 'tasks-list-add-member-error').textContent?.trim()).toBe('无效的用户')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('所选 1 人都已在清单中')
+    setLocale('en')
+    await flush()
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('Of the people chosen, 1 is on the list.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
   it('the title, the row copy, the accessible names, the add form and a row error re-render', async () => {
     h_.listTaskListMembers.mockResolvedValue({ kind: 'ok', items: FE6_ROSTER, total: 3 })
     h_.removeTaskListMember.mockResolvedValue({ kind: 'validation', code: 'CREATED_BY_IMMUTABLE' })
     const el = await openMembersDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await click(rowNode(el, 'u3'), 'tasks-list-member-remove')
     await flush(12)
     expect(must(rowNode(el, 'u3'), 'tasks-list-member-error').textContent?.trim()).toBe('清单创建人不能被移除')
@@ -2649,11 +3020,29 @@ describe('ZH locale — the task pickers render CJK (positive control)', () => {
 })
 
 describe('creating a task in a list — locale changes', () => {
+  it('translates the unavailable list message and reload action without claiming creation', async () => {
+    setLocale('en')
+    h_.createTask.mockResolvedValueOnce({ kind: 'not_found' })
+    const el = await mountListPage()
+    typeInto(el, 'list-create-title', 'One')
+    await submitForm(el, 'list-create-form')
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('The list was unavailable. The task was not created.')
+    expect(must(el, 'list-create-reload').textContent?.trim()).toBe('Reload list')
+    setLocale('zh-CN')
+    await flush()
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('清单不可用，任务未创建。')
+    expect(must(el, 'list-create-reload').textContent?.trim()).toBe('重新读取清单')
+    expect(h_.addTaskToList).not.toHaveBeenCalled()
+  })
+
   it('shows the title, action and partial-success recovery in the current language', async () => {
     setLocale('en')
     h_.addTaskToList.mockResolvedValueOnce({ kind: 'not_found' })
     const el = await mountListPage()
     const form = must(el, 'list-create-form')
+    expect(must(el, 'list-create-assignees-toggle').textContent).toBe('Assignees')
+    await click(el, 'list-create-assignees-toggle')
+    expect(must(el, 'list-create-pick-assignees').textContent).toBe('Choose assignees')
     expect(form.querySelector('label')?.textContent).toBe('New task title')
     expect(must(el, 'list-create-submit').textContent?.trim()).toBe('Create and add to list')
     typeInto(el, 'list-create-title', 'One')
@@ -2665,6 +3054,8 @@ describe('creating a task in a list — locale changes', () => {
     setLocale('zh-CN')
     await flush()
     expect(form.querySelector('label')?.textContent).toBe('新建任务标题')
+    expect(must(el, 'list-create-assignees-toggle').textContent).toBe('负责人')
+    expect(must(el, 'list-create-pick-assignees').textContent).toBe('选择负责人')
     expect(must(el, 'list-create-message').textContent?.trim()).toBe('任务已创建，但没有加入这个清单。 One')
     expect(must(el, 'list-create-task-link').getAttribute('href')).toBe('/tasks/t2')
     expect(must(el, 'list-create-submit').textContent?.trim()).toBe('重试加入')

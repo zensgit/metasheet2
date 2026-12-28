@@ -2,6 +2,7 @@
 // Synthetic trusted future-host context only: no HTTP/JWT authentication, token,
 // transport, remote identity verification or external send is exercised here.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -75,6 +76,8 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
   let createDraft: (options: { db: unknown; security: HostSecurity; context: Context }) => DraftStore
   let createMaterial: (options: { db: unknown; security: HostSecurity; context: Context }) => MaterialStore
   let createTarget: (options: { db: unknown; security: HostSecurity; context: Context }) => TargetStore
+  let createReanchor: (options: { security: HostSecurity }) =>
+    (trx: Queryable, identity: Row, request: Row) => Promise<{ credentialGeneration: number }>
   let createLedger: (options: { db: unknown }) => LedgerStore
   let compile: (input: Input) => Compiled
   let canonical: (value: unknown) => string
@@ -292,7 +295,9 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     canonical = requireCjs(path.join(lib, 'gip-canonical-json.cjs')).stableCanonicalStringify
     executionDigest = requireCjs(path.join(lib, 'yida-execution-digest.cjs')).buildYidaExecutionPayloadDigest
     createDraft = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-plan-store.mjs')).href)).createYidaDraftPlanStore
-    createTarget = (await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)).createYidaApprovedTargetStore
+    const targetStore = await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)
+    createTarget = targetStore.createYidaApprovedTargetStore
+    createReanchor = targetStore.createInternalYidaTargetReanchorWriter
     createPrimitives = (await importNative(pathToFileURL(path.join(lib, 'yida-send-authority-primitives.mjs')).href)).createYidaSendAuthorityPrimitives
     compile = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-plan.mjs')).href)).compileYidaDraft
     const integration = path.join(root, 'packages/core-backend/src/integration')
@@ -302,7 +307,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     const planner = await importNative(pathToFileURL(path.join(lib, 'yida-static-plan.mjs')).href)
     plan = planner.buildYidaStaticPlan
     layoutOf = planner.yidaGeneratedLayout
-    createAdditionalWriter = (await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)).createInternalYidaAdditionalTargetTransactionWriter
+    createAdditionalWriter = targetStore.createInternalYidaAdditionalTargetTransactionWriter
     reauthorize = (await import(pathToFileURL(path.join(integration, 'yida-source-reauthorization-host.ts')).href)).createYidaSourceBindingReauthorizer()
     lockUsers = (await import(pathToFileURL(path.join(root, 'packages/core-backend/src/directory/access-graph-mutex.ts')).href)).lockUsersForAccessGraphWrite
     bumpSql = await import(pathToFileURL(path.join(root, 'packages/core-backend/src/multitable/authz-version-protocol.ts')).href) as typeof bumpSql
@@ -341,6 +346,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     // fence's `to_regclass(…)` in zzzz20261106110300) must not find the migrated PUBLIC copy and skip the private one.
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
+    await owner.query(YIDA_TARGET_REANCHORS_UP_SQL)
     // Schema fixture of the six tables/columns actually consumed by live ACL.
     // This is intentionally NOT evidence for the complete user/auth migrations.
     await owner.query(`
@@ -582,6 +588,27 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     const before = await evidence(); await rejected(first.service.admit({ grantId: grant.grantId, submissionId: 'synthetic-submission' }))
     expect(await evidence()).toEqual(before)
     expect((await first.service.inspect({ grantId: grant.grantId })).grantId === grant.grantId).toBe(true)
+  })
+
+  it('a valid re-anchor invalidates an unused grant and admits a fresh approval of the same row', async () => {
+    const f = await fixture(), old = await first.service.approve(f.request)
+    const { tenantId, workspaceId, ownerId } = context()
+    const replacement = { ...material(), appSecret: randomUUID(), userId: 'synthetic-replacement' }
+    await second.client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    try {
+      await createReanchor({ security })({ query: (sql, params) => second.client.query(sql, params) },
+        { tenantId, workspaceId, fixedOwnerId: ownerId, actingUserId: ownerId },
+        { targetRef: f.targetRef, credentialRef: f.credentialRef, expectedGeneration: 1, commandId: randomUUID(),
+          material: replacement, executionIdentity: replacement.userId, organizationId: 'synthetic-organization' })
+      await second.client.query('COMMIT')
+    } catch (error) { await second.client.query('ROLLBACK'); throw error }
+    const before = await evidence()
+    await rejected(first.service.admit({ grantId: old.grantId, submissionId: 'old-submission' }), 'CONFLICT')
+    expect(await evidence()).toEqual(before)
+    const fresh = await first.service.approve({ ...f.request, confirmationId: 'new-confirmation' })
+    expect((await first.service.admit({ grantId: fresh.grantId, submissionId: 'new-submission' })).status).toBe('admitted')
+    expect((await tableRows(APPROVAL)).map(row => row.credential_generation).sort()).toEqual([1, 2])
+    expect((await tableRows(LEDGER)).map(row => row.credential_generation)).toEqual([2])
   })
 
   it.each(['revoke', 'rotate'])('lost approval COMMIT plus material %s still recovers exact confirmation without renewal or fresh resolution', async mode => {

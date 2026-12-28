@@ -4,7 +4,7 @@ import tokenClientModule from './yida-token-client.cjs'
 import tokenExchangeModule from './yida-token-exchange.cjs'
 import readbackModule from './yida-form-readback.cjs'
 import reconciliationStoreModule from './yida-reconciliation-store.cjs'
-import { createInternalYidaApprovedTargetTransactionReader, YidaApprovedTargetError } from './yida-approved-target-store.mjs'
+import { createInternalYidaApprovedTargetTransactionReader, effectiveYidaExecutionIdentity, YidaApprovedTargetError } from './yida-approved-target-store.mjs'
 import {
   YIDA_RECONCILE_LIMITS, assertYidaReconcileLayout, buildYidaReconcileSearchCondition, classifyYidaReconcileRecord,
   yidaObservedBusinessKey, yidaReconcileCompletion, yidaReconcilePayloadDigest, yidaReconcileProjectMatches,
@@ -162,7 +162,7 @@ function build(options, internals = {}) {
         credentialGeneration: target.credential_generation })
       if (material.tenantId !== context.tenantId || material.ownerId !== context.ownerId || material.workspaceId !== null
         || material.credentialRef !== target.credential_ref || material.credentialGeneration !== target.credential_generation
-        || material.userId !== approved.envelope.attestation.executionIdentity) fail('CONFLICT')
+        || material.userId !== effectiveYidaExecutionIdentity(approved)) fail('CONFLICT')
       assertYidaReconcileLayout({ keyDefinition: approved.envelope.keyDefinition, expectedKeyTargets: request.expectedKeyTargets,
         projectKeyTarget: request.projectKeyTarget })
       // Decision R4: with project sheets ON, only a registered, active project may be reconciled.

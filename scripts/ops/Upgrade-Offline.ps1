@@ -134,14 +134,14 @@ try {
     $from = @($manifest.pendingFrom.PSObject.Properties.Name | Where-Object { $installed.StartsWith($_) })
     if ($from.Count -ne 1) { throw "本套件不支持从这个原版升级：$installed" }
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'Prepare-Offline.ps1') -RootDir $root
-    if ($LASTEXITCODE) { throw '离线依赖缓存准备失败，没有执行升级。' }
+    if ($LASTEXITCODE) { throw '离线依赖缓存准备失败，没有执行升级。原因在上面几行，不一定是红字。' }
     $planFile = New-PlanFile
     $state = [pscustomobject]@{ id = [IO.Path]::GetFileName($planFile).Substring(0, 13); root = $root; envFile = $config; port = $port
       noYidaPush = [bool]$NoYidaPush; from = $from[0]; files = ($fileHashes -join ' '); plan = $planFile; target = ''; after = '' }
     Confirm-Port $state
     $bootstrap = Get-BootstrapArguments $state $planFile
     powershell.exe @bootstrap -PlanMigrations
-    if ($LASTEXITCODE) { throw '预检失败，没有执行升级。' }
+    if ($LASTEXITCODE) { throw '预检失败，没有执行升级。原因在上面几行，不一定是红字。' }
     Confirm-Plan $planFile $state.from
     $plan = Read-JsonFile $planFile
     $state.target = $plan.target
@@ -169,7 +169,7 @@ try {
     [IO.File]::Open($state.plan + '.started', [IO.FileMode]::CreateNew).Dispose()
     $bootstrap = Get-BootstrapArguments $state $state.plan
     powershell.exe @bootstrap
-    if ($LASTEXITCODE) { throw '升级失败。请保持停写并保留现场，按 START-HERE.txt 第六节处理，不要重复执行。' }
+    if ($LASTEXITCODE) { throw '升级失败。原因在上面几行，不一定是红字。窗口先不要关，把全部输出保存下来。请保持停写并保留现场，按 START-HERE.txt 第六节处理，不要重复执行。' }
     [IO.File]::WriteAllText($state.plan + '.done', '')
     Write-Host "`n升级命令已完成。请执行核验："
     Write-Host "$self -Step Verify"
@@ -204,7 +204,7 @@ try {
     $again = New-PlanFile
     $bootstrap = Get-BootstrapArguments $state $again
     powershell.exe @bootstrap -PlanMigrations
-    if ($LASTEXITCODE) { throw '迁移复检失败。' }
+    if ($LASTEXITCODE) { throw '迁移复检失败。原因在上面几行，不一定是红字。' }
     Confirm-Plan $again 'recheck'
     $recheck = Read-JsonFile $again
     if ($recheck.target -ne $state.target -or $recheck.before -ne $state.after) { throw '复检的数据库或迁移记录与升级时不一致。' }

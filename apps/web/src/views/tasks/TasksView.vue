@@ -1,5 +1,5 @@
 <template>
-  <section class="tasks-view" aria-labelledby="tasks-view-title">
+  <section ref="viewRef" class="tasks-view" :class="{ 'tasks-view--detail-compact': taskId && narrow }" aria-labelledby="tasks-view-title">
     <template v-if="contextState?.state === 'ready'">
       <!-- `/tasks/:id` loads this SAME component (tasks-routes.spec.ts gate 22). Backend PR #6062
            ships `GET /api/tasks/:id`; this renders its real states. Design lock §5.2 "引导流三触发"
@@ -7,31 +7,104 @@
            that reuses the SAME `orgMissingFromAction` flag / guidance block the list branch uses, so
            it is checked first, before the detail read's own states. -->
       <template v-if="taskId">
-        <header class="tasks-view__header">
-          <h1 id="tasks-view-title">{{ t.detailTitle }}</h1>
+        <header class="tasks-view__header" :class="{ 'tasks-view__header--compact': narrow }">
+          <h1 id="tasks-view-title" ref="detailHeadingRef" tabindex="-1">{{ t.detailTitle }}</h1>
           <router-link class="tasks-view__back-link" :to="backPath" data-testid="tasks-detail-back-link">
-            &larr; {{ backPath === '/todo' ? t.backToTodos : t.backToList }}
+            &larr; {{ backPath === '/todo' ? t.backToTodos : backPath === '/tasks' ? t.backToList : t.backToTaskList }}
           </router-link>
         </header>
 
-        <template v-if="orgMissingFromAction">
-          <p class="tasks-view__message" data-testid="tasks-view-org-missing" role="status">
-            {{ t.orgMissing }}
+        <div data-testid="tasks-detail-membership-live" role="status">
+          <p v-if="membershipNotice" data-testid="tasks-detail-membership-notice">
+            {{ membershipNotice === 'replaced' ? t.assigneeReplaced : membershipNotice === 'done' ? t.membershipCompleted : t.membershipReopened }}
           </p>
-        </template>
+        </div>
+        <div
+          v-if="descriptionLeave || commentEditChange"
+          class="tasks-view__batch"
+          data-testid="tasks-description-leave"
+          role="group"
+          aria-labelledby="tasks-description-prompt"
+          @keydown.enter="ignoreHeldKey"
+          @keydown.esc="continueDescription($event)"
+        >
+          <div v-if="editorState.phase === 'pending'" id="tasks-description-prompt" data-testid="tasks-description-saving" tabindex="-1" role="status">
+            {{ t.editorSaving }}
+          </div>
+          <template v-else>
+            <div id="tasks-description-prompt">
+              <template v-if="commentEditChange">{{ t.commentEditLeavePrompt }}</template>
+              <template v-else>
+                <div v-if="editorUnsaved">{{ editorState.saveUnknown ? t.editorSaveUnknown : t.descriptionLeavePrompt }}</div>
+                <div v-if="commentDirty">{{ t.commentLeavePrompt }}</div>
+              </template>
+            </div>
+            <button
+              type="button"
+              data-testid="tasks-description-continue"
+              aria-describedby="tasks-description-prompt"
+              @click="continueDescription()"
+            >{{ t.descriptionContinue }}</button>
+            <button
+              type="button"
+              data-testid="tasks-description-discard"
+              @click="discardChanges"
+            >{{ t.descriptionDiscard }}</button>
+          </template>
+        </div>
+        <p v-else-if="editorState.saveUnknown && editorState.dirty" class="tasks-view__message" role="alert">{{ t.editorSaveUnknown }}</p>
+
+        <div v-if="batchReport" id="tasks-detail-batch" class="tasks-view__batch" data-testid="tasks-detail-batch" role="alert">
+          <strong>{{ batchReport.kind === 'assignee' ? t.addAssignee : t.addFollower }}</strong>
+          <div v-if="batchReport.added" data-testid="tasks-detail-batch-added">{{ t.batchAdded }}{{ batchReport.added }}</div>
+          <div data-testid="tasks-detail-batch-stopped">
+            {{ batchReport.unknown ? t.batchUnknown : t.batchFailed }}{{ batchReport.stopped }}
+            <span :data-testid="batchReport.kind === 'assignee' ? 'tasks-detail-membership-error' : 'tasks-detail-follower-error'">{{ batchReport.reason }}</span>
+          </div>
+          <div v-if="batchReport.untouched" data-testid="tasks-detail-batch-untouched">{{ t.batchUntouched }}{{ batchReport.untouched }}</div>
+          <template v-if="canManageTaskMembers && !orgMissingFromAction && !childRefreshFailed">
+            <button type="button" data-testid="tasks-detail-batch-retry" :disabled="detailActionPending" @click="resumeBatch('retry')">{{ t.batchRetry }}</button>
+            <button v-if="batchReport.untouched" type="button" data-testid="tasks-detail-batch-skip" :disabled="detailActionPending" @click="resumeBatch('skip')">{{ t.batchSkip }}</button>
+          </template>
+        </div>
+        <p v-if="orgMissingFromAction" class="tasks-view__message" data-testid="tasks-view-org-missing" role="status">
+          {{ t.orgMissing }}
+        </p>
         <template v-else>
           <p v-if="actionErrorMessage" class="tasks-view__message" data-testid="tasks-action-error" role="alert">
             {{ actionErrorMessage }}
           </p>
 
-          <div v-if="detailResult.kind === 'ok'" class="tasks-view__detail" data-testid="tasks-detail">
+          <div
+            v-if="detailResult.kind === 'ok'"
+            v-show="!childRefreshFailed"
+            :inert="descriptionLeave && 'write' in descriptionLeave ? true : undefined"
+            class="tasks-view__detail"
+            data-testid="tasks-detail"
+          >
             <h2 class="tasks-view__detail-title" data-testid="tasks-detail-title">{{ detailResult.task.title }}</h2>
+            <p class="tasks-view__detail-creator" data-testid="tasks-detail-creator">
+              <span class="tasks-view__person-name" :title="personName(detailResult.task.createdBy)">{{ t.detailCreatorLabel }}{{ personName(detailResult.task.createdBy) }}</span>
+              <span
+                v-if="isDeactivatedPerson(detailResult.task.createdBy)"
+                class="tasks-view__person-inactive"
+                data-testid="tasks-detail-creator-inactive"
+              >{{ t.memberInactiveMark }}</span>
+            </p>
             <p class="tasks-view__detail-status" data-testid="tasks-detail-status">
               {{ detailResult.task.status === 'done' ? t.statusDone : t.statusOpen }}
             </p>
             <p class="tasks-view__detail-completion-mode" data-testid="tasks-detail-completion-mode">
               {{ detailResult.task.completionMode === 'all' ? t.modeAll : t.modeAny }}
             </p>
+            <button
+              type="button"
+              class="tasks-view__create-from"
+              data-testid="tasks-detail-create-from"
+              :disabled="detailActionPending"
+              @keydown.enter="ignoreHeldKey"
+              @click="$event.detail < 2 && createFromTask()"
+            >{{ t.createFromTask }}</button>
             <p class="tasks-view__detail-due" data-testid="tasks-detail-due">
               {{ formatDueDisplay(detailResult.task, t, viewerLocale) }}
             </p>
@@ -63,24 +136,29 @@
               >{{ t.detailSourceRecord }}</span>
             </p>
 
+            <h3 ref="assigneesHeadingRef" tabindex="-1">{{ t.createAssigneesLabel }}</h3>
             <ul class="tasks-view__detail-assignees" data-testid="tasks-detail-assignees">
               <li
                 v-for="assignee in detailResult.task.assignees"
                 :key="assignee.userId"
+                :data-assignee-id="assignee.userId"
+                tabindex="-1"
                 class="tasks-view__detail-assignee"
                 data-testid="tasks-detail-assignee"
               >
-                <span class="tasks-view__detail-assignee-id">{{ personName(assignee.userId) }}</span>
-                <span
-                  v-if="isDeactivatedPerson(assignee.userId)"
-                  class="tasks-view__person-inactive"
-                  data-testid="tasks-detail-person-inactive"
-                >{{ t.memberInactiveMark }}</span>
-                <span
-                  v-if="cannotUseTasks(assignee.userId)"
-                  class="tasks-view__person-no-access"
-                  data-testid="tasks-detail-person-no-access"
-                >{{ t.peopleCannotUseTasks }}</span>
+                <span class="tasks-view__person">
+                  <span class="tasks-view__detail-assignee-id tasks-view__person-name" :title="personName(assignee.userId)">{{ personName(assignee.userId) }}</span>
+                  <span
+                    v-if="isDeactivatedPerson(assignee.userId)"
+                    class="tasks-view__person-inactive"
+                    data-testid="tasks-detail-person-inactive"
+                  >{{ t.memberInactiveMark }}</span>
+                  <span
+                    v-if="cannotUseTasks(assignee.userId)"
+                    class="tasks-view__person-no-access"
+                    data-testid="tasks-detail-person-no-access"
+                  >{{ t.peopleCannotUseTasks }}</span>
+                </span>
                 <span class="tasks-view__detail-assignee-status" data-testid="tasks-detail-assignee-status">
                   {{ assignee.completedAt ? fmt.completedAt(formatViewerInstant(assignee.completedAt, undefined, viewerLocale)) : t.assigneeNotDone }}
                 </span>
@@ -90,8 +168,17 @@
                   data-testid="tasks-detail-assignee-remove"
                   :aria-label="fmt.assigneeRemoveNamed(personName(assignee.userId))"
                   :disabled="detailActionPending"
-                  @click="onRemoveAssignee(assignee.userId)"
+                  @click="requestMembershipChange({ kind: 'remove', userId: assignee.userId })"
                 >{{ t.remove }}</button>
+                <button
+                  v-if="canManageTaskMembers && detailResult.task.status === 'open' && assignee.completedAt === null"
+                  type="button"
+                  data-testid="tasks-detail-assignee-replace"
+                  :aria-label="fmt.assigneeReplaceNamed(personName(assignee.userId))"
+                  :disabled="detailActionPending"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="$event.detail < 2 && openPicker($event, 'assignee', assignee.userId)"
+                >{{ t.replaceAssignee }}</button>
               </li>
             </ul>
 
@@ -99,8 +186,10 @@
                  folded until it is asked for. -->
             <div v-if="canManageTaskMembers" class="tasks-view__member-pick">
               <button
+                ref="pickAssigneeRef"
                 type="button"
                 data-testid="tasks-detail-pick-assignee"
+                :aria-describedby="batchReport?.kind === 'assignee' ? 'tasks-detail-batch' : undefined"
                 :disabled="detailActionPending"
                 @click="openPicker($event, 'assignee')"
               >{{ t.pickAssignee }}</button>
@@ -112,12 +201,13 @@
                 @click="addAssigneeByIdOpen = !addAssigneeByIdOpen"
               >{{ t.addByIdToggle }}</button>
             </div>
-            <form v-if="canManageTaskMembers" v-show="addAssigneeByIdOpen" class="tasks-view__add-assignee" data-testid="tasks-detail-add-assignee-form" @submit.prevent="onAddAssignee">
+            <form v-if="canManageTaskMembers" v-show="addAssigneeByIdOpen" class="tasks-view__add-assignee" data-testid="tasks-detail-add-assignee-form" @submit.prevent="requestAssigneeById">
               <input
                 v-model="newAssigneeId"
                 type="text"
                 data-testid="tasks-detail-add-assignee-input"
                 :placeholder="t.addAssigneePlaceholder"
+                :aria-label="t.addAssigneePlaceholder"
               />
               <button
                 type="submit"
@@ -138,6 +228,23 @@
                 <option value="any">{{ t.modeAny }}</option>
               </select>
             </label>
+            <div
+              v-if="membershipConfirm"
+              class="tasks-view__member-pick"
+              data-testid="tasks-detail-membership-confirm"
+              @keydown.esc="cancelOnEscape($event, cancelMembershipConfirm)"
+            >
+              <span id="tasks-detail-membership-prompt" data-testid="tasks-detail-membership-prompt">{{ membershipPrompt }}</span>
+              <button
+                type="button"
+                data-testid="tasks-detail-membership-confirm-yes"
+                aria-describedby="tasks-detail-membership-prompt"
+                :disabled="detailActionPending"
+                @keydown.enter="ignoreHeldKey"
+                @click="$event.detail < 2 && confirmMembershipChange()"
+              >{{ t.peopleConfirm }}</button>
+              <button type="button" data-testid="tasks-detail-membership-confirm-cancel" :disabled="detailActionPending" @click="cancelMembershipConfirm">{{ t.cancel }}</button>
+            </div>
             <p v-if="membershipError" class="tasks-view__message" data-testid="tasks-detail-membership-error" role="alert">
               {{ codeMessage(membershipError, t) }}
             </p>
@@ -149,13 +256,15 @@
                  (scope `all`), to every viewer the detail's `canReopen` permits, as the server
                  does; the first button keeps reopening the viewer's own part (scope `self`). -->
             <template v-if="detailResult.task.status === 'open' && detailResult.task.canComplete">
+              <CompleteConfirmation v-if="completeConfirm === detailResult.task" :task="detailResult.task" />
               <button
+                v-else
                 type="button"
                 data-testid="tasks-detail-complete-button"
                 :disabled="detailActionPending || detailCompleteNoop !== null"
                 :aria-describedby="detailCompleteNoop !== null ? 'tasks-detail-complete-reason' : undefined"
-                @click="onDetailComplete"
-              >{{ t.complete }}</button>
+                @click="$event.detail < 2 && requestCompletion(detailResult.task)"
+              >{{ completesForEveryone(detailResult.task) ? t.completeWhole : t.complete }}</button>
               <p
                 v-if="detailCompleteNoop !== null"
                 id="tasks-detail-complete-reason"
@@ -169,7 +278,7 @@
                 data-testid="tasks-detail-reopen-button"
                 :disabled="detailActionPending || detailReopenSelfNoop"
                 :aria-describedby="detailReopenSelfNoop ? 'tasks-detail-reopen-reason' : undefined"
-                @click="onDetailReopen('self')"
+                @click="$event.detail < 2 && onDetailReopen('self')"
               >{{ t.reopen }}</button>
               <!-- Reopening for everyone reopens other assignees' finished parts too, so it asks
                    first: an inline two-step confirmation (no window.confirm), as the delete and
@@ -182,13 +291,14 @@
                   :disabled="detailActionPending"
                   @click="openReopenAllConfirm"
                 >{{ t.reopenAll }}</button>
-                <span v-else data-testid="tasks-detail-reopen-all-confirm">
+                <span v-else data-testid="tasks-detail-reopen-all-confirm" @keydown.esc="cancelOnEscape($event, cancelReopenAllConfirm)">
                   <span id="tasks-detail-reopen-all-prompt" data-testid="tasks-detail-reopen-all-prompt">{{ t.reopenAllConfirmPrompt }}</span>
                   <button
                     type="button"
                     data-testid="tasks-detail-reopen-all-confirm-yes"
                     aria-describedby="tasks-detail-reopen-all-prompt"
                     :disabled="detailActionPending"
+                    @keydown.enter="ignoreHeldKey"
                     @click="onDetailReopen('all')"
                   >{{ t.reopenAllConfirm }}</button>
                   <button
@@ -214,7 +324,11 @@
                  section's remove controls follow `canEdit`, its add picker the member-management
                  ability (`[fe-47]`: adding a task to a list takes a direct role on it, the same
                  predicate). -->
+            <button v-if="narrow && editorAvailable && editorState.draft" v-bind="editorPanel.button">
+              {{ editorUnsaved ? t.editorUnsaved : t.editorHeading }}
+            </button>
             <TaskDetailEditor
+              v-bind="editorPanel.panel"
               ref="detailEditor"
               v-if="editorAvailable && editorState.draft"
               :task="detailResult.task"
@@ -239,6 +353,7 @@
               :error="listsError"
               @add="onAddTaskToList"
               @remove="onRemoveTaskFromList"
+              @keydown.esc="onListRemoveEscape"
             />
 
             <!-- M3 §3.1/§3.2: subtasks. `children`/`depth` are OPTIONAL-per-render even though
@@ -246,24 +361,64 @@
                  `isTaskDetail`'s real validation) by an M2 spec predating this section would
                  otherwise throw on `.length`/`.children`. The real `getTask` parser still requires
                  both fields; this fallback only protects rendering against a caller that skips it. -->
-            <section class="tasks-view__subtasks" data-testid="tasks-detail-subtasks-section">
-              <h3>{{ t.subtasksHeading }}</h3>
+            <section ref="subtasksRef" class="tasks-view__subtasks" data-testid="tasks-detail-subtasks-section">
+              <h3 tabindex="-1">{{ t.subtasksHeading }}</h3>
               <TaskSubtaskProgress :progress="detailSubtaskProgress" show-empty />
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
-                <TaskParentLink :parent-id="detailResult.task.parentId" :before-request="peopleIdentityHolds" />
+                <TaskParentLink :parent-id="detailResult.task.parentId" :refresh="detailResult.task" :before-request="peopleIdentityHolds" />
               </p>
               <ul data-testid="tasks-detail-children">
                 <li
                   v-for="child in detailResult.task.children ?? []"
                   :key="child.id"
+                  class="tasks-view__child"
                   data-testid="tasks-detail-child"
                 >
+                  <!-- The second click of a double click (`detail` 2) must not undo the first one. A key press counts 0. -->
+                  <input
+                    ref="childToggles"
+                    type="checkbox"
+                    data-testid="tasks-detail-child-toggle"
+                    :value="child.id"
+                    :aria-label="childToggleNames.get(child.id)"
+                    :checked="child.status === 'done'"
+                    :disabled="detailActionPending"
+                    @click.prevent="$event.detail < 2 && onChildToggle(child)"
+                  />
                   <router-link :to="`/tasks/${encodeURIComponent(child.id)}`">{{ child.title }}</router-link>
                   <span>{{ child.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                  <span v-if="childConfirm?.id === child.id" class="tasks-view__child-confirm">
+                    <span id="tasks-detail-child-prompt">{{ childConfirm.status === 'done' ? t.childReopenPrompt : t.childCompletePrompt }}</span>
+                    <button
+                      type="button"
+                      data-testid="tasks-detail-child-confirm"
+                      :aria-label="`${childConfirm.status === 'done' ? t.childConfirmReopen : t.childConfirmComplete} ${childToggleNames.get(child.id)}`"
+                      aria-describedby="tasks-detail-child-prompt"
+                      :disabled="detailActionPending"
+                      @keydown.enter="ignoreHeldKey"
+                      @keydown.esc="cancelOnEscape($event, cancelChildConfirm)"
+                      @click="onChildToggle(child, true)"
+                    >{{ childConfirm.status === 'done' ? t.childConfirmReopen : t.childConfirmComplete }}</button>
+                    <button
+                      type="button"
+                      data-testid="tasks-detail-child-cancel"
+                      :disabled="detailActionPending"
+                      @keydown.esc="cancelOnEscape($event, cancelChildConfirm)"
+                      @click="cancelChildConfirm()"
+                    >{{ t.cancel }}</button>
+                  </span>
+                  <p v-if="childMessage?.id === child.id" class="tasks-view__note" data-testid="tasks-detail-child-message" :role="childMessage.role">
+                    {{ t[childMessage.key] }}
+                  </p>
                 </li>
               </ul>
+              <p
+                v-if="childMessage && !childToggleNames.has(childMessage.id)"
+                data-testid="tasks-detail-child-message"
+                :role="childMessage.role"
+              >{{ t[childMessage.key] }}</p>
               <p
                 v-if="(detailResult.task.children ?? []).length === 0"
                 class="tasks-view__message"
@@ -292,6 +447,7 @@
                   type="text"
                   data-testid="tasks-detail-set-parent-input"
                   :placeholder="t.setParentPlaceholder"
+                  :aria-label="t.setParentPlaceholder"
                 />
                 <button
                   type="submit"
@@ -324,27 +480,29 @@
             <!-- M3 §3.5: followers. §3.5's `GET /api/tasks/:id` never carries this list — see
                  `followersState`'s docblock in the script for why `null` (not `[]`) means "unknown". -->
             <section class="tasks-view__followers" data-testid="tasks-detail-followers-section">
-              <h3>{{ t.followersHeading }}</h3>
+              <h3 ref="followersHeadingRef" tabindex="-1">{{ t.followersHeading }}</h3>
               <ul v-if="followersState !== null" data-testid="tasks-detail-followers">
                 <li v-for="followerId in followersState" :key="followerId" data-testid="tasks-detail-follower">
-                  <span>{{ personName(followerId) }}</span>
-                  <span
-                    v-if="isDeactivatedPerson(followerId)"
-                    class="tasks-view__person-inactive"
-                    data-testid="tasks-detail-person-inactive"
-                  >{{ t.memberInactiveMark }}</span>
-                  <span
-                    v-if="cannotUseTasks(followerId)"
-                    class="tasks-view__person-no-access"
-                    data-testid="tasks-detail-person-no-access"
-                  >{{ t.peopleCannotUseTasks }}</span>
+                  <div class="tasks-view__person">
+                    <span class="tasks-view__person-name" :title="personName(followerId)">{{ personName(followerId) }}</span>
+                    <span
+                      v-if="isDeactivatedPerson(followerId)"
+                      class="tasks-view__person-inactive"
+                      data-testid="tasks-detail-person-inactive"
+                    >{{ t.memberInactiveMark }}</span>
+                    <span
+                      v-if="cannotUseTasks(followerId)"
+                      class="tasks-view__person-no-access"
+                      data-testid="tasks-detail-person-no-access"
+                    >{{ t.peopleCannotUseTasks }}</span>
+                  </div>
                   <button
                     v-if="canManageTaskMembers"
                     type="button"
                     data-testid="tasks-detail-follower-remove"
                     :aria-label="fmt.followerRemoveNamed(personName(followerId))"
                     :disabled="detailActionPending"
-                    @click="onRemoveFollower(followerId)"
+                    @click="confirmDraftLoss(() => onRemoveFollower(followerId), followerId)"
                   >{{ t.remove }}</button>
                 </li>
               </ul>
@@ -353,8 +511,10 @@
               </p>
               <div v-if="canManageTaskMembers" class="tasks-view__member-pick">
                 <button
+                  ref="pickFollowerRef"
                   type="button"
                   data-testid="tasks-detail-pick-follower"
+                  :aria-describedby="batchReport?.kind === 'follower' ? 'tasks-detail-batch' : undefined"
                   :disabled="detailActionPending"
                   @click="openPicker($event, 'follower')"
                 >{{ t.pickFollower }}</button>
@@ -372,6 +532,7 @@
                   type="text"
                   data-testid="tasks-detail-add-follower-input"
                   :placeholder="t.addFollowerPlaceholder"
+                  :aria-label="t.addFollowerPlaceholder"
                 />
                 <button
                   type="submit"
@@ -384,7 +545,7 @@
                 type="button"
                 data-testid="tasks-detail-leave"
                 :disabled="detailActionPending"
-                @click="onLeave"
+                @click="confirmDraftLoss(onLeave)"
               >{{ t.leave }}</button>
               <p v-if="followerError" class="tasks-view__message" data-testid="tasks-detail-follower-error" role="alert">
                 {{ codeMessage(followerError, t) }}
@@ -394,11 +555,12 @@
             <TaskPeoplePicker
               v-if="canManageTaskMembers"
               :visible="pickerMode !== null"
-              :mode="pickerMode ?? 'assignee'"
+              :mode="replacementFrom !== null ? 'replacement' : pickerMode ?? 'assignee'"
+              :member-ids="assignedUserIds"
               :before-request="peopleIdentityHolds"
               @identity-change="peopleIdentityHolds"
               @confirm="onPickerConfirm"
-              @close="pickerMode = null"
+              @close="closePicker"
             />
 
             <!-- M3 §3.6: comments. Tombstones render as 已删除; edit/delete gated by
@@ -418,10 +580,18 @@
                 class="tasks-view__message"
                 data-testid="tasks-detail-comments-truncated"
               >{{ t.commentsTruncated }}</p>
-              <ul v-if="commentsResult.kind === 'ok'" data-testid="tasks-detail-comments-list">
-                <li v-for="comment in commentsResult.items" :key="comment.id" data-testid="tasks-detail-comment">
+              <ul v-if="commentsResult.kind === 'ok'" ref="commentsListRef" data-testid="tasks-detail-comments-list">
+                <li v-for="comment in commentsResult.items" :key="comment.id" class="tasks-view__comment" :data-comment-id="comment.id" :tabindex="comment.deleted ? -1 : undefined" data-testid="tasks-detail-comment">
                   <template v-if="editingCommentId === comment.id">
-                    <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input"></textarea>
+                    <textarea
+                      v-model="editingCommentBody"
+                      @compositionstart="editCommentComposing = true"
+                      @compositionend="editCommentComposing = false"
+                      @change="editCommentComposing = false"
+                      @vue:before-unmount="editCommentComposing = false"
+                      data-testid="tasks-detail-comment-edit-input"
+                      :aria-label="t.commentEditLabel"
+                    ></textarea>
                     <button
                       type="button"
                       data-testid="tasks-detail-comment-edit-save"
@@ -432,52 +602,103 @@
                       type="button"
                       data-testid="tasks-detail-comment-edit-cancel"
                       :disabled="detailActionPending"
-                      @click="onCancelEditComment"
+                      @click="requestCommentEdit(null)"
                     >{{ t.cancel }}</button>
                     <p v-if="editCommentError" data-testid="tasks-detail-comment-edit-error" role="alert">{{ codeMessage(editCommentError, t) }}</p>
                   </template>
                   <template v-else>
-                    <span data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
+                    <span class="tasks-view__comment-body" data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
                     <!-- Scoped name, else the directory name, else the id; shared names get a · id suffix to distinguish people. Edit and delete go by the id. -->
-                    <span data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId">{{ personName(comment.authorId) }}</span>
-                    <span
-                      v-if="isDeactivatedPerson(comment.authorId)"
-                      class="tasks-view__person-inactive"
-                      data-testid="tasks-detail-comment-author-inactive"
-                    >{{ t.memberInactiveMark }}</span>
+                    <span class="tasks-view__person">
+                      <span class="tasks-view__person-name" data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId" :title="personName(comment.authorId)">{{ personName(comment.authorId) }}</span>
+                      <span
+                        v-if="isDeactivatedPerson(comment.authorId)"
+                        class="tasks-view__person-inactive"
+                        data-testid="tasks-detail-comment-author-inactive"
+                      >{{ t.memberInactiveMark }}</span>
+                    </span>
+                    <time data-testid="tasks-detail-comment-time" :datetime="comment.createdAt">{{ formatViewerInstant(comment.createdAt, undefined, viewerLocale) }}</time>
                     <template v-if="canEditOwnComment(comment)">
-                      <button
-                        type="button"
-                        data-testid="tasks-detail-comment-edit"
-                        :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
-                        :disabled="detailActionPending"
-                        @click="onStartEditComment(comment)"
-                      >{{ t.edit }}</button>
-                      <button
-                        type="button"
-                        data-testid="tasks-detail-comment-delete"
-                        :aria-label="fmt.commentDeleteNamed(personName(comment.authorId))"
-                        :disabled="detailActionPending"
-                        @click="onDeleteComment(comment.id)"
-                      >{{ t.delete }}</button>
+                      <template v-if="confirmingCommentDeleteId === comment.id">
+                        <span id="tasks-detail-comment-delete-prompt" data-testid="tasks-detail-comment-delete-prompt">{{ t.commentDeleteConfirmPrompt }}</span>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete-confirm-yes"
+                          aria-describedby="tasks-detail-comment-delete-prompt"
+                          :disabled="detailActionPending"
+                          @keydown.enter="ignoreHeldKey"
+                          @keydown.esc="cancelOnEscape($event, () => cancelCommentDeleteConfirm(comment.id))"
+                          @click="onDeleteComment(comment.id)"
+                        >{{ t.deleteConfirm }}</button>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete-confirm-cancel"
+                          :disabled="detailActionPending"
+                          @keydown.esc="cancelOnEscape($event, () => cancelCommentDeleteConfirm(comment.id))"
+                          @click="cancelCommentDeleteConfirm(comment.id)"
+                        >{{ t.cancel }}</button>
+                      </template>
+                      <template v-else>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-edit"
+                          :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
+                          :disabled="detailActionPending"
+                          @click="requestCommentEdit(comment)"
+                        >{{ t.edit }}</button>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete"
+                          :aria-label="fmt.commentDeleteNamed(personName(comment.authorId))"
+                          :disabled="detailActionPending"
+                          @click="openCommentDeleteConfirm(comment.id)"
+                        >{{ t.delete }}</button>
+                      </template>
                     </template>
                   </template>
                 </li>
               </ul>
               <form v-if="canCommentTask" class="tasks-view__create-comment" data-testid="tasks-detail-comment-form" @submit.prevent="onCreateComment">
-                <textarea v-model="newCommentBody" data-testid="tasks-detail-comment-input"></textarea>
+                <textarea
+                  v-model="newCommentBody"
+                  @compositionstart="newCommentComposing = true"
+                  @compositionend="endCommentComposition"
+                  @change="endCommentComposition"
+                  @vue:before-unmount="endCommentComposition()"
+                  data-testid="tasks-detail-comment-input"
+                  :aria-label="t.commentNewLabel"
+                ></textarea>
                 <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending">{{ t.postComment }}</button>
               </form>
-              <p v-if="commentError" class="tasks-view__message" data-testid="tasks-detail-comment-error" role="alert">
+              <div v-if="commentError" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-error">
                 {{ codeMessage(commentError, t) }}
-              </p>
+              </div>
+              <div v-for="post in childRefreshFailed ? [] : commentOriginals" :key="post.body" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-attempt">
+                <label v-if="post.state !== 'resend' || newCommentComposing || newCommentBody !== post.body">
+                  {{ t.commentOriginal }}
+                  <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
+                </label>
+                <div v-if="post.state === 'resend'" data-testid="tasks-detail-comment-error">{{ codeMessage('COMMENT_RESEND', t) }}</div>
+                <template v-else-if="post.state !== 'refused'">
+                  <div data-testid="tasks-detail-comment-error">{{ codeMessage('COMMENT_UNCONFIRMED', t) }}</div>
+                  <strong v-if="post.state === 'missing'" data-testid="tasks-detail-comment-missing">{{ t.commentNotFound }}</strong>
+                  <strong v-else data-testid="tasks-detail-comments-stale">{{ commentCheckMessage(post) }}</strong>
+                </template>
+              </div>
+              <button
+                v-if="needsCommentCheck"
+                type="button"
+                data-testid="tasks-detail-comments-reload"
+                :disabled="detailActionPending"
+                @click="onReloadComments"
+              >{{ t.reloadComments }}</button>
             </section>
 
-            <TaskActivity :task-id="detailResult.task.id" />
+            <TaskActivity :key="activityKey" :task-id="detailResult.task.id" @click="focusRevision++" />
 
             <!-- M3 §3.7: delete, with an INLINE confirm step (no window.confirm — see the M3
                  frontend design doc). -->
-            <section v-if="canDeleteTask" class="tasks-view__delete-task" data-testid="tasks-detail-delete-section">
+            <section v-if="canDeleteTask" ref="deleteTaskRef" class="tasks-view__delete-task" data-testid="tasks-detail-delete-section">
               <button
                 v-if="!deleteConfirmVisible"
                 type="button"
@@ -485,13 +706,14 @@
                 :disabled="detailActionPending"
                 @click="onDeleteClick"
               >{{ t.deleteTask }}</button>
-              <div v-else data-testid="tasks-detail-delete-confirm">
+              <div v-else data-testid="tasks-detail-delete-confirm" @keydown.esc="cancelOnEscape($event, onDeleteCancel)">
                 <p>{{ t.deleteConfirmPrompt }}</p>
                 <button
                   type="button"
                   data-testid="tasks-detail-delete-confirm-yes"
                   :disabled="detailActionPending"
-                  @click="onDeleteConfirm"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="confirmDraftLoss(onDeleteConfirm)"
                 >{{ t.deleteConfirm }}</button>
                 <button
                   type="button"
@@ -517,15 +739,55 @@
             data-testid="tasks-detail-forbidden"
             role="status"
           >{{ t.detailForbidden }}</p>
+          <p v-else-if="detailResult.kind === 'loading'" class="tasks-view__message" data-testid="tasks-detail-loading">
+            {{ t.loading }}
+          </p>
           <p
-            v-else-if="detailResult.kind === 'error'"
+            v-if="detailResult.kind === 'error' || (detailResult.kind === 'ok' && childRefreshFailed)"
             class="tasks-view__message"
             data-testid="tasks-detail-error"
             role="alert"
           >{{ t.detailLoadFailed }}</p>
-          <p v-else class="tasks-view__message" data-testid="tasks-detail-loading">
-            {{ t.loading }}
-          </p>
+          <template v-if="unavailableDraft">
+            <label>
+              {{ t.editorTitleLabel }}
+              <input readonly :value="unavailableDraft.title" data-testid="tasks-detail-draft-title" />
+            </label>
+            <label>
+              {{ t.editorDescriptionLabel }}
+              <textarea readonly :value="unavailableDraft.description" data-testid="tasks-detail-draft-description"></textarea>
+            </label>
+          </template>
+          <div v-if="childRefreshFailed" class="tasks-view__message" data-testid="tasks-detail-child-refresh-error" role="alert">
+            {{ t[childRefreshFailed] }}
+            <button
+              type="button"
+              data-testid="tasks-detail-child-retry"
+              :disabled="detailActionPending"
+              @click="retryChildRefresh"
+            >{{ t.childRetryRefresh }}</button>
+          </div>
+          <button
+            v-else-if="detailResult.kind !== 'ok' && detailResult.kind !== 'loading' && (unavailableDraft || editCommentDirty || newCommentBody || commentPosts.size)"
+            type="button"
+            data-testid="tasks-detail-retry"
+            :disabled="detailActionPending"
+            @click="taskId && loadDetail(taskId)"
+          >{{ t.retryDetail }}</button>
+        </template>
+        <label v-if="newCommentBody && (orgMissingFromAction || !canCommentTask || childRefreshFailed)">
+          {{ t.commentNewLabel }}
+          <textarea readonly :value="newCommentBody" data-testid="tasks-detail-comment-draft"></textarea>
+        </label>
+        <template v-if="orgMissingFromAction || detailResult.kind !== 'ok' || childRefreshFailed">
+          <label v-if="editCommentDirty">
+            {{ t.commentEditLabel }}
+            <textarea readonly :value="editingCommentBody" data-testid="tasks-detail-comment-edit-draft"></textarea>
+          </label>
+          <label v-for="post in commentOriginals" :key="post.body">
+            {{ t.commentOriginal }}
+            <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
+          </label>
         </template>
       </template>
 
@@ -539,7 +801,7 @@
       </template>
 
       <template v-else>
-        <header class="tasks-view__header">
+        <header class="tasks-view__header" :class="{ 'tasks-view__header--compact': narrow }">
           <h1 id="tasks-view-title">{{ t.listTitle }}</h1>
           <!-- M4 (design §2.2): the only entry to /tasks/settings. It renders in the ready list branch
                only, so it sits behind the same gate as the page it opens. -->
@@ -552,8 +814,16 @@
              branch, so it sits behind the same gate as the page; a lists read that reports no org
              switches this page to the guidance block above. -->
         <div class="tasks-view__columns">
-          <TaskListsSidebar class="tasks-view__sidebar" :capture-reader="captureListsReader" @org-missing="onListsOrgMissing" />
-          <div class="tasks-view__main">
+          <button v-if="narrow" v-bind="listsPanel.button">{{ t.sidebarHeading }}</button>
+          <TaskListsSidebar
+            v-bind="listsPanel.panel"
+            class="tasks-view__sidebar"
+            :compact="narrow"
+            :capture-reader="captureListsReader"
+            @org-missing="onListsOrgMissing"
+            @create-error="listsPanel.reveal('tasks-lists-create-input')"
+          />
+          <div ref="listMainRef" class="tasks-view__main">
             <nav class="tasks-view__switcher" :aria-label="t.viewSwitcherLabel">
               <button
                 v-for="viewOption in VIEWS"
@@ -582,23 +852,73 @@
                 @click="switchStatus(statusOption.value)"
               >{{ t[statusOption.labelKey] }}</button>
             </nav>
-            <!-- Title search, on top of the view and the status above. The box stays on the page while
-                 the rows below reload, so typing keeps its focus. -->
-            <div class="tasks-view__search">
-              <input
-                v-model="searchInput"
-                type="search"
-                class="tasks-view__search-input"
-                data-testid="tasks-search-input"
-                :maxlength="TASK_SEARCH_MAX_LENGTH"
-                :placeholder="t.searchPlaceholder"
-                :aria-label="t.searchLabel"
-              />
+            <button v-if="narrow" v-bind="filtersPanel.button">{{ filterCount ? `${t.filters} (${filterCount})` : t.filters }}</button>
+            <div v-bind="filtersPanel.panel" class="tasks-view__panel">
+              <div class="tasks-view__list-query">
+                <span class="tasks-view__list-choice">
+                  <label for="tasks-due-filter">{{ dueAvailable('done_week') ? t.dueFilterLabelWithCompletion : t.dueFilterLabel }}</label>
+                  <select
+                    id="tasks-due-filter"
+                    v-model="dueChoice"
+                    data-testid="tasks-due-filter"
+                    :aria-describedby="dueFilterNote ? 'tasks-due-filter-note' : undefined"
+                  >
+                    <option v-for="option in dueOptions" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
+                  </select>
+                </span>
+                <span class="tasks-view__list-choice">
+                  <label for="tasks-sort">{{ t.sortLabel }}</label>
+                  <select id="tasks-sort" v-model="sortChoice" data-testid="tasks-sort">
+                    <option v-for="option in TASK_SORTS" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
+                  </select>
+                </span>
+                <button
+                  v-if="refreshOffered"
+                  ref="listRefreshRef"
+                  type="button"
+                  data-testid="tasks-list-refresh"
+                  :disabled="refreshingList || listResult.kind === 'loading'"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="reloadListQuietly()"
+                >{{ t.groupsRefresh }}</button>
+              </div>
+              <p v-if="dueFilterNote" id="tasks-due-filter-note" class="tasks-view__note" data-testid="tasks-due-filter-note">{{ dueFilterNote }}</p>
+              <p v-if="currentSort === 'due_asc'" class="tasks-view__note" data-testid="tasks-sort-note">{{ t.sortDueNote }}</p>
+              <div class="tasks-view__group-by">
+                <label for="tasks-group-by">{{ t.groupByLabel }}</label>
+                <select id="tasks-group-by" v-model="groupBy" data-testid="tasks-group-by">
+                  <option value="default">{{ t.groupByDefault }}</option>
+                  <option value="due">{{ t.groupByDue }}</option>
+                </select>
+              </div>
+              <!-- Title search, on top of the view and the status above. The box stays on the page while
+                   the rows below reload, so typing keeps its focus. -->
+              <div class="tasks-view__search">
+                <input
+                  v-model="searchInput"
+                  type="search"
+                  class="tasks-view__search-input"
+                  data-testid="tasks-search-input"
+                  :maxlength="TASK_SEARCH_MAX_LENGTH"
+                  :placeholder="t.searchPlaceholder"
+                  :aria-label="t.searchLabel"
+                />
+              </div>
             </div>
 
-            <form class="tasks-view__create" data-testid="tasks-create-form" @submit.prevent="onCreate">
+            <form class="tasks-view__create" data-testid="tasks-create-form" :novalidate="optionsPanel.collapsed && createDueInvalid" @submit.prevent="onCreate">
+              <div v-if="pendingPrefill" class="tasks-view__prefill" @keydown.enter="ignoreHeldKey">
+                <button type="button" data-testid="tasks-create-replace" @click="$event.detail < 2 && resolvePrefill(true)">
+                  {{ fmt.replaceCreateDraft(pendingPrefill.title) }}
+                </button>
+                <button type="button" data-testid="tasks-create-keep" @click="$event.detail < 2 && resolvePrefill(false)">
+                  {{ t.keepCreateDraft }}
+                </button>
+              </div>
               <input
+                ref="createTitleRef"
                 v-model="newTitle"
+                @keydown.enter="ignoreHeldKey"
                 @compositionstart="titleComposing = true"
                 @compositionend="titleComposing = false"
                 @change="titleComposing = false"
@@ -608,68 +928,75 @@
                 data-testid="tasks-create-title"
                 :placeholder="t.createTitlePlaceholder"
               />
-              <select v-model="newCompletionMode" data-testid="tasks-create-completion-mode">
-                <option value="all">{{ t.modeAll }}</option>
-                <option value="any">{{ t.modeAny }}</option>
-              </select>
-              <fieldset class="tasks-view__create-assignees" :disabled="creating">
-                <legend>{{ t.createAssigneesLabel }}</legend>
-                <label>
-                  <input v-model="newCreatorAssigned" type="checkbox" data-testid="tasks-create-assign-self" />
-                  {{ t.createAssignSelf }}
-                </label>
-                <ul v-if="newAssignees.size" class="tasks-view__create-people">
-                  <li v-for="[id, name] in newAssignees" :key="id" data-testid="tasks-create-assignee" :data-person-id="id">
-                    <span>{{ createAssigneeLabel(id, name) }}</span>
-                    <button type="button" data-testid="tasks-create-assignee-remove" :aria-label="`${t.remove} ${createAssigneeLabel(id, name)}`" @click="newAssignees.delete(id)">{{ t.remove }}</button>
-                  </li>
-                </ul>
-                <button
-                  type="button"
-                  data-testid="tasks-create-pick-assignees"
-                  :disabled="currentUserStatus !== 'known'"
-                  @click="openCreatePeoplePicker"
-                >{{ t.pickAssignee }}</button>
-                <p v-if="currentUserStatus === 'pending'" role="status">{{ t.loading }}</p>
-                <p v-else-if="currentUserStatus === 'unavailable'" role="status">{{ t.createPeopleUnavailable }}</p>
-              </fieldset>
-              <!-- The optional due date: with one, the create request carries the date (and the time
-                   when set) with the browser's zone, the same zone the detail editor fills in, and
-                   no reminder key, so the server sets the default reminder on create. -->
-              <div class="tasks-view__create-due">
-                <label for="tasks-create-due-date">{{ t.createDueDateLabel }}</label>
-                <MsDatePicker
-                  :key="`date-${createDueControlVersion}`"
-                  id="tasks-create-due-date"
-                  v-model="newDueDate"
-                  quick
-                  data-testid="tasks-create-due-date"
-                  :aria-label="t.createDueDateLabel"
-                  :aria-describedby="newDueDate !== '' ? 'tasks-create-due-note' : undefined"
-                  @input.stop
-                  @change.stop
-                  @invalid="onCreateDueDateInvalid"
-                />
-              </div>
-              <div class="tasks-view__create-due">
-                <label for="tasks-create-due-time">{{ t.createDueTimeLabel }}</label>
-                <MsTimePicker
-                  :key="`time-${createDueControlVersion}`"
-                  id="tasks-create-due-time"
-                  ref="createDueTimePicker"
-                  v-model="newDueTime"
-                  data-testid="tasks-create-due-time"
-                  :aria-label="t.createDueTimeLabel"
-                  :disabled="newDueDate === ''"
-                  @input.stop
-                  @change.stop
-                  @invalid="onCreateDueTimeInvalid"
-                />
+              <button v-if="narrow" v-bind="optionsPanel.button">{{ optionsPanel.collapsed && optionsSet ? t.createOptionsSet : t.createOptions }}</button>
+              <div v-bind="optionsPanel.panel" class="tasks-view__panel">
+                <span class="tasks-view__list-choice">
+                  <label for="tasks-create-completion-mode">{{ t.createModeLabel }}</label>
+                  <select id="tasks-create-completion-mode" v-model="newCompletionMode" data-testid="tasks-create-completion-mode">
+                    <option value="all">{{ t.modeAll }}</option>
+                    <option value="any">{{ t.modeAny }}</option>
+                  </select>
+                </span>
+                <fieldset class="tasks-view__create-assignees" :disabled="creating">
+                  <legend>{{ t.createAssigneesLabel }}</legend>
+                  <label>
+                    <input v-model="newCreatorAssigned" type="checkbox" data-testid="tasks-create-assign-self" />
+                    {{ t.createAssignSelf }}
+                  </label>
+                  <ul v-if="newAssignees.size" class="tasks-view__create-people">
+                    <li v-for="[id, name] in newAssignees" :key="id" data-testid="tasks-create-assignee" :data-person-id="id">
+                      <span>{{ createAssigneeLabel(id, name) }}</span>
+                      <button type="button" data-testid="tasks-create-assignee-remove" :aria-label="`${t.remove} ${createAssigneeLabel(id, name)}`" @click="newAssignees.delete(id)">{{ t.remove }}</button>
+                    </li>
+                  </ul>
+                  <button
+                    type="button"
+                    data-testid="tasks-create-pick-assignees"
+                    :disabled="currentUserStatus !== 'known'"
+                    @click="openCreatePeoplePicker"
+                  >{{ t.pickAssignee }}</button>
+                  <p v-if="currentUserStatus === 'pending'" role="status">{{ t.loading }}</p>
+                  <p v-else-if="currentUserStatus === 'unavailable'" role="status">{{ t.createPeopleUnavailable }}</p>
+                </fieldset>
+                <!-- The optional due date: with one, the create request carries the date (and the time
+                     when set) with the browser's zone, the same zone the detail editor fills in, and
+                     no reminder key, so the server sets the default reminder on create. -->
+                <div class="tasks-view__create-due">
+                  <label for="tasks-create-due-date">{{ t.createDueDateLabel }}</label>
+                  <MsDatePicker
+                    :key="`date-${createDueControlVersion}`"
+                    id="tasks-create-due-date"
+                    v-model="newDueDate"
+                    quick
+                    data-testid="tasks-create-due-date"
+                    :aria-label="t.createDueDateLabel"
+                    :aria-describedby="newDueDate !== '' ? 'tasks-create-due-note' : undefined"
+                    @input.stop
+                    @change.stop
+                    @invalid="onCreateDueDateInvalid"
+                  />
+                </div>
+                <div class="tasks-view__create-due">
+                  <label for="tasks-create-due-time">{{ t.createDueTimeLabel }}</label>
+                  <MsTimePicker
+                    :key="`time-${createDueControlVersion}`"
+                    id="tasks-create-due-time"
+                    ref="createDueTimePicker"
+                    v-model="newDueTime"
+                    data-testid="tasks-create-due-time"
+                    :aria-label="t.createDueTimeLabel"
+                    :disabled="newDueDate === ''"
+                    @input.stop
+                    @change.stop
+                    @invalid="onCreateDueTimeInvalid"
+                  />
+                </div>
               </div>
               <button
                 type="submit"
                 data-testid="tasks-create-submit"
-                :disabled="creating || newTitle.trim().length === 0 || createDueInvalid"
+                @click="$event.detail > 1 && $event.preventDefault()"
+                :disabled="creating || newTitle.trim().length === 0 || (createDueInvalid && !optionsPanel.collapsed)"
               >{{ t.create }}</button>
             </form>
             <TaskPeoplePicker
@@ -680,37 +1007,37 @@
               @confirm="onCreatePeoplePicked"
               @close="createPeoplePickerOpen = false"
             />
-            <p v-if="newDueDate !== ''" id="tasks-create-due-note" class="tasks-view__note" data-testid="tasks-create-due-note">
+            <p v-if="newDueDate !== ''" :hidden="optionsPanel.collapsed" id="tasks-create-due-note" class="tasks-view__note" data-testid="tasks-create-due-note">
               {{ t.createDueRemindNote }}
             </p>
             <p v-if="createDueError" class="tasks-view__message" data-testid="tasks-create-due-error" role="alert">
               {{ createDueError === 'ZONE_UNAVAILABLE' ? t.createDueZoneUnavailable : codeMessage(createDueError, t) }}
             </p>
             <p v-if="createErrorVisible" class="tasks-view__message" data-testid="tasks-create-error" role="alert">
-              {{ createErrorInvalidTitle ? t.createInvalidTitle : createErrorCode ? codeMessage(createErrorCode, t) : t.createFailed }}
+              {{ createErrorMessage }}
+            </p>
+            <p v-if="createErrorVisible && createErrorStatus !== undefined && createErrorStatus >= 500" class="tasks-view__note" role="status">
+              {{ t.createUnconfirmed }}
             </p>
             <!-- Explain why the new task is outside the current list without changing the viewer's
                  choices. Always offer its page. Offer 未完成 only when the submitted assignees make
                  the task belong to this view: 我委派的 includes it when another person was chosen,
-                 while 关注中 leaves it out. Name only the view when no status or search excludes it.
-                 Name the search alone only when the view and status otherwise include it.
-                 The next create, status or view switch, and route change clear the notice. A search
-                 change drops only the search reason, retaining any remaining view or status reason.
+                 while 关注中 leaves it out. Name only the view when no other filter excludes it.
+                 Name the due filter only when the view and status include it, and the search only
+                 when the due filter does too.
+                 The next create, route change, and any switch other than the search clear the notice.
+                 A search change drops only the search reason, retaining any remaining reason.
                  The role="status" region is always mounted and only its content comes and goes: a
                  polite live region that enters the page together with its text is not reliably
                  announced, while a change inside an existing one is. Empty, it takes no space. -->
             <div data-testid="tasks-create-hidden-live" role="status">
               <div
                 v-if="createdHidden !== null"
+                ref="createdNoticeRef"
                 class="tasks-view__created-hidden"
                 data-testid="tasks-create-hidden-notice"
               >
-                <span data-testid="tasks-create-hidden-text">{{
-                  createdHidden.bySearch && createdHidden.viewLists && !createdHidden.byStatus
-                    ? t.createdHiddenBySearch
-                    : createdHidden.viewLists ? t.createdHiddenByFilter
-                      : createdHidden.byStatus || createdHidden.bySearch ? t.createdHiddenByViewAndFilter : t.createdHiddenByView
-                }}</span>
+                <span data-testid="tasks-create-hidden-text">{{ createdHiddenText }}</span>
                 <button
                   v-if="createdHidden.viewLists && createdHidden.byStatus"
                   type="button"
@@ -721,6 +1048,12 @@
                   :to="`/tasks/${encodeURIComponent(createdHidden.id)}`"
                   data-testid="tasks-create-hidden-open-task"
                 >{{ t.createdHiddenOpenTask }}</router-link>
+              </div>
+            </div>
+            <div data-testid="tasks-create-reminder-live" role="status">
+              <div v-if="missedReminderId !== null" class="tasks-view__created-hidden" data-testid="tasks-create-reminder-missed">
+                <span>{{ t.createReminderMissed }}</span>
+                <router-link :to="`/tasks/${encodeURIComponent(missedReminderId)}`">{{ t.createReminderSet }}</router-link>
               </div>
             </div>
             <!-- Complete/reopen results other than ok/org_missing (forbidden / not_found / error) used
@@ -736,9 +1069,7 @@
                  the group reads are out or failed, the board's root keeping `tasks-list` ([fe-16]).
                  The row content below is the same markup as the plain list's rows further down
                  (tasks-groups.spec.ts pins the two equal); the row actions stay this view's
-                 ([fe-33]). A row of an "all" mode task offers its complete / reopen on the task
-                 detail instead: a list row carries no assignee state, and in that mode a click
-                 can succeed and change nothing (the detail turns such a click off and says why). -->
+                 ([fe-33]). The detail page can explain why an "all" mode action would change nothing. -->
             <!-- Keep the loaded rows visible while another page is requested. -->
             <p
               v-if="listResult.kind === 'ok' && listResult.truncated && listResult.total !== null && listResult.items.length < listResult.total"
@@ -746,75 +1077,111 @@
               data-testid="tasks-list-truncated"
             >{{ fmt.listTruncated(listResult.items.length, listResult.total) }}</p>
             <TaskPersonalGroups
-              v-if="listResult.kind === 'ok' && currentView === 'assigned'"
+              v-if="listResult.kind === 'ok' && groupsPersonally"
               :items="listResult.items"
-              :rows-filtered="currentStatus !== 'all' || activeSearch !== ''"
+              :rows-filtered="currentStatus !== 'all' || activeSearch !== '' || currentDue !== 'any'"
               :rows-searched="activeSearch !== ''"
+              :rows-due-filtered="currentDue !== 'any'"
               :rows-truncated="listResult.truncated"
               :identity-holds="peopleIdentityHolds"
               :reload-items="reloadListQuietly"
               @org-missing="onListsOrgMissing"
               @forbidden="onPersonalBoardForbidden"
+              @board-ready="focusAfterListRetry"
             >
               <template #row="{ item: task }">
                 <router-link
                   class="tasks-view__item-title"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
+                  :aria-describedby="rowStatusId(task)"
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
-                <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                <RowStatus :task="task" />
                 <TaskSubtaskProgress :progress="task.subtask_progress" />
+                <span
+                  v-if="task.status === 'open' && task.completion_mode === 'all' && hasMultipleAssignees(task)"
+                  data-testid="task-assignee-progress"
+                  role="img"
+                  :aria-label="fmt.assigneeProgressLabel(task.assignee_progress.done, task.assignee_progress.total)"
+                >{{ fmt.assigneeProgress(task.assignee_progress.done, task.assignee_progress.total) }}</span>
                 <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
-                <router-link
-                  v-if="task.completion_mode === 'all'"
-                  :to="`/tasks/${encodeURIComponent(task.id)}`"
-                  data-testid="tasks-row-detail-action"
-                >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
-                <button
-                  v-else-if="task.status === 'open'"
-                  type="button"
-                  data-testid="tasks-complete-button"
-                  @click="onComplete(task.id)"
-                >{{ t.complete }}</button>
-                <button
-                  v-else
-                  type="button"
-                  data-testid="tasks-reopen-button"
-                  @click="onReopen(task.id)"
-                >{{ t.reopen }}</button>
+                <template v-if="offersRowActions(task)">
+                  <router-link
+                    v-if="task.completion_mode === 'all'"
+                    :to="`/tasks/${encodeURIComponent(task.id)}`"
+                    data-testid="tasks-row-detail-action"
+                  >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
+                  <CompleteConfirmation v-else-if="completeConfirm === task" :task="task" />
+                  <button
+                    v-else-if="task.status === 'open'"
+                    type="button"
+                    data-testid="tasks-complete-button"
+                    :disabled="rowActionPending.has(task.id)"
+                    :aria-label="completesForEveryone(task) ? `${t.completeWhole} ${task.title}` : fmt.rowCompleteNamed(task.title)"
+                    @click="$event.detail < 2 && requestCompletion(task)"
+                  >{{ completesForEveryone(task) ? t.completeWhole : t.complete }}</button>
+                  <button
+                    v-else
+                    type="button"
+                    data-testid="tasks-reopen-button"
+                    :disabled="rowActionPending.has(task.id)"
+                    :aria-label="fmt.rowReopenNamed(task.title)"
+                    @click="$event.detail < 2 && onReopen(task.id)"
+                  >{{ t.reopen }}</button>
+                </template>
               </template>
             </TaskPersonalGroups>
             <ul v-else-if="listResult.kind === 'ok'" class="tasks-view__list" data-testid="tasks-list">
-              <li v-for="task in listResult.items" :key="task.id" class="tasks-view__item" data-testid="tasks-list-item">
-                <router-link
-                  class="tasks-view__item-title"
-                  :to="`/tasks/${encodeURIComponent(task.id)}`"
-                  data-testid="tasks-list-item-link"
-                >{{ task.title }}</router-link>
-                <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <TaskSubtaskProgress :progress="task.subtask_progress" />
-                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
-                <router-link
-                  v-if="task.completion_mode === 'all'"
-                  :to="`/tasks/${encodeURIComponent(task.id)}`"
-                  data-testid="tasks-row-detail-action"
-                >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
-                <button
-                  v-else-if="task.status === 'open'"
-                  type="button"
-                  data-testid="tasks-complete-button"
-                  @click="onComplete(task.id)"
-                >{{ t.complete }}</button>
-                <button
-                  v-else
-                  type="button"
-                  data-testid="tasks-reopen-button"
-                  @click="onReopen(task.id)"
-                >{{ t.reopen }}</button>
-              </li>
+              <template v-for="{ heading, task } in listEntries" :key="heading ? heading.key : `task:${task.id}`">
+                <li v-if="heading" class="tasks-view__group-heading" data-testid="tasks-list-group" :data-group="heading.key">
+                  <h2 class="tasks-view__group-title">{{ t[dueGroupLabels[heading.key]] }}</h2>
+                  <span data-testid="tasks-list-group-count">{{ fmt.groupsItemCount(heading.items.length) }}</span>
+                </li>
+                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item" :data-task-id="task.id" :aria-label="task.title">
+                  <router-link
+                    class="tasks-view__item-title"
+                    :to="`/tasks/${encodeURIComponent(task.id)}`"
+                    :aria-describedby="rowStatusId(task)"
+                    data-testid="tasks-list-item-link"
+                  >{{ task.title }}</router-link>
+                  <RowStatus :task="task" />
+                  <TaskSubtaskProgress :progress="task.subtask_progress" />
+                  <span
+                    v-if="task.status === 'open' && task.completion_mode === 'all' && hasMultipleAssignees(task)"
+                    data-testid="task-assignee-progress"
+                    role="img"
+                    :aria-label="fmt.assigneeProgressLabel(task.assignee_progress.done, task.assignee_progress.total)"
+                  >{{ fmt.assigneeProgress(task.assignee_progress.done, task.assignee_progress.total) }}</span>
+                  <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
+                  <template v-if="offersRowActions(task)">
+                    <router-link
+                      v-if="task.completion_mode === 'all'"
+                      :to="`/tasks/${encodeURIComponent(task.id)}`"
+                      data-testid="tasks-row-detail-action"
+                    >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
+                    <CompleteConfirmation v-else-if="completeConfirm === task" :task="task" />
+                    <button
+                      v-else-if="task.status === 'open'"
+                      type="button"
+                      data-testid="tasks-complete-button"
+                      :disabled="rowActionPending.has(task.id)"
+                      :aria-label="completesForEveryone(task) ? `${t.completeWhole} ${task.title}` : fmt.rowCompleteNamed(task.title)"
+                      @click="$event.detail < 2 && requestCompletion(task)"
+                    >{{ completesForEveryone(task) ? t.completeWhole : t.complete }}</button>
+                    <button
+                      v-else
+                      type="button"
+                      data-testid="tasks-reopen-button"
+                      :disabled="rowActionPending.has(task.id)"
+                      :aria-label="fmt.rowReopenNamed(task.title)"
+                      @click="$event.detail < 2 && onReopen(task.id)"
+                    >{{ t.reopen }}</button>
+                  </template>
+                </li>
+              </template>
             </ul>
             <p v-else-if="listResult.kind === 'error'" class="tasks-view__message" data-testid="tasks-list-error" role="alert">
-              {{ listResult.invalidSearch === true ? t.searchInvalid : t.listLoadFailed }}
+              {{ t[listResult.labelKey] }}
             </p>
             <p v-else-if="listResult.kind === 'loading'" class="tasks-view__message" data-testid="tasks-list-loading">
               {{ t.loading }}
@@ -826,15 +1193,15 @@
                 :disabled="loadingMore || refreshingList"
                 @click="loadMoreTasks"
               >{{ loadingMore ? t.loading : t.loadMore }}</button>
-              <p v-if="loadMoreFailed" class="tasks-view__message" data-testid="tasks-list-load-more-error" role="alert">
-                {{ t.listLoadMoreFailed }}
+              <p v-if="loadMoreError" class="tasks-view__message" data-testid="tasks-list-load-more-error" role="alert">
+                {{ t[loadMoreError] }}
               </p>
             </div>
             <!-- The empty line, including the search's no-match text, is said in an always-mounted
                  polite region, for the same reason as the created-task notice above. -->
             <div data-testid="tasks-list-empty-live" role="status">
               <p v-if="listResult.kind === 'empty'" class="tasks-view__message" data-testid="tasks-list-empty">
-                {{ activeSearch !== '' ? t.listEmptySearch : currentStatus === 'open' ? t.listEmptyOpen : currentStatus === 'done' ? t.listEmptyDone : t.listEmpty }}
+                {{ activeSearch !== '' ? t.listEmptySearch : currentDue !== 'any' ? t.listEmptyDue : currentStatus === 'open' ? t.listEmptyOpen : currentStatus === 'done' ? t.listEmptyDone : t.listEmpty }}
               </p>
             </div>
           </div>
@@ -869,7 +1236,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
@@ -889,6 +1256,7 @@ import {
   editComment,
   getTask,
   getTaskPeople,
+  isAssigneeProgress,
   leaveTask,
   listAllTaskLists,
   listComments,
@@ -898,15 +1266,22 @@ import {
   removeFollower,
   removeTaskFromList,
   reopenTask,
+  replaceAssignee,
+  resolveViewerTimeZone,
   setCompletionMode,
   setParent,
+  type AssigneeProgress,
   type Comment,
   type CompletionMode,
+  type ListTasksResult,
   type ReopenScope,
+  type TaskChild,
   type TaskDetail,
+  type TaskDueFilter,
   type TaskListItem,
   type TaskPatch,
   type TaskPerson,
+  type TaskStatus,
   type TaskStatusFilter,
   type TaskView,
   type WriteFailure,
@@ -914,13 +1289,14 @@ import {
 import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
+import { keepTaskListOrigin, taskListOrigin } from '../../tasks/taskListReturn'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
 import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../../tasks/tasksDateDisplay'
 import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
 import TaskRowDue from './TaskRowDue.vue'
-import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { isInputMethodKey } from '../../tasks/focusTrap'
 import { onListsChanged } from '../../tasks/tasksListsBus'
 import {
   readTaskStatusFilter,
@@ -929,7 +1305,20 @@ import {
   writeTaskStatusFilter,
 } from '../../tasks/tasksStatusFilter'
 import { TASK_SEARCH_DEBOUNCE_MS, TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../../tasks/tasksSearch'
-import { completeNoopReason, offersReopenAll, reopenSelfIsNoop, type CompleteNoopReason } from '../../tasks/tasksCompletion'
+import {
+  TASK_DUE_FILTERS,
+  TASK_SORTS,
+  dueFilterHidesNewTask,
+  isCompletionInstant,
+  isRelativeDueFilter,
+  taskListQuery,
+  viewerDayKey,
+  type TaskSortChoice,
+} from '../../tasks/tasksListQuery'
+import {
+  additionReopensTask, completeNoopReason, decideChildToggle, modeChangeCompletesTask, offersReopenAll,
+  removalCompletesTask, reopenSelfIsNoop, type ChildToggleRefusal, type CompleteNoopReason,
+} from '../../tasks/tasksCompletion'
 import {
   buildCreateDue,
   buildTaskPatch,
@@ -939,6 +1328,7 @@ import {
   checkTaskTitle,
   createEditorState,
   initDraft,
+  normalizeUserText,
   rebaseDraftWithReminderStatus,
   usableViewerTimeZone,
   type CreateDueCode,
@@ -954,14 +1344,23 @@ import TaskDetailLists, { type DetailListsError, type MyListsState } from './Tas
 import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskParentLink from './TaskParentLink.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
+import { useTaskDueGroups, type TaskDueGroup } from '../../tasks/tasksDueGroups'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
+import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { useTaskPanels } from '../../tasks/useTaskPanels'
+import { onTodoSessionChange, todoSessionGuard } from '../../todo/session'
+import { randomUuid } from '../../utils/uuid'
 
 const route = useRoute()
 const router = useRouter()
-const backPath = computed(() => cameFromTodo(route?.fullPath) ? '/todo' : '/tasks')
+const backPath = computed(() => {
+  if (cameFromTodo(route?.fullPath)) return '/todo'
+  const listId = taskListOrigin(route?.fullPath)
+  return listId ? `/task-lists/${encodeURIComponent(listId)}` : '/tasks'
+})
 
 /** `/tasks/:id`'s param, normalized: vue-router can hand back a `string[]` for a repeated segment,
  *  which this route never declares, but reading defensively costs nothing. */
@@ -1002,6 +1401,26 @@ const STATUS_FILTERS: Array<{ value: TaskStatusFilter; labelKey: keyof TasksText
 
 const currentStatus = ref<TaskStatusFilter>(readTaskStatusFilter())
 
+// The due filter and the order, kept like the view for as long as the page is open.
+const currentDue = ref<TaskDueFilter>('any')
+const currentSort = ref<TaskSortChoice>('default')
+const listQuery = computed(() => taskListQuery(currentDue.value, currentSort.value))
+const dueChoice = computed({ get: () => currentDue.value, set: switchDue })
+const sortChoice = computed({ get: () => currentSort.value, set: switchSort })
+
+function dueAvailable(due: TaskDueFilter): boolean {
+  if (due === 'overdue') return currentStatus.value !== 'done'
+  if (due === 'done_week') return currentStatus.value !== 'open'
+  return true
+}
+
+const dueOptions = computed(() => TASK_DUE_FILTERS.filter(({ value }) => dueAvailable(value)))
+const dueFilterNote = computed(() => {
+  if (currentDue.value === 'done_week') return t.value.dueFilterDoneWeekNote
+  if (currentDue.value === 'overdue') return t.value.dueFilterOverdueNote
+  return ''
+})
+
 // Title search. `searchInput` is the box; `activeSearch` is its normalized text, the term the server
 // searches for, which the list reads under behind a debounce (see `watch(searchInput, ...)`). Kept across view and status switches and across
 // a visit to a task's page, like the view and status; not remembered per browser.
@@ -1015,21 +1434,97 @@ function clearSearchTimer(): void {
   searchTimer = null
 }
 
+type UnsupportedListLabel = 'searchUnsupported' | 'listQueryUnsupported' | 'doneWeekUnsupported'
 type ListRenderState =
   | { kind: 'loading' }
   // More task pages remain; personal sorting stays off until they have loaded.
   | { kind: 'ok'; items: TaskListItem[]; truncated: boolean; total: number | null; nextOffset: number; nextCursor?: string | null }
   | { kind: 'empty' }
-  // `invalidSearch`: the server refused the search text (only text the box cannot rule out itself,
-  // such as a paste that normalizes to more than the limit), so the viewer can act on it unlike a
-  // failed read.
-  | { kind: 'error'; invalidSearch?: boolean }
+  | { kind: 'error'; labelKey: 'listLoadFailed' | 'searchInvalid' | UnsupportedListLabel }
 
 const listResult = ref<ListRenderState>({ kind: 'loading' })
 const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
+const groupBy = ref<'default' | 'due'>('default')
+const filterCount = computed(() => [
+  currentDue.value !== 'any', currentSort.value !== 'default', groupBy.value !== 'default', activeSearch.value !== '',
+].filter(Boolean).length)
+// An order chosen by the viewer runs through the whole list, so the personal groups make way for it.
+const groupsPersonally = computed(() =>
+  currentView.value === 'assigned' && groupBy.value === 'default' && currentSort.value === 'default')
+// The personal groups come with their own refresh button.
+const refreshOffered = computed(() => listQuery.value !== undefined
+  && (!groupsPersonally.value || listResult.value.kind === 'empty' || listResult.value.kind === 'error'))
+watch(groupBy, (value) => {
+  if (value === 'due') switchSort('default')
+})
+const dueGroups = useTaskDueGroups(
+  () => (groupBy.value === 'due' && listResult.value.kind === 'ok' ? listResult.value.items : []),
+  () => overdueIds.value,
+)
+
+// A row that changes group is moved within the list, and a browser drops focus from a moved
+// element. This runs before the page is updated.
+watch(dueGroups, async () => {
+  const focused = document.activeElement
+  if (!(focused instanceof HTMLElement) || !focused.closest('[data-testid="tasks-list-item"]')) return
+  await nextTick()
+  if (focused.isConnected && document.activeElement === document.body) focused.focus()
+})
+
+const dueGroupLabels: Record<TaskDueGroup['key'], keyof TasksText> = {
+  overdue: 'rowOverdue',
+  today: 'dueGroupToday',
+  tomorrow: 'dueGroupTomorrow',
+  week: 'dueGroupWeek',
+  later: 'dueGroupLater',
+  earlier: 'dueGroupEarlier',
+  none: 'noDueDate',
+}
+
+function hasMultipleAssignees(task: TaskListItem): task is TaskListItem & { assignee_progress: AssigneeProgress } {
+  const progress = task.assignee_progress
+  return progress !== undefined && isAssigneeProgress(progress) && progress.total > 1
+}
+
+function waitingForOthers(task: TaskListItem): boolean {
+  return task.status === 'open' && task.viewerCompleted === true
+}
+
+/** A follower cannot complete or reopen. Someone who can through a list still does it on the detail page. */
+function offersRowActions(task: TaskListItem): boolean {
+  const viewer = completionViewerId.value
+  return !waitingForOthers(task) && !(task.viewerAssigned === false && viewer !== null && task.created_by !== viewer)
+}
+
+function rowStatusId(task: TaskListItem): string | undefined {
+  if (task.status === 'done') return `tasks-done-${encodeURIComponent(task.id)}`
+  return waitingForOthers(task) ? `tasks-waiting-${encodeURIComponent(task.id)}` : undefined
+}
+
+function RowStatus({ task }: { task: TaskListItem }) {
+  const attrs = { id: rowStatusId(task), class: 'tasks-view__item-status' }
+  if (task.status === 'done' && isCompletionInstant(task.completed_at)) {
+    return h('time', { ...attrs, datetime: task.completed_at, 'data-testid': 'tasks-list-item-completed-at' },
+      fmt.value.completedAt(formatViewerInstant(task.completed_at, undefined, viewerLocale.value)))
+  }
+  const status = waitingForOthers(task) ? t.value.statusWaitingForOthers
+    : task.status === 'done' ? t.value.statusDone : t.value.statusOpen
+  return h('span', attrs, status)
+}
+
+type ListEntry = { heading: TaskDueGroup; task?: never } | { heading?: never; task: TaskListItem }
+
+const listEntries = computed<ListEntry[]>(() => {
+  if (listResult.value.kind !== 'ok') return []
+  if (groupBy.value === 'default') return listResult.value.items.map((task) => ({ task }))
+  return dueGroups.value.flatMap((heading) => [{ heading }, ...heading.items.map((task) => ({ task }))])
+})
+
 const loadingMore = ref(false)
-const loadedMore = ref(false)
-const loadMoreFailed = ref(false)
+// Bound the requests triggered by a single action, even after a long browsing session.
+const MAX_RELOAD_PAGES = 10
+let loadedPages = 1
+const loadMoreError = ref<'listLoadMoreFailed' | UnsupportedListLabel | null>(null)
 const refreshingList = ref(false)
 
 type DetailRenderState =
@@ -1040,6 +1535,7 @@ type DetailRenderState =
   | { kind: 'error' }
 
 const detailResult = ref<DetailRenderState>({ kind: 'loading' })
+const activityKey = ref(0)
 const detailSubtaskProgress = computed(() => {
   if (detailResult.value.kind !== 'ok') return undefined
   const children = detailResult.value.task.children ?? []
@@ -1053,9 +1549,15 @@ const detailSourceLink = computed<string | null>(() => {
 
 const orgMissingFromAction = ref(false)
 
+const createTitleRef = ref<HTMLInputElement | null>(null)
+const pendingPrefill = shallowRef<Pick<TaskDetail, 'title' | 'completionMode'> | null>(null)
+let openingCreatePage: number | undefined
+let untouchedPrefill = false
 const newTitle = ref('')
 const titleComposing = ref(false)
 const newCompletionMode = ref<CompletionMode>('all')
+// A successful create leaves its mode selected on the empty form.
+let emptyCreateMode = newCompletionMode.value
 const newCreatorAssigned = ref(true)
 const newAssignees = ref(new Map<string, string>())
 const newAssigneesByName = computed(() => peopleByName(newAssignees.value))
@@ -1072,6 +1574,8 @@ const newDueTime = ref('')
 const createDueDateInvalid = ref(false)
 const createDueTimeInvalid = ref(false)
 const createDueInvalid = computed(() => createDueDateInvalid.value || createDueTimeInvalid.value)
+const optionsSet = computed(() => newCompletionMode.value !== 'all' || !newCreatorAssigned.value
+  || newAssignees.value.size > 0 || newDueDate.value !== '' || newDueTime.value !== '' || createDueInvalid.value)
 const createDueControlVersion = ref(0)
 const createDueTimePicker = ref<InstanceType<typeof MsTimePicker> | null>(null)
 watch(newDueDate, (date) => {
@@ -1109,15 +1613,89 @@ const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
 // Creation errors follow the current locale, including errors about the chosen people.
 const createErrorCode = ref<string | null>(null)
-// The task the last create made when its view, status or search leaves it out of the list, shown
+const createErrorStatus = ref<number>()
+const createErrorMessage = computed(() => {
+  if (createErrorInvalidTitle.value) return t.value.createInvalidTitle
+  if (createErrorCode.value) return codeMessage(createErrorCode.value, t.value)
+  const status = createErrorStatus.value
+  if (status === 409) return t.value.createKeyConflict
+  if (status !== undefined && (status < 400 || status === 408)) return t.value.createUnconfirmed
+  return t.value.createFailed
+})
+// The task the last create made when its view or a filter leaves it out of the list, shown
 // as an inline notice; `null` otherwise. `viewLists` is
 // whether the view it was made under lists it at all (`viewListsNewTask`), fixed at create time:
 // only then does switching the status filter reach it.
-// `byStatus`: the status filter leaves it out. `bySearch`: the new title does not hold the active
-// search text. Each reason is fixed at create time; a search change drops only `bySearch`.
-const createdHidden = ref<{ id: string; viewLists: boolean; byStatus: boolean; bySearch: boolean } | null>(null)
-// The status switch's nav, for moving focus after the notice's action removes the notice.
+// `byStatus`: the status filter leaves it out. `byDue`: the due filter does. `bySearch`: the new
+// title does not hold the active search text. Each reason is fixed at create time; a search change
+// drops only `bySearch`.
+const createdHidden = ref<{ id: string; viewLists: boolean; byStatus: boolean; byDue: boolean; bySearch: boolean } | null>(null)
+/** The task just created with a reminder time already past; cleared by the next create or a route change. */
+const missedReminderId = ref<string | null>(null)
+const createdHiddenText = computed(() => {
+  const hidden = createdHidden.value
+  if (!hidden) return ''
+  if (!hidden.viewLists) {
+    return hidden.byStatus || hidden.byDue || hidden.bySearch ? t.value.createdHiddenByViewAndFilter : t.value.createdHiddenByView
+  }
+  if (hidden.byStatus) return t.value.createdHiddenByFilter
+  if (hidden.byDue && currentDue.value === 'done_week') return t.value.createdHiddenByDoneWeek
+  return hidden.byDue ? t.value.createdHiddenByDue : t.value.createdHiddenBySearch
+})
+const listMainRef = ref<HTMLElement | null>(null)
+const listRefreshRef = ref<HTMLButtonElement | null>(null)
+let boardRefreshFocus: number | undefined
+const createdNoticeRef = ref<HTMLElement | null>(null)
 const statusSwitcherRef = ref<HTMLElement | null>(null)
+let noticeFocus: { id: string; page: number; showOpen: boolean } | undefined
+
+const viewRef = ref<HTMLElement | null>(null)
+const { narrow, useDisclosure } = useTaskPanels(viewRef, () => {
+  // Widening disables submit again if a folded date or time is invalid.
+  if (createDueInvalid.value && document.activeElement?.getAttribute('data-testid') === 'tasks-create-submit') {
+    revealInvalidDue()
+  }
+})
+const editorPanel = useDisclosure('tasks-detail-editor')
+const listsPanel = useDisclosure('tasks-lists')
+const filtersPanel = useDisclosure('tasks-filters')
+const optionsPanel = useDisclosure('tasks-create-options', () => createPeoplePickerOpen.value)
+
+function revealInvalidDue(): void {
+  optionsPanel.reveal(createDueDateInvalid.value ? 'tasks-create-due-date' : 'tasks-create-due-time')
+}
+
+function focusCurrentStatus(): void {
+  statusSwitcherRef.value?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
+}
+
+function focusAfterListRetry(refresh: HTMLButtonElement | null): void {
+  if (boardRefreshFocus !== listGeneration || document.activeElement !== document.body) return
+  boardRefreshFocus = undefined
+  if (refresh && !refresh.closest('[hidden]')) refresh.focus()
+  else focusCurrentStatus()
+}
+
+// The notice can disappear before the read starts showing rows, or when a later read finds the task.
+watch([createdHidden, listResult], async ([notice, list], [previous]) => {
+  if (notice && list.kind === 'ok' && list.items.some((item) => item.id === notice.id)) {
+    createdHidden.value = null
+    return
+  }
+  if (previous && !notice && createdNoticeRef.value?.contains(document.activeElement)) {
+    const showOpen = document.activeElement instanceof HTMLButtonElement && currentStatus.value === 'open'
+    noticeFocus = { id: previous.id, page: listPageToken, showOpen }
+  }
+  if (!noticeFocus || list.kind === 'loading') return
+  const pending = noticeFocus
+  await nextTick()
+  if (noticeFocus !== pending) return
+  noticeFocus = undefined
+  if (pending.page !== listPageToken || document.activeElement !== document.body) return
+  const row = taskRows().find((row) => row.dataset.taskId === pending.id)
+  if (row) focusRow(row)
+  else if (pending.showOpen) focusCurrentStatus()
+})
 
 // ---------------------------------------------------------------------------------------------
 // M3 (backend contract §3.1, §3.3-§3.7): subtasks, membership, followers, comments, delete.
@@ -1136,10 +1714,7 @@ const parentError = ref<string | null>(null)
 const parentPickerOpen = ref(false)
 const setParentByIdOpen = ref(false)
 
-// Assignees / completion mode. Both reuse `detailResult.task.assignees` for rendering — neither
-// keeps a separate local copy — because a successful mutation always reloads via `loadDetail`
-// (see `onAddAssignee` etc. below): the membership response alone does not carry `canComplete`/
-// `canReopen`, and removing yourself as an assignee can change YOUR OWN value for those two.
+// Membership writes can change our abilities, which only the full detail read returns.
 const newAssigneeId = ref('')
 const membershipError = ref<string | null>(null)
 
@@ -1162,6 +1737,13 @@ const followerError = ref<string | null>(null)
 // (`GET /api/tasks/:id/people`). The names are kept only from an `ok` answer; anything else leaves
 // the ids as they are.
 const pickerMode = ref<TaskPeoplePickerMode | null>(null)
+const replacementFrom = ref<string | null>(null)
+const pickAssigneeRef = ref<HTMLButtonElement | null>(null)
+const pickFollowerRef = ref<HTMLButtonElement | null>(null)
+const assigneesHeadingRef = ref<HTMLElement | null>(null)
+const followersHeadingRef = ref<HTMLElement | null>(null)
+const detailHeadingRef = ref<HTMLElement | null>(null)
+let pickerFocusToken: number | null = null
 const addAssigneeByIdOpen = ref(false)
 const addFollowerByIdOpen = ref(false)
 const taskPeople = shallowRef<Map<string, TaskPerson> | null>(null)
@@ -1182,6 +1764,7 @@ function peopleIdentityHolds(): boolean {
   if (current === peopleIdentity) return true
   peopleIdentity = current
   peopleIdentitySwitches += 1
+  loadedPages = 1
   memberPeople.identityHolds()
   contextState.value = null
   resetPageState()
@@ -1193,9 +1776,10 @@ function peopleIdentityHolds(): boolean {
   resetCreatePeople()
   ordinaryCreateAttempt.reset()
   creating.value = false
-  createErrorVisible.value = false
-  createErrorInvalidTitle.value = false
-  createErrorCode.value = null
+  rowActionPending.value = new Set()
+  clearCreateForm()
+  newCompletionMode.value = 'all'
+  emptyCreateMode = 'all'
   currentUserId.value = null
   currentUserStatus.value = 'pending'
   currentUserFetchStarted = false
@@ -1278,15 +1862,50 @@ type CommentsRenderState =
   | { kind: 'ok'; items: Comment[] }
   | { kind: 'error' }
 const commentsResult = ref<CommentsRenderState>({ kind: 'loading' })
+const commentsListRef = ref<HTMLElement | null>(null)
 // `true` when the last load stopped at the client's page bound with more comments on the server —
 // the list is then the OLDEST part of the thread and the template says so.
 const commentsTruncated = ref(false)
 let commentsGeneration = 0
 const newCommentBody = ref('')
+const newCommentComposing = ref(false)
+let postedDuringComposition: string | null = null
 const commentError = ref<string | null>(null)
-const editingCommentId = ref<string | null>(null)
+type CommentPost = { body: string } & (
+  | { state: 'refused' | 'resend' }
+  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string; sentDuring: number }
+)
+const commentPosts = ref(new Map<string, CommentPost>())
+// A later edit can give a confirmed row the text of a different pending comment.
+const matchedCommentIds = new Set<string>()
+const commentOriginals = computed(() => Array.from(commentPosts.value.values()))
+const needsCommentCheck = computed(() => commentOriginals.value.some((post) => post.state === 'unchecked' || post.state === 'partial'))
+// A reread can remove the row while its draft still belongs to this visit.
+const editingComment = shallowRef<Comment | null>(null)
+const editingCommentId = computed(() => editingComment.value?.id ?? null)
+const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
+const editCommentComposing = ref(false)
 const editCommentError = ref<string | null>(null)
+const commentEditChange = shallowRef<{ nextId: string | null } | null>(null)
+const postingCommentBody = ref<string | null>(null)
+const savingEditBody = ref<string | null>(null)
+const editCommentDirty = computed(() => editingComment.value !== null
+  && editingCommentBody.value !== (editingComment.value.body ?? '')
+  && editingCommentBody.value !== savingEditBody.value)
+const commentDirty = computed(() => {
+  if (editCommentDirty.value) return true
+  const body = newCommentBody.value
+  const text = normalizeUserText(body)
+  if (!text || body === postingCommentBody.value) return false
+  // A retry can confirm a post that has since been edited or deleted.
+  const post = commentPosts.value.get(text)
+  return !post || post.state === 'refused' || post.body !== body
+})
+
+watch(editCommentDirty, (dirty) => {
+  if (!dirty) commentEditChange.value = null
+})
 
 // Read the viewer from the app session once per identity for the creator checkbox, comment controls and Leave.
 // An unavailable identity keeps the existing comment fallback, but cannot identify a follower
@@ -1329,12 +1948,28 @@ const detailOffersReopenAll = computed(() => {
 // The open "reopen for everyone" confirmation. Held here, not in the detail block (re-created on
 // every `loadDetail`); closed when the offer goes away, so a later offer starts from the button.
 const reopenAllConfirmVisible = ref(false)
+// What an open confirmation was asked about. Adding a person does not change the task's version.
+let confirmedTask = ''
+function taskFingerprint(): string {
+  const state = detailResult.value
+  return state.kind === 'ok' ? JSON.stringify([state.task.id, state.task.version, state.task.status, state.task.assignees]) : ''
+}
+
+/** A read that shows a different task than the one asked about takes the question back. */
+function closeStaleConfirms(): void {
+  if (taskFingerprint() === confirmedTask) return
+  reopenAllConfirmVisible.value = false
+  if (deleteConfirmVisible.value && deleteTaskRef.value?.contains(document.activeElement)) deleteError.value = null
+  deleteConfirmVisible.value = false
+}
+
 const reopenAllRef = ref<HTMLElement | null>(null)
 watch(detailOffersReopenAll, (offered) => {
   if (!offered) reopenAllConfirmVisible.value = false
 })
 
 function openReopenAllConfirm(): void {
+  confirmedTask = taskFingerprint()
   reopenAllConfirmVisible.value = true
   void focusAfterSwap(() => reopenAllRef.value, 'tasks-detail-reopen-all-confirm-yes')
 }
@@ -1353,6 +1988,7 @@ function canEditOwnComment(comment: Comment): boolean {
 }
 
 // Delete task.
+const deleteTaskRef = ref<HTMLElement | null>(null)
 const deleteConfirmVisible = ref(false)
 const deleteError = ref<string | null>(null)
 
@@ -1360,13 +1996,14 @@ const deleteError = ref<string | null>(null)
  *  handled separately — 'ok' refreshes the list, 'org_missing' switches to the guidance block).
  *  'not_found' and 'error' share one generic message: neither is actionable differently by the
  *  viewer, unlike 'forbidden', which names the real cause. */
-const actionErrorKind = ref<'forbidden' | 'not_found' | 'error' | 'invalid_version' | null>(null)
+const actionErrorKind = ref<'forbidden' | 'not_found' | 'error' | 'invalid_version' | 'changed' | null>(null)
 
 const actionErrorMessage = computed(() => {
   if (actionErrorKind.value === 'forbidden') return t.value.actionForbidden
   // M4 (design §4.3): a PATCH answered 422 `INVALID_VERSION` — not something the viewer can fix
   // on the form, so it takes the page banner, with its own copy.
   if (actionErrorKind.value === 'invalid_version') return t.value.codeInvalidVersion
+  if (actionErrorKind.value === 'changed') return t.value.completeChanged
   if (actionErrorKind.value) return t.value.actionFailed
   return null
 })
@@ -1382,85 +2019,164 @@ let listGeneration = 0
 // an await means the response belongs to a page the viewer isn't looking at anymore.
 let listPageToken = 0
 
-/** Every page uses the current view, status and title search. */
+/** The viewer's day of the first page on screen, taken when it was asked for; the server keeps later
+ *  pages to that day. A read whose answer is not shown leaves it alone, so the next check tries again. */
+let listDay = ''
+
+/** Empty when the due filter does not depend on the day. */
+function viewerDay(): string {
+  return isRelativeDueFilter(currentDue.value) ? viewerDayKey(resolveViewerTimeZone()) : ''
+}
+
+function viewerDayChanged(): boolean {
+  return listDay !== viewerDay()
+}
+
+/** Every page uses the current view, status, title search, due filter and order. */
 function readList(page?: { offset: number } | { cursor: string }): ReturnType<typeof listTasks> {
+  if (completeConfirm.value) swapCompletion(completeConfirm.value, false, 'refresh')
   const q = activeSearch.value
+  if (listQuery.value) return listTasks(currentView.value, page, currentStatus.value, q, listQuery.value)
   return q === ''
     ? listTasks(currentView.value, page, currentStatus.value)
     : listTasks(currentView.value, page, currentStatus.value, q)
 }
 
-function failedListState(result: { kind: string; status?: number }): ListRenderState {
-  return { kind: 'error', invalidSearch: result.kind === 'error' && result.status === 422 && activeSearch.value !== '' }
+function unsupportedListLabel(): UnsupportedListLabel {
+  if (currentDue.value === 'done_week') return 'doneWeekUnsupported'
+  return activeSearch.value && !listQuery.value ? 'searchUnsupported' : 'listQueryUnsupported'
 }
 
-async function loadList(): Promise<void> {
-  if (!peopleIdentityHolds()) return
-  const mine = ++listGeneration
-  loadingMore.value = false
-  loadedMore.value = false
-  loadMoreFailed.value = false
-  refreshingList.value = false
-  listResult.value = { kind: 'loading' }
-  const result = await readList()
-  if (mine !== listGeneration || !peopleIdentityHolds()) return
-
-  if (result.kind === 'ok') {
-    listResult.value =
-      result.items.length === 0
-        ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
-    return
-  }
-  if (result.kind === 'org_missing') {
-    orgMissingFromAction.value = true
-    return
-  }
-  // 'predicate_error' | 'forbidden' | 'not_found' | 'error': all render as the same discriminable
-  // failure state (distinct from 'empty' — an empty 200 and a failed load must never look the
-  // same), but 'predicate_error' specifically must NOT set `orgMissingFromAction`.
-  listResult.value = failedListState(result)
+/** Refused search text (only text the box cannot rule out itself, such as a paste that normalizes to
+ *  more than the limit) and an unsupported due filter or order are for the viewer to change, unlike a
+ *  failed read. */
+function failedListState(result: { kind: string; code?: string }): ListRenderState {
+  if (result.kind === 'unsupported') return { kind: 'error', labelKey: unsupportedListLabel() }
+  return { kind: 'error', labelKey: result.code === 'INVALID_QUERY' ? 'searchInvalid' : 'listLoadFailed' }
 }
 
-/** M4 (design §4.6, `[fe-40]`): the list re-read in place for the assigned view's grouping board
- *  (its refresh button, and after a write the server answered 404) — the rows stay on screen until
- *  the answer lands, so the board keeps its state. The answer reads like `loadList`'s, under the
- *  Automatic transient failures retain that state, and automatic reads leave Load More alone. */
-async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
-  const automatic = isCurrent !== undefined
-  if (automatic && (loadingMore.value || loadedMore.value || refreshingList.value)) return
-  if (!peopleIdentityHolds() || isCurrent?.() === false) return
+// An open page must not go on showing yesterday's rows as today's.
+watch(currentDue, (due, _previous, onCleanup) => {
+  if (!isRelativeDueFilter(due)) return
+  const check = () => {
+    if (document.visibilityState !== 'visible' || taskId.value || orgMissingFromAction.value) return
+    if (listResult.value.kind === 'loading' || refreshingList.value || loadedPages > MAX_RELOAD_PAGES) return
+    if (contextState.value?.state === 'ready' && viewerDayChanged()) void reloadListQuietly()
+  }
+  const timer = setInterval(check, 60_000)
+  document.addEventListener('visibilitychange', check)
+  onCleanup(() => {
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', check)
+  })
+})
+
+type LoadedList = Extract<ListRenderState, { kind: 'ok' }>
+
+function mergeListPage(result: Extract<ListTasksResult, { kind: 'ok' }>, previous?: LoadedList): LoadedList {
+  const itemsById = new Map(previous?.items.map((item) => [item.id, item]))
+  for (const item of result.items) {
+    // In a chosen order the newer page knows where the row belongs now.
+    if (currentSort.value !== 'default') itemsById.delete(item.id)
+    itemsById.set(item.id, item)
+  }
+  const items = [...itemsById.values()]
+  const total = result.total ?? previous?.total ?? null
+  return {
+    kind: 'ok',
+    items,
+    total,
+    truncated: result.nextCursor !== undefined ? result.nextCursor !== null : total !== null && items.length < total,
+    nextOffset: (previous?.nextOffset ?? 0) + result.items.length,
+    nextCursor: result.nextCursor,
+  }
+}
+
+function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
+  return loadList(loadedPages, { isCurrent })
+}
+
+async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promise<void> {
+  const automatic = quiet?.isCurrent
+  // Older servers only offer offsets. Keep their expanded rows until an explicit refresh.
+  const expandedOffsets = loadedPages > 1 && listResult.value.kind === 'ok' && listResult.value.nextCursor === undefined
+  if (automatic && (loadingMore.value || expandedOffsets || refreshingList.value || loadedPages > MAX_RELOAD_PAGES)) return
+  if (!peopleIdentityHolds() || automatic?.() === false) return
   const mine = ++listGeneration
+  const current = () => mine === listGeneration && peopleIdentityHolds() && automatic?.() !== false
   if (!automatic) {
+    if (quiet && (listRefreshRef.value === document.activeElement
+      || listMainRef.value?.querySelector('[data-testid="tasks-groups-refresh"]') === document.activeElement)) {
+      boardRefreshFocus = mine
+    }
+    loadedPages = pages
     loadingMore.value = false
-    loadedMore.value = false
-    loadMoreFailed.value = false
-    refreshingList.value = true
+    loadMoreError.value = null
+    refreshingList.value = !!quiet
+    if (!quiet) listResult.value = { kind: 'loading' }
   }
+  const day = viewerDay()
   const result = await readList()
-  if (mine !== listGeneration || !peopleIdentityHolds()) return
-  if (!automatic) refreshingList.value = false
-  if (isCurrent?.() === false || (automatic && result.kind === 'error')) return
-  if (result.kind === 'ok') {
-    listResult.value =
-      result.items.length === 0
-        ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
+  if (!current() || (automatic && result.kind === 'error')) return
+
+  // Publish the pages together so a quiet refresh never removes a focused row between reads.
+  let rows = result.kind === 'ok' && result.items.length ? mergeListPage(result) : null
+  let count = 1
+  let error: typeof loadMoreError.value = null
+  while (rows && typeof rows.nextCursor === 'string' && count < Math.min(pages, MAX_RELOAD_PAGES)) {
+    const more = await readList({ cursor: rows.nextCursor }).catch((): ListTasksResult => ({ kind: 'error' }))
+    if (!current()) return
+    if (more.kind === 'org_missing' || (listQuery.value && more.kind === 'forbidden')) {
+      refreshingList.value = false
+      if (more.kind === 'org_missing') orgMissingFromAction.value = true
+      else {
+        listResult.value = failedListState(more)
+        restoreBoardRefreshFocus(mine)
+      }
+      return
+    }
+    if (more.kind !== 'ok' || more.nextCursor === undefined || (!more.items.length && more.nextCursor !== null)) {
+      error = more.kind === 'unsupported' ? unsupportedListLabel() : 'listLoadMoreFailed'
+      break
+    }
+    rows = mergeListPage(more, rows)
+    count += 1
+  }
+  refreshingList.value = false
+  loadedPages = count
+  loadMoreError.value = error
+  // After a failed quiet read the day stays open, so the day check reads again.
+  if (!quiet || result.kind !== 'error') listDay = day
+  if (rows) {
+    listResult.value = rows
     return
   }
   if (result.kind === 'org_missing') {
     orgMissingFromAction.value = true
     return
   }
-  listResult.value = failedListState(result)
+  listResult.value = result.kind === 'ok' ? { kind: 'empty' } : failedListState(result)
+  restoreBoardRefreshFocus(mine)
+}
+
+// An empty or failed read unmounts the board before it can restore focus.
+function restoreBoardRefreshFocus(mine: number): void {
+  if (boardRefreshFocus !== mine) return
+  void nextTick(() => {
+    if (mine === listGeneration) focusAfterListRetry(listRefreshRef.value)
+  })
 }
 
 async function loadMoreTasks(): Promise<void> {
   const state = listResult.value
   if (state.kind !== 'ok' || !state.truncated || loadingMore.value || refreshingList.value || taskId.value || orgMissingFromAction.value) return
+  if (viewerDayChanged()) {
+    await reloadListQuietly()
+    return
+  }
   const mine = ++listGeneration
   loadingMore.value = true
-  loadMoreFailed.value = false
+  loadMoreError.value = null
   try {
     if (!peopleIdentityHolds()) return
     const result = await readList(typeof state.nextCursor === 'string' ? { cursor: state.nextCursor } : { offset: state.nextOffset })
@@ -1469,35 +2185,34 @@ async function loadMoreTasks(): Promise<void> {
       orgMissingFromAction.value = true
       return
     }
+    // A server that was rolled back, or whose day is already the next one, refuses the cursor. The
+    // first page is read without one, so this cannot repeat.
+    if (listQuery.value && result.kind === 'error' && result.code === 'INVALID_CURSOR') {
+      await loadList()
+      return
+    }
+    if (listQuery.value && result.kind === 'forbidden') {
+      listResult.value = failedListState(result)
+      return
+    }
     if (result.kind !== 'ok') {
-      loadMoreFailed.value = true
+      loadMoreError.value = result.kind === 'unsupported' ? unsupportedListLabel() : 'listLoadMoreFailed'
       return
     }
     if (typeof state.nextCursor === 'string' && result.nextCursor === undefined) {
       await loadList()
       return
     }
-    const itemsById = new Map(state.items.map((item) => [item.id, item]))
-    for (const item of result.items) itemsById.set(item.id, item)
-    const items = [...itemsById.values()]
-    const total = result.total ?? state.total
-    const truncated = result.nextCursor !== undefined ? result.nextCursor !== null : total !== null && items.length < total
-    if (result.items.length === 0 && truncated) {
+    const rows = mergeListPage(result, state)
+    if (result.items.length === 0 && rows.truncated) {
       await loadList()
       return
     }
-    loadedMore.value = true
-    listResult.value = {
-      kind: 'ok',
-      items,
-      truncated,
-      total,
-      nextOffset: state.nextOffset + result.items.length,
-      nextCursor: result.nextCursor,
-    }
+    loadedPages += 1
+    listResult.value = rows
   } catch {
     if (mine !== listGeneration || !peopleIdentityHolds()) return
-    loadMoreFailed.value = true
+    loadMoreError.value = 'listLoadMoreFailed'
   } finally {
     if (mine === listGeneration) loadingMore.value = false
   }
@@ -1507,20 +2222,44 @@ async function loadMoreTasks(): Promise<void> {
 // superseded `getTask` response (an OLDER id's request resolving AFTER a NEWER id's already did)
 // must never overwrite the currently-displayed task.
 let detailGeneration = 0
+// True while `loadDetail` stores the answer of a subtask action's reload.
+let childReload = false
 
-async function loadDetail(id: string): Promise<void> {
-  if (!peopleIdentityHolds()) return
+async function loadDetail(id: string, childAction?: { token: number; assertSession: () => void }, keepVisible = false): Promise<boolean> {
+  if (!peopleIdentityHolds()) return false
   const mine = ++detailGeneration
-  // A secondary action can refresh this same task while the editor still has invalid text.
-  // Keep it mounted only for that read. Any failure or lost access still replaces it below.
-  if (!detailEditor.value?.entryInvalid || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
+  if (replacementFrom.value !== null) closePicker()
+  if (membershipConfirm.value?.kind === 'replace') membershipConfirm.value = null
+  childConfirm.value = null
+  // The message describes the rows of the last subtask action, not those of a later read.
+  if (!childAction) childMessage.value = null
+  // A secondary action can refresh this same task while the editor still has invalid text, and a
+  // subtask action while the viewer types elsewhere on the page. Keep it mounted for that read.
+  // Loading would withdraw the reopen offer before we know whether the task changed.
+  const keep = keepVisible || childAction !== undefined || detailEditor.value?.entryInvalid
+  if ((!keep && !reopenAllConfirmVisible.value) || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
     detailResult.value = { kind: 'loading' }
   }
-  const result = await getTask(id)
-  if (mine !== detailGeneration || !peopleIdentityHolds()) return
+  const result = await (childAction ? getTask(id, childAction.assertSession) : getTask(id))
+  if (mine !== detailGeneration || !peopleIdentityHolds()) return false
+  if (childAction) {
+    if (!detailActionHolds(childAction.token)) return false
+    // Hide unfinished text until the retry, but still drop it on lost access.
+    if (result.kind === 'error' && detailResult.value.kind === 'ok') {
+      reopenAllConfirmVisible.value = false
+      return false
+    }
+  }
+  // Not every recorded change raises the version, so a page kept only for the reopen prompt always
+  // starts its activity afresh.
+  if (!keep) activityKey.value++
+  childReload = childAction !== undefined
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
+  childReload = false
+  if (result.kind === 'ok') closeStaleConfirms()
   if (result.kind === 'ok' && result.task.followers !== undefined) followersState.value = result.task.followers
   if (result.kind === 'ok') void loadTaskPeople(id)
+  return result.kind === 'ok'
 }
 
 /** Package 1b: the names on the task. Read after every detail read; only an `ok` answer for the
@@ -1548,13 +2287,14 @@ function personBaseName(userId: string): string {
   return taskPeople.value?.get(userId)?.name || memberPeople.nameOf(userId)
 }
 
-// Count distinct assignees, followers and authors of comments currently shown so shared names use name · id, as in the list members dialog; the creator is not shown on this page.
+// One person may appear in several roles. Only distinct people with the same name need an id.
 // An edited comment contributes no author because its author label is hidden, but another visible comment by that author still counts.
 const personNameCounts = computed(() => {
   const counts = new Map<string, number>()
   const detail = detailResult.value
   if (detail.kind !== 'ok') return counts
   const userIds = new Set([
+    detail.task.createdBy,
     ...detail.task.assignees.map((assignee) => assignee.userId),
     ...(followersState.value ?? []),
   ])
@@ -1589,14 +2329,28 @@ async function loadComments(id: string): Promise<void> {
   if (!peopleIdentityHolds()) return
   const mine = ++commentsGeneration
   const switches = peopleIdentitySwitches
-  commentsResult.value = { kind: 'loading' }
-  commentsTruncated.value = false
-  authorScope = undefined
+  // Checking a post must keep any open comment editor mounted.
+  if (commentsResult.value.kind !== 'ok') {
+    commentsResult.value = { kind: 'loading' }
+    commentsTruncated.value = false
+    authorScope = undefined
+  }
   const result = await listComments(id, { isSuperseded: () => mine !== commentsGeneration || !peopleIdentityHolds() })
+    .catch(() => ({ kind: 'error' as const }))
   if (mine !== commentsGeneration || !peopleIdentityHolds()) return
-  commentsResult.value = result.kind === 'ok' ? { kind: 'ok', items: result.items } : { kind: 'error' }
-  commentsTruncated.value = result.kind === 'ok' && result.items.length < result.total
+  if (result.kind !== 'ok') {
+    if (result.kind !== 'error' || commentsResult.value.kind !== 'ok') commentsResult.value = { kind: 'error' }
+    return reconcileCommentPosts(id, 'failed')
+  }
+  commentsTruncated.value = result.items.length !== result.total
+  // A capped read can omit newer rows that were appended locally.
+  if (commentsTruncated.value && commentsResult.value.kind === 'ok') {
+    const ids = new Set(result.items.map((item) => item.id))
+    if (commentsResult.value.items.some((item) => !ids.has(item.id))) return reconcileCommentPosts(id, 'partial')
+  }
+  commentsResult.value = { kind: 'ok', items: result.items }
   authorScope = { taskId: id, switches }
+  reconcileCommentPosts(id, commentsTruncated.value ? 'partial' : 'read')
 }
 
 watch([taskId, commentsResult, taskPeople, taskPeopleReady], ([id, comments, people, ready]) => {
@@ -1621,8 +2375,8 @@ async function enterDetail(id: string): Promise<void> {
 function switchView(view: TaskView): void {
   if (view === currentView.value) return
   listPageToken += 1
-  ordinaryCreateAttempt.reset()
   createdHidden.value = null
+  missedReminderId.value = null
   currentView.value = view
   void loadList()
 }
@@ -1632,10 +2386,31 @@ function switchView(view: TaskView): void {
 function switchStatus(status: TaskStatusFilter): void {
   if (status === currentStatus.value) return
   listPageToken += 1
-  ordinaryCreateAttempt.reset()
   createdHidden.value = null
+  missedReminderId.value = null
   currentStatus.value = status
+  if (!dueAvailable(currentDue.value)) currentDue.value = 'any'
   writeTaskStatusFilter(status)
+  void loadList()
+}
+
+/** Same page-moved-on discipline as `switchStatus`, here and in `switchSort`. The create attempt goes on:
+ *  a viewer looking for a task whose create got no answer changes these, then submits the same draft. */
+function switchDue(due: TaskDueFilter): void {
+  if (due === currentDue.value) return
+  listPageToken += 1
+  createdHidden.value = null
+  currentDue.value = due
+  void loadList()
+}
+
+/** The order and the grouping by due date exclude each other: the later choice wins. */
+function switchSort(sort: TaskSortChoice): void {
+  if (sort === currentSort.value) return
+  listPageToken += 1
+  createdHidden.value = null
+  currentSort.value = sort
+  if (sort !== 'default') groupBy.value = 'default'
   void loadList()
 }
 
@@ -1645,7 +2420,7 @@ function applySearch(q: string): void {
   if (q === activeSearch.value) return
   listPageToken += 1
   const hidden = createdHidden.value
-  createdHidden.value = hidden !== null && (hidden.byStatus || !hidden.viewLists) ? { ...hidden, bySearch: false } : null
+  createdHidden.value = hidden !== null && (hidden.byStatus || hidden.byDue || !hidden.viewLists) ? { ...hidden, bySearch: false } : null
   activeSearch.value = q
   void loadList()
 }
@@ -1667,12 +2442,9 @@ watch(searchInput, (raw) => {
   }, TASK_SEARCH_DEBOUNCE_MS)
 })
 
-/** The hidden-by-filter notice's action: the same switch as pressing 未完成. The notice (and the
- *  button that was pressed) goes away, so focus moves to the 未完成 button it pressed for the
- *  viewer instead of falling back to the page body. */
 function onShowOpenFromNotice(): void {
   switchStatus('open')
-  void focusAfterSwap(() => statusSwitcherRef.value, 'tasks-status-switch-open')
+  if (document.activeElement === document.body) void focusAfterSwap(() => statusSwitcherRef.value, 'tasks-status-switch-open')
 }
 
 function resetCreatePeople(): void {
@@ -1703,7 +2475,54 @@ function onCreatePeoplePicked(picked: TaskPeoplePicked): void {
   createPeoplePickerOpen.value = false
 }
 
-/** Clear an unchanged draft after creation, keeping the completion mode. */
+// Once edited or submitted, the form is an ordinary draft that survives a trip to detail.
+watch([newTitle, newCompletionMode, newCreatorAssigned, () => newAssignees.value.size, newDueDate, newDueTime], () => {
+  untouchedPrefill = false
+}, { flush: 'sync' })
+
+async function createFromTask(): Promise<void> {
+  const page = listPageToken
+  if (openingCreatePage === page || !currentActionTask() || detailResult.value.kind !== 'ok') return
+  const { title, completionMode } = detailResult.value.task
+  const reader = peopleIdentitySwitches
+  openingCreatePage = page
+  try {
+    // Only this navigation may offer the saved values, after the editor's leave guard agrees.
+    const failure = await router.push('/tasks')
+    if (failure || !peopleIdentityHolds() || reader !== peopleIdentitySwitches
+      || route.fullPath !== '/tasks' || !createTitleRef.value) return
+    // The box shows one line, so a stored line break would be sent without being seen.
+    pendingPrefill.value = { title: title.replace(/\s*[\r\n]+\s*/g, ' '), completionMode }
+    if (newTitle.value || newCompletionMode.value !== emptyCreateMode || !newCreatorAssigned.value
+      || newAssignees.value.size || newDueDate.value || newDueTime.value) {
+      await focusAfterSwap(() => listMainRef.value, 'tasks-create-replace')
+    } else {
+      await resolvePrefill(true)
+    }
+  } finally {
+    if (openingCreatePage === page) openingCreatePage = undefined
+  }
+}
+
+async function resolvePrefill(replace: boolean): Promise<void> {
+  const prefill = pendingPrefill.value
+  if (!prefill || !peopleIdentityHolds()) return
+  pendingPrefill.value = null
+  if (replace) {
+    // A late success for an identical submission must not clear this new draft.
+    createSubmission += 1
+    clearCreateForm()
+    resetCreatePeople()
+    newTitle.value = prefill.title
+    newCompletionMode.value = prefill.completionMode
+    untouchedPrefill = true
+  }
+  await nextTick()
+  createTitleRef.value?.focus()
+  if (replace) createTitleRef.value?.select()
+}
+
+/** Clear the draft while keeping the completion mode. */
 function clearCreateForm(): void {
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
@@ -1716,11 +2535,20 @@ function clearCreateForm(): void {
 
 async function onCreate(): Promise<void> {
   const title = newTitle.value.trim()
-  if (!title || creating.value || createDueInvalid.value) return
+  if (!title || creating.value) return
+  // Hidden invalid inputs cannot receive native form validation focus.
+  if (createDueInvalid.value) {
+    revealInvalidDue()
+    return
+  }
+  untouchedPrefill = false
+  pendingPrefill.value = null
   createdHidden.value = null
+  missedReminderId.value = null
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
   createErrorCode.value = null
+  createErrorStatus.value = undefined
   createDueError.value = null
   if (!peopleIdentityHolds()) {
     createErrorVisible.value = true
@@ -1734,6 +2562,7 @@ async function onCreate(): Promise<void> {
   const due = buildCreateDue(dueDate, dueTime, dueDate === '' ? '' : usableViewerTimeZone())
   if (!due.ok) {
     createDueError.value = due.code
+    optionsPanel.reveal('tasks-create-due-date')
     return
   }
   creating.value = true
@@ -1762,23 +2591,22 @@ async function onCreate(): Promise<void> {
     const sameReader = peopleIdentityHolds() && reader === peopleIdentitySwitches
     const samePage = sameReader && page === listPageToken
     if (result.kind === 'ok') {
-      // Account switches reset the people fields. A newer submission owns the draft even if it fails.
+      // An account switch already emptied the form, so whatever it holds now is the new reader's.
+      // A newer submission owns the draft even if it fails.
       // People controls are locked during a request. Cover same-reader edits if that lock is lifted.
-      const peopleMatch = sameReader
-        ? newCreatorAssigned.value === creatorAssigned
-          && newAssignees.value.size === otherAssignees.length
-          && otherAssignees.every((id) => newAssignees.value.has(id))
-        : newCreatorAssigned.value && newAssignees.value.size === 0
-      if (!disposed && !titleComposing.value && submission === createSubmission
+      const peopleMatch = newCreatorAssigned.value === creatorAssigned
+        && newAssignees.value.size === otherAssignees.length
+        && otherAssignees.every((id) => newAssignees.value.has(id))
+      if (sameReader && !titleComposing.value && submission === createSubmission
         && newTitle.value.trim() === title
         && newDueDate.value === dueDate
         && newDueTime.value === dueTime
         && !createDueInvalid.value
         && newCompletionMode.value === completionMode
         && peopleMatch) {
+        emptyCreateMode = completionMode
         clearCreateForm()
-        // Switching readers already reset the people fields. Preserve the current picker.
-        if (sameReader) resetCreatePeople()
+        resetCreatePeople()
       }
       notifyTasksChanged()
       if (!disposed && !sameReader && !taskId.value && contextState.value?.state === 'ready'
@@ -1788,19 +2616,33 @@ async function onCreate(): Promise<void> {
     }
     if (!samePage) return
     if (result.kind === 'ok') {
-      // Use the submitted people, status and search, even when the new row is outside the loaded page.
+      if (result.reminderMissed) missedReminderId.value = result.id
+      // Use what was submitted, even when the new row is outside the loaded page.
       const bySearch = activeSearch.value !== '' && !titleHoldsTaskSearch(title, activeSearch.value)
       const byStatus = statusFilterHidesNewTask(currentStatus.value)
-      if (bySearch || byStatus || !viewLists) {
-        createdHidden.value = { id: result.id, viewLists, byStatus, bySearch }
+      const byDue = dueFilterHidesNewTask(currentDue.value, due.keys, new Date())
+      if (bySearch || byStatus || byDue || !viewLists) {
+        createdHidden.value = { id: result.id, viewLists, byStatus, byDue, bySearch }
       }
       await loadList()
     } else if (result.kind === 'org_missing') {
       orgMissingFromAction.value = true
     } else {
       createErrorInvalidTitle.value = result.kind === 'invalid_title'
-      if (result.kind === 'validation') createErrorCode.value = result.code
+      if (result.kind === 'validation') {
+        createErrorCode.value = result.code
+        if (['INVALID_DATE', 'INVALID_TIME_ZONE', 'TIME_ZONE_REQUIRED', 'INVALID_REMIND_AT'].includes(result.code)) {
+          optionsPanel.reveal('tasks-create-due-date')
+        } else if (['INVALID_ASSIGNEES', 'INACTIVE_ORG_MEMBER', 'ASSIGNEE_TASK_ACCESS_REQUIRED', 'LIMIT'].includes(result.code)) {
+          optionsPanel.reveal(currentUserStatus.value === 'known' ? 'tasks-create-pick-assignees' : 'tasks-create-assign-self')
+        } else if (result.code === 'INVALID_MODE') {
+          optionsPanel.reveal('tasks-create-completion-mode')
+        }
+      }
+      if (result.kind === 'error') createErrorStatus.value = result.status ?? 0
       createErrorVisible.value = true
+      // Only a visible warning tells the user that the next submit creates a new task.
+      if (result.kind === 'error' && result.status === 409 && !orgMissingFromAction.value) ordinaryCreateAttempt.release(createKey)
     }
   } finally {
     if (reader === peopleIdentitySwitches) creating.value = false
@@ -1833,34 +2675,135 @@ function applyActionOutcome(kind: 'ok' | 'org_missing' | 'forbidden' | 'not_foun
   return 'other'
 }
 
+// The complete and reopen buttons take turns in one place, so their handlers skip the second click of
+// a double click (`detail` 2): it would undo the first one. A key press counts 0.
+const rowActionPending = ref<ReadonlySet<string>>(new Set())
+
+/** An account switch empties the set, so an answer to the earlier reader must not release a row
+ *  the present reader has just acted on. */
+function releaseRow(id: string, reader: number): void {
+  if (reader !== peopleIdentitySwitches) return
+  const pending = new Set(rowActionPending.value)
+  pending.delete(id)
+  rowActionPending.value = pending
+}
+
+// A reload removes even the row the viewer moved to while the write was pending.
+let focusedRowId: string | undefined
+let restoredRowId: string | undefined
+// Either write can finish last, so both reloads need the last action's displayed order.
+let rowFocusOrder: string[] = []
+function rowIdAt(target: EventTarget | null): string | undefined {
+  return target instanceof Element && listMainRef.value?.contains(target)
+    ? target.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+    : undefined
+}
+
+let focusRevision = 0
+function rememberFocus(event: FocusEvent): void {
+  focusRevision += 1
+  boardRefreshFocus = undefined
+  noticeFocus = undefined
+  if (!rowActionPending.value.size) return
+  // The board can focus the restored row again when it replaces the flat list.
+  if (restoredRowId && event.target instanceof HTMLElement && event.target.dataset.taskId === restoredRowId) return
+  restoredRowId = undefined
+  focusedRowId = rowIdAt(event.target)
+}
+document.addEventListener('focusin', rememberFocus)
+onBeforeUnmount(() => document.removeEventListener('focusin', rememberFocus))
+
+function taskRows(): HTMLElement[] {
+  return Array.from(listMainRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
+}
+
+function focusRow(row: HTMLElement | undefined): void {
+  if (!row) return
+  // A held Enter would activate the replacement button.
+  row.tabIndex = -1
+  restoredRowId = row.dataset.taskId
+  row.focus()
+}
+
+function holdRowFocus(id: string): () => Promise<void> {
+  restoredRowId = undefined
+  focusedRowId = rowIdAt(document.activeElement)
+  const page = listPageToken
+  const ids = taskRows().map((element) => element.dataset.taskId!)
+  const at = ids.indexOf(id)
+  rowFocusOrder = [...ids.slice(at), ...ids.slice(0, at).reverse()]
+  return async () => {
+    await nextTick()
+    if (page !== listPageToken || !focusedRowId || document.activeElement !== document.body) return
+    const rows = taskRows()
+    const byId = new Map(rows.map((row) => [row.dataset.taskId, row]))
+    if (focusedRowId !== rowFocusOrder[0]) {
+      focusRow(byId.get(focusedRowId))
+      return
+    }
+    const target = byId.get(rowFocusOrder.find((wanted) => byId.has(wanted)))
+    const first = rows[0]
+    if (target) {
+      focusRow(target)
+    } else if (first) {
+      // The first flat row may move when the board arrives.
+      if (groupsPersonally.value) {
+        first.dataset.focusFirst = ''
+        first.addEventListener('blur', () => { delete first.dataset.focusFirst }, { once: true })
+      }
+      focusRow(first)
+    } else if (listResult.value.kind === 'empty' || listResult.value.kind === 'error') {
+      focusCurrentStatus()
+    }
+  }
+}
+
 async function onComplete(id: string): Promise<void> {
+  if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
-  const result = await completeTask(id)
-  // Guard against the viewer having moved on WHILE the request was in flight — navigated to a
-  // task's detail page, or switched to a different list view — mirroring the detail page's own
-  // `taskId.value !== id` guard below. A late forbidden/error/org_missing must not paint its
-  // banner/guidance over wherever the viewer is looking now, and a late 'ok' has no list left to
-  // reload here (wherever they moved to already loaded its own data) — but it really did happen
-  // server-side, so the shared badge bus still needs to hear about it.
-  if (!peopleIdentityHolds() || page !== listPageToken) {
-    if (result.kind === 'ok') notifyTasksChanged()
-    return
+  const reader = peopleIdentitySwitches
+  const restoreFocus = holdRowFocus(id)
+  rowActionPending.value = new Set(rowActionPending.value).add(id)
+  try {
+    const result = await completeTask(id)
+    // Guard against the viewer having moved on WHILE the request was in flight — navigated to a
+    // task's detail page, or switched to a different list view — mirroring the detail page's own
+    // `taskId.value !== id` guard below. A late forbidden/error/org_missing must not paint its
+    // banner/guidance over wherever the viewer is looking now, and a late 'ok' has no list left to
+    // reload here (wherever they moved to already loaded its own data) — but it really did happen
+    // server-side, so the shared badge bus still needs to hear about it.
+    if (!peopleIdentityHolds() || page !== listPageToken) {
+      if (result.kind === 'ok') notifyTasksChanged()
+      return
+    }
+    if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
+  } finally {
+    releaseRow(id, reader)
+    await restoreFocus()
   }
-  if (applyActionOutcome(result.kind) === 'ok') await loadList()
 }
 
 async function onReopen(id: string): Promise<void> {
+  if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
-  const result = await reopenTask(id, 'self')
-  if (!peopleIdentityHolds() || page !== listPageToken) {
-    if (result.kind === 'ok') notifyTasksChanged()
-    return
+  const reader = peopleIdentitySwitches
+  const restoreFocus = holdRowFocus(id)
+  rowActionPending.value = new Set(rowActionPending.value).add(id)
+  try {
+    const result = await reopenTask(id, 'self')
+    if (!peopleIdentityHolds() || page !== listPageToken) {
+      if (result.kind === 'ok') notifyTasksChanged()
+      return
+    }
+    if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
+  } finally {
+    releaseRow(id, reader)
+    await restoreFocus()
   }
-  if (applyActionOutcome(result.kind) === 'ok') await loadList()
 }
 
 // True while a detail complete/reopen request is in flight — disables both detail action buttons
@@ -1870,13 +2813,282 @@ async function onReopen(id: string): Promise<void> {
 const detailActionPending = ref(false)
 let detailActionToken = 0
 
+// Disabling the confirmation can drop focus before the read tells us whether to close it.
+watch(detailActionPending, (pending) => {
+  if (!pending) return
+  const active = document.activeElement
+  const button = reopenAllConfirmVisible.value && reopenAllRef.value?.contains(active) ? 'reopen-all-button'
+    : deleteConfirmVisible.value && deleteTaskRef.value?.contains(active) ? 'delete' : null
+  if (!button) return
+  const revision = focusRevision
+  const token = detailActionToken
+  watch(detailActionPending, () => {
+    if (token !== detailActionToken || revision !== focusRevision || document.activeElement !== document.body) return
+    viewRef.value?.querySelector<HTMLElement>(`[data-testid="tasks-detail-${button}"]`)?.focus()
+  }, { once: true, flush: 'post' })
+})
+
 function currentActionTask(): string | undefined {
-  if (!peopleIdentityHolds() || detailResult.value.kind !== 'ok') return undefined
+  if (!peopleIdentityHolds() || detailResult.value.kind !== 'ok' || childRefreshFailed.value) return undefined
+  // Back changes the address before the navigation guard has an answer.
+  if (router.options.history.location !== route.fullPath || detailResult.value.task.id !== taskId.value) return undefined
   return taskId.value
 }
 
 function detailActionHolds(token: number): boolean {
   return token === detailActionToken && peopleIdentityHolds()
+}
+
+type CompletionTarget = TaskListItem | TaskDetail
+const completeConfirm = shallowRef<CompletionTarget | null>(null)
+
+function completesForEveryone(task: CompletionTarget): boolean {
+  return 'completion_mode' in task
+    ? task.completion_mode === 'any' && hasMultipleAssignees(task)
+    : task.completionMode === 'any' && task.assignees.length > 1
+}
+
+function canConfirmCompletion(task: CompletionTarget): boolean {
+  if (orgMissingFromAction.value || task.status !== 'open' || !completesForEveryone(task)) return false
+  if ('completion_mode' in task) {
+    return !taskId.value && listResult.value.kind === 'ok' && listResult.value.items.includes(task)
+      && offersRowActions(task) && !rowActionPending.value.has(task.id)
+  }
+  return taskId.value === task.id && detailResult.value.kind === 'ok' && detailResult.value.task === task
+    && task.canComplete && !detailActionPending.value
+}
+
+watch([listResult, detailResult, groupBy, searchInput], () => { completeConfirm.value = null })
+watch(() => completeConfirm.value && canConfirmCompletion(completeConfirm.value), (available) => {
+  if (!available) completeConfirm.value = null
+})
+
+function swapCompletion(task: CompletionTarget, opening: boolean, source: 'user' | 'refresh' = 'user'): void {
+  const row = 'completion_mode' in task ? { attr: 'data-task-id', value: task.id } : undefined
+  const prefix = row ? 'tasks-complete' : 'tasks-detail-complete'
+  completeConfirm.value = opening ? task : null
+  if (!opening && (source === 'refresh' || document.activeElement !== document.body)
+    && !document.activeElement?.closest('.tasks-view__complete-confirm')) return
+  const revision = focusRevision
+  void focusAfterSwap(
+    () => revision === focusRevision ? viewRef.value : null,
+    `${prefix}-${opening ? 'confirm-yes' : 'button'}`,
+    row,
+  )
+}
+
+function requestCompletion(task: CompletionTarget, confirmed = false): void {
+  if (confirmed) {
+    if (completeConfirm.value !== task || !canConfirmCompletion(task)) return
+    completeConfirm.value = null
+  } else if (completesForEveryone(task)) {
+    if (canConfirmCompletion(task) && peopleIdentityHolds()) swapCompletion(task, true)
+    return
+  }
+  if ('completion_mode' in task) void onComplete(task.id)
+  else void onDetailComplete()
+}
+
+function CompleteConfirmation({ task }: { task: CompletionTarget }) {
+  const prefix = 'completion_mode' in task ? 'tasks-complete' : 'tasks-detail-complete'
+  const prompt = `${prefix}-prompt`
+  const cancel = () => {
+    if (completeConfirm.value === task) swapCompletion(task, false)
+  }
+  return h('span', {
+    class: 'tasks-view__complete-confirm',
+    'data-testid': `${prefix}-confirm`,
+    onKeydown: (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cancelOnEscape(event, cancel)
+    },
+  }, [
+    h('span', { id: prompt, 'data-testid': prompt }, t.value.childCompletePrompt),
+    h('button', {
+      type: 'button',
+      'data-testid': `${prefix}-confirm-yes`,
+      'aria-describedby': prompt,
+      'aria-label': `${t.value.childConfirmComplete} ${task.title}`,
+      onKeydown: (event: KeyboardEvent) => { if (event.key === 'Enter') ignoreHeldKey(event) },
+      onClick: (event: MouseEvent) => { if (event.detail < 2) requestCompletion(task, true) },
+    }, t.value.childConfirmComplete),
+    h('button', { type: 'button', 'data-testid': `${prefix}-confirm-cancel`, onClick: cancel }, t.value.cancel),
+  ])
+}
+
+const subtasksRef = ref<HTMLElement | null>(null)
+const childToggles = ref<HTMLInputElement[]>([])
+const childConfirm = shallowRef<TaskChild | null>(null)
+interface ChildMessage { id: string; key: keyof TasksText; role: 'status' | 'alert' }
+const childMessage = shallowRef<ChildMessage | null>(null)
+const childRefreshFailed = ref<keyof TasksText | null>(null)
+const childRefusals: Record<ChildToggleRefusal, keyof TasksText> = {
+  changed: 'childChanged',
+  not_allowed: 'childNotAllowed',
+  not_assignee: 'completeNoopNotAssignee',
+  own_part_done: 'completeNoopOwnPartDone',
+  reopen_noop: 'reopenSelfNoop',
+}
+const childToggleNames = computed(() => {
+  const children = detailResult.value.kind === 'ok' ? detailResult.value.task.children ?? [] : []
+  const counts = new Map<string, number>()
+  for (const child of children) counts.set(child.title, (counts.get(child.title) ?? 0) + 1)
+  return new Map(children.map((child, index) => [
+    child.id,
+    fmt.value.childToggleNamed(child.title, child.status === 'done', counts.get(child.title) === 1 ? undefined : index + 1),
+  ]))
+})
+
+function focusChild(id: string): void {
+  const toggle = childToggles.value.find((input) => input.value === id)
+  const target = toggle ?? subtasksRef.value?.querySelector('h3')
+  target?.focus()
+}
+
+function cancelOnEscape(event: KeyboardEvent, cancel: () => void): void {
+  if (detailActionPending.value || isInputMethodKey(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  cancel()
+}
+
+function onListRemoveEscape(event: KeyboardEvent): void {
+  if (!(event.target instanceof Element)) return
+  // TaskDetailLists owns the confirmation and restores focus to the matching row.
+  const prompt = event.target.closest('[data-testid="tasks-detail-lists-remove-confirm"]')
+  const cancel = prompt?.querySelector<HTMLButtonElement>('[data-testid="tasks-detail-lists-remove-confirm-cancel"]')
+  if (cancel) cancelOnEscape(event, () => cancel.click())
+}
+
+function cancelChildConfirm(): void {
+  if (!childConfirm.value) return
+  const { id } = childConfirm.value
+  childConfirm.value = null
+  focusChild(id)
+}
+
+// Whether the viewer has gone to another control since the action started. That control may be gone
+// by the end, and focus on the body then does not mean that it was lost here. The control that
+// started the action is disabled or removed meanwhile, so any focus is a move.
+let childFocusMoved = false
+const onFocusIn = () => { childFocusMoved = true }
+document.addEventListener('focusin', onFocusIn)
+onBeforeUnmount(() => document.removeEventListener('focusin', onFocusIn))
+
+function finishChildAction(token: number, id: string, message = childMessage.value, confirmation?: TaskChild): void {
+  if (token !== detailActionToken) return
+  detailActionPending.value = false
+  childMessage.value = settledChildMessage(message)
+  if (confirmation) childConfirm.value = confirmation
+  // The checkbox may be disabled until this render, or replaced by the parent read.
+  void nextTick(() => {
+    if (!detailActionHolds(token) || childRefreshFailed.value || childFocusMoved) return
+    // Someone typing elsewhere must not have the next space land on a control here.
+    const active = document.activeElement
+    if (active !== document.body && active !== childToggles.value.find((input) => input.value === id)) return
+    if (childConfirm.value?.id === id) {
+      subtasksRef.value?.querySelector<HTMLElement>('[data-testid="tasks-detail-child-confirm"]')?.focus()
+    } else {
+      focusChild(id)
+    }
+  })
+}
+
+// The row read after the action has the last word: a reopen answers ok even when it had nothing to
+// reopen, and the read may come much later, after a retry.
+function settledChildMessage(message: ChildMessage | null): ChildMessage | null {
+  if (message?.role !== 'status' || childRefreshFailed.value || detailResult.value.kind !== 'ok') return message
+  const row = detailResult.value.task.children?.find((child) => child.id === message.id)
+  let { key } = message
+  if (!row) key = 'childUnavailable'
+  else if (row.status === 'done') key = key === 'childReopened' ? 'childStillDone' : 'childCompleted'
+  // An open any-mode task has no completed part.
+  else if (key === 'childCompleted' || (key === 'childWaiting' && row.completionMode === 'any')) key = 'childStillOpen'
+  return { ...message, key }
+}
+
+function parentGone(): boolean {
+  return detailResult.value.kind === 'forbidden' || detailResult.value.kind === 'not_found'
+}
+
+async function onChildToggle(child: TaskChild, confirmed = false): Promise<void> {
+  const parentId = currentActionTask()
+  if (!parentId || detailActionPending.value) return
+  // Confirm the original row, even if the second read sees a different action.
+  const shown = confirmed ? childConfirm.value : { ...child }
+  if (!shown || shown.id !== child.id) return
+  const { id } = shown
+  const token = ++detailActionToken
+  const assertSession = todoSessionGuard()
+  // Shown only once the parent has been read again.
+  let message: ChildMessage | null = null
+  let confirmation: TaskChild | undefined
+  childFocusMoved = false
+  detailActionPending.value = true
+  actionErrorKind.value = null
+  childConfirm.value = null
+  childMessage.value = null
+  try {
+    const read = await getTask(id, assertSession)
+    if (!detailActionHolds(token)) return
+    const decision = read.kind === 'ok' ? decideChildToggle(shown, parentId, read.task, completionViewerId.value) : null
+    if (!decision) {
+      const key = read.kind === 'not_found' ? 'childUnavailable' : read.kind === 'forbidden' ? 'childReadForbidden' : 'childReadFailed'
+      message = { id, key, role: 'alert' }
+      if (read.kind !== 'not_found') return
+    } else if (decision.kind === 'refuse') {
+      message = { id, key: childRefusals[decision.reason], role: 'alert' }
+      if (decision.reason !== 'changed') return
+    } else if (decision.affectsOthers && !confirmed) {
+      confirmation = shown
+      return
+    } else {
+      const result = shown.status === 'done'
+        ? await reopenTask(id, 'self', assertSession)
+        : await completeTask(id, { pending: decision.pending, assertSession })
+      if (!detailActionHolds(token)) {
+        if (result.kind === 'ok') notifyTasksChanged()
+        return
+      }
+      if (result.kind === 'ok') {
+        applyActionOutcome(result.kind)
+        const key = !('done' in result) ? 'childReopened' : result.done ? 'childCompleted'
+          : decision.pending ? 'childWaiting' : 'childStillOpen'
+        message = { id, key, role: 'status' }
+      } else if (result.kind === 'error') {
+        message = { id, key: result.status === 409 ? 'childChanged' : 'childUnknown', role: 'alert' }
+      } else {
+        applyActionOutcome(result.kind)
+        if (result.kind !== 'not_found') return
+        message = { id, key: 'childUnavailable', role: 'alert' }
+      }
+    }
+    const loaded = await loadDetail(parentId, { token, assertSession })
+    if (!detailActionHolds(token)) return
+    // Lost access has its own page state, and reading again cannot help.
+    if (!loaded && !parentGone()) {
+      const { role, key } = message
+      childRefreshFailed.value = role === 'status' ? 'childAcceptedRefreshFailed'
+        : key === 'childUnknown' ? 'childUnknownRefreshFailed' : key
+    }
+  } finally {
+    finishChildAction(token, id, message, confirmation)
+  }
+}
+
+async function retryChildRefresh(): Promise<void> {
+  const id = taskId.value
+  if (!id || !childRefreshFailed.value || !childMessage.value || detailActionPending.value || !peopleIdentityHolds()) return
+  const childId = childMessage.value.id
+  const token = ++detailActionToken
+  childFocusMoved = false
+  detailActionPending.value = true
+  try {
+    const loaded = await loadDetail(id, { token, assertSession: todoSessionGuard() })
+    if (!detailActionHolds(token)) return
+    if (loaded || parentGone()) childRefreshFailed.value = null
+  } finally {
+    finishChildAction(token, childId)
+  }
 }
 
 async function onDetailComplete(): Promise<void> {
@@ -1886,7 +3098,15 @@ async function onDetailComplete(): Promise<void> {
   const token = ++detailActionToken
   detailActionPending.value = true
   try {
-    const result = await completeTask(id)
+    // Completing my part must not end the whole task because someone changed the mode meanwhile.
+    // The server's check needs an open part of the caller's own, so anyone else sends no condition.
+    const task = detailResult.value.kind === 'ok' ? detailResult.value.task : null
+    const viewer = completionViewerId.value
+    const pending = task?.status === 'open' && task.version !== undefined && viewer !== null
+      && task.assignees.some((row) => row.userId === viewer && row.completedAt === null)
+      ? { version: task.version, completionMode: task.completionMode }
+      : undefined
+    const result = pending ? await completeTask(id, { pending, assertSession: todoSessionGuard() }) : await completeTask(id)
     // Guard against a navigation (to a different id, OR back to the list) that happened WHILE the
     // request was in flight. Checked BEFORE `applyActionOutcome` — not just before the reload:
     // a late 403/error/org_missing result must not paint its banner/guidance over whatever the
@@ -1897,6 +3117,12 @@ async function onDetailComplete(): Promise<void> {
     // still needs to hear about it.
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
+      return
+    }
+    if (pending && result.kind === 'error' && result.status === 409) {
+      actionErrorKind.value = 'changed'
+      // A failed read keeps the page, with any unsaved text on it; trying again checks and reads again.
+      await loadDetail(id, { token, assertSession: todoSessionGuard() })
       return
     }
     if (applyActionOutcome(result.kind) === 'ok') await loadDetail(id)
@@ -1922,7 +3148,7 @@ async function onDetailReopen(scope: ReopenScope): Promise<void> {
       return
     }
     if (applyActionOutcome(result.kind) === 'ok') {
-      reopenAllConfirmVisible.value = false
+      if (scope === 'all') reopenAllConfirmVisible.value = false
       await loadDetail(id)
     }
   } finally {
@@ -2052,7 +3278,127 @@ async function onMakeIndependent(): Promise<void> {
   }
 }
 
-async function onAddAssignee(): Promise<void> {
+
+type MembershipChange =
+  | { kind: 'mode'; mode: CompletionMode }
+  | { kind: 'remove'; userId: string }
+  | { kind: 'replace'; userId: string; nextId: string; name: string; label?: TaskPeoplePicked['label'] }
+  | { kind: 'add'; userId: string; fromInput: boolean }
+  | { kind: 'pick'; picked: TaskPeoplePicked; retry?: 'retry' | 'skip' }
+
+const membershipConfirm = shallowRef<MembershipChange | null>(null)
+const membershipNotice = ref<TaskStatus | 'replaced' | null>(null)
+watch(detailActionPending, (pending) => {
+  if (pending) membershipNotice.value = null
+})
+
+function mayBeViewer(userId: string): boolean {
+  return currentUserStatus.value !== 'known' || currentUserId.value === userId
+}
+
+const membershipPrompt = computed(() => {
+  const change = membershipConfirm.value
+  if (!change) return ''
+  if (change.kind === 'mode') return `${t.value.switchModeLabel}${t.value.modeAny} — ${t.value.membershipCompletes}`
+  if (change.kind === 'remove') return `${fmt.value.assigneeRemoveNamed(personName(change.userId))} — ${t.value.membershipCompletes}`
+  if (change.kind === 'replace') {
+    const from = personName(change.userId)
+    const to = change.name
+    const ambiguous = from === to || change.label?.hasNamesake
+      || [...assignedUserIds.value].some(id => personBaseName(id) === to)
+    const prompt = fmt.value.assigneeReplacePrompt(
+      from === to ? `${from} · ${change.userId}` : from,
+      ambiguous ? `${to} · ${change.label?.detail || change.nextId}` : to,
+    )
+    return mayBeViewer(change.userId) ? `${prompt} ${t.value.replaceSelfWarning}` : prompt
+  }
+  const names = change.kind === 'add' ? change.userId : pickedNames(change.picked).join(nameSeparator.value)
+  return `${t.value.addAssignee} ${names} — ${t.value.membershipReopens}`
+})
+
+function needsMembershipConfirm(change: MembershipChange): boolean {
+  const detail = detailResult.value
+  if (detail.kind !== 'ok' || detail.task.id !== taskId.value) return false
+  const { task } = detail
+  if (change.kind === 'mode') return canEditTask.value && modeChangeCompletesTask(task, change.mode)
+  if (!canManageTaskMembers.value) return false
+  if (change.kind === 'remove') return removalCompletesTask(task, change.userId)
+  if (change.kind === 'replace') return task.status === 'open'
+    && task.assignees.some(row => row.userId === change.userId && row.completedAt === null)
+    && !task.assignees.some(row => row.userId === change.nextId)
+  if (change.kind === 'add' && newAssigneeId.value.trim() !== change.userId) return false
+  return additionReopensTask(task, change.kind === 'add' ? [change.userId] : change.picked.ids)
+}
+
+watch([detailResult, newAssigneeId, addAssigneeByIdOpen], ([detail, , open], [, , wasOpen]) => {
+  const change = membershipConfirm.value
+  if (!change) return
+  if ((change.kind === 'add' && wasOpen && !open) || (detail.kind !== 'loading' && !needsMembershipConfirm(change))) {
+    membershipConfirm.value = null
+  }
+})
+
+function requestAssigneeById(event: Event): void {
+  const fromInput = event.currentTarget instanceof HTMLFormElement && event.currentTarget.querySelector('input') === document.activeElement
+  requestMembershipChange({ kind: 'add', userId: newAssigneeId.value.trim(), fromInput })
+}
+
+function requestMembershipChange(change: MembershipChange): void {
+  const id = currentActionTask()
+  if (!id || detailActionPending.value || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) return
+  membershipConfirm.value = null
+  membershipNotice.value = null
+  if (change.kind === 'add' || (change.kind === 'pick' && !change.retry)) stoppedBatch.value = null
+  if (!needsMembershipConfirm(change)) {
+    if (change.kind === 'replace') return
+    sendMembershipChange(change, detailResult.value.task.status)
+    return
+  }
+  membershipConfirm.value = change
+  void focusAfterSwap(() => viewRef.value, 'tasks-detail-membership-confirm-yes')
+}
+
+function cancelMembershipConfirm(): void {
+  const change = membershipConfirm.value
+  if (!change) return
+  membershipConfirm.value = null
+  const control = change.kind === 'mode' ? 'completion-mode-select'
+    : change.kind === 'remove' ? 'assignee-remove'
+    : change.kind === 'replace' ? 'assignee-replace'
+    : change.kind === 'add' ? (change.fromInput ? 'add-assignee-input' : 'add-assignee-submit')
+    : change.retry ? `batch-${change.retry}` : 'pick-assignee'
+  const row = change.kind === 'remove' || change.kind === 'replace' ? { attr: 'data-assignee-id', value: change.userId } : undefined
+  void focusAfterSwap(() => viewRef.value, `tasks-detail-${control}`, row)
+}
+
+function confirmMembershipChange(): void {
+  const change = membershipConfirm.value
+  if (!change || !currentActionTask() || detailActionPending.value) return
+  membershipConfirm.value = null
+  if (needsMembershipConfirm(change)) sendMembershipChange(change)
+}
+
+// Only changes sent without a prompt need a before-and-after comparison.
+function sendMembershipChange(change: MembershipChange, before?: TaskStatus): void {
+  switch (change.kind) {
+    case 'mode': void onSetCompletionMode(change.mode, before); break
+    case 'remove': confirmDraftLoss(() => onRemoveAssignee(change.userId, before), change.userId); break
+    case 'replace': confirmDraftLoss(() => onReplaceAssignee(change.userId, change.nextId), change.userId); break
+    case 'add': void onAddAssignee(before); break
+    case 'pick': void addPickedMembers('assignee', change.picked, !!change.retry, before); break
+  }
+}
+
+async function refreshAfterMembershipChange(id: string, token: number, before?: TaskStatus): Promise<void> {
+  const loaded = await loadDetail(id)
+  if (!loaded || !before || !detailActionHolds(token)) return
+  const detail = detailResult.value
+  if (detail.kind === 'ok' && detail.task.id === id && detail.task.status !== before) {
+    membershipNotice.value = detail.task.status
+  }
+}
+
+async function onAddAssignee(before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
   const userId = newAssigneeId.value.trim()
   if (!id || !userId || detailActionPending.value) return
@@ -2070,7 +3416,7 @@ async function onAddAssignee(): Promise<void> {
       orgMissingFromAction.value = false
       newAssigneeId.value = ''
       notifyTasksChanged()
-      await loadDetail(id)
+      await refreshAfterMembershipChange(id, token, before)
       return
     }
     applyDetailFailure(result, (code) => { membershipError.value = code })
@@ -2079,14 +3425,99 @@ async function onAddAssignee(): Promise<void> {
   }
 }
 
+function cancelPickerFocus(): void {
+  pickerFocusToken = null
+  document.removeEventListener('focusin', cancelPickerFocus, true)
+  window.removeEventListener('blur', cancelPickerFocus)
+}
+
+function holdPickerFocus(token: number, retry = false): void {
+  // A refresh can remove the control the user moved to and leave focus on the body again.
+  const active = document.activeElement
+  if (retry || active === document.body || active?.closest('.task-people-picker, [data-testid="tasks-detail-membership-confirm"]')) {
+    pickerFocusToken = token
+    document.addEventListener('focusin', cancelPickerFocus, true)
+    window.addEventListener('blur', cancelPickerFocus)
+  }
+}
+
+async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number, replacementId?: string): Promise<void> {
+  // The refresh can replace the button, and Vue still needs to remove its disabled attribute.
+  await nextTick()
+  if (pickerFocusToken !== token) return
+  cancelPickerFocus()
+  if (!detailActionHolds(token) || document.activeElement !== document.body) return
+  const button = kind === 'assignee' ? pickAssigneeRef.value : pickFollowerRef.value
+  const heading = kind === 'assignee' ? assigneesHeadingRef.value : followersHeadingRef.value
+  const row = replacementId ? Array.from(viewRef.value?.querySelectorAll<HTMLElement>('[data-assignee-id]') ?? [])
+    .find(element => element.getAttribute('data-assignee-id') === replacementId) : undefined
+  const target = row ?? button ?? heading ?? detailHeadingRef.value
+  target?.focus()
+}
+
+interface StoppedBatch {
+  kind: TaskPeoplePickerMode
+  picked: TaskPeoplePicked
+  existing: Set<string>
+  index: number
+  failure: WriteFailure
+}
+const stoppedBatch = shallowRef<StoppedBatch | null>(null)
+const nameSeparator = computed(() => isZh.value ? '、' : ', ')
+
+function pickedNames(picked: TaskPeoplePicked): string[] {
+  const names = new Map(Object.entries(picked.names))
+  const byName = peopleByName(names)
+  return picked.ids.map((id) => personLabel(id, names.get(id) ?? '', byName))
+}
+
+function membershipOutcomeUnknown(failure: WriteFailure): boolean {
+  // A lost response, an unreadable success or a server error can follow a committed write.
+  return failure.kind === 'error' && (
+    !failure.status || (failure.status >= 200 && failure.status < 300) || failure.status >= 500
+  )
+}
+
+const batchReport = computed(() => {
+  const batch = stoppedBatch.value
+  if (!batch) return null
+  const { kind, picked, index, failure } = batch
+  const names = pickedNames(picked)
+  const unknown = membershipOutcomeUnknown(failure)
+  const reason = unknown ? t.value.batchUnknownReason
+    : 'code' in failure ? codeMessage(failure.code, t.value)
+    : failure.kind === 'forbidden' ? t.value.actionForbidden
+    : failure.kind === 'not_found' ? t.value.detailNotFound
+    : failure.kind === 'org_missing' ? t.value.orgMissing : t.value.actionFailed
+  return {
+    kind, unknown, reason,
+    added: names.slice(0, index).filter((_, i) => !batch.existing.has(picked.ids[i])).join(nameSeparator.value),
+    stopped: names[index],
+    untouched: names.slice(index + 1).join(nameSeparator.value),
+  }
+})
+
+function resumeBatch(action: 'retry' | 'skip'): void {
+  const batch = stoppedBatch.value
+  if (!batch || !currentActionTask() || detailActionPending.value || !canManageTaskMembers.value) return
+  const ids = batch.picked.ids.slice(batch.index + (action === 'skip' ? 1 : 0))
+  const picked = { ids, names: batch.picked.names }
+  if (batch.kind === 'assignee') requestMembershipChange({ kind: 'pick', picked, retry: action })
+  else void addPickedMembers('follower', picked, true)
+}
+
 /** Package 1b: the picker's people, added one at a time through the same write as the user-id form,
- *  in the order they were ticked; the first failure stops the rest and shows next to the form.
+ *  in the order they were ticked. The first failure stops the rest.
  *  The batch belongs to the identity the picker's rows were read under (see `peopleIdentityHolds`):
  *  one seen to differ right before a write (the first included) or when an answer lands, or a switch
  *  away and back in between, ends it there: the rest is not sent and that answer is not applied. */
-async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): Promise<void> {
+async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePicked, retry = false, before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
+  const userIds = picked.ids
   if (!id || userIds.length === 0 || detailActionPending.value) return
+  const existing = new Set(kind === 'follower' ? followersState.value
+    : detailResult.value.kind === 'ok' ? detailResult.value.task.assignees.map(row => row.userId) : [])
+  stoppedBatch.value = null
   const switchesAtStart = peopleIdentitySwitches
   const batchIdentityHolds = () => peopleIdentityHolds() && peopleIdentitySwitches === switchesAtStart
   const setError = (code: string | null) => {
@@ -2097,7 +3528,8 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
-  let added = false
+  holdPickerFocus(token, retry)
+  let added = 0
   let failed = false
   try {
     for (const userId of userIds) {
@@ -2117,36 +3549,97 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
         return
       }
       if (result.kind !== 'ok') {
-        applyDetailFailure(result, (code) => setError(code))
+        if (userIds.length > 1 || retry) {
+          stoppedBatch.value = { kind, picked, existing, index: added, failure: result }
+          if (result.kind === 'org_missing') orgMissingFromAction.value = true
+        } else {
+          applyDetailFailure(result, setError)
+        }
         failed = true
         break
       }
-      added = true
+      added += 1
       if (kind === 'follower' && 'followers' in result.task) followersState.value = result.task.followers
     }
     if (!added) return
     if (!failed) orgMissingFromAction.value = false
     notifyTasksChanged()
-    await loadDetail(id)
+    await refreshAfterMembershipChange(id, token, before)
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
+    await restorePickerFocus(kind, token)
   }
+}
+
+function clearPickedBatch(): void {
+  stoppedBatch.value = null
+  if (membershipConfirm.value?.kind === 'pick') membershipConfirm.value = null
 }
 
 /** A pick button: focused first (a click does not focus a button in macOS Safari), so the picker hands
  *  focus back to it on close. */
-function openPicker(event: MouseEvent, mode: TaskPeoplePickerMode): void {
+function openPicker(event: MouseEvent, mode: TaskPeoplePickerMode, from: string | null = null): void {
+  if (from !== null && (!currentActionTask() || detailActionPending.value)) return
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  membershipNotice.value = null
+  clearPickedBatch()
+  if (from !== null || membershipConfirm.value?.kind === 'replace') membershipConfirm.value = null
+  if (from !== null) membershipError.value = null
+  replacementFrom.value = from
   pickerMode.value = mode
 }
 
-function onPickerConfirm(picked: TaskPeoplePicked): void {
-  const kind = pickerMode.value
+function closePicker(): void {
   pickerMode.value = null
-  if (kind) void addPickedMembers(kind, picked.ids)
+  replacementFrom.value = null
 }
 
-async function onRemoveAssignee(userId: string): Promise<void> {
+const assignedUserIds = computed(() => new Set(detailResult.value.kind === 'ok' ? detailResult.value.task.assignees.map((row) => row.userId) : []))
+
+function onPickerConfirm(picked: TaskPeoplePicked): void {
+  const kind = pickerMode.value
+  const userId = replacementFrom.value
+  closePicker()
+  if (userId !== null) {
+    if (picked.ids.length !== 1) return
+    const [nextId] = picked.ids
+    requestMembershipChange({ kind: 'replace', userId, nextId, name: pickedNames(picked)[0], label: picked.label })
+  } else if (kind === 'assignee') requestMembershipChange({ kind: 'pick', picked })
+  else if (kind) void addPickedMembers(kind, picked)
+}
+
+async function onReplaceAssignee(userId: string, nextId: string): Promise<void> {
+  const id = currentActionTask()
+  if (!id || detailActionPending.value || detailResult.value.kind !== 'ok') return
+  membershipError.value = null
+  actionErrorKind.value = null
+  const token = ++detailActionToken
+  detailActionPending.value = true
+  holdPickerFocus(token)
+  try {
+    const result = await replaceAssignee(id, userId, nextId)
+    if (result.kind === 'ok') notifyTasksChanged()
+    if (!detailActionHolds(token)) return
+    if (result.kind === 'ok') {
+      // Show the committed rows while the full read checks our remaining access and abilities.
+      detailResult.value.task.assignees = result.task.assignees
+      membershipNotice.value = 'replaced'
+      await loadDetail(id, undefined, true)
+    } else if (result.kind === 'not_found') {
+      if (await loadDetail(id) && detailActionHolds(token)) membershipError.value = 'REPLACEMENT_UNSUPPORTED'
+    } else if (result.kind === 'conflict' || membershipOutcomeUnknown(result)) {
+      membershipError.value = result.kind === 'conflict' ? result.code : 'REPLACEMENT_UNKNOWN'
+      await loadDetail(id)
+    } else {
+      applyDetailFailure(result, (code) => { membershipError.value = code })
+    }
+  } finally {
+    if (token === detailActionToken) detailActionPending.value = false
+    await restorePickerFocus('assignee', token, nextId)
+  }
+}
+
+async function onRemoveAssignee(userId: string, before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
   membershipError.value = null
@@ -2162,7 +3655,7 @@ async function onRemoveAssignee(userId: string): Promise<void> {
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       notifyTasksChanged()
-      await loadDetail(id)
+      await refreshAfterMembershipChange(id, token, before)
       return
     }
     applyDetailFailure(result, (code) => { membershipError.value = code })
@@ -2172,11 +3665,16 @@ async function onRemoveAssignee(userId: string): Promise<void> {
 }
 
 function onCompletionModeChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
-  if (value === 'all' || value === 'any') void onSetCompletionMode(value)
+  const select = event.target as HTMLSelectElement
+  const mode = select.value
+  if (mode !== 'all' && mode !== 'any') return
+  requestMembershipChange({ kind: 'mode', mode })
+  if (membershipConfirm.value?.kind === 'mode' && detailResult.value.kind === 'ok') {
+    select.value = detailResult.value.task.completionMode
+  }
 }
 
-async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
+async function onSetCompletionMode(mode: CompletionMode, before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
   if (detailResult.value.kind === 'ok' && detailResult.value.task.completionMode === mode) return
@@ -2193,7 +3691,7 @@ async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       notifyTasksChanged()
-      await loadDetail(id)
+      await refreshAfterMembershipChange(id, token, before)
       return
     }
     applyDetailFailure(result, (code) => { membershipError.value = code })
@@ -2202,14 +3700,12 @@ async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
   }
 }
 
-/** After a follower write the detail's abilities (`canLeave` in particular) are stale, so re-read
- *  it. Leaving can end the viewer's access altogether: a follower-only viewer's re-read is a 404,
- *  and the page then returns to the list instead of showing "task not found". */
-async function refreshAfterFollowerWrite(id: string, options: { leaving?: boolean } = {}): Promise<void> {
+// Leaving can end the viewer's access. Only the detail read tells us whether it did.
+async function refreshAfterFollowerWrite(id: string, depart?: () => Promise<void>): Promise<void> {
   const token = detailActionToken
   await loadDetail(id)
-  if (options.leaving && detailActionHolds(token) && taskId.value === id && detailResult.value.kind === 'not_found') {
-    await router.push(backPath.value)
+  if (depart && detailActionHolds(token) && taskId.value === id && detailResult.value.kind === 'not_found') {
+    await depart()
   }
 }
 
@@ -2217,6 +3713,7 @@ async function onAddFollower(): Promise<void> {
   const id = currentActionTask()
   const userId = newFollowerId.value.trim()
   if (!id || !userId || detailActionPending.value) return
+  clearPickedBatch()
   followerError.value = null
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -2270,6 +3767,7 @@ async function onRemoveFollower(userId: string): Promise<void> {
 async function onLeave(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
+  const depart = prepareDeparture()
   followerError.value = null
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -2284,7 +3782,7 @@ async function onLeave(): Promise<void> {
       orgMissingFromAction.value = false
       followersState.value = result.task.followers
       notifyTasksChanged()
-      await refreshAfterFollowerWrite(id, { leaving: true })
+      await refreshAfterFollowerWrite(id, depart)
       return
     }
     applyDetailFailure(result, (code) => { followerError.value = code })
@@ -2293,9 +3791,77 @@ async function onLeave(): Promise<void> {
   }
 }
 
+function commentCheckMessage(post: CommentPost): string {
+  if (post.state === 'partial') return t.value.commentsReadIncomplete
+  if (post.state === 'unchecked' && (!post.before || !currentUserId.value)) return t.value.commentCannotVerify
+  return t.value.commentsNotUpdated
+}
+
+function endCommentComposition(event?: Event): void {
+  newCommentComposing.value = false
+  // Vue commits the input on compositionend or change. Unmount has no committed text.
+  if (event && newCommentBody.value === postedDuringComposition) newCommentBody.value = ''
+  postedDuringComposition = null
+}
+
+function finishCommentPost(text: string, body: string, comment: Comment): void {
+  commentPosts.value.delete(text)
+  matchedCommentIds.add(comment.id)
+  orgMissingFromAction.value = false
+  if (normalizeUserText(comment.body ?? '') !== text) {
+    // A replay returns the current body, which may have been edited since the first send.
+    commentPosts.value.set(text, { state: 'resend', body })
+  } else if (newCommentBody.value === body) {
+    if (newCommentComposing.value) postedDuringComposition = body
+    else newCommentBody.value = ''
+  }
+  notifyTasksChanged()
+}
+
+function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed' | 'viewer'): void {
+  const authorId = currentUserId.value
+  for (const [text, post] of commentPosts.value) {
+    if (!('before' in post)) continue
+    if (source === 'partial' || source === 'failed') {
+      if (post.state !== 'missing') post.state = source === 'partial' ? 'partial' : 'unchecked'
+      continue
+    }
+    if (commentsResult.value.kind !== 'ok' || commentsTruncated.value) continue
+    const { before, body } = post
+    if (!before || !authorId) {
+      post.state = 'unchecked'
+      continue
+    }
+    const match = commentsResult.value.items.find((item) => !before.has(item.id) && !matchedCommentIds.has(item.id) && item.taskId === id
+      && !item.deleted && item.authorId === authorId && normalizeUserText(item.body ?? '') === text)
+    if (match) finishCommentPost(text, body, match)
+    // Only a read that began after the latest send can say the comment is not there.
+    else if (source === 'read' && commentsGeneration > post.sentDuring) post.state = 'missing'
+  }
+}
+
+// The thread can be on screen before the viewer is known. Match it then, before a row can be edited.
+watch(currentUserId, (viewer) => {
+  if (viewer && taskId.value) reconcileCommentPosts(taskId.value, 'viewer')
+})
+
+async function onReloadComments(): Promise<void> {
+  const id = currentActionTask()
+  if (!id || !needsCommentCheck.value || detailActionPending.value) return
+  clearCommentDeleteFailure()
+  const token = ++detailActionToken
+  detailActionPending.value = true
+  try {
+    await loadComments(id)
+  } finally {
+    if (token === detailActionToken) detailActionPending.value = false
+  }
+}
+
 async function onCreateComment(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
+  clearCommentDeleteFailure()
   const body = newCommentBody.value
   const check = checkCommentBody(body)
   if (check !== 'ok') {
@@ -2304,42 +3870,91 @@ async function onCreateComment(): Promise<void> {
   }
   commentError.value = null
   actionErrorKind.value = null
+  // Null only for a blank text, which the check above refuses.
+  const text = normalizeUserText(body) ?? body
+  const original = commentPosts.value.get(text)
+  const retry = original && 'createKey' in original ? original : undefined
+  let before: Set<string> | null = null
+  const sentDuring = commentsGeneration
+  if (retry) {
+    retry.body = body
+    retry.state = 'unchecked'
+    retry.sentDuring = sentDuring
+  } else if (commentsResult.value.kind === 'ok' && !commentsTruncated.value) {
+    // A later read may already include the first send.
+    before = new Set(commentsResult.value.items.map((comment) => comment.id))
+  }
   const token = ++detailActionToken
   detailActionPending.value = true
+  postingCommentBody.value = body
   try {
-    const result = await createComment(id, body)
+    const createKey = retry?.createKey ?? randomUuid()
+    const result = await createComment(id, body, createKey).catch(() => ({ kind: 'error' as const, status: 0 }))
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
     if (result.kind === 'ok') {
-      orgMissingFromAction.value = false
-      newCommentBody.value = ''
+      // A background read started before this receipt can omit the new comment.
+      commentsGeneration += 1
       if (commentsResult.value.kind === 'ok') {
-        commentsResult.value = { kind: 'ok', items: [...commentsResult.value.items, result.comment] }
-      } else {
-        // The list is still loading or failed to load, so there is nothing to append to: re-read
-        // it (bumping the generation also discards a stale in-flight read that predates this post).
-        void loadComments(id)
+        // A list read that was still out can already hold it, and a retry can return an older comment.
+        const { items } = commentsResult.value
+        commentsResult.value = {
+          kind: 'ok',
+          items: items.some((comment) => comment.id === result.comment.id)
+            ? items.map((comment) => (comment.id === result.comment.id ? result.comment : comment))
+            : [...items, result.comment],
+        }
       }
-      notifyTasksChanged()
+      finishCommentPost(text, body, result.comment)
+      if (commentsResult.value.kind !== 'ok') void loadComments(id)
       return
+    }
+    // A malformed success response is reported as an error with a 2xx status.
+    const uncertain = result.kind === 'error' && (
+      !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
+    )
+    if (uncertain) {
+      if (!retry) commentPosts.value.set(text, { body, before, state: 'unchecked', createKey, sentDuring })
+      await loadComments(id)
+      return
+    }
+    if (result.kind === 'conflict' && result.code === 'CREATE_KEY_CONFLICT') {
+      commentPosts.value.set(text, { state: 'resend', body })
+      void loadComments(id)
+      return
+    }
+    if (!retry && (newCommentComposing.value || newCommentBody.value !== body)) {
+      commentPosts.value.set(text, { state: 'refused', body })
     }
     applyDetailFailure(result, (code) => { commentError.value = code })
   } finally {
-    if (token === detailActionToken) detailActionPending.value = false
+    if (token === detailActionToken) {
+      postingCommentBody.value = null
+      detailActionPending.value = false
+    }
   }
 }
 
-function onStartEditComment(comment: Comment): void {
-  editingCommentId.value = comment.id
-  editingCommentBody.value = comment.body ?? ''
-  editCommentError.value = null
+function requestCommentEdit(comment: Comment | null): void {
+  if (!peopleIdentityHolds() || descriptionLeave.value) return
+  if (editCommentDirty.value) {
+    commentEditChange.value = { nextId: comment?.id ?? null }
+    void focusAfterSwap(() => viewRef.value, 'tasks-description-continue')
+    return
+  }
+  setCommentEditor(comment)
 }
 
-function onCancelEditComment(): void {
-  editingCommentId.value = null
-  editingCommentBody.value = ''
+function setCommentEditor(comment: Comment | null): void {
+  if (comment) {
+    clearCommentDeleteFailure()
+    confirmingCommentDeleteId.value = null
+  }
+  commentEditChange.value = null
+  editingComment.value = comment
+  editingCommentBody.value = comment?.body ?? ''
   editCommentError.value = null
 }
 
@@ -2356,6 +3971,7 @@ async function onSaveEditComment(commentId: string): Promise<void> {
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
+  savingEditBody.value = body
   try {
     const result = await editComment(id, commentId, body)
     if (!detailActionHolds(token)) {
@@ -2364,8 +3980,12 @@ async function onSaveEditComment(commentId: string): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
-      editingCommentId.value = null
-      editingCommentBody.value = ''
+      // Text changed while the request was out stays open for another save.
+      if (!editCommentComposing.value && editingCommentId.value === commentId && editingCommentBody.value === body) {
+        setCommentEditor(null)
+      } else if (editingCommentId.value === commentId) {
+        editingComment.value = result.comment
+      }
       if (commentsResult.value.kind === 'ok') {
         commentsResult.value = {
           kind: 'ok',
@@ -2377,7 +3997,10 @@ async function onSaveEditComment(commentId: string): Promise<void> {
     }
     applyDetailFailure(result, (code) => { editCommentError.value = code })
   } finally {
-    if (token === detailActionToken) detailActionPending.value = false
+    if (token === detailActionToken) {
+      savingEditBody.value = null
+      detailActionPending.value = false
+    }
   }
 }
 
@@ -2388,6 +4011,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
+  let settled = false
   try {
     const result = await deleteComment(id, commentId)
     if (!detailActionHolds(token)) {
@@ -2396,6 +4020,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
+      confirmingCommentDeleteId.value = null
       if (commentsResult.value.kind === 'ok') {
         commentsResult.value = {
           kind: 'ok',
@@ -2403,33 +4028,81 @@ async function onDeleteComment(commentId: string): Promise<void> {
         }
       }
       notifyTasksChanged()
+      settled = true
       return
     }
     applyDetailFailure(result, (code) => { commentError.value = code })
+    failedCommentDelete = token
+    settled = true
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
+    if (settled) void restoreCommentDeleteFocus(commentId)
   }
 }
 
+/** A disabled or removed button drops focus to the page body. Put it back on Confirm after a
+ *  refusal, or on the row that now says the comment is deleted, unless the viewer moved it. */
+async function restoreCommentDeleteFocus(commentId: string): Promise<void> {
+  await nextTick()
+  if (document.activeElement !== null && document.activeElement !== document.body) return
+  const rows = commentsListRef.value?.querySelectorAll<HTMLElement>('[data-comment-id]') ?? []
+  const row = Array.from(rows).find((element) => element.dataset.commentId === commentId)
+  const confirm = row?.querySelector<HTMLElement>('[data-testid="tasks-detail-comment-delete-confirm-yes"]')
+  ;(confirm ?? row)?.focus()
+}
+
+// Focus can move to a different button before the user releases Enter.
+function ignoreHeldKey(event: KeyboardEvent): void {
+  if (event.repeat) event.preventDefault()
+}
+
+// A confirmation must not come back by itself when a lost permission returns. Only an answer that
+// says so counts: while the task is read again its permissions are unknown, not lost.
+watch(detailResult, (state) => {
+  if (state.kind === 'ok' && state.task.canComment === false) confirmingCommentDeleteId.value = null
+})
+
+/** The action whose answer refused a comment delete. The message it left is cleared only while no
+ *  later action, and no refused post, has replaced it. */
+let failedCommentDelete = -1
+
+function clearCommentDeleteFailure(): void {
+  if (failedCommentDelete !== detailActionToken) return
+  failedCommentDelete = -1
+  commentError.value = null
+  actionErrorKind.value = null
+}
+
+function openCommentDeleteConfirm(commentId: string): void {
+  clearCommentDeleteFailure()
+  confirmingCommentDeleteId.value = commentId
+  void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete-confirm-yes', { attr: 'data-comment-id', value: commentId })
+}
+
+function cancelCommentDeleteConfirm(commentId: string): void {
+  clearCommentDeleteFailure()
+  confirmingCommentDeleteId.value = null
+  void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete', { attr: 'data-comment-id', value: commentId })
+}
+
 function onDeleteClick(): void {
+  confirmedTask = taskFingerprint()
   deleteConfirmVisible.value = true
   deleteError.value = null
+  void focusAfterSwap(() => deleteTaskRef.value, 'tasks-detail-delete-confirm-yes')
 }
 
 function onDeleteCancel(): void {
   deleteConfirmVisible.value = false
   deleteError.value = null
+  void focusAfterSwap(() => deleteTaskRef.value, 'tasks-detail-delete')
 }
 
-/** §3.7: no cascade — `HAS_CHILDREN` (409, via `applyDetailFailure`'s `conflict` branch) shows
- *  inline next to the delete control instead of the generic banner. On success, `notifyTasksChanged`
- *  fires (inside the shared 'ok' branch, BEFORE the navigation below) and THEN this navigates to
- *  `/tasks` — the `watch(taskId, …)` handler that navigation triggers bumps `detailActionToken`
- *  itself, so this action's own `finally` (token already stale by then) correctly does nothing
- *  further instead of re-touching `detailActionPending`. */
+// Notify before navigating because a route change invalidates the action token.
 async function onDeleteConfirm(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
+  const depart = prepareDeparture()
   deleteError.value = null
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -2443,8 +4116,10 @@ async function onDeleteConfirm(): Promise<void> {
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       deleteConfirmVisible.value = false
+      detailGeneration += 1
+      detailResult.value = { kind: 'not_found' }
       notifyTasksChanged()
-      await router.push(backPath.value)
+      await depart()
       return
     }
     applyDetailFailure(result, undefined, (code) => { deleteError.value = code })
@@ -2469,16 +4144,177 @@ async function onDeleteConfirm(): Promise<void> {
 interface DetailEditorState extends EditorState {
   fieldErrors: Partial<Record<EditorErrorSlot, string>>
   base: TaskDraft | null
+  saveUnknown: boolean
   /** A reload replaced an explicit keep of the previous reminder. Cleared on discard, a new task, save, a clean draft, or a fresh reminder choice. */
   reminderReloaded: boolean
 }
 
 function createDetailEditorState(): DetailEditorState {
-  return { ...createEditorState(), base: null, reminderReloaded: false }
+  return { ...createEditorState(), base: null, reminderReloaded: false, saveUnknown: false }
 }
 
 const detailEditor = ref<InstanceType<typeof TaskDetailEditor> | null>(null)
 const editorState = ref<DetailEditorState>(createDetailEditorState())
+const unavailableDraft = computed(() => {
+  const state = editorState.value
+  return state.dirty && detailResult.value.kind !== 'ok' ? state.draft : null
+})
+type DraftPrompt = { origin: HTMLElement | null } & ({ resolve: (leave: boolean) => void } | { write: () => void })
+const descriptionLeave = shallowRef<DraftPrompt | null>(null)
+// Unfinished dates live in the picker until it can emit a valid value.
+const editorUnsaved = computed(() => editorState.value.dirty || !!detailEditor.value?.entryInvalid)
+const hasUnsavedChanges = computed(() => editorUnsaved.value || commentDirty.value)
+let historyDelta = 0
+
+function confirmDraftLoss(write: () => void, userId?: string): void {
+  if (!currentActionTask() || detailActionPending.value || descriptionLeave.value) return
+  if (!hasUnsavedChanges.value || (userId !== undefined && !mayBeViewer(userId))) return write()
+  commentEditChange.value = null
+  const origin = document.activeElement
+  descriptionLeave.value = { write, origin: origin instanceof HTMLElement ? origin : null }
+}
+
+// A fresh read can change what the user would need to confirm, even for the same task.
+watch(descriptionLeave, (prompt, _previous, onCleanup) => {
+  if (!prompt || !('write' in prompt)) return
+  const cancel = () => { descriptionLeave.value = null }
+  const stopSession = onTodoSessionChange(cancel)
+  const stopChanges = watch(
+    [detailResult, detailActionPending, followersState, currentUserStatus, editorState, newCommentBody, editingCommentBody],
+    cancel, { deep: true, flush: 'sync' },
+  )
+  onCleanup(() => {
+    stopSession()
+    stopChanges()
+  })
+}, { flush: 'sync' })
+
+function prepareDeparture(): () => Promise<void> {
+  const draft = editorState.value.draft
+  const comment = newCommentBody.value
+  const edit = editingCommentBody.value
+  const unfinished = detailEditor.value?.entryInvalid
+  return async () => {
+    // The comment fields stay editable while the write is in flight.
+    if (editorState.value.draft === draft) editorState.value = createDetailEditorState()
+    if (newCommentBody.value === comment) newCommentBody.value = ''
+    if (editingCommentBody.value === edit) setCommentEditor(null)
+    commentPosts.value.clear()
+    if (unfinished) detailEditor.value?.resetEntries()
+    await nextTick()
+    if (hasUnsavedChanges.value || newCommentBody.value) return
+    await router.push(backPath.value)
+  }
+}
+
+function discardChanges(): void {
+  if (!peopleIdentityHolds()) return
+  const pending = descriptionLeave.value
+  if (pending) {
+    // Resolve the prompt first. Clearing the last invalid field cancels a pending navigation.
+    settleDescriptionLeave(true)
+    // A write may fail. Until it succeeds the edits stay, and so does the half-typed date that blocks saving them.
+    if ('write' in pending) pending.write()
+    else if (detailEditor.value?.entryInvalid) detailEditor.value.resetEntries()
+    return
+  }
+  const change = commentEditChange.value
+  if (!change) return
+  const previousId = editingCommentId.value
+  const next = commentsResult.value.kind === 'ok'
+    ? commentsResult.value.items.find((comment) => comment.id === change.nextId) : undefined
+  setCommentEditor(next && canEditOwnComment(next) ? next : null)
+  if (editingCommentId.value) void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-edit-input')
+  else if (previousId) void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-edit', { attr: 'data-comment-id', value: previousId })
+}
+
+function settleDescriptionLeave(leave: boolean): void {
+  const pending = descriptionLeave.value
+  if (!pending) return
+  descriptionLeave.value = null
+  // Superseding a navigation must never approve a write.
+  if ('write' in pending) return
+  const history = router.options.history
+  if (!leave && historyDelta && history.location !== route.fullPath) {
+    // Restore the whole move at once. The return navigation supersedes the guard,
+    // so Vue Router must not also undo the last Back on its own.
+    const stop = history.listen(() => {
+      stop()
+      pending.resolve(true)
+    })
+    router.go(-historyDelta)
+    return
+  }
+  pending.resolve(leave)
+}
+
+async function continueDescription(event?: KeyboardEvent): Promise<void> {
+  if (event && isInputMethodKey(event)) return
+  event?.preventDefault()
+  event?.stopPropagation()
+  if (!peopleIdentityHolds()) return
+  if (commentEditChange.value) {
+    commentEditChange.value = null
+    void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-edit-input')
+    return
+  }
+  const pending = descriptionLeave.value
+  if (!pending) return
+  const { origin } = pending
+  if ('resolve' in pending) keepTaskListOrigin(route.fullPath)
+  settleDescriptionLeave(false)
+  if ('write' in pending) await nextTick()
+  if (origin?.isConnected && origin !== document.body) origin.focus()
+  else detailHeadingRef.value?.focus()
+}
+
+function warnBeforeUnload(event: BeforeUnloadEvent): void {
+  // A 401 clears the session immediately before redirecting the browser.
+  if (readDispatchIdentity() !== peopleIdentity) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
+watch(hasUnsavedChanges, (changed, _previous, onCleanup) => {
+  if (!changed) {
+    if (descriptionLeave.value && 'resolve' in descriptionLeave.value) keepTaskListOrigin(route.fullPath)
+    settleDescriptionLeave(false)
+    return
+  }
+  // A fast second Back can cancel the first before it reaches beforeResolve.
+  historyDelta = 0
+  const unlisten = router.options.history.listen((_to, from, { delta }) => {
+    historyDelta = from === route.fullPath ? delta : historyDelta + delta
+  })
+  // Run after the app's session check, including when the same view opens another task.
+  const stop = router.beforeResolve((to, from) => {
+    const origin = descriptionLeave.value?.origin ?? document.activeElement
+    // Let the router cancel the old guard without moving the address back.
+    settleDescriptionLeave(true)
+    if (!hasUnsavedChanges.value || !peopleIdentityHolds()) return
+    if (to.path === '/login' || to.path === '/force-password-change' || to.meta.requiresGuest) return
+    if (to.matched[to.matched.length - 1] === from.matched[from.matched.length - 1] && to.params.id === from.params.id) return
+    commentEditChange.value = null
+    return new Promise<boolean>((resolve) => {
+      descriptionLeave.value = { resolve, origin: origin instanceof HTMLElement ? origin : null }
+    })
+  })
+  window.addEventListener('beforeunload', warnBeforeUnload)
+  onCleanup(() => {
+    stop()
+    unlisten()
+    window.removeEventListener('beforeunload', warnBeforeUnload)
+  })
+}, { flush: 'sync' })
+
+const leavePromptSelector = '[data-testid="tasks-description-leave"]'
+watch(() => descriptionLeave.value && editorState.value.phase === 'pending', (saving, wasSaving) => {
+  if (saving === null || (wasSaving && !document.activeElement?.closest(leavePromptSelector))) return
+  void focusAfterSwap(
+    () => wasSaving && document.activeElement !== document.body ? null : viewRef.value,
+    saving ? 'tasks-description-saving' : 'tasks-description-continue',
+  )
+})
 
 // The editor needs a backend with `PATCH /api/tasks/:id`. That route and the detail's four S4 keys
 // come from the same PR-3a slice, so the S4 group (read through `description`, as the read-only
@@ -2523,7 +4359,9 @@ watch(
       editorState.value = { ...state, draft, base: fresh, dirty, phase: 'conflict', serverUpdated: false, reminderReloaded }
       return
     }
-    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: dirty, reminderReloaded }
+    // A subtask action does not write this task, so its reload is news only if something here changed.
+    const unchanged = childReload && JSON.stringify(state.base) === JSON.stringify(fresh)
+    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: unchanged ? state.serverUpdated : dirty, reminderReloaded }
   },
   { flush: 'sync' },
 )
@@ -2605,6 +4443,21 @@ function setEditorError(slot: EditorErrorSlot, code: string): void {
   editorState.value = { ...editorState.value, fieldErrors: { [slot]: code } }
 }
 
+async function revealEditorFailure(revision: number): Promise<void> {
+  editorPanel.expanded = true
+  // Loading the last activity page can remove the user's button and leave focus on the body.
+  const focused = document.activeElement
+  const canFocus = focused === document.body
+    ? revision === focusRevision
+    : focused?.closest(`#tasks-detail-editor, [aria-controls="tasks-detail-editor"], ${leavePromptSelector}`)
+  if (!canFocus) return
+  const state = editorState.value
+  const beforeRender = focusRevision
+  await nextTick()
+  if (state !== editorState.value || editorPanel.collapsed || beforeRender !== focusRevision) return
+  detailEditor.value?.focusError()
+}
+
 // RULED(2026-10-07): [R03] — the edit is one `PATCH /api/tasks/:id` under `expectedVersion`;
 // a 409 reloads the task, keeps the draft and asks the viewer to review it.
 /**
@@ -2624,13 +4477,15 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
   const detail = detailResult.value
   const state = editorState.value
   if (!editorAvailable.value || detail.kind !== 'ok' || detail.task.version === undefined || state.draft === null) return
+  const revision = focusRevision
   const failed = precheckTaskPatch(patch, state.draft)
   if (failed) {
     setEditorError(failed.slot, failed.code)
+    void revealEditorFailure(revision)
     return
   }
   const touchesBadge = BADGE_PATCH_KEYS.some((key) => key in patch)
-  editorState.value = { ...state, phase: 'pending', conflictVersion: null, fieldErrors: {}, serverUpdated: false }
+  editorState.value = { ...state, phase: 'pending', saveUnknown: false, conflictVersion: null, fieldErrors: {}, serverUpdated: false }
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
@@ -2642,26 +4497,34 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
+      if (!commentDirty.value) settleDescriptionLeave(true)
       editorState.value = createDetailEditorState()
+      // The save may report a new version before the next read sees it.
+      if (result.version !== detail.task.version) confirmedTask = ''
       if (touchesBadge) notifyTasksChanged()
       await loadDetail(id)
       return
     }
     if (result.kind === 'conflict' && result.code === 'VERSION_CONFLICT') {
       editorState.value = { ...editorState.value, phase: 'reloading', conflictVersion: result.currentVersion ?? null }
-      await loadDetail(id)
+      // Keep the comment field mounted if the viewer has moved on during the save.
+      await loadDetail(id, undefined, true)
       // A reload that landed moved the phase on already (the `detailResult` watch). A failed one
       // leaves the detail's own error state on screen, and the phase still ends here. A route edge
       // during the reload reset the editor to `idle`, which this leaves alone.
-      if (detailActionHolds(token) && editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
+      if (!detailActionHolds(token)) return
+      if (editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
+      void revealEditorFailure(revision)
       return
     }
-    editorState.value = { ...editorState.value, phase: 'idle' }
+    const saveUnknown = result.kind === 'error' && (!result.status || (result.status >= 200 && result.status < 300) || result.status >= 500)
+    editorState.value = { ...editorState.value, phase: 'idle', saveUnknown }
     const onCode = (code: string): void => {
       if (code === 'INVALID_VERSION') actionErrorKind.value = 'invalid_version'
       else setEditorError(editorSlotForCode(code, patch), code)
     }
     applyDetailFailure(result, onCode, onCode)
+    void revealEditorFailure(revision)
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }
@@ -2702,6 +4565,8 @@ if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleSt
 
 onBeforeUnmount(() => {
   disposed = true
+  settleDescriptionLeave(false)
+  cancelPickerFocus()
   ordinaryCreateAttempt.reset()
   listGeneration += 1
   memberPeople.dispose()
@@ -2789,8 +4654,22 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
-  ordinaryCreateAttempt.reset()
+  editorPanel.expanded = false
+  listsPanel.expanded = false
+  filtersPanel.expanded = false
+  optionsPanel.expanded = false
+  completeConfirm.value = null
+  settleDescriptionLeave(false)
+  pendingPrefill.value = null
+  if (untouchedPrefill) {
+    newTitle.value = ''
+    newCompletionMode.value = emptyCreateMode
+  }
+  cancelPickerFocus()
   createPeoplePickerOpen.value = false
+  // A half-typed date is gone with its field; the one it was replacing must not come back unasked.
+  if (createDueDateInvalid.value) newDueDate.value = ''
+  if (createDueInvalid.value) newDueTime.value = ''
   resetCreateDueControls()
   actionErrorKind.value = null
   // A navigation away invalidates whatever detail action was in flight for the PREVIOUS id — bump
@@ -2799,16 +4678,22 @@ function resetPageState(): void {
   // viewer just navigated to (there is no still-in-flight request FOR that page yet).
   detailActionToken += 1
   detailActionPending.value = false
+  childConfirm.value = null
+  childMessage.value = null
+  childRefreshFailed.value = null
   // Same idea for the LIST page's own row actions / create form (see `listPageToken` above) — any
   // route change away from (or between) `/tasks/:id` routes also means "the list" is no longer
   // what's showing, so a list action still in flight from before this navigation must be treated
   // as stale too.
   listPageToken += 1
   createdHidden.value = null
+  missedReminderId.value = null
   // Text still waiting on the debounce is taken as typed: no read now (the viewer left the list), and
   // the list this route edge or the way back loads reads under what the box shows.
   clearSearchTimer()
-  activeSearch.value = taskSearchTerm(searchInput.value)
+  const search = taskSearchTerm(searchInput.value)
+  if (search !== activeSearch.value) loadedPages = 1
+  activeSearch.value = search
   // A list READ still in flight from before this navigation is stale too: bump the generation so
   // its late result (including a late org_missing) cannot paint over the page now showing.
   listGeneration += 1
@@ -2826,11 +4711,14 @@ function resetPageState(): void {
   parentInput.value = ''
   parentError.value = null
   newAssigneeId.value = ''
+  membershipConfirm.value = null
+  membershipNotice.value = null
+  stoppedBatch.value = null
   membershipError.value = null
   followersState.value = null
   newFollowerId.value = ''
   followerError.value = null
-  pickerMode.value = null
+  closePicker()
   addAssigneeByIdOpen.value = false
   addFollowerByIdOpen.value = false
   parentPickerOpen.value = false
@@ -2840,10 +4728,13 @@ function resetPageState(): void {
   taskPeopleReady.value = false
   authorScope = undefined
   newCommentBody.value = ''
+  postingCommentBody.value = null
+  savingEditBody.value = null
+  commentPosts.value.clear()
+  matchedCommentIds.clear()
   commentError.value = null
-  editingCommentId.value = null
-  editingCommentBody.value = ''
-  editCommentError.value = null
+  setCommentEditor(null)
+  confirmingCommentDeleteId.value = null
   commentsResult.value = { kind: 'loading' }
   commentsTruncated.value = false
   deleteConfirmVisible.value = false
@@ -2863,7 +4754,7 @@ watch(taskId, (id) => {
   if (id) {
     void enterDetail(id)
   } else {
-    void loadList()
+    void loadList(loadedPages)
   }
 })
 
@@ -2885,6 +4776,16 @@ onMounted(loadPageForReader)
 </script>
 
 <style scoped>
+.tasks-view__child,
+.tasks-view__child-confirm,
+.tasks-view__complete-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+
 .tasks-view__member-pick,
 .tasks-view__parent-pick {
   display: flex;
@@ -2900,6 +4801,27 @@ onMounted(loadPageForReader)
   padding: 0;
   color: var(--ms-color-primary, #409eff);
   cursor: pointer;
+}
+
+.tasks-view__detail-creator,
+.tasks-view__person {
+  display: inline-flex;
+  align-items: center;
+  height: 1.5em;
+  white-space: nowrap;
+}
+
+.tasks-view__person {
+  width: min(16rem, 100%);
+  min-width: 0;
+  align-self: center;
+  vertical-align: middle;
+}
+
+.tasks-view__person-name {
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tasks-view__person-inactive {
@@ -2924,6 +4846,23 @@ onMounted(loadPageForReader)
 
 .tasks-view__message {
   color: var(--el-text-color-secondary, #666);
+}
+
+.tasks-view__batch {
+  margin-block: 12px;
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--el-color-warning, #e6a23c);
+  overflow-wrap: anywhere;
+}
+
+.tasks-view__batch button {
+  margin: 8px 8px 0 0;
+}
+
+#tasks-detail-membership-prompt {
+  flex-basis: 100%;
+  min-height: 2lh;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__note {
@@ -2982,11 +4921,30 @@ onMounted(loadPageForReader)
   white-space: pre-wrap;
 }
 
+.tasks-view__comment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 4px 0;
+}
+
+.tasks-view__comment-body {
+  flex: 1 0 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tasks-view__columns {
   display: grid;
   grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
   gap: 24px;
   align-items: start;
+}
+
+.tasks-view__panel:not([hidden]) {
+  display: contents;
 }
 
 @media (max-width: 720px) {
@@ -3016,6 +4974,24 @@ onMounted(loadPageForReader)
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 16px;
+}
+
+.tasks-view__create-from {
+  align-self: flex-start;
+}
+
+.tasks-view__prefill {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.tasks-view__prefill button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__create-assignees {
@@ -3049,6 +5025,40 @@ onMounted(loadPageForReader)
   gap: 12px;
   padding: 8px 0;
   border-bottom: 1px solid var(--el-border-color-lighter, #eee);
+}
+
+.tasks-view__list-query {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 12px 0 0;
+}
+
+.tasks-view__list-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tasks-view__list-choice select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tasks-view__group-by,
+.tasks-view__group-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.tasks-view__group-title {
+  font-size: 1em;
+  margin: 0;
 }
 
 /* Up to 960px. Above that width none of these rules apply.
@@ -3088,6 +5098,12 @@ onMounted(loadPageForReader)
     flex-wrap: wrap;
   }
 
+  .tasks-view__item-status {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
   .tasks-view__item-title {
     flex: 1 1 10em;
     min-width: 0;
@@ -3109,12 +5125,151 @@ onMounted(loadPageForReader)
     align-items: center;
   }
 
+  .tasks-view__list-choice,
   .tasks-view__detail-assignee {
     flex-wrap: wrap;
   }
 
   .tasks-view__create-title {
     flex: 1 1 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .tasks-view__header--compact {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+
+  .tasks-view__header--compact h1 {
+    margin: 0;
+    font-size: 1.4rem;
+  }
+
+  .tasks-view__columns,
+  .tasks-view__switcher {
+    gap: 4px;
+  }
+
+  .tasks-view__columns :deep(:is(button, select, input, a)),
+  .tasks-view__settings-link {
+    min-height: 32px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .tasks-view__columns :deep(a),
+  .tasks-view__settings-link,
+  .tasks-view__create-assignees label {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  :global(.tasks-view__toggle) {
+    justify-self: start;
+    padding: 0 8px;
+  }
+
+  :global(.tasks-view__toggle::after) {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin: 0 2px 3px 8px;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+  }
+
+  :global(.tasks-view__toggle[aria-expanded='true']::after) {
+    transform: rotate(225deg) translate(-2px, -2px);
+  }
+
+  .tasks-view__switcher {
+    margin: 4px 0;
+  }
+
+  .tasks-view__create {
+    margin: 6px 0;
+    gap: 6px;
+  }
+
+  .tasks-view__create-title {
+    flex: 1 1 6rem;
+  }
+
+  .tasks-view__create-due,
+  .tasks-view__group-by {
+    flex-wrap: wrap;
+  }
+
+  .tasks-view__item,
+  .tasks-view__main :deep(.tasks-group-board__row) {
+    gap: 4px 8px;
+    padding: 4px 0;
+  }
+
+  .tasks-view--detail-compact {
+    overflow-wrap: anywhere;
+  }
+
+  .tasks-view--detail-compact :deep(:is(button, select, input, textarea, a)) {
+    min-height: 32px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .tasks-view--detail-compact :deep(a) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .tasks-view--detail-compact .tasks-view__child input {
+    min-width: 32px;
+  }
+
+  .tasks-view--detail-compact .tasks-view__detail {
+    gap: 4px;
+    reading-flow: flex-visual;
+  }
+
+  .tasks-view--detail-compact .tasks-view__member-pick {
+    margin: 0;
+  }
+
+  .tasks-view--detail-compact .tasks-view__detail-assignee {
+    align-items: center;
+    gap: 4px 8px;
+  }
+
+  .tasks-view--detail-compact :is(.tasks-detail-lists, .tasks-view__subtasks, .tasks-view__followers, .task-activity, .tasks-view__delete-task) {
+    order: 1;
+  }
+
+  .tasks-view--detail-compact .tasks-view__comments {
+    display: flex;
+    flex-direction: column;
+    reading-flow: flex-visual;
+    gap: 4px;
+  }
+
+  .tasks-view--detail-compact .tasks-view__comments > ul {
+    order: 1;
+    padding: 0;
+  }
+
+  .tasks-view--detail-compact .tasks-view__create-comment {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .tasks-view--detail-compact .tasks-view__create-comment textarea {
+    flex: 1 1 10rem;
     min-width: 0;
   }
 }

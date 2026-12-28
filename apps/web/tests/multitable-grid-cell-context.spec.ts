@@ -6,6 +6,7 @@ import type { MetaField, MetaRecord } from '../src/multitable/types'
 
 const title: MetaField = { id: 'title', name: 'Title', type: 'string' }
 const note: MetaField = { id: 'note', name: 'Note', type: 'string' }
+const done: MetaField = { id: 'done', name: 'Done', type: 'boolean' }
 let dateNow: { mockRestore: () => void } | undefined
 const readText = vi.fn(async () => 'pasted')
 const writeText = vi.fn(async (_text: string) => undefined)
@@ -203,6 +204,75 @@ describe('MetaGridTable cell context menu', () => {
       { recordId: 'r1', fieldId: 'note', value: 'pasted', expectedVersion: 3 },
       { recordId: 'r2', fieldId: 'note', value: 'pasted', expectedVersion: 8 },
     ])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('round-trips an unchecked cell and parses spreadsheet checkbox values on keyboard paste', async () => {
+    const { grid, cell, patch } = await mountGrid({
+      visibleFields: [done],
+      rows: [{ id: 'r1', version: 3, data: { done: false } }, { id: 'r2', version: 8, data: { done: true } }],
+    })
+    grid.focus()
+    cell(0, 0).click()
+    await settle()
+    grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }))
+    await settle()
+    expect(writeText).toHaveBeenCalledWith('false')
+    cell(1, 0).click()
+    await settle()
+    nativePaste(grid, writeText.mock.calls[0][0])
+    nativePaste(grid, '"TrUe"\r\n')
+    nativePaste(grid, '')
+    nativePaste(grid, '""')
+    expect(patch.mock.calls).toEqual([
+      ['r2', 'done', false, 8], ['r2', 'done', true, 8], ['r2', 'done', null, 8],
+    ])
+  })
+
+  it('reports invalid keyboard checkbox text without sending a change', async () => {
+    const { grid, cell, patch } = await mountGrid({ visibleFields: [done] })
+    grid.focus()
+    cell(0, 0).click()
+    await settle()
+    nativePaste(grid, '1')
+    await settle()
+    expect(grid.textContent).toContain('This value cannot be pasted')
+    expect(patch).not.toHaveBeenCalled()
+    nativePaste(grid, 'TRUE')
+    await settle()
+    expect(grid.textContent).not.toContain('This value cannot be pasted')
+    expect(patch).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers checkbox paste from the menu and reports invalid text there too', async () => {
+    useLocale().setLocale('zh-CN')
+    const { grid, cell, patch } = await mountGrid({ visibleFields: [done] })
+    readText.mockResolvedValueOnce('FALSE').mockResolvedValueOnce('yes')
+    for (let i = 0; i < 2; i++) {
+      await openMenu(cell(1, 0))
+      expect(action('粘贴')).toBeDefined()
+      action('粘贴')!.click()
+      await settle()
+    }
+    expect(patch.mock.calls).toEqual([['r2', 'done', false, 8]])
+    expect(grid.querySelector('.meta-grid__clipboard-status')?.textContent).toContain('该值无法粘贴到此字段。')
+  })
+
+  it('shows legacy checkbox text consistently when viewing and editing without rewriting it', async () => {
+    const { cell, patch } = await mountGrid({
+      visibleFields: [done],
+      rows: [{ id: 'r1', version: 3, data: { done: 'true' } }, { id: 'r2', version: 8, data: { done: 'false' } }],
+    })
+    expect(cell(0, 0).querySelector('.meta-cell-renderer__bool')?.textContent).toBe('☑')
+    expect(cell(1, 0).querySelector('.meta-cell-renderer__bool')?.textContent).toBe('☐')
+    expect(cell(0, 0).querySelector('.meta-cell-renderer--positive')).not.toBeNull()
+    expect(cell(1, 0).querySelector('.meta-cell-renderer--negative')).not.toBeNull()
+    await openMenu(cell(1, 0))
+    action('Edit cell')!.click()
+    await settle()
+    expect(cell(1, 0).querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false)
+    cell(0, 0).click()
+    await settle()
     expect(patch).not.toHaveBeenCalled()
   })
 

@@ -20,7 +20,7 @@ on:
         default: 'false'
   schedule:
     # Daily at 02:05 UTC (before strict gates at 02:15 UTC).
-    - cron: '5 2 * * *'
+    - cron: '5 2 * * 0'
 
 concurrency:
   group: attendance-remote-preflight-prod

@@ -96,7 +96,7 @@ on:
         default: 'true'
   schedule:
     # Daily at 02:15 UTC.
-    - cron: '15 2 * * *'
+    - cron: '15 2 * * 0'
 
 concurrency:
   group: attendance-strict-gates-prod
