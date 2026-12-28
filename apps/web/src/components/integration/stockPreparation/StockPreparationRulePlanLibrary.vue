@@ -135,6 +135,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** The library changed or was read again. `items` is what is already known; the owner re-reads the rest. */
   changed: [items: RulePlanItem[]]
+  /** Only a read of the shared list can invalidate the page's permission to keep it on screen. */
+  readError: [error: unknown]
   apply: [planId: string]
 }>()
 
@@ -324,8 +326,10 @@ async function settle() {
   let items: RulePlanItem[]
   try {
     ({ items } = await listRulePlans({ ...props.scope }, current))
-  } catch {
-    if (current()) notice.value = { editor, alert: true, text: ['保存结果未知，也没能重新读取公共方案。请先重新核对。', 'It is unknown whether this was saved, and the shared plans could not be read. Check again first.'] }
+  } catch (error) {
+    if (!current()) return
+    emit('readError', error)
+    notice.value = { editor, alert: true, text: ['保存结果未知，也没能重新读取公共方案。请先重新核对。', 'It is unknown whether this was saved, and the shared plans could not be read. Check again first.'] }
     return
   }
   if (!current()) return
@@ -401,8 +405,10 @@ async function reloadDraft() {
         : { editor: true, text: ['已载入最新版本，你的修改还在。再次保存会用你的修改替换最新内容。', 'The latest version is loaded and your edits are still here. Saving again replaces the latest version with your edits.'] }
     }
     emit('changed', items)
-  } catch {
-    if (current()) notice.value = { editor: true, alert: true, reload: true, text: ['暂时无法重新载入，你的修改还在。', 'Could not reload the plan. Your edits are still here.'] }
+  } catch (error) {
+    if (!current()) return
+    emit('readError', error)
+    notice.value = { editor: true, alert: true, reload: true, text: ['暂时无法重新载入，你的修改还在。', 'Could not reload the plan. Your edits are still here.'] }
   } finally {
     busy.value = ''
     showOutcome()

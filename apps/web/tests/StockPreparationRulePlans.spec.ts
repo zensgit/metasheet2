@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref, type App, type Component } from 'vue'
 import { apiFetch } from '../src/utils/api'
+import { createGatewayInterferenceError } from '../src/utils/networkErrors'
 import StockPreparationMaterialRulesView from '../src/components/integration/stockPreparation/StockPreparationMaterialRulesView.vue'
 import StockPreparationRulePlanApply from '../src/components/integration/stockPreparation/StockPreparationRulePlanApply.vue'
 import StockPreparationRulePlanLibrary from '../src/components/integration/stockPreparation/StockPreparationRulePlanLibrary.vue'
@@ -552,8 +553,40 @@ describe('应用到备料表', () => {
     await nextTick()
     expect([outcome('SYN-1'), outcome('SYN-2'), override('SYN-1')]).toEqual([undefined, undefined, undefined])
     expect(all('stock-prep-rule-plan-apply-retry')).toHaveLength(0)
+    expect(all('stock-prep-rule-plan-apply-summary')).toHaveLength(0)
     await run('SYN-1')
     expect(posts().at(-1)!.body).toMatchObject({ expectedTargetId: 'target-new-1', replaceExisting: false })
+  })
+
+  it('checks only unknown results belonging to the same registration, even with a search active', async () => {
+    on('POST', applyPath('SYN-1'), lost)
+    on('POST', applyPath('SYN-2'), lost)
+    on('POST', applyPath('SYN-3'), () => appliedTo('SYN-3', 2))
+    const rebuilt = sheet('SYN-1', { targetId: 'target-new-1' })
+    on('GET', usagePath, lost, () => usageOf([rebuilt, sheet('SYN-2', { version: 2, origin: origin() }), sheet('SYN-3')]))
+    const { props } = panel([sheet('SYN-1'), sheet('SYN-2'), sheet('SYN-3')])
+    await run('SYN-1', 'SYN-2', 'SYN-3')
+    props.rows = [rebuilt, sheet('SYN-2'), sheet('SYN-3')]
+    await set(one<HTMLInputElement>('stock-prep-rule-plan-apply-search'), 'SYN-1')
+    expect(summary()).toContain('已应用 1 张，未应用 0 张，未知 1 张')
+    await click(one('stock-prep-rule-plan-apply-check'))
+    await vi.waitFor(() => expect(summary()).toBe('已应用 2 张，未应用 0 张，未知 0 张'))
+    expect(outcome('SYN-1')).toBeUndefined()
+    expect(posts()).toHaveLength(3)
+  })
+
+  it('does not offer or run another check for the previous sheet after a rebuild', async () => {
+    on('POST', applyPath('SYN-1'), lost)
+    on('POST', applyPath('SYN-2'), () => appliedTo('SYN-2', 2))
+    on('GET', usagePath, lost)
+    const { props } = panel([sheet('SYN-1'), sheet('SYN-2')])
+    await run('SYN-1')
+    props.rows = [sheet('SYN-1', { targetId: 'target-new-1' }), sheet('SYN-2')]
+    await nextTick()
+    expect(all('stock-prep-rule-plan-apply-check')).toHaveLength(0)
+    await run('SYN-2')
+    expect(summary()).toBe('已应用 1 张，未应用 0 张，未知 0 张')
+    expect(countOf('GET', usagePath)).toBe(1)
   })
 
   it('counts sheets holding an earlier version of the plan apart', async () => {
@@ -784,6 +817,99 @@ describe('物料变更规则 page', () => {
     await click(one('stock-prep-rule-plans-unavailable').querySelector('button')!)
     await click(one('stock-prep-material-rules-unavailable').querySelector('button')!)
     await loaded()
+  })
+
+  it.each([
+    ['initial', 'library'], ['initial', 'list'], ['refresh', 'library'], ['refresh', 'list'],
+  ])('ignores a late successful read after a refusal during %s loading of the %s', async (phase, refused) => {
+    const pending = deferred()
+    const plans = () => listOf([item()])
+    const usage = () => usageOf([sheet('SYN-1')])
+    const deny = () => refuse(403, 'FORBIDDEN')
+    const later = () => pending.promise
+    on('GET', plansPath, ...(phase === 'initial' ? [] : [plans]), refused === 'library' ? deny : later, plans)
+    on('GET', usagePath, ...(phase === 'initial' ? [] : [usage]), refused === 'list' ? deny : later, usage)
+    on('POST', applyPath('SYN-1'), () => appliedTo('SYN-1', 2))
+    page()
+    if (phase === 'refresh') {
+      await loaded()
+      await click(one('stock-prep-rule-plan-apply-open'))
+      await click(one('stock-prep-rule-plan-apply-all'))
+      await click(one('stock-prep-rule-plan-apply-next'))
+      await click(one('stock-prep-material-rule-plan-apply'))
+    }
+    await vi.waitFor(() => expect(text(refused === 'library'
+      ? 'stock-prep-rule-plans-unavailable' : 'stock-prep-material-rules-unavailable')).toContain('没有权限'))
+    pending.resolve(refused === 'library' ? usage() : plans())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(rows()).toHaveLength(0)
+    expect(all('stock-prep-material-rule-plans')).toHaveLength(0)
+    expect(all('stock-prep-rule-plan-apply-panel')).toHaveLength(0)
+    await click(one('stock-prep-rule-plans-unavailable').querySelector('button')!)
+    await click(one('stock-prep-material-rules-unavailable').querySelector('button')!)
+    await loaded()
+  })
+
+  it.each(['lost save', 'conflict'])('distinguishes a gateway failure from lost read access after a %s', async reason => {
+    const plans = () => listOf([item()])
+    const gateway = () => createGatewayInterferenceError({ status: 403, reason: 'rewritten-error-page', requestId: 'web-synthetic' })
+    const conflict = reason === 'conflict'
+    // After a conflict the page refreshes both lists before the user reloads the editor.
+    on('GET', plansPath, plans, ...(conflict ? [plans] : []), gateway, () => refuse(403, 'FORBIDDEN'))
+    on('GET', usagePath, () => usageOf([sheet('SYN-1')]))
+    on('POST', plansPath, conflict ? () => refuse(409, 'STOCK_PREP_RULE_PLAN_CONFLICT') : lost)
+    page()
+    await loaded()
+    await edit()
+    await click(one('stock-prep-material-rule-plan-save'))
+    if (conflict) {
+      await vi.waitFor(() => one('stock-prep-rule-plan-reload'))
+      await click(one('stock-prep-rule-plan-reload'))
+    }
+    await vi.waitFor(() => expect(text('stock-prep-rule-plan-notice')).toContain(conflict ? '暂时无法重新载入' : '保存结果未知'))
+    expect(one<HTMLInputElement>('stock-prep-rule-plan-name').value).toBe('改过的名称')
+    expect(rows()).toHaveLength(1)
+    await click(one('stock-prep-rule-plan-notice').querySelector('button')!)
+    await vi.waitFor(() => expect(text('stock-prep-rule-plans-unavailable')).toContain('没有权限'))
+    expect(rows()).toHaveLength(0)
+    expect(all('stock-prep-material-rule-plans')).toHaveLength(0)
+    expect(all('stock-prep-rule-plan-editor')).toHaveLength(0)
+    expect(posts()).toHaveLength(1)
+  })
+
+  it('keeps the library and draft if only saving the shared plan was refused', async () => {
+    on('GET', plansPath, () => listOf([item()]))
+    on('GET', usagePath, () => usageOf([sheet('SYN-1')]))
+    on('POST', plansPath, () => refuse(403, 'FORBIDDEN'))
+    page()
+    await loaded()
+    await edit()
+    await click(one('stock-prep-material-rule-plan-save'))
+    await vi.waitFor(() => expect(text('stock-prep-rule-plan-notice')).toContain('没有权限'))
+    expect(one<HTMLInputElement>('stock-prep-rule-plan-name').value).toBe('改过的名称')
+    expect(rows()).toHaveLength(1)
+    expect(countOf('GET', plansPath)).toBe(1)
+  })
+
+  it('clears both lists if the user loses read access while checking an unknown result', async () => {
+    const usage = () => usageOf([sheet('SYN-1')])
+    on('GET', plansPath, () => listOf([item()]))
+    on('GET', usagePath, usage, lost, usage, () => refuse(403, 'FORBIDDEN'), lost)
+    on('POST', applyPath('SYN-1'), lost)
+    page()
+    await loaded()
+    await click(one('stock-prep-rule-plan-apply-open'))
+    await click(one('stock-prep-rule-plan-apply-all'))
+    await click(one('stock-prep-rule-plan-apply-next'))
+    await click(one('stock-prep-material-rule-plan-apply'))
+    await vi.waitFor(() => expect(countOf('GET', usagePath)).toBe(3))
+    await click(one('stock-prep-rule-plan-apply-check'))
+    await vi.waitFor(() => expect(text('stock-prep-material-rules-unavailable')).toContain('没有权限'))
+    expect(rows()).toHaveLength(0)
+    expect(all('stock-prep-material-rule-plans')).toHaveLength(0)
+    expect(all('stock-prep-rule-plan-apply-panel')).toHaveLength(0)
+    expect(countOf('GET', usagePath)).toBe(4)
+    expect(posts()).toHaveLength(1)
   })
 
   it('turns the apply panel read only, results kept, once the server says the user may not change plans', async () => {
