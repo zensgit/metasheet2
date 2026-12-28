@@ -353,6 +353,14 @@ describe('宜搭表单配置 — four operator steps', () => {
     await choose('map-target-8', 'radioField_other')
     expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n加急')
   })
+  it('keeps a list edited back to the original text when the form changes', async () => {
+    await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await type('map-options-8', '普通\n暂缓')
+    await type('map-options-8', '普通\n加急')
+    await testOk(withOptions(['普通', '特急']))
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n加急')
+    expect(q('map-options-note-8').textContent).toContain('这里有、表单里没有：加急')
+  })
   it('a filled list does not follow the row to a component ID typed by hand', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
     // The read fails, so the component ID is an input.

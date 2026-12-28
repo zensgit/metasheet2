@@ -137,7 +137,9 @@
           <label>宜搭组件 ID<input v-model="row.target" :data-testid="`sp-yida-map-target-${index}`" autocomplete="off" @input="fillOptions(row)"></label>
           <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
         </template>
-        <label v-if="row.control === 'select' || row.control === 'radio' || row.control === 'multiSelect' || row.control === 'checkbox'">选项（一行一项，与宜搭里完全一致）<textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false"></textarea></label>
+        <label v-if="isYidaChoice(row.control)">选项（一行一项，与宜搭里完全一致）
+          <textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false" @input="row.filled = undefined"></textarea>
+        </label>
         <p v-if="optionsNote(row)" class="sp-yida-setup__note" :data-testid="`sp-yida-map-options-note-${index}`">{{ optionsNote(row) }}</p>
         <label><input v-model="row.yidaRequired" type="checkbox" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
         <button type="button" :data-testid="`sp-yida-map-remove-${index}`" @click="mappingRows.splice(index, 1)">移除</button>
@@ -923,9 +925,9 @@ const DRAFT_DELAY = 1500
 function draftContent(): YidaSetupDraftContent {
   return { appType: appType.value, formUuid: formUuid.value, organizationId: usingConnection.value ? '' : organizationId.value,
     connectionId: usingConnection.value && selectedConnection.value ? selectedConnection.value.connectionId : '',
-    // One over-long list would refuse the whole draft. A list from the form comes back with the next read.
+    // Drafts cannot distinguish an automatic list from a manual edit. Refill untouched lists on the next read.
     mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control,
-      optionsText: row.optionsText === row.filled?.text && new TextEncoder().encode(row.optionsText).length > 8 * 1024 ? '' : row.optionsText,
+      optionsText: row.optionsText === row.filled?.text ? '' : row.optionsText,
       yidaRequired: row.yidaRequired })),
     rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
 }

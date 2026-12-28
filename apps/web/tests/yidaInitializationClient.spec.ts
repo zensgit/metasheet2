@@ -737,6 +737,10 @@ describe('Yida connection test client: optional form-definition read', () => {
     expect(read?.fields).toEqual([{ ...choice, options: ['甲', '乙'] }])
     expect(Object.isFrozen(read?.fields[0].options)).toBe(true)
     expect(fetchSpy.mock.calls.map(([, init]) => new Headers(init.headers).get('X-MetaSheet-Yida-Form-Read-Options'))).toEqual([null, '1'])
+    const headers = new Headers(fetchSpy.mock.calls.at(-1)![1].headers)
+    expect(headers.get('X-MetaSheet-Yida-Owner-Role-Version')).toBe('1')
+    expect(headers.get('X-MetaSheet-Yida-Form-Read-Version')).toBe('2')
+    expect(headers.has('X-MetaSheet-Yida-Credential-Rotation-Version')).toBe(false)
     fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [choice] })))
     expect(Object.hasOwn((await value.testConnection(request())).formRead!.fields[0], 'options')).toBe(false)
     for (const bad of [{ options: null }, { options: '甲' }, { options: [] }, { options: Array.from({ length: 65 }, (_, n) => `v${n}`) },
