@@ -93,7 +93,12 @@ function mayLeave(): boolean {
 function close(): void {
   open.value = false
 }
-defineExpose({ mayLeave, close })
+defineExpose({
+  mayLeave,
+  close,
+  saving: computed(() => open.value && !!editor.value?.saving),
+  dirty: computed(() => open.value && !!editor.value?.dirty),
+})
 
 function toggle(): void {
   if (!open.value) open.value = true

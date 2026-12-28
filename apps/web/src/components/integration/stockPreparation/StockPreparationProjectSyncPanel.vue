@@ -749,6 +749,7 @@ import { useAuth } from '../../../composables/useAuth'
 import { onAuthPrincipalChange, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
+import { useWorkbenchPull, type PullStop } from './workbenchDrafts'
 import StockPreparationLargeBomPullPanel from './StockPreparationLargeBomPullPanel.vue'
 import StockPreparationProjectTargetManualRows from './StockPreparationProjectTargetManualRows.vue'
 import {
@@ -1278,6 +1279,7 @@ function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: Stoc
 function answerTargetPrompt(answer: StockPreparationWriteAnswer): void {
   const prompt = targetPrompt.value
   targetPrompt.value = null
+  if (answer && prompt?.request.kind === 'write') stillAsks = false
   prompt?.resolve(canRun.value && runGuard.isCurrent(prompt.ticket) ? answer : false)
 }
 
@@ -1398,9 +1400,15 @@ const dryRunProgressText = computed<string>(() => {
       `This project's earlier trial is still reading PLM in the background (${elapsed} so far). Pressing again picks up its result instead of reading PLM twice.`,
     )
   }
+  if (checkBusy.value) {
+    return bi(
+      `正在后台试算,读取 PLM 中(已用 ${elapsed})。PLM 慢时会多等一会儿;离开本页不会中断,回来后会接着显示。`,
+      `Running the trial in the background — reading PLM (${elapsed} so far). A slow PLM just takes longer; leaving this page does not stop it, and the progress shows again when you return.`,
+    )
+  }
   return bi(
-    `正在后台试算,读取 PLM 中(已用 ${elapsed})。PLM 慢时会多等一会儿;离开本页不会中断,回来后会接着显示。`,
-    `Running the trial in the background — reading PLM (${elapsed} so far). A slow PLM just takes longer; leaving this page does not stop it, and the progress shows again when you return.`,
+    `正在后台试算,读取 PLM 中(已用 ${elapsed})。PLM 慢时会多等一会儿;离开本页不会中断试算,但不会写入,要回来再点一次。`,
+    `Running the trial in the background — reading PLM (${elapsed} so far). A slow PLM just takes longer; leaving this page does not stop it, but nothing is written until you come back and press again.`,
   )
 })
 
@@ -1465,19 +1473,26 @@ onUnmounted(() => {
 
 function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket: StockPrepProjectSyncRunTicket, confirmHomeWrite = false) {
   dryRunWatchEpoch += 1
-  return (hooks: Parameters<typeof runStockPreparationProjectSync>[3]) => runStockPreparationProjectSync(api, target, (step) => {
-    // A step of a run the board has moved away from is not painted (see `runGuard` below); the run goes on.
-    if (!runGuard.isCurrent(ticket)) return
-    // Render each step AS IT LANDS: a run that stops at the plan must still show the plan's counts.
-    if (step.id === 'dry-run') dryRunProgress.value = null
-    results.value = [...results.value, step]
-  }, { ...hooks,
-    // A run that asks nothing before writing (a re-pull, a repair, the shared sheet) still asks when the plan holds
-    // 「几条都留着」 groups or parts renamed in PLM: they are written only on the operator's yes. Every other plan
-    // writes as before.
-    confirmWrite: hooks?.confirmWrite ?? ((planned, ctx) => (confirmHomeWrite || ctx?.keptDuplicates || ctx?.identityChanges
-      ? askOperator({ kind: 'write', planned, ...ctx }, ticket) : true)),
-    dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
+  return (hooks: Parameters<typeof runStockPreparationProjectSync>[3]) => {
+    const alwaysAsks = Boolean(hooks?.confirmWrite) || confirmHomeWrite
+    return runStockPreparationProjectSync(api, target, (step) => {
+      // A step of a run the board has moved away from is not painted (see `runGuard` below); the run goes on.
+      if (!runGuard.isCurrent(ticket)) return
+      // Render each step AS IT LANDS: a run that stops at the plan must still show the plan's counts.
+      if (step.id === 'dry-run') {
+        dryRunProgress.value = null
+        // From here a re-pull writes by itself. If its plan needs a yes after all, that question is up before anyone can leave.
+        if (step.status === 'ok' && !alwaysAsks) stillAsks = false
+      }
+      results.value = [...results.value, step]
+    }, { ...hooks,
+      // A run that asks nothing before writing (a re-pull, a repair, the shared sheet) still asks when the plan holds
+      // 「几条都留着」 groups or parts renamed in PLM: they are written only on the operator's yes. Every other plan
+      // writes as before.
+      confirmWrite: hooks?.confirmWrite ?? ((planned, ctx) => (confirmHomeWrite || ctx?.keptDuplicates || ctx?.identityChanges
+        ? askOperator({ kind: 'write', planned, ...ctx }, ticket) : true)),
+      dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
+  }
 }
 
 /** One way a run ends, whichever entry (run / repair) started it. */
@@ -1552,6 +1567,7 @@ function resetRunState(): void {
 // That includes a question the run is still waiting on and the trial's progress line: both are about the project
 // the board has left.
 const runGuard = createStockPrepProjectSyncRunGuard((cause) => {
+  stillAsks = false
   checkingSource.value = false
   resetRunState()
   sharedRetry.value = null
@@ -1605,6 +1621,24 @@ const largeBomRunning = computed<boolean>(() => {
   return channel !== null && channel.context === runContextKey.value
     && stockPrepProjectNumbersMatch(props.projectNo, channel.projectNo)
     && largeBomPanelEl.value?.running === true
+})
+
+/**
+ * The run in hand may still need its project on screen: to be asked before it writes, or to hand a large BOM to the
+ * background channel. Nobody knows which until PLM has answered, so opening another project then may drop the write.
+ * A run that no longer needs it goes on after a switch, so a switch alone does not stop it.
+ */
+let stillAsks = false
+/** Closing the page stops every pull here. The 核对 is finished by the server and loses nothing. */
+useWorkbenchPull((nextProjectNo): PullStop => {
+  const pulling = busy.value && !checkBusy.value
+  if (!pulling && !writingProjectNo.value) return null
+  if (nextProjectNo) {
+    // Opening the project of a finished list pull keeps its background write. One still in hand is dropped (the watch below).
+    if (nextProjectNo === props.projectNo?.trim() && !(props.homePull && pulling)) return null
+    if (!targetPrompt.value) return stillAsks && !largeBomPanelEl.value?.writing ? 'reading' : null
+  }
+  return targetPrompt.value ? 'waiting' : 'running'
 })
 
 function onLargeBomSynced(): void {
@@ -1681,6 +1715,7 @@ async function onRestoreAndRepull(): Promise<void> {
   const target = submittedProjectNo.value
   if (!target || busy.value || !canRun.value || writingProjectNo.value) return
   const ticket = runGuard.ticket()
+  stillAsks = true
   busy.value = true
   let outcome: StockPrepProjectLifecycleOutcome
   try {
@@ -1724,6 +1759,7 @@ async function onRun() {
   largeBomChannel.value = null
   const ticket = runGuard.ticket()
   const trialScope = pinRestoredTrial(target, ticket)
+  stillAsks = true
   busy.value = true
   let outcome: StockPrepProjectPullOutcome
   try {
@@ -1815,6 +1851,7 @@ async function onRepair(): Promise<void> {
   largeBomChannel.value = null
   const ticket = runGuard.ticket()
   const trialScope = pinRestoredTrial(target, ticket)
+  stillAsks = true
   busy.value = true
   let outcome: StockPrepProjectPullOutcome
   try {
