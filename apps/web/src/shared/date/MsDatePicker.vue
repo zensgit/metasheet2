@@ -28,10 +28,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  reconfirm: [value: string]
   invalid: [value: boolean]
   open: [value: boolean]
   select: [value: string]
-  reconfirm: [value: string]
 }>()
 
 type ErrorKind = 'confirm' | 'incomplete' | 'invalid' | 'range'
@@ -242,18 +242,18 @@ function commit(event: Event): void {
   target.value = draft.value
 }
 
+function pickQuick(which: 'today' | 'tomorrow' | 'monday'): void {
+  anchor.value = currentDay()
+  const iso = which === 'today' ? anchor.value : which === 'tomorrow' ? tomorrowIso.value : nextMondayIso.value
+  pick(iso)
+}
+
 function pick(value: string | null): void {
   if (blocked() || value === null || validationError(value)) return
   accept(value)
   emit('select', value)
   input.value?.focus()
   open.value = false
-}
-
-function pickQuick(which: 'today' | 'tomorrow' | 'monday'): void {
-  anchor.value = currentDay()
-  const iso = which === 'today' ? anchor.value : which === 'tomorrow' ? tomorrowIso.value : nextMondayIso.value
-  pick(iso)
 }
 
 function openCalendar(): void {
