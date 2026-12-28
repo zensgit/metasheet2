@@ -21,9 +21,14 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       ADD CONSTRAINT elearning_notification_onboarding_version_fk
         FOREIGN KEY (org_id, onboarding_course_version_id)
         REFERENCES elearning_course_versions (org_id, id) ON DELETE RESTRICT,
+      -- The existing ledger trigger makes source_key and kind immutable.
+      -- Bind the version to that key without introducing another public
+      -- function into the database-wide authorization schema profile.
       ADD CONSTRAINT elearning_notification_deliveries_kind_basis_chk CHECK (
         (onboarding_course_version_id IS NULL AND recipient_role = 'learner' AND ${sql.raw(originalBasis)})
         OR (onboarding_course_version_id IS NOT NULL AND enrollment_id IS NULL
+          AND split_part(source_key, ':', 1) = kind
+          AND split_part(source_key, ':', 2) = onboarding_course_version_id::text
           AND exam_attempt_id IS NULL AND payload = '{}'::jsonb AND (
             (recipient_role = 'learner' AND assignment_member_id IS NOT NULL
               AND kind IN ('onboarding_due','onboarding_overdue','onboarding_retake'))
@@ -32,20 +37,6 @@ export async function up(db: Kysely<unknown>): Promise<void> {
                 'onboarding_rule_error','onboarding_delivery_error'))
           ))
       )
-  `.execute(db)
-  await sql`
-    CREATE FUNCTION elearning_onboarding_delivery_identity() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-      IF NEW.onboarding_course_version_id IS DISTINCT FROM OLD.onboarding_course_version_id THEN
-        RAISE EXCEPTION 'elearning_notification_deliveries identity fields are immutable';
-      END IF;
-      RETURN NEW;
-    END; $$
-  `.execute(db)
-  await sql`
-    CREATE TRIGGER trg_elearning_onboarding_delivery_identity
-      BEFORE UPDATE ON elearning_notification_deliveries
-      FOR EACH ROW EXECUTE FUNCTION elearning_onboarding_delivery_identity()
   `.execute(db)
   await sql`
     CREATE INDEX elearning_onboarding_unreported ON elearning_notification_deliveries
@@ -62,8 +53,6 @@ export async function down(db: Kysely<unknown>): Promise<void> {
       RAISE EXCEPTION 'cannot discard onboarding DingTalk delivery or alert history';
     END IF;
   END $$`.execute(db)
-  await sql`DROP TRIGGER trg_elearning_onboarding_delivery_identity ON elearning_notification_deliveries`.execute(db)
-  await sql`DROP FUNCTION elearning_onboarding_delivery_identity()`.execute(db)
   await sql`
     ALTER TABLE elearning_notification_deliveries
       DROP CONSTRAINT elearning_notification_deliveries_kind_basis_chk,

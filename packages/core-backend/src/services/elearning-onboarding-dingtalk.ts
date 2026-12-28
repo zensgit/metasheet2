@@ -82,7 +82,9 @@ export async function enqueueOnboardingDingTalk(
     const occurrence = learners ? keys[index] : event.kind === 'delivery_error' ? keys[0] : keys.join(',')
     const key = event.kind === 'delivery_error'
       ? createHash('sha256').update(JSON.stringify([recipient, occurrence])).digest('hex') : occurrence
-    const source = [kind, event.assignmentId ?? courseVersionId, key].join(':')
+    const source = event.assignmentId
+      ? [kind, courseVersionId, event.assignmentId, key].join(':')
+      : [kind, courseVersionId, key].join(':')
     const hash = createHash('sha256').update(JSON.stringify([orgId, courseVersionId, recipient, source])).digest('hex')
     return { recipient, source, hash, id: randomUUID() }
   })

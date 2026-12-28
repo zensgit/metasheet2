@@ -191,15 +191,15 @@ export async function checkOnboardingFollowup(
   db: Tx, row: Record<string, unknown>, orgId: string, recipient: string, env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   if (!isElearningOnboardingEnabled(env) || !row.rule_enabled || typeof row.source_key !== 'string') return false
-  const [kind, subject, ...parts] = row.source_key.split(':')
-  if (kind !== row.kind || !subject || parts.length === 0) return false
+  const [kind, version, subject, ...parts] = row.source_key.split(':')
+  if (kind !== row.kind || version !== row.course_version_id || !subject) return false
   if (row.recipient_role === 'owner') {
     if (recipient !== row.owner_id) return false
     if (kind === 'onboarding_delivery_error' || kind === 'onboarding_rule_error') {
-      return subject === row.course_version_id && (kind === 'onboarding_delivery_error'
-        || (row.rule_error != null && row.same_revision === true))
+      return kind === 'onboarding_delivery_error' || (row.rule_error != null && row.same_revision === true)
     }
   } else if (!row.assignment_member_id || row.member_user !== recipient) return false
+  if (!parts.length) return false
   const valid = await db.query(pendingEvents(false, true) + `
     SELECT 1 FROM distinct_events
      WHERE kind = $6 AND event_key = ANY($7::text[]) LIMIT 1`,

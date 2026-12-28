@@ -508,12 +508,19 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
         org_id, onboarding_course_version_id, kind, source_key, request_hash, request_hash_version,
         recipient_role, recipient_user_id, channel, due_at, next_attempt_at
       ) VALUES ($1,$2,'onboarding_complete',$3,repeat('a',64),1,$4,$5,'platform',now(),now()) RETURNING id`,
-    [orgId, courseVersion, randomUUID(), role, actor('owner')])
+    [orgId, courseVersion, `onboarding_complete:${courseVersion}:${randomUUID()}:${randomUUID()}`, role, actor('owner')])
     await expectPgError(() => enqueue(foreign, 'owner'), '23503', 'elearning_notification_onboarding_version_fk')
     await expectPgError(() => enqueue(version, 'learner'), '23514', 'elearning_notification_deliveries_kind_basis_chk')
     const notice = (await enqueue(version, 'owner')).rows[0]
+    const nextVersion = await seedPublishedCourse(pool, orgId)
+    for (const replacement of [null, nextVersion]) {
+      await expectPgError(() => pool.query(`UPDATE elearning_notification_deliveries
+        SET onboarding_course_version_id = $3 WHERE org_id=$1 AND id=$2`, [orgId, notice.id, replacement]),
+      '23514', 'elearning_notification_deliveries_kind_basis_chk')
+    }
     await expectPgError(() => pool.query(`UPDATE elearning_notification_deliveries
-      SET onboarding_course_version_id = NULL WHERE org_id=$1 AND id=$2`, [orgId, notice.id]), 'P0001')
+      SET onboarding_course_version_id=$3::uuid, source_key=replace(source_key,$4,$3::uuid::text)
+      WHERE org_id=$1 AND id=$2`, [orgId, notice.id, nextVersion, version]), 'P0001')
     const schema = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
     await expect(schema.transaction().execute(tx => downOnboardingChannel(tx)))
       .rejects.toThrow('cannot discard onboarding DingTalk delivery or alert history')
