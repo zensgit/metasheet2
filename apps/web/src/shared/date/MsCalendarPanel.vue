@@ -76,12 +76,13 @@ const title = computed(() => (
 ))
 
 const weeks = computed(() => {
+  const marks = dayMarks?.value
   const cells = monthGrid(year.value, month.value, weekStartsOn.value).map((iso, index) => {
     const parsed = iso ? parseCivilDate(iso) : null
     const label = parsed
       ? (isZh.value ? `${parsed.year}年${parsed.month}月${parsed.day}日` : `${monthNames[parsed.month - 1]} ${parsed.day}, ${parsed.year}`)
       : (isZh.value ? '不可选' : 'Unavailable')
-    const mark = iso ? dayMarks?.value.get(iso) : undefined
+    const mark = iso ? marks?.get(iso) : undefined
     const markLabel = mark
       ? (isZh.value ? (mark === 'work' ? '班' : '休') : (mark === 'work' ? 'Work' : 'Rest'))
       : ''

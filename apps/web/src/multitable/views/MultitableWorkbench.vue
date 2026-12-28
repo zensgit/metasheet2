@@ -1089,7 +1089,7 @@ import { useLocale } from '../../composables/useLocale'
 import { scheduleIdle } from '../../utils/scheduleIdle'
 import { randomUuid } from '../../utils/uuid'
 import { calendarDayMarksKey } from '../../shared/date/calendarDayMarks'
-import { useCalendarHolidays } from '../composables/useCalendarHolidays'
+import { useWorkbenchCalendarHolidays } from '../composables/useWorkbenchCalendarHolidays'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import {
   workbenchLabel as wb,
@@ -1567,6 +1567,7 @@ const grid = useMultitableGrid({
     formErrorMessage.value = null
     formFieldErrors.value = {}
     resetRecordCopies()
+    if (calendarHolidayOwnerMoved()) invalidateCalendarHolidaySession()
   },
   holdsHistory: () => attachmentWrites > 0 || gridTableRef.value?.attachmentEditPending?.() === true,
   canReplayFill: (fieldId): boolean | null => fillHistoryAccess.value?.some(field => field.id === fieldId) ?? null,
@@ -2339,12 +2340,18 @@ let templateLibraryLoadedMark = 0
 function markTemplateLibraryStale(): void {
   templateLibraryDirtyMark += 1
 }
-const calendarSession = captureBaseSession()
-const calendarOwner = pickerSessions.capture()
 const {
   calendarHolidays, calendarDayMarks, state: calendarState, range: calendarRange,
-  load: onCalendarVisibleRangeChange, retire: invalidateCalendarHolidaySession,
-} = useCalendarHolidays(currentUserId, () => calendarSession() && !!calendarOwner && pickerSessions.holds(calendarOwner))
+  load: onCalendarVisibleRangeChange, invalidate: invalidateCalendarHolidaySession,
+  ownerMoved: calendarHolidayOwnerMoved, claimUser: claimCalendarUser,
+} = useWorkbenchCalendarHolidays({
+  currentUserId,
+  isVisible: () => activeViewType.value === 'calendar' && !showDashboardView.value && !assistantFollowUpActive.value,
+  alive: () => workbenchAlive,
+  captureOwner: () => pickerSessions.capture(),
+  holdsOwner: (owner) => pickerSessions.holds(owner),
+  resolveUser: () => auth.getCurrentUserId(false, { revalidate: true }),
+})
 provide(calendarDayMarksKey, calendarDayMarks)
 const calendarHolidayNotice = computed(() => calendarHolidaySyncNotice({
   state: calendarState.value,
@@ -9014,8 +9021,9 @@ onMounted(async () => {
   // desktop is unaffected (the wide branch never writes state). Pre-paint sync would need SSR/layout-
   // effect machinery not used in this app — accepted as a known cosmetic limit (P2-2c gate NIT-2).
   window.addEventListener('resize', syncRailViewportState)
+  const publishCalendarUser = claimCalendarUser()
   void auth.getCurrentUserId().then((userId) => {
-    currentUserId.value = userId
+    if (!publishCalendarUser(userId)) return
     onGridPageSizeOwnerResolved(userId)
   }).catch(() => undefined)
   // A11: one values-free availability read per mount (one retry on network/5xx), off the critical

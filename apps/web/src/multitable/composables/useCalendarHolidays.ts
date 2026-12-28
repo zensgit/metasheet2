@@ -1,4 +1,4 @@
-import { onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { nextTick, onScopeDispose, ref, shallowRef, toRef, watch, type Ref } from 'vue'
 import type { CalendarVisibleRange } from '../../composables/useCalendarDays'
 import {
   effectiveCalendarItemToChip,
@@ -10,7 +10,11 @@ import type { CalendarHolidayFetchState } from '../utils/calendar-holiday-notice
 import { buildCalendarDayMarks, readCalendarEffectiveUserItems } from './calendarDayMarks'
 
 /** Share one authorized visible-range read between calendar chips and the date panels. */
-export function useCalendarHolidays(user: Readonly<Ref<string | null>>, ownsSession: () => boolean) {
+export function useCalendarHolidays(
+  user: Readonly<Ref<string | null>>,
+  ownsSession: () => boolean,
+  isVisible: () => boolean = () => false,
+) {
   const calendarHolidays = shallowRef<CalendarEffectiveChip[]>([])
   const calendarDayMarks = shallowRef<ReadonlyMap<string, 'work' | 'rest'>>(new Map())
   const state = ref<CalendarHolidayFetchState>('idle')
@@ -18,6 +22,7 @@ export function useCalendarHolidays(user: Readonly<Ref<string | null>>, ownsSess
   let version = 0
   let cached: string | null = null
   let retired = false
+  let reloadPending = false
 
   function clear(next: CalendarHolidayFetchState) {
     version++
@@ -32,10 +37,35 @@ export function useCalendarHolidays(user: Readonly<Ref<string | null>>, ownsSess
     clear('idle')
   }
 
+  function guardRead<T>(source: Readonly<Ref<T>>, empty: T) {
+    return toRef(() => {
+      const owned = ownsSession()
+      if (!retired && owned) return source.value
+      if (!retired) {
+        retired = true
+        version++
+        cached = null
+        void nextTick(() => clear('idle'))
+      }
+      return empty
+    })
+  }
+
   function onStorage(event: StorageEvent) {
     if (event.storageArea && event.storageArea !== window.localStorage) return
-    if (!ownsSession()) retire()
-    else if (event.key === 'user_permissions' || event.key === 'user_roles' || event.key === null) clear('idle')
+    if (!ownsSession()) {
+      retire()
+      return
+    }
+    if (event.key !== 'user_permissions' && event.key !== 'user_roles' && event.key !== null) return
+    clear('idle')
+    if (reloadPending || retired || !range.value || !isVisible()) return
+    reloadPending = true
+    void nextTick(() => {
+      reloadPending = false
+      const current = range.value
+      if (!retired && current && isVisible() && ownsSession()) void load(current)
+    })
   }
 
   async function load(visible: CalendarVisibleRange) {
@@ -78,5 +108,14 @@ export function useCalendarHolidays(user: Readonly<Ref<string | null>>, ownsSess
     retire()
   })
 
-  return { calendarHolidays, calendarDayMarks, state, range, load, retire }
+  const emptyHolidays: CalendarEffectiveChip[] = []
+  const emptyDayMarks: ReadonlyMap<string, 'work' | 'rest'> = new Map()
+  return {
+    calendarHolidays: guardRead(calendarHolidays, emptyHolidays),
+    calendarDayMarks: guardRead(calendarDayMarks, emptyDayMarks),
+    state,
+    range,
+    load,
+    retire,
+  }
 }
