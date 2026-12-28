@@ -496,7 +496,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(panelClass, '深度工具 的面板必须有一个静态 class,样式表才有东西可关').toBeTruthy()
     expect(panelClass!.split(/\s+/).length, 'one static class, so the rule below is unambiguous').toBe(1)
     const hiddenRule = new RegExp(
-      `\\.${panelClass!.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}\\[hidden\\]\\s*\\{[^}]*display:\\s*none`,
+      `\\.${panelClass!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\[hidden\\]\\s*\\{[^}]*display:\\s*none`,
     )
     expect(RAIL_SRC, `${panelClass} 必须有一条 [hidden] 分支把 display 关掉`).toMatch(hiddenRule)
     // And no `!important` smuggled in to make it work by force — a fold whose off state needs to
