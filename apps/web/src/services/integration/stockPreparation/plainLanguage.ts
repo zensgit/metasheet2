@@ -1304,10 +1304,10 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     enNext: 'The puller decides the holds and runs the check (another preview), then export.',
   }),
   STOCK_PREP_EXPORT_STATE_UNREADABLE: Object.freeze({
-    zh: '分批拉取状态读不出,正式导出已拒绝;什么都没有导出。',
-    en: 'The batch-refresh state could not be read, so the formal export was refused; nothing was exported.',
-    zhNext: '请联系平台管理员(数据库可能缺迁移 102/103)。',
-    enNext: 'Ask the platform admin (the database may lack migrations 102/103).',
+    zh: '暂时看不到拉取进度，这次没有导出。',
+    en: 'Pull progress could not be checked. Nothing was exported.',
+    zhNext: '请稍后刷新再试。一直这样，请联系平台管理员。',
+    enNext: 'Refresh and try again shortly. If this continues, contact the platform admin.',
   }),
   STOCK_PREP_EXPORT_SHEET_CHANGED_SINCE_SETTLEMENT: Object.freeze({
     zh: '上次核对之后,备料表的机器列被改动过,正式导出已拒绝;什么都没有导出。',
@@ -1861,11 +1861,18 @@ export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> 
     zhNext: '稍后再导出;如果一直如此,请拉取人员重新试算一次,而且要是一次能应用的试算(结果可以应用,没有被挂起或拒绝)——只有这样的试算才会清掉中断留下的占用(普通操作员的试算清不掉)。',
     enNext: 'Export again shortly; if it persists, ask a puller to preview once, and it must be a preview that can be applied (not suspended or refused) — only such a preview clears what an interrupted pull left (an operator’s cannot).',
   }),
+  // The server notes "a write has started" before the first row changes; without that note it does not write on.
+  'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE/write_mark': Object.freeze({
+    zh: '系统没能记下这次写入已经开始，所以没有往下写。',
+    en: 'The system could not record that this write had started, so it did not go on writing.',
+    zhNext: '请稍后再拉取一次。一直这样，请联系平台管理员。',
+    enNext: 'Pull again shortly. If it keeps happening, ask the platform admin.',
+  }),
   'STOCK_PREP_EXPORT_BLOCKED/write_unfinished': Object.freeze({
     zh: '上次拉取没有写完,表里可能只有一部分数据,所以这次没有导出。',
     en: 'The last pull did not finish writing and the table may hold only part of the data, so nothing was exported.',
-    zhNext: '请拉取人员再拉取一次,会接着写完,写完就可以导出;如果有人正在拉取,请等他写完再导出。',
-    enNext: 'Ask a puller to pull once more: the rest is then written and you can export. If someone is pulling right now, export when that is done.',
+    zhNext: '请拉取人员再拉取一次,会接着写完,写完就可以导出;如果有人正在拉取,请等他写完再导出。再拉取后还是这样,请看拉取结果里没有写进去或要确认的行;处理不了请联系平台管理员。',
+    enNext: 'Ask a puller to pull once more: the rest is then written and you can export. If someone is pulling right now, export when that is done. If this stays after another pull, look in the pull result for rows that were not written or need a decision; if you cannot settle them, contact the platform admin.',
   }),
   'STOCK_PREP_EXPORT_BLOCKED/state': Object.freeze({
     zh: '本项目的分批拉取还有未完成的状态(待确认、待执行、待恢复或待复核),正式导出已暂停;什么都没有导出。',
@@ -1894,8 +1901,8 @@ export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> 
   'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE/write_unfinished': Object.freeze({
     zh: '上次拉取没有写完，这次没有交接。',
     en: 'The last pull did not finish writing, so nothing was handed over.',
-    zhNext: '请拉取人员再拉取一次，写完后再交接。',
-    enNext: 'Ask a puller to pull once more. Hand over after the write finishes.',
+    zhNext: '请拉取人员再拉取一次，写完后再交接。再拉取后还是这样，请看拉取结果里没有写进去或要确认的行；处理不了请联系平台管理员。',
+    enNext: 'Ask a puller to pull once more. Hand over after the write finishes. If this stays after another pull, look in the pull result for rows that were not written or need a decision; if you cannot settle them, contact the platform admin.',
   }),
   // S6-3 (the S6-2 follow-up, R-91): the handoff's TERMINAL hop refused on a held write turn — holder-neutral: during a
   // recovery check (or right after its close, before the release) it is NOT a pull writing.

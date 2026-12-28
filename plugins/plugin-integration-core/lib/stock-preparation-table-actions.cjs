@@ -127,6 +127,7 @@ const {
 const {
   applyStockPreparationPlan,
   countAttemptedHostWrites,
+  decisionChangesRow,
   summarizeApplyResultForEvidence,
   // ONE definition of logical->physical translation, not two. This file used to
   // carry its own byte-identical copy of `mapFieldName`, and the `pre_mapped`
@@ -4097,6 +4098,11 @@ async function applyStockPreparationAction(input = {}) {
   // derives 失败待恢复 after the release) and rethrows the original error.
   let applyResult
   try {
+    // The route's note that this project is being written: stored before the first row, or nothing is written. A governed
+    // project has its execution for that.
+    if (!governedApply && typeof input.onBeforeRowsChange === 'function' && dryRun.plan.decisions.some(decisionChangesRow)) {
+      await input.onBeforeRowsChange()
+    }
     applyResult = await applyStockPreparationPlan({
       permission: input.permission,
       plan: dryRun.plan,

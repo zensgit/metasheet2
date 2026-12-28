@@ -29,6 +29,7 @@ const {
   assertHostFencedWriteSupported,
   assertWriterAdmitsPlan,
   countAttemptedHostWrites,
+  decisionChangesRow,
   summarizeApplyResultForEvidence,
 } = require('./stock-preparation-apply-writer.cjs')
 // Batch-refresh phase 0 step 1: the project write lock. An approval BUMPS the plan generation and binds the
@@ -1627,7 +1628,9 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     }
     // Mark only after all gates pass, before even storing 'running'. A held row changes nothing on the sheet.
     if (typeof input.onRunAdmitted === 'function') {
-      await input.onRunAdmitted(decisions.slice(start, end).some(({ decision }) => decision !== 'skip' && decision !== 'manual_confirm'))
+      const overUnfinishedWrite = await input.onRunAdmitted(decisions.slice(start, end).some(decisionChangesRow))
+      // This job's own mark covers the one of an earlier write. Kept for its later batches; absent otherwise.
+      if (overUnfinishedWrite === true) job.overUnfinishedWrite = true
     }
     if (start >= decisions.length) {
       job.status = terminalApplyStatus(job.counts)

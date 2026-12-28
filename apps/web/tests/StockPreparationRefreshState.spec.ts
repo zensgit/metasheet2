@@ -401,18 +401,25 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
     const unfinished = stockPrepExportRefreshGatePlain('STOCK_PREP_EXPORT_BLOCKED', 'write_unfinished')
     expect(unfinished?.zh).toContain('表里可能只有一部分数据')
     expect(unfinished?.zhNext).toContain('再拉取一次,会接着写完')
+    // Pulling again does not help a row that is refused or held every time.
+    expect(unfinished?.zhNext).toContain('没有写进去或要确认的行;处理不了请联系平台管理员')
+    expect(unfinished?.enNext).toContain('contact the platform admin')
     const handoff = stockPrepErrorPlain('STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE', 'write_unfinished')
     expect(handoff.zh).toContain('上次拉取没有写完')
     expect(handoff.zh).toContain('没有交接')
     expect(handoff.zhNext).toContain('拉取人员再拉取一次')
     expect(handoff.en).toContain('nothing was handed over')
     expect(handoff.enNext).toContain('pull once more')
+    expect(handoff.zhNext).toContain('没有写进去或要确认的行；处理不了请联系平台管理员')
+    expect(handoff.enNext).toContain('contact the platform admin')
     // F-19: STATE_MOVED during a preview reads "preview again", with the cause.
     const moved = stockPrepErrorPlain('STOCK_PREP_PULL_STATE_MOVED', 'execution_finished_during_preview')
     expect(moved.zh).toContain('写入刚好结束')
     expect(moved.zhNext).toContain('重新试算')
     // Delta review N-7: no count recorded.
     expect(stockPrepErrorPlain('STOCK_PREP_CONTINUATION_END_OUTCOME_NOT_ADMISSIBLE', 'facts_missing').zh).toContain('没有记录新位置数')
+    // A write that could not be noted as started: the sentence is about this write, not about setting the registry up.
+    expect(stockPrepErrorPlain('STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE', 'write_mark').zh).toContain('没有往下写')
     // Every reason key names a code that has its own entry.
     for (const key of Object.keys(STOCK_PREP_ERROR_REASON_PLAIN)) {
       const code = key.split('/')[0]

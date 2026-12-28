@@ -112,8 +112,9 @@ const PROJECT_TARGET_PULL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/
 // S3 fix round 1 (R10): what a refusal whose code does not have error-code shape is recorded as. The
 // stamp never throws over a shape it was handed — it records this closed word instead (the route logs it).
 const PROJECT_TARGET_PULL_CODE_UNKNOWN = 'UNKNOWN'
-// Two codes the pages read (the web keeps the same two words in projectPosture.ts). With `failed`: a background write has
-// started and has not ended. With `previewed`: the pull stopped on rows that need a decision, so nothing was written.
+// Two codes the pages read (the web keeps the same two words in projectPosture.ts). With `failed`: a write, ordinary or in
+// the background, has started and has not ended (the stored word is older than the ordinary mark).
+// With `previewed`: the pull stopped on rows that need a decision, so nothing was written.
 const PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED = 'STOCK_PREP_LARGE_WRITE_UNFINISHED'
 const PROJECT_TARGET_PULL_CODE_HELD = 'STOCK_PREP_PULL_HELD'
 
@@ -1002,7 +1003,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const held = where.last_pull_outcome === 'previewed' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD
       const preview = outcome === 'previewed' && code === null
       const saysLess = outcome === 'refused' || (preview && input.complete !== true) || (olderPull && (preview || input.wroteNothing === true))
-      const keep = (failed && noWrite) || (held && saysLess) || (unfinished && !marking && !canFinish)
+      // An older look says nothing about a write that came after it.
+      const keep = (failed && (noWrite || (preview && olderPull))) || (held && saysLess) || (unfinished && !marking && !canFinish)
       const set = { updated_at: at }
       if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
         set.missing_components_count = input.missingComponentsCount
@@ -1011,6 +1013,22 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       if (allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, where)).length > 0) return true
     }
     return false
+  }
+
+  /**
+   * Take back the mark of a write that ended before it changed a row: what the project said `before` it (a `get` answer)
+   * stands again. Only the very mark set `at` that moment; a newer stamp stays. Returns whether it was taken back.
+   */
+  async function takeBackWriteMark({ at, before, ...input } = {}) {
+    const { tenantId, projectNo } = scope(input)
+    return allRows(await db.updateRow(PROJECT_TARGET_TABLE, {
+      last_pull_at: before.lastPullAt === null ? null : new Date(before.lastPullAt),
+      last_pull_outcome: before.lastPullOutcome,
+      last_pull_code: before.lastPullCode,
+      updated_at: now(),
+    }, {
+      tenant_id: tenantId, project_no: projectNo, last_pull_at: at, last_pull_outcome: 'failed', last_pull_code: PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
+    })).length > 0
   }
 
   /**
@@ -1213,7 +1231,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
 
   return {
     now,
-    get, list, count, create, archive, restore, withActiveRowLocked, updateProjectFields, getProjectFields, listProjectFields, recordPullOutcome, recordCounts, tryWithOverviewLock,
+    get, list, count, create, archive, restore, withActiveRowLocked, updateProjectFields, getProjectFields, listProjectFields, recordPullOutcome, takeBackWriteMark, recordCounts, tryWithOverviewLock,
     getActiveRegistrationId, getActiveRegistrationIdWithin, getMaterialRulesBinding, getMaterialChangeRules, listMaterialChangeRulesUsage, updateMaterialChangeRules, applyMaterialRulePlan,
     getPilotState, getPilotStateBySheetId, listPilotStates, markPilotEnabled, probeTableReadable,
   }

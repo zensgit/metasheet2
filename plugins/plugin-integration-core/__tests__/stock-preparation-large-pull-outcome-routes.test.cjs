@@ -354,6 +354,8 @@ for (const lane of ['apply', 'preview']) {
       w.store.now = () => new Date(10)
       const record = w.store.recordPullOutcome
       w.store.recordPullOutcome = async (input) => {
+        // The apply marks its own write first; the late stamp is the one after it.
+        if (input.code === UNFINISHED[1]) return record(input)
         w.store.recordPullOutcome = record
         await w.mark(new Date(20))
         return record(input)
@@ -406,14 +408,18 @@ test('LP-12 a stopped apply keeps the export blocked until a pull finishes, even
     assert.equal(stopped.statusCode, 503, JSON.stringify(stopped.body))
     assert.equal(stopped.body.error.details.partial, true)
     assert.deepEqual(w.lastPull(), UNFINISHED)
-    assert.equal(w.row().last_pull_at.getTime(), 0)
     assert.equal((await w.exportFile()).statusCode, 409)
     w.onCreate = () => {
       if (w.creates() === 3) throw Object.assign(new Error('refused'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } })
     }
     const finished = await w.apply(await w.dryRun(PULLER))
     assert.equal(finished.statusCode, 200, JSON.stringify(finished.body))
-    assert.deepEqual(w.lastPull(), ['failed', finished.body.data.apply.errorCodes[0].toUpperCase()])
+    assert.equal(finished.body.data.apply.counts.failed, 1)
+    assert.deepEqual(w.lastPull(), UNFINISHED, 'a row of the earlier write is still missing')
+    assert.equal((await w.exportFile()).statusCode, 409)
+    w.onCreate = null
+    assert.equal((await w.apply(await w.dryRun(PULLER))).body.data.status, 'succeeded')
+    assert.deepEqual(w.lastPull(), ['applied', null])
     assert.equal((await w.exportFile()).statusCode, 200)
   })
 })
