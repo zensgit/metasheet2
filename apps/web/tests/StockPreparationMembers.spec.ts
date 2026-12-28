@@ -609,6 +609,67 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       expect(changedNotice(root)).toBeNull()
     })
 
+    it('rechecks pending project grants after a 409 and never applies a tick to a replacement sheet', async () => {
+      const { root, server } = await open(['read'])
+      const table = (suffix: string) => root.querySelector<HTMLInputElement>(
+        `[data-testid="stock-prep-members-custom-role-table-${CUSTOM}-PRJ-SYN-${suffix}"]`,
+      )!
+      const add = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-custom-role-add-tables"]')
+      table('A').click()
+      await nextTick()
+      table('B').click()
+      await nextTick()
+      box(root, 'operate').click()
+      server.codes = ['read', 'pull']
+      await save(root)
+      expect(table('A').checked).toBe(true)
+      expect(table('B').checked).toBe(true)
+
+      let finish!: (response: Response) => void
+      h.apiFetch.mockResolvedValueOnce(ok(membersPayload({
+        customRoles: [role(CUSTOM, { name: server.name, permissionCodes: ['stock-prep:read', 'stock-prep:pull'] })],
+      }))).mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reload"]')!.click()
+      await flush()
+      expect(add()?.disabled ?? true).toBe(true)
+      add()?.click()
+      await flush()
+      expect(membersCalls()).toEqual([ROLE_URL, MEMBERS_URL])
+      finish(ok({ items: [
+        { projectNo: 'PRJ-SYN-A', status: 'active', sheetId: SHEET_A },
+        { projectNo: 'PRJ-SYN-B', status: 'active', sheetId: 'sheet_syn_rebuilt' },
+      ] }))
+      await flush()
+      expect(table('A').checked).toBe(true)
+      expect(table('B').checked).toBe(false)
+      expect(ticked(root)).toEqual(['read', 'operate', 'pull'])
+
+      add()!.click()
+      await flush()
+      const grants = h.apiFetch.mock.calls.filter(([url]) => url === `${ROLE_URL}/project-targets`)
+      expect(grants.map(([, init]) => JSON.parse(String((init as RequestInit).body)))).toEqual([{ projectNos: ['PRJ-SYN-A'] }])
+      expect(table('A').checked).toBe(false)
+    })
+
+    it('distinguishes a committed save from a failed refresh and retries only the read', async () => {
+      const { root, server } = await open(['read'])
+      box(root, 'operate').click()
+      h.apiFetch.mockResolvedValueOnce(ok({ roleId: CUSTOM })).mockResolvedValueOnce(refused(503, 'STOCK_PREP_MEMBERS_BUSY'))
+      expect(await save(root)).toEqual([{
+        permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes: ['stock-prep:read'],
+      }])
+      expect(membersCalls()).toEqual([ROLE_URL, MEMBERS_URL])
+      expect(root.textContent).toContain('已保存，但重新读取失败')
+      expect(root.textContent).not.toContain('操作没有成功')
+      server.codes = ['read', 'operate', 'pull']
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reload"]')!.click()
+      await flush()
+      expect(membersCalls()).toEqual([ROLE_URL, MEMBERS_URL, MEMBERS_URL])
+      expect(ticked(root)).toEqual(['read', 'operate', 'pull'])
+      expect(root.querySelector('[data-testid="stock-prep-members-error"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-members-reload"]')).toBeNull()
+    })
+
     it('an empty baseline guards against newly added hidden grants, even before the first re-read', async () => {
       const { root, server } = await open([], ['read', 'operate'])
       box(root, 'read').click()

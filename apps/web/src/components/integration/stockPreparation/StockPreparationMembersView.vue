@@ -37,6 +37,10 @@
         >{{ bi('重新读取权限', 'Reload permissions') }}</button>
       </p>
       <p v-if="notice" class="sp-members__ok" data-testid="stock-prep-members-notice" role="status">{{ bi(notice.zh, notice.en) }}</p>
+      <p v-if="sheetReadFailed && view.customRoles.some(role => tableTicks[role.id]?.length)" role="alert">
+        {{ bi('暂时无法核对勾选的项目表，已保留勾选。', 'Selected project sheets could not be verified. Your selections have been kept.') }}
+        <button type="button" :disabled="busy" @click="loadSheetChoices()">{{ bi('重新读取项目表', 'Reload project sheets') }}</button>
+      </p>
 
       <!-- 内置角色 -->
       <h3 class="sp-members__h3">{{ bi('内置角色', 'Built-in roles') }}</h3>
@@ -160,7 +164,8 @@
             <input
               v-model="tableTicks[role.id]"
               type="checkbox"
-              :value="choice.projectNo"
+              :value="choice"
+              :disabled="busy"
               :data-testid="`stock-prep-members-custom-role-table-${role.id}-${choice.projectNo}`"
             >
             {{ choice.projectNo }}
@@ -277,7 +282,10 @@ const view = computed(() => (outcome.value && outcome.value.kind === 'ready' ? o
 const busy = ref(false)
 const failure = ref<{ zh: string; en: string; code: string | null; canReload: boolean } | null>(null)
 const notice = ref<{ zh: string; en: string } | null>(null)
-const sheetChoices = ref<Array<{ projectNo: string; sheetId: string; status: string }> | null>(null)
+type SheetChoice = { projectNo: string; sheetId: string; status: string }
+const sheetChoices = ref<SheetChoice[] | null>(null)
+const sheetReadFailed = ref(false)
+let sheetReadId = 0
 const edits = reactive<Record<string, { name: string; codes: string[] }>>({})
 /**
  * What each custom role looked like when the page read it — Save sends only what differs (S11).
@@ -286,7 +294,7 @@ const edits = reactive<Record<string, { name: string; codes: string[] }>>({})
 const baselines: Record<string, { name: string; codes: string[]; stored: string[] }> = {}
 /** Roles someone else changed while this page held unsaved edits; `name` = both sides renamed it. */
 const changedByOthers = reactive<Record<string, { name: boolean }>>({})
-const tableTicks = reactive<Record<string, string[]>>({})
+const tableTicks = reactive<Record<string, SheetChoice[]>>({})
 const draftName = ref('')
 const draftCodes = ref<string[]>([])
 
@@ -298,6 +306,9 @@ const editableCodes = computed<string[]>(() => {
 
 /** A re-read takes the server's newest values and puts only the user's OWN unsaved changes back on top. */
 function syncEdits(): void {
+  for (const id of Object.keys(tableTicks)) {
+    if (!view.value?.customRoles.some(role => role.id === id && role.editable)) delete tableTicks[id]
+  }
   for (const role of view.value?.customRoles ?? []) {
     const pending = role.editable && edits[role.id] ? rolePatch(role.id) : null
     const before = baselines[role.id]
@@ -311,7 +322,7 @@ function syncEdits(): void {
         : [...codes],
     }
     baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...codes], stored: [...role.permissionCodes] }
-    tableTicks[role.id] = []
+    tableTicks[role.id] ??= []
 
     if (!hasUnsavedEdits(role.id)) {
       delete changedByOthers[role.id]
@@ -337,11 +348,25 @@ watch(edits, () => {
 }, { deep: true })
 
 async function loadSheetChoices(): Promise<void> {
-  if (!view.value || view.value.customRoles.length === 0) {
-    sheetChoices.value = null
+  const id = ++sheetReadId
+  sheetChoices.value = null
+  sheetReadFailed.value = false
+  if (!view.value?.customRoles.length) return
+  const choices = await readStockPrepProjectSheetChoices(props.scope)
+  if (id !== sheetReadId) return
+  if (!choices) {
+    sheetReadFailed.value = true
     return
   }
-  sheetChoices.value = await readStockPrepProjectSheetChoices(props.scope)
+  sheetChoices.value = choices
+  // A project number may have been registered again with a different sheet.
+  for (const role of view.value.customRoles) {
+    const pending = tableTicks[role.id]
+    if (!pending?.length) continue
+    tableTicks[role.id] = addableChoices(role).filter(choice => pending.some(
+      tick => tick.projectNo === choice.projectNo && tick.sheetId === choice.sheetId,
+    ))
+  }
 }
 watch(view, () => { void loadSheetChoices() }, { immediate: true })
 
@@ -357,12 +382,24 @@ async function run(action?: () => Promise<{ zh: string; en: string } | void>): P
   busy.value = true
   failure.value = null
   notice.value = null
+  let saved = false
   try {
     const done = await action?.()
+    saved = !!action
     if (done) notice.value = done
     await reload()
   } catch (error) {
     const message = stockPrepMembersErrorPlain(error)
+    if (saved) {
+      notice.value = null
+      failure.value = {
+        zh: '已保存，但重新读取失败。请重新读取权限，无需再次提交。',
+        en: 'Saved, but the refresh failed. Reload permissions without submitting again.',
+        code: message.code,
+        canReload: true,
+      }
+      return
+    }
     const canReload = !action || message.code === 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT'
       || message.code === 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'
     failure.value = { ...message, canReload }
@@ -464,15 +501,17 @@ function lockedNotice(): string {
 }
 
 function addTables(roleId: string): void {
-  const projectNos = [...(tableTicks[roleId] || [])]
+  if (!sheetChoices.value) return
+  const projectNos = (tableTicks[roleId] ?? []).map(choice => choice.projectNo)
   if (projectNos.length === 0) return
   void run(async () => {
     await addStockPrepCustomRoleProjectTargets(roleId, projectNos)
+    tableTicks[roleId] = []
     return { zh: '项目表已加给这个角色。', en: 'Project sheets added to this role.' }
   })
 }
 
-function addableChoices(role: StockPrepMembersRole): Array<{ projectNo: string; sheetId: string }> {
+function addableChoices(role: StockPrepMembersRole): SheetChoice[] {
   return (sheetChoices.value ?? []).filter((choice) => choice.status === 'active' && !role.sheetIds.includes(choice.sheetId))
 }
 
