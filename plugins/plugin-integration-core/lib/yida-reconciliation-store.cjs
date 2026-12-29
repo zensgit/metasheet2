@@ -109,6 +109,16 @@ function createYidaReconciliationStore(options = {}) {
     fail(ownErrors.get(error) || 'UNAVAILABLE')
   }
 
+  // A previous build could commit an intermediate change even when the first and last totals agree.
+  async function totalChanged(trx, run) {
+    if (run.total_count_first !== run.total_count_last) return true
+    if (run.pages_done === 0) return false
+    const result = await trx.select(PAGES, { where: { run_id: run.id }, limit: 600 })
+    const pages = Array.isArray(result) ? result : result?.rows
+    if (!Array.isArray(pages) || pages.length !== run.pages_done) fail('UNAVAILABLE')
+    return pages.some(page => page.total_count !== run.total_count_first)
+  }
+
   /**
    * Locks (or creates) the run of (tenant, target, commandId) inside the caller's transaction. A replay of
    * the same commandId must name the same generation, project, key layout, mode and page size; a failed run resumes as
@@ -127,7 +137,14 @@ function createYidaReconciliationStore(options = {}) {
     if (row) {
       if (Object.entries(fixed).some(([key, value]) => row[key] !== value) || row.workspace_id !== null) fail('CONFLICT')
       // TOTAL_CHANGED / BUDGET end a run for good: a new commandId reads the project again from page 1.
-      if (row.status === 'failed' && !TERMINAL_FAILURES.has(row.last_error_code)) {
+      if (row.status === 'failed' && TERMINAL_FAILURES.has(row.last_error_code)) return row
+      if ((row.status === 'running' || row.status === 'failed') && await totalChanged(trx, row)) {
+        const stopped = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: 'TOTAL_CHANGED' },
+          { id: row.id, tenant_id: tenantId, status: row.status }))
+        if (!stopped || stopped.status !== 'failed' || stopped.last_error_code !== 'TOTAL_CHANGED') fail('UNAVAILABLE')
+        return stopped
+      }
+      if (row.status === 'failed') {
         try {
           row = first(await trx.updateRow(RUNS, { status: 'running', last_error_code: null },
             { id: row.id, tenant_id: tenantId, status: 'failed' }))
@@ -200,7 +217,7 @@ function createYidaReconciliationStore(options = {}) {
   /**
    * One page, one transaction. `entries` are the page's records already split by the pure layer into
    * project_mismatch / key_unmatchable / comparable (with businessKeyDigest). Returns the new run view, or
-   * throws STALE when another step already moved this run's cursor (nothing written).
+   * throws STALE when another step already committed this page with the same total.
    */
   async function commitPage(input) {
     const { runId, pageNumber, totalCount, responseDigest, entries, evidence, completion, classify } = input
@@ -215,8 +232,20 @@ function createYidaReconciliationStore(options = {}) {
     try {
       return await transaction(async (trx) => {
         const run = await lockRunForWrite(trx, runId, targetRef, credentialGeneration)
-        if (run.status !== 'running' || run.next_page_number !== pageNumber) fail('STALE')
+        const retryable = run.status === 'failed' && !TERMINAL_FAILURES.has(run.last_error_code)
+        if ((run.status !== 'running' && !retryable) || pageNumber > run.next_page_number) fail('STALE')
+        const cursor = { id: runId, tenant_id: tenantId, status: run.status, next_page_number: run.next_page_number }
+        const totalFirst = run.total_count_first ?? totalCount
+        const done = completion({ pageNumber, recordCount: entries.length, totalCount, totalCountFirst: totalFirst })
         const page = emptyCounts()
+        if (done.errorCode === 'TOTAL_CHANGED') {
+          // Even a late duplicate can reveal a shift. Keep the committed cursor and counts intact.
+          const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: done.errorCode,
+            total_count_last: totalCount }, cursor))
+          if (!updated || updated.status !== 'failed' || updated.last_error_code !== done.errorCode) fail('UNAVAILABLE')
+          return Object.freeze({ run: projectRun(updated), page: Object.freeze(page) })
+        }
+        if (run.status !== 'running' || run.next_page_number !== pageNumber) fail('STALE')
         const seen = new Set()
         const observations = []
         for (const entry of entries) {
@@ -281,16 +310,13 @@ function createYidaReconciliationStore(options = {}) {
         const pageRow = first(await trx.insertOne(PAGES, { id: crypto.randomUUID(), run_id: runId, page_number: pageNumber,
           record_count: entries.length, total_count: totalCount, response_digest: responseDigest, ...countSet(page) }))
         if (!pageRow || pageRow.page_number !== pageNumber) fail('UNAVAILABLE')
-        const totalFirst = run.total_count_first ?? totalCount
-        const done = completion({ pageNumber, recordCount: entries.length, totalCount, totalCountFirst: totalFirst })
         const previous = countsOf(run)
         const counts = Object.fromEntries(COUNT_KEYS.map(key => [key, previous[key] + page[key]]))
         const set = { next_page_number: pageNumber + 1, pages_done: run.pages_done + 1, total_count_first: totalFirst,
           total_count_last: totalCount, ...countSet(counts) }
         if (done.done && done.errorCode === null) Object.assign(set, { status: 'completed', finished_at: new Date().toISOString() })
         else if (done.done) Object.assign(set, { status: 'failed', last_error_code: done.errorCode })
-        const updated = first(await trx.updateRow(RUNS, set, { id: runId, tenant_id: tenantId, status: 'running',
-          next_page_number: pageNumber }))
+        const updated = first(await trx.updateRow(RUNS, set, cursor))
         if (!updated || updated.next_page_number !== pageNumber + 1) fail('UNAVAILABLE')
         return Object.freeze({ run: projectRun(updated), page: Object.freeze(page) })
       })

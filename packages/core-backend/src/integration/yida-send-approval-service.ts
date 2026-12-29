@@ -27,16 +27,17 @@ type Row = Record<string, unknown>
 //   SOURCE_KEY_MISMATCH       a bound row whose preset row-id cell is not the key value the server read;
 //   SOURCE_KEY_FIELD_MISMATCH a bound draft whose preset row id does not name the bound key field;
 //   SOURCE_OPTION_UNMAPPED    a row whose only problem is a cell value without an option in its choice field;
-//   SOURCE_REQUIRED_EMPTY     a row whose required field is empty, with no other problem than that or an unmapped option.
+//   SOURCE_REQUIRED_EMPTY     a missing mandatory mapping or a row missing a required value.
 // Database, decryption and every other failure keep UNAVAILABLE.
 type ErrorCode = 'INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'EXPIRED' | 'REVOKED' | 'CANCELLED' | 'UNAVAILABLE' | 'LIMIT' | 'IDENTITY_RESERVED'
-  | 'GENERATED_LAYOUT_CONFLICT' | 'APPROVER_MISMATCH' | 'PREVIEW_STALE' | SourceProblem
+  | 'GENERATED_LAYOUT_CONFLICT' | 'APPROVER_MISMATCH' | 'PREVIEW_STALE' | 'REFRESH_REQUIRED' | SourceProblem
+type AdmissionRefusal = 'APPROVER_MISMATCH' | 'REFRESH_REQUIRED'
 type SourceProblem = 'SOURCE_UNBOUND' | 'SOURCE_PROJECT_MISMATCH' | 'SOURCE_KEY_MISMATCH' | 'SOURCE_KEY_FIELD_MISMATCH'
   | 'SOURCE_OPTION_UNMAPPED' | 'SOURCE_REQUIRED_EMPTY'
 const SOURCE_PROBLEMS = new Set<unknown>(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
   'SOURCE_OPTION_UNMAPPED', 'SOURCE_REQUIRED_EMPTY'])
 const CODES = new Set<unknown>(['INPUT', 'NOT_FOUND', 'CONFLICT', 'EXPIRED', 'REVOKED', 'CANCELLED', 'UNAVAILABLE', 'LIMIT', 'IDENTITY_RESERVED',
-  'GENERATED_LAYOUT_CONFLICT', 'APPROVER_MISMATCH', 'PREVIEW_STALE', ...SOURCE_PROBLEMS])
+  'GENERATED_LAYOUT_CONFLICT', 'APPROVER_MISMATCH', 'PREVIEW_STALE', 'REFRESH_REQUIRED', ...SOURCE_PROBLEMS])
 const ownErrors = new WeakMap<object, ErrorCode>()
 const MAX_TTL = 900000
 const MAX_PLAIN = 16 * 1024 * 1024
@@ -287,7 +288,7 @@ export type YidaSendExecutionHandle = Readonly<{
 }>
 
 function createApprovalInternals({ database, security, context, fixedOwnerId: scopedOwnerId, primitives, multiTarget, sheetSource, unboundTestTargetRefs, reauthorizeSourceBinding, checkSetting }: Dependencies,
-  executionPrimitives?: YidaSendExecutionPrimitives, onApproverMismatch?: () => void) {
+  executionPrimitives?: YidaSendExecutionPrimitives, onAdmissionRefusal?: (code: AdmissionRefusal) => void) {
   const multi = multiTarget === true
   const reviewSource = multi && !!checkSetting
   const sheetSourceOnly = !multi && sheetSource === true
@@ -413,7 +414,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     let verdict: unknown
     try {
       verdict = checkSetting ? await reauthorizeSourceBinding(trx, operator, selected.sourceBinding,
-        { operationId: selected.operationId, fixedOwnerId })
+        { operationId: selected.operationId, fixedOwnerId, config: selected.config, selectedRow: selected.selectedRow })
         : await reauthorizeSourceBinding(trx, operator, selected.sourceBinding)
     } catch { fail('UNAVAILABLE') }
     assertReauthorizationVerdict(verdict)
@@ -444,9 +445,9 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
   async function sealGeneratedLayout(trx: Queryable, selected: YidaSendAuthoritySelection, event: 'approve' | 'admit') {
     let verdict: unknown
     try { verdict = await primitives.sealGeneratedLayoutInTransaction(trx, selected, { event }) } catch { fail('UNAVAILABLE') }
-    assertGeneratedLayoutVerdict(verdict)
+    assertGeneratedLayoutVerdict(verdict, 'seal')
   }
-  function assertGeneratedLayoutVerdict(verdict: unknown) {
+  function assertGeneratedLayoutVerdict(verdict: unknown, phase: 'draft' | 'seal') {
     if (!verdict || typeof verdict !== 'object' || types.isProxy(verdict) || Array.isArray(verdict) || !Object.isFrozen(verdict)) fail('UNAVAILABLE')
     const proto = Object.getPrototypeOf(verdict)
     if (proto !== Object.prototype && proto !== null) fail('UNAVAILABLE')
@@ -459,6 +460,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     }
     if (descriptors.admissible.value !== false || !Object.hasOwn(descriptors, 'code') || !Object.hasOwn(descriptors.code, 'value')) fail('UNAVAILABLE')
     if (descriptors.code.value === 'GENERATED_LAYOUT_CONFLICT') fail('GENERATED_LAYOUT_CONFLICT')
+    if (phase === 'draft' && descriptors.code.value === 'SOURCE_REQUIRED_EMPTY') fail('SOURCE_REQUIRED_EMPTY')
     fail('UNAVAILABLE')
   }
   // Y2: an operation (draft) is compiled for exactly one target's app/form. Under a named target it
@@ -536,6 +538,16 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       admissionId: admission ? id(admission.id) : null, ledgerId: admission ? id(admission.ledger_id) : null,
       canSend: false, externalWriteAttempted: false })
   }
+  function hasCurrentProjection(source: unknown) {
+    return source !== null && typeof source === 'object' && Object.getOwnPropertyDescriptor(source, 'projectionVersion')?.value === 1
+  }
+  async function grantHasCurrentProjection(row: Row) {
+    if (row.source_record_digest !== null) return true
+    // Read the sealed selection without resolving current material or reopening the operation.
+    const plain = await security.decrypt(cipher(row.snapshot_encrypted))
+    if (typeof plain !== 'string' || Buffer.byteLength(plain, 'utf8') > MAX_PLAIN) fail('UNAVAILABLE')
+    return hasCurrentProjection(JSON.parse(plain)?.selection?.source)
+  }
   async function selection(trx: Queryable, targetRef: string, operationId: string, rowKey: string, bound: TargetBinding = null, requireManaged = false) {
     await assertOperationTarget(trx, bound, operationId)
     const selected = await primitives.resolveSelectionInTransaction(trx, targeted({ operationId, rowKey }, targetRef, bound))
@@ -556,6 +568,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       if (typeof rowBinding.keyValue !== 'string' || !rowBinding.keyValue) fail('UNAVAILABLE')
     }
     canonical(selected)
+    if (!isBound && !hasCurrentProjection(checked.source)) fail('REFRESH_REQUIRED')
     if (requireManaged && (!checkSetting || !selected.sourceBinding)) fail('CONFLICT')
     // Bound multi-target operations validate their setting inside reauthorize().
     if (checkSetting && !(reviewSource && selected.sourceBinding)
@@ -691,7 +704,9 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
             await reauthorize(trx, selected, reviewed)
           }
         }
-        return Object.freeze({ ...await metadata(trx, old), reused: true })
+        const prior = await metadata(trx, old)
+        if (prior.status === 'approved' && !await grantHasCurrentProjection(old)) fail('REFRESH_REQUIRED')
+        return Object.freeze({ ...prior, reused: true })
       }
       const selected = await selection(trx, targetRef, operationId, rowKey, bound, reviewed)
       checkPreview(selected.planDigest, selected.rowPayloadDigest, selected.credentialRef, selected.credentialGeneration)
@@ -893,6 +908,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       const approval = await metadata(trx, row)
       const retryAvailable = multi && approvedByOperator(row) && admission && ledger?.status === 'prepared' && !approval.revoked && row.superseded === false
         && await now(trx) < approval.expiresAt && (await retryHistory(trx, admission))?.retrySubmissionId === null
+        && await grantHasCurrentProjection(row).catch(() => false)
       return Object.freeze({ approval, ...(retryAvailable ? { retryAvailable: true as const } : {}),
         delivery: ledger ? Object.freeze({ id: id(ledger.id), status: ledger.status as string, durable: true as const }) : null })
     }, noCheckpoint, grantSelector(grantId))
@@ -928,7 +944,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       let layout: unknown
       try { layout = await executionPrimitives.checkGeneratedLayoutInTransaction!(trx, targeted(parsed, targetRef, bound)) }
       catch { fail('UNAVAILABLE') }
-      assertGeneratedLayoutVerdict(layout)
+      assertGeneratedLayoutVerdict(layout, 'draft')
       const result = await executionPrimitives.prepareDraftInTransaction!(trx, targeted(parsed, targetRef, bound))
       const view = record(result, ['targetRef', 'operationId', 'status', 'identityKind', 'canSend', 'canApply',
         'tokenIssued', 'externalWriteAttempted', 'rowCount', 'rows', 'reused'])
@@ -1004,7 +1020,8 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     const { approval, anchor } = await persistAdmission(input, true).catch(error => {
       // The send port deliberately closes all foreign errors. Only the core
       // can attest to this refusal, after the transaction has rolled back.
-      if (ownErrors.get(error) === 'APPROVER_MISMATCH') onApproverMismatch?.()
+      const code = ownErrors.get(error)
+      if (code === 'APPROVER_MISMATCH' || code === 'REFRESH_REQUIRED') onAdmissionRefusal?.(code)
       throw error
     })
     if (!anchor || approval.reused) return Object.freeze({ approval, permit: null })
@@ -1121,9 +1138,9 @@ export function createYidaSendApprovalService(dependencies: Dependencies) {
   return createApprovalInternals(dependencies).approvals
 }
 
-export function createInternalYidaSendExecutionAuthority(dependencies: YidaSendExecutionDependencies, onApproverMismatch?: () => void) {
+export function createInternalYidaSendExecutionAuthority(dependencies: YidaSendExecutionDependencies, onAdmissionRefusal?: (code: AdmissionRefusal) => void) {
   try {
     if (!dependencies?.primitives || typeof dependencies.primitives.loadExecutionMaterialInTransaction !== 'function') fail('UNAVAILABLE')
-    return createApprovalInternals(dependencies, dependencies.primitives, onApproverMismatch)
+    return createApprovalInternals(dependencies, dependencies.primitives, onAdmissionRefusal)
   } catch (error) { closeError(error) }
 }

@@ -300,7 +300,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     createTarget = targetStore.createYidaApprovedTargetStore
     createReanchor = targetStore.createInternalYidaTargetReanchorWriter
     createPrimitives = (await importNative(pathToFileURL(path.join(lib, 'yida-send-authority-primitives.mjs')).href)).createYidaSendAuthorityPrimitives
-    compile = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-plan.mjs')).href)).compileYidaDraft
+    compile = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-compiler.mjs')).href)).compileYidaStoredDraft
     const integration = path.join(root, 'packages/core-backend/src/integration')
     createService = (await import(pathToFileURL(path.join(integration, 'yida-send-approval-service.ts')).href)).createYidaSendApprovalService
     assertActor = (await import(pathToFileURL(path.join(integration, 'automation-live-authority.ts')).href)).assertAutomationIntegrationActor

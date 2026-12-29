@@ -182,7 +182,7 @@ function createDraftInternals({ db, security, context } = {}) {
     bound(envelope, { purpose: 'yida-draft-operation', schemaVersion: 1, targetRef: target.target_ref,
       operationId: operation.operation_id, planDigest: operation.plan_digest })
     let compiled
-    try { compiled = compileYidaStoredDraft(envelope.source) } catch { fail('UNAVAILABLE') }
+    try { compiled = compileYidaStoredDraft(envelope.source, { replay: true }) } catch { fail('UNAVAILABLE') }
     if (compiled.planDigest !== operation.plan_digest || compiled.rowSpecs.length !== operation.row_count
       || encode(envelope.plan) !== encode(compiled.plan)) fail('UNAVAILABLE')
     await verifyTarget(target, compiled)

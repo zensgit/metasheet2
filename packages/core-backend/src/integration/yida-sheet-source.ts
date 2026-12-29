@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
+import { types } from 'node:util'
 import type { Request } from 'express'
+import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
+import { formatDateOnlyValue, isValidDateOnlyInput, normalizeDateTimeText } from '../multitable/date-time-wall-clock'
 
 /**
  * YiDa standardization slice Y2: prepare a draft from a multitable sheet or view instead of pasted rowsText.
@@ -23,8 +26,8 @@ export const YIDA_SHEET_SOURCE_FIELD_TYPES: ReadonlySet<string> = new Set(['stri
 const COMPUTED_FILTER_TYPES = new Set(['formula', 'lookup', 'rollup'])
 const IDENTIFIER = /^[\p{L}\p{N}_-]{1,128}$/u
 
-export type YidaSheetSourceCode = 'INPUT' | 'DENIED' | 'NOT_FOUND' | 'LIMIT' | 'UNSUPPORTED' | 'UNAVAILABLE'
-const CODES = new Set<unknown>(['INPUT', 'DENIED', 'NOT_FOUND', 'LIMIT', 'UNSUPPORTED', 'UNAVAILABLE'])
+export type YidaSheetSourceCode = 'INPUT' | 'DENIED' | 'NOT_FOUND' | 'LIMIT' | 'UNSUPPORTED' | 'DATE_MAPPING' | 'UNAVAILABLE'
+const CODES = new Set<unknown>(['INPUT', 'DENIED', 'NOT_FOUND', 'LIMIT', 'UNSUPPORTED', 'DATE_MAPPING', 'UNAVAILABLE'])
 const ownErrors = new WeakMap<object, YidaSheetSourceCode>()
 export class YidaSheetSourceError extends Error {
   readonly code: string
@@ -84,6 +87,9 @@ export type YidaSheetSourceDependencies = Readonly<{
  */
 export type YidaSheetSourceBinding = Readonly<{
   sheetId: string; keyFieldId: string; profileVersion?: number; profileDigest?: string; fieldBindings: Readonly<Record<string, string>>
+  dateAliases?: readonly string[]
+  // Only changed date cells of a managed row, by alias, for the encrypted history snapshot.
+  rawDates?: Readonly<Record<string, string | number>>
   records: readonly Readonly<{ recordId: string; keyValue: string; projectNo: string }>[]
 }>
 const MAX_KEY_VALUE_LENGTH = 4096
@@ -136,16 +142,57 @@ function cell(value: unknown): string | number | boolean | undefined {
   fail('UNSUPPORTED')
 }
 
+// /drafts supplies unvalidated JSON. Inspect only data properties, leaving full validation to the compiler.
+function mappingProperty(value: unknown, key: string): unknown {
+  if (!value || typeof value !== 'object') return undefined
+  if (types.isProxy(value)) fail('INPUT')
+  return Object.getOwnPropertyDescriptor(value, key)?.value
+}
+function mappingList(value: unknown, key: string): unknown[] {
+  const items = mappingProperty(value, key)
+  if (!Array.isArray(items)) return []
+  if (types.isProxy(items) || items.length > 64) fail('INPUT')
+  return Array.from({ length: items.length }, (_, i) => mappingProperty(items, String(i)))
+}
+
+// Match the grid's formatDateOnlyValue on validated cells. It detects a time before
+// normalizing punctuation, so a full-width clock can keep the day as written.
+function sheetDay(value: unknown, zone: string) {
+  const day = formatDateOnlyValue(value, zone)
+  if (typeof value !== 'string' || (day && /[T\s]\d{1,2}:\d{2}/u.test(value))) return day
+  const parts = normalizeDateTimeText(value).split(/[T ]/u, 2)
+  return parts.length === 2 ? formatDateOnlyValue(parts[0], zone) : day
+}
+
+// A key must still equal the value sent to the form. An old ISO option can also coexist with
+// a day option that sends something else. Never let that second rule silently take over.
+function dateMapping(config: unknown, alias: string, zone: string) {
+  const mapping = mappingList(config, 'fieldMap').find(entry => mappingProperty(entry, 'source') === alias)
+  const target = mappingProperty(mapping, 'target')
+  const key = mappingProperty(config, 'instanceIdField') === alias
+    || mappingList(config, 'businessKey').includes(mappingProperty(config, 'version') === 3 ? target : alias)
+  const field = mappingList(config, 'fieldCatalog').find(entry => mappingProperty(entry, 'id') === target)
+  const rule = mappingProperty(field, 'selection')
+  const inputs = rule === undefined ? mappingList(field, 'options')
+    : mappingList(rule, 'entries').map(entry => mappingProperty(entry, 'from'))
+  const legacyDays = new Set<string>()
+  for (const input of inputs) {
+    if (typeof input !== 'string' || input.length > 128 || !isValidDateOnlyInput(input, zone)) continue
+    const day = sheetDay(input, zone)
+    if (day && day !== input) legacyDays.add(day)
+  }
+  return { zone, key, legacyDays, fixed: mappingProperty(rule, 'mode') === 'fixed' }
+}
+
 /**
  * Reads the mapped columns of the owner-visible rows and returns rowsText for the existing draft compiler.
- * Never returns values other than inside rowsText, and never logs. When the sheet is a REGISTERED project
- * sheet the result also carries the source binding (record ids, key cells, registered project), which the
+ * Never logs. A registered project sheet also carries the source binding (record ids, key cells, project), which the
  * host hands to the draft compiler and which never enters rowsText; a registered sheet whose key column is
  * not among the read columns, or whose row lacks a key, is refused rather than drafted unbound.
  */
 export function readYidaSheetSourceRows(req: Request, input: YidaSheetSourceInput,
-  dependencies: YidaSheetSourceDependencies) {
-  return readRows(req, input, dependencies).then(result => result ?? fail('INPUT'))
+  dependencies: YidaSheetSourceDependencies, config?: unknown) {
+  return readRows(req, input, dependencies, config).then(result => result ?? fail('INPUT'))
 }
 
 // PostgreSQL JSONB replies may have different object key order across readers. Hash the same snapshot
@@ -192,9 +239,9 @@ function selectedFilter(raw: unknown, api: YidaSheetSourceDependencies['filter']
 // The settings route handles one explicitly selected record per draft and can report a skipped row.
 // This parameter never comes from the general /drafts body. No selection can fall back to a full read.
 export async function readYidaSelectedRow(req: Request, input: YidaSheetSourceInput,
-  dependencies: YidaSheetSourceDependencies, recordId: string, version: number) {
+  dependencies: YidaSheetSourceDependencies, recordId: string, version: number, config?: unknown) {
   if (!Number.isSafeInteger(version) || version < 1) fail('INPUT')
-  return readRows(req, input, dependencies, { recordId: literal(recordId), version })
+  return readRows(req, input, dependencies, config, { recordId: literal(recordId), version })
 }
 
 // One request, actor, sheet, view and target revision. Share the page's permission and
@@ -202,6 +249,7 @@ export async function readYidaSelectedRow(req: Request, input: YidaSheetSourceIn
 // Preserve the single-record validation (including skipped and inaccessible rows).
 export async function readYidaHistoryPage(req: Request, input: YidaSheetSourceInput,
   sheet: YidaSheetSourceDependencies, recordIds: readonly string[], version: number) {
+  if (!Number.isSafeInteger(version) || version < 1) fail('INPUT')
   if (!recordIds.length || recordIds.length > 20 || new Set(recordIds).size !== recordIds.length) fail('INPUT')
   const ids = recordIds.map(literal)
   function once<A extends unknown[], T>(load: (...args: A) => Promise<T>) {
@@ -225,14 +273,15 @@ export async function readYidaHistoryPage(req: Request, input: YidaSheetSourceIn
   }
   const reads = []
   for (const recordId of ids) {
-    const read = await readYidaSelectedRow(req, input, page, recordId, version)
+    // Compare original cells, including old values that can no longer be sent.
+    const read = await readRows(req, input, page, undefined, { recordId, version, history: true })
     reads.push({ recordId, read })
   }
   return reads
 }
 
 async function readRows(req: Request, input: YidaSheetSourceInput, dependencies: YidaSheetSourceDependencies,
-  selected?: { recordId: string; version: number }): Promise<Readonly<{
+  config?: unknown, selected?: { recordId: string; version: number; history?: true }): Promise<Readonly<{
     rowsText: string; rowCount: number; binding?: YidaSheetSourceBinding; sourceDigest?: string
   }> | null> {
   try {
@@ -296,6 +345,16 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
     // rows get the same refusal so a selected id cannot reveal whether a record exists.
     if (selected && (!allowed.has(selected.recordId) || !records.some(row => row.id === selected.recordId))) fail('DENIED')
     const rows: Record<string, string | number | boolean>[] = []
+    const dates = new Map<string, ReturnType<typeof dateMapping>>()
+    const rawDates: Record<string, string | number> = {}
+    let zone: string | undefined
+    for (const { fieldId, source } of columns) {
+      // The implicit physical key is never sent. Its exact bytes identify the source.
+      if (!selected?.history && byId.get(fieldId)?.type === 'date' && !(selected && fieldId === keyFieldId)) {
+        zone ??= resolveMultitableBusinessTimezone()
+        dates.set(source, dateMapping(config, source, zone))
+      }
+    }
     let sourceDigest: string | undefined
     for (const record of records) {
       if ((selected && record.id !== selected.recordId) || !allowed.has(record.id)) continue
@@ -308,7 +367,16 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
       const row: Record<string, string | number | boolean> = {}
       for (const column of columns) {
         const value = cell(Object.hasOwn(data, column.fieldId) ? data[column.fieldId] : undefined)
-        if (value !== undefined) row[column.source] = value
+        if (value === undefined) continue
+        row[column.source] = value
+        const date = dates.get(column.source)
+        if (!date) continue
+        if (typeof value === 'boolean' || !isValidDateOnlyInput(value, date.zone)) fail('UNSUPPORTED')
+        if (typeof value === 'string' && !value.trim()) continue
+        const day = sheetDay(value, date.zone) ?? fail('UNSUPPORTED')
+        if (day !== value && (date.legacyDays.has(day) || date.key || column.fieldId === keyFieldId)) fail('DATE_MAPPING')
+        if (selected && day !== value) rawDates[column.source] = value
+        row[column.source] = day
       }
       if (registered && keyFieldId !== null) {
         // The key cell is the server-read idempotency key: a non-empty, trimmed, control-free string.
@@ -330,6 +398,8 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
     for (const column of columns) fieldBindings[column.source] = column.fieldId
     const binding: YidaSheetSourceBinding = Object.freeze({ sheetId: input.sheetId, keyFieldId,
       ...(selected ? { profileVersion: selected.version, profileDigest: sourceDigest } : {}),
+      ...(dates.size ? { dateAliases: Object.freeze([...dates.keys()]) } : {}),
+      ...(Object.keys(rawDates).length ? { rawDates: Object.freeze(rawDates) } : {}),
       fieldBindings: Object.freeze(fieldBindings), records: Object.freeze(boundRecords.map(entry => Object.freeze(entry))) })
     return Object.freeze({ rowsText, rowCount: rows.length, binding, ...(selected ? { sourceDigest } : {}) })
   } catch (error) {
@@ -363,7 +433,7 @@ export type YidaSourceReauthorizationCode = 'INPUT' | 'REGISTRY' | 'SHEET' | 'FI
 export type YidaSourceReauthorizationVerdict =
   | Readonly<{ authorized: true }>
   | Readonly<{ authorized: false; code: YidaSourceReauthorizationCode }>
-export type YidaSourceOperation = Readonly<{ operationId: string; fixedOwnerId: string }>
+export type YidaSourceOperation = Readonly<{ operationId: string; fixedOwnerId: string; config?: unknown; selectedRow?: unknown }>
 export type YidaSourceReauthorizationActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 /** One planned row's binding, exactly the plugin compiler's shape (yida-send-approval-service.ts YidaSourceRowBinding). */
 export type YidaSourceReauthorizationBinding = Readonly<{
@@ -517,6 +587,22 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
     // A view can depend on unmapped columns. Recheck their visibility and current types, and re-evaluate
     // relative filters on the locked record, even when the stored view and row snapshots did not change.
     if (operation !== undefined) {
+      // Replayed drafts must still send the day displayed by the locked sheet.
+      const mapped = new Set(Object.values(bound.fieldDependencies).flat())
+      const dates = new Set(fields.filter(f => f.type === 'date' && mapped.has(f.id)).map(f => f.id))
+      if (dates.size) {
+        const row = operation.selectedRow
+        if (!row || typeof row !== 'object' || !record.data || typeof record.data !== 'object') return refuse('CONFLICT')
+        const zone = resolveMultitableBusinessTimezone()
+        for (const [alias, id] of Object.entries(bound.fieldBindings)) {
+          if (!dates.has(id) || dateMapping(operation.config, alias, zone).fixed) continue
+          const raw = mappingProperty(record.data, id)
+          const sent = mappingProperty(row, alias)
+          if (raw == null || (typeof raw === 'string' && !raw.trim())) {
+            if (sent != null && (typeof sent !== 'string' || sent.trim())) return refuse('CONFLICT')
+          } else if (!isValidDateOnlyInput(raw, zone) || sent !== sheetDay(raw, zone)) return refuse('CONFLICT')
+        }
+      }
       if (!dependencies.loadOperationFilter) return refuse('PROTOCOL')
       const view = await dependencies.loadOperationFilter(trx, who.tenantId, bound, operation)
       if (view === false) return refuse('CONFLICT')

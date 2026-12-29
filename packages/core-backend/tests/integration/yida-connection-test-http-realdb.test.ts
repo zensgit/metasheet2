@@ -202,7 +202,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const savedRuntime = createYidaSavedConnectionRuntime({ database, security, readEnablement: savedSwitch,
       hasVerifiedConnection: (actor, input) => probeRuntime.hasVerifiedConnection(actor, input) })
     const initRuntime: ReturnType<typeof createYidaInitializationRuntime> = createYidaInitializationRuntime({ ...shared, security,
-      hasVerifiedFormRead: (actor, input) => probeRuntime.hasVerifiedFormRead(actor, input),
+      hasVerifiedFormRead: (actor, input, missing) => probeRuntime.hasVerifiedFormRead(actor, input, false, missing),
       saveFromInitialized: savedRuntime.saveFromInitializedInTransaction })
     const initRegistration = await initRuntime.createPluginCapability().activate(createInitBinding({ security }))
     stops.push(() => probeRuntime.stop(), () => probeRegistration.stop(), () => initRuntime.stop(), () => initRegistration.stop())
