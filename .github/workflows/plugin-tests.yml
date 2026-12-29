@@ -33,10 +33,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20.x
+      - name: Setup Node.js 24.x
         uses: actions/setup-node@v4
         with:
-          node-version: 20.x
+          node-version: 24.x
 
       - name: Run DingTalk P4 ops regression gate
         run: |
@@ -60,10 +60,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20.x
+      - name: Setup Node.js 24.x
         uses: actions/setup-node@v4
         with:
-          node-version: 20.x
+          node-version: 24.x
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -133,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -202,15 +202,15 @@ jobs:
       # contract in the required Node 20 context so host-key pinning cannot regress behind a green PR.
       - name: Production maintenance SSH host-identity contract (required lane)
         id: production-maintenance-ssh-host-identity-contract
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: node --test scripts/ops/attendance-remote-docker-gc-workflow-contract.test.mjs
 
       # DingTalk production-readiness inventory (manual-only, values-free, read-only) + OAuth
-      # stability SSH host-identity hardening. Wired into required test (20.x) so host-key
+      # stability SSH host-identity hardening. Wired into required test (24.x) so host-key
       # pinning and values-free/read-only rails cannot regress behind a green PR.
       - name: DingTalk production-readiness inventory contract (required lane)
         id: dingtalk-production-readiness-inventory-contract
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: |
           node --test scripts/ops/dingtalk-production-readiness-inventory-contract.test.mjs
           node --test scripts/ops/dingtalk-oauth-staging-config-contract.test.mjs scripts/ops/dingtalk-oauth-staging-config-env.test.mjs
@@ -246,7 +246,7 @@ jobs:
       # rehearsal driver's step predicates, including the one that discriminates the owner's
       # reported P1. A guard that cannot block is documentation, not a gate.
       #
-      # Invoked here as well, in the REQUIRED `test` job (test (20.x) is a required context), so
+      # Invoked here as well, in the REQUIRED `test` job (test (24.x) is a required context), so
       # the guard actually gates. The duplicate run costs ~1s and is deliberate: leaving the
       # original in place keeps the offline-PoC job self-contained.
       - name: K3 WISE rehearsal driver contract (required lane)
@@ -271,12 +271,12 @@ jobs:
       # manifest as usual REDS that suite and NOTHING ELSE (161 chained suites RED = 0). i.e. an
       # on-prem package missing that helper shipped GREEN through every executed check.
       #
-      # Wired into the REQUIRED `test (20.x)` context, not `k3wise-offline-poc` (whose check name
+      # Wired into the REQUIRED `test (24.x)` context, not `k3wise-offline-poc` (whose check name
       # "K3 WISE offline PoC" is not one of main's required contexts, so a red there does not block
       # a merge — the owner's standard: "写进 workflow 但未进入 required context 不算完成").
       #
-      # `if: matrix.node-version == '20.x'` is deliberate and is itself byte-pinned by the contract
-      # (see below): 20.x IS the required leg, and flipping this string to '18.x' is mutation class
+      # `if: matrix.node-version == '24.x'` is deliberate and is itself byte-pinned by the contract
+      # (see below): 24.x IS the required leg, and flipping this string to '18.x' is mutation class
       # #1 in scripts/ops/ci-realdb-step-contract.mjs's header — the step disappears from the
       # required leg while every membership assertion stays green.
       #
@@ -288,7 +288,7 @@ jobs:
       # same required context and in `integration-guard`.
       - name: Run K3-line ops suites (required lane, #4802)
         id: k3-line-ops-suites
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: |
           node --test \
             scripts/ops/integration-erp-plm-deploy-readiness.test.mjs \
@@ -480,13 +480,13 @@ jobs:
 
       # E-learning V0.1 L0-F3A: content/assessment schema gate two-point wiring (no DB).
       # The real-Postgres suite must stay excluded from the no-DB job AND named as a
-      # whole-file arg of the 20.x step that runs after db:migrate with DATABASE_URL.
+      # whole-file arg of the 24.x step that runs after db:migrate with DATABASE_URL.
       - name: E-learning V0.1 content/assessment CI wiring contract
         run: node --test scripts/ops/elearning-v01-content-assessment-ci-wiring.test.mjs
 
       # E-learning L0 jobs claim-lease CI two-point wiring (no DB): the real-Postgres
       # suite must stay excluded from the no-DB job AND named as a whole-file arg of
-      # the 20.x schema/service step that runs after db:migrate with DATABASE_URL.
+      # the 24.x schema/service step that runs after db:migrate with DATABASE_URL.
       - name: E-learning L0 jobs CI wiring contract
         run: node --test scripts/ops/elearning-jobs-ci-wiring.test.mjs
 
@@ -525,26 +525,26 @@ jobs:
       # E-learning L2 notification claim-lease worker CI wiring (no DB): the
       # plugin kernel stays in the package chain and the real-Postgres suite
       # must stay excluded from the no-DB job AND named as a whole-file arg of
-      # the 20.x schema/service step that runs after db:migrate with DATABASE_URL.
+      # the 24.x schema/service step that runs after db:migrate with DATABASE_URL.
       - name: E-learning L2 notification-worker CI wiring contract
         run: node --test scripts/ops/elearning-notification-worker-ci-wiring.test.mjs
 
       # E-learning V0.1: every unit file must stay in the no-DB vitest job (not
       # excluded) and named as a whole-file arg of the unit canary; real-DB
-      # suites stay in the post-migrate 20.x steps; frontend specs stay in
+      # suites stay in the post-migrate 24.x steps; frontend specs stay in
       # elearning-web-guard.yml and run-required-web-tests.sh.
       - name: E-learning V0.1 media CI wiring contract
         run: node --test scripts/ops/elearning-media-ci-wiring.test.mjs
 
       # E-learning V0.1 auth/tenant/RBAC gate wiring (no DB): dedicated config +
-      # setup + whole-file real JWT suite must stay pinned on the 20.x post-migrate
+      # setup + whole-file real JWT suite must stay pinned on the 24.x post-migrate
       # step. Dropping the contract, swapping to a name filter, or folding the
       # suite into vitest.integration.config.ts silently disables the proof.
       - name: E-learning V0.1 auth/tenant/RBAC CI wiring contract
         run: node --test scripts/ops/elearning-v01-auth-ci-wiring.test.mjs
 
       # Tasks auth gate wiring (no DB): dedicated config + setup + whole-file
-      # gate must stay pinned on the 20.x post-migrate step. Runs before
+      # gate must stay pinned on the 24.x post-migrate step. Runs before
       # install so dropping the step fails the required check without a build.
       - name: Tasks auth CI wiring contract
         run: node --test scripts/ops/tasks-auth-ci-wiring.test.mjs
@@ -609,7 +609,7 @@ jobs:
       # Approval form grouping (design lock v2.13) CI two-point wiring contract: all four
       # approval-template-groups real-DB suites (phase-1 lifecycle/serialization, phase-3
       # sections/reorder) must stay wired into BOTH vitest.config.ts (exclude) AND the approval
-      # real-DB step here (whole-file, on the required 20.x leg). Step-id-anchored (never by
+      # real-DB step here (whole-file, on the required 24.x leg). Step-id-anchored (never by
       # title), so a name-prefix decoy cannot stand in for the real step.
       - name: Approval template-groups CI wiring contract
         run: node --test scripts/ops/approval-template-groups-ci-wiring.test.mjs
@@ -620,17 +620,17 @@ jobs:
       # regex or its main-flow call site in scripts/ops/multitable-onprem-package-verify.sh
       # still left every PR required check green. This step is that automated caller: pure
       # bash, no DB, no pnpm install needed, so it runs early in the no-DB block. Gated to the
-      # 20.x leg only so it lands inside the required `test (20.x)` context (18.x is not
+      # 24.x leg only so it lands inside the required `test (24.x)` context (18.x is not
       # required) rather than doubling the run for no reason — a failure here reds a required
       # check on any PR touching the verify script.
       - name: Multitable on-prem loopback-verify CI wiring contract (#4604)
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: bash scripts/ops/multitable-onprem-package-verify-loopback.test.sh
 
       # Corp-scope Phase B cannot migrate until staging proves its only managed
       # backend and the only container publishing 18900 are the exact Phase A
       # image. Both matrix legs execute the behavior suite; branch protection
-      # currently requires test (20.x); the matrix has no other leg since 2026-10-07.
+      # currently requires test (24.x); the matrix has no other leg since 2026-10-07.
       # Run the wiring guard in this same job. The wiring and behavior suites
       # assert each other's invocation, so removing either step turns the
       # required Node 20 context red.
@@ -706,11 +706,11 @@ jobs:
           node --test scripts/ops/dingtalk-oauth-stability-argmax-payload.test.mjs
 
       # #4210 T9: the stock-preparation one-click acceptance script's cross-platform contract + behavioural
-      # tests are pure pwsh 7 + tar + node. Run once in the required 20.x arm. The package's target-shell
+      # tests are pure pwsh 7 + tar + node. Run once in the required 24.x arm. The package's target-shell
       # semantics are covered separately by the Windows PowerShell 5.1 job above; neither shell substitutes
       # for the other.
       - name: Run stock-preparation on-prem acceptance tests (T9, pwsh)
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         shell: pwsh
         run: |
           ./scripts/ops/__tests__/stock-preparation-onprem-acceptance.tests.ps1
@@ -742,7 +742,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -813,7 +813,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -895,8 +895,8 @@ jobs:
       # `.test.ts` suite in scripts/ops runs its own logic through a plain `node --test`
       # `.test.mjs` file that spawns the tsx CLI as a child process, per
       # attendance-legacy-membership-overlap-audit-contract.test.mjs's shape). `if:
-      # matrix.node-version == '20.x'` (same pin as the "Run K3-line ops suites" step above,
-      # same reason: 20.x is the required leg; this is unproven on 18.x and narrows nothing that
+      # matrix.node-version == '24.x'` (same pin as the "Run K3-line ops suites" step above,
+      # same reason: 24.x is the required leg; this is unproven on 18.x and narrows nothing that
       # was ever proven there). An EXACT SUBTEST COUNT (stronger than the former floor; same shape as "Integration Guard
       # required-wiring contract" below, same reason: `node --test` — and `tsx --test`, which
       # delegates to the identical runner — treats a child process that exits 0 as a PASSING
@@ -909,7 +909,7 @@ jobs:
       # "Run attendance integration tests" step below and excluded from this job's default
       # vitest.config.ts run.
       - name: Run W4C-5 operator transition tooling unit tests
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         shell: bash
         run: |
           set -euo pipefail
@@ -938,7 +938,7 @@ jobs:
       # sweep, and the idempotency-before-digest ordering with its priorState conjunct).
       #
       # Same shape and same reasons as the W4C-5 step immediately above: `tsx --test` because
-      # the module is TypeScript; `if: matrix.node-version == '20.x'` because 20.x is the
+      # the module is TypeScript; `if: matrix.node-version == '24.x'` because 24.x is the
       # required leg and this is unproven on 18.x; and an EXACT subtest count because
       # `node --test` treats a child that exits 0 as a PASSING FILE, so a collection-time abort
       # before any subtest body runs would silently report a green zero-test file.
@@ -947,7 +947,7 @@ jobs:
       # tests/integration/attendance-w7-3-context-source-transition.db.test.ts, wired into the
       # "Run attendance integration tests" step below.
       - name: Run W7-3 context-source operator tooling unit tests
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         shell: bash
         run: |
           set -euo pipefail
@@ -1076,17 +1076,17 @@ jobs:
           node --test scripts/ops/attendance-verifier-contract.test.mjs
 
       - name: Run linting
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: |
           pnpm lint
 
       - name: Run DingTalk directory client lint
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         working-directory: packages/core-backend
         run: pnpm exec eslint --no-cache src/integrations/dingtalk/client.ts src/integrations/dingtalk/directory-response-ids.ts src/directory/directory-sync.ts src/directory/directory-department-cycle.ts src/directory/directory-adapter.ts src/directory/directory-adapter-registry.ts src/directory/adapters/index.ts src/directory/adapters/dingtalk-directory-adapter.ts src/directory/directory-user-pagination.ts src/directory/department-manager-enrichment.ts src/integrations/wecom/client.ts src/directory/adapters/wecom-directory-adapter.ts src/directory/adapters/wecom-directory-errors.ts src/auth/external/wecom-identity-adapter.ts
 
       - name: Run type checking
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           # GitHub-hosted runners for a PRIVATE repository are 2 vCPU / 8 GB (public ones were
           # 4 / 16), so Node's default heap dropped to ~2 GB and `vue-tsc -b` on apps/web began to
@@ -1104,7 +1104,7 @@ jobs:
       # dist it creates is removed again, so later steps see the same tree as before; a dist that
       # already exists is refused rather than reused or deleted.
       - name: Run compiled YiDa bootstrap CLI smoke
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         shell: bash
         env:
           NODE_OPTIONS: --max-old-space-size=4096
@@ -1355,7 +1355,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
         shard: [1, 2]
     # One entry per shard, written only by that shard after its tests passed. GitHub can report a matrix as
     # successful although one of its jobs was cancelled before it started, so the gate asks for both.
@@ -1442,7 +1442,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -1569,7 +1569,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     services:
       permission-browser-postgres:
         image: postgres:16
@@ -1711,7 +1711,7 @@ jobs:
       # DATABASE_URL is required (bash :? and each suite throws).
       - name: Run elearning V0.1 content/assessment schema gate
         id: elearning-v01-content-assessment-schema-gate
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -1762,7 +1762,7 @@ jobs:
 
       - name: Run learning assignment results export real-DB gate
         id: elearning-assignment-results-export-realdb
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -1780,7 +1780,7 @@ jobs:
       # DATABASE_URL is required (bash :? and the suite throws).
       - name: Run elearning V0.1 media quota real-DB gate
         id: elearning-v01-media-quota-real-db
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -1797,7 +1797,7 @@ jobs:
       # Whole-file + DATABASE_URL :? so a missing DB cannot skip-green.
       - name: Run elearning V0.1 auth/tenant/RBAC gate
         id: elearning-v01-auth-tenant-rbac-gate
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           RBAC_BYPASS: 'false'
@@ -1813,7 +1813,7 @@ jobs:
       # Do not fold this into vitest.integration.config.ts (that setup caches trust).
       - name: Run tasks auth gate
         id: tasks-auth-gate
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           RBAC_BYPASS: 'false'
@@ -1831,7 +1831,7 @@ jobs:
       # RBAC_BYPASS and RBAC_TOKEN_TRUST false. Whole file; a missing database fails.
       - name: Run permission lifecycle real-DB gate
         id: permission-lifecycle-realdb
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           EXPECT_DB: '1'
@@ -1849,7 +1849,7 @@ jobs:
 
       - name: Run sealed-export S3 private-ingestion real-DB proof
         id: sealed-export-s3-real-db
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -1860,7 +1860,7 @@ jobs:
 
       - name: Run sealed-export S4 generation-kernel real-DB proof
         id: sealed-export-s4-real-db
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -1871,12 +1871,12 @@ jobs:
 
       - name: Install Chromium for owner YiDa real-DB acceptance
         id: stock-preparation-yida-owner-browser-install
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run permission browser real-DB gate
         id: permission-browser-realdb
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres:synthetic_ci_only@127.0.0.1:5433/permission_boundaries_synthetic
           EXPECT_DB: '1'
@@ -1896,7 +1896,7 @@ jobs:
 
       - name: Install hash-pinned Chromium candidate for owner YiDa acceptance
         id: stock-preparation-pinned-browser-install
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         shell: bash
         run: |
           set -euo pipefail
@@ -1933,7 +1933,7 @@ jobs:
       # skip/todo/pending (scripts/ops/vitest-zero-skip.mjs); vitest's exit code alone is not that proof.
       - name: Run external-system delete x pointer-write lock protocol real-DB proof
         id: external-system-delete-bind-lock-protocol-real-db
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           EXPECT_DB: '1'
@@ -1965,7 +1965,7 @@ jobs:
       # stays byte-identical.
       - name: Run synthetic integration preview real-DB proofs
         id: automation-synthetic-preview-real-db
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           EXPECT_DB: '1'
@@ -1982,7 +1982,7 @@ jobs:
       # are synthetic, never a customer request or an API response stub.
       - name: Run owner YiDa JWT HTTP and browser real-DB proof
         id: stock-preparation-yida-owner-real-db
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: |
           # Clean before the FIRST Node exec, not only before its children.
           # The launcher owns a fresh local PG and a loopback-only USER/NET/PID tree;
@@ -2045,7 +2045,7 @@ jobs:
             "$yida_node" scripts/ops/run-stock-preparation-yida-browser-ci.mjs --pg-bin "$yida_pg_bin" --browser-candidate upstream-1719529
 
       - name: Run required after-sales install integration
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -2061,7 +2061,7 @@ jobs:
       # sequential reasoning. Excluded from the no-DB default job (vitest.config.ts) so
       # describeIfDatabase cannot skip-green it, and wired here as a WHOLE FILE.
       - name: Run BPMN timer job write-and-claim safety
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -2081,7 +2081,7 @@ jobs:
       # Excluded from the no-DB default job (vitest.config.ts) so describeIfDatabase cannot
       # skip-green it, and wired here as a WHOLE FILE.
       - name: Run BPMN startProcess poller-disabled zero-residue
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -2098,7 +2098,7 @@ jobs:
       # wiring. --reporter=verbose prints every collected file and test name, so an empty collection shows
       # up in the log instead of reading as green.
       - name: Run real-app assembly guard (router isolation)
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -2117,7 +2117,7 @@ jobs:
       # shows in the log instead of reading as green. This suite has caught an app-level middleware
       # leak; keeping it out of CI is not an acceptable long-term state.
       - name: Run snapshot-protection E2E (GHSA-h8mf authz)
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -2137,7 +2137,7 @@ jobs:
         # comments.api.test.ts is intentionally NOT wired: 8 of its tests have a
         # pre-existing real-wire failure (CommentService.mapRowToComment drops
         # containerId/targetId/targetFieldId), tracked separately under its own opt-in.
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
@@ -2221,7 +2221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -2277,7 +2277,7 @@ jobs:
 
       # C5: these two API files use mock pools and do not require DATABASE_URL.
       - name: Run multitable mocked API integration (attachments + record/form)
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         run: |
           pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
             tests/integration/multitable-attachments.api.test.ts \
@@ -2357,7 +2357,7 @@ jobs:
       # DATABASE_URL is required (bash :? and each suite throws).
       - name: Run multitable real-DB integration (permission golden + view-aggregate + formula dry-run + read-path field mask + foreign-field taint mask + dashboard authz + realtime invalidation + automation retry provenance + cross-base governed automation writes + webhook outbound chain + AI shortcut run + AI ledger retention sweep + record-level version restore + rollup countall non-gating characterization + rollup filter condition fail-closed + rollup string/boolean reducers + dashboard non-numeric rollup rejection + dashboard-level filtering (narrow/AND/row-deny/no-side-channel) + record recycle-bin delete/restore + field type-retype revert schema-only scalar-gated + cross-base relation-agg authorized-reader read gate + dangling-link repair-on-read + sheet-delete cascade + oapi-4a per-base/sheet scope guard + oapi-4a REST token-create scope + mirror-read-only enumeration hardening + cross-base editable-mirror write-through op + cross-base mirror write-through Decision-F concurrency + personal-views slice-1 actor-scoped isolation + W1-2 permission-matrix B1 side-door goldens (Yjs bridge flush actor-tier/lock/row-deny/rule-deny, OAPI token write re-gate parity, base-write/sheet-write non-intersection) + W1-2 permission-matrix B2 oracle/no-leak goldens (G-5 row-level-read-deny zero-presence on export + history, G-4 OAPI token-vs-interactive read-mask parity across the 5 records:read routes) + W1-2 permission-matrix B3 management-surface 403 matrix (field/view CRUD, sheet-permission grant, sheet_config flag + conditional-rules, across A3/A4/A5/A6 actor tiers) + W1-2 permission-matrix B4 G-7 export⊆read differential (field-mask/row-deny/taint modifier combinations, same actor) + W1-1 formula freshness goldens (Yjs-bridge formula recompute GF1-GF4/GF9 + expression-change bulk recompute GF5-GF8/GF12) + W1-3 per-subject field-write gate goldens (Yjs bridge flush GW1-GW3 headline/positive-control/atomic-mixed, single-record PATCH GW4-GW6 mst_-token/session-JWT dual-caller + regression spot-check) + W3-5 batchId===null default (record-service.ts single-record self-referential batch_id vs record-write-service.ts bulk fresh-id control) + W1-2 permission-matrix B4 G-8 comments sheet-visibility gate (comments:read/write actor 403'd on a no-read sheet across list/summary/presence read + create write + no identifier/content leak) + LOCK-12 partial-success bulk PATCH shared-batch grouping + 4c-2 forward tombstone-capture flag-off/on/cap goldens (field-delete value+link+auto-number capture, record-delete inbound-only capture, R1 undelete rehydration + masking parity, retention keep-days sweep) + notification-center retention sweep (env-gated, batched, sheet-scoped survivors) + D-6 config-restore-execute metaFieldCache invalidation golden + F2 attachment-download read-gate row-deny/field-mask security regression guard + AI-fields S1 write-provenance/batch-grouping goldens + A6-3-3a automation branch-local-wait suspend/resume goldens + Phase C2 cross-base automation governed DELETE/LOCK goldens + C1 automation real-time fan-out goldens + duplicate/clone record route security goldens + T3-6 approval-record multitable projection goldens — six previously skip-green DB-gated specs now actually executing + D-1c §0.6 HISTORY_INCOMPLETE fail-closed precheck goldens G-HI-1..4 + D-1c W0 slice ① form-submit CREATE/EDIT public-form revision goldens, incl. zero-row concurrent-delete fail-closed + D-1c W0 slice ② plugin-SDK createRecord/patchRecord revision goldens, incl. genuine-lock-race concurrent-delete fail-closed + D-1c W0 slice ③ automation create_record/update_record revision goldens, incl. genuine-lock-race concurrent-delete fail-closed + D-1c W0 slice ④ approval resultWriteback revision goldens, incl. genuine-lock-race concurrent-delete fail-closed + D-1c W0 slice ⑤ (FINAL) attachment-delete cell-strip revision goldens, incl. zero-row concurrent-delete fail-closed + W0 tail field-undelete rehydration revision goldens (version-bump + emit-at-new-version, W0-1 contiguity/content-projection positive control, zero-row concurrent-delete fail-closed — un-pends the last OD-6 KNOWN_REVISION_GAPS entry) + W0-1 L4 all-writer canonical fence goldens (module fence-before-check/durable-block claim-reclaim-refuse/CHECK closed-set, per-fenced-family production-wiring refusal for REST create/patch/delete + bulk + plugin patch + plugin recoverable delete, partial-fence gap exposure for plugin create + auto-number backfill, flag-off parity, constructed TOCTOU race via pg_blocking_pids, exact-bigint synthetic-seq ordering) + W0-1 v3.7 L5 trust-checkpoint schema goldens (building→active state machine, partial-unique one-active guard + concurrent double-activation race, seq-based + display-T totally-ordered selection across the 2^53 boundary, floor-clamped retention prune, non-forgeable server-owned system_kind, P3-2 fail-closed strict-enablement precondition) + W0-1 L6-a sealed operation-endpoint ledger goldens (endpoint-last exact count/max validation, DEFERRABLE-FK write-events-but-never-seal fails at COMMIT, append-after-seal refusal, endpoint-before-events refusal, legacy-NULL exemption, exact-bigint 2^53 neighbours, G-BATCH-ENDPOINT bulk multi-row anchor + REST create/patch mint-under-fence wiring, G-MULTIOP one-commit-N-transactions batch↔operation decouple, §F2 UPDATE-immutability, §H1 DELETE-immutability + retention-only deletion, §H2 whole-operation atomic retention prune, §H3 fail-closed schema probe, flag-off parity))
         id: multitable-real-db-integration
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           METASHEET_REAL_DB_TEST_STEP: '1' # marks the real-DB allowlist step so a fail-not-skip sentinel can scope its throw here only
@@ -2671,7 +2671,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -2797,7 +2797,7 @@ jobs:
       # a transaction it rolls back.
       # DATABASE_URL is required (bash :? and each suite throws).
       - name: Verify directory connection disable barriers (synthetic real DB)
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           EXPECT_DB: '1'
@@ -2823,7 +2823,7 @@ jobs:
         # provenance input (the pinned executor is .github/workflows/stock-prep-powershell51.yml),
         # so run-list edits here need no pin recompute. Keeping both lanes would have run the same
         # seven files twice per PR for no additional coverage.
-        if: matrix.node-version == '20.x'
+        if: matrix.node-version == '24.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           # Arms this step's embedded anti-skip-green sentinels (module-top-level
@@ -3055,7 +3055,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -3186,8 +3186,8 @@ jobs:
         # id added #4612 gate4 round 4 (P3-4): a stable id lets the new
         # attendance-w4c2-ci-wiring.test.mjs guard locate this step without
         # title-prefix anchoring. Deliberately NO `if:` pin added here — this
-        # step already runs UNCONDITIONALLY on every matrix leg (only 20.x since 2026-10-07);
-        # copying the `if: matrix.node-version == '20.x'` pin from the
+        # step already runs UNCONDITIONALLY on every matrix leg (only 24.x since 2026-10-07);
+        # copying the `if: matrix.node-version == '24.x'` pin from the
         # approval/multitable siblings would NARROW coverage to one leg, a
         # real behaviour change this round does not make. The wiring guard's
         # own pin is loosened to match (see that file's comment).
@@ -3369,7 +3369,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -3517,7 +3517,7 @@ jobs:
             packages/core-backend/test-results/
 
   test:
-    # Keep the exact required context test (20.x), including merge-queue runs.
+    # Keep the exact required context test (24.x), including merge-queue runs.
     needs: [contracts, permissions, unit, core-backend, checkpoint, runtime-db, multitable-db, approval-db, attendance-db, attendance-plugin-db]
     if: always()
     runs-on: ubuntu-latest
@@ -3525,7 +3525,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20.x]
+        node-version: [24.x]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -3558,7 +3558,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20.x
+          node-version: 24.x
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -3678,7 +3678,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20.x
+          node-version: 24.x
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
