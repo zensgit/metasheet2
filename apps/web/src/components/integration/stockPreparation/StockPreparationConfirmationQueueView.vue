@@ -715,6 +715,7 @@ import { useWorkbenchDraft } from './workbenchDrafts'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import {
   STOCK_PREPARATION_DECISION_STATUSES,
@@ -1593,8 +1594,13 @@ async function exportMaterials(): Promise<void> {
   if (!projectNo.value) return
   exportEmptyNotice.value = false
   const requested = projectNo.value.trim()
-  const requestedSession = readAuthSessionSignature()
-  const sameSession = () => readAuthSessionSignature() === requestedSession
+  const exportSignature = () => {
+    const browserScope = readStockPrepBrowserScope()
+    if (browserScope === null) return null
+    return JSON.stringify([readAuthSessionSignature(), browserScope, props.scope])
+  }
+  const requestedSession = exportSignature()
+  const sameSession = () => requestedSession !== null && exportSignature() === requestedSession
   await run(async () => {
     const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo: projectNo.value }, () => {
       if (!sameSession()) throw new Error('session changed')

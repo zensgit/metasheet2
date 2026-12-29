@@ -947,6 +947,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { provideWorkbenchDrafts } from './workbenchDrafts'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPreparationProjectSyncPanel from './StockPreparationProjectSyncPanel.vue'
 import StockPreparationOperatorHome from './StockPreparationOperatorHome.vue'
@@ -2614,8 +2615,13 @@ async function exportMaterials(): Promise<void> {
   const projectNo = board.value?.projectNo
   if (!projectNo || board.value?.pullProgressUnread) return
   exportEmptyNotice.value = false
-  const requestedSession = boardSessionSignature()
-  const sameSession = () => boardSessionSignature() === requestedSession
+  const exportSignature = () => {
+    const browserScope = readStockPrepBrowserScope()
+    if (browserScope === null) return null
+    return JSON.stringify([boardSessionSignature(), browserScope, props.scope])
+  }
+  const requestedSession = exportSignature()
+  const sameSession = () => requestedSession !== null && exportSignature() === requestedSession
   // A DOWNLOAD, which the workbench's write vocabulary already covers correctly ("that did not
   // save" is wrong, but this table's export entries say what actually happened).
   await run(async () => {
