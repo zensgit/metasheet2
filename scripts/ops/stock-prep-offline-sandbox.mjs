@@ -108,8 +108,8 @@ async function seed(spec, dir) {
   })
   await withDb({ ...source, user: spec.reader, password }, async db => {
     const permissions = await db.query(`SELECT count(*)::int AS n FROM pg_tables
-      WHERE schemaname='public' AND has_table_privilege(quote_ident(tablename), 'SELECT')
-      AND NOT has_table_privilege(quote_ident(tablename), 'INSERT,UPDATE,DELETE,TRUNCATE')`)
+      WHERE schemaname='public' AND has_table_privilege(quote_ident(schemaname) || '.' || quote_ident(tablename), 'SELECT')
+      AND NOT has_table_privilege(quote_ident(schemaname) || '.' || quote_ident(tablename), 'INSERT,UPDATE,DELETE,TRUNCATE')`)
     check(permissions.rows[0].n === 7, 'SOURCE_GRANTS')
     const found = await db.query('SELECT 1 FROM dn_pdm_pathexattrinfo WHERE filecode=$1', [spec.projectNo])
     check(found.rowCount === 1, 'SOURCE_PROJECT')
@@ -220,6 +220,7 @@ async function project(db, ctx, spec, login, readOnly) {
   if (!readOnly) {
     ctx.target = { targetObjectId: objectId, humanExtensionFieldIds: [] }
     ctx.projectId = deriveTargetBinding(spec).projectId
+    stepOK(await bootstrap.runConfirmationQueueStep(ctx), 'PROJECT_CONFIRM')
     stepOK(await bootstrap.runAcceptanceDryRunStep(ctx), 'PROJECT_DRY')
     stepOK(await bootstrap.runAcceptanceApplyStep(ctx), 'PROJECT_APPLY')
     stepOK(await bootstrap.runAcceptanceIdempotentStep(ctx), 'PROJECT_REPLAY')
@@ -228,6 +229,61 @@ async function project(db, ctx, spec, login, readOnly) {
   const item = await request('GET', 'manager', 200)
   check(item.status === 'active' && item.sheetId === target.sheetId && item.rowCount === 9, 'PROJECT_STATE')
   await readback(db, spec, target)
+}
+
+function reviewedPair(data) {
+  const pair = data?.evidence?.plan?.duplicateExpandedKeyResolution
+  const [selection] = pair?.resolvedPolicies || []
+  if (data?.canApply === true && data.counts?.add === 9 && data.counts.manual_confirm === 0
+    && pair?.resolvedPolicy === 'keep_multiple_rows' && pair.resolvedGroupCount === 1 && pair.resolvedRowCount === 2
+    && pair.tableScopeResolvedGroupCount === 1 && pair.heldGroupCount === 0 && pair.heldRowCount === 0
+    && selection?.policy === 'keep_multiple_rows' && selection.discriminator === 'sortLine'
+    && selection.rowCount === 2 && selection.scope === 'table_scope') return selection.fingerprint
+}
+
+// The packaged bootstrap confirms the queue decision, while apply additionally
+// requires review of the recomputed plan. Accept only our exact synthetic pair.
+// Preserve the server's token check, and never accept a manual hold.
+export function rehearsalClient(spec, send = fetch) {
+  const endpoint = new URL(spec.api + '/integration/table-actions/' + actionId + '/')
+  let reviewed
+  return async (url, init) => {
+    const target = new URL(url)
+    check(target.origin === endpoint.origin, 'LOCAL_ONLY')
+    const request = { ...init, redirect: 'error' }
+    if (target.pathname === endpoint.pathname + 'apply') {
+      const body = JSON.parse(init.body)
+      const token = reviewed
+      reviewed = undefined
+      check(token && body.confirm?.dryRunToken === token && body.parameters?.projectNo === spec.projectNo, 'REVIEW_REQUIRED')
+      body.confirm.acceptDuplicateResolution = true
+      request.body = JSON.stringify(body)
+    }
+    const response = await send(url, request)
+    if (target.pathname === endpoint.pathname + 'dry-run') {
+      reviewed = undefined
+      if (!response.ok) return response
+      const preview = await response.clone().json()
+      const fingerprint = reviewedPair(preview.data)
+      if (!fingerprint || JSON.parse(init.body).parameters.projectNo !== spec.projectNo) return response
+      // A ledger confirmation is tied to the pre-write sheet. Pin the same, reviewed
+      // split to this sandbox table only, then get a fresh preview and a NEW token.
+      const policy = new URL('conflict-policies', endpoint)
+      policy.searchParams.set('projectNo', spec.projectNo)
+      const saved = await send(policy.href, {
+        ...request, method: 'PUT', body: JSON.stringify({
+          conflictType: 'duplicate_expanded_key', policies: [{ fingerprint, policy: 'keep_multiple_rows' }],
+        }),
+      })
+      check(saved.ok && (await saved.json()).ok === true, 'POLICY_SAVE')
+      const fresh = await send(url, request)
+      const { data } = await fresh.clone().json()
+      check(fresh.ok && reviewedPair(data) === fingerprint, 'POLICY_RECHECK')
+      reviewed = data.dryRunToken
+      return fresh
+    }
+    return response
+  }
 }
 
 async function business(command, spec, dir) {
@@ -242,7 +298,7 @@ async function business(command, spec, dir) {
   }
   const ctx = {
     env, config: bootstrap.readEnvConfig(env), report: {}, leakGuardValues: new Set(), mappedFieldIds: [],
-    fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }),
+    fetchImpl: rehearsalClient(spec),
   }
   await withDb(sourceConfig(process.env.DATABASE_URL), db => command === 'verify'
     ? verify(db, ctx, spec)

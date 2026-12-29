@@ -96,3 +96,43 @@ test('readback refuses loss, duplicates and unexpected project or mapped values'
   }
   assert.throws(() => validateRows(spec, ids, rows.slice(1)), /ROWS/)
 })
+
+test('only the reviewed synthetic pair may be applied with the exact, single-use preview token', async () => {
+  const { rehearsalClient } = await import('./stock-prep-offline-sandbox.mjs')
+  const spec = scenario({ OFFLINE_CASE: 'alpha' })
+  let writes = 0
+  const plan = { resolvedPolicy: 'keep_multiple_rows', resolvedGroupCount: 1, resolvedRowCount: 2,
+    heldGroupCount: 0, heldRowCount: 0, tableScopeResolvedGroupCount: 1, resolvedPolicies: [{
+      policy: 'keep_multiple_rows', scope: 'table_scope', discriminator: 'sortLine', rowCount: 2, fingerprint: 'synthetic',
+    }] }
+  const client = rehearsalClient(spec, async (url, init) => {
+    if (init.method === 'PUT') {
+      assert.equal(new URL(url).searchParams.get('projectNo'), spec.projectNo)
+      assert.equal(JSON.parse(init.body).policies[0].fingerprint, 'synthetic')
+      return Response.json({ ok: true })
+    }
+    if (url.endsWith('/apply')) {
+      assert.deepEqual(JSON.parse(init.body).confirm, { dryRunToken: 't', acceptDuplicateResolution: true })
+      writes++
+    }
+    return Response.json({ data: { canApply: true, dryRunToken: 't', counts: { add: 9, manual_confirm: 0 },
+      evidence: { plan: { duplicateExpandedKeyResolution: plan } } } })
+  })
+  const route = spec.api + '/integration/table-actions/plm.stock-preparation.pull-bom.v1/'
+  const send = (method, token = 't') => client(route + method, {
+    method: 'POST', body: JSON.stringify({ parameters: { projectNo: spec.projectNo }, confirm: { dryRunToken: token } }),
+  })
+  await assert.rejects(send('apply'), /REVIEW/)
+  await send('dry-run')
+  await assert.rejects(send('apply', 'other'), /REVIEW/)
+  await send('dry-run')
+  await send('apply')
+  await assert.rejects(send('apply'), /REVIEW/)
+  for (const key of ['resolvedGroupCount', 'heldRowCount', 'resolvedRowCount', 'heldGroupCount', 'tableScopeResolvedGroupCount']) {
+    plan[key]++
+    await send('dry-run')
+    await assert.rejects(send('apply'), /REVIEW/)
+    plan[key]--
+  }
+  assert.equal(writes, 1)
+})

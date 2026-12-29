@@ -9,6 +9,10 @@ on:
       - 'docker/nginx.conf'
       - 'docker-compose.app.offline.yml'
       - 'scripts/ops/stock-prep-offline-*'
+      - 'scripts/ops/stock-prep-acceptance-bootstrap.mjs'
+      - 'scripts/ops/stock-preparation-derive-target-binding.mjs'
+      - 'plugins/plugin-integration-core/fixtures/stock-preparation-synthetic-sql-source/**'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-*.cjs'
   merge_group:
   workflow_dispatch:
 
@@ -31,10 +35,10 @@ jobs:
         run: |
           set -euo pipefail
           docker compose version
-          shellcheck scripts/ops/stock-prep-offline-{build,context,images}.sh
-          node --test --test-reporter=tap scripts/ops/stock-prep-offline-{build,compose}.test.mjs | tee "$RUNNER_TEMP/stock-prep-offline.tap"
+          shellcheck -x scripts/ops/stock-prep-offline-*.sh
+          node --test --test-reporter=tap scripts/ops/stock-prep-offline-*.test.mjs | tee "$RUNNER_TEMP/stock-prep-offline.tap"
           awk '
             /^# pass / { pass = $3 }
             /^# (skipped|todo|cancelled) / { omitted += $3 }
-            END { exit !(pass >= 17 && omitted == 0) }
+            END { exit !(pass >= 31 && omitted == 0) }
           ' "$RUNNER_TEMP/stock-prep-offline.tap"
