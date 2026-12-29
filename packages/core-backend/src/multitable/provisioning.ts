@@ -307,7 +307,7 @@ export async function ensureLegacyBase(
     await query(
       `INSERT INTO meta_bases (id, name, icon, color, org_id, is_org_default)
        VALUES ($1, $2, $3, $4, $5, true)
-       ON CONFLICT (org_id) WHERE is_org_default DO NOTHING`,
+       ON CONFLICT (org_id) WHERE is_org_default AND deleted_at IS NULL DO NOTHING`,
       [`base_${randomUUID()}`, DEFAULT_BASE_NAME, 'table', '#1677ff', orgId],
     )
     // A separate statement can see the winner of a concurrent insertion under READ COMMITTED.

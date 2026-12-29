@@ -469,7 +469,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'integration_yida_target_settings | packages/core-backend/src/integration/yida-target-settings.ts | createYidaTargetSettings.execute | d28eea41': 'column:tenant_id',
   'meta_automation_date_reminder_fires | packages/core-backend/src/multitable/automation-service.ts | AutomationService.evaluateDateReminders | f002035b': 'parent:record_id',
   'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | 78e7610d': 'pending-column:MO-H16',
-  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 9603d64c': 'column:org_id',
+  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 8f7259ec': 'column:org_id',
   'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 9a1d9f98': 'column:org_id',
   'meta_bases | packages/core-backend/src/multitable/template-library.ts | installMultitableTemplate | a476f0dd': 'column:org_id',
   'meta_bases | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 266dc450': 'column:org_id',

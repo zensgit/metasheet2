@@ -345,7 +345,8 @@ import {
   loadSheetLiveness,
   type SheetLiveness,
 } from '../multitable/sheet-liveness'
-import { sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isSheetOutsideFence, sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
+import { LISTED_AFTER, LISTED_AT_COLUMN, LISTED_ORDER, firstReadable, positionParams } from '../multitable/readable-batches'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions, fieldVisibilityTriggerWouldFire } from '../multitable/authz-version-protocol'
 import {
   isTombstoneCaptureEnabled,
@@ -6650,7 +6651,8 @@ export async function requireRecordReadable(
   if (!access.userId) {
     return { status: 401, body: { error: 'Authentication required' } }
   }
-  if (!capabilities.canRead) {
+  // MO-H1: outside the organization fence there is no such sheet, so the liveness below answers and not the authority.
+  if (!capabilities.canRead && !isSheetOutsideFence(sheetLiveness)) {
     return {
       status: 403,
       body: { ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } },
@@ -10380,37 +10382,52 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const orgId = fenceOrgOf(access)
       const counts = req.query.includeRecordCounts === 'true'
       const list = async (query: QueryFn) => {
-        const result = await query(
-          `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
-             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name
-           FROM meta_bases
-           WHERE deleted_at IS NULL AND id !~ $1${orgId === undefined ? '' : ' AND org_id = $2'}
-           ORDER BY created_at ASC${orgId === undefined ? '\n           LIMIT 200' : ''}`,
-          orgId === undefined ? [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN] : [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, orgId],
-        )
-        const visibleSheetRows = filterVisibleSheetRows((
-          await query(
-            `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
+        const readableSheetRows: Array<{ id: string; denyEnabled: boolean; base_id: string | null }> = []
+        // Of these bases, the ones with a sheet the caller may read; its sheets are kept for the counts.
+        const withReadableSheets = async <T extends { id: string }>(baseRows: T[]): Promise<T[]> => {
+          const visibleSheetRows = filterVisibleSheetRows((
+            await query(
+              `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
                (to_jsonb(meta_sheets) ->> 'row_level_read_permissions_enabled')::boolean AS row_level_read_permissions_enabled
              FROM meta_sheets WHERE deleted_at IS NULL AND base_id = ANY($1::text[])`,
-            [result.rows.map((row: any) => row.id)],
+              [baseRows.map((row) => row.id)],
+            )
+          ).rows as any[])
+          const readable = await filterReadableSheetRowsForAccess(
+            query,
+            visibleSheetRows.map((row: any) => ({
+              id: String(row.id),
+              denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
+              base_id: typeof row.base_id === 'string' ? row.base_id : null,
+            })),
+            access,
           )
-        ).rows as any[])
-        const readableSheetRows = await filterReadableSheetRowsForAccess(
-          query,
-          visibleSheetRows.map((row: any) => ({
-            id: String(row.id),
-            denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
-            base_id: typeof row.base_id === 'string' ? row.base_id : null,
-          })),
-          access,
-        )
-        const readableBaseIds = new Set(
-          readableSheetRows
-            .map((row) => row.base_id)
-            .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
-        )
-        const page = result.rows.filter((row: any) => readableBaseIds.has(String(row.id))).slice(0, 200)
+          for (const row of readable) readableSheetRows.push(row)
+          const readableBaseIds = new Set(
+            readable
+              .map((row) => row.base_id)
+              .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
+          )
+          return baseRows.filter((row) => readableBaseIds.has(String(row.id)))
+        }
+        const page: any[] = orgId === undefined
+          ? await withReadableSheets((await query(
+            `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
+             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name
+           FROM meta_bases
+           WHERE deleted_at IS NULL AND id !~ $1
+           ORDER BY created_at ASC
+           LIMIT 200`,
+            [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
+          )).rows as any[])
+          : await firstReadable(200, async (after) => (await query(
+            `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
+             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name, ${LISTED_AT_COLUMN}
+           FROM meta_bases
+           WHERE deleted_at IS NULL AND id !~ $1 AND org_id = $2 AND ${LISTED_AFTER('$3', '$4')}
+           ${LISTED_ORDER}`,
+            [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, orgId, ...positionParams(after)],
+          )).rows as any[], withReadableSheets)
         const totals = new Map<string, number>()
         if (counts && readableSheetRows.length) {
           const pageIds = new Set(page.map((row: any) => String(row.id)))
@@ -10546,7 +10563,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           : null
         return { sheets, nextCursor }
       })
-      if (!data) return sendForbidden(res)
+      // Missing, deleted, inaccessible and foreign bases share one answer: the 404 of the fence in strict mode.
+      if (!data) return isMultiOrgStrict() ? sendSheetNotLive(res, 'absent') : sendForbidden(res)
       return res.json({ ok: true, data })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -10851,26 +10869,34 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // sheetIds **下推进 WHERE**,不能在 LIMIT 之后过滤:Base 里表多于 50 张时,按 created_at
       // 排在第 51 位的表会先被 LIMIT 截掉,事后再过滤等于把用户明确点名的那张表误判成「不存在」
       // (回 404)。收窄语义由 `base_id = $1` 保住:别的 Base / 别的租户的 sheetId 一张都匹配不到。
-      const sheetResult = await pool.query(
-        `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind
-         FROM meta_sheets
-         WHERE base_id = $1 AND deleted_at IS NULL
-           AND ($2::text[] IS NULL OR id = ANY($2::text[]))
-         ORDER BY created_at ASC
-         ${orgId === undefined ? 'LIMIT 50' : ''}`,
-        [baseId, requestedSheetIds],
-      )
-      const visibleSheetRows = filterVisibleSheetRows(((sheetResult as any).rows ?? []) as any[])
-      const readableSheetRows = (await filterReadableSheetRowsForAccess(
+      const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(
         pool.query.bind(pool),
-        visibleSheetRows.map((row: any) => ({
+        filterVisibleSheetRows(rows).map((row: any) => ({
           id: String(row.id),
           name: typeof row.name === 'string' ? row.name : '',
           description: typeof row.description === 'string' ? row.description : null,
         })),
         access,
         capabilities,
-      )).slice(0, 50)
+      )
+      const readableSheetRows = orgId === undefined
+        ? await readableOf(((await pool.query(
+          `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind
+         FROM meta_sheets
+         WHERE base_id = $1 AND deleted_at IS NULL
+           AND ($2::text[] IS NULL OR id = ANY($2::text[]))
+         ORDER BY created_at ASC
+         LIMIT 50`,
+          [baseId, requestedSheetIds],
+        )) as any).rows ?? [])
+        : await firstReadable(50, async (after) => (await pool.query(
+          `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind, ${LISTED_AT_COLUMN}
+         FROM meta_sheets
+         WHERE base_id = $1 AND deleted_at IS NULL
+           AND ($2::text[] IS NULL OR id = ANY($2::text[])) AND ${LISTED_AFTER('$3', '$4')}
+         ${LISTED_ORDER}`,
+          [baseId, requestedSheetIds, ...positionParams(after)],
+        )).rows as any[], readableOf)
       if (readableSheetRows.length === 0) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
       }
@@ -11396,16 +11422,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // sibling-list step runs the shared listing filter's own lookups.
       let addressedSheetResolution: Awaited<ReturnType<typeof resolveSheetCapabilitiesForAccess>> | null = null
       if (resolvedSheetId) {
-        if (!await isSheetInsideFence(pool.query.bind(pool), resolvedSheetId, access)) {
-          return baseCapabilities.canRead ? sendSheetNotLive(res, 'absent') : sendForbidden(res)
-        }
+        if (!await isSheetInsideFence(pool.query.bind(pool), resolvedSheetId, access)) return sendSheetNotLive(res, 'absent')
         addressedSheetResolution = await resolveSheetCapabilitiesForAccess(
           pool.query.bind(pool),
           resolvedSheetId,
           access,
         )
         const { sheetScope, sheetLiveness } = addressedSheetResolution
-        if (!canReadWithSheetGrant(baseCapabilities, sheetScope, access.isAdminRole)) return sendForbidden(res)
+        if (!canReadWithSheetGrant(baseCapabilities, sheetScope, access.isAdminRole)) return sendForbidden(res, { sheetLiveness })
         if (!addressedSheetResolution.capabilities.canRead) {
           return baseCapabilities.canRead ? sendSheetNotLive(res, 'absent') : sendForbidden(res)
         }
@@ -11890,19 +11914,24 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(401).json({ error: 'Authentication required' })
       }
       const orgId = fenceOrgOf(access)
-      const result = await pool.query(
-        `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
+      const columns = `id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
                 (to_jsonb(meta_sheets) ->> 'copied_from_kind') AS copied_from_kind,
-                (to_jsonb(meta_sheets) ->> 'copied_at') AS copied_at
-           FROM meta_sheets WHERE deleted_at IS NULL AND id !~ $1${orgId === undefined ? '' : ' AND base_id IN (SELECT id FROM meta_bases WHERE org_id = $2)'} ORDER BY created_at ASC${orgId === undefined ? ' LIMIT 200' : ''}`,
-        orgId === undefined ? [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN] : [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, orgId],
-      )
-      const readableSheetRows = await filterReadableSheetRowsForAccess(
-        pool.query.bind(pool),
-        filterVisibleSheetRows((result.rows ?? []) as any[]),
-        access,
-      )
-      const sheets = readableSheetRows.slice(0, 200).map((r: any) => ({
+                (to_jsonb(meta_sheets) ->> 'copied_at') AS copied_at`
+      const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(pool.query.bind(pool), filterVisibleSheetRows(rows), access)
+      const readableSheetRows = orgId === undefined
+        ? await readableOf(((await pool.query(
+          `SELECT ${columns}
+           FROM meta_sheets WHERE deleted_at IS NULL AND id !~ $1 ORDER BY created_at ASC LIMIT 200`,
+          [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
+        )) as any).rows ?? [])
+        : await firstReadable(200, async (after) => (await pool.query(
+          `SELECT ${columns}, ${LISTED_AT_COLUMN}
+           FROM meta_sheets WHERE deleted_at IS NULL AND id !~ $1 AND base_id IN (SELECT id FROM meta_bases WHERE org_id = $2)
+             AND ${LISTED_AFTER('$3', '$4')}
+           ${LISTED_ORDER}`,
+          [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, orgId, ...positionParams(after)],
+        )).rows as any[], readableOf)
+      const sheets = readableSheetRows.map((r: any) => ({
         id: String(r.id),
         baseId: typeof r.base_id === 'string' ? r.base_id : null,
         name: String(r.name),
@@ -11928,7 +11957,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res)
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const items = await listSheetPermissionEntries(pool.query.bind(pool), sheetId)
@@ -11956,7 +11985,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res)
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const items = await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, { q, limit })
@@ -12101,7 +12130,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canEditRecord) return sendForbidden(res)
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const fields = await loadFieldsForSheet(pool.query.bind(pool), sheetId)
@@ -12197,7 +12226,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness, stockPrepOverview } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res)
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // S3 fix round 1 (R1): the stock-preparation project overview keeps access management (so it can be
       // shared for READING — G2) but every grant on it is read-only: a level above read is refused here,
@@ -12347,7 +12376,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const r = await pool.query('SELECT row_level_read_permissions_enabled AS enabled FROM meta_sheets WHERE id = $1', [sheetId])
       return res.json({ ok: true, data: { enabled: (r.rows[0] as { enabled?: boolean } | undefined)?.enabled === true } })
@@ -12371,7 +12400,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res)
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       await pool.transaction(async ({ query }) => {
         // D-H1: sheet_config writer (row-level-read-deny). Fence-before-check, then the live column
@@ -12434,7 +12463,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const r = await pool.query('SELECT conditional_read_rules AS rules FROM meta_sheets WHERE id = $1', [sheetId])
       const raw = (r.rows[0] as { rules?: unknown } | undefined)?.rules
@@ -12468,7 +12497,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res)
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       await pool.transaction(async ({ query }) => {
         // D-H1: sheet_config writer (conditional-read rules). Fence-before-check, then the live
@@ -12533,7 +12562,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const sheetId = String((viewRow.rows[0] as any).sheet_id)
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      if (!capabilities.canManageViews) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // roles 表从 zzzz20260208100000_create_roles_table 起就只有 id/name/created_at/updated_at
@@ -12661,7 +12690,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       // Owner decision 2026-12-24: on a view that has grants, only a write/admin grantee (or a platform / sheet-access
       // administrator) edits them — a read grantee could otherwise hand itself write here.
-      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       if (subjectType === 'user') {
@@ -12758,7 +12787,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageFields) return sendForbidden(res)
+      if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // roles 表从 zzzz20260208100000_create_roles_table 起就只有 id/name/created_at/updated_at
@@ -12885,7 +12914,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageFields) return sendForbidden(res)
+      if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const fieldCheck = await pool.query('SELECT id FROM meta_fields WHERE id = $1 AND sheet_id = $2', [fieldId, sheetId])
@@ -13034,7 +13063,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res)
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const recordCheck = await pool.query('SELECT id FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
@@ -13280,7 +13309,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // #5807 — the People-sheet quantity bound applies HERE too, and not as a history nicety: this route
@@ -13360,7 +13389,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       if (!access.isAdminRole) {
@@ -14419,7 +14448,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canEditRecord) return sendForbidden(res) // D5: gate the preview on the RESTORE capability
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness }) // D5: gate the preview on the RESTORE capability
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       if (!access.isAdminRole && (await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId))) {
         const denied = await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
@@ -14503,7 +14532,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canEditRecord) return sendForbidden(res) // D5: gate on the RESTORE capability
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness }) // D5: gate on the RESTORE capability
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const previewCtx = await buildRecordPatchContext(req, pool.query.bind(pool), sheetId, access, capabilities)
       if (!previewCtx) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Sheet not found: ${sheetId}` } })
@@ -14618,7 +14647,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canEditRecord) return sendForbidden(res)
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // Live record only — undelete (resurrect + meta_links rebuild) is Slice 2.
@@ -14834,7 +14863,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const { access, capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canEditRecord) return sendForbidden(res)
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const currentRes = await pool.query('SELECT id, version, data FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
@@ -14986,7 +15015,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const { access, capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canEditRecord) return sendForbidden(res) // D5: gate on the RESTORE capability
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness }) // D5: gate on the RESTORE capability
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const patchContext = await buildRecordPatchContext(req, pool.query.bind(pool), sheetId, access, capabilities)
       if (!patchContext) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Sheet not found: ${sheetId}` } })
@@ -15183,6 +15212,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // even destructured, so nothing here can accidentally begin refusing on it out of order.
       const { access, capabilities } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
+      // MO-H1: the organization fence, not the liveness below: a sheet of another organization is no sheet at all.
+      if (isMultiOrgStrict() && !await isSheetInsideFence(pool.query.bind(pool), sheetId, access)) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: SHEET_NOT_FOUND_MESSAGE } })
+      }
       // D2 floor: provisioning the trust anchor for destructive recovery is a sheet-admin capability, the
       // same floor as revert/reset themselves — a plain writer must not move the sheet's trust floor.
       if (!capabilities.canManageSheetAccess) return sendForbidden(res)
@@ -15408,6 +15441,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const query = database.query as TrustCheckpointQueryFn
     const { access, capabilities } = await resolveRecoverySheetAuthority(req, query, sheetId)
     if (!access.userId) return { ok: false, status: 401, code: 'UNAUTHENTICATED' }
+    if (isMultiOrgStrict() && !await isSheetInsideFence(query, sheetId, access)) return { ok: false, status: 404, code: 'NOT_FOUND' }
     if (!capabilities.canManageSheetAccess) return { ok: false, status: 403, code: 'FORBIDDEN' }
 
     const orgId = fenceOrgOf(access)
@@ -15636,7 +15670,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res) // D2: sheet-admin floor, above plain record-write
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness }) // D2: sheet-admin floor, above plain record-write
       // A non-system-admin who can manage some sheets must not use 404 vs 403 to probe whether another sheet
       // exists. Only a system admin may receive an explicit missing-sheet result; everyone else gets the same
       // values-free 403 as an existing sheet they cannot read in full.
@@ -15776,7 +15810,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
-      if (!capabilities.canManageSheetAccess) return sendForbidden(res) // D2
+      if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness }) // D2
       // Match preview's existence-hiding contract before token verification. A non-system-admin must not
       // distinguish an unknown sheet from an existing sheet they cannot read in full by observing 409 vs 403
       // — nor, since soft delete, a DELETED one. Liveness is checked here (after the authority gate, unlike
@@ -16217,7 +16251,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // HTTP response is emitted ONLY after pool.transaction resolves (post-COMMIT): the callback
       // returns a typed outcome and must not touch res — otherwise a COMMIT failure can leave a
       // success body already written (headersSent) while persistence rolls back.
-      if (isMultiOrgStrict() && !await isSheetInsideFence(pool.query.bind(pool), sheetId, requestAccess)) return sendForbidden(res)
+      if (isMultiOrgStrict() && !await isSheetInsideFence(pool.query.bind(pool), sheetId, requestAccess)) return sendSheetNotLive(res, 'absent')
       const { acquireRecordLinkRowAuthLockOnQuery } = await import(
         '../services/approval-record-link-row-auth-lock'
       )
@@ -16353,7 +16387,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       // Same post-COMMIT response contract as PUT: callback returns a typed outcome / throws;
       // never touches res. Canonical row-auth advisory + txn-local auth stay inside the txn.
-      if (isMultiOrgStrict() && !await isSheetInsideFence(pool.query.bind(pool), sheetId, requestAccess)) return sendForbidden(res)
+      if (isMultiOrgStrict() && !await isSheetInsideFence(pool.query.bind(pool), sheetId, requestAccess)) return sendSheetNotLive(res, 'absent')
       const { acquireRecordLinkRowAuthLockOnQuery } = await import(
         '../services/approval-record-link-row-auth-lock'
       )
@@ -16436,7 +16470,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const result = await pool.query(
@@ -16498,7 +16532,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageFields) return sendForbidden(res)
+      if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       let replayed = false
       await pool.transaction(async ({ query }) => {
@@ -16706,7 +16740,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // #5807 — the dashboard is `view-aggregate`'s twin: a group-by widget over the People system
       // sheet's `Name` column IS the roster, one bucket per person, and a clamped bucket list is a wrong
@@ -16810,7 +16844,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), parsed.data.sheetId)
       if (!await isSheetInsideFence(pool.query.bind(pool), parsed.data.sheetId, access)) return sendSheetNotLive(res, 'absent')
-      if (!capabilities.canManageFields) return sendForbidden(res)
+      if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // #5839: the sheet ROW is read only AFTER authority and liveness. It used to be the FIRST statement
       // here and answered 404 with the requested id pasted back, so a caller this handler then refused
@@ -16874,7 +16908,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, peopleSheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // F5 (#2106 §3 F5): gate the people sheet's default display field by its own layer-2 ∧ layer-3 allowed set.
@@ -16938,7 +16972,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (existing.rows.length === 0 || (isMultiOrgStrict() && !await requestIncludesSheet(req, pool.query.bind(pool), existing.rows[0].sheet_id))) throw new NotFoundError(`Field not found: ${fieldId}`)
       const preflightSheetId = String((existing.rows[0] as any).sheet_id ?? '')
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), preflightSheetId)
-      if (!capabilities.canManageFields) return sendForbidden(res)
+      if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       let sheetId = ''
       // W1-1 (design-lock 2026-07-05 §3 LOCK-B, B2/B3): set INSIDE the transaction when this PATCH
@@ -17756,7 +17790,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (existing.rows.length === 0 || (isMultiOrgStrict() && !await requestIncludesSheet(req, pool.query.bind(pool), existing.rows[0].sheet_id))) throw new NotFoundError(`Field not found: ${fieldId}`)
       const sheetId = String((existing.rows[0] as any).sheet_id ?? '')
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageFields) return sendForbidden(res)
+      if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // MANAGED-TABLE GUARD (field-level twin of the DELETE /sheets refusal below; same registry row,
       // same ordering: after the authority gate so an unauthorised actor never learns the table is
@@ -17845,7 +17879,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       let result = await pool.query(
@@ -17966,7 +18000,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      if (!capabilities.canManageViews) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       if (parsed.data.filterInfo !== undefined && filterInfoExceedsMaxDepth(parsed.data.filterInfo, 0)) {
@@ -18084,7 +18118,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const sheetId = String((current.rows[0] as any).sheet_id)
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       // Owner decision 2026-12-24: a read grant on the view does not change its shared settings (canConfigureSharedView).
-      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // #2068 re-save guard: the writer's allowed-field set, as it was when the request was accepted. A field that
       // becomes visible while the save waits below must not turn a redacted (value-less) condition into an erased one.
@@ -18234,7 +18268,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const view: UniverMetaViewConfig = {
@@ -18301,9 +18335,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res, { sheetLiveness })
       // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
-      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -18511,9 +18545,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res, { sheetLiveness })
       // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
-      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -18641,7 +18675,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       if (q.length < FORM_SHARE_CANDIDATES_MIN_QUERY_LENGTH) {
@@ -18706,7 +18740,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const sheetId = String(row.sheet_id ?? '')
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       // Owner decision 2026-12-24: same per-view rule as PATCH /views/:viewId (a write grant is enough, as before).
-      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       await pool.transaction(async ({ query }) => {
         // D-H1: view delete is a config/view source deleter. Fence-before-check, then dropViewCascade.
@@ -18769,7 +18803,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), view.sheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (!access.userId) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -18805,7 +18839,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), view.sheetId)
       // Presentation-only overlay of a view the actor can already READ (§1-A); this is not a
       // write to shared config/permissions, so the gate is read access, not canManageViews.
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (!access.userId) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -18843,7 +18877,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), view.sheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (!access.userId) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -18915,7 +18949,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // existence or liveness answer. Only an actor who WOULD have been allowed through sees the
       // 404. The `loadSheetRow` below is then a TOCTOU backstop, not the existence gate.
       const { access, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!hasSheetLifecycleAuthority(access, sheetScope)) return sendForbidden(res, SHEET_DELETE_FORBIDDEN_MESSAGE)
+      if (!hasSheetLifecycleAuthority(access, sheetScope)) return sendForbidden(res, { message: SHEET_DELETE_FORBIDDEN_MESSAGE, sheetLiveness })
       if (isMultiOrgStrict() && sheetLiveness === 'absent') return sendSheetNotLive(res, sheetLiveness)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // MANAGED-SHEET GUARD (after the authority gate, so an unauthorised actor never learns that a
@@ -18986,7 +19020,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // (hasSheetLifecycleAuthority), and it can only ever clear `deleted_at` — never read or write
       // the sheet's records. Every other sheet-addressed path refuses; see sheet-liveness.ts.
       const { access, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!hasSheetLifecycleAuthority(access, sheetScope)) return sendForbidden(res, SHEET_DELETE_FORBIDDEN_MESSAGE)
+      if (!hasSheetLifecycleAuthority(access, sheetScope)) return sendForbidden(res, { message: SHEET_DELETE_FORBIDDEN_MESSAGE, sheetLiveness })
       const absent = isMultiOrgStrict() && sheetLiveness === 'absent'
       if (absent || !row || row.deleted_at === null || typeof row.deleted_at === 'undefined') {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `No deleted sheet to restore: ${sheetId}` } })
@@ -19072,7 +19106,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // existence or liveness answer. Only an actor who WOULD have been allowed through sees the
       // 404. The `loadSheetRow` below is then a TOCTOU backstop, not the existence gate.
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageFields) return sendForbidden(res, DISPLAY_RENAME_FORBIDDEN_MESSAGE)
+      if (!capabilities.canManageFields) return sendForbidden(res, { message: DISPLAY_RENAME_FORBIDDEN_MESSAGE, sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const sheet = await loadSheetRow(pool.query.bind(pool), sheetId)
       if (!sheet) return sendSheetNotLive(res, 'absent')
@@ -19307,7 +19341,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (!access.userId) {
           return res.status(401).json({ error: 'Authentication required' })
         }
-        if (!capabilities.canCreateRecord) return sendForbidden(res)
+        if (!capabilities.canCreateRecord) return sendForbidden(res, { sheetLiveness })
         if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
         const xlsx = await loadXlsxModule()
@@ -19448,7 +19482,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       // 备料分批拉取第一期 step 3 (multitable/sheet-grid-export-closure.ts): the resolver already turned
       // `canExport` off on a sheet stamped closed for generic grid export (xlsx AND csv — the format branch is far
       // below). A READER of such a sheet is told why (values-free, fixed copy); a non-reader got the plain 403 one
@@ -19457,7 +19491,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // sheet gets the same values-free SHEET_DELETED / NOT_FOUND any reader gets, not the closure 403; the closure
       // refusal is reserved for a live sheet. The caller already passed canRead, so no existence oracle opens.
       if (!capabilities.canExport) {
-        if (!gridExportClosed) return sendForbidden(res)
+        if (!gridExportClosed) return sendForbidden(res, { sheetLiveness })
         if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
         return res.status(403).json(GRID_EXPORT_CLOSED_REFUSAL)
       }
@@ -19860,7 +19894,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // #5807 — an aggregate over the People system sheet cannot be truncated without lying (a clamped
       // COUNT/SUM is a wrong number, and this route hard-fails rather than truncate by design), and its
@@ -20154,7 +20188,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       } else {
         const { capabilities: sheetCapabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
         capabilities = sheetCapabilities
-        if (!capabilities.canManageFields) return sendForbidden(res)
+        if (!capabilities.canManageFields) return sendForbidden(res, { sheetLiveness })
         if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       }
 
@@ -20293,7 +20327,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       if (seed && fenceOrgOf(access) === null) return refuseWithoutSessionOrg(res)
       if (seed && isMultiOrgStrict() && sheetLiveness === 'absent') return sendSheetNotLive(res, 'absent')
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       // SEED PATH: `?seed=true` MATERIALIZES the sheet on first touch, so an ABSENT sheet is this
       // route's normal input, not an error — the TOCTOU goldens require 200 (created at the legacy base)
       // for a clean id and 400 VALIDATION_ERROR for one that would retroactively cross an existing link,
@@ -21075,7 +21109,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId && !publicAccessAllowed) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!effectivePublicAccessAllowed && !capabilities.canRead) return sendForbidden(res)
+      if (!effectivePublicAccessAllowed && !capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       // AUTHZ-FIRST: liveness is checked only AFTER this route has decided the caller may see the
       // sheet at all (public-token access OR canRead). An anonymous caller with no valid token must
       // get the ordinary refusal, never a 404 telling them the sheet was deleted.
@@ -21315,7 +21349,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
       const canWriteFormRecord = parsed.data.recordId ? effectiveCapabilities.canEditRecord : effectiveCapabilities.canCreateRecord
-      if (!canWriteFormRecord) return sendForbidden(res)
+      if (!canWriteFormRecord) return sendForbidden(res, { sheetLiveness })
       // AUTHZ-FIRST: liveness is checked only AFTER this route has decided the caller may see the
       // sheet at all (public-token access OR canRead). An anonymous caller with no valid token must
       // get the ordinary refusal, never a 404 telling them the sheet was deleted.
@@ -22031,7 +22065,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canEditRecord) return sendForbidden(res)
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // #5839 B5: the SHEET ROW probe MOVED here, below the 401/403/liveness triple. It used to run
@@ -22298,7 +22332,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // #5807 — People system sheet quantity bound, resolved after the 401/403/404 (no oracle). This
@@ -22643,7 +22677,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // #5807 — People system sheet quantity bound (after the 401/403/404, no oracle). This route is the
@@ -22765,7 +22799,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Target sheet not found: ${linkConfig.foreignSheetId}` } })
       }
       const { access: foreignAccess, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), linkConfig.foreignSheetId)
-      if (!capabilities.canRead) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // #5807 — the bound follows the FOREIGN sheet (the one being enumerated), not the source sheet: the
       // legacy person field is a link INTO the People sheet, so this picker is one of its readers. The
@@ -22897,13 +22931,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return false
     }
 
-    const { access, capabilities } = await resolveSheetReadableCapabilities(req, query, metadata.sheetId)
+    const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, metadata.sheetId)
     if (!access.userId) {
       res.status(401).json({ error: 'Authentication required' })
       return false
     }
     if (!capabilities.canRead) {
-      sendForbidden(res)
+      sendForbidden(res, { sheetLiveness })
       return false
     }
 
@@ -22996,7 +23030,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           //     reachable only in the race between the deleted probe and the resolver; with the probe
           //     gone it would have become the ordinary soft-delete answer.
           const { access, capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-          if (!capabilities.canEditRecord) return sendForbidden(res)
+          if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
           if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
           if (fieldId) {
@@ -23748,7 +23782,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canCreateRecord) return sendForbidden(res)
+      if (!capabilities.canCreateRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const record = await createManualSupplementRow(req, pool, {
         sheetId,
@@ -23801,8 +23835,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canRead) return sendForbidden(res)
-      if (!capabilities.canCreateRecord && !capabilities.canEditRecord) return sendForbidden(res)
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
+      if (!capabilities.canCreateRecord && !capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const actor = access.userId
 
@@ -24425,7 +24459,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(401).json({ error: 'Authentication required' })
       }
       if (isMultiOrgStrict() && !await isSheetInsideFence(pool.query.bind(pool), sheetId, access)) {
-        return sendForbidden(res, 'Insufficient permissions to view deleted records')
+        return sendSheetNotLive(res, 'absent')
       }
       const recordService = new RecordService(pool, eventBus)
       // 2b-S2 LOCK-4: compute the SHEET-WIDE trash deny set BEFORE listing, so listDeletedRecords excludes
@@ -25033,7 +25067,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
       }
-      if (!capabilities.canEditRecord) return sendForbidden(res)
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       // F3 (#2106 §3 F3) echo-mask composition + write-gate guard map — extracted to
@@ -25237,7 +25271,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (!capabilities.canManageAutomation) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const automationService = getAutomationServiceInstance()
       if (!automationService) {
@@ -25265,7 +25299,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const access = await resolveRequestAccess(req)
       if (!access.userId) return res.status(401).json({ error: 'Authentication required' })
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (!capabilities.canManageAutomation) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const automationService = getAutomationServiceInstance()
       if (!automationService) {
@@ -25310,7 +25344,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const access = await resolveRequestAccess(req)
       if (!access.userId) return res.status(401).json({ error: 'Authentication required' })
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (!capabilities.canManageAutomation) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const automationService = getAutomationServiceInstance()
       if (!automationService) {
@@ -25390,7 +25424,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (!capabilities.canManageAutomation) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const automationService = getAutomationServiceInstance()
       if (!automationService) {
@@ -25421,7 +25455,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (!capabilities.canManageAutomation) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const automationService = getAutomationServiceInstance()
       if (!automationService) {
@@ -25461,7 +25495,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (!capabilities.canManageAutomation) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const automationService = getAutomationServiceInstance()
       if (!automationService) {

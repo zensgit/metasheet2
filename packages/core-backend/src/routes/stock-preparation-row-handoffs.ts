@@ -5,6 +5,7 @@ import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
 import { canEditWhileLocked, lockableFromRow, type LockGuardRow } from '../multitable/record-lock'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
+import { isSheetOutsideFence } from '../multitable/sheet-refusals'
 import {
   ensureRecordWriteAllowed,
   loadDeniedRecordIds,
@@ -130,7 +131,7 @@ async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'f
   const sheet = req.params.sheetId
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
-  if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
+  if (!auth.capabilities.canRead && !isSheetOutsideFence(auth.sheetLiveness)) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
   if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
   const project = await governedScope(sheet, q, auth, auth.access.userId, mode)
   if (purpose === 'handoff' && project && !project.canReadHandoffs) denied()
@@ -650,7 +651,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       const sheet = req.params.sheetId
       const auth = await resolveSheetReadableCapabilities(req, q, sheet)
       if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
-      if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
+      if (!auth.capabilities.canRead && !isSheetOutsideFence(auth.sheetLiveness)) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
       if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
       res.locals.stockPrepHandoffScope = await governedScope(sheet, q, auth, auth.access.userId)
       next()

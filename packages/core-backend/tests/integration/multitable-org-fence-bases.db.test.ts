@@ -117,9 +117,10 @@ suite('Multitable bases in strict mode', () => {
     const before = await versions()
     for (const actor of outsiders) {
       const put = await call(actor, 'PUT', path, { subjectType: 'user', subjectId: fx.users.bMember, accessLevel: 'read' })
-      expect.soft(put.status).toBe(403)
+      expect.soft([put.status, put.code]).toEqual([404, 'NOT_FOUND'])
       expect.soft(await versions()).toEqual(before)
-      expect.soft((await call(actor, 'DELETE', path + '/' + randomUUID())).status).toBe(403)
+      const drop = await call(actor, 'DELETE', path + '/' + randomUUID())
+      expect.soft([drop.status, drop.code]).toEqual([404, 'NOT_FOUND'])
       expect.soft(await versions()).toEqual(before)
     }
     const own = await call('aAdmin', 'PUT', path, { subjectType: 'user', subjectId: fx.users.aMember, accessLevel: 'read' })
@@ -396,6 +397,21 @@ suite('Multitable bases in strict mode', () => {
     expect((await fx.db.query('SELECT id FROM meta_bases WHERE is_org_default AND org_id = $1', [fx.orgs.b])).rows).toEqual([{ id }])
   })
 
+  it('starts a new default for the next sheet when the default base was deleted', async () => {
+    const live = 'SELECT id FROM meta_bases WHERE org_id = $1 AND is_org_default AND deleted_at IS NULL'
+    const first = await call('bMember', 'POST', '/sheets', { name: 'before' })
+    expect(first.status, first.text).toBe(200)
+    const deleted = first.data.data.sheet.baseId
+    expect((await fx.db.query(live, [fx.orgs.b])).rows).toEqual([{ id: deleted }])
+    await fx.db.query('UPDATE meta_bases SET deleted_at = now() WHERE id = $1', [deleted])
+    const results = await Promise.all(outsiders.map(actor => call(actor, 'POST', '/sheets', { name: `after ${actor}` })))
+    for (const reply of results) expect(reply.status, reply.text).toBe(200)
+    const [id, ...others] = results.map(reply => reply.data.data.sheet.baseId)
+    expect(id).not.toBe(deleted)
+    expect(others).toEqual(others.map(() => id))
+    expect((await fx.db.query(live, [fx.orgs.b])).rows).toEqual([{ id }])
+  })
+
   it.each(outsiders)('%s cannot rename or add to another base', async (actor) => {
     const name = 'changed'
     const rename = await call(actor, 'PATCH', '/bases/' + base, { name })
@@ -448,7 +464,8 @@ suite('Multitable bases in strict mode', () => {
         const missing = await call(actor, 'GET', '/sheets/missing/trash')
         const foreign = await call(actor, 'GET', '/sheets/' + sheet + '/trash')
         expect([foreign.status, foreign.data]).toEqual([missing.status, missing.data])
-        expect(missing.status).toBe(403)
+        // The gate turns a session without an organization away before the route is reached.
+        expect([missing.status, missing.code]).toEqual(actor === 'noOrg' ? [403, 'SESSION_ORG_REQUIRED'] : [404, 'NOT_FOUND'])
       }
       expect(policy).not.toHaveBeenCalled()
       expect((await call('aMember', 'GET', '/sheets/' + sheet + '/trash')).status).toBe(200)
@@ -923,11 +940,39 @@ suite('Multitable bases in strict mode', () => {
     }
   })
 
+  it('reads on from batch to batch without losing or repeating a sheet, and no further than it has to', async () => {
+    // Hidden sheets a microsecond apart, three to a moment, with a readable one on both sides of every batch's end and one without a time.
+    const baseId = fx.objects.b.ids.base!
+    const visible = [1, 200, 201, 400, 401, 450]
+    await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, created_at, system_kind)
+      SELECT 'batch-' || lpad(n::text, 4, '0'), $1, 'Batch', '2001-01-01 00:00:00+00'::timestamptz + ((n + 2) / 3) * interval '1 microsecond',
+        CASE WHEN n = ANY($2::int[]) THEN NULL ELSE 'people_directory' END FROM generate_series(1, 450) n`, [baseId, visible])
+    await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, created_at) VALUES ('batch-timeless', $1, 'Batch', NULL)`, [baseId])
+    const expected = [...visible.map(n => 'batch-' + String(n).padStart(4, '0')), 'batch-timeless']
+    try {
+      const { poolManager } = await import('../../src/integration/db/connection-pool')
+      const asked = vi.spyOn(poolManager.get(), 'query')
+      const batches = () => asked.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('AS listed_at')).length
+      for (const actor of outsiders) {
+        const listed = await call(actor, 'GET', '/sheets')
+        const ids = listed.data.data.sheets.map((row: { id: string }) => row.id).filter((id: string) => id.startsWith('batch-'))
+        expect(ids).toEqual(expected)
+      }
+      asked.mockClear()
+      // Every sheet of this organization can be read, and one batch fills the list.
+      expect((await call('aAdmin', 'GET', '/sheets')).data.data.sheets).toHaveLength(200)
+      expect(batches()).toBe(1)
+      asked.mockRestore()
+    } finally {
+      await fx.db.query(`DELETE FROM meta_sheets WHERE id LIKE 'batch-%'`)
+    }
+  })
+
   it('filters system sheets before limiting template capture to fifty sheets', async () => {
     const baseId = fx.objects.b.ids.base!
     await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, created_at, system_kind)
       SELECT 'hidden-' || n, $1, 'Hidden', now() - interval '1 day', 'people_directory'
-      FROM generate_series(1,50) n`, [baseId])
+      FROM generate_series(1,250) n`, [baseId])
     const saved = await call('bMember', 'POST', '/templates', { baseId })
     expect(saved.status, saved.text).toBe(201)
     expect(saved.text).toContain(fx.objects.b.marker)

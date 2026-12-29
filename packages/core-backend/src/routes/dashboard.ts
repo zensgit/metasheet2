@@ -53,7 +53,7 @@ import type { ResolvedRequestAccess } from '../multitable/access'
 // refusal keeps ITS OWN 403 body (see requireSheetRead), so the shared `refuseBoundedSheetBulkRead`
 // (which sends univer-meta's body) is deliberately not used here.
 import { resolvePeopleSheetReadBound } from '../multitable/people-sheet-read-bound'
-import { sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isSheetOutsideFence, sendSheetNotLive } from '../multitable/sheet-refusals'
 
 const dashboardService = new DashboardService()
 const CHART_TYPES = new Set<ChartType>(['bar', 'line', 'pie', 'number', 'table', 'area', 'funnel', 'gauge', 'scatter'])
@@ -171,7 +171,8 @@ async function requireSheetRead(
     return null
   }
   if (!capabilities.canRead) {
-    sendForbidden(res)
+    if (isSheetOutsideFence(sheetLiveness)) sendSheetNotLive(res, sheetLiveness)
+    else sendForbidden(res)
     return null
   }
   if (sheetLiveness !== 'live') {
@@ -198,7 +199,8 @@ async function requireSheetManageViews(
     return null
   }
   if (!capabilities.canManageViews) {
-    sendForbidden(res)
+    if (isSheetOutsideFence(sheetLiveness)) sendSheetNotLive(res, sheetLiveness)
+    else sendForbidden(res)
     return null
   }
   if (sheetLiveness !== 'live') {

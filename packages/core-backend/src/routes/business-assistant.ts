@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
 import { createRateLimiter } from '../middleware/rate-limiter'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
 import { resolveRequestAccess } from '../multitable/access'
@@ -12,7 +14,7 @@ import { parseSuggestedTable, tableStructureSchema } from '../multitable/busines
 import { recordConfigRevision } from '../multitable/config-revision-recorder'
 import { resolveSheetReadableCapabilities, type QueryFn } from '../multitable/permission-service'
 import { stockPreparationIntentPrompt, stockPreparationIntents } from '../multitable/stock-preparation-intent'
-import { sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isSheetOutsideFence, sendSheetNotLive } from '../multitable/sheet-refusals'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
 import { lockRecordLinkActorAuthorityRowsOnQuery } from '../services/approval-record-link-txn-auth'
 import { runShortcutCore, type PoolLike, type ShortcutRequestContext } from '../services/ai-bulk-shared'
@@ -141,7 +143,8 @@ function handleFailure(res: Response, e: unknown) {
 async function sheetPolicy(req: Request, query: QueryFn, res: Response | null, manage = false) {
   const sheetId = req.params.sheetId
   const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, sheetId)
-  if (!capabilities.canRead || (manage && !capabilities.canManageSheetAccess)) throw new PolicyRefused('FORBIDDEN')
+  const outside = isSheetOutsideFence(sheetLiveness)
+  if (!outside && (!capabilities.canRead || (manage && !capabilities.canManageSheetAccess))) throw new PolicyRefused('FORBIDDEN')
   if (sheetLiveness !== 'live') {
     if (!res) throw new SheetNotLiveError(sheetId, sheetLiveness)
     sendSheetNotLive(res, sheetLiveness)
@@ -429,6 +432,9 @@ export function createBusinessAssistantRoutes(): Router {
       if (session.userId !== actor.userId || session.authenticatedTenantId !== actor.tenantId) throw new PolicyRefused()
       const snapshot = () => pool.transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY')
+        if (isMultiOrgStrict() && !await isSheetInsideFence(query, source.sheetId, session)) {
+          throw new SheetNotLiveError(source.sheetId, 'absent')
+        }
         if (!await assistantSessionAuthorityCurrent(query, session) ||
             await readBusinessAssistantMode(query, source.sheetId) !== 'inherit') throw new PolicyRefused()
         return buildQianPurchaseAnalysis(query, session, input.data)

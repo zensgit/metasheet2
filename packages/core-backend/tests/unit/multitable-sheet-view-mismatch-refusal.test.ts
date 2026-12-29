@@ -697,7 +697,7 @@ const WRAPPED_CALL = 'await orRefuseSheetViewMismatch(res, resolveMetaSheetId('
 const CONTEXT_PRE_GATE_CALL = 'const resolved = await resolveMetaSheetId(pool as unknown as { query: QueryFn }, {'
 
 /** The #5936 gate the call above must stay in front of, and the pairing check must stay behind. */
-const CONTEXT_AUTHORITY_GATE = 'if (!canReadWithSheetGrant(baseCapabilities, sheetScope, access.isAdminRole)) return sendForbidden(res)'
+const CONTEXT_AUTHORITY_GATE = 'if (!canReadWithSheetGrant(baseCapabilities, sheetScope, access.isAdminRole)) return sendForbidden(res, { sheetLiveness })'
 
 /**
  * The ONLY other lines allowed to name the resolver, each with the reason it is not a route caller.

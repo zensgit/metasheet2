@@ -19,6 +19,7 @@
  * （栅栏之后、从数据库重新解析的能力）用的是同一个函数——两处不可能各有各的口径。
  */
 import type { SheetLiveness } from './sheet-liveness'
+import { isSheetOutsideFence } from './sheet-refusals'
 
 /** 判定只读这两个能力位；传整个 capabilities 对象即可。 */
 export interface FieldRetypeConvertGateCapabilities {
@@ -46,7 +47,8 @@ export async function judgeFieldRetypeConvertGates(input: {
   hasFullTableReadAccess: () => Promise<boolean>
 }): Promise<FieldRetypeConvertGateRefusal | null> {
   // ③ schema authority — the PATCH /fields/:fieldId gate.
-  if (input.capabilities.canManageFields !== true) return { gate: 3, kind: 'forbidden' }
+  // MO-H1 组织围栏外的表对调用方来说不存在：没有「改结构权」可谈，直接落到 ④ 的 404。兼容模式下恒不成立。
+  if (input.capabilities.canManageFields !== true && !isSheetOutsideFence(input.sheetLiveness)) return { gate: 3, kind: 'forbidden' }
   // ④ liveness — a dead sheet keeps its capabilities; the caller must answer 404.
   if (input.sheetLiveness !== 'live') return { gate: 4, kind: 'not_live', sheetLiveness: input.sheetLiveness }
   // ⑤ canRead AND full-table read — whole-surface refusal, no scoped mode, no undisclosed marker.

@@ -50,7 +50,7 @@ import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { createRateLimiter } from '../middleware/rate-limiter'
 import { ensureRecordWriteAllowed, resolveSheetCapabilities, resolveSheetReadableCapabilities } from '../multitable/permission-service'
-import { sendSheetNotLive } from '../multitable/sheet-refusals'
+import { sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
 import { describeLivenessLookupError, loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
@@ -711,12 +711,8 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
       if (!access.userId) {
         return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } })
       }
-      if (!capabilities.canRead) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
-      }
-      if (!capabilities.canEditRecord) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
-      }
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       // Sheet liveness, after the capability 403s (no liveness oracle). The per-row read gate below
       // would omit every row of a soft-deleted sheet, but only AFTER the scope read over its records,
       // the active-job lookup and the cap/quota decisions — so refuse the whole request here instead.
@@ -1196,12 +1192,8 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
       if (!access.userId) {
         return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } })
       }
-      if (!capabilities.canRead) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
-      }
-      if (!capabilities.canEditRecord) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
-      }
+      if (!capabilities.canRead) return sendForbidden(res, { sheetLiveness })
+      if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       // Sheet liveness after the 403s (bulk-preview parity): nothing is committed to a soft-deleted sheet.
       if (sheetLiveness !== 'live') {
         return sendSheetNotLive(res, sheetLiveness)
@@ -1500,9 +1492,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
       if (!access.userId) {
         return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } })
       }
-      if (!capabilities.canRead || !capabilities.canEditRecord) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
-      }
+      if (!capabilities.canRead || !capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       // Sheet liveness after the 403 (bulk-commit parity), BEFORE the job is flipped to running: for a
       // soft-deleted sheet the job header is left untouched instead of resolving with nothing written.
       if (sheetLiveness !== 'live') {
@@ -1661,7 +1651,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
         return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } })
       }
       if (!capabilities.canManageFields) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'You cannot manage fields on this sheet' } })
+        return sendForbidden(res, { message: 'You cannot manage fields on this sheet', sheetLiveness })
       }
       // Sheet liveness after the 403: a soft-deleted sheet's schema is not sent to the provider (and no
       // AI spend is reserved for it).

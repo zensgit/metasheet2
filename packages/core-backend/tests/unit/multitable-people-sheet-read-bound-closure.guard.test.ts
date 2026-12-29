@@ -81,8 +81,8 @@ const SRC_ROOT = join(__dirname, '../../src')
 
 /** The resolver every bound reader must name (in its own body or in a same-file gate helper). */
 const RESOLVER = 'resolvePeopleSheetReadBound'
-/** The refusal that must precede the resolver in whichever unit names it (no oracle). */
-const GATE = 'sendForbidden(res)'
+/** The refusal that must precede the resolver in whichever unit names it (no oracle). MO-H1: it hands over the liveness. */
+const GATE = /\bsendForbidden\(res(?:, \{ sheetLiveness \})?\)/
 
 /** `meta_records` read that is scoped to a sheet and NOT narrowed to specific record ids. */
 function isEnumeratingSql(sql: string): boolean {
@@ -740,7 +740,7 @@ describe('#5807 — every enumerating reader of a sheet is bound or named', () =
     expect(bound.length).toBeGreaterThan(3)
     for (const entry of bound) {
       const unit = resolverUnitCode(entry.handler)!
-      const gateAt = unit.indexOf(GATE)
+      const gateAt = unit.search(GATE)
       const resolverAt = unit.indexOf(RESOLVER)
       expect(gateAt, entry.key).toBeGreaterThanOrEqual(0)
       // A bound resolved before the authority refusal would make the People sheet an oracle for a

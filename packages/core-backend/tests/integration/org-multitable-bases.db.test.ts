@@ -268,6 +268,73 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
     expect(await snapshot()).toEqual(before)
   }))
 
+  it('keeps what others noted about bases and sheets through down and up', scenario(async (db, q) => {
+    await migration.up(db)
+    const evidence = () => q(`SELECT table_name, row_id, source, level, noted_by FROM org_backfill_evidence ORDER BY table_name, source`)
+    const own = { table_name: 'meta_bases', row_id: 'base_legacy', source: 'single_org', level: 'direct', noted_by: 'migration:h1' }
+    expect(await evidence()).toEqual([own])
+    await q(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by) VALUES
+      ('meta_bases', 'base_legacy', 'default', 'inventory', 'direct', 'audit'), ('meta_sheets', 's', 'default', 'inventory', 'child', 'audit')`)
+    const others = [
+      { table_name: 'meta_bases', row_id: 'base_legacy', source: 'inventory', level: 'direct', noted_by: 'audit' },
+      { table_name: 'meta_sheets', row_id: 's', source: 'inventory', level: 'child', noted_by: 'audit' },
+    ]
+    await migration.down(db)
+    expect(await evidence()).toEqual(others)
+    await migration.up(db)
+    expect(await evidence()).toEqual([others[0], own, others[1]])
+    // The same source noted by someone else is not written twice, and is still there after the next down.
+    await migration.down(db)
+    await q(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
+      VALUES ('meta_bases', 'base_legacy', 'default', 'single_org', 'direct', 'audit')`)
+    const three = [others[0], { ...own, noted_by: 'audit' }, others[1]]
+    await migration.up(db)
+    expect(await evidence()).toEqual(three)
+    expect(await q('SELECT org_id, is_org_default FROM meta_bases')).toEqual([{ org_id: 'default', is_org_default: true }])
+    await migration.down(db)
+    expect(await evidence()).toEqual(three)
+  }))
+
+  it.each<[string, RegExp, (q: Query) => Promise<unknown>]>([
+    ['an organization given by hand', /organization of a base cannot be derived again/,
+      q => q(`INSERT INTO meta_bases (id, name, org_id) VALUES ('by-hand', 'By hand', 'branch')`)],
+    ['an organization whose evidence has changed since', /organization of a base cannot be derived again/,
+      q => q(`UPDATE meta_bases SET created_by = 'b' WHERE id = 'homed'`)],
+    ['a default base other than the legacy one', /default base cannot be derived again/,
+      q => q(`UPDATE meta_bases SET is_org_default = true WHERE id = 'homed'`)],
+  ])('refuses down where up would not write the rows again: %s', async (_name, message, change) => {
+    await scenario(async (db, q) => {
+      await addOrg(q)
+      await q(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ('a', 'default', 'test'), ('b', 'branch', 'test')`)
+      await q(`INSERT INTO meta_bases (id, name, created_by) VALUES ('homed', 'Homed', 'a')`)
+      await migration.up(db)
+      await q('SAVEPOINT unchanged')
+      await migration.down(db)
+      await q('ROLLBACK TO SAVEPOINT unchanged')
+      await change(q)
+      await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(message) })
+    })()
+  })
+
+  it('takes a deleted base for nobody\'s default', scenario(async (db, q) => {
+    await q(`UPDATE meta_bases SET deleted_at = now() WHERE id = 'base_legacy'`)
+    await migration.up(db)
+    expect(await q('SELECT id, org_id, is_org_default FROM meta_bases')).toEqual([{ id: 'base_legacy', org_id: 'default', is_org_default: false }])
+    // One that is deleted with its mark leaves the place, and only one live base can have it.
+    await q(`INSERT INTO meta_bases (id, name, org_id, is_org_default, deleted_at) VALUES ('gone', 'Gone', 'default', true, now())`)
+    await prepareIsolation(q)
+    await q(enforce)
+    await refused(q, `INSERT INTO meta_sheets (id, name) VALUES ('s', 'Sheet')`, 'sheet_base_required', '23502')
+    await q(`INSERT INTO meta_bases (id, name, org_id, is_org_default) VALUES ('next', 'Next', 'default', true)`)
+    await refused(q, `INSERT INTO meta_bases (id, name, org_id, is_org_default) VALUES ('third', 'Third', 'default', true)`, 'meta_bases_one_org_default', '23505')
+    await refused(q, `UPDATE meta_bases SET deleted_at = NULL WHERE id = 'gone'`, 'meta_bases_one_org_default', '23505')
+    expect(await q(`INSERT INTO meta_sheets (id, name) VALUES ('s', 'Sheet') RETURNING base_id`)).toEqual([{ base_id: 'next' }])
+    // The legacy base comes back beside the default the organization has meanwhile.
+    await q(`UPDATE meta_bases SET deleted_at = NULL WHERE id = 'base_legacy'`)
+    await migration.applyBaseVerdicts(db)
+    expect(await q('SELECT id FROM meta_bases WHERE is_org_default AND deleted_at IS NULL')).toEqual([{ id: 'next' }])
+  }))
+
   for (const table of ['meta_bases', 'meta_sheets']) {
     it(`refuses down with a disposition for ${table}`, scenario(async (db, q) => {
       await migration.up(db)

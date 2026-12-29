@@ -105,8 +105,7 @@ const FORGED_API_TOKEN = `mst_${'0'.repeat(48)}`
 
 type Answer = readonly [status: number, reason: string]
 /** A token without an organization is outside of every sheet's, also of the one its maker works on. */
-const OUTSIDE: Answer = [403, 'Insufficient permissions']
-const OUTSIDE_COMMENTS: Answer = [403, 'Not permitted to access comments on this sheet']
+const OUTSIDE: Answer = [404, 'Sheet not found']
 const NO_RECORD: Answer = [404, 'Record not found']
 
 function apiToken(
@@ -149,11 +148,10 @@ async function spareRecord(fx: MultiOrgFixture): Promise<string> {
 }
 
 const TOKEN_CASES: Readonly<Record<string, CredentialCase>> = {
-  'TOKEN GET /api/comments': apiToken('GET', '/api/comments', { answer: OUTSIDE_COMMENTS }),
-  'TOKEN POST /api/comments': apiToken('POST', '/api/comments', { answer: OUTSIDE_COMMENTS, body: commentBody, effect: commented }),
-  'TOKEN GET /api/comments/summary': apiToken('GET', '/api/comments/summary', { answer: OUTSIDE_COMMENTS }),
-  'TOKEN GET /api/multitable/:spreadsheetId/comments/presence':
-    apiToken('GET', '/api/multitable/:spreadsheetId/comments/presence', { answer: OUTSIDE_COMMENTS }),
+  'TOKEN GET /api/comments': apiToken('GET', '/api/comments'),
+  'TOKEN POST /api/comments': apiToken('POST', '/api/comments', { body: commentBody, effect: commented }),
+  'TOKEN GET /api/comments/summary': apiToken('GET', '/api/comments/summary'),
+  'TOKEN GET /api/multitable/:spreadsheetId/comments/presence': apiToken('GET', '/api/multitable/:spreadsheetId/comments/presence'),
   'TOKEN GET /api/multitable/fields': apiToken('GET', '/api/multitable/fields'),
   'TOKEN POST /api/multitable/patch': apiToken('POST', '/api/multitable/patch', {
     body: fx => ({
@@ -164,7 +162,7 @@ const TOKEN_CASES: Readonly<Record<string, CredentialCase>> = {
   }),
   'TOKEN GET /api/multitable/records': apiToken('GET', '/api/multitable/records'),
   'TOKEN POST /api/multitable/records': apiToken('POST', '/api/multitable/records',
-    { answer: [404, 'Sheet not found'], body: recordBody, effect: sheetHolds('written-by-token') }),
+    { body: recordBody, effect: sheetHolds('written-by-token') }),
   'TOKEN GET /api/multitable/records-summary': apiToken('GET', '/api/multitable/records-summary'),
   'TOKEN DELETE /api/multitable/records/:recordId': apiToken('DELETE', '/api/multitable/records/:recordId',
     { answer: NO_RECORD, effect: deletedRecord, spend: spareRecord }),

@@ -66,7 +66,7 @@ import { resolveSheetCapabilities } from '../multitable/permission-service'
 // The 403 body and the two liveness-404 bodies are a CLIENT CONTRACT (clients switch on
 // `error.code`), so they come from one shared module instead of being hand-copied per route. See
 // multitable/sheet-refusals.ts for the drift those copies used to invite.
-import { sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
+import { isSheetOutsideFence, sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
 import { poolManager } from '../integration/db/connection-pool'
 import {
   INBOUND_WEBHOOK_BODY_LIMIT,
@@ -511,7 +511,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        sendForbidden(res)
+        sendForbidden(res, { sheetLiveness })
         return null
       }
       if (sheetLiveness !== 'live') {
@@ -592,7 +592,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation || !capabilities.canManageSheetAccess) {
-        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Insufficient permissions' } })
+        return sendForbidden(res, { sheetLiveness })
       }
       authoringUserId = access.userId
       if (!authoringUserId) {
@@ -890,7 +890,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        return sendForbidden(res)
+        return sendForbidden(res, { sheetLiveness })
       }
       if (sheetLiveness !== 'live') {
         return sendSheetNotLive(res, sheetLiveness)
@@ -943,7 +943,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        return sendForbidden(res)
+        return sendForbidden(res, { sheetLiveness })
       }
       // #5803 follow-up: capability FIRST, then liveness — same order as authorizeRuleScopedRead, so
       // an unauthorized caller gets the same 403 for a live and a soft-deleted sheet (no liveness
@@ -1123,7 +1123,7 @@ export function createAutomationRoutes(
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
         res.set('Cache-Control', 'no-store')
-        sendForbidden(res)
+        sendForbidden(res, { sheetLiveness })
         return null
       }
       if (sheetLiveness !== 'live') {
@@ -1251,7 +1251,7 @@ export function createAutomationRoutes(
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
-        sendForbidden(res)
+        sendForbidden(res, { sheetLiveness })
         return null
       }
       if (sheetLiveness !== 'live') {
@@ -1405,7 +1405,11 @@ export function createAutomationRoutes(
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canEditRecord) return res.status(403).json(rowFillRefusal('DENIED'))
+      if (!capabilities.canEditRecord) {
+        return isSheetOutsideFence(sheetLiveness)
+          ? res.status(404).json(rowFillRefusal('NOT_FOUND'))
+          : res.status(403).json(rowFillRefusal('DENIED'))
+      }
       if (sheetLiveness !== 'live') {
         res.status(404).json(rowFillRefusal('NOT_FOUND'))
         return

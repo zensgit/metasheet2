@@ -138,6 +138,23 @@ const readOf = (row: EntryRow): MultitableRead | undefined => READS[row.aliasOf 
 const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
 const describeReply = (reply: Reply): string => `${reply.status} ${reply.code ?? ''} ${reply.text.slice(0, 200)}`
 
+/**
+ * A multitable object outside the organization does not exist: 404 with this code, never a 403 about rights nobody has
+ * over something that is not there. The routes with a word of their own for it:
+ */
+type AbsentAnswer = readonly [status: number, code: string]
+const ABSENT: AbsentAnswer = [404, 'NOT_FOUND']
+const ABSENT_IN_OTHER_WORDS: ReadonlyArray<readonly [path: RegExp, answer: AbsentAnswer]> = [
+  [/^\/api\/multitable\/sheets\/:sheetId\/records\/:recordId\/(tasks|approvals)$/, [404, 'RECORD_NOT_FOUND']],
+  [/\/business-assistant\/model-center\/models\/:id$/, [404, 'MODEL_NOT_FOUND']],
+  [/^\/api\/elearning\/admin\/analytics\/.*\/multitable$/, [404, 'not_found']],
+]
+/** What a row of MO-H1 answers about an object of another organization; undefined for the rows of other slices. */
+const absentAnswerOf = (row: EntryRow): AbsentAnswer | undefined =>
+  row.owner === 'MO-H1' ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
+/** E-learning says `{ error: CODE }`. */
+const answerOf = (reply: Reply): readonly [number, unknown] => [reply.status, reply.code ?? reply.data?.error]
+
 suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   let fx: MultiOrgFixture
   /** Read before the move: could the person to be moved see their own object through this row? */
@@ -288,6 +305,10 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     return {}
   }
 
+  it('every other word for an absent object belongs to a row', () => {
+    for (const [path] of ABSENT_IN_OTHER_WORDS) expect(rows.some(row => row.owner === 'MO-H1' && path.test(row.path!)), String(path)).toBe(true)
+  })
+
   describe('reads', () => {
     it.each(Object.keys(READ_CASES).map(key => [rowOf(key).caseId, key] as const))('%s', async (_name, key) => {
       const row = rowOf(key)
@@ -316,8 +337,14 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
         if (row.status === 'sealed') {
           // Refused as the ADR asks, or a list that simply does not have it, or a route that rejects a named organization.
           const list = !target.byId || readOf(row)?.shows !== undefined
-          const refused = [403, 404].includes(reply.status) || (list && ok(reply)) || reply.code === 'ORG_ID_NOT_ACCEPTED'
-          expect(refused, `${leak}: ${describeReply(reply)}`).toBe(true)
+          const notAccepted = reply.code === 'ORG_ID_NOT_ACCEPTED'
+          const absent = absentAnswerOf(row)
+          if (absent && !notAccepted && !(list && ok(reply))) {
+            expect(answerOf(reply), `${leak}: ${describeReply(reply)}`).toEqual(absent)
+          } else {
+            const refused = [403, 404].includes(reply.status) || (list && ok(reply)) || notAccepted
+            expect(refused, `${leak}: ${describeReply(reply)}`).toBe(true)
+          }
           expect(saysWithoutIds(reply), `${leak}: an object nobody has is answered otherwise`).toBe(saysWithoutIds(nobodys))
         } else if (saysWithoutIds(reply) !== saysWithoutIds(nobodys)) {
           told.push(leak)
@@ -473,6 +500,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
               expect([reply.status, reply.code ?? reply.data?.error], `${asked}: ${describeReply(reply)}`).toEqual([400, inputError])
               invalid.push({ naming, answer: saysWithoutIds(reply) })
             } else if (probe.refusal) expect([reply.status, reply.code], `${asked}: ${describeReply(reply)}`).toEqual([404, probe.refusal])
+            else if (!probe.refusedAs && absentAnswerOf(row)) expect(answerOf(reply), `${asked}: ${describeReply(reply)}`).toEqual(absentAnswerOf(row))
             else expect(probe.refusedAs?.(reply) ?? [403, 404].includes(reply.status), `${asked}: ${describeReply(reply)}`).toBe(true)
             const unknown = { url: aboutNobody(url), body: bodyAboutNobody(body, probe.keeps) }
             expect(unknown, 'the request names nothing that could be unknown').not.toEqual({ url, body })

@@ -4997,7 +4997,9 @@ export class AutomationService {
     // the admin is): the original run is immutable (A5), and a refusal row would join the lineage — a later
     // retry of THAT row is never "first", so with the ledger families on and no evidence it would be refused
     // AND spend the marker — and it would count as a failed run in the rule's stats. The WARN carries the
-    // execution id. Fail-OPEN on a failed lookup, like every other lane in this file.
+    // execution id. A failed lookup: compatibility mode fails OPEN and the retry goes on, like every other lane
+    // in this file; strict mode throws, the request answers 500, and because nothing was run and the marker below
+    // was not spent, the same retry can be asked for again.
     // A retry replays the stored event without passing through the template-keyed rule loader.
     const storedEvent = original.triggerEvent
     if (isMultiOrgStrict() && (rule.trigger_type === APPROVAL_COMPLETED_TRIGGER
@@ -5220,8 +5222,9 @@ export class AutomationService {
     // it, so it goes terminal; here the admin gets the reason synchronously and IS the re-driver. Recording
     // would need the claim first (an unclaimed write can clobber a concurrent resume's steps), and the claim
     // is terminal — it would mark the suspension `resumed` although nothing resumed, and forfeit the
-    // post-restore resume. The WARN carries the execution id (never the token). Fail-OPEN on a failed
-    // lookup, like every other lane in this file.
+    // post-restore resume. The WARN carries the execution id (never the token). A failed lookup: compatibility
+    // mode fails OPEN and the resume goes on, like every other lane in this file; strict mode throws, the request
+    // answers 500, and because the claim below was not made the token stays `pending` and the same resume works later.
     if (!(await this.ruleSheetLive(rule, 'automation.resume', { executionId: suspension.executionId }))) {
       return { status: 409, code: SHEET_DELETED_CODE, message: RESUME_SHEET_DELETED_MESSAGE }
     }
@@ -6381,8 +6384,15 @@ export class AutomationService {
    * SHEET LIVENESS (soft delete) for the TEMPLATE-keyed approval channels — and, one rule at a time through
    * `ruleSheetLive`, for the direct-execute lanes (inbound webhook, admin retry, admin resume; #5803).
    *
-   * Strict mode requires a live sheet in the triggering organization's scope. Lookup errors propagate.
-   * The following describes compatibility mode.
+   * STRICT MODE runs a rule only on proof: its sheet is live and inside the organization of the access. A lookup
+   * that THROWS is no proof, so nothing is kept and the error goes on to the caller, before any rule ran or was
+   * claimed. What happens to the work then is the caller's:
+   *   · the approval loaders: the handler rejects. Under durable delivery the consumer adapter answers a retryable
+   *     `adapter_error` and the event is delivered again; with it off (`AUTOMATION_DURABLE_DELIVERY_ENABLED`, the
+   *     default) the error is logged and this event starts no rule.
+   *   · the lanes that hold one rule (`ruleSheetLive`): the request fails, with nothing run or written.
+   *
+   * COMPATIBILITY MODE is what everything below describes.
    * The record lane refuses inside `loadEnabledRules` and the scheduled lane refuses in the scheduler
    * dispatch callback. All three read the same column through the same module
    * (src/multitable/sheet-liveness.ts) and suppress on EXACTLY `'deleted'`, so the VERDICT is one
@@ -6459,6 +6469,7 @@ export class AutomationService {
     }
 
     if (livenessBySheet === null) {
+      // Compatibility mode only: strict mode has thrown above.
       // FAIL-OPEN, reported ONCE for the call (the failure was one query, not one per rule).
       logger.warn(`${channel}: sheet liveness lookup failed, failing OPEN and keeping ${rules.length} rule(s)`, {
         ...logContext,
@@ -6523,12 +6534,16 @@ export class AutomationService {
    *
    * Strict mode requires an in-scope live rule sheet. Compatibility mode uses the same lookup (one
    * batched round trip, here of one id), the same verdict (refuse on EXACTLY `'deleted'`; `absent` passes),
-   * the same FAIL-OPEN on a thrown lookup with the same values-free WARN (`describeLookupError`: class +
+   * in compatibility mode the same FAIL-OPEN on a thrown lookup with the same values-free WARN (`describeLookupError`: class +
    * driver code, never the text), and the same `sheet_deleted` WARN. `channel` names the lane in every log
    * line. `false` means positive proof of a soft delete and nothing else; each caller turns it into its own
    * refusal (webhook: the uniform 401; retry / resume: a coded 409 with nothing written).
    *
-   * Why fail-open holds on these lanes too, re-derived rather than copied:
+   * In strict mode a thrown lookup is thrown on: the request ends in a 500, not in a refusal. Every lane asks before its
+   * first write (no dedup claim, no first-retry marker, no token claim), so the sender or the admin can repeat the same
+   * request.
+   *
+   * Why fail-open holds on these lanes in compatibility mode too, re-derived rather than copied:
    *   · What a wrongly-kept run can touch is a soft-deleted sheet's records (hidden and restorable, not
    *     destroyed; the cross-base write gate downstream is unchanged and still refuses a deleted TARGET) or
    *     an outbound message — on retry / resume, one the admin explicitly confirmed (`confirmSideEffects`).
@@ -6573,11 +6588,19 @@ export class AutomationService {
    *   · record-less bridge (`recordId` null, e.g. a scheduled workflow_job_v1 rule) — NOT stopped: it
    *     skips the record read too, and on `approved` the remaining actions run.
    *
-   * Returns false ONLY on positive proof of a soft delete; the caller then fails the execution with
-   * `BRIDGE_SHEET_DELETED_MESSAGE` and the bridge goes terminal through its normal path.
+   * Returns false on positive proof of a soft delete and, in strict mode, also for a sheet that is not there or not
+   * in the rule's organization; the caller then fails the execution with `BRIDGE_SHEET_DELETED_MESSAGE` and the
+   * bridge goes terminal through its normal path.
    *
-   * FAIL-OPEN when the lookup THROWS — the same choice as `dropRulesOnDeletedSheets`, re-derived for
-   * THIS lane rather than copied, because this lane writes records:
+   * STRICT MODE, when the lookup THROWS: the error goes on, no writeback and no remaining action runs. Under durable
+   * delivery the bridge keeps its lease (`handleApprovalCompletionEvent` writes no terminal state), the event is
+   * delivered again and the continuation is tried again. With durable delivery off, `claimCompletion` has already
+   * made the bridge terminal: the error is logged, nothing drives the run again, and it stays suspended until someone
+   * deals with it by hand. That is the price of not writing into a sheet nobody could confirm; a deployment that turns
+   * strict mode on should have durable delivery on.
+   *
+   * COMPATIBILITY MODE, when the lookup THROWS: FAIL-OPEN — the same choice as `dropRulesOnDeletedSheets`,
+   * re-derived for THIS lane rather than copied, because this lane writes records:
    *   · PROPAGATE is a stranded run on the default path. With durable delivery OFF (the default),
    *     `claimCompletion` has already flipped the bridge to terminal `resumed` before this body runs, so a
    *     throw leaves the execution suspended forever under a consumed bridge — exactly "neither run nor
