@@ -2601,6 +2601,38 @@ describeDb('S5b members port — role-row lock redesign (real host wiring, real 
     expect(await roleCodes(roleId)).toEqual(['multitable:write', 'stock-prep:read'])
   })
 
+  it('LR-06b a waiting role PATCH checks its baseline against the committed grant before writing anything', async () => {
+    const roleId = await createRole('初始角色', ['stock-prep:read'])
+    const editor = await pool.connect()
+    let patch: Promise<string> | undefined
+    try {
+      await editor.query('BEGIN')
+      await editor.query('SELECT id FROM roles WHERE id = $1 FOR UPDATE', [roleId])
+      await editor.query("INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, 'stock-prep:pull')", [roleId])
+      patch = outcome(port().updateCustomRole({
+        actorId: ADMIN_2, roleId, name: '不应写入',
+        expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'],
+      }))
+      await vi.waitFor(async () => {
+        const { rows } = await editor.query<{ blocked: boolean }>(
+          'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked',
+        )
+        expect(rows[0]?.blocked).toBe(true)
+      }, { timeout: 2500, interval: 25 })
+      await editor.query('COMMIT')
+    } catch (error) {
+      await editor.query('ROLLBACK').catch(() => {})
+      await patch
+      throw error
+    } finally {
+      editor.release()
+    }
+    expect(await patch).toBe('409/STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT')
+    expect(await roleCodes(roleId)).toEqual(['stock-prep:pull', 'stock-prep:read'])
+    expect((await pool.query('SELECT name FROM roles WHERE id = $1', [roleId])).rows[0].name).toBe('初始角色')
+    expect((await pool.query("SELECT 1 FROM audit_logs WHERE resource_type = 'role' AND resource_id = $1 AND action = 'update'", [roleId])).rowCount).toBe(0)
+  })
+
   const proveAdvisoryWait = async (waiter: number | null, blocker: number | null) => {
     await vi.waitFor(async () => {
       const { rows } = await pool.query<{ blocked: boolean }>(

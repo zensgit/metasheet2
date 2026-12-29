@@ -278,11 +278,20 @@ export async function createStockPrepCustomRole(name: string, permissionCodes: s
   return { roleId }
 }
 
-export async function updateStockPrepCustomRole(roleId: string, patch: { name?: string; permissionCodes?: string[] }): Promise<void> {
+export interface StockPrepCustomRolePatch {
+  name?: string
+  permissionCodes?: string[]
+  expectedPermissionCodes?: string[]
+}
+
+export async function updateStockPrepCustomRole(roleId: string, patch: StockPrepCustomRolePatch): Promise<void> {
   const route = 'PATCH …/members/custom-roles/:roleId'
   const body: Record<string, unknown> = {}
   if (patch.name !== undefined) body.name = patch.name
-  if (patch.permissionCodes !== undefined) body.permissionCodes = patch.permissionCodes
+  if (patch.permissionCodes !== undefined) {
+    body.permissionCodes = patch.permissionCodes
+    if (patch.expectedPermissionCodes !== undefined) body.expectedPermissionCodes = patch.expectedPermissionCodes
+  }
   await readPayload(await apiFetch(`${BASE}/custom-roles/${encodeURIComponent(roleId)}`, jsonBody('PATCH', body)), route)
 }
 
@@ -368,11 +377,12 @@ export const STOCK_PREP_MEMBERS_ERROR_PLAIN: Readonly<Record<string, { zh: strin
   ROLE_DELEGATION_USER_OUT_OF_SCOPE: { zh: '这个人不在您可管理的部门或成员组里。', en: 'This person is outside the departments or member groups delegated to you.' },
   STOCK_PREP_CUSTOM_ROLE_PLATFORM_CODE_FORBIDDEN: { zh: '自定义角色只能使用备料的权限。', en: 'A custom role may only carry stock-prep permissions.' },
   STOCK_PREP_CUSTOM_ROLE_CODE_NOT_SELECTABLE: { zh: '自定义角色不能包含「备料主管理员」权限。', en: 'A custom role cannot carry the main-administrator permission.' },
-  STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR: { zh: '不能给出您自己没有的权限。', en: 'You cannot grant a permission you do not hold yourself.' },
+  STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR: { zh: '这次修改涉及您不能授予的权限，本次未保存。请重新读取权限，或请有完整权限的管理员处理。', en: 'This change involves permissions you cannot grant. Nothing was saved. Reload the permissions or ask an administrator with all the required permissions.' },
   STOCK_PREP_CUSTOM_ROLE_SHEET_NOT_WRITABLE: { zh: '只能授权您自己能编辑的项目表。', en: 'You can only grant project sheets you can edit yourself.' },
   STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES: { zh: '这个角色含平台权限，需平台管理员处理。', en: 'This role carries platform permissions; a platform administrator has to handle it.' },
   STOCK_PREP_CUSTOM_ROLE_NAME_RESERVED: { zh: '不能使用内置角色的名称。', en: 'A custom role cannot take a built-in role\'s name.' },
   STOCK_PREP_CUSTOM_ROLE_CODES_INVALID: { zh: '权限选择不正确，请刷新后重试。', en: 'The permission selection is not valid; reload and retry.' },
+  STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT: { zh: '其他人改过这个角色的权限，本次未保存。您的勾选已保留，请重新读取权限，核对后再保存。', en: 'Someone else changed this role’s permissions. Your selections are still here and have not been saved. Reload the permissions and check them before saving again.' },
   STOCK_PREP_MEMBERS_BUSY: { zh: '有其他人正在修改成员与权限，请稍后重试。', en: 'Someone else is changing members and permissions; retry shortly.' },
   STOCK_PREP_BUILTIN_ROLE_READ_ONLY: { zh: '内置角色在这里只能查看。', en: 'Built-in roles are read-only here.' },
   STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE: { zh: '这个角色里有您管理范围以外的成员，它的权限和项目表只能由平台管理员改。', en: 'This role has members outside your delegated scope; only a platform administrator can change what it grants.' },
