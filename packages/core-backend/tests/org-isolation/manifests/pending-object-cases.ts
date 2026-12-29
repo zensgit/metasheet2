@@ -1360,6 +1360,8 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
   // MX-63
   'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
+  'start src/index.ts MetaSheetServer.startOnce startApprovalPersonalNoticeWorker((function))',
+  'timer src/services/approval-personal-worker.ts startApprovalPersonalNoticeWorker setInterval(tick)',
   // MX-65
   'delay src/services/task-notification-delivery-worker.ts set setTimeout(callback)',
   'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',

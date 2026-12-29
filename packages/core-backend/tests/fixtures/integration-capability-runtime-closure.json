@@ -275,9 +275,76 @@
     {
       "root": "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
       "members": [
-        "packages/core-backend/src/integrations/integration-capability-resolve-background.ts"
+        "packages/core-backend/scripts/start-recovery-local.mts",
+        "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
+        "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+        "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+        "packages/core-backend/scripts/verify-timemachine-workbench.mts",
+        "packages/core-backend/src/index.ts",
+        "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
+        "packages/core-backend/src/services/approval-personal-channels.ts",
+        "packages/core-backend/src/services/approval-personal-worker.ts",
+        "scripts/attendance/acceptance/acp1b-browser-realdb.mts",
+        "scripts/attendance/acceptance/acp1b-full-app-realdb.mts",
+        "scripts/ops/attendance-selfservice-fixture-verify.mts"
       ],
-      "edges": []
+      "edges": [
+        [
+          "packages/core-backend/scripts/start-recovery-local.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/verify-timemachine-workbench.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "packages/core-backend/src/index.ts",
+          "packages/core-backend/src/services/approval-personal-worker.ts",
+          "import"
+        ],
+        [
+          "packages/core-backend/src/services/approval-personal-channels.ts",
+          "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
+          "import"
+        ],
+        [
+          "packages/core-backend/src/services/approval-personal-worker.ts",
+          "packages/core-backend/src/services/approval-personal-channels.ts",
+          "import"
+        ],
+        [
+          "scripts/attendance/acceptance/acp1b-browser-realdb.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "scripts/attendance/acceptance/acp1b-full-app-realdb.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "scripts/ops/attendance-selfservice-fixture-verify.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ]
+      ]
     }
   ],
   "directEdges": [
@@ -314,6 +381,12 @@
     [
       "packages/core-backend/src/routes/me-notification-wiring.ts",
       "packages/core-backend/src/integrations/integration-capability-resolve.ts",
+      "import",
+      false
+    ],
+    [
+      "packages/core-backend/src/services/approval-personal-channels.ts",
+      "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
       "import",
       false
     ]
