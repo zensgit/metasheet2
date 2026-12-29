@@ -3,10 +3,11 @@
 // Decides, before a live run writes a page, whether the source showed that nothing was left out.
 //
 // `done: true` alone is not proof: the bridge agent before 0.2.0 and the K3 SQL Server channel say it
-// on every read, capped or not. A full first page therefore needs either a cursor to go on with or
-// `metadata.hasMore === false`, which an adapter sets only when the source itself stated the end. From the
-// second page on, the source has shown that it pages, so sending no further cursor is its statement of the end.
+// on every read, capped or not. A full page therefore needs either a cursor to go on with or
+// `metadata.hasMore === false`, which an adapter sets only when the source itself stated the end. This holds
+// for later pages too, where a lost cursor looks just like the end.
 // A page below the limit is complete: the source had room for more rows and sent none.
+// `metadata.recordsMissing === true` means the reply held no record list, which is not an empty source.
 
 const SOURCE_READ_INCOMPLETE = 'SOURCE_READ_INCOMPLETE'
 
@@ -33,8 +34,8 @@ function assertSourcePageComplete(result, { page, requestedLimit, seenCursors })
   const canContinue = result.done !== true && typeof cursor === 'string' && cursor.trim() !== '' && !seenCursors.has(cursor)
   const badLimit = reportsLimit && (!Number.isInteger(limit) || limit < 1 || limit > requestedLimit || rows > limit)
   const saysMore = metadata.hasMore === true || result.done === false || (result.done !== true && Boolean(cursor))
-  const unprovenEnd = page === 1 && rows >= limit && metadata.hasMore !== false
-  if (badLimit || ((saysMore || unprovenEnd) && !canContinue)) {
+  const unprovenEnd = rows >= limit && metadata.hasMore !== false
+  if (metadata.recordsMissing === true || badLimit || ((saysMore || unprovenEnd) && !canContinue)) {
     throw new SourceReadIncompleteError({ page, rows, limit: Number.isInteger(limit) ? limit : 'unknown' })
   }
 }

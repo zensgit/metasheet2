@@ -103,6 +103,11 @@ function getPath(value, path) {
   }, value)
 }
 
+// APIs send flags as booleans, numbers or text; Boolean('false') would end a read early.
+function isTrueFlag(value) {
+  return value === true || value === 1 || (typeof value === 'string' && ['true', '1', 'y', 'yes'].includes(value.trim().toLowerCase()))
+}
+
 function getNumberPath(value, path, fallback) {
   const located = getPath(value, path)
   const numeric = Number(located)
@@ -427,18 +432,22 @@ function createHttpAdapter({ system, fetchImpl = globalThis.fetch, logger } = {}
     const sentCursor = getPath(data, objectConfig.nextCursorPath || 'nextCursor')
     const nextCursor = sentCursor === '' ? null : sentCursor
     // Did the source itself state the end? A missing cursor does not count: the API may not page at all.
-    const statedEnd = objectConfig.donePath
-      ? getPath(data, objectConfig.donePath) === true
-      : nextCursor === null
+    const done = objectConfig.donePath
+      ? isTrueFlag(getPath(data, objectConfig.donePath))
+      : nextCursor === undefined || nextCursor === null
+    const statedEnd = objectConfig.donePath ? done : nextCursor === null
+    const statedMore = getPath(data, 'hasMore') === true
     return createReadResult({
       records,
       nextCursor,
-      done: objectConfig.donePath ? Boolean(getPath(data, objectConfig.donePath)) : nextCursor === undefined || nextCursor === null,
+      done,
       raw: data,
       metadata: {
         object: request.object,
         count: records.length,
-        ...(statedEnd ? { hasMore: false } : {}),
+        ...(statedMore ? { hasMore: true } : statedEnd ? { hasMore: false } : {}),
+        // null is a common way to send an empty list; anything else means recordsPath found no list.
+        ...(Array.isArray(locatedRecords) || locatedRecords === null ? {} : { recordsMissing: true }),
       },
     })
   }

@@ -204,11 +204,16 @@ const tests = {
     }, 3)
     assert.equal(h.calls.read, 2)
     assert.equal(h.saved.length, 1)
-    // A last page that happens to be full: the source paged before, so no cursor means the end.
-    await assertComplete('full last page', {
+    // A full last page needs the same proof as a full first one: a lost cursor looks just like the end.
+    const four = rowsOf(4)
+    await assertComplete('full last page, end stated', {
       batchSize: 2,
-      read: pages([{ records: rowsOf(4).slice(0, 2), nextCursor: 'p2' }, { records: rowsOf(4).slice(2) }]),
+      read: pages([{ records: four.slice(0, 2), nextCursor: 'p2' }, { records: four.slice(2), metadata: { hasMore: false } }]),
     }, 4)
+    await assertRefused('full second page, no statement', {
+      batchSize: 2,
+      read: pages([{ records: four.slice(0, 2), nextCursor: 'p2' }, { records: four.slice(2) }]),
+    }, { written: 2, upserts: 1 })
   },
   // R10
   async 'a repeated cursor is refused before its page is written, and a retry adds nothing twice'() {
@@ -218,6 +223,21 @@ const tests = {
     await assert.rejects(h.run())
     assert.equal(h.target.size, 2)
     assert.equal(h.saved.length, 0)
+  },
+  async 'cursors that go round in a circle are refused'() {
+    let n = 0
+    await assertRefused('A B A', {
+      batchSize: 1,
+      read: async () => { n += 1; return createReadResult({ records: [rowsOf(9)[n]], nextCursor: ['A', 'B', 'A'][n - 1], done: false }) },
+    }, { written: 2, upserts: 2 })
+  },
+  async 'a refused page is not even transformed, and sampleLimit does not switch the check off in a live run'() {
+    // A row that fails validation would leave a dead letter; this harness throws on any dead letter.
+    const bad = rowsOf(20).map((row) => ({ ...row, code: '' }))
+    await assertRefused('before transform', { batchSize: 20, read: pages([{ records: bad, done: true }]) })
+    const h = harness({ batchSize: 20, read: k3(21) })
+    await assert.rejects(h.run({ sampleLimit: 3 }), (error) => /SOURCE_READ_INCOMPLETE/.test(error.details.cause))
+    assert.equal(h.calls.upsert, 0)
   },
   async 'a page that returns the cursor the run started from is refused'() {
     const h = harness({ batchSize: 2, read: async () => createReadResult({ records: rowsOf(2), nextCursor: 'start', done: false }) })
@@ -264,13 +284,45 @@ const tests = {
     await assertComplete('null cursor', { batchSize: 20, read: http(() => ({ items, nextCursor: null })) }, 20)
     await assertComplete('empty cursor', { batchSize: 20, read: http(() => ({ items, nextCursor: '' })) }, 20)
     await assertComplete('done flag', { batchSize: 20, read: http(() => ({ items, end: true }), { donePath: 'end' }) }, 20)
-    await assertRefused('done flag as text', { batchSize: 20, read: http(() => ({ items, end: 'false' }), { donePath: 'end' }) })
     await assertRefused('not done, no cursor', { batchSize: 20, read: http(() => ({ items, end: false }), { donePath: 'end' }) })
-    // The last page may simply omit the cursor once the source has shown that it pages.
-    await assertComplete('omitted on the last page', {
+    await assertComplete('cursor omitted on a short last page', {
+      batchSize: 15,
+      read: http(({ cursor }) => (cursor ? { items: items.slice(15) } : { items: items.slice(0, 15), nextCursor: 'p2' })),
+    }, 20)
+    await assertRefused('cursor omitted on a full page', {
       batchSize: 10,
       read: http(({ cursor }) => (cursor ? { items: items.slice(10) } : { items: items.slice(0, 10), nextCursor: 'p2' })),
-    }, 20)
+    }, { written: 10, upserts: 1 })
+  },
+  async 'HTTP: end flags are read strictly and a stated rest is believed'() {
+    const items = rowsOf(3)
+    const byCursor = (first, second) => http(({ cursor }) => (cursor ? second : first), { donePath: 'end' })
+    for (const end of [false, 'false', 'False', '0', 0, 'N', null, undefined, 'maybe']) {
+      await assertComplete(`goes on after end=${end}`, {
+        batchSize: 20, read: byCursor({ items: items.slice(0, 1), end, nextCursor: 'b' }, { items: items.slice(1), end: true }),
+      }, 3)
+      await assertRefused(`no cursor, end=${end}`, { batchSize: 20, read: http(() => ({ items, end }), { donePath: 'end' }) })
+    }
+    for (const end of [true, 'true', 'TRUE', 1, '1', 'Y']) {
+      await assertComplete(`end=${end}`, { batchSize: 3, read: http(() => ({ items, end }), { donePath: 'end' }) }, 3)
+    }
+    await assertRefused('hasMore, no cursor', { batchSize: 20, read: http(() => ({ items, hasMore: true })) })
+    await assertRefused('hasMore, null cursor', { batchSize: 3, read: http(() => ({ items, hasMore: true, nextCursor: null })) })
+    await assertRefused('hasMore against end', { batchSize: 20, read: http(() => ({ items, hasMore: true, end: true }), { donePath: 'end' }) })
+  },
+  async 'a reply without a record list is not an empty source'() {
+    const items = rowsOf(4)
+    await assertRefused('HTTP first page', { batchSize: 2, read: http(() => ({ data: items })) })
+    await assertRefused('HTTP second page', {
+      batchSize: 2,
+      read: http(({ cursor }) => (cursor ? { data: items.slice(2) } : { items: items.slice(0, 2), nextCursor: 'b' })),
+    }, { written: 2, upserts: 1 })
+    for (const empty of [[], null]) await assertComplete('HTTP empty', { batchSize: 2, read: http(() => ({ items: empty })) }, 0)
+    for (const records of [null, undefined, {}]) {
+      const h = harness({ read: bridge(3, { limit: 20, reply: { records } }), batchSize: 20 })
+      await assert.rejects(h.run(), (error) => /record list/.test(error.details.cause))
+      assert.equal(h.calls.upsert + h.saved.length, 0)
+    }
   },
   async 'Yuantus BOM tree: a last page that is exactly full is complete'() {
     const tree = { id: 'P', code: 'P', children: rowsOf(4).map((row, i) => ({ id: row.code, code: row.code, quantity: 1, sequence: i + 1, children: [] })) }
