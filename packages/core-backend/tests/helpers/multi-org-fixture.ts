@@ -98,6 +98,7 @@ const FIXTURE_ENV: Readonly<Record<string, string>> = (() => {
     DISABLE_EVENT_BUS: 'true',
     MULTI_ORG_ENABLED: 'true',
     EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'true',
+    DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED: 'true',
     // Surfaces that answer "disabled" before they look at the organization would prove nothing.
     DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED: 'true',
   }

@@ -159,7 +159,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "dingtalk_group_deliveries": {"class":"O-parent","owner":"MO-H11","parent":"destination_id -> dingtalk_group_destinations","note":"delivery to group destination"},
   "dingtalk_group_destinations": {"class":"O-direct","owner":"MO-H14","orgColumn":"owner_org_id","note":"owner independent of private, sheet or organization scope"},
   "dingtalk_login_repairs": {"class":"U-global","owner":"MO-H8c","note":"journal of per-user login identity repair (src/auth/dingtalk-identity-repair.ts:488); keyed user_id, no org column; credential-side ledger"},
-  "dingtalk_person_deliveries": {"class":"O-direct","owner":"MO-H11","orgColumn":"org_id (to add)","note":"insert src/multitable/automation-executor.ts:761; automation_rule_id/record_id nullable so no safe parent; read by rule id"},
+  "dingtalk_person_deliveries": {"class":"O-direct","owner":"MO-H11","orgColumn":"org_id","note":"organization of the sheet of the rule at the time of the message; automation_rule_id/record_id nullable so no safe parent; read by rule id"},
   "dingtalk_todo_mirrors": {"class":"O-direct","owner":"MO-H11","orgColumn":"org_id","note":"existing org_id"},
   "directory_account_departments": {"class":"O-parent","owner":"MO-A1a","parent":"directory_account_id -> directory_accounts","note":"child of directory integration chain"},
   "directory_account_links": {"class":"O-parent","owner":"MO-A1a","parent":"directory_account_id -> directory_accounts","note":"child of directory integration chain"},

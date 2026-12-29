@@ -111,6 +111,51 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     }
   })
 
+  it('shows the messages of a rule without rows, people or links of another organization', async () => {
+    const { a, b } = fx.objects
+    const { aMember, bAdmin } = fx.users
+    const list = (rule: string, sheet = b.ids.sheet!) => `${root}/sheets/${sheet}/automations/${rule}/dingtalk-person-deliveries`
+    const deliveries = async () => {
+      const reply = await request('bMember', 'GET', list(b.ids.rule!))
+      expect(reply.status, reply.text).toBe(200)
+      return new Map<string, any>(reply.data.data.deliveries.map((row: any) => [row.id, row]))
+    }
+    for (const [id, recipient, rule, org] of [
+      ['own', bAdmin, b.ids.rule, fx.orgs.b], ['old', bAdmin, b.ids.rule, null], ['elsewhere', bAdmin, b.ids.rule, fx.orgs.a],
+      ['foreign', aMember, b.ids.rule, fx.orgs.b], ['unknown', 'nobody', b.ids.rule, fx.orgs.b],
+      ['rule-deleted', aMember, 'deleted', fx.orgs.a],
+    ]) {
+      await fx.db.query(`INSERT INTO dingtalk_person_deliveries
+        (id, local_user_id, dingtalk_user_id, source_type, subject, content, success, automation_rule_id, org_id)
+        VALUES ($1, $2, 'account', 'automation', 'T', 'B', true, $3, $4)`, [id, recipient, rule, org])
+    }
+    // A link that is left from a connection of the other organization.
+    const account = fx.targets.directoryAccounts[1]
+    await fx.db.query("INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status) VALUES ($1, $2, 'linked')", [account, bAdmin])
+    try {
+      const shown = await deliveries()
+      expect.soft([...shown.keys()].sort()).toEqual(['foreign', 'old', 'own', 'unknown'])
+      expect.soft(shown.get('own')).toMatchObject({ localUserLabel: bAdmin, localUserExists: true, localUserDingTalkLinked: false })
+      const withoutIds = ({ id: _id, localUserId: _user, createdAt: _at, ...rest }: any) => rest
+      expect.soft(withoutIds(shown.get('foreign'))).toEqual(withoutIds(shown.get('unknown')))
+      // The rows of a deleted rule and of a rule elsewhere are asked for like those of a rule that never was.
+      for (const rule of ['deleted', a.ids.rule!]) {
+        sameResponse(await request('bMember', 'GET', list(rule)), await request('bMember', 'GET', list('never')), list(rule))
+      }
+      for (const actor of outsiders) {
+        sameResponse(await request(actor, 'GET', list(b.ids.rule!)), await request(actor, 'GET', list('never', 'never')), list(b.ids.rule!))
+      }
+      vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+      const everything = await deliveries()
+      expect([...everything.keys()].sort()).toEqual(['elsewhere', 'foreign', 'old', 'own', 'unknown'])
+      expect(everything.get('foreign')).toMatchObject({ localUserLabel: aMember, dingtalkUserId: 'account' })
+      expect(everything.get('own')).toMatchObject({ localUserDingTalkLinked: true })
+    } finally {
+      vi.unstubAllEnvs()
+      await fx.db.query('DELETE FROM directory_account_links WHERE directory_account_id = $1', [account])
+    }
+  })
+
   it('applies the sheet limit after the fence', async () => {
     const list = await request('aAdmin', 'GET', root + '/sheets')
     expect(list.data.data.sheets).toContainEqual(expect.objectContaining({ id: fx.objects.a.ids.sheet }))

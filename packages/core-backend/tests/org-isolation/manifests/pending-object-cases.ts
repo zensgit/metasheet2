@@ -828,8 +828,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'subscription src/multitable/record-approval-submission-service.ts subscribeRecordApprovalCompletionBus eventBus.subscribe(eventType)',
   'timer src/services/ApprovalProjectionSweepScheduler.ts ApprovalProjectionSweepScheduler.startTickLoop setInterval((function))',
   'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
-  // MX-63
-  'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
   // MX-65
   'delay src/services/task-notification-delivery-worker.ts set setTimeout(callback)',
   'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',

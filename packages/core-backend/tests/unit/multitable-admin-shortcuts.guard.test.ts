@@ -344,6 +344,8 @@ const omissions: Inventory = {
     'PUT /sheets/:sheetId/records/:recordId/permissions → loadSheetLiveness': [transaction],
     'DELETE /sheets/:sheetId/records/:recordId/permissions/:permissionId → loadSheetLiveness': [transaction],
     'POST /crossbase/mirror-link → preWriteGuard → resolveReadableSheetIds': [resolved],
+    'GET /sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries → listAutomationDingTalkPersonDeliveries (conditional)': [compatibility('listAutomationDingTalkPersonDeliveries')],
+    'GET /sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries → listAutomationDingTalkPersonDeliveries': [compatibility('listAutomationDingTalkPersonDeliveries')],
   },
   'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': [approvals] },
   'services/ApprovalProductService.ts': {

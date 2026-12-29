@@ -271,6 +271,13 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       tenantId, destinationIds: [destination], title: 'handoff', body: 'notice',
     })
     expect(await relay(b, 'org')).toEqual(await relay(b, 'missing'))
+    // A group of A that is shared with B is missing for both.
+    await query("UPDATE dingtalk_group_destinations SET org_id = $1 WHERE id = 'org'", [b])
+    try {
+      for (const tenant of [a, b]) expect(await relay(tenant, 'org')).toEqual(await relay(tenant, 'missing'))
+    } finally {
+      await query("UPDATE dingtalk_group_destinations SET org_id = $1 WHERE id = 'org'", [a])
+    }
     expect(sent).not.toHaveBeenCalled()
     expect(await relay(a, 'org')).toEqual({ delivered: 1, failed: 0 })
     expect(await groups.listDeliveries('org', 10, a)).not.toHaveLength(0)

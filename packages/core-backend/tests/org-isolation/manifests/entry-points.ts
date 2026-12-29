@@ -99,7 +99,7 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-60': { title: '目录同步调度', target: 'isolate', status: 'sealed', owner: 'MO-A2b', auth: 'server', org: 'object' },
   'MX-61': { title: '自动化调度与执行、AI 批量作业', target: 'isolate', status: 'gap', owner: 'MO-H5', auth: 'server', org: 'object' },
   'MX-62': { title: '审批超时提醒与投影', target: 'isolate', status: 'gap', owner: 'MO-H7b', auth: 'server', org: 'object' },
-  'MX-63': { title: '钉钉个人消息与卡片发送', target: 'isolate', status: 'gap', owner: 'MO-H11', auth: 'server', org: 'object' },
+  'MX-63': { title: '钉钉个人消息与卡片发送', target: 'isolate', status: 'sealed', owner: 'MO-H11', auth: 'server', org: 'object' },
   'MX-65': { title: '任务提醒、待办镜像、考勤通知投递', target: 'isolate', status: 'gap', owner: 'MO-H16', auth: 'server', org: 'object' },
   'MX-66': { title: '备料后台恢复与拉取', target: 'isolate', status: 'gap', owner: 'MO-H10', auth: 'server', org: 'object' },
   'MX-67': { title: '保留期清理与对账', target: 'empty', status: 'empty', owner: '—', auth: 'server', org: 'none' },
@@ -2281,7 +2281,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   ],
   // MX-63 钉钉个人消息与卡片发送
   'MX-63': [
-    'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
+    ['delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))', { target: 'close', org: 'none' }],
   ],
   // MX-65 任务提醒、待办镜像、考勤通知投递
   'MX-65': [

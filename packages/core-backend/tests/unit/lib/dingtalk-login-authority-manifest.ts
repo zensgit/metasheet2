@@ -482,8 +482,8 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   "packages/core-backend/src/services/dingtalk-todo-mirror-worker.ts": [
     "claimDueRows > dynamic update [DINGTALK_TODO_MIRRORS_TABLE, DINGTALK_TODO_MIRRORS_TABLE]",
     "markCreated > dynamic update [DINGTALK_TODO_MIRRORS_TABLE]",
-    "markRetrying > dynamic update [DINGTALK_TODO_MIRRORS_TABLE]",
-    "markSendIssued > dynamic update [DINGTALK_TODO_MIRRORS_TABLE]",
+    "markRetrying > dynamic update [DINGTALK_TODO_MIRRORS_TABLE, isMultiOrgStrict() && nextStatus === 'pending' ? ` integration_id = NULL,` : '']",
+    "markSendIssued > dynamic update [DINGTALK_TODO_MIRRORS_TABLE, integrationId ? ` integration_id = $5::uuid,` : '']",
     "markTerminal > dynamic update [DINGTALK_TODO_MIRRORS_TABLE]",
     "requeueFailedDingTalkTodoMirror > dynamic update [DINGTALK_TODO_MIRRORS_TABLE, DINGTALK_TODO_MIRRORS_TABLE, DINGTALK_TODO_MIRRORS_TABLE, DINGTALK_TODO_MIRRORS_TABLE, DINGTALK_TODO_MIRRORS_TABLE]",
     "retireCreatedSeatIfGone > dynamic update [DINGTALK_TODO_MIRRORS_TABLE]",

@@ -12,7 +12,9 @@
  * have configured. It therefore always runs as if one were configured (see below). Behaviour per organization is
  * tests/integration/org-entry-points-matrix.db.test.ts.
  */
+import { readFileSync } from 'node:fs'
 import http from 'node:http'
+import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
 import { concretePath } from '../org-isolation/entry-points/gate'
@@ -23,7 +25,7 @@ import {
 } from '../org-isolation/entry-points/scan-static'
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
 import {
-  CLOSED_SURFACE_CASES, OPEN_WRITE_CASES, READ_CASES, REALTIME_CASES, SAMPLE_PLUGIN_CASES, SEALED_WRITE_CASES,
+  CLOSED_SURFACE_CASES, FOCUSED_CASES, OPEN_WRITE_CASES, READ_CASES, REALTIME_CASES, SAMPLE_PLUGIN_CASES, SEALED_WRITE_CASES,
 } from '../org-isolation/manifests/matrix-expectations'
 import { FAMILY_ORG, ORG_OVERRIDES } from '../org-isolation/manifests/org-overrides'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
@@ -468,6 +470,15 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     expect(keys).toEqual([...new Set(keys)])
   })
 
+  const focused = FOCUSED_CASES.flatMap(entry => entry.rows)
+  it('each dedicated case names a test and covers sealed rows once', () => {
+    expect(focused).toEqual([...new Set(focused)])
+    for (const { file, test, rows } of FOCUSED_CASES) {
+      expect(readFileSync(resolve(__dirname, '..', file), 'utf8'), file).toContain(`'${test}'`)
+      for (const key of rows) expect(byKey.get(key)?.status, key).toBe('sealed')
+    }
+  })
+
   /**
    * A new data row reds here until it has a case or a line in pending-object-cases.ts; the slice that seals a row writes
    * its case and deletes the line. MO-S3 needs the list empty together with every gap. Attendance rows are only
@@ -476,7 +487,7 @@ describe('object-level cases: what is proven, and what is still owed', () => {
   it('the data rows without an object case are exactly the listed ones', () => {
     const realtime = Object.values(REALTIME_CASES).flatMap(group => [...group.rows])
     const proven = new Set([
-      ...Object.keys(cases), ...CROSSINGS.map(crossing => crossing.row), ...realtime,
+      ...Object.keys(cases), ...focused, ...CROSSINGS.map(crossing => crossing.row), ...realtime,
       ...Object.keys(CLOSED_SURFACE_CASES),
       // Both lookups use the verified claim (platform-apps-router.test.ts).
       'GET /api/platform/apps', 'GET /api/platform/apps/:appId',

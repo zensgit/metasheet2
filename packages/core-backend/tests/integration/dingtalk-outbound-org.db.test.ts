@@ -1,0 +1,533 @@
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { Kysely, PostgresDialect, sql } from 'kysely'
+import { Pool, type PoolClient } from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { backfillDingTalkPersonDeliveryOrgs } from '../../scripts/backfill-dingtalk-person-delivery-orgs'
+import * as deliveryOrg from '../../src/db/migrations/zzzz20261229234000_dingtalk_person_delivery_org'
+import type { Database } from '../../src/db/types'
+import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
+import { EventBus } from '../../src/integration/events/event-bus'
+import { readDingTalkApprovalCardDeliveryOrg } from '../../src/integrations/dingtalk/approval-card-deliveries'
+import { __resetDingTalkAppAccessTokenCacheForTests } from '../../src/integrations/dingtalk/client'
+import { AutomationExecutor, type AutomationRule } from '../../src/multitable/automation-executor'
+import { readDingTalkPersonRecipientStatuses } from '../../src/multitable/dingtalk-person-recipient-status'
+import { createRecipientResolver } from '../../src/notifications/recipient-resolver'
+import {
+  AttendanceNotificationDeliveryWorker, DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME, DingTalkAttendanceDeliveryChannel,
+  EMAIL_SMTP_CHANNEL_NAME, WECOM_WORK_NOTIFICATION_CHANNEL_NAME,
+} from '../../src/services/AttendanceNotificationDeliveryWorker'
+import { DingTalkTodoMirrorWorker } from '../../src/services/dingtalk-todo-mirror-worker'
+import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notification-dingtalk'
+import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
+
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return { ...mode, isMultiOrgStrict: mode.isMultiOrgEnabled }
+})
+
+vi.mock('../../src/integrations/dingtalk/robot', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/integrations/dingtalk/robot')>(),
+  normalizeDingTalkRobotWebhookUrl: (value: string) => value,
+}))
+
+// The settings reader and the send transaction use the same scratch database as the executor.
+let db: Pool
+const query = (sql: string, params?: unknown[]) => db.query(sql, params)
+vi.mock('../../src/db/pg', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/db/pg')>(),
+  query: (sql: string, params?: unknown[]) => query(sql, params),
+  transaction: async (work: (client: PoolClient) => Promise<unknown>) => {
+    const client = await db.connect()
+    try {
+      await client.query('BEGIN')
+      const result = await work(client)
+      await client.query('COMMIT')
+      return result
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+  },
+}))
+
+// Every sender below gets its own fetch; whatever would use the global one fails instead of leaving the machine.
+vi.stubGlobal('fetch', async () => { throw new Error('No request may leave this test') })
+
+const baseUrl = process.env.DATABASE_URL
+if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+
+describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () => {
+  let scratch: MigratedScratchDatabase
+  const user = 'recipient'
+  const orgA = 'outbound-a', orgB = 'outbound-b'
+  const a = { id: randomUUID(), appKey: randomUUID(), appSecret: randomUUID(), org: orgA, account: 'a' }
+  const b = { id: randomUUID(), appKey: randomUUID(), appSecret: randomUUID(), org: orgB, account: 'b' }
+  const requests: string[] = []
+  const accounts: string[] = []
+  const deliveryInserts: string[] = []
+  let refused = false
+  const queryFn = async (sql: string, params?: unknown[]) => {
+    if (sql.startsWith('INSERT INTO dingtalk_person_deliveries')) deliveryInserts.push(sql)
+    const result = await query(sql, params)
+    if (sql.includes('AS dingtalk_user_id')) {
+      for (const row of result.rows) if (row.dingtalk_user_id) accounts.push(row.dingtalk_user_id)
+    }
+    return result
+  }
+  const fetchFn: typeof fetch = async (input, init) => {
+    if (input === 'test-group') {
+      requests.push('group')
+      return Response.json({ errcode: 0 })
+    }
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/gettoken')) {
+      const owner = [a, b].find(app => app.appKey === url.searchParams.get('appkey') && app.appSecret === url.searchParams.get('appsecret'))
+      requests.push('token-' + (owner?.account ?? 'other'))
+      return Response.json({ errcode: 0, access_token: randomUUID() })
+    }
+    const body = JSON.parse(String(init?.body))
+    if (body.userId) requests.push('interactive-' + body.userId)
+    else requests.push('notice-' + body.userid_list)
+    if (refused) return Response.json({ errcode: 1, errmsg: 'refused' })
+    return Response.json({ errcode: 0, task_id: 1, success: true, result: { deliverResults: [{ success: true }] } })
+  }
+
+  beforeAll(async () => {
+    scratch = await createMigratedScratchDatabase(baseUrl!, 'dtout')
+    db = new Pool({ connectionString: scratch.url })
+    await query("INSERT INTO users (id, username, password_hash, role, is_active, activation_status) VALUES ($1, $1, 'x', 'admin', true, 'activated')", [user])
+    // A later link remains on the user after a move to B.
+    for (const app of [b, a]) {
+      await query("INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'auto', 'test')", [app.org])
+      await query("INSERT INTO meta_bases (id, name, org_id, workspace_id) VALUES ($1, $1, $1, 'work')", [app.org])
+      await query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)", ['sheet-' + app.account, app.org])
+      await query(`INSERT INTO directory_integrations (id, org_id, provider, name, corp_id, status, config)
+        VALUES ($1, $2, 'dingtalk', $2, upper($2), 'active', $3::jsonb)`,
+      [app.id, app.org, JSON.stringify({ appKey: app.appKey, appSecret: app.appSecret, workNotificationAgentId: '1' })])
+      const account = await query(`INSERT INTO directory_accounts
+        (integration_id, provider, corp_id, external_user_id, union_id, external_key, name, is_active, updated_at)
+        VALUES ($1, 'dingtalk', upper($2), $3, $3, $3, $3, true, now() + $4::interval) RETURNING id`,
+      [app.id, app.org, app.account, app === a ? '1 hour' : '0'])
+      await query(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status)
+        VALUES ($1, $2, 'linked')`, [account.rows[0].id, user])
+    }
+    await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [user, orgB])
+    await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
+      VALUES ('group-b', 'group-b', 'test-group', $1, $2, $2)`, [user, orgB])
+    await query(`INSERT INTO approval_instances (id, org_id, status, current_node_key)
+      VALUES ('pending-a', $1, 'pending', 'approve'), ('pending-b', $2, 'pending', 'approve')`, [orgA, orgB])
+  }, 300_000)
+
+  beforeEach(() => {
+    requests.length = 0
+    accounts.length = 0
+    deliveryInserts.length = 0
+    refused = false
+    __resetDingTalkAppAccessTokenCacheForTests()
+    vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+    vi.stubEnv('RBAC_BYPASS', 'false')
+    vi.stubEnv('AUTOMATION_CLASSB_OUTBOUND_ENABLED', 'false')
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
+    vi.stubEnv('ATTENDANCE_NOTIFICATION_DEEP_LINK_ENABLED', 'false')
+    vi.stubEnv('DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', 'true')
+    vi.stubEnv('PUBLIC_APP_URL', 'https://example.invalid')
+    vi.stubEnv('APPROVAL_CARD_LINK_SECRET', randomUUID())
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED', 'false')
+    for (const key of ['APP_KEY', 'APP_SECRET', 'AGENT_ID', 'BASE_URL', 'CLIENT_ID', 'CLIENT_SECRET', 'NOTIFY_AGENT_ID']) {
+      vi.stubEnv('DINGTALK_' + key, '')
+    }
+  })
+
+  afterEach(() => { vi.unstubAllEnvs() })
+  afterAll(async () => {
+    await db?.end()
+    await scratch?.drop()
+  }, 60_000)
+
+  const person = 'send_dingtalk_person_message'
+  const card = 'send_dingtalk_approval_card'
+  const alert = 'send_dingtalk_group_message'
+  function run(type: typeof person | typeof card | typeof alert, sheetId = 'sheet-b', { group = false, instanceId = 'pending-b' } = {}) {
+    const rule: AutomationRule = {
+      id: 'outbound', name: 'outbound', createdAt: new Date().toISOString(), sheetId,
+      trigger: { type: type === card ? 'approval.task_created' : 'record.created', config: {} }, enabled: true, createdBy: user,
+      actions: [{ type, config: type === person ? { userIds: [user], titleTemplate: 'T', bodyTemplate: 'B' }
+        : group ? { destinationIds: ['group-b'], titleTemplate: 'T', bodyTemplate: 'B' } : {} }],
+    }
+    return new AutomationExecutor({ eventBus: new EventBus(), queryFn, fetchFn }).execute(rule, {
+      eventType: 'approval.task_created', approval: { instanceId },
+      task: { nodeKey: 'approve', entryEpoch: 1, assigneeUserId: user }, sheetId, actorId: user,
+    })
+  }
+
+  it.each([person, alert, card] as const)('uses B’s older account and application for %s', async type => {
+    const result = await run(type)
+    expect.soft(accounts).toEqual(['b'])
+    expect(requests, result.error).toEqual(['token-b', 'notice-b'])
+    expect(result.status).toBe(type === alert ? 'failed' : 'success')
+  })
+
+  // Each place that records a personal message: the message itself, the notice about a failed alert, and the card.
+  it.each([
+    [person, 'sheet-b', 'success', orgB], [person, 'sheet-b', 'failed', orgB], [person, 'sheet-a', 'skipped', orgA],
+    [alert, 'sheet-b', 'success', orgB], [alert, 'sheet-b', 'failed', orgB], [alert, 'sheet-a', 'skipped', orgA],
+    [card, 'sheet-a', 'skipped', orgA],
+  ] as const)('records the delivery of %s on %s as %s for %s', async (type, sheetId, status, orgId) => {
+    refused = status === 'failed'
+    await query('DELETE FROM dingtalk_person_deliveries')
+    await run(type, sheetId, { instanceId: 'pending-a' })
+    expect((await query('SELECT status, org_id FROM dingtalk_person_deliveries')).rows).toEqual([{ status, org_id: orgId }])
+  })
+
+  it('records a delivery without naming an organization in compatibility mode', async () => {
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    await query('DELETE FROM dingtalk_person_deliveries')
+    await run(person)
+    expect(deliveryInserts).toHaveLength(1)
+    expect(deliveryInserts[0]).not.toContain('org_id')
+    expect((await query('SELECT status, org_id FROM dingtalk_person_deliveries')).rows).toEqual([{ status: 'success', org_id: null }])
+  })
+
+  describe('the organization of deliveries already recorded', () => {
+    const record = (id: string, rule: string | null = null, recordId: string | null = null, orgId: string | null = null) => query(
+      `INSERT INTO dingtalk_person_deliveries (id, local_user_id, source_type, subject, content, automation_rule_id, record_id, org_id)
+       VALUES ($1, $2, 'automation', 'T', 'B', $3, $4, $5)`, [id, user, rule, recordId, orgId])
+    const recorded = async () => (await query('SELECT id, org_id FROM dingtalk_person_deliveries ORDER BY id')).rows
+      .map(row => [row.id, row.org_id])
+
+    beforeAll(async () => {
+      await query("INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type) VALUES ('rule-b', 'sheet-b', 'rule', 'record.created', 'notify')")
+      await query("INSERT INTO meta_records (id, sheet_id, data) VALUES ('record-a', 'sheet-a', '{}'), ('record-b', 'sheet-b', '{}')")
+    })
+    beforeEach(() => query('DELETE FROM dingtalk_person_deliveries'))
+
+    it('is filled from the rule, else from the record, and stays empty where neither is left', async () => {
+      await record('1-rule', 'rule-b')
+      await record('2-rule-before-record', 'rule-b', 'record-a')
+      await record('3-record', 'deleted', 'record-a')
+      await record('4-both-deleted', 'deleted', 'deleted')
+      await record('5-neither')
+      // Recorded while the base was in another organization.
+      await record('6-other', 'rule-b', null, orgA)
+      await record('7-settled', 'deleted', 'deleted', orgA)
+      const before = await recorded()
+      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2 })).toEqual({ eligible: 4, updated: 0, unresolved: 2 })
+      expect(await recorded()).toEqual(before)
+      const command = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/backfill-dingtalk-person-delivery-orgs.ts', '--apply'],
+        { cwd: path.resolve(__dirname, '../..'), env: { ...process.env, DATABASE_URL: scratch.url }, encoding: 'utf8' })
+      expect(command.stdout.trim(), command.stderr).toBe('{"apply":true,"eligible":4,"updated":4,"unresolved":2}')
+      expect(await recorded()).toEqual([
+        ['1-rule', orgB], ['2-rule-before-record', orgB], ['3-record', orgA], ['4-both-deleted', null], ['5-neither', null],
+        ['6-other', orgB], ['7-settled', orgA],
+      ])
+      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2, apply: true })).toEqual({ eligible: 0, updated: 0, unresolved: 2 })
+    })
+
+    it('never holds up the switch, which freezes it and refuses a new delivery without one', async () => {
+      await record('known', 'rule-b', null, orgB)
+      const rollback = new Error('rollback')
+      await new Kysely<unknown>({ dialect: new PostgresDialect({ pool: db }) }).transaction().execute(async trx => {
+        const rows = async () => (await sql`SELECT to_jsonb(d) ->> 'org_id' AS org_id FROM dingtalk_person_deliveries d`.execute(trx)).rows
+        const refusal = async (work: () => Promise<unknown>) => {
+          await sql`SAVEPOINT attempt`.execute(trx)
+          const error = await work().then(() => undefined, (failed: { code?: string; constraint?: string }) => failed)
+          await sql`ROLLBACK TO attempt`.execute(trx)
+          return error?.constraint ?? error?.code
+        }
+        await deliveryOrg.down(trx)
+        await deliveryOrg.up(trx)
+        // The row is still there; the fill can say again whose it is.
+        expect(await rows()).toEqual([{ org_id: null }])
+        await sql`UPDATE org_isolation_rules SET mode = 'closed' WHERE rule = 'registry'`.execute(trx)
+        await sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule IN ('single_home', 'directory_sources')`.execute(trx)
+        await sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'isolation'`.execute(trx)
+        expect.soft(await refusal(() => sql`UPDATE dingtalk_person_deliveries SET org_id = ${orgB}`.execute(trx))).toBe('org_id_immutable')
+        const add = (orgId: string | null) => sql`INSERT INTO dingtalk_person_deliveries
+          (id, local_user_id, source_type, subject, content, org_id) VALUES ('new', ${user}, 'automation', 'T', 'B', ${orgId})`.execute(trx)
+        expect.soft(await refusal(() => add(null))).toBe('org_id_required')
+        expect.soft(await refusal(() => add('unregistered'))).toBe('dingtalk_person_deliveries_org_id_fkey')
+        expect.soft(await refusal(() => add(orgB))).toBeUndefined()
+        expect.soft(await refusal(() => deliveryOrg.down(trx))).toBe('55000')
+        throw rollback
+      }).catch(error => { if (error !== rollback) throw error })
+    })
+  })
+
+  it('refuses a card whose approval belongs to another organization before writing the delivery', async () => {
+    const ledger = async () => (await query('SELECT id FROM dingtalk_approval_card_deliveries ORDER BY id')).rows
+    const before = await ledger()
+    // The assignee can be reached in the organization of the sheet; only the approval is foreign.
+    const foreign = await run(card, 'sheet-b', { instanceId: 'pending-a' })
+    expect.soft(requests).toEqual([])
+    expect.soft(foreign.error).toBe((await run(card, 'sheet-b', { instanceId: 'absent' })).error)
+    expect(await ledger()).toEqual(before)
+  })
+
+  it('uses the stored application for the matching Stream integration', async () => {
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED', 'true')
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_STREAM_INTEGRATION_ID', b.id)
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_CLIENT_ID', b.appKey)
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_CLIENT_SECRET', randomUUID())
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_TEMPLATE_ID', randomUUID())
+    await run(card)
+    expect(requests).toEqual(['token-b', 'interactive-b'])
+    const delivery = await query("SELECT id FROM dingtalk_approval_card_deliveries WHERE delivery_kind = 'interactive_card'")
+    const id = delivery.rows[0].id
+    expect(await readDingTalkApprovalCardDeliveryOrg(query, id, b.id)).toBe(orgB)
+    expect(await readDingTalkApprovalCardDeliveryOrg(query, id, a.id)).toBeNull()
+    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [user])
+    try {
+      expect(await readDingTalkApprovalCardDeliveryOrg(query, id, b.id)).toBeNull()
+    } finally {
+      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1', [user])
+    }
+  })
+
+  it('refuses a nonmember even with a local account and admin privileges, and a sheet without an organization', async () => {
+    await run(person, 'sheet-a')
+    await run(alert, 'absent')
+    expect.soft(accounts).toEqual([])
+    expect(requests).toEqual([])
+  })
+
+  it('shows no usable link and sends nothing when only the foreign account is active', async () => {
+    await query("UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1", [b.id])
+    try {
+      const status = await readDingTalkPersonRecipientStatuses(query, [user], { authenticatedTenantId: orgB })
+      expect.soft(status).toEqual([{ userId: user, active: true, exists: true, dingtalkLinked: false }])
+      await run(person)
+      expect(requests).toEqual([])
+    } finally {
+      await query("UPDATE directory_integrations SET status = 'active' WHERE id = $1", [b.id])
+    }
+  })
+
+  it('writes to nobody through an account of another enterprise or an enterprise that another organization holds', async () => {
+    const setEnterprise = async (owner: string, ...tables: string[]) => {
+      for (const table of tables) {
+        await query(`UPDATE ${table} SET corp_id = upper($2) WHERE ${table === 'directory_accounts' ? 'integration_id' : 'id'} = $1`, [a.id, owner])
+      }
+    }
+    const send = async () => {
+      requests.length = 0
+      await run(person, 'sheet-a')
+      return [...requests]
+    }
+    await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [user, orgA])
+    try {
+      expect.soft(await send()).toEqual(['token-a', 'notice-a'])
+      await setEnterprise(orgB, 'directory_accounts')
+      expect.soft(await send()).toEqual([])
+      // B bound this enterprise first, so the connection of A comes second for it.
+      await setEnterprise(orgB, 'directory_integrations')
+      expect.soft(await send()).toEqual([])
+    } finally {
+      await setEnterprise(orgA, 'directory_integrations', 'directory_accounts')
+      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [user, orgA])
+    }
+  })
+
+  it('withdraws the directory target and stops messages when the organization is suspended', async () => {
+    const resolver = createRecipientResolver({ isActiveOrgMembers: async () => new Set([user]) })
+    const resolve = () => resolver.deriveDefaultTarget(db, { orgId: orgB, userId: user, connectionId: b.id })
+    expect((await resolve()).ok).toBe(true)
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [orgB])
+    try {
+      expect.soft((await resolve()).ok).toBe(false)
+      await run(person)
+      expect(requests).toEqual([])
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [orgB])
+    }
+  })
+
+  it('treats a suspended organization like one without a connection, so its deliveries wait', async () => {
+    const sent: unknown[] = []
+    const accept = async (...call: unknown[]) => {
+      const config = call.at(-1) as { orgId?: string; integrationId?: string }
+      sent.push([config.orgId, config.integrationId])
+      return { taskId: '1', raw: {} }
+    }
+    const attendance = new DingTalkAttendanceDeliveryChannel({ query, fetchAccessToken: async () => 'issued', sendWorkNotification: accept })
+    const notice = () => attendance.send({
+      id: 'delivery', orgId: orgB, recipientUserId: user, recipientRole: 'employee', sourceType: 'reminder', sourceKey: 'reminder',
+      sourceId: null, channel: 'dingtalk', payload: {},
+    })
+    const task = () => new DingTalkTaskDeliveryChannel({ query }).prepare({ orgId: orgB, recipientUserId: user, deliveryId: 'delivery' })
+    const todos = new DingTalkTodoMirrorWorker({
+      query, fetchAccessToken: async () => 'issued', resolveOperatorUnionId: async () => 'operator', createTodoTask: accept,
+    })
+    await query(`INSERT INTO dingtalk_todo_mirrors (org_id, instance_id, node_key, recipient_user_id, source_key, next_attempt_at)
+      VALUES ($1, 'pending-b', 'approve', $2, 'seat', now() - interval '1 minute')`, [orgB, user])
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [orgB])
+    try {
+      expect.soft(await notice()).toEqual({ ok: false, retryable: true, error: 'dingtalk_org_integration_inactive' })
+      expect.soft(await task()).toMatchObject({ ok: false, result: { error: 'dingtalk_org_integration_inactive' } })
+      expect.soft(await todos.runBatch()).toMatchObject({ claimed: 1, retrying: 1 })
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [orgB])
+    }
+    expect(sent).toEqual([])
+    await query("UPDATE dingtalk_todo_mirrors SET next_attempt_at = now() - interval '1 minute'")
+    expect(await notice()).toEqual({ ok: true })
+    expect(await todos.runBatch()).toMatchObject({ claimed: 1, created: 1 })
+    expect(sent).toEqual([[orgB, b.id], [orgB, b.id]])
+  })
+
+  const queueTodo = async (orgId: string, instanceId: string) => {
+    await query('DELETE FROM dingtalk_todo_mirrors')
+    await query(`INSERT INTO dingtalk_todo_mirrors (org_id, instance_id, node_key, recipient_user_id, source_key, next_attempt_at)
+      VALUES ($1, $2, 'approve', $3, 'seat', now() - interval '1 minute')`, [orgId, instanceId, user])
+  }
+  const queueNotices = async (orgId: string, channels: readonly string[]) => {
+    await query('DELETE FROM attendance_notification_deliveries')
+    await query(`INSERT INTO attendance_notification_deliveries
+        (org_id, source_type, source_key, recipient_user_id, recipient_role, channel, next_attempt_at)
+      SELECT $1, 'reminder', channel, $2, 'employee', channel, now() - interval '1 minute' FROM unnest($3::text[]) channel`,
+    [orgId, user, channels])
+  }
+
+  // The accounts in both directories are linked and active; the person is a member of B only.
+  it.each([
+    [orgA, 'pending-a', { skipped: 1 }, { skipped: 2 }, []],
+    [orgB, 'pending-b', { created: 1 }, { sent: 2 }, ['b', DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME, WECOM_WORK_NOTIFICATION_CHANNEL_NAME]],
+  ] as const)('sends a to-do and the attendance notices of %s to a member only', async (orgId, instanceId, todo, notice, expected) => {
+    const sent: string[] = []
+    const todos = new DingTalkTodoMirrorWorker({
+      query, fetchAccessToken: async () => 'issued', resolveOperatorUnionId: async () => 'operator',
+      createTodoTask: async (_token, _operator, task) => { sent.push(...task.executorUnionIds); return { taskId: '1', raw: {} } },
+    })
+    const channels = [DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME, WECOM_WORK_NOTIFICATION_CHANNEL_NAME]
+    const notices = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false, query, quietHours: null,
+      channels: channels.map(name => ({ name, send: async () => { sent.push(name); return { ok: true as const } } })),
+    })
+    await queueTodo(orgId, instanceId)
+    await queueNotices(orgId, channels)
+    expect.soft(await todos.runBatch()).toMatchObject({ claimed: 1, ...todo })
+    expect.soft(await notices.runBatch()).toMatchObject({ claimed: 2, ...notice })
+    expect.soft([...sent].sort()).toEqual([...expected].sort())
+    if (orgId !== orgA) return
+    // Without the account the identity they signed in with in A would name them.
+    await query('UPDATE directory_accounts SET is_active = false WHERE integration_id = $1', [a.id])
+    await query(`INSERT INTO user_external_identities (provider, external_key, provider_union_id, corp_id, local_user_id)
+      VALUES ('dingtalk', 'identity-a', 'identity-a', upper($1), $2)`, [orgA, user])
+    try {
+      await queueTodo(orgId, instanceId)
+      expect.soft(await todos.runBatch()).toMatchObject({ claimed: 1, skipped: 1 })
+      expect(sent).toEqual([])
+    } finally {
+      await query('DELETE FROM user_external_identities WHERE local_user_id = $1', [user])
+      await query('UPDATE directory_accounts SET is_active = true WHERE integration_id = $1', [a.id])
+    }
+  })
+
+  it('keeps the attendance notices of a suspended organization on every channel until it is active again', async () => {
+    const sent: string[] = []
+    const channels = [DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME, WECOM_WORK_NOTIFICATION_CHANNEL_NAME, EMAIL_SMTP_CHANNEL_NAME]
+    const worker = (maxAttempts?: number, run: typeof query = query) => new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false, query: run, quietHours: null, maxAttempts,
+      channels: channels.map(name => ({ name, send: async () => { sent.push(name); return { ok: true as const } } })),
+    })
+    const due = () => query("UPDATE attendance_notification_deliveries SET next_attempt_at = now() - interval '1 minute'")
+    const outcomes = async () => (await query('SELECT DISTINCT status, last_error FROM attendance_notification_deliveries')).rows
+    await queueNotices(orgB, channels)
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [orgB])
+    try {
+      expect.soft(await worker().runBatch()).toMatchObject({ claimed: 3, retrying: 3 })
+      await due()
+      expect.soft(await worker(2).runBatch()).toMatchObject({ claimed: 3, failed: 3 })
+      expect.soft(await outcomes()).toEqual([{ status: 'failed', last_error: 'attendance_org_not_active' }])
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [orgB])
+    }
+    await queueNotices(orgB, channels)
+    // An answer that does not come is no permission.
+    const unanswered: typeof query = (text, params) => text.includes('FROM orgs') ? Promise.reject(new Error('unavailable')) : query(text, params)
+    expect.soft(await worker(undefined, unanswered).runBatch()).toMatchObject({ claimed: 3, retrying: 3 })
+    expect(sent).toEqual([])
+    await due()
+    expect(await worker().runBatch()).toMatchObject({ claimed: 3, sent: 3 })
+    expect([...sent].sort()).toEqual([...channels].sort())
+  })
+
+  it.each([true, false])('names the connection of a to-do from its request on in strict mode only (%s)', async strict => {
+    vi.stubEnv('MULTI_ORG_ENABLED', String(strict))
+    await query('DELETE FROM dingtalk_todo_mirrors')
+    await query(`INSERT INTO dingtalk_todo_mirrors (org_id, instance_id, node_key, recipient_user_id, source_key, next_attempt_at)
+      VALUES ($1, 'pending-b', 'approve', $2, 'seat', now() - interval '1 minute')`, [orgB, user])
+    const connection = async () => (await query('SELECT integration_id FROM dingtalk_todo_mirrors')).rows[0].integration_id
+    const open: unknown[] = []
+    const todos = new DingTalkTodoMirrorWorker({
+      query, fetchAccessToken: async () => 'issued', resolveOperatorUnionId: async () => 'operator',
+      createTodoTask: async () => {
+        open.push(await connection())
+        if (open.length === 1) throw new Error('busy')
+        return { taskId: '1', raw: {} }
+      },
+    })
+    expect(await todos.runBatch()).toMatchObject({ claimed: 1, retrying: 1 })
+    // No to-do was made, so the row that waits for its next attempt holds no connection.
+    expect(await connection()).toBeNull()
+    await query("UPDATE dingtalk_todo_mirrors SET next_attempt_at = now() - interval '1 minute'")
+    expect(await todos.runBatch()).toMatchObject({ claimed: 1, created: 1 })
+    expect(open).toEqual(strict ? [b.id, b.id] : [null, null])
+    expect(await connection()).toBe(b.id)
+  })
+
+  it('sends a group message only while the destination owner is active', async () => {
+    const groups = new DingTalkGroupDestinationService(new Kysely<Database>({ dialect: new PostgresDialect({ pool: db }) }), fetchFn)
+    const notify = () => groups.sendToDestination('group-b', { tenantId: orgB })
+    const manual = () => groups.testSend('group-b', user, {}, undefined, orgB, orgB)
+    await notify()
+    await manual()
+    await run(alert, 'sheet-b', { group: true })
+    expect(requests).toEqual(['group', 'group', 'group'])
+    requests.length = 0
+    await query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [orgB])
+    try {
+      await expect.soft(notify()).rejects.toThrow('Destination not found')
+      await expect.soft(manual()).rejects.toThrow('Destination not found')
+      const destination = await query("SELECT last_test_status FROM dingtalk_group_destinations WHERE id = 'group-b'")
+      expect.soft(destination.rows[0].last_test_status).toBe('success')
+      await run(alert, 'sheet-b', { group: true })
+      expect(requests).toEqual([])
+    } finally {
+      await query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [orgB])
+    }
+  })
+
+  it('waits for a command on the connection without holding its enterprise source', async () => {
+    const command = await db.connect()
+    let sending: ReturnType<typeof run> | undefined
+    try {
+      await command.query('BEGIN')
+      await command.query('SELECT id FROM directory_integrations WHERE id = $1 FOR UPDATE', [b.id])
+      sending = run(person)
+      await vi.waitFor(async () => {
+        const waiting = await query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+        expect(waiting.rows).toHaveLength(1)
+      }, { timeout: 10_000 })
+      const source = await command.query('SELECT id FROM org_directory_sources WHERE org_id = $1 FOR UPDATE NOWAIT', [orgB])
+      expect(source.rows).toHaveLength(1)
+    } finally {
+      await command.query('ROLLBACK')
+      command.release()
+      await sending
+    }
+    expect(requests).toEqual(['token-b', 'notice-b'])
+  })
+
+  it('still picks the newest linked account in compatibility mode', async () => {
+    await run(person)
+    expect.soft(requests).toEqual(['token-b', 'notice-b'])
+    requests.length = 0
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    await run(person)
+    expect(requests).toEqual(['token-a', 'notice-a'])
+  })
+})

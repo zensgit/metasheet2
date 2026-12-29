@@ -47,6 +47,7 @@ vi.mock('../../src/services/ApprovalProjectionSweepScheduler', async (importOrig
 
 import { MetaSheetServer } from '../../src/index'
 import type { MultiOrgLatch } from '../../src/org/multi-org-mode'
+import * as observability from '../../src/config/observability'
 
 const servers: MetaSheetServer[] = []
 afterEach(async () => {
@@ -83,6 +84,27 @@ async function startWith(readLatch: () => Promise<MultiOrgLatch>, extra: { pollM
 }
 
 describe('MO-A2b fenced startup', () => {
+  it('requires integration-scoped DingTalk credentials before strict consumers start', async () => {
+    // Stops a permitted start right behind the check, in both modes, before any worker or socket runs.
+    const first = vi.spyOn(observability, 'loadObservabilityConfig').mockImplementation(() => { throw new Error('first consumer') })
+    try {
+      vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+      vi.stubEnv('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'true')
+      vi.stubEnv('ENABLE_METRICS_STREAM', 'false')
+      for (const [strict, scoped] of [[false, ''], [true, 'true'], [true, 'TRUE'], [true, '']] as const) {
+        vi.stubEnv('DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', scoped)
+        const blocked = strict && scoped !== 'true'
+        await expect(startWith(async () => 'absent', { buildCompleteOverride: strict }))
+          .rejects.toThrow(blocked ? 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED' : 'first consumer')
+        expect(first).toHaveBeenCalledTimes(blocked ? 0 : 1)
+        first.mockClear()
+      }
+    } finally {
+      first.mockRestore()
+      vi.unstubAllEnvs()
+    }
+  }, 60_000)
+
   it('refuses strict mode before starting consumers when realtime revalidation is off', async () => {
     vi.stubEnv('MULTI_ORG_ENABLED', 'true')
     vi.stubEnv('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'TRUE')

@@ -9,7 +9,7 @@
  * itself, the second column says who learns from the answer that it exists. The slice that closes it
  * changes the row in entry-points.ts to `sealed` and empties the second column here; a gap row that stops leaking
  * reds until it does. Rows that cross by a person, a role or a permission answer are CROSSINGS (probes.ts); a data row
- * with no case in either place is listed in pending-object-cases.ts.
+ * with no case in either place or in FOCUSED_CASES is listed in pending-object-cases.ts.
  */
 
 export type Expectation = readonly [asked: string, through: string]
@@ -560,6 +560,17 @@ export const REALTIME_CASES = {
     ],
   },
 } as const
+
+/** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
+export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
+  {
+    file: 'unit/dingtalk-outbound-workers-org.test.ts',
+    test: 'cancels a scheduled robot notification without an organization-owned destination',
+    rows: [
+      'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
+    ],
+  },
+]
 
 /** HTTP status and optional error code in compatibility mode, for a member and a platform administrator. */
 export const CLOSED_SURFACE_CASES: Readonly<Record<string, readonly [member: string, admin: string]>> = {

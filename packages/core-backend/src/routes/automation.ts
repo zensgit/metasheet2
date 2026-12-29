@@ -889,15 +889,14 @@ export function createAutomationRoutes(
     let access: OrgBoundAccess
     try {
       const pool = poolManager.get()
-      const resolved = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      access = resolved.access
-      const { capabilities, sheetLiveness } = resolved
+      const { access: caller, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageAutomation) {
         return sendForbidden(res, { sheetLiveness })
       }
       if (sheetLiveness !== 'live') {
         return sendSheetNotLive(res, sheetLiveness)
       }
+      access = caller
     } catch (err) {
       return sendFailClosedResolutionError(res, err, 'PERMISSION_CHECK_FAILED', 'Failed to resolve permissions')
     }

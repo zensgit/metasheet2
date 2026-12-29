@@ -18,7 +18,7 @@
  * so the sender can notify with the right corp's credentials).
  */
 
-import { dingTalkAccountSourceJoin } from '../integrations/dingtalk/runtime-policy'
+import { dingTalkAccountSourceJoin } from '../org/directory-source-sql'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { activeMemberInOrgSql } from '../org/org-membership'
 

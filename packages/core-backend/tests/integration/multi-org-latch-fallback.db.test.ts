@@ -315,6 +315,9 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
       STATEMENT_RECORDER_OUT: file,
       STATEMENT_RECORDER_BACKEND: backendDir,
       STATEMENT_RECORDER_TIME_FACTOR: '60',
+      // The database driver keeps its limits for connecting (10 s) and for a query (30 s) with such timers: set 60 times longer.
+      DB_CONNECT_TIMEOUT: '600000',
+      DB_QUERY_TIMEOUT: '1800000',
       ENABLE_BPMN_RUNTIME: 'true',
       ENABLE_BPMN_TIMER_POLLER: 'true',
     })
@@ -322,6 +325,7 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     const control = startReplica('strict-control', {
       ...recorder(files.control), MULTI_ORG_ENABLED: 'true', MULTI_ORG_REPLICA_STRICT: 'true',
       EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'true',
+      DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED: 'true',
     })
     const [fencedPort, controlPort] = await Promise.all([fenced.port, control.port])
     // A business request on the fenced replica is answered by the fence alone; then both run for 4 s (4 min of timers).

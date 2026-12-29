@@ -1,13 +1,8 @@
-import { isMultiOrgStrict } from '../../org/multi-org-mode'
+import { dingTalkAccountSourceJoin, dingTalkLiveSourceJoin } from '../../org/directory-source-sql'
+
+export { dingTalkAccountSourceJoin, dingTalkLiveSourceJoin }
 
 const DINGTALK_WEBHOOK_SENSITIVE_QUERY_KEYS = new Set(['access_token', 'timestamp', 'sign'])
-
-/** The generated source keys use the same case folding as the enterprise binding. SQL aliases only. */
-export function dingTalkLiveSourceJoin(integration: string): string {
-  return `JOIN orgs o ON o.org_id = ${integration}.org_id AND o.status = 'active'
-    JOIN org_directory_sources s ON s.org_id = ${integration}.org_id AND s.provider = ${integration}.source_provider
-      AND s.tenant_key = ${integration}.source_tenant_key AND s.accepts_live AND s.tenant_claim = 0`
-}
 
 export const DINGTALK_LIVE_SOURCE_JOIN = dingTalkLiveSourceJoin('i')
 
@@ -15,13 +10,6 @@ export const DINGTALK_LIVE_SOURCE_JOIN = dingTalkLiveSourceJoin('i')
 export function dingTalkLiveConnectionSql(integrationId: string): string {
   return `EXISTS (SELECT 1 FROM directory_integrations source
     ${dingTalkLiveSourceJoin('source')} WHERE source.id = ${integrationId})`
-}
-
-/** Appended to the active integration's ON clause. Only the enterprise that issued the account can address it. */
-export function dingTalkAccountSourceJoin(account = 'a', integration = 'i'): string {
-  if (!isMultiOrgStrict()) return ''
-  return ` AND ${account}.corp_id = ${integration}.corp_id
-         ${dingTalkLiveSourceJoin(integration)}`
 }
 
 export class DingTalkCorpNotAllowedError extends Error {

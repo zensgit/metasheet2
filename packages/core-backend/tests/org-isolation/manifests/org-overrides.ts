@@ -259,4 +259,6 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))': 'object',
   // MX-56
   'listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)': 'session',
+  // MX-63
+  'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))': 'none',
 }
