@@ -1,9 +1,13 @@
 import { describe, expect, test, vi } from 'vitest'
+import { failingPgTransaction } from '../utils/pg-rollback'
 
 import { EventBus } from '../../src/integration/events/event-bus'
 import { ApprovalRecordProjectionService } from '../../src/multitable/approval-record-projection-service'
 import { ApprovalProjectionSweepScheduler } from '../../src/services/ApprovalProjectionSweepScheduler'
 import type { ApprovalCompletionEventV1 } from '../../src/services/ApprovalCompletionEvent'
+
+const pool = vi.hoisted(() => ({ query: vi.fn(), connect: vi.fn() }))
+vi.mock('../../src/db/pg', () => ({ pool }))
 
 function completionEvent(): ApprovalCompletionEventV1 {
   return {
@@ -35,6 +39,18 @@ function completionEvent(): ApprovalCompletionEventV1 {
 }
 
 describe('approval projection lifecycle', () => {
+  test.each([false, true])('preserves the projection failure (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'apr-1', template_id: 'tpl-1', status: 'pending' }] })
+    pool.connect.mockResolvedValueOnce(tx.client)
+    await expect(new ApprovalRecordProjectionService().reconcile('apr-1')).rejects.toBe(tx.original)
+    expect(pool.query).toHaveBeenLastCalledWith(expect.stringContaining('last_error'), ['apr-1', tx.original.message])
+    if (rollbackFails) {
+      expect(tx.client.release.mock.invocationCallOrder[0]).toBeLessThan(pool.query.mock.invocationCallOrder.at(-1)!)
+    }
+    tx.expectCleanup()
+  })
+
   test('a partial subscribe rolls back only the projection ids already registered', () => {
     const bus = new EventBus()
     const originalSubscribe = bus.subscribe.bind(bus)

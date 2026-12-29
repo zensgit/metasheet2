@@ -9,6 +9,7 @@ import { attachBatchPostSummaries } from '../multitable/batch-posts'
 import { Logger } from '../core/logger'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import {
   createPlmApprovalInstanceId,
   toPlatformApprovalBridgeRecord,
@@ -1335,6 +1336,7 @@ export class ApprovalBridgeService {
       }
     }
     const client = await pool.connect()
+    const cleanup = pgClientCleanup(client)
 
     try {
       await client.query('BEGIN')
@@ -1457,10 +1459,10 @@ export class ApprovalBridgeService {
 
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK')
+      await cleanup.rollbackAfterError()
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
 
     const updated = await this.getApproval(id, actor.userId)
@@ -1680,6 +1682,7 @@ export class ApprovalBridgeService {
     const sourceUpdatedAt = source.updated_at || source.created_at || null
 
     const client = await pool.connect()
+    const cleanup = pgClientCleanup(client)
     try {
       await client.query('BEGIN')
 
@@ -1755,11 +1758,15 @@ export class ApprovalBridgeService {
 
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK')
-      await this.markSyncError(instanceId, error)
+      try {
+        await cleanup.rollback()
+        await this.markSyncError(instanceId, error)
+      } catch {
+        // Only record the sync error after rollback, and preserve the original failure.
+      }
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
   }
 

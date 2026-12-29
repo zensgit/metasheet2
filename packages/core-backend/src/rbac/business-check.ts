@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { pool } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { evaluateRequestGuard } from './rbac'
 import { findBusinessGuardPolicy, findBusinessResourcePolicy } from './business-policies'
 import { hasLiveRbacAdmin, readStrictPrincipal, validateStrictSession } from './strict-principal'
@@ -52,6 +53,7 @@ export async function businessCheck(req: Request, res: Response): Promise<void> 
   if (!pool) { res.status(503).json({ error: 'Permission check unavailable' }); return }
   try {
     const client = await pool.connect()
+    const cleanup = pgClientCleanup(client)
     let status = 200
     const resourcePolicy = findBusinessResourcePolicy(body.policyId)
     let output: unknown = resourcePolicy ? resourceResponse(body.policyId, 'unknown', 'unknown') : response(body.policyId, body.mode, 'unknown')
@@ -106,10 +108,10 @@ export async function businessCheck(req: Request, res: Response): Promise<void> 
       }
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined)
+      await cleanup.rollbackAfterError()
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
     res.status(status).json(output)
   } catch (error) {

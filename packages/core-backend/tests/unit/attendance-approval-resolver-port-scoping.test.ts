@@ -1,5 +1,8 @@
+import type { Pool } from 'pg'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { dispatchAttendanceResultEventOutboxV1 } from '../../src/attendance/w4c2-outbox-dispatcher'
 import { MetaSheetServer } from '../../src/index'
+import { poolManager } from '../../src/integration/db/connection-pool'
 import * as rbac from '../../src/rbac/service'
 import type { PluginContext } from '../../src/types/plugin'
 
@@ -20,6 +23,40 @@ function contextFor(name: string): PluginContext {
     path: `/nonexistent/${name}`,
   })
 }
+
+describe('attendance outbox connection ownership', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function failingTransaction(statement: string, rejected: boolean) {
+    const original = new Error('transaction failed')
+    const query = vi.fn(async (sql: string, _params?: unknown[]) => {
+      if (sql.startsWith('SAVEPOINT')) throw Object.assign(new Error('idle'), { code: '25P01' })
+      if (sql === statement) throw original
+      if (sql === 'ROLLBACK' && rejected) throw new Error('rollback timeout')
+      return { rows: [] }
+    })
+    return { original, client: { query, release: vi.fn() } }
+  }
+
+  describe.each(['BEGIN', 'COMMIT'])('failed %s', statement => {
+    it.each([false, true])('preserves the error and releases once (rollback rejected: %s)', async rejected => {
+      const port = contextFor('plugin-attendance').services!.attendanceW4SegmentCalculation!
+      const { original, client } = failingTransaction(statement, rejected)
+      const pool = { connect: async () => client }
+      vi.spyOn(poolManager.get(), 'getInternalPool').mockReturnValue(pool as unknown as Pool)
+      await expect(port.drainResultEventOutbox({ emit: vi.fn() })).rejects.toBe(original)
+      expect(client.query.mock.calls.filter(([sql]) => sql === 'ROLLBACK')).toEqual([['ROLLBACK', []]])
+      expect(client.release.mock.calls).toStrictEqual(rejected ? [[true]] : [[]])
+    })
+  })
+
+  it('leaves release to the caller when dispatching directly on a supplied connection', async () => {
+    const { original, client } = failingTransaction('COMMIT', true)
+    await expect(dispatchAttendanceResultEventOutboxV1(client, { emit: vi.fn() })).rejects.toBe(original)
+    expect(client.query).toHaveBeenLastCalledWith('ROLLBACK', [])
+    expect(client.release).not.toHaveBeenCalled()
+  })
+})
 
 describe('attendance approval inbox access', () => {
   afterEach(() => vi.restoreAllMocks())

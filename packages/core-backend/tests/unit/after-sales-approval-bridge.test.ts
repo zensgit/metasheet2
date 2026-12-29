@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { failingPgTransaction } from '../utils/pg-rollback'
 
 import {
   AfterSalesApprovalBridgeService,
@@ -231,6 +232,16 @@ function createApprovalDto(id: string, status: string = 'pending'): ApprovalDto 
 }
 
 describe('AfterSalesApprovalBridgeService', () => {
+  it.each([false, true])('preserves the refund insert failure (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    const service = new AfterSalesApprovalBridgeService({
+      query: async () => ({ rows: [] }),
+      connect: async () => tx.client,
+    })
+    await expect(service.submitRefundApproval(createCommand())).rejects.toBe(tx.original)
+    tx.expectCleanup()
+  })
+
   it('creates a local after-sales refund approval and role assignments', async () => {
     const fixture = createDbFixture()
     const getApproval = vi.fn(async (approvalId: string) => ({
