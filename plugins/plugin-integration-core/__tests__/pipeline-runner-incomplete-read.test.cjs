@@ -231,6 +231,13 @@ const tests = {
       read: async () => { n += 1; return createReadResult({ records: [rowsOf(9)[n]], nextCursor: ['A', 'B', 'A'][n - 1], done: false }) },
     }, { written: 2, upserts: 2 })
   },
+  async 'a cursor that differs only by blanks is the same cursor'() {
+    let n = 0
+    await assertRefused('blanks', {
+      batchSize: 1,
+      read: async () => { n += 1; return createReadResult({ records: [rowsOf(9)[n]], nextCursor: ['X', ' X '][n - 1], done: false }) },
+    }, { written: 1, upserts: 1 })
+  },
   async 'a refused page is not even transformed, and sampleLimit does not switch the check off in a live run'() {
     // A row that fails validation would leave a dead letter; this harness throws on any dead letter.
     const bad = rowsOf(20).map((row) => ({ ...row, code: '' }))
@@ -306,6 +313,9 @@ const tests = {
     for (const end of [true, 'true', 'TRUE', 1, '1', 'Y']) {
       await assertComplete(`end=${end}`, { batchSize: 3, read: http(() => ({ items, end }), { donePath: 'end' }) }, 3)
     }
+    for (const hasMore of [false, 'false', 0]) await assertComplete(`hasMore=${hasMore}`, { batchSize: 3, read: http(() => ({ items, hasMore })) }, 3)
+    await assertRefused('hasMore as text', { batchSize: 3, read: http(() => ({ items, hasMore: 'true', nextCursor: null })) })
+    await assertRefused('unknown hasMore', { batchSize: 3, read: http(() => ({ items, hasMore: 'maybe' })) })
     await assertRefused('hasMore, no cursor', { batchSize: 20, read: http(() => ({ items, hasMore: true })) })
     await assertRefused('hasMore, null cursor', { batchSize: 3, read: http(() => ({ items, hasMore: true, nextCursor: null })) })
     await assertRefused('hasMore against end', { batchSize: 20, read: http(() => ({ items, hasMore: true, end: true }), { donePath: 'end' }) })
@@ -317,6 +327,10 @@ const tests = {
       batchSize: 2,
       read: http(({ cursor }) => (cursor ? { data: items.slice(2) } : { items: items.slice(0, 2), nextCursor: 'b' })),
     }, { written: 2, upserts: 1 })
+    await assertRefused('HTTP empty body, no recordsPath', {
+      batchSize: 1,
+      read: http(({ cursor }) => (cursor ? null : [{ ...items[0], next: 'b' }]), { recordsPath: undefined, nextCursorPath: '0.next' }),
+    }, { written: 1, upserts: 1 })
     for (const empty of [[], null]) await assertComplete('HTTP empty', { batchSize: 2, read: http(() => ({ items: empty })) }, 0)
     for (const records of [null, undefined, {}]) {
       const h = harness({ read: bridge(3, { limit: 20, reply: { records } }), batchSize: 20 })
@@ -326,14 +340,18 @@ const tests = {
   },
   async 'Yuantus BOM tree: a last page that is exactly full is complete'() {
     const tree = { id: 'P', code: 'P', children: rowsOf(4).map((row, i) => ({ id: row.code, code: row.code, quantity: 1, sequence: i + 1, children: [] })) }
+    let metadata = {}
     const adapter = createYuantusPlmWrapperAdapter({
       system: { id: 'y', name: 'y', kind: 'plm:yuantus-wrapper', role: 'source', config: { defaultProductId: 'P' } },
-      plmClient: { async getProductBOM() { return { data: [tree] } }, async getProducts() { return { data: [] } } },
+      plmClient: { async getProductBOM() { return { data: [tree], metadata } }, async getProducts() { return { data: [] } } },
     })
     const all = await adapter.read({ object: 'bom', limit: 100 })
     assert.ok(all.records.length > 1)
     const keyField = Object.keys(all.records[0]).find((key) => new Set(all.records.map((row) => row[key])).size === all.records.length)
     await assertComplete('tree', { batchSize: all.records.length, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false }, all.records.length)
+    for (metadata of [{ hasMore: true }, { nextCursor: 'more' }]) {
+      await assertRefused('tree with more upstream', { batchSize: 100, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false })
+    }
   },
   async 'supplied records are not judged as a page, and maxPages still ends as partial'() {
     const supplied = harness({ batchSize: 1, read: async () => { throw new Error('must not read') } })

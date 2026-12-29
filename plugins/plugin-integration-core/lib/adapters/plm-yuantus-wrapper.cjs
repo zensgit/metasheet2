@@ -119,15 +119,20 @@ function offsetFromCursor(cursor) {
   return Number.isInteger(numeric) && numeric >= 0 ? numeric : 0
 }
 
-function nextCursorFrom(result, offset, limit, recordCount) {
+function explicitCursorFrom(result) {
   const metadata = result.metadata || {}
-  const explicit = firstDefined(
+  return firstDefined(
     metadata.nextCursor,
     metadata.next_cursor,
     metadata.cursor,
     getPath(result.raw, 'nextCursor'),
     getPath(result.raw, 'pagination.nextCursor'),
   )
+}
+
+function nextCursorFrom(result, offset, limit, recordCount) {
+  const metadata = result.metadata || {}
+  const explicit = explicitCursorFrom(result)
   if (explicit) return String(explicit)
   const total = Number(firstDefined(metadata.totalCount, metadata.total, metadata.count))
   if (Number.isFinite(total) && offset + recordCount < total) return String(offset + limit)
@@ -422,8 +427,9 @@ function createYuantusPlmWrapperAdapter({ system, plmClient, context, logger } =
           source: 'plm-wrapper',
           productId: String(productId),
           count: records.length,
-          // The whole tree is in hand here, so the end is known even when the last page is full.
-          ...(treeMode ? { hasMore: nextCursor !== null } : {}),
+          // The whole tree is in hand here, so the end is known even when the last page is full,
+          // unless the PLM itself says that it sent only a part.
+          ...(treeMode ? { hasMore: nextCursor !== null || queryResult.metadata.hasMore === true || Boolean(explicitCursorFrom(queryResult)) } : {}),
         },
       })
     }

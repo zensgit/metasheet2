@@ -108,6 +108,10 @@ function isTrueFlag(value) {
   return value === true || value === 1 || (typeof value === 'string' && ['true', '1', 'y', 'yes'].includes(value.trim().toLowerCase()))
 }
 
+function isFalseFlag(value) {
+  return value === false || value === 0 || (typeof value === 'string' && ['false', '0', 'n', 'no'].includes(value.trim().toLowerCase()))
+}
+
 function getNumberPath(value, path, fallback) {
   const located = getPath(value, path)
   const numeric = Number(located)
@@ -435,8 +439,9 @@ function createHttpAdapter({ system, fetchImpl = globalThis.fetch, logger } = {}
     const done = objectConfig.donePath
       ? isTrueFlag(getPath(data, objectConfig.donePath))
       : nextCursor === undefined || nextCursor === null
-    const statedEnd = objectConfig.donePath ? done : nextCursor === null
-    const statedMore = getPath(data, 'hasMore') === true
+    const hasMore = getPath(data, 'hasMore')
+    const statedEnd = objectConfig.donePath ? done : nextCursor === null || isFalseFlag(hasMore)
+    const statedMore = isTrueFlag(hasMore)
     return createReadResult({
       records,
       nextCursor,
@@ -446,8 +451,9 @@ function createHttpAdapter({ system, fetchImpl = globalThis.fetch, logger } = {}
         object: request.object,
         count: records.length,
         ...(statedMore ? { hasMore: true } : statedEnd ? { hasMore: false } : {}),
-        // null is a common way to send an empty list; anything else means recordsPath found no list.
-        ...(Array.isArray(locatedRecords) || locatedRecords === null ? {} : { recordsMissing: true }),
+        // null at recordsPath is a common way to send an empty list. An empty body also parses to null,
+        // and that, like anything else that is no list, says nothing about the source.
+        ...(Array.isArray(locatedRecords) || (locatedRecords === null && objectConfig.recordsPath) ? {} : { recordsMissing: true }),
       },
     })
   }

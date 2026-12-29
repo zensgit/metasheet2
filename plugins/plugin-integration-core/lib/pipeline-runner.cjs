@@ -1431,7 +1431,7 @@ function createPipelineRunner(deps = {}) {
         max: MAX_RUN_PAGES,
       })
       let cursor = input.cursor || null
-      const seenCursors = new Set(cursor ? [String(cursor)] : [])
+      const seenCursors = new Set(cursor ? [String(cursor).trim()] : [])
       let page = 0
       let lastSuccessfulWatermark = null
       let exitedNormally = false
@@ -1605,7 +1605,7 @@ function createPipelineRunner(deps = {}) {
           break
         }
         cursor = readResult.nextCursor
-        seenCursors.add(cursor)
+        seenCursors.add(String(cursor).trim())
       }
       const maxPagesReached = !exitedNormally && page >= maxPages
       const watermarkMayAdvance = !dryRun && metrics.rowsFailed === 0 && !maxPagesReached

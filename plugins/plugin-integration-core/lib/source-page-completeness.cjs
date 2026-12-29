@@ -21,8 +21,8 @@ class SourceReadIncompleteError extends Error {
 }
 
 /**
- * `seenCursors` holds every cursor this run has already read from; a page that returns one of them
- * would be read again for ever.
+ * `seenCursors` holds every cursor this run has already read from, trimmed as the read request trims them;
+ * a page that returns one of them would be read again for ever.
  */
 function assertSourcePageComplete(result, { page, requestedLimit, seenCursors }) {
   const metadata = result.metadata || {}
@@ -31,7 +31,7 @@ function assertSourcePageComplete(result, { page, requestedLimit, seenCursors })
   const limit = reportsLimit ? metadata.limit : requestedLimit
   const rows = result.records.length
   const cursor = result.nextCursor
-  const canContinue = result.done !== true && typeof cursor === 'string' && cursor.trim() !== '' && !seenCursors.has(cursor)
+  const canContinue = result.done !== true && typeof cursor === 'string' && cursor.trim() !== '' && !seenCursors.has(cursor.trim())
   const badLimit = reportsLimit && (!Number.isInteger(limit) || limit < 1 || limit > requestedLimit || rows > limit)
   const saysMore = metadata.hasMore === true || result.done === false || (result.done !== true && Boolean(cursor))
   const unprovenEnd = rows >= limit && metadata.hasMore !== false
