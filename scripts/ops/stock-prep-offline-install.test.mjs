@@ -46,3 +46,17 @@ test('an equal migration count cannot conceal a missing or substituted name', t 
     assert.match(call().stderr, /B3_LEDGER/)
   }
 })
+
+test('a nonlocal Docker context must not split preflight and startup', t => {
+  const { call } = probe(t, 'DOCKER_CONTEXT=remote; engine')
+  assert.match(call().stderr, /B3_ENGINE/)
+  const p = probe(t, 'DOCKER_HOST=tcp://example.invalid; engine')
+  assert.match(p.call().stderr, /B3_ENGINE/)
+})
+
+test('a database with unrelated objects is not empty even without any migration ledger', t => {
+  const { call } = probe(t, 'sql(){ echo 1; }; blank_db')
+  assert.match(call().stderr, /B3_NOT_EMPTY/)
+  const empty = probe(t, 'sql(){ echo 0; }; blank_db')
+  assert.equal(empty.call().status, 0)
+})

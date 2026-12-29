@@ -1,3 +1,4 @@
+import { sampleRows } from './stock-prep-offline-rows.fixture.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { scenario } from './stock-prep-offline-sandbox.mjs'
@@ -10,13 +11,9 @@ function fixture(variant = 'alpha') {
     { id: ids.notes, type: 'string', property: { stockPreparation: { ownership: 'human_preserved' } } },
     { id: ids.makeOrBuy, type: 'select', property: { stockPreparation: { ownership: 'human_preserved' } } },
   ]
-  const records = [2, 2, 4, 6, 6, 12, 12, 24, 30].map((q, i) => ({
+  const records = sampleRows(spec).map((row, i) => ({
     id: 'r' + i, version: 1,
-    data: {
-      [ids.projectNo]: spec.projectNo, [ids.active]: true, [ids.idempotencyKey]: 'k' + i,
-      [ids.componentSourceId]: i ? 'c' + i : 'SYN-PART-ROOT-A', [ids.totalQuantity]: q,
-      [ids.componentCode]: 'code', [ids.ext_offlineCode]: 'code', [ids.material]: 'mat', [ids.ext_offlineMaterial]: 'mat',
-    },
+    data: Object.fromEntries(Object.entries(row).map(([key, value]) => [ids[key], value])),
   })).reverse()
   const root = records.at(-1)
   const writes = []

@@ -1,3 +1,4 @@
+import { sampleRows } from './stock-prep-offline-rows.fixture.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -86,18 +87,7 @@ for (const deployment of ['alpha', 'beta']) {
     const spec = scenario({ OFFLINE_CASE: deployment })
     const keys = ['projectNo', 'idempotencyKey', 'componentCode', 'material', 'active', 'totalQuantity', ...spec.extensionFieldIds]
     const ids = Object.fromEntries(keys.map(key => [key, key]))
-    const { duplicateResolvedKey, stableFingerprint } = require(lib + 'stock-preparation-conflict-planner.cjs').__internals
-    const rows = [
-      ['ROOT-A', 2], ['ROOT-A/SUB-B', 6], ['ROOT-A/SUB-C', 2],
-      ['ROOT-A/SUB-B/LEAF-D', 24], ['ROOT-A/SUB-C/LEAF-D', 4], ['ROOT-A/SUB-B/LEAF-F', 30],
-      ['ROOT-A/SUB-C/LEAF-E', 12], ['ROOT-A/SUB-B/LEAF-E', 6, 30], ['ROOT-A/SUB-B/LEAF-E', 12, 40],
-    ].map(([line, totalQuantity, sortLine]) => {
-      const path = line.split('/').map(part => 'SYN-PART-' + part)
-      const base = JSON.stringify({ projectNo: spec.projectNo, componentSourceId: path.at(-1), parentSourceId: path.at(-2) ?? null, path })
-      const idempotencyKey = sortLine ? duplicateResolvedKey(base, stableFingerprint(base), 'sortLine', sortLine) : base
-      return { totalQuantity, projectNo: spec.projectNo, idempotencyKey, componentCode: 'a', material: 'b',
-        ext_offlineCode: 'a', ext_offlineMaterial: 'b', active: true }
-    })
+    const rows = sampleRows(spec)
     validateRows(spec, ids, [...rows].reverse())
     for (const [i, j] of [[3, 4], [7, 8]]) {
       const swapped = structuredClone(rows)
