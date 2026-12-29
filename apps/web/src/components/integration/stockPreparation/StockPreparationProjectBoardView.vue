@@ -206,7 +206,7 @@
           type="button"
           class="sp-board__button"
           data-testid="stock-prep-project-board-export"
-          :disabled="busy || !board.projectNo"
+          :disabled="busy || !board.projectNo || board.pullProgressUnread"
           @click="exportMaterials"
         >
           {{ bi('导出物料清单(Excel)', 'Export materials (Excel)') }}
@@ -1166,7 +1166,7 @@ defineExpose({
     const matches = directoryProjects.value.filter(project => project.projectNo === no)
     return matches.length === 1 && typeof matches[0].projectName === 'string' ? matches[0].projectName.trim() : ''
   },
-  confirmRuleLeave: mayLeave,
+  confirmRuleLeave: () => mayLeave(),
 })
 const projectDeleteSucceeded = ref(false)
 let directoryGeneration = 0
@@ -1650,6 +1650,7 @@ const rowsText = computed<string>(() => {
 const pullStateText = computed<string>(() => {
   const current = board.value
   if (!current) return '—'
+  if (current.pullProgressUnread) return bi('暂时看不到拉取进度，无法导出。请稍后刷新。', 'Pull progress is unavailable. Refresh shortly before exporting.')
   // THE ROWS DECIDE, not the archive's runId. `lastSyncRunId` is written by mvp-persist, which is
   // platform-admin — so on an operator's own successful pull it stays null, and reading it here was
   // what made the bar say 「还没从 PLM 拉过这个项目」 over a table full of rows they had just
@@ -1827,6 +1828,8 @@ const notifyLabel = computed<string>(() => {
   return bi('通知下一步', 'Tell the next person')
 })
 
+/** What is known about the last pull: from the project's own table, or from the board when all projects share one. */
+const lastPull = computed(() => projectTarget.value ?? board.value)
 /**
  * P0-6: the workspace title's own posture badge — the second of the "三处同词一致" call sites, fed
  * from THIS page's own live `board` + the composed sync panel's `busy`/report state (via `syncBusy`/
@@ -1840,9 +1843,9 @@ const posture = computed<StockPrepPosture>(() => {
     pendingDecisionCount: ledgerPending.value,
     missingComponentsCount: missingComponentsCount.value,
     pulledRowCount: board.value?.pulledRowCount ?? 0,
-    progressUnknown: progressUnknown.value,
-    lastPullOutcome: progressUnknown.value ? null : projectTarget.value?.lastPullOutcome,
-    lastPullCode: projectTarget.value?.lastPullCode,
+    progressUnknown: progressUnknown.value || board.value?.pullProgressUnread === true,
+    lastPullOutcome: progressUnknown.value ? null : lastPull.value?.lastPullOutcome,
+    lastPullCode: lastPull.value?.lastPullCode,
     // PR-7 (#6566 review N5): `settled`, NEVER `exportAllowed` — a complete-but-unsettled project is 「待核对」.
     // Absent stanza (older backend): no refresh input at all, so the posture is exactly the pre-PR-5 one.
     ...(stanza
@@ -1863,8 +1866,8 @@ const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPr
 const largeBomRunning = computed<boolean>(() => syncPanelEl.value?.largeBomRunning === true)
 /** Why the table does not hold what the last pull should have written; null while that is not known. */
 const pullGap = computed<StockPrepPullGap | null>(() => stockPrepPullGap({
-  lastPullOutcome: progressUnknown.value ? null : projectTarget.value?.lastPullOutcome,
-  lastPullCode: projectTarget.value?.lastPullCode,
+  lastPullOutcome: progressUnknown.value ? null : lastPull.value?.lastPullOutcome,
+  lastPullCode: lastPull.value?.lastPullCode,
   refreshStatus: refreshStanza.value?.status,
 }))
 /** Not known whether the table holds rows. The board answers 404 for an unreadable table too, so then the sheet's own count decides. */
@@ -2265,7 +2268,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
 async function openProjectByNo(no: string): Promise<void> {
   const target = no.trim()
   if (!target) return
-  if (target === openedProjectNo.value ? !confirmDrafts() : !confirmRuleLeave()) return
+  if (target === openedProjectNo.value ? !confirmDrafts(target) : !confirmRuleLeave(target)) return
   projectNoInput.value = target
   emit('select-project-no', target)
   await loadBoard(target)
@@ -2608,7 +2611,7 @@ async function notifyNext(): Promise<void> {
 
 async function exportMaterials(): Promise<void> {
   const projectNo = board.value?.projectNo
-  if (!projectNo) return
+  if (!projectNo || board.value?.pullProgressUnread) return
   exportEmptyNotice.value = false
   // A DOWNLOAD, which the workbench's write vocabulary already covers correctly ("that did not
   // save" is wrong, but this table's export entries say what actually happened).
@@ -2697,7 +2700,7 @@ function onHomeOpenMultitable(target?: { sheetId: string; viewId: string }): voi
 watch(() => props.projectNo, (next) => {
   const target = (next ?? '').trim()
   if (target === openedProjectNo.value) return
-  if (!confirmRuleLeave()) {
+  if (!confirmRuleLeave(target)) {
     emit('select-project-no', openedProjectNo.value)
     return
   }
@@ -2788,19 +2791,24 @@ function projectYidaCurrent(): boolean {
   return !checkBoardSession() && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
 }
 
-const confirmDrafts = provideWorkbenchDrafts(bi, () => fieldsChanged.value)
+const { confirmLeave: confirmDrafts, pullStop } = provideWorkbenchDrafts(bi, () => fieldsChanged.value)
 
 /** May the editors in 表设置 be left? A save in flight refuses before anything is asked: the YiDa one is checked here, the
  * rules refuse by themselves and come first. Then each asks about its own unsaved edits, and they close only when both
- * agree: a refusal keeps the edits of both. A changed session keeps none. */
-function mayLeave(): boolean {
+ * agree: a refusal keeps the edits of both. A changed session keeps none.
+ * A pull that would stop is asked about in one question, which names the unsaved edits as well. */
+function mayLeave(nextProjectNo = ''): boolean {
   if (checkBoardSession()) return true
-  return !projectYidaEl.value?.saving && (projectRulesEl.value?.mayLeave() ?? true)
-    && (projectYidaEl.value?.mayLeave() ?? true) && confirmDrafts()
+  if (projectYidaEl.value?.saving) return false
+  if (pullStop(nextProjectNo)) {
+    return !projectRulesEl.value?.saving
+      && confirmDrafts(nextProjectNo, Boolean(projectRulesEl.value?.dirty || projectYidaEl.value?.dirty))
+  }
+  return (projectRulesEl.value?.mayLeave() ?? true) && (projectYidaEl.value?.mayLeave() ?? true) && confirmDrafts(nextProjectNo)
 }
 
-function confirmRuleLeave(): boolean {
-  if (!mayLeave()) return false
+function confirmRuleLeave(nextProjectNo = ''): boolean {
+  if (!mayLeave(nextProjectNo)) return false
   projectRulesEl.value?.close()
   projectYidaEl.value?.close()
   return true
@@ -3011,7 +3019,7 @@ async function confirmLifecycle(): Promise<void> {
   const projectNo = openedProjectNo.value
   if (!action || !projectNo || lifecycleBusy.value || checkBoardSession()) return
   // Archiving closes the editors in 表设置.
-  if (action === 'archive' && !confirmRuleLeave()) return
+  if (action === 'archive' && !confirmRuleLeave(projectNo)) return
   const ticket = ++lifecycleGeneration
   const current = () => ticket === lifecycleGeneration && openedProjectNo.value === projectNo && !checkBoardSession()
   lifecycleBusy.value = true

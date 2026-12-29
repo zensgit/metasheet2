@@ -1251,6 +1251,34 @@ describe('PT-PANEL — the pull panel', () => {
       expect(text.includes('会清空')).toBe(said)
     })
 
+    it('old rows that nobody can pair: says what happens to them and to what was filled in; the yes names them', async () => {
+      const changes = { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 2, replacedLineCount: 1, onlyHolds: true }
+      const { root } = mountPanel([], [disabledError()], { sync: sync([], renamedPlan(changes, 3)) })
+      await typeAndRun(root)
+      expect(testid(root, prompt + '-preview')?.textContent).toContain('新增 3、更新 3、标成无效 3')
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain('PLM 里有零件的行变了,系统分不清表里的 2 行现在对应 PLM 的哪一行。')
+      expect(text).toContain('确认后,这 2 行会标成无效,填过的内容还留在里面')
+      expect(text).toContain('另外新增 1 行空白的,由人填写的列要重新填。系统不会自己搬填过的内容。')
+      expect(text).not.toContain('改了')
+      await press(root, prompt + '-confirm')
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptIdentityUpdates: true, replacedRowCount: 2 }]])
+    })
+
+    it('a specification that left while the name stayed, next to rows that nobody can pair: both are said, in English too', async () => {
+      h.locale = 'en'
+      const changes = { rowCount: 1, changedFieldCounts: { componentSpec: 1 }, clearedSpecCount: 1, replacedRowCount: 1, replacedLineCount: 2, onlyHolds: true }
+      const { root } = mountPanel([], [disabledError()], { sync: sync([], renamedPlan(changes, 4)) })
+      await typeAndRun(root)
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain('1 row(s) changed in PLM: Component Specification.')
+      expect(text).toContain('In 1 of them “Component Specification” is emptied')
+      expect(text).toContain('1 row(s) are marked inactive. What people filled in stays in them')
+      expect(text).toContain('2 new row(s) are added')
+      await press(root, prompt + '-confirm')
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptIdentityUpdates: true, clearedSpecCount: 1, replacedRowCount: 1 }]])
+    })
+
     it('a yes given while the note is not on screen writes nothing', async () => {
       const { root } = mountPanel([], [disabledError()], { sync: sync([]) })
       await typeAndRun(root)
@@ -1280,6 +1308,28 @@ describe('PT-PANEL — the pull panel', () => {
       await typeAndRun(root)
       expect(testid(root, prompt)?.textContent).toContain('这次没有要写入的行')
       expect(testid(root, note)?.textContent).toContain(`共 2 行，已在项目 ${PROJECT} 的备料表里`)
+      expect(apply).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a kept line stays unchanged and another is added', 1, 0, 1, true],
+      ['a kept line is updated and another is added', 1, 1, 0, true],
+      ['only new lines', 2, 0, 0, false],
+      ['only updated lines', 0, 2, 0, false],
+      ['nothing to write', 0, 0, 2, false],
+    ] as const)('the matching reminder before writing kept rows: %s', async (_label, add, update, skip, warn) => {
+      const log: string[] = []
+      const plan = { ...keptPlan, counts: { ...keptPlan.counts, add, update, skip } }
+      const { root } = mountPanel(log, [disabledError()], { sync: kept(log, plan) })
+      await typeAndRun(root)
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text.includes('缺少行号时')).toBe(warn)
+      if (warn) {
+        expect(text).toContain('按数量等信息匹配旧行')
+        expect(text).toContain('请先核对已填内容对应哪一行')
+        expect(text).toContain('拿不准就点「先不写」')
+      }
+      await press(root, prompt + '-cancel')
       expect(apply).not.toHaveBeenCalled()
     })
 
@@ -1712,6 +1762,26 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
     await flush()
     expect(testid(unread, 'stock-prep-project-board-pull-state')?.textContent).toContain('上次拉取未写入')
     for (const wrong of ['表里还没有数据', '之前拉取的数据']) expect(unread.textContent).not.toContain(wrong)
+  })
+
+  it('on a table shared by all projects, the board itself says that the last write is unfinished', async () => {
+    routeBoardWithRows({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [disabledError()]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('上次没有写完')
+    expect(testid(root, 'stock-prep-project-board-pull-state')?.textContent).toContain('上次没有写完')
+    expect(testid(root, 'stock-prep-project-board-next-step')?.textContent).toContain('请先不要导出')
+  })
+
+  it('a shared table with unreadable write marks shows unknown progress and disables export', async () => {
+    routeBoardWithRows({ pullProgressUnread: true })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [disabledError()]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('看不到进度')
+    expect(testid(root, 'stock-prep-project-board-pull-state')?.textContent).toContain('拉取进度')
+    expect(testid(root, 'stock-prep-project-board-next-step')).toBeNull()
+    expect((testid(root, 'stock-prep-project-board-export') as HTMLButtonElement).disabled).toBe(true)
+    expect(root.textContent).not.toContain('上次没有写完')
   })
 
   it('shows the board before the sheet answers, without guessing progress or the next step', async () => {

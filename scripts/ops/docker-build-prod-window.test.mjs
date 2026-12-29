@@ -275,6 +275,7 @@ function makeWorld(t, options = {}) {
     'DATABASE_URL=postgres://metasheet:harness-db-pass@postgres:5432/metasheet',
     'JWT_SECRET=',
     'BCRYPT_SALT_ROUNDS=12',
+    ...(options.extraAppEnv ?? []),
     '',
   ].join('\n')
   const dotEnv = `IMAGE_OWNER=zensgit\nIMAGE_TAG=${SHA_OLD}\n`
@@ -869,6 +870,31 @@ describe('production deploy window: remote_deploy step run against test doubles'
     assert.doesNotMatch(summary, ENV_WARNING)
   })
 
+  for (const [name, input, expected = input] of [
+    ['missing', '# DINGTALK_OPENID_REVIEW_ENABLED=false', 'DINGTALK_OPENID_REVIEW_ENABLED=true'],
+    ['unrelated key', 'DINGTALK_OPENID_REVIEW_ENABLED.OLD=false', 'DINGTALK_OPENID_REVIEW_ENABLED=true'],
+    ['already enabled', 'DINGTALK_OPENID_REVIEW_ENABLED=true'],
+    ['explicit opt-out', 'DINGTALK_OPENID_REVIEW_ENABLED=false'],
+    ['exported opt-out', '  export DINGTALK_OPENID_REVIEW_ENABLED = "false"'],
+    ['mixed declarations with final opt-out', [
+      'DINGTALK_OPENID_REVIEW_ENABLED=true',
+      'export DINGTALK_OPENID_REVIEW_ENABLED=true',
+      'DINGTALK_OPENID_REVIEW_ENABLED=false',
+    ].join('\n')],
+    ['bare key', 'DINGTALK_OPENID_REVIEW_ENABLED'],
+    ['empty', 'DINGTALK_OPENID_REVIEW_ENABLED='],
+    ['invalid', 'DINGTALK_OPENID_REVIEW_ENABLED=TRUE'],
+  ]) {
+    scenario(`OpenID review at production backend creation: ${name}`, async (t) => {
+      const world = makeWorld(t, { extraAppEnv: [input] })
+      const r = await runWindow(t, world)
+      checkHappy(r, { appdata: false })
+      const entries = r.appEnv.split('\n').filter(line => /^\s*(?:export\s+)?DINGTALK_OPENID_REVIEW_ENABLED(?:[\s=:]|$)/.test(line))
+      assert.deepEqual(entries, expected.split('\n'))
+      assert.equal(r.docker.find(isUpNoStartBackend).meta.openid_true_line, entries.includes('DINGTALK_OPENID_REVIEW_ENABLED=true') ? '1' : '0')
+    })
+  }
+
   const REFUSALS = [
     ['pull fails', {}, { H_PULL_RC: '1' }],
     ['pulled revision label differs', {}, { H_NEW_REV_BACKEND: 'f'.repeat(40) }],
@@ -1263,6 +1289,7 @@ describe('production deploy window: remote_deploy step run against test doubles'
       const world = makeWorld(t)
       const r = await runWindow(t, world, { env: { DRILL_FAIL_STAGE: drill, H_DB_BYTES: DB_BYTES } })
       checkRefused(r, rc)
+      assert.equal(r.docker.find(isList).meta.openid_true_line, '0', 'the drill never activates OpenID review')
       await checkPublicOutputs(world, r, { drill })
       // The migrate drill fires right after the in-play check, the deploy drill after the drain probe.
       assert.deepEqual(r.hostChecks, drill === 'deploy' ? ['pre-stop'] : [])
@@ -2092,9 +2119,9 @@ describe('production deploy window: remote_deploy step run against test doubles'
     // fds 7 and 8: saved once at the start, restored once in the exit branch, used nowhere else.
     assert.deepEqual(code.filter((line) => /(^|[^0-9])[78]>|>&[78]\b|<&[78]\b/.test(line)).map((line) => line.trim()),
       ['exec 1>&7 2>&8 || true', 'exec 7>&1 8>&2'], 'fds 7 and 8 appear only in the restore and the save line')
-    // The app.env rewrite: both inputs are assignments on the python3 command itself, read only
+    // The app.env rewrite: inputs are assignments on the python3 command itself, read only
     // inside its Python block.
-    const rewrite = '  APP_ENV_JWT_SECRET="${DEPLOY_JWT_SECRET:-}" APP_ENV_DATABASE_URL="${database_url}" python3 - "${ENV_FILE_PATH}" "${DEPLOY_BCRYPT_SALT_ROUNDS:-12}" "${ENABLE_YJS_COLLAB:-false}" <<\'PY\''
+    const rewrite = '  APP_ENV_DRILL_STAGE="${DRILL_FAIL_STAGE}" APP_ENV_JWT_SECRET="${DEPLOY_JWT_SECRET:-}" APP_ENV_DATABASE_URL="${database_url}" python3 - "${ENV_FILE_PATH}" "${DEPLOY_BCRYPT_SALT_ROUNDS:-12}" "${ENABLE_YJS_COLLAB:-false}" <<\'PY\''
     assert.equal(text.split('\n').filter((line) => line === rewrite).length, 1, 'the app.env rewrite line')
     for (const name of ['APP_ENV_JWT_SECRET', 'APP_ENV_DATABASE_URL']) {
       assert.deepEqual(text.split('\n').filter((line) => line.includes(name) && line !== rewrite).map((line) => line.trim()),

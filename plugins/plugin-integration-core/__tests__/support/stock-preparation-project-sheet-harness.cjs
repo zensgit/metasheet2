@@ -451,6 +451,22 @@ function makeRecordsApi({ provisioning = null } = {}) {
   return api
 }
 
+/** The records fake only counts patches. For a suite that reads what they leave in the rows; answers the list of them. */
+function replayPatches(records) {
+  const patches = []
+  const queryBase = records.queryRecords.bind(records)
+  const patchBase = records.patchRecord.bind(records)
+  records.queryRecords = async (input) => (await queryBase(input)).map((record) => patches
+    .filter((patch) => patch.recordId === record.id)
+    .reduce((row, patch) => ({ ...row, version: row.version + 1, data: { ...row.data, ...patch.changes } }), record))
+  records.patchRecord = async (input) => {
+    await patchBase(input)
+    patches.push({ recordId: input.recordId, sheetId: input.sheetId, changes: { ...input.changes } })
+    return (await records.queryRecords({ sheetId: input.sheetId })).find((record) => record.id === input.recordId)
+  }
+  return patches
+}
+
 function inertService(methods) {
   const service = {}
   for (const method of methods) service[method] = async () => { throw new Error(`unexpected service call: ${method}`) }
@@ -715,6 +731,7 @@ module.exports = {
   makeMemoryDb,
   makeProvisioning,
   makeRecordsApi,
+  replayPatches,
   makeSourceAdapter,
   baseServices,
   inertService,

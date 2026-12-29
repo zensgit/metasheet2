@@ -247,6 +247,9 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
       expect(result.key).toBe('pull-gap')
       expect(result.action).toBe('resync')
       expect(result.zh).toContain('上次拉取没有写完,表里可能只有一部分数据,请先不要导出。再拉取一次,会接着写完')
+      // A row that is refused or held on every pull keeps this notice: pulling again and again is not the way out.
+      expect(result.zh).toContain('拉取后还是这样,请看拉取结果里没有写进去或要确认的行;处理不了请联系平台管理员')
+      expect(result.en).toContain('contact the platform admin')
     }
     const asker = operatorNextStep({ ...base, pullGap: 'unfinished', canPull: false })
     expect(asker.action).toBeNull()
@@ -744,6 +747,13 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
     }
   })
 
+  it('a table shared by all projects: only the project whose last write is unfinished says so, whatever this browser remembers', () => {
+    const memory = [{ projectNo: PROJECT_NO, updatedAt: '2026-09-08T00:00:00.000Z', postureKey: 'ready' as const }]
+    const badge = (row: Record<string, unknown>) => buildOperatorHomeCards(directoryWith(row).projects, memory)[0].posture.zh
+    expect(badge({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' })).toBe('上次没有写完')
+    expect(badge({})).toBe('可以导出')
+  })
+
   it.each([[0, '所以没有写入,表里还没有数据'], [null, '所以没有写入。再拉取一次']])('a first pull that was stopped: the list says so instead of 「还没拉过」, and speaks of no earlier data (rows: %s)', (pulledRowCount, note) => {
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome as Component, {
       scope: SCOPE, canPull: true, directoryLoaded: true,
@@ -1095,6 +1105,21 @@ describe('首页项目的表格入口和设置', () => {
       await nextTick()
       expect(find(root, 'stock-prep-operator-home-filter-empty')?.textContent).toContain('现在还没有读到')
       expect(find(root, 'stock-prep-home-project-total')).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('共用表的写入进度读不到时，不再根据这台电脑的记忆显示可以导出', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true,
+      memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
+      directory: { ...directoryWith({ projectName, pendingDecisionCount: 0, pulledRowCount: 8 }), pullProgressUnread: true },
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('看不到进度')
+      expect(find(root, 'stock-prep-operator-home-filter-ready')?.textContent).toContain('—')
+      expect(find(root, 'stock-prep-operator-home-counts-unread')?.textContent).toContain('拉取进度')
+      expect(find(root, secondary)).toBeNull()
+      expect(root.textContent).not.toContain('上次没有写完')
     } finally { unmount() }
   })
 

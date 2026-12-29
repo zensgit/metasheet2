@@ -870,6 +870,56 @@ test.describe('工作台落地页', () => {
     expectNoUnmockedRoutes(log)
   })
 
+  test('成员与权限重读后保留隐藏权限，撤回勾选后仍可单独改名', async ({ page }, testInfo) => {
+    const log = await installStockPrepRoutes(page, 'ready')
+    const id = 'stock-prep_c_00000001'
+    const base = '**/stock-preparation/members'
+    const patches: unknown[] = []
+    let newGrant = false
+    let roleName = '备料员'
+    await page.route(base, route => route.fulfill({ json: { ok: true, data: {
+      enabled: true, actor: { delegated: true, scopeConfigured: true, isPlatformAdmin: false },
+      grantableCodes: ['stock-prep:read', 'stock-prep:operate'],
+      selectableCodes: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
+      builtInRoles: [], otherRoles: [],
+      customRoles: [{
+        id, name: roleName, kind: 'custom', installed: true, editable: true, members: [],
+        permissionCodes: newGrant ? ['stock-prep:read', 'stock-prep:pull'] : ['stock-prep:read'],
+      }],
+    } } }))
+    await page.route(`${base}/custom-roles`, route => {
+      newGrant = true
+      return route.fulfill({ status: 201, json: { ok: true, data: { roleId: 'stock-prep_c_00000002' } } })
+    })
+    await page.route(`${base}/custom-roles/${id}`, route => {
+      const patch = route.request().postDataJSON()
+      patches.push(patch)
+      roleName = patch.name
+      return route.fulfill({ json: { ok: true, data: { roleId: id } } })
+    })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=stockadmin&scenario=ready&tab=members`)
+    const role = page.getByTestId(`stock-prep-members-role-${id}`)
+    const tick = role.getByTestId(`stock-prep-members-custom-role-code-${id}-stock-prep:operate`)
+    const save = role.getByTestId('stock-prep-members-custom-role-save')
+    await tick.check()
+    await role.getByTestId(`stock-prep-members-custom-role-name-${id}`).fill('采购')
+    // Creating a second role causes a re-read just after another administrator added pull.
+    await page.getByTestId('stock-prep-members-custom-role-new-name').fill('仓管')
+    await page.getByTestId('stock-prep-members-custom-role-create').click()
+    await expect(role.getByTestId('stock-prep-members-role-limited')).toBeVisible()
+    await expect(tick).toBeChecked()
+    await expect(tick).toBeDisabled()
+    await expect(save).toBeDisabled()
+    await testInfo.attach('role-limited', { body: await role.screenshot(), contentType: 'image/png' })
+    await role.getByTestId('stock-prep-members-reset-ticks').click()
+    await expect(tick).not.toBeChecked()
+    await save.click()
+    await expect(role.locator('strong').first()).toHaveText('采购')
+    await expect(role.getByTestId('stock-prep-members-role-limited')).toBeVisible()
+    expect(patches).toEqual([{ name: '采购' }])
+    expectNoUnmockedRoutes(log)
+  })
+
   test('落地 · 工作台管理员(stock-prep:admin)→ 与平台管理员同判定,但 rail 里没有深度工具', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready' })
     await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
@@ -997,6 +1047,49 @@ test.describe('原「项目查询」并入项目列表', () => {
     const stored = await page.evaluate(() => Object.entries({ ...localStorage }).flat().join('\n'))
     expect(stored, '搜索词不得出现在 localStorage 的任何键或值里').not.toContain(needle)
     for (const call of log.calls) expect(call.url, '搜索词不得出现在请求 URL 里').not.toContain(needle)
+    expectNoUnmockedRoutes(log)
+  })
+
+  test('浏览器的后退、前进和页内链接:地址栏与项目列表的筛选始终一致,逐字输入不丢字', async ({ page }) => {
+    const log = await openStockPrepHarness(page, {
+      actor: 'operator', scenario: 'ready', projectNo: SYN_PROJECT_A, query: { harnessBrowserHistory: 'true' },
+    })
+    const panel = page.getByTestId('stock-prep-panel')
+    const search = page.getByTestId('stock-prep-operator-home-search')
+    const cards = page.getByTestId('stock-prep-operator-home-card')
+    const pending = page.getByTestId('stock-prep-operator-home-filter-pending_decision')
+    // harness 用 hash 历史:真正的路由地址在 # 后面。
+    const routeQuery = () => new URL(new URL(page.url()).hash.slice(1), page.url()).searchParams
+    const topLink = () => page.evaluate(() => { window.location.hash = '#/stock-prep' })
+    const agrees = async (q: string, only?: string) => {
+      await expect(search).toHaveValue(q)
+      await expect.poll(() => routeQuery().get('q') ?? '').toBe(q)
+      if (only) await expect(cards).toHaveCount(1)
+      await expect(cards.filter({ hasText: only ?? SYN_PROJECT_A })).toBeVisible()
+      if (!only) await expect(cards.filter({ hasText: SYN_PROJECT_B })).toBeVisible()
+    }
+    await expect(panel).toHaveAttribute('data-active', 'project-board')
+
+    await topLink()
+    await agrees('')
+    await search.pressSequentially(SYN_PROJECT_B)
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+    await page.goBack()
+    await expect(panel).toHaveAttribute('data-active', 'project-board')
+    await page.goForward()
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+
+    await topLink()
+    await agrees('')
+    await search.pressSequentially(SYN_PROJECT_A)
+    await pending.click()
+    await agrees(SYN_PROJECT_A, SYN_PROJECT_A)
+    await page.goBack()
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+    await expect(pending).toHaveAttribute('aria-pressed', 'false')
+    await page.goForward()
+    await agrees(SYN_PROJECT_A, SYN_PROJECT_A)
+    await expect(pending).toHaveAttribute('aria-pressed', 'true')
     expectNoUnmockedRoutes(log)
   })
 

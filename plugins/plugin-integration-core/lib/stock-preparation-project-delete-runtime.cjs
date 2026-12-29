@@ -8,6 +8,7 @@ const { sheetWriteScopeKey } = require('./stock-preparation-project-write-lock.c
 const { PLM_STOCK_PREPARATION_ACTION_ID } = require('./stock-preparation-table-actions.cjs')
 const { READ_RECEIPT_KEY_PREFIX } = require('./stock-preparation-refresh-decisions.cjs')
 const { MANUAL_ROWS_LAST_PULL_KEY_PREFIX } = require('./stock-preparation-manual-rows.cjs')
+const { SHARED_WRITE_MARK_KEY_PREFIX } = require('./stock-preparation-shared-write-marks.cjs')
 const { __internals: dryJobs } = require('./stock-preparation-dry-run-jobs.cjs')
 
 const PLUGIN = 'plugin-integration-core'
@@ -134,7 +135,7 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
         OR (starts_with(kv.key, $6) AND (kv.value->>'targetKey' = $10 OR kv.key = ANY($11::text[])))
         OR (starts_with(kv.key, $7) AND (kv.value->>'writeScope' = ANY($12::text[])
           OR (kv.value->>'writeScope' = ANY($13::text[]) AND kv.value->>'parametersHash' = $14)))
-        OR (starts_with(kv.key, $15) AND kv.value->>'tenantId' = $2 AND kv.value->>'projectNo' = $3)
+        OR ((starts_with(kv.key, $15) OR starts_with(kv.key, $21)) AND kv.value->>'tenantId' = $2 AND kv.value->>'projectNo' = $3)
         OR kv.key = ANY($16::text[])
         OR (starts_with(kv.key, $17) AND (kv.key = ANY($18::text[]) OR kv.value->>'targetScopeFingerprint' = ANY($19::text[])))
       )
@@ -171,7 +172,7 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
     PLUGIN, tenantId, projectNo, BACKGROUND, APPLY, dryJobs.DRY_RUN_JOB_KEY_PREFIX, TOKEN,
     dedicated, shared, targetKey, legacyKeys, dedicated.map(sheetWriteScopeKey), shared.map(sheetWriteScopeKey),
     digest({ projectNo }), READ_RECEIPT_KEY_PREFIX, dedicated.map(id => MANUAL_ROWS_LAST_PULL_KEY_PREFIX + id),
-    POLICY_PREFIX, [...policies.keys()], [...policies.values()], PLM_STOCK_PREPARATION_ACTION_ID,
+    POLICY_PREFIX, [...policies.keys()], [...policies.values()], PLM_STOCK_PREPARATION_ACTION_ID, SHARED_WRITE_MARK_KEY_PREFIX,
   ])
   // A supported old envelope can omit the scope metadata. Its full 256-bit key still
   // establishes ownership. A record carrying our fingerprint under a different key, or a

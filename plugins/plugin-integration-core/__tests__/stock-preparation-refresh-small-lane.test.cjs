@@ -36,6 +36,7 @@ expansionModule.expandPlmProjectBom = function expanderSpy(input) {
 const tableActions = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 const lanes = require(path.join(LIB, 'stock-preparation-refresh-lanes.cjs'))
 const pairing = require(path.join(LIB, 'stock-preparation-continuation-pairing.cjs'))
+const { saveTableScopeConflictPolicies } = require(path.join(LIB, 'stock-preparation-conflict-policies.cjs'))
 const { readProjectRefreshState } = require(path.join(LIB, 'stock-preparation-refresh-state.cjs'))
 const { sheetWriteScopeKey, writeBindingFromGeneration } = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs'))
 const { PLM_STOCK_PREPARATION_BOM_READ_PLAN } = require(path.join(LIB, 'stock-preparation-bom-expansion.cjs'))
@@ -615,6 +616,40 @@ test('SL-S1b a governed project ignores acceptIdentityUpdates: a renamed part st
   const refused = await expectCode(w.apply(token, { acceptIdentityUpdates: true }), { status: 409, code: 'STOCK_PREP_PULL_SUSPENDED' })
   assert.deepEqual(Object.keys(refused.details.kinds), ['content_change'])
   assert.equal(w.sheet.writes(), writes)
+})
+
+test('SL-S1c a governed project follows the kept rows of a part inside an assembly too: the line that stays keeps its row, and rows that nobody can pair need a yes with their number', async () => {
+  const w = await world()
+  const pullOf = (usages) => { w.source.state.data = F.project({ orders: [{ part: 'P-001', qty: 1 }], parts: F.PARTS.slice(), boms: { 'P-001': usages.map((usage) => ({ part: 'N-001', usage })) } }) }
+  const lib = { policyStore: w.tokenStore }
+  const yes = { ...lib, acceptDuplicateResolution: true }
+  const kept = () => w.sheet.rows.filter(({ data }) => data.componentSourceId === 'N-001').map(({ data }) => [data.active, data.rawQuantity, data.notes])
+  pullOf([2, 3])
+  const undecided = await w.dryRun(lib)
+  await saveTableScopeConflictPolicies({
+    action: tableActions.normalizeStockPreparationActionConfig(w.action),
+    policyStore: w.tokenStore,
+    approver: 'u_sl_puller',
+    request: { conflictType: 'duplicate_expanded_key', policies: [{ fingerprint: undecided.evidence.plan.duplicateExpandedKeyDiagnostics.groups[0].fingerprint, policy: 'keep_multiple_rows' }] },
+  })
+  assert.equal((await w.apply((await w.dryRun(lib)).dryRunToken, yes)).status, 'succeeded')
+  for (const row of w.sheet.rows) row.data.notes = `for ${row.data.rawQuantity}`
+
+  pullOf([2])
+  const shrunk = await w.dryRun(lib)
+  assert.deepEqual([shrunk.status, shrunk.counts.add, shrunk.counts.inactive], ['ready', 0, 1])
+
+  // One line again, under the first number and with the second quantity.
+  pullOf([3])
+  const held = await w.dryRun(lib)
+  assert.deepEqual([held.status, held.evidence.plan.identityChanges], ['manual_confirm_required', { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 2, replacedLineCount: 1, onlyHolds: true }])
+  const writes = w.sheet.writes()
+  await expectCode(w.apply(held.dryRunToken, { ...yes, acceptIdentityUpdates: true }), { status: 409, code: 'TABLE_ACTION_MANUAL_CONFIRM_REQUIRED' })
+  assert.equal(w.sheet.writes(), writes)
+  assert.equal((await w.apply((await w.dryRun(lib)).dryRunToken, { ...yes, acceptIdentityUpdates: true, replacedRowCount: 2 })).status, 'succeeded')
+  assert.deepEqual(kept(), [[false, 2, 'for 2'], [false, 3, 'for 3'], [true, 3, undefined]])
+  const next = await w.dryRun(lib)
+  assert.deepEqual([next.status, next.counts.add, next.counts.update, next.counts.inactive], ['ready', 0, 0, 0])
 })
 
 test('SL-S2 (E-1 layer a) a suspended in-lease recompute is refused 409 STOCK_PREP_PULL_SUSPENDED by the APPLY LIB — with a forged token (suspended revision, current binding), a stale one, and acceptManualConfirmHold:true — before any writer call or execution row', async () => {

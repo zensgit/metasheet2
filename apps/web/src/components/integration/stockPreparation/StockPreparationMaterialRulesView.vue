@@ -38,6 +38,7 @@
           :plans="library.items"
           :rows="rows"
           @changed="libraryChanged"
+          @read-error="accessLost"
           @apply="openApply"
         />
         <p v-if="libraryProblem" role="status" class="library-problem" data-testid="stock-prep-rule-plans-unavailable">
@@ -245,17 +246,18 @@ function showUsage(usage: MaterialRulesUsageRow[]) {
   if (!usage.some(row => row.plan?.name === planFilter.value)) planFilter.value = ''
 }
 
-/** The server refused this reader, so nothing read earlier stays on screen. A gateway's own 403 page is not such an answer. */
+/** Both lists require the same read permission. A late answer from either must not undo the refusal. */
 function accessLost(error: unknown): boolean {
   if (!(error instanceof StockPreparationConfirmApiError) || error.status !== 403) return false
-  usageRun++
+  generation++
+  libraryRun++
+  loading.value = libraryLoading.value = false
   library.value = applying.value = undefined
-  libraryProblem.value = serverRefusalText(error)
-  // A full read of the list still under way brings its own answer.
-  if (!loading.value) {
-    rows.value = []
-    unavailable.value = tr(serverRefusalText(error)!)
-  }
+  rows.value = []
+  usageStale.value = false
+  const message = serverRefusalText(error)!
+  libraryProblem.value = message
+  unavailable.value = tr(message)
   return true
 }
 
@@ -292,7 +294,8 @@ async function loadLibrary() {
     if (own === libraryRun) libraryLoading.value = false
   }
 }
-function refreshAll() {
+function refreshAll(readError?: unknown) {
+  if (accessLost(readError)) return
   void loadLibrary()
   void refreshUsage()
 }
@@ -344,8 +347,9 @@ async function load() {
       // The editor independently checks the reverse registration and the rules binding before saving.
       sheetId.value = target.sheetId
     } else throw new Error('Project registration changed')
-  } catch {
-    if (live()) unavailable.value = no
+  } catch (error) {
+    if (!live() || (!no && accessLost(error))) return
+    unavailable.value = no
       ? bi('暂时无法核实项目登记，请重试或返回清单。', 'Could not verify the registration. Retry or go back to the list.')
       : bi('暂时无法读取规则清单，请重试。', 'Could not load the list of rules. Try again.')
   } finally {

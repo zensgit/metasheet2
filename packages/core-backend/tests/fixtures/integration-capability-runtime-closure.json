@@ -11,6 +11,7 @@
     "packages/core-backend/src/plugins/event-example-plugin.example.ts",
     "packages/core-backend/src/plugins/event-example-plugin.ts",
     "packages/core-backend/src/routes/admin-commercial-license.ts",
+    "packages/core-backend/src/routes/admin-dingtalk-openid-review.ts",
     "packages/core-backend/src/routes/admin-directory-capabilities.ts",
     "packages/core-backend/src/routes/admin-directory-department-bindings.ts",
     "packages/core-backend/src/routes/admin-directory-feishu.ts",

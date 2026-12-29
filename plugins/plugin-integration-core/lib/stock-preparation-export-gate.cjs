@@ -62,7 +62,7 @@ const EXPORT_GATE_REASONS = Object.freeze([
   'lease_in_flight',
   'machine_columns_changed',
   'generation_moved',
-  // A background write of the project never ended.
+  // A write of the project never ended.
   'write_unfinished',
 ])
 
@@ -272,6 +272,7 @@ async function runHandoffTerminalGate(deps = {}) {
   if (!verdict.allowed) return Object.freeze({ allowed: false, reason: verdict.reason, state, governed: Boolean(state && state.status !== 'not_governed') })
   if (state.status === 'not_governed') {
     const unfinished = await deps.writeUnfinished?.()
+    if (unfinished === null) return Object.freeze({ allowed: false, reason: 'unreadable', state, governed: false })
     return Object.freeze({ allowed: !unfinished, reason: unfinished ? 'write_unfinished' : null, state, governed: false })
   }
   if (g0.leaseId !== null) return Object.freeze({ allowed: false, reason: 'lease_in_flight', state, governed: true })

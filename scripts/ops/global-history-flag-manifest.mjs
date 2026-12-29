@@ -217,6 +217,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/directory/local-member-profile-flag.ts#localMemberProfileEnabled',
   },
   {
+    key: 'DINGTALK_OPENID_REVIEW_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF at runtime. A production release sets true only if absent. Platform admins review each OpenID proposal before private identity verification.',
+    source: 'packages/core-backend/src/auth/dingtalk-openid-review.ts#openIdReviewEnabled',
+  },
+  {
     key: 'EMPLOYEE_DIRECTORY_PHONE_ENABLED',
     type: 'boolean',
     activationValue: 'true',

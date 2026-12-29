@@ -95,6 +95,9 @@ function createMemoryStorage() {
     async delete(key) {
       map.delete(key)
     },
+    async list(prefix = '') {
+      return [...map.keys()].filter((key) => key.startsWith(prefix)).sort()
+    },
     // Atomic claim, like the host's DELETE ... RETURNING: read and remove in one synchronous step.
     async consume(key) {
       if (!map.has(key)) return null

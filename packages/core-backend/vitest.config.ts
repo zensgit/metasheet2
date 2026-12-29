@@ -433,6 +433,7 @@ export default defineConfig({
       'tests/integration/directory-single-member-intake.db.test.ts',
       'tests/integration/directory-member-comparison.db.test.ts',
       'tests/integration/dingtalk-login-repair.db.test.ts',
+      'tests/integration/dingtalk-openid-review.db.test.ts',
       // Privilege classification for security actions against real Postgres: one-statement grant read on a
       // read-committed transaction, refusal when any source cannot be read, superset of the authorization
       // aggregator. DATABASE_URL-gated; excluded here so the no-DB job cannot skip-green it, and wired as a

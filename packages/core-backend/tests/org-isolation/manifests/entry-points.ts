@@ -307,6 +307,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/admin/users/batch/disable',
     'POST /api/admin/users/batch/update',
     'POST /api/admin/users/dingtalk-grants/bulk',
+    // Platform login identity, additionally bound to the reviewer's active organization. This POST is read-only.
+    ['POST /api/admin/users/dingtalk-openid/review', { org: 'session' }],
     'POST /api/admin/users/namespaces/:namespace/admission/bulk',
     ['GET /api/admin/users/profile-options', { target: 'isolate', status: 'gap', owner: 'MO-H4', org: 'session' }],
     'GET /api/admin/users/recycle',

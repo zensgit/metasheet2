@@ -199,7 +199,7 @@ async function open() {
 function confirmRuleLeave(): boolean {
   return !saving.value && (!drafts.dirty.value || window.confirm(label('放弃未保存的规则修改？', 'Discard unsaved rule changes?')))
 }
-defineExpose({ confirmRuleLeave })
+defineExpose({ confirmRuleLeave, saving, dirty: drafts.dirty })
 function close() {
   if (props.inline || !confirmRuleLeave()) return
   opened.value = false

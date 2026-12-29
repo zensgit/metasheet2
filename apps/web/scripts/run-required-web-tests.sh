@@ -1976,6 +1976,7 @@ exec npx vitest run \
   dingtalk-internal-view-link-warnings \
   dingtalk-public-form-link-warnings \
   dingtalk-recipient-field-warnings \
+  dingTalkOpenIdReview.spec.ts \
   directoryConfigPickers \
   DirectoryDeprovisionEvidencePanel.spec.ts \
   DirectoryIntegrationIdentityPanel.spec.ts \
@@ -2335,6 +2336,7 @@ exec npx vitest run \
   StockPreparationProjectBatches.spec.ts \
   StockPreparationProjectBoard \
   StockPreparationProjectDelete \
+  StockPreparationProjectListUrl \
   StockPreparationProjectOverview \
   StockPreparationProjectQuery \
   StockPreparationProjectSync.spec.ts \
