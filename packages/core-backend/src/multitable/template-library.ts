@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { insertBatchConfigProposal } from './batch-config-proposals'
 import {
   createSheet,
@@ -65,6 +66,7 @@ export type MultitableTemplateBase = {
 
 export type InstallMultitableTemplateInput = {
   query: MultitableProvisioningQueryFn
+  access?: OrgBoundAccess
   templateId: string
   /**
    * 已解析好的模板描述。用户自定义模板(id 以 `mtpl_` 开头)存在 DB 里,不在
@@ -540,6 +542,7 @@ export async function detectTemplateConflicts(
     }
   }
 
+  // Primary keys are global. Only the proposed id and name appear in a conflict.
   const baseResult = await query('SELECT id FROM meta_bases WHERE id = $1', [opts.baseId])
   if (baseResult.rows.length > 0) {
     conflicts.push({
@@ -587,7 +590,8 @@ export async function installMultitableTemplate(
   const template = input.template
     ? normalizeTemplate(input.template)
     : getMultitableTemplate(input.templateId)
-  if (!template) {
+  const orgId = fenceOrgOf(input.access ?? {})
+  if (!template || orgId === null) {
     throw new MultitableTemplateNotFoundError(input.templateId)
   }
   // Malformed descriptors fail before any occupancy probe or insert. A sheet without the key
@@ -613,11 +617,17 @@ export async function installMultitableTemplate(
   }
 
   const baseInsert = await input.query(
-    `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, created_by)
+    orgId === undefined
+      ? `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, created_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (id) DO NOTHING
-     RETURNING id, name, icon, color, owner_id, workspace_id`,
-    [baseId, baseName, template.icon, template.color, input.ownerId ?? null, input.workspaceId ?? null, input.createdBy ?? null],
+     RETURNING id, name, icon, color, owner_id, workspace_id`
+      : `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, created_by, org_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id) DO NOTHING
+         RETURNING id, name, icon, color, owner_id, workspace_id`,
+    [baseId, baseName, template.icon, template.color, input.ownerId ?? null, input.workspaceId ?? null, input.createdBy ?? null,
+      ...(orgId ? [orgId] : [])],
   )
   if ((baseInsert.rowCount ?? 0) === 0) {
     throw new MultitableTemplateConflictError(`Base already exists: ${baseId}`)
@@ -653,6 +663,7 @@ export async function installMultitableTemplate(
     const sheetId = stableChildId('sheet', baseId, template.id, templateSheet.id)
     const sheetResult = await createSheet({
       query: input.query,
+      access: input.access,
       sheetId,
       baseId,
       name: templateSheet.name,

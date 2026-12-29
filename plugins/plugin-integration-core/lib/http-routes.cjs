@@ -16051,8 +16051,8 @@ function requireStockPreparationAudit() {
     // reads or writes anything. The plugin gate is therefore necessary and never sufficient: a
     // `stock-prep:admin` code holder who is not the delegated admin passes here and is refused there.
     //
-    // NO TENANT on three of the four: roles and memberships are platform-global, and the port decides
-    // its own visibility (the delegated scope). The project-sheet add DOES resolve the caller's tenant
+    // Roles and memberships are platform-global. The read and the project-sheet grant carry the
+    // verified session tenant for sheet decisions. The grant also resolves the caller's tenant
     // (the host-vouched operator scope, like every project-target route) because it names project
     // sheets, and only the caller's OWN tenant's registered, active sheets can be named.
 
@@ -16062,7 +16062,10 @@ function requireStockPreparationAudit() {
       return withMembersFailures(async () => {
         normalizeStockPreparationConfirmBody(requestQuery(req), VALID_EMPTY_REQUEST_KEYS, STOCK_PREP_MEMBERS_REQUEST_INVALID_CODE)
         const members = requireStockPreparationMembers()
-        return sendOk(res, await members.describe({ actorId: user.id }))
+        return sendOk(res, await members.describe({
+          actorId: user.id,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
+        }))
       })
     },
 
@@ -16124,6 +16127,7 @@ function requireStockPreparationAudit() {
         const actor = user.id
         const result = await members.grantCustomRoleProjectSheets({
           actorId: actor,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
           roleId,
           resolveTargets: async () => {
             const scope = await resolveOperatorValueScope({

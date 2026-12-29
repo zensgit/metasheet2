@@ -12,6 +12,7 @@ import { db } from '../db/db'
 import { query } from '../db/pg'
 import { isDurableDeliveryEnabled } from './automation-durable-delivery'
 import { toJsonValue } from '../db/type-helpers'
+import { actingForSheet } from '../org/object-org'
 import { ServiceError } from '../services/ApprovalBridgeService'
 import { ApprovalProductService } from '../services/ApprovalProductService'
 import type { ApprovalCompletionEventV1, ApprovalCompletionOutcome } from '../services/ApprovalCompletionEvent'
@@ -365,7 +366,7 @@ export class AutomationApprovalBridgeService {
     try {
       approval = await this.approvalProductService.createApproval(
         { templateId: config.templateId, formData },
-        actor,
+        { ...actor, ...await actingForSheet(query, input.rule.sheetId ?? input.context.sheetId) },
       )
     } catch (error) {
       await this.markBridgeFailed(bridgeId)

@@ -8,6 +8,8 @@
 import type { Injector } from '@wendellhu/redi'
 import { Router } from 'express'
 import type { Request, Response } from 'express'
+import { actingOrgOf } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
@@ -566,6 +568,11 @@ function resolveApprovalActorDepartmentIds(req: Request): string[] {
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
     .map((value) => value.trim())
   return Array.from(new Set([...fromScalars, ...fromArrays]))
+}
+
+function approvalSessionOrg(req: Request): { authenticatedTenantId?: string } {
+  const authenticatedTenantId = isMultiOrgStrict() && actingOrgOf(req)
+  return authenticatedTenantId ? { authenticatedTenantId } : {}
 }
 
 function resolveApprovalTenantId(req: Request): string | undefined {
@@ -1924,6 +1931,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         { templateId, formData: sampleFormData, ...(sampleRequesterChoices !== undefined ? { requesterChoices: sampleRequesterChoices } : {}) },
         {
           userId: actorId,
+          ...approvalSessionOrg(req),
           userName: resolveApprovalActorName(req, actorId),
           email: typeof req.user?.email === 'string' ? req.user.email : undefined,
           tenantId: resolveApprovalTenantId(req),
@@ -2050,6 +2058,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     try {
       const actorUserId = resolveApprovalActorId(req)
       const version = await productService.publishTemplate(req.params.id, {
+        ...approvalSessionOrg(req),
         expectedRevision: req.body?.expectedRevision,
         policy: req.body?.policy,
         // B3-09 — optional publish note; the service normalizes (trim, empty->null, length cap).
@@ -2591,6 +2600,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         const limit = Number.parseInt(String(req.query.limit ?? '20'), 10)
         const offset = Number.parseInt(String(req.query.offset ?? '0'), 10)
         const result = await listApprovalRecordLinkOptions({
+          ...approvalSessionOrg(req),
           userId,
           baseId,
           sheetId,
@@ -2862,6 +2872,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         return
       }
       const result = await bridgeService.listApprovals({
+        ...approvalSessionOrg(req),
         attendanceOrgId,
         sourceSystem: effectiveSource.sourceSystem,
         status,
@@ -3092,6 +3103,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         { templateId, formData, ...(requesterChoices !== undefined ? { requesterChoices } : {}) },
         {
           userId,
+          ...approvalSessionOrg(req),
           userName: resolveApprovalActorName(req, userId),
           email: typeof req.user?.email === 'string' ? req.user.email : undefined,
           tenantId: resolveApprovalTenantId(req),
@@ -3147,6 +3159,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         { templateId, formData, ...(requesterChoices !== undefined ? { requesterChoices } : {}) },
         {
           userId,
+          ...approvalSessionOrg(req),
           userName: resolveApprovalActorName(req, userId),
           email: typeof req.user?.email === 'string' ? req.user.email : undefined,
           tenantId: resolveApprovalTenantId(req),
@@ -4042,6 +4055,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
       const actor = {
         userId,
+        ...approvalSessionOrg(req),
         userName: resolveApprovalActorName(req, userId),
         roles: await resolveApprovalActorRoles(req),
         permissions: resolveApprovalActorPermissions(req),
@@ -4162,6 +4176,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
       const actor = {
         userId,
+        ...approvalSessionOrg(req),
         userName: resolveApprovalActorName(req, userId),
         roles: await resolveApprovalActorRoles(req),
         permissions: resolveApprovalActorPermissions(req),
@@ -4248,6 +4263,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           comment,
           actor: {
             userId,
+            ...approvalSessionOrg(req),
             userName: resolveApprovalActorName(req, userId),
             roles: await resolveApprovalActorRoles(req),
             ip: req.ip || null,
@@ -4298,6 +4314,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         id, { action: input.action, comment: input.comment },
         {
           userId, userName: resolveApprovalActorName(req, userId), ip: req.ip, userAgent: req.get('user-agent'),
+          ...approvalSessionOrg(req),
           inboxDecision: { ...session, expected: input.expected },
         },
       )
@@ -4395,6 +4412,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         : undefined
       const actor = {
         userId,
+        ...approvalSessionOrg(req),
         userName: resolveApprovalActorName(req, userId),
         roles: await resolveApprovalActorRoles(req),
         ip: req.ip || null,
@@ -4673,6 +4691,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               {
                 userId,
                 userName,
+                ...approvalSessionOrg(req),
                 roles: actorRoles,
                 ip: req.ip || null,
                 userAgent: req.get('user-agent') || null,
@@ -4996,6 +5015,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               {
                 userId,
                 userName,
+                ...approvalSessionOrg(req),
                 roles: actorRoles,
                 ip: req.ip || null,
                 userAgent: req.get('user-agent') || null,
@@ -5178,6 +5198,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         req.params.id,
         resolveApprovalActorId(req),
         await resolveApprovalActorRoles(req),
+        approvalSessionOrg(req),
       )
       if (!approval) {
         return res.status(404).json(

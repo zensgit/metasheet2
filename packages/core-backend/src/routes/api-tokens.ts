@@ -2,6 +2,7 @@
  * API Token, Webhook, and DingTalk group destination REST routes.
  */
 
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
@@ -162,6 +163,10 @@ function describeCheckErrorCode(err: unknown): string {
   return typeof code === 'string' && CHECK_ERROR_CODE_SHAPE.test(code) ? code : 'unknown'
 }
 
+function sessionOrgIdOf(req: Request): string | undefined {
+  return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined
+}
+
 /**
  * Sheet-bound outbound destination access (DingTalk group destinations and subscription webhooks): the
  * caller must be able to manage automation on the sheet, then the sheet must be live. Subscription webhooks
@@ -169,6 +174,7 @@ function describeCheckErrorCode(err: unknown): string {
  * after liveness). Check failures answer a values-free 500.
  */
 async function requireSheetOutboundDestinationAccess(
+  req: Request,
   res: Response,
   userId: string,
   sheetId: string,
@@ -181,7 +187,9 @@ async function requireSheetOutboundDestinationAccess(
   let canManageAutomation: boolean
   let canRead: boolean
   try {
-    const { capabilities } = await resolveSheetCapabilitiesForUser(query, sheetId, userId)
+    const { capabilities } = isMultiOrgStrict()
+      ? await resolveSheetCapabilitiesForUser(query, sheetId, userId, sessionOrgIdOf(req))
+      : await resolveSheetCapabilitiesForUser(query, sheetId, userId)
     canManageAutomation = capabilities.canManageAutomation
     canRead = capabilities.canRead
   } catch (err) {
@@ -250,13 +258,13 @@ async function requireSheetOutboundDestinationAccess(
   return true
 }
 
-async function requireSheetAutomationAccess(res: Response, userId: string, sheetId: string): Promise<boolean> {
-  return requireSheetOutboundDestinationAccess(res, userId, sheetId, { requireRead: false, refuseHiddenSystemSheet: false })
+async function requireSheetAutomationAccess(req: Request, res: Response, userId: string, sheetId: string): Promise<boolean> {
+  return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: false, refuseHiddenSystemSheet: false })
 }
 
 /** Subscription webhooks: create/bind/enable/retarget need automation management AND read on a live, visible sheet. */
-async function requireWebhookSheetAccess(res: Response, userId: string, sheetId: string): Promise<boolean> {
-  return requireSheetOutboundDestinationAccess(res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true })
+async function requireWebhookSheetAccess(req: Request, res: Response, userId: string, sheetId: string): Promise<boolean> {
+  return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true })
 }
 
 async function requireOrgMemberAccess(res: Response, userId: string, orgId: string): Promise<boolean> {
@@ -553,7 +561,7 @@ export function apiTokensRouter(): Router {
     try {
       const input = CreateWebhookSchema.parse(req.body)
       const sheetId = getSheetId(input.sheetId)
-      if (!await requireWebhookSheetAccess(res, userId, sheetId)) return
+      if (!await requireWebhookSheetAccess(req, res, userId, sheetId)) return
       const webhook = await webhookService.createWebhook(userId, {
         name: input.name,
         url: input.url,
@@ -603,7 +611,7 @@ export function apiTokensRouter(): Router {
         })
         return
       }
-      if (plan.recheckSheetId && !await requireWebhookSheetAccess(res, userId, plan.recheckSheetId)) return
+      if (plan.recheckSheetId && !await requireWebhookSheetAccess(req, res, userId, plan.recheckSheetId)) return
       const webhook = await webhookService.updateWebhook(req.params.id, userId, {
         name: input.name,
         url: input.url,
@@ -662,7 +670,9 @@ export function apiTokensRouter(): Router {
       return
     }
     // The owner must still pass request admission and read the bound, live sheet.
-    const access = await authorizeWebhookOwnerCurrentAccess(db, webhook)
+    const access = await authorizeWebhookOwnerCurrentAccess(
+      db, webhook, isMultiOrgStrict() ? { authenticatedTenantId: sessionOrgIdOf(req) } : undefined,
+    )
     if (access.ok === false) {
       if (access.reason === WEBHOOK_CHECK_FAILED) {
         res.status(500).json({ ok: false, error: { code: 'SHEET_ACCESS_CHECK_FAILED', message: 'Failed to resolve sheet access' } })
@@ -685,7 +695,7 @@ export function apiTokensRouter(): Router {
     const sheetId = getSheetId(req.query.sheetId)
     const orgId = getOrgId(req.query.orgId)
     if (rejectMixedScope(res, sheetId, orgId)) return
-    if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+    if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
     const destinations = await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined)
     const filtered = orgId ? destinations.filter((destination) => destination.orgId === orgId || destination.scope === 'private') : destinations
@@ -704,7 +714,7 @@ export function apiTokensRouter(): Router {
       const orgId = getOrgId(input.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
       if (rejectInvalidDingTalkGroupScope(res, input.scope, sheetId, orgId)) return
-      if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if ((orgId || input.scope === 'org') && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       const destination = await dingTalkGroupDestinationService.createDestination(userId, {
         name: input.name,
@@ -737,7 +747,7 @@ export function apiTokensRouter(): Router {
       const sheetId = getSheetId(req.query.sheetId)
       const orgId = getOrgId(req.query.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
-      if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       const destination = await dingTalkGroupDestinationService.updateDestination(req.params.id, userId, {
         name: input.name,
@@ -766,7 +776,7 @@ export function apiTokensRouter(): Router {
       const sheetId = getSheetId(req.query.sheetId)
       const orgId = getOrgId(req.query.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
-      if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       await dingTalkGroupDestinationService.deleteDestination(req.params.id, userId, sheetId || undefined, orgId || undefined)
       res.status(204).end()
@@ -785,7 +795,7 @@ export function apiTokensRouter(): Router {
     const sheetId = getSheetId(req.query.sheetId)
     const orgId = getOrgId(req.query.orgId)
     if (rejectMixedScope(res, sheetId, orgId)) return
-    if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+    if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
     const destination = await dingTalkGroupDestinationService.getDestinationById(req.params.id)
     if (!destination) {
@@ -816,7 +826,7 @@ export function apiTokensRouter(): Router {
       const sheetId = getSheetId(req.query.sheetId)
       const orgId = getOrgId(req.query.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
-      if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       await dingTalkGroupDestinationService.testSend(req.params.id, userId, input, sheetId || undefined, orgId || undefined)
       res.status(204).end()

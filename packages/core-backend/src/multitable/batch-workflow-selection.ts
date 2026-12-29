@@ -1,4 +1,5 @@
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
+import { fenceOrgOf } from '../org/object-org'
 import { STOCK_PREP_OPERATE_CODE, STOCK_PREP_READ_CODE, stockPrepCodeEffective } from '../services/stock-preparation-members'
 import type { ResolvedRequestAccess } from './access'
 import { BatchPushError, type BatchField, type BatchQuery, type BatchSource } from './batch-push'
@@ -39,9 +40,11 @@ export async function linkedProject(
   if (host.kind === 'unreadable') throw denied()
   if (!isManualRowsProjectSheetHost(host)) return null
   const target = await readManualRowsProjectTarget(query, sheetId)
+  const fence = fenceOrgOf(access)
+  const org = fence === undefined ? access.authenticatedTenantId : fence
   if (target.kind !== 'present' || target.row.status !== 'active' || target.row.objectId !== host.row.objectId
     || !stockPrepCodeEffective(access.permissions, access.isAdminRole, mode === 'launch' ? STOCK_PREP_OPERATE_CODE : STOCK_PREP_READ_CODE)
-    || !target.row.tenantId || (access.authenticatedTenantId && access.authenticatedTenantId !== target.row.tenantId)) throw denied()
+    || !target.row.tenantId || org === null || (org && org !== target.row.tenantId)) throw denied()
   const membership = await createTenantPrincipalDirectoryBoundaryV1({ query }).verifyTenantMembership({
     userId: access.userId, tenantId: String(target.row.tenantId),
   })

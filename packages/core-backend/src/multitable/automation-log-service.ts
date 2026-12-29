@@ -7,6 +7,8 @@
 import { sql } from 'kysely'
 import { db } from '../db/db'
 import { toJsonValue } from '../db/type-helpers'
+import type { OrgBoundAccess } from '../org/object-org'
+import { executionSheetIdsInFence } from './automation-execution-names'
 import { AUTOMATION_EXECUTION_SCHEMA_VERSION } from './automation-executor'
 import type { AutomationExecution, AutomationStepResult } from './automation-executor'
 import { redactString, redactValue } from './automation-log-redact'
@@ -51,6 +53,12 @@ export interface AutomationStats {
   failed: number
   skipped: number
   avgDuration: number
+}
+
+function readableExecutions(access: OrgBoundAccess) {
+  const runs = db.selectFrom('multitable_automation_executions')
+  const visible = executionSheetIdsInFence(access)
+  return visible ? runs.where('sheet_id', 'in', visible) : runs
 }
 
 export class AutomationLogService {
@@ -243,9 +251,8 @@ export class AutomationLogService {
    * Get executions for a specific rule, newest first. The newest one is shown as the rule's last run, so a
    * steps preview (iPaaS S4-d) is left out.
    */
-  async getByRule(ruleId: string, limit = 50): Promise<AutomationExecution[]> {
-    const rows = await db
-      .selectFrom('multitable_automation_executions')
+  async getByRule(ruleId: string, limit = 50, access: OrgBoundAccess = {}): Promise<AutomationExecution[]> {
+    const rows = await readableExecutions(access)
       .selectAll()
       .where('rule_id', '=', ruleId)
       .where('triggered_by', '!=', 'steps_preview')
@@ -285,9 +292,10 @@ export class AutomationLogService {
    */
   async listExecutions(
     filters: { sheetId?: string; ruleId?: string; status?: string; limit?: number; excludeSheetIds?: readonly string[] } = {},
+    access: OrgBoundAccess = {},
   ): Promise<AutomationExecution[]> {
     const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200)
-    let q = db.selectFrom('multitable_automation_executions').selectAll()
+    let q = readableExecutions(access).selectAll()
     // EXCLUDE triggered_by='button' (B1-S1 D0-A §6) — button runs are record-scoped
     // side effects, not rule executions; they stay out of the rule-monitoring reads
     // but remain retrievable by getById.
@@ -321,9 +329,8 @@ export class AutomationLogService {
   /**
    * Get aggregate stats for a rule.
    */
-  async getStats(ruleId: string): Promise<AutomationStats> {
-    const row = await db
-      .selectFrom('multitable_automation_executions')
+  async getStats(ruleId: string, access: OrgBoundAccess = {}): Promise<AutomationStats> {
+    const row = await readableExecutions(access)
       .select([
         sql<number>`COUNT(*)::int`.as('total'),
         sql<number>`COUNT(*) FILTER (WHERE status = 'success')::int`.as('success'),

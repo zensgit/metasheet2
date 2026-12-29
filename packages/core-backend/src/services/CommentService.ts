@@ -16,6 +16,8 @@ import {
 } from '../di/identifiers'
 import type { CollabService } from './CollabService'
 import { db } from '../db/db'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { fenceOrgOf } from '../org/object-org'
 import { nowTimestamp } from '../db/type-helpers'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
 import { insertCommittedAuditKysely, type OapiWriteAuditContext } from '../multitable/oapi-write-audit'
@@ -202,6 +204,7 @@ type CommentActivityPayload = {
 
 /** #5831 part B — a CommentInboxScope that admits at least one sheet, as the SQL predicate takes it. */
 type AdmittedInboxScope = {
+  orgId?: string
   sheetIds: string[]
   /** Sheets with row-level read deny on: a comment there is admitted only through the allowed pairs. */
   rowDenySheetIds: string[]
@@ -219,6 +222,8 @@ type AdmittedInboxScope = {
  * on it), so a malformed allow list can only narrow the scope, never widen it.
  */
 function admitInboxScope(scope: CommentInboxScope | undefined): AdmittedInboxScope | null {
+  const orgId = fenceOrgOf(scope ?? {})
+  if (orgId === null) return null
   const rawSheetIds: readonly unknown[] = Array.isArray(scope?.sheetIds) ? scope.sheetIds : []
   const sheetIds = [...new Set(rawSheetIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
   if (sheetIds.length === 0) return null
@@ -238,7 +243,7 @@ function admitInboxScope(scope: CommentInboxScope | undefined): AdmittedInboxSco
       allowedRowIds.push(rowId)
     }
   }
-  return { sheetIds, rowDenySheetIds: [...rowDenySheetIds], allowedSheetIds, allowedRowIds }
+  return { orgId, sheetIds, rowDenySheetIds: [...rowDenySheetIds], allowedSheetIds, allowedRowIds }
 }
 
 /**
@@ -259,6 +264,12 @@ function inboxScopePredicate(scope: AdmittedInboxScope) {
           and allowed.row_id = btrim(c.row_id, ${JS_TRIM_WHITESPACE})
       ))`
     : sql``
+  if (scope.orgId) {
+    return sql<boolean>`(c.spreadsheet_id = any(${scope.sheetIds}::text[]) ${rowDenyPredicate} and exists (
+        select 1 from meta_sheets s join meta_bases b on b.id = s.base_id
+        where s.id = c.spreadsheet_id and b.org_id = ${scope.orgId}
+      ))`
+  }
   return sql<boolean>`(c.spreadsheet_id = any(${scope.sheetIds}::text[]) ${rowDenyPredicate})`
 }
 
@@ -423,6 +434,15 @@ export class CommentService {
       }
     }
 
+    if (isMultiOrgStrict()) {
+      // Replies can inherit the field from their parent. Both targets must belong to the authorized sheet.
+      const target = await sql`SELECT 1 FROM meta_records r
+        WHERE r.id = ${data.rowId} AND r.sheet_id = ${data.spreadsheetId}
+          AND (${effectiveFieldId ?? null}::text IS NULL OR EXISTS (
+            SELECT 1 FROM meta_fields f WHERE f.id = ${effectiveFieldId ?? null} AND f.sheet_id = r.sheet_id
+          ))`.execute(db)
+      if (!target.rows.length) throw new CommentNotFoundError('Comment target not found')
+    }
     const commentValues = {
       id,
       spreadsheet_id: data.spreadsheetId,
@@ -883,7 +903,9 @@ export class CommentService {
           from meta_bases as b
           where b.id = s.base_id
         )`.as('base_name'),
-        eb.ref('f.name').as('field_name'),
+        admitted.orgId
+          ? sql<string | null>`case when f.sheet_id = c.spreadsheet_id then f.name end`.as('field_name')
+          : eb.ref('f.name').as('field_name'),
         sql<string | null>`(
           select v.name
           from meta_views as v

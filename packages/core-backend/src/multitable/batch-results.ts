@@ -1,4 +1,5 @@
 import type { BatchQuery } from './batch-push'
+import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { postIsComplete, missingPostRows } from './batch-posts'
 
 export interface BatchResultField { id: string; type: string; required: boolean }
@@ -33,7 +34,9 @@ export function validBatchResultValue(type: string, value: unknown): boolean {
 }
 
 /** Called under the approval instance lock, before consuming any handler seat. */
-export async function batchResultsComplete(query: BatchQuery, instanceId: string, nodeKey: string, epoch: number | null, independentActorId?: string): Promise<boolean> {
+export async function batchResultsComplete(
+  query: BatchQuery, instanceId: string, nodeKey: string, epoch: number | null, independentActorId?: string, org?: OrgBoundAccess,
+): Promise<boolean> {
   const group = (await query(`SELECT g.id,g.records,g.result_fields,g.handler_results,p.sheet_id
     FROM multitable_batch_push_groups g JOIN multitable_batch_pushes p ON p.id=g.push_id
     WHERE g.instance_id=$1`, [instanceId])).rows[0] as
@@ -42,8 +45,9 @@ export async function batchResultsComplete(query: BatchQuery, instanceId: string
   const independent = independentActorId !== undefined
   if (group.handler_results?.posts?.some(post => post.nodeKey === nodeKey)) {
     const post = independentActorId && postFor(group, nodeKey, independentActorId)
-    return !!post && epoch !== null && await postIsComplete(query, instanceId, group.id, group.records, post, epoch)
+    return !!post && epoch !== null && await postIsComplete(query, instanceId, group.id, group.records, post, epoch, org)
   }
+  if (!await isSheetInsideFence(query, group.sheet_id, org ?? {})) return false
   if (!independent && !effectiveBatchResultFields(group, nodeKey).length) return true
   if (epoch === null || (independent && !independentActorId)) return false
   // In independent mode a receipt is required even for an explicit skip or a check with no columns.

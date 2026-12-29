@@ -14,6 +14,8 @@ import { sql, type Kysely } from 'kysely'
 
 export const MIGRATION_LOCK_TIMEOUT = '5s'
 export const MIGRATION_STATEMENT_TIMEOUT = '5min'
+/** How long the client of the runner waits for an answer: past the statement bound, so that the server's own refusal arrives. */
+export const MIGRATION_CLIENT_TIMEOUT_MS = 5 * 60_000 + 10_000
 
 export type MigrationTimeouts = { lock_timeout: string; statement_timeout: string }
 

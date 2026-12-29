@@ -1,4 +1,7 @@
 import type { Request } from 'express'
+import { actingOrgOf } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isActiveMember } from '../org/org-membership'
 import { normalizePermissionCodes, deriveCapabilities, type ResolvedRequestAccess } from './access'
 import { canReadWithSheetGrant, filterReadableSheetRowsForAccess, hasRecordPermissionAssignments, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadFieldPermissionScopeMap, loadRowLevelReadDenyEnabledStrict, resolveSheetCapabilitiesForAccess, type QueryFn } from './permission-service'
 import { deriveRecordPermissions, deriveViewPermissions, deriveFieldPermissions } from './permission-derivation'
@@ -68,9 +71,12 @@ export async function checkSheetContext(
       await query('SELECT id, sheet_id, type FROM meta_fields LIMIT 0')
       await query('SELECT sheet_id, record_id, access_level, subject_type, subject_id FROM record_permissions LIMIT 0')
     }
+    const orgId = isMultiOrgStrict() ? actingOrgOf(req) : undefined
+    if (orgId === null) return unknown
     const rows = await query(`SELECT s.id, s.description, to_jsonb(s)->>'system_kind' AS system_kind
       FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
-      WHERE s.id = $1 AND s.base_id = $2 AND s.deleted_at IS NULL AND b.deleted_at IS NULL`, [resource.sheetId, resource.baseId])
+      WHERE s.id = $1 AND s.base_id = $2 AND s.deleted_at IS NULL AND b.deleted_at IS NULL${orgId ? ' AND b.org_id = $3' : ''}`,
+      orgId ? [resource.sheetId, resource.baseId, orgId] : [resource.sheetId, resource.baseId])
     const sheet = rows.rows[0] as { id: string; description?: unknown; system_kind?: unknown } | undefined
     if (!sheet || isHiddenSystemSheet(sheet)) return unknown
     const visible = async (access: ResolvedRequestAccess): Promise<boolean> => {
@@ -121,13 +127,14 @@ export async function checkSheetContext(
     }
     if (subject.kind === 'self') return { visibility: 'allow', context: 'allow' }
     if (process.env.RBAC_TOKEN_TRUST === 'true' || process.env.RBAC_TOKEN_TRUST === '1') return { visibility: 'allow', context: 'unknown' }
+    if (orgId && !await isActiveMember(query, subject.userId, orgId)) return { visibility: 'allow', context: 'unknown' }
     const principal = await readStrictPrincipal(query, subject.userId)
     if (!principal) return { visibility: 'allow', context: 'unknown' }
     const admin = principal.role === 'admin' || await lookups.isAdmin(subject.userId)
     const permissions = await lookups.listPermissions(subject.userId)
     // A non-admin projection decision depends on that subject's authenticated tenant claim.
     if (!admin && isElearningProjectionSheetIdCandidate(resource.sheetId)) return { visibility: 'allow', context: 'unknown' }
-    const target = { userId: subject.userId, permissions, isAdminRole: admin }
+    const target = { userId: subject.userId, permissions, isAdminRole: admin, ...(orgId ? { actingOrgId: orgId } : {}) }
     return { visibility: 'allow', context: await visible(target) ? 'allow' : 'deny' }
   } catch {
     throw new ResourceCheckUnavailable()

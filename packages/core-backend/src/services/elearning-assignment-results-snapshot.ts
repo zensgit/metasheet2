@@ -12,6 +12,7 @@ import {
   type AssignmentResultsScope,
 } from '../multitable/elearning-assignment-results-identity'
 import { assertInTransaction } from '../multitable/pg-transaction-guard'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ElearningAssignmentResultRow } from './elearning-assignment-results-source'
 
 export const ASSIGNMENT_RESULTS_MAX_LEARNERS = 10_000
@@ -115,9 +116,12 @@ async function provision(
 ): Promise<void> {
   // Plain inserts deliberately refuse pre-existing ids; a marker or matching name cannot adopt an
   // unregistered base, sheet, field or view that another writer created.
+  const strict = isMultiOrgStrict()
   await tx.query(
-    `INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, '学习结果分析', $2)`,
-    [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER],
+    strict
+      ? `INSERT INTO meta_bases (id, name, owner_id, org_id) VALUES ($1, '学习结果分析', $2, $3)`
+      : `INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, '学习结果分析', $2)`,
+    strict ? [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER, scope.orgId] : [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER],
   )
   await tx.query(
     `INSERT INTO meta_sheets (id, base_id, name, system_kind) VALUES ($1, $2, '本次指派名单的课程版本结果', $3)`,
@@ -140,11 +144,13 @@ async function provision(
   )
 }
 
-async function verifyObjects(tx: AssignmentResultTransaction, { sheetId, baseId }: Target): Promise<void> {
+async function verifyObjects(tx: AssignmentResultTransaction, { sheetId, baseId }: Target, orgId: string): Promise<void> {
+  const strict = isMultiOrgStrict()
   const base = await tx.query(
-    'SELECT id FROM meta_bases WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL AND workspace_id IS NULL FOR UPDATE',
-    [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER],
+    `SELECT id FROM meta_bases WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL AND workspace_id IS NULL${strict ? ' AND org_id = $3' : ''} FOR UPDATE`,
+    strict ? [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER, orgId] : [baseId, ASSIGNMENT_RESULTS_SYSTEM_OWNER],
   )
+  if (strict && base.rows.length !== 1) fail('conflict')
   const sheets = await tx.query(
     'SELECT id, system_kind, deleted_at FROM meta_sheets WHERE base_id = $1 ORDER BY id FOR UPDATE', [baseId],
   )
@@ -228,7 +234,7 @@ export async function saveResultSnapshot(
   }
   try {
     if (!binding) await provision(tx, input, target, learnerIds)
-    await verifyObjects(tx, target)
+    await verifyObjects(tx, target, input.orgId)
     return { ...target, ...await writeRows(tx, target.sheetId, rows) }
   } catch (error) {
     handleDatabaseError(error)

@@ -1,4 +1,5 @@
 import type { ResolvedRequestAccess } from './access'
+import { fenceOrgOf, isSheetInsideFence } from '../org/object-org'
 import { loadDatabaseFreshRecoveryAccess } from './recovery-authorization-stability'
 import type { Request } from 'express'
 import { isApiTokenBearer } from './oapi-read-allowlist'
@@ -29,10 +30,10 @@ export function assistantSessionUser(req: Request): string | undefined {
 
 /** Downstream view evaluation uses the session roles. Refuse stale broader claims before using them. */
 export async function assistantSessionAuthorityCurrent(query: QueryFn, access: ResolvedRequestAccess): Promise<boolean> {
-  const fresh = await loadDatabaseFreshRecoveryAccess(query, access.userId)
+  const fresh = await loadDatabaseFreshRecoveryAccess(query, access.userId, access)
   if (!fresh.userId || (access.isAdminRole && !fresh.isAdminRole)) return false
   if (!fresh.isAdminRole && access.permissions.some(perm => !fresh.permissions.includes(perm))) return false
-  if (!access.authenticatedTenantId) return true
+  if (!access.authenticatedTenantId) return fenceOrgOf(access) === undefined
   const membership = await query(
     'SELECT user_id FROM user_orgs WHERE user_id = $1 AND org_id = $2 AND is_active = TRUE',
     [access.userId, access.authenticatedTenantId],
@@ -43,6 +44,7 @@ export async function assistantSessionAuthorityCurrent(query: QueryFn, access: R
 /** Optional workbench affordance. The live item API independently checks both sources of authority. */
 export async function findAssistantFollowUpGrid(query: QueryFn, sheetId: string, access: ResolvedRequestAccess) {
   if (!isBusinessAssistantEnabled() || !access.authenticatedTenantId || !access.userId) return undefined
+  if (!await isSheetInsideFence(query, sheetId, access)) return undefined
   try {
     const result = await query(
       `SELECT t.view_id FROM business_assistant_follow_up_tables t

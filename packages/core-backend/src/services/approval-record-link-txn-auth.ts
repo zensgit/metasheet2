@@ -25,6 +25,7 @@ import {
   type QueryFn,
 } from '../multitable/permission-service'
 import { isAssignmentResultsStorageId } from '../multitable/assignment-results-identity-protection'
+import { fenceOrgOf, isBaseInsideFence, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { restrictApprovalProjectionCapabilitiesPerRow } from '../multitable/approval-projection-constants'
 import {
   deriveCapabilities,
@@ -645,6 +646,7 @@ export async function resolveBaseReadableForUserOnQuery(
   userId: string | null | undefined,
   baseId: string,
   transcript?: string[],
+  org: OrgBoundAccess = {},
 ): Promise<boolean> {
   const normalizedUserId = typeof userId === 'string' ? userId.trim() : ''
   const normalizedBaseId = baseId.trim()
@@ -666,7 +668,7 @@ export async function resolveBaseReadableForUserOnQuery(
   } catch {
     baseRow = undefined
   }
-  const baseExists = Boolean(baseRow)
+  const baseExists = await isBaseInsideFence(query, normalizedBaseId, org) && Boolean(baseRow)
 
   pushStage(transcript, 'admin_role')
   const admin = await isAdminOnQuery(query, normalizedUserId)
@@ -696,6 +698,7 @@ export async function resolveSheetCapabilitiesForUserOnQuery(
    * dual gate does not re-query admin/permissions (stage order stays one admin + one codes).
    */
   precomputed?: { isAdminRole: boolean; permissions: string[] },
+  org: OrgBoundAccess = {},
 ): Promise<{
   isAdminRole: boolean
   capabilities: MultitableCapabilities
@@ -737,6 +740,9 @@ export async function resolveSheetCapabilitiesForUserOnQuery(
   }
 
   pushStage(transcript, 'sheet_cap_eval')
+  if (!await isSheetInsideFence(query, normalizedSheetId, org)) {
+    return { isAdminRole: false, permissions: [], capabilities: deriveCapabilities([], false) }
+  }
   const baseCapabilities = deriveCapabilities(permissions, isAdminRole)
   let capabilities = applyContextSheetSchemaWriteGrant(baseCapabilities, sheetScope, isAdminRole)
 
@@ -819,7 +825,7 @@ export type RecordLinkTargetAuthResult = {
  */
 export async function resolveRecordLinkTargetAuthOnQuery(
   query: QueryFn,
-  input: { userId: string; baseId: string; sheetId: string },
+  input: OrgBoundAccess & { userId: string; baseId: string; sheetId: string },
   transcript?: string[],
 ): Promise<RecordLinkTargetAuthResult> {
   const stages = transcript ?? []
@@ -863,7 +869,7 @@ export async function resolveRecordLinkTargetAuthOnQuery(
   } catch {
     baseRow = undefined
   }
-  const baseExists = Boolean(baseRow)
+  const baseExists = await isBaseInsideFence(query, baseId, input) && Boolean(baseRow)
 
   pushStage(stages, 'admin_role')
   const isAdminRole = userId ? await isAdminOnQuery(query, userId) : false
@@ -884,11 +890,21 @@ export async function resolveRecordLinkTargetAuthOnQuery(
     userId,
     stages,
     { isAdminRole, permissions },
+    input,
   )
   const sheetReadable = sheetCaps.isAdminRole || sheetCaps.capabilities.canRead === true
+  const ok = membershipOk && baseReadable && sheetReadable
+  // The sheet may have moved since the membership probe. Never disclose partial authority for a refused pin.
+  if (!ok && fenceOrgOf(input) !== undefined) {
+    return {
+      ok: false, membershipOk: false, baseReadable: false, sheetReadable: false, isAdminRole: false,
+      capabilities: deriveCapabilities([], false),
+      stages,
+    }
+  }
 
   return {
-    ok: membershipOk && baseReadable && sheetReadable,
+    ok,
     membershipOk,
     baseReadable,
     sheetReadable,

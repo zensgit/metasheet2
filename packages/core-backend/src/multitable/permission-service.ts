@@ -28,6 +28,8 @@ import { isAssignmentResultsStorageId } from './assignment-results-identity-prot
 
 import type { Request } from 'express'
 import { visibleUserPredicate } from '../admin/user-visibility'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isBaseInsideFence, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 
 import {
   deriveCapabilities,
@@ -1756,7 +1758,11 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
   access: ResolvedRequestAccess,
   baseCapabilities?: MultitableCapabilities,
 ): Promise<T[]> {
-  const ordinaryRows = sheetRows.filter(row => !isAssignmentResultsStorageId(String(row.id)))
+  let ordinaryRows = sheetRows.filter(row => !isAssignmentResultsStorageId(String(row.id)))
+  if (isMultiOrgStrict()) {
+    const inside = await sheetsInsideFence(query, ordinaryRows.map(row => String(row.id)), access)
+    ordinaryRows = ordinaryRows.filter(row => inside.has(String(row.id)))
+  }
   if (ordinaryRows.length === 0) return ordinaryRows
   // AOI-13 mirror fence (multitable/attendance-mirror-access.ts). It is an organization test with NO
   // administrator exception, so it sits BEFORE the admin return below: a mirror sheet of another organization,
@@ -1890,7 +1896,8 @@ export async function resolveSheetCapabilitiesForAccess(
   stockPrepProjectSheetSchemaClamped?: true
 }> {
   // Learning result data is read only by the export route's locked source authorization.
-  if (isAssignmentResultsStorageId(sheetId)) {
+  // Avoid even an extra await in compatibility mode. Formula reads issue their statements concurrently.
+  if (isAssignmentResultsStorageId(sheetId) || (isMultiOrgStrict() && !(await isSheetInsideFence(query, sheetId, access)))) {
     const capabilities = deriveCapabilities([], false)
     return {
       access,
@@ -2022,13 +2029,18 @@ export async function resolveReadableSheetIds(
   sheetIds: Iterable<string>,
   authorityAccess?: ResolvedRequestAccess,
 ): Promise<Set<string>> {
-  const uniqueSheetIds = Array.from(new Set(Array.from(sheetIds)
+  let uniqueSheetIds = Array.from(new Set(Array.from(sheetIds)
     .map(sheetId => sheetId.trim())
     .filter(sheetId => sheetId && !isAssignmentResultsStorageId(sheetId))))
   if (uniqueSheetIds.length === 0) return new Set()
 
   const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
   if (!access) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  if (isMultiOrgStrict()) {
+    const inside = await sheetsInsideFence(query, uniqueSheetIds, access)
+    uniqueSheetIds = uniqueSheetIds.filter(id => inside.has(id))
+    if (uniqueSheetIds.length === 0) return new Set()
+  }
   // AOI-13 mirror fence (multitable/attendance-mirror-access.ts), BEFORE the admin return below because it has
   // no administrator exception: a mirror sheet of another organization, or one whose registry row is malformed,
   // is taken out of the id set here, and everything after this line (the admin return and the e-learning loop,
@@ -2099,6 +2111,7 @@ export async function resolveBaseReadableForAccess(
 ): Promise<boolean> {
   const normalizedBaseId = baseId.trim()
   if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
+  if (isMultiOrgStrict() && !(await isBaseInsideFence(query, normalizedBaseId, access))) return false
 
   // Symmetry with `resolveBaseWritable`'s NIT-1: resolve target-base EXISTENCE FIRST. A missing /
   // soft-deleted base is NOT readable by ANYONE — including an admin / base-read-grant holder — which is
@@ -2146,12 +2159,21 @@ export async function resolveBaseWritable(
   userId: string | null | undefined,
   query: QueryFn,
   baseId: string,
+  access: OrgBoundAccess = {},
 ): Promise<boolean> {
   const normalizedUserId = typeof userId === 'string' ? userId.trim() : ''
   if (!normalizedUserId) return false // fail-closed: no identity → no write
   const normalizedBaseId = baseId.trim()
   if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
+  if (isMultiOrgStrict() && !(await isBaseInsideFence(query, normalizedBaseId, access))) return false
+  return resolveBaseWritableInsideFence(normalizedUserId, query, normalizedBaseId)
+}
 
+async function resolveBaseWritableInsideFence(
+  normalizedUserId: string,
+  query: QueryFn,
+  normalizedBaseId: string,
+): Promise<boolean> {
   // NIT-1: target-base EXISTENCE first (mirrors the owner SELECT's `deleted_at IS NULL` guard). A
   // missing / soft-deleted base is NOT writable by ANYONE — including an admin/grant holder. Resolving
   // existence BEFORE the admin/grant short-circuit closes the latent hole where the short-circuit
@@ -2209,11 +2231,10 @@ export async function resolveBaseWritable(
  *   - the approval projection base and any e-learning projection base id (id shape, stricter than the registry
  *     lookup `resolveBaseWritable` performs) → false, no matter who asks;
  *   - a missing / soft-deleted base → false (the same existence read `resolveBaseWritable` starts with — NIT-1).
- * `resolveBaseWritable` itself is NOT changed; its other callers (automation cross-base write, C1/C2) keep the
- * owner-or-code policy without the role arm.
+ * Other callers of `resolveBaseWritable` keep the owner-or-code policy without the role arm.
  */
 export async function resolveCopyTargetWritable(
-  access: Pick<ResolvedRequestAccess, 'userId' | 'isAdminRole'>,
+  access: Pick<ResolvedRequestAccess, 'userId' | 'isAdminRole'> & OrgBoundAccess,
   query: QueryFn,
   baseId: string,
 ): Promise<boolean> {
@@ -2223,7 +2244,8 @@ export async function resolveCopyTargetWritable(
   if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
   if (isApprovalProjectionBaseId(normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
 
-  if (!access.isAdminRole) return resolveBaseWritable(normalizedUserId, query, normalizedBaseId)
+  if (isMultiOrgStrict() && !(await isBaseInsideFence(query, normalizedBaseId, access))) return false
+  if (!access.isAdminRole) return resolveBaseWritableInsideFence(normalizedUserId, query, normalizedBaseId)
 
   // Admin arm: existence + liveness only (no grant / owner lookup). A missing / soft-deleted target base is not
   // writable by ANYONE — the same read `resolveBaseWritable` resolves first, so the two arms refuse identically here.

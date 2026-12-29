@@ -11,6 +11,7 @@ import {
   ELEARNING_PROJECTION_SYSTEM_OWNER,
   ELEARNING_STATS_MULTITABLE_SHEETS_TABLE,
 } from '../multitable/elearning-projection-constants'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -304,18 +305,23 @@ async function ensureProjectionObjects(
   baseId: string,
   sheetId: string,
 ): Promise<void> {
+  const strict = isMultiOrgStrict()
   await tx.query(
-    `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
+    strict
+      ? `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id, org_id)
+         VALUES ($1, 'Cloud Classroom Statistics', 'table', '#5b8def', $2, NULL, $3)
+         ON CONFLICT (id) DO NOTHING`
+      : `INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id)
      VALUES ($1, 'Cloud Classroom Statistics', 'table', '#5b8def', $2, NULL)
      ON CONFLICT (id) DO NOTHING`,
-    [baseId, ELEARNING_PROJECTION_SYSTEM_OWNER],
+    strict ? [baseId, ELEARNING_PROJECTION_SYSTEM_OWNER, orgId] : [baseId, ELEARNING_PROJECTION_SYSTEM_OWNER],
   )
   const base = await tx.query(
     `SELECT id, owner_id, deleted_at
        FROM meta_bases
-      WHERE id = $1
+      WHERE id = $1${strict ? ' AND org_id = $2' : ''}
       FOR UPDATE`,
-    [baseId],
+    strict ? [baseId, orgId] : [baseId],
   )
   const baseRow = base.rows[0]
   if (

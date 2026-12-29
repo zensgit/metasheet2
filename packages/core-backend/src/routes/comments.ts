@@ -16,6 +16,7 @@ import { apiTokenWriteRateLimit } from '../middleware/rate-limiter'
 import { buildOapiAuditContext, oapiWriteAuditBoundary } from '../multitable/oapi-write-audit'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, type ResolvedRequestAccess } from '../multitable/access'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isApprovalProjectionBaseId } from '../multitable/approval-projection-constants'
 import { isUndefinedColumnError, isUndefinedTableError } from '../utils/database-errors'
 import {
@@ -374,7 +375,7 @@ async function resolveCommentInboxScope(
   const pool = poolManager.get()
   const query = pool.query.bind(pool)
   const candidateSheetIds = await commentService.listInboxCandidateSheetIds(userId)
-  const liveness = await loadSheetLivenessBatch(query, candidateSheetIds)
+  const liveness = await loadSheetLivenessBatch(query, candidateSheetIds, access)
   const liveSheetIds = candidateSheetIds.filter((sheetId) => liveness.get(sheetId) === 'live')
   const readableSheetIds = await resolveInboxReadableSheetIds(query, access, liveSheetIds)
   const rowDenySheets: CommentInboxRowDenySheet[] = []
@@ -389,6 +390,9 @@ async function resolveCommentInboxScope(
       const denied = rowIds.length > 0 ? await loadDeniedRecordIds(query, sheetId, userId, rowIds) : new Set<string>()
       rowDenySheets.push({ spreadsheetId: sheetId, allowedRowIds: rowIds.filter((rowId) => !denied.has(rowId)) })
     }
+  }
+  if (isMultiOrgStrict()) {
+    return { userId, scope: { sheetIds: readableSheetIds, rowDenySheets, authenticatedTenantId: access.authenticatedTenantId } }
   }
   return { userId, scope: { sheetIds: readableSheetIds, rowDenySheets } }
 }

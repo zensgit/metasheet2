@@ -458,6 +458,8 @@ export interface CommentInboxRowDenySheet {
  * `sheetIds` means "nothing" — the service returns an empty result without querying.
  */
 export interface CommentInboxScope {
+    /** Verified organization of the session reading the inbox. */
+    authenticatedTenantId?: string;
     /** Sheets the caller may read AND that are live. */
     sheetIds: readonly string[];
     /** Those of `sheetIds` with row-level read deny on, each with its allowed rows (fail-closed). */

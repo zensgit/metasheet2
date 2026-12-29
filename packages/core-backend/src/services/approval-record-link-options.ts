@@ -218,6 +218,7 @@ export async function resolveVisibleDisplayFieldIds(
 }
 
 export async function listApprovalRecordLinkOptions(input: {
+  authenticatedTenantId?: string
   userId: string
   baseId: string
   sheetId: string
@@ -254,6 +255,7 @@ export async function listApprovalRecordLinkOptions(input: {
   // stages (RECORD_LINK_TARGET_AUTH_STAGES) -- including admin + permission probes even when
   // the base row is absent -- so query depth cannot form an existence oracle.
   const targetAuth = await resolveRecordLinkTargetAuthOnQuery(queryFn, {
+    authenticatedTenantId: input.authenticatedTenantId,
     userId,
     baseId,
     sheetId,

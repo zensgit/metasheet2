@@ -25,6 +25,7 @@
  * assigned. Extraction uses the locked field rows, not a later field query.
  */
 import type { Request } from 'express'
+import { fenceOrgOf, isBaseInsideFence, isSheetInsideFence } from '../org/object-org'
 import { deriveCapabilities, type MultitableCapabilities, type ResolvedRequestAccess } from './access'
 import { BatchPushError } from './batch-push'
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery } from '../services/approval-record-link-txn-auth'
@@ -359,18 +360,18 @@ export async function captureIncludedBatchWorkflow(input: {
   | { ok: true; baseRow: { name?: unknown; icon?: unknown; color?: unknown }; sheets: MultitableTemplateSheet[]; warnings: string[] }
   | { ok: false; status: 400 | 404; error: { code: string; message: string } }
 > {
-  const fresh: ResolvedRequestAccess = {
-    ...await loadDatabaseFreshRecoveryAccess(input.query, input.requestAccess.userId!),
-    authenticatedTenantId: input.requestAccess.authenticatedTenantId,
-  }
+  const fresh = await loadDatabaseFreshRecoveryAccess(input.query, input.requestAccess.userId!, input.requestAccess)
+  if (fenceOrgOf(input.requestAccess) === null) return notFound(input.baseId)
   if (!fresh.userId) throw new BatchPushError(403, 'FORBIDDEN', '没有操作这些记录的权限')
 
+  const orgId = fenceOrgOf(input.requestAccess)
+  if (orgId === null) return notFound(input.baseId)
   const baseResult = await input.query(
-    'SELECT id, name, icon, color FROM meta_bases WHERE id = $1 AND deleted_at IS NULL',
-    [input.baseId],
+    `SELECT id, name, icon, color FROM meta_bases WHERE id = $1 AND deleted_at IS NULL${orgId ? ' AND org_id = $2' : ''}`,
+    orgId ? [input.baseId, orgId] : [input.baseId],
   )
   const baseRow = baseResult.rows[0] as { name?: unknown; icon?: unknown; color?: unknown } | undefined
-  if (!baseRow) return notFound(input.baseId)
+  if (!baseRow || !await isBaseInsideFence(input.query, input.baseId, fresh)) return notFound(input.baseId)
 
   const sheetResult = await input.query(
     `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind
@@ -414,11 +415,9 @@ export async function captureIncludedBatchWorkflow(input: {
   const locked = await readBatchConfig(input.query, input.sheetId)
   assertFrozenBatchConfig(candidate, locked)
 
-  const refreshed: ResolvedRequestAccess = {
-    ...await loadDatabaseFreshRecoveryAccess(input.query, fresh.userId),
-    authenticatedTenantId: input.requestAccess.authenticatedTenantId,
-  }
+  const refreshed = await loadDatabaseFreshRecoveryAccess(input.query, fresh.userId, input.requestAccess)
   if (!refreshed.userId) throw new BatchPushError(403, 'FORBIDDEN', '没有操作这些记录的权限')
+  if (!await isSheetInsideFence(input.query, input.sheetId, refreshed)) return notFound(input.baseId)
   const projectionAfter = await loadApprovalProjectionSheetIds(input.query, [input.sheetId])
   if (!refreshed.isAdminRole && projectionAfter.has(input.sheetId)) return notFound(input.baseId)
   const refreshedCapabilities = deriveCapabilities(refreshed.permissions, refreshed.isAdminRole)

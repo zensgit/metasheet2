@@ -257,7 +257,7 @@ export async function executeApprovalActionFromCardDelivery(
     token: string
     decision: ApprovalCardDecision
     comment?: string
-    actor: { userId: string; userName: string; roles?: string[]; ip?: string | null; userAgent?: string | null }
+    actor: { userId: string; userName: string; authenticatedTenantId?: string; roles?: string[]; ip?: string | null; userAgent?: string | null }
   },
 ): Promise<ApprovalCardActionOutcome> {
   // DT-R2: row first, then verify against the row's own integration secret (see summary path).
@@ -280,6 +280,7 @@ export async function executeApprovalActionFromCardDelivery(
       },
       {
         userId: input.actor.userId,
+        ...(input.actor.authenticatedTenantId ? { authenticatedTenantId: input.actor.authenticatedTenantId } : {}),
         userName: input.actor.userName,
         roles: input.actor.roles ?? [],
         ip: input.actor.ip ?? null,

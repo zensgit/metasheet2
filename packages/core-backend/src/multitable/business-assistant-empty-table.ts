@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { fenceOrgOf } from '../org/object-org'
 import { deriveCapabilities, type ResolvedRequestAccess } from './access'
 import { isApprovalProjectionBaseId } from './approval-projection-constants'
 import { readBusinessAssistantMode } from './business-assistant-policy'
@@ -36,14 +37,16 @@ function assertStructureAuthority(access: ResolvedRequestAccess) {
 export async function authorizeBase(query: Query, baseId: string, session: ResolvedRequestAccess, creating: boolean) {
   if (isApprovalProjectionBaseId(baseId) || isElearningProjectionBaseIdCandidate(baseId)) unavailable()
   if (creating) assertStructureAuthority(session)
+  const orgId = fenceOrgOf(session)
+  if (orgId === null) unavailable()
   const base = (await query(
-    'SELECT id, name, owner_id, workspace_id, created_at FROM meta_bases WHERE id = $1 AND deleted_at IS NULL FOR SHARE',
-    [baseId],
+    `SELECT id, name, owner_id, workspace_id, created_at FROM meta_bases WHERE id = $1 AND deleted_at IS NULL${orgId ? ' AND org_id = $2' : ''} FOR SHARE`,
+    orgId ? [baseId, orgId] : [baseId],
   )).rows[0] as { id: string; name: string; owner_id: string | null; workspace_id: string | null; created_at: Date } | undefined
   if (!base) unavailable()
   // Lock positive authority sources before re-reading them. A revoke either wins before admission or waits for commit.
   await lockRecordLinkActorAuthorityRowsOnQuery(query, session.userId)
-  const fresh = await loadDatabaseFreshRecoveryAccess(query, session.userId)
+  const fresh = await loadDatabaseFreshRecoveryAccess(query, session.userId, session)
   if (!fresh.userId) unavailable()
   if (session.authenticatedTenantId) {
     const membership = await query(
@@ -91,18 +94,19 @@ export async function previewEmptyTable(query: Query, session: ResolvedRequestAc
 
 export interface EmptyTablePlatform {
   acquireLinkTargetMaterializationLock: (query: Query, sheetId: string) => Promise<void>
-  validateSheetCreateNoRetroactiveCrossBaseLink: (query: Query, sheetId: string, baseId: string) => Promise<string | null>
+  validateSheetCreateNoRetroactiveCrossBaseLink: (query: Query, sheetId: string, baseId: string, session: ResolvedRequestAccess) => Promise<string | null>
   viewHistoryKeys: readonly string[]
 }
 
-export async function createStructure(query: Query, platform: EmptyTablePlatform, draft: Definition, actorId: string, batchId: string) {
+export async function createStructure(query: Query, platform: EmptyTablePlatform, draft: Definition, session: ResolvedRequestAccess, batchId: string) {
+  const actorId = session.userId
   const sheetId = `sheet_${randomUUID()}`
   await fenceWriterEntry(query, sheetId)
   await platform.acquireLinkTargetMaterializationLock(query, sheetId)
-  if (await platform.validateSheetCreateNoRetroactiveCrossBaseLink(query, sheetId, draft.baseId)) {
+  if (await platform.validateSheetCreateNoRetroactiveCrossBaseLink(query, sheetId, draft.baseId, session)) {
     throw new EmptyTableError(409, 'CONFLICT', 'The target structure changed. Retry confirmation.')
   }
-  const result = await createSheet({ query, sheetId, baseId: draft.baseId, name: draft.name })
+  const result = await createSheet({ query, sheetId, baseId: draft.baseId, name: draft.name, access: session })
   if (!result.created) throw new Error('Sheet creation conflict')
 
   const fieldIds = new Map<string, string>()
@@ -178,7 +182,7 @@ export async function commitEmptyTable(
   if (base.stamp !== row.target_stamp) throw new EmptyTableError(409, 'DRAFT_TARGET_CHANGED', 'The destination changed. Preview the table again.')
   const draft = emptyTableSchema.parse(row.definition)
   if (draft.baseId !== row.base_id) throw new Error('Invalid stored destination')
-  const result = await createStructure(query, platform, draft, session.userId, draftId)
+  const result = await createStructure(query, platform, draft, session, draftId)
   const claim = await query(
     `UPDATE business_assistant_empty_table_drafts SET definition = NULL, target_stamp = NULL, sheet_id = $2, view_id = $3
      WHERE id = $1 AND expires_at > clock_timestamp() RETURNING id`, [draftId, result.sheetId, result.viewId],

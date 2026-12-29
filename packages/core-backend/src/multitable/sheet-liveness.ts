@@ -29,6 +29,9 @@
  * exemption belongs in the PR's guarded-path table with its reason, not in a silent absence.
  */
 
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence, sheetsInsideFence, type ObjectOrgQuery, type OrgBoundAccess } from '../org/object-org'
+
 export type SheetLiveness = 'live' | 'deleted' | 'absent'
 
 /** Coded reason for a soft-deleted sheet. Distinct from NOT_FOUND so clients can offer the restore. */
@@ -76,17 +79,19 @@ function livenessOfRow(row: { deleted_at?: unknown } | undefined): SheetLiveness
 }
 
 /**
- * One query, three outcomes. `deleted_at` is read rather than filtered so `deleted` and `absent` stay
+ * Omit access only after the sheet has passed an organization check.
+ * `deleted_at` is read rather than filtered so `deleted` and `absent` stay
  * distinguishable — a filtered `WHERE deleted_at IS NULL` collapses them and loses the actionable half.
  */
-export async function loadSheetLiveness(query: LivenessQuery, sheetId: string): Promise<SheetLiveness> {
+export async function loadSheetLiveness(query: ObjectOrgQuery, sheetId: string, access?: OrgBoundAccess): Promise<SheetLiveness> {
   if (typeof sheetId !== 'string' || sheetId.length === 0) return 'absent'
+  if (access && isMultiOrgStrict() && !(await isSheetInsideFence(query, sheetId, access))) return 'absent'
   const res = await query('SELECT deleted_at FROM meta_sheets WHERE id = $1', [sheetId])
   return livenessOfRow((res.rows as Array<{ deleted_at?: unknown } | undefined>)[0])
 }
 
 /**
- * The SAME question, asked about MANY sheets in ONE round trip.
+ * The same question for many sheets, with one batch per lookup.
  *
  * It lives next to {@link loadSheetLiveness} on purpose: the column read (`deleted_at`), the
  * comparison (`deleted_at IS NULL ⇒ live`, anything else ⇒ `deleted`) and the "no row ⇒ absent"
@@ -102,8 +107,9 @@ export async function loadSheetLiveness(query: LivenessQuery, sheetId: string): 
  * strings, matching {@link loadSheetLiveness}'s own guard — map to `absent`.
  */
 export async function loadSheetLivenessBatch(
-  query: LivenessQuery,
+  query: ObjectOrgQuery,
   sheetIds: readonly string[],
+  access?: OrgBoundAccess,
 ): Promise<Map<string, SheetLiveness>> {
   const result = new Map<string, SheetLiveness>()
   const lookups: string[] = []
@@ -118,21 +124,24 @@ export async function loadSheetLivenessBatch(
     }
   }
   if (lookups.length === 0) return result
-  const res = await query('SELECT id, deleted_at FROM meta_sheets WHERE id = ANY($1::text[])', [lookups])
+  const inside = access && isMultiOrgStrict() ? await sheetsInsideFence(query, lookups, access) : undefined
+  const ids = inside ? lookups.filter(id => inside.has(id)) : lookups
+  if (ids.length === 0) return result
+  const res = await query('SELECT id, deleted_at FROM meta_sheets WHERE id = ANY($1::text[])', [ids])
   for (const row of res.rows as Array<{ id?: unknown; deleted_at?: unknown } | undefined>) {
-    if (!row || typeof row.id !== 'string') continue
+    if (!row || typeof row.id !== 'string' || (inside && !inside.has(row.id))) continue
     result.set(row.id, livenessOfRow(row))
   }
   return result
 }
 
-export async function isSheetLive(query: LivenessQuery, sheetId: string): Promise<boolean> {
-  return (await loadSheetLiveness(query, sheetId)) === 'live'
+export async function isSheetLive(query: ObjectOrgQuery, sheetId: string, access?: OrgBoundAccess): Promise<boolean> {
+  return (await loadSheetLiveness(query, sheetId, access)) === 'live'
 }
 
 /** Throws {@link SheetNotLiveError} unless the sheet exists and is not soft-deleted. */
-export async function assertSheetLive(query: LivenessQuery, sheetId: string): Promise<void> {
-  const liveness = await loadSheetLiveness(query, sheetId)
+export async function assertSheetLive(query: ObjectOrgQuery, sheetId: string, access?: OrgBoundAccess): Promise<void> {
+  const liveness = await loadSheetLiveness(query, sheetId, access)
   if (liveness === 'live') return
   throw new SheetNotLiveError(sheetId, liveness)
 }

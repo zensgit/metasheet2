@@ -34,7 +34,9 @@ import {
   isGridExportClosureSheetIdCandidate,
   type GridExportClosureReason,
 } from '../multitable/sheet-grid-export-closure'
-import { assertSheetLiveForUpdate } from '../multitable/sheet-liveness'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { SheetNotLiveError, assertSheetLiveForUpdate } from '../multitable/sheet-liveness'
 
 export type SheetGridExportClosureQueryFn = (
   sql: string,
@@ -109,12 +111,15 @@ function rowToState(sheetId: string, row: Record<string, unknown> | undefined): 
  */
 export async function closeSheetGridExport(
   query: SheetGridExportClosureQueryFn,
-  input: { sheetId: string; actorId?: string | null },
+  input: { sheetId: string; actorId?: string | null; access?: OrgBoundAccess },
 ): Promise<CloseSheetGridExportResult> {
   const sheetId = typeof input.sheetId === 'string' ? input.sheetId.trim() : ''
   if (!isGridExportClosureSheetIdCandidate(sheetId)) throw new SheetGridExportClosureError('not_derived_sheet')
   const actorId = typeof input.actorId === 'string' && input.actorId.trim() ? input.actorId.trim() : null
 
+  if (isMultiOrgStrict() && !await isSheetInsideFence(query, sheetId, input.access ?? {})) {
+    throw new SheetNotLiveError(sheetId, 'absent')
+  }
   await fenceWriterEntry(query, sheetId)
   await assertSheetLiveForUpdate(query as never, sheetId)
 
@@ -139,10 +144,11 @@ export async function closeSheetGridExport(
 /** Read the stamp of one sheet. No lock, no write; column-tolerant. */
 export async function readSheetGridExportClosure(
   query: SheetGridExportClosureQueryFn,
-  input: { sheetId: string },
+  input: { sheetId: string; access?: OrgBoundAccess },
 ): Promise<SheetGridExportClosureState> {
   const sheetId = typeof input.sheetId === 'string' ? input.sheetId.trim() : ''
   if (!isGridExportClosureSheetIdCandidate(sheetId)) throw new SheetGridExportClosureError('not_derived_sheet')
+  if (isMultiOrgStrict() && !await isSheetInsideFence(query, sheetId, input.access ?? {})) return rowToState(sheetId, undefined)
   const result = await query(READ_SHEET_GRID_EXPORT_CLOSURE_SQL, [sheetId])
   return rowToState(sheetId, (result.rows as Array<Record<string, unknown>>)[0])
 }

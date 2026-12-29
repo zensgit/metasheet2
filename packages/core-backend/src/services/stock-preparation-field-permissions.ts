@@ -187,6 +187,10 @@
  *    decision is left to a human.
  */
 
+import { tenantContext } from '../db/sharding/tenant-context'
+import { assertPluginOwnsSheet } from '../multitable/plugin-scope'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
 import { poolManager } from '../integration/db/connection-pool'
 import { SheetNotLiveError, assertSheetLiveForUpdate } from '../multitable/sheet-liveness'
 
@@ -603,6 +607,12 @@ export interface StockPreparationFieldPermissionsServiceDeps {
   pool?: StockPreparationFieldPermissionsPool
 }
 
+async function inOperatorOrganization(query: StockPreparationFieldPermissionsQueryFn, sheetId: string): Promise<boolean> {
+  const authenticatedTenantId = tenantContext.getTenantId()
+  if (authenticatedTenantId) return isSheetInsideFence(query, sheetId, { authenticatedTenantId })
+  return assertPluginOwnsSheet(query, { pluginName: 'plugin-integration-core', sheetId })
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -1016,6 +1026,7 @@ export class StockPreparationFieldPermissionsService {
       // this port's existing `SHEET_NOT_FOUND` — same code, same message for `deleted` and `absent`,
       // so tightening it does not hand a caller a new existence oracle.
       try {
+        if (isMultiOrgStrict() && !await inOperatorOrganization(query, sheetId)) throw new SheetNotLiveError(sheetId, 'absent')
         await assertSheetLiveForUpdate(query, sheetId)
       } catch (error) {
         if (error instanceof SheetNotLiveError) {
@@ -1321,7 +1332,9 @@ export class StockPreparationFieldPermissionsService {
     const region = normalized.reconcile
     const pool = this.injectedPool ?? (poolManager.get() as unknown as StockPreparationFieldPermissionsPool)
     return pool.transaction(async ({ query }) => {
-      const snapshot = await query(ROLE_WRITE_SCOPE_SNAPSHOT_SQL, [input.sheetId])
+      const snapshot = isMultiOrgStrict() && !await inOperatorOrganization(query, normalized.sheetId)
+        ? { rows: [] }
+        : await query(ROLE_WRITE_SCOPE_SNAPSHOT_SQL, [normalized.sheetId])
       return classifyRoleWriteScopeRows({
         sheetId: normalized.sheetId,
         packId: normalized.packId as string,
@@ -1358,6 +1371,7 @@ export class StockPreparationFieldPermissionsService {
     const sheetId = input.sheetId
     const pool = this.injectedPool ?? (poolManager.get() as unknown as StockPreparationFieldPermissionsPool)
     return pool.transaction(async ({ query }) => {
+      if (isMultiOrgStrict() && !await inOperatorOrganization(query, sheetId)) return { sheetId, entries: [], foreignEntries: [] }
       // ONE SELECT, two projections. Every role-scoped write denial on the sheet is read, then split
       // by provenance in JS rather than by a second query — so "what this plugin wrote" and "what
       // somebody else wrote" are answered from the SAME snapshot and cannot disagree.
@@ -1454,6 +1468,7 @@ export class StockPreparationFieldPermissionsService {
     const sheetId = input.sheetId
     const pool = this.injectedPool ?? (poolManager.get() as unknown as StockPreparationFieldPermissionsPool)
     return pool.transaction(async ({ query }) => {
+      if (isMultiOrgStrict() && !await inOperatorOrganization(query, sheetId)) return { missing: fieldIds.sort() }
       // The SAME statement applyRoleWriteScopes runs inside its transaction, so "the pre-flight said
       // yes" and "the write agreed" cannot come apart on the shape of the question.
       const res = await query(

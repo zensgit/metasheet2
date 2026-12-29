@@ -262,7 +262,7 @@ async function resolveStockPreparationOwnBaseAnchor({ provisioning, projectId, o
     const sheet = await provisioning.findObjectSheet({ projectId, objectId: partnerObjectId })
     if (!sheet) continue
     const anchorBaseId = typeof sheet.baseId === 'string' ? sheet.baseId : null
-    if (!stockPreparationOwnBaseAnchorAccepts(anchorBaseId)) {
+    if (sheet.isOrgDefault !== true && !stockPreparationOwnBaseAnchorAccepts(anchorBaseId)) {
       const anchorMember = stockPreparationOwnBasePairMemberRole(partnerObjectId)
       throw new (ProvisioningError())(
         409,
@@ -303,7 +303,7 @@ async function resolveStockPreparationOwnBase({
     return { baseId: null, source: 'api_unavailable' }
   }
   const baseId = deriveStockPreparationBaseId(tenantId)
-  const ensured = await provisioning.ensureSystemBase({ baseId, name: pickOwnBaseName({ locale }) })
+  const ensured = await provisioning.ensureSystemBase({ baseId, name: pickOwnBaseName({ locale }) }, projectId)
   return { baseId, source: 'derived', created: Boolean(ensured && ensured.created === true) }
 }
 

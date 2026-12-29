@@ -30,6 +30,7 @@ import { Router } from 'express'
 import { randomUUID } from 'crypto'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { poolManager } from '../integration/db/connection-pool'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { MultitableCapabilities } from '../multitable/access'
 import type { AggregationFunction, ChartConfig, ChartCreateInput, ChartType } from '../multitable/charts'
 import { assertScatterFields, assertSeriesConstraints } from '../multitable/charts'
@@ -205,6 +206,13 @@ async function requireSheetManageViews(
     return null
   }
   return { query, userId: access.userId, capabilities, access }
+}
+
+async function chartViewOnSheet(query: QueryFn, sheetId: string, viewId: unknown): Promise<boolean> {
+  if (viewId == null) return true
+  return typeof viewId === 'string' && (await query(
+    'SELECT 1 FROM meta_views WHERE id = $1 AND sheet_id = $2', [viewId, sheetId],
+  )).rows.length > 0
 }
 
 function filterVisiblePropertyFields(fields: MultitableField[]): MultitableField[] {
@@ -438,6 +446,10 @@ export function dashboardRouter() {
       assertSeriesConstraints(req.body?.dataSource as ChartConfig['dataSource'] | undefined, req.body?.type as ChartType, readBarMode(req.body?.display))
       // r12 M3: scatter requires x/y on the persisted path too (not just preview + config UI).
       assertScatterFields(req.body?.dataSource as ChartConfig['dataSource'] | undefined, req.body?.type as ChartType)
+      if (isMultiOrgStrict() && !await chartViewOnSheet(auth.query, req.params.sheetId, req.body?.viewId)) {
+        res.status(404).json({ error: 'View not found' })
+        return
+      }
       const chart = await dashboardService.createChart(req.params.sheetId, {
         ...req.body,
         createdBy: auth.userId,
@@ -517,6 +529,10 @@ export function dashboardRouter() {
       )
       // r12 M3: scatter requires x/y on the effective (merged) config.
       assertScatterFields((req.body?.dataSource ?? chart.dataSource) as ChartConfig['dataSource'], effectiveType)
+      if (isMultiOrgStrict() && !await chartViewOnSheet(auth.query, req.params.sheetId, req.body?.viewId)) {
+        res.status(404).json({ error: 'View not found' })
+        return
+      }
       const updated = await dashboardService.updateChart(req.params.id, req.body)
       res.json(updated)
     } catch (err: unknown) {
@@ -534,7 +550,7 @@ export function dashboardRouter() {
         res.status(404).json({ error: 'Chart not found' })
         return
       }
-      await dashboardService.deleteChart(req.params.id)
+      await dashboardService.deleteChart(req.params.id, auth.access)
       res.status(204).send()
     } catch (err: unknown) {
       res.status(500).json({ error: (err as Error).message })

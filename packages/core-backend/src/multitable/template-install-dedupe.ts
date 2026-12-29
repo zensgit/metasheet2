@@ -84,6 +84,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { fenceOrgOf } from '../org/object-org'
 
 export type TemplateInstallQueryFn = (
   sql: string,
@@ -344,7 +345,19 @@ async function priorActionIsStillLive(
   query: TemplateInstallQueryFn,
   baseId: string,
   sheetIds: readonly string[],
+  tenantId: string | null,
 ): Promise<boolean> {
+  const orgId = fenceOrgOf({ authenticatedTenantId: tenantId ?? undefined })
+  if (orgId === null) return false
+  if (orgId !== undefined) {
+    const live = await query(
+      `SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+       WHERE b.id = $1 AND b.org_id = $2 AND b.deleted_at IS NULL
+         AND s.id = ANY($3::text[]) AND s.deleted_at IS NULL`,
+      [baseId, orgId, [...sheetIds]],
+    )
+    return live.rows.length === sheetIds.length
+  }
   const base = await query('SELECT id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL', [baseId])
   if ((base.rows?.length ?? 0) === 0) return false
   const live = await query(
@@ -447,7 +460,7 @@ export async function runDeduplicatedIntent(
     const alive = priorBaseId !== null
       && replayable
       && priorSheetIds.length > 0
-      && await priorActionIsStillLive(query, priorBaseId, priorSheetIds)
+      && await priorActionIsStillLive(query, priorBaseId, priorSheetIds, scope.tenantId)
     if (alive && priorBaseId) {
       return { replayed: true, baseId: priorBaseId, body: prior.response, lockHeld }
     }

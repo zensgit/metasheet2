@@ -10,6 +10,10 @@ import { db } from './db'
 import { pool } from './pg'
 import { runPackageMigration } from './package-migration-plan'
 import { createCoreBackendMigrationProvider } from './migration-provider'
+import { MIGRATION_CLIENT_TIMEOUT_MS } from './migration-timeouts'
+
+// The pool's client gives up on an answer after the limit of a serving process, and a migration may run longer.
+if (pool && !process.env.DB_QUERY_TIMEOUT) pool.options.query_timeout = MIGRATION_CLIENT_TIMEOUT_MS
 
 type MigrationCommand = 'latest' | 'list' | 'rollback' | 'reset' | 'help'
 

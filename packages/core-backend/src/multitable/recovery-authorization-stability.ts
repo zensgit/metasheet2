@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import type { Request } from 'express'
+import { fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 
 import {
   normalizePermissionCodes,
@@ -446,9 +447,15 @@ export async function acquireRecoveryAuthorityLease(
 export async function loadDatabaseFreshRecoveryAccess(
   query: QueryFn,
   userId: string,
+  org: OrgBoundAccess = {},
 ): Promise<ResolvedRequestAccess> {
+  // Never copy permissions or the actor id from a request snapshot.
+  const scope = {
+    ...(org.authenticatedTenantId ? { authenticatedTenantId: org.authenticatedTenantId } : {}),
+    ...(org.actingOrgId ? { actingOrgId: org.actingOrgId } : {}),
+  }
   const normalizedUserId = userId.trim()
-  if (!normalizedUserId) return { userId: '', permissions: [], isAdminRole: false }
+  if (!normalizedUserId || fenceOrgOf(scope) === null) return { userId: '', permissions: [], isAdminRole: false, ...scope }
 
   const userResult = await query(
     `SELECT role, permissions, COALESCE(is_active, TRUE) AS is_active,
@@ -468,7 +475,7 @@ export async function loadDatabaseFreshRecoveryAccess(
   } | undefined
   if (!user || user.is_active === false || user.role === 'disabled') {
     // A surviving sheet assignment must not re-grant authority to an invalid account.
-    return { userId: '', permissions: [], isAdminRole: false }
+    return { userId: '', permissions: [], isAdminRole: false, ...scope }
   }
 
   const permissionResult = await query(
@@ -493,6 +500,7 @@ export async function loadDatabaseFreshRecoveryAccess(
     : []
 
   return {
+    ...scope,
     userId: normalizedUserId,
     permissions: Array.from(new Set([...rbacPermissions, ...legacyPermissions])),
     isAdminRole: user.role === 'admin' || user.rbac_admin === true,
@@ -511,11 +519,12 @@ export async function resolveDatabaseRecoverySheetAuthority(
   query: QueryFn,
   sheetId: string,
   actorId: string,
+  org: OrgBoundAccess = {},
 ): Promise<RecoverySheetAuthority> {
-  const access = await loadDatabaseFreshRecoveryAccess(query, actorId)
-  if (!access.userId) {
+  const access = await loadDatabaseFreshRecoveryAccess(query, actorId, org)
+  if (!access.userId || !await isSheetInsideFence(query, sheetId, access)) {
     return {
-      access,
+      access: { ...access, userId: '', permissions: [], isAdminRole: false },
       capabilities: DENIED_CAPABILITIES,
       capabilityOrigin: { source: 'global-rbac', hasSheetAssignments: false },
     }
@@ -542,12 +551,14 @@ export async function resolveRecoverySheetAuthority(
     }
   }
 
-  const databaseResolved = await resolveDatabaseRecoverySheetAuthority(query, sheetId, requestAccess.userId)
+  const databaseResolved = await resolveDatabaseRecoverySheetAuthority(
+    query, sheetId, requestAccess.userId, fenceOrgOf(requestAccess) === undefined ? undefined : requestAccess,
+  )
   const databaseAccess = databaseResolved.access
   if (!databaseAccess.userId) {
     return {
       ...databaseResolved,
-      access: { userId: requestAccess.userId, permissions: [], isAdminRole: false },
+      access: { ...databaseAccess, userId: requestAccess.userId },
     }
   }
   const requestResolved = await resolveSheetCapabilitiesForAccess(query, sheetId, requestAccess)

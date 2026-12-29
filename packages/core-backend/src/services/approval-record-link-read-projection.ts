@@ -13,6 +13,7 @@
  * Authorization uses the transaction-local record-link path (`approval-record-link-txn-auth`):
  * admin / permission / owner / sheet-scope reads go through the supplied queryFn only.
  */
+import type { OrgBoundAccess } from '../org/object-org'
 import type { FormSchema } from '../types/approval-product'
 import {
   probeRecordLinkSubmitAuthConstantShape,
@@ -111,6 +112,7 @@ function isWellFormedFormSchema(schema: FormSchema | null | undefined): schema i
 function buildSubmitAuthDeps(
   queryFn: QueryFn,
   options: {
+    org: OrgBoundAccess
     lockTargetRow: boolean
     lockAuthorityRows: boolean
     lockRowAuth: boolean
@@ -132,10 +134,10 @@ function buildSubmitAuthDeps(
       ? (sheetId, recordId) => acquireRecordLinkRowAuthLockOnQuery(queryFn, sheetId, recordId)
       : undefined,
     async baseReadable(userId, baseId) {
-      return resolveBaseReadableForUserOnQuery(queryFn, userId, baseId)
+      return resolveBaseReadableForUserOnQuery(queryFn, userId, baseId, undefined, options.org)
     },
     async resolveSheetCapabilities(sheetId, userId) {
-      const resolved = await resolveSheetCapabilitiesForUserOnQuery(queryFn, sheetId, userId)
+      const resolved = await resolveSheetCapabilitiesForUserOnQuery(queryFn, sheetId, userId, undefined, undefined, options.org)
       return {
         isAdminRole: resolved.isAdminRole,
         capabilities: { canRead: resolved.capabilities.canRead === true },
@@ -161,7 +163,7 @@ function buildSubmitAuthDeps(
  */
 export async function probeRecordLinkReadableForUser(
   queryFn: QueryFn,
-  input: {
+  input: OrgBoundAccess & {
     userId: string
     baseId: string
     sheetId: string
@@ -181,6 +183,7 @@ export async function probeRecordLinkReadableForUser(
   // Row-auth advisory accompanies the final create path (target lock) so deny INSERT serializes.
   const lockRowAuth = lockTargetRow
   const deps = buildSubmitAuthDeps(queryFn, {
+    org: input,
     lockTargetRow,
     lockAuthorityRows,
     lockRowAuth,
@@ -277,6 +280,7 @@ export async function projectRecordLinkFormSnapshotForViewer(
   formSchema: FormSchema | null | undefined,
   viewerUserId: string | null | undefined,
   queryFn: QueryFn,
+  org: OrgBoundAccess = {},
 ): Promise<Record<string, unknown> | null> {
   const viewer = typeof viewerUserId === 'string' ? viewerUserId.trim() : ''
   return projectRecordLinkFormSnapshotWithResolver(
@@ -285,6 +289,8 @@ export async function projectRecordLinkFormSnapshotForViewer(
     async (baseId, sheetId, recordId) => {
       if (!viewer) return false
       return probeRecordLinkReadableForUser(queryFn, {
+        authenticatedTenantId: org.authenticatedTenantId,
+        actingOrgId: org.actingOrgId,
         userId: viewer,
         baseId,
         sheetId,
@@ -306,6 +312,7 @@ export async function projectRecordLinkFormSnapshotsForViewerBatch(
   viewerUserId: string | null | undefined,
   queryFn: QueryFn,
   formSchemaByVersionId?: Map<string, FormSchema | null>,
+  org: OrgBoundAccess = {},
 ): Promise<Array<Record<string, unknown> | null>> {
   const schemaMap = formSchemaByVersionId ?? new Map<string, FormSchema | null>()
   const missingVersionIds = [
@@ -359,6 +366,8 @@ export async function projectRecordLinkFormSnapshotsForViewerBatch(
   for (const group of groups.values()) {
     try {
       const auth = await resolveRecordLinkTargetAuthOnQuery(queryFn, {
+        authenticatedTenantId: org.authenticatedTenantId,
+        actingOrgId: org.actingOrgId,
         userId: viewer,
         baseId: group.baseId,
         sheetId: group.sheetId,

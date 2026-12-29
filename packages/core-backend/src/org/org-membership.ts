@@ -54,3 +54,10 @@ export async function readSessionOrgState(query: OrgQuery, userId: string, orgId
   if (!row) return 'not_member'
   return row.status === 'active' ? 'active' : 'not_active'
 }
+
+/** Members eligible to act as a live audience, with the home cross-check on the membership used as authority. */
+export function activeMemberInOrgSql(userColumn: string, orgExpression: string): string {
+  // The user column stands outside the subselect, so its table may have any alias.
+  return `${userColumn} IN (SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = ${orgExpression}
+    AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')})`
+}

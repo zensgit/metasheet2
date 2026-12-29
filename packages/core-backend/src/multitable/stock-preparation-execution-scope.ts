@@ -1,3 +1,5 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
 import { readStockPreparationSelectedReductionReceipts } from './stock-preparation-selected-reduction-receipts'
 import { readStockPreparationSelectedAppendReceipts } from './stock-preparation-selected-append-receipts'
 import { originalExecutionProof } from './stock-preparation-original-execution'
@@ -188,7 +190,10 @@ type Target = NonNullable<Awaited<ReturnType<typeof currentExecutionTarget>>>
 export async function currentExecutionAccess(q: QueryFn, actor: string, tenantId: string) {
   const principal = await readStrictPrincipal(q, actor)
   if (!principal || principal.id !== actor || principal.role === 'disabled') return null
-  const access = { userId: actor, isAdminRole: await hasLiveRbacAdmin(q, actor), permissions: await listUserPermissions(actor, q) }
+  const access = {
+    userId: actor, isAdminRole: await hasLiveRbacAdmin(q, actor), permissions: await listUserPermissions(actor, q),
+    ...(isMultiOrgStrict() ? { actingOrgId: tenantId } : {}),
+  }
   if (![STOCK_PREP_READ_CODE, STOCK_PREP_OPERATE_CODE].every(code =>
     stockPrepCodeEffective(access.permissions, access.isAdminRole, code))) return null
   const member = await q('SELECT 1 FROM user_orgs WHERE user_id=$1 AND org_id=$2 AND is_active IS TRUE', [actor, tenantId])
@@ -200,7 +205,7 @@ export async function currentExecutionAccess(q: QueryFn, actor: string, tenantId
 export async function executionActorAllowed(q: QueryFn, target: Target, actor: string, role: CheckRole, config: HandoffConfig) {
   const { binding: { sheetId, tenantId, recordId }, field, createdBy } = target
   const access = await currentExecutionAccess(q, actor, tenantId)
-  if (!access) return false
+  if (!access || !await isSheetInsideFence(q, sheetId, access)) return false
   const { capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilitiesForAccess(q, sheetId, access)
   if (sheetLiveness !== 'live' || !capabilities.canRead || !capabilities.canEditRecord) return false
   if (!access.isAdminRole && await loadRowLevelReadDenyEnabledStrict(q, sheetId)

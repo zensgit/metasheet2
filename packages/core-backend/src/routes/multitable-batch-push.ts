@@ -2,6 +2,8 @@ import { Router, type Request, type Response } from 'express'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
 import { loadDeniedRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
@@ -58,7 +60,10 @@ async function actor(req: Request) {
 /** Current DB authority and the shared field mask, both on the caller's transaction.
  * Only handling an existing batch may omit unreadable deletions. Sender plans expose frozen IDs. */
 export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited<ReturnType<typeof actor>>, sheetId: string, recordIds: string[], submit = true, allowDeleted = false) {
-  const access = { ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!), authenticatedTenantId: requestAccess.authenticatedTenantId }
+  const access = isMultiOrgStrict()
+    ? await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!, requestAccess)
+    : { ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!), authenticatedTenantId: requestAccess.authenticatedTenantId }
+  if (!await isSheetInsideFence(query, sheetId, access)) missing()
   if (!access.userId) denied()
   const auth = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
   if (!auth.capabilities.canRead || (submit && !auth.capabilities.canSubmitApproval)) denied()
@@ -417,7 +422,7 @@ export function createMultitableBatchPushRoutes(): Router {
           records: source.rows.map(row => ({ id: row.id, version: row.version })) }
       })
       const before = await snapshot()
-      const requester = await loadAuthorizedApprovalActor(access.userId!)
+      const requester = { ...await loadAuthorizedApprovalActor(access.userId!), authenticatedTenantId: access.authenticatedTenantId }
       const groups = []
       for (const group of before.groups) {
         let preview: Awaited<ReturnType<ApprovalProductService['previewApprovalRoute']>> | null = null
@@ -457,7 +462,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const { group, post } = await pool.transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         const storedGroup = await resultGroup(query, req.params.instanceId)
-        if (!storedGroup) return missing()
+        if (!storedGroup || !await isSheetInsideFence(query, storedGroup.sheet_id, access)) return missing()
         const post = postFor(storedGroup, input.nodeKey, access.userId!)
         if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
         if (post) await verifyPostTenant(query, req.params.instanceId, access)
@@ -686,7 +691,7 @@ export function createMultitableBatchPushRoutes(): Router {
         return { loaded, groups, overlaps }
       })
       const query = pool.query.bind(pool)
-      const requester = await loadAuthorizedApprovalActor(access.userId!)
+      const requester = { ...await loadAuthorizedApprovalActor(access.userId!), authenticatedTenantId: access.authenticatedTenantId }
       const link = loaded.plan.workflow_config.templateLink
       const bindings = await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
       const labelFieldIds = bindings && batchLabelFields(loaded.source.fields, bindings.posts).map(field => field.id)
@@ -738,7 +743,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const chosen = effective ?? group.request
       if (!chosen) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程')
       await assertWorkflowReadable(query, chosen.templateId, access.userId!)
-      const requester = await loadAuthorizedApprovalActor(access.userId!)
+      const requester = { ...await loadAuthorizedApprovalActor(access.userId!), authenticatedTenantId: access.authenticatedTenantId }
       await submitBatchGroup(query, group, effective, {
         createApproval: (body, binding) => product.createApproval(body, requester, binding),
         async validateCreated(q, instanceId, pinned) {
@@ -813,11 +818,12 @@ export function createMultitableBatchPushRoutes(): Router {
       const requestAccess = await actor(req)
       const data = await poolManager.get().transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-        const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!)
+        const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!, requestAccess)
         if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) denied()
         if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()
         const group = await resultGroup(query, req.params.instanceId)
         if (!group) return null
+        if (!await isSheetInsideFence(query, group.sheet_id, access)) missing()
         const hasPosts = !!group.handler_results?.posts?.length
         if (hasPosts) await verifyPostTenant(query, req.params.instanceId, requestAccess)
         const ids = group.records.map(record => record.id)
@@ -861,7 +867,7 @@ export function createMultitableBatchPushRoutes(): Router {
             round: round ? { nodeKey: round.nodeKey, entryEpoch: round.entryEpoch } : null, editableRecordIds: round ? authority.editable : [], ...progress,
             blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && writeDenied ? 'source_write_denied' : null }
         }
-        const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId)).get(req.params.instanceId) : undefined
+        const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId, access)).get(req.params.instanceId) : undefined
         const independentResults = viewPost ? [] : await completedBatchResults(query, req.params.instanceId, visible, readable)
         const scope = viewPost ? postSource(viewPost, posts, readable, source.rows) : source
         // A post handler fills the batch from their own page, so they get no link to the whole table.

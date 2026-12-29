@@ -53,6 +53,9 @@ import { ensureRecordWriteAllowed, resolveSheetCapabilities, resolveSheetReadabl
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
 import { describeLivenessLookupError, loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { actingOrgOf } from '../org/acting-org'
+import { isSheetInsideFence } from '../org/object-org'
 import { loadFieldsForSheet, tryResolveView } from '../multitable/loaders'
 import {
   insertBulkPreviewCacheRow,
@@ -940,7 +943,10 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
           throw err
         }
         await insertBulkJobRowsPending(ledgerQuery, jobId, seeds)
-        bulkJobService.registerPlan(jobId, { actorId: access.userId, sheetId, fieldId, rows: planRows })
+        bulkJobService.registerPlan(jobId, {
+          actorId: access.userId, sheetId, fieldId, rows: planRows,
+          ...(isMultiOrgStrict() ? { authenticatedTenantId: access.authenticatedTenantId } : {}),
+        })
         await bulkJobService.enqueue(jobId)
         return res.json({ jobId })
       }
@@ -1317,7 +1323,9 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
     const header = await readBulkJobHeader(query, jobId)
     // Owner + cross-sheet checks collapse to 404 (never reveal another actor's /
     // another sheet's job exists).
-    if (!header || header.actorId !== userId || header.sheetId !== sheetId || !(await isBulkJobSheetReadableUnderMirrorFence(req, query, header.sheetId))) {
+    if (!header || header.actorId !== userId || header.sheetId !== sheetId
+        || (isMultiOrgStrict() && !await isSheetInsideFence(query, sheetId, { authenticatedTenantId: actingOrgOf(req) ?? undefined }))
+        || !(await isBulkJobSheetReadableUnderMirrorFence(req, query, header.sheetId))) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Bulk job not found: ${jobId}` } })
       return null
     }

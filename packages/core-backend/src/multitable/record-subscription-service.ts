@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 import { sql, type Kysely } from 'kysely'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 
 export type QueryFn = (
   sql: string,
@@ -288,9 +289,16 @@ export async function notifyRecordSubscribersWithKysely<DB>(
   return { inserted: userIds.length, userIds }
 }
 
+function notificationSheetFilter(params: unknown[], access: OrgBoundAccess = {}): string {
+  const orgId = fenceOrgOf(access)
+  if (orgId === undefined) return ''
+  params.push(orgId)
+  return ` AND sheet_id IN (SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE b.org_id = $${params.length})`
+}
+
 export async function listRecordSubscriptionNotifications(
   query: QueryFn,
-  input: { userId: string; sheetId?: string; recordId?: string; limit?: number; offset?: number },
+  input: { access?: OrgBoundAccess; userId: string; sheetId?: string; recordId?: string; limit?: number; offset?: number },
 ): Promise<RecordSubscriptionNotification[]> {
   const limit = Math.min(Math.max(Number(input.limit ?? 50), 1), 100)
   const offset = Math.max(Number(input.offset ?? 0), 0)
@@ -307,7 +315,7 @@ export async function listRecordSubscriptionNotifications(
   const result = await query(
     `SELECT id, sheet_id, record_id, user_id, event_type, actor_id, revision_id, comment_id, message, created_at, read_at
      FROM meta_record_subscription_notifications
-     WHERE ${filters.join(' AND ')}
+     WHERE ${filters.join(' AND ')}${notificationSheetFilter(params, input.access)}
      ORDER BY created_at DESC, id DESC
      LIMIT $2 OFFSET $3`,
     params,
@@ -320,7 +328,7 @@ export async function listRecordSubscriptionNotifications(
 // rows — passing another user's notification id is a silent no-op (0 rows), never a cross-user write.
 export async function markRecordSubscriptionNotificationsRead(
   query: QueryFn,
-  input: { userId: string; ids: string[] },
+  input: { access?: OrgBoundAccess; userId: string; ids: string[] },
 ): Promise<number> {
   const ids = input.ids.filter((id) => typeof id === 'string' && id.length > 0)
   if (ids.length === 0) return 0
@@ -328,37 +336,40 @@ export async function markRecordSubscriptionNotificationsRead(
   // re-marks return 0). `user_id = $1` is the cross-user guard. Compare `id::text = ANY($2)` rather than
   // casting the input to uuid[] — a malformed/non-uuid id then simply fails to match (0 rows) instead of
   // throwing a Postgres invalid-uuid error that would surface as a 500.
+  const params: unknown[] = [input.userId, ids]
   const result = await query(
     `UPDATE meta_record_subscription_notifications
      SET read_at = now()
-     WHERE user_id = $1 AND id::text = ANY($2) AND read_at IS NULL`,
-    [input.userId, ids],
+     WHERE user_id = $1 AND id::text = ANY($2) AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+    params,
   )
   return Number(result.rowCount ?? 0)
 }
 
 export async function markAllRecordSubscriptionNotificationsRead(
   query: QueryFn,
-  input: { userId: string },
+  input: { access?: OrgBoundAccess; userId: string },
 ): Promise<number> {
+  const params: unknown[] = [input.userId]
   const result = await query(
     `UPDATE meta_record_subscription_notifications
      SET read_at = now()
-     WHERE user_id = $1 AND read_at IS NULL`,
-    [input.userId],
+     WHERE user_id = $1 AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+    params,
   )
   return Number(result.rowCount ?? 0)
 }
 
 export async function countUnreadRecordSubscriptionNotifications(
   query: QueryFn,
-  input: { userId: string },
+  input: { access?: OrgBoundAccess; userId: string },
 ): Promise<number> {
+  const params: unknown[] = [input.userId]
   const result = await query(
     `SELECT COUNT(*)::int AS count
      FROM meta_record_subscription_notifications
-     WHERE user_id = $1 AND read_at IS NULL`,
-    [input.userId],
+     WHERE user_id = $1 AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+    params,
   )
   return Number((result.rows[0] as { count: number } | undefined)?.count ?? 0)
 }

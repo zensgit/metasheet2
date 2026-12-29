@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkSheetContext, ResourceCheckUnavailable } from '../context-check'
 import { deriveCapabilities } from '../access'
 import * as service from '../permission-service'
+import * as orgMode from '../../org/multi-org-mode'
 import { strictGuardLookups } from '../../rbac/strict-guard-lookups'
 
 vi.mock('../permission-service', () => ({
@@ -53,6 +54,22 @@ beforeEach(() => {
 })
 
 describe('resource snapshot guards', () => {
+  it('checks the target in the verified organization of the caller', async () => {
+    const strict = vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    try {
+      const request = { ...req, authenticatedTenantId: 'session' } as Request
+      const memberQuery = async (sql: string) => sql.includes('SELECT uo.user_id FROM user_orgs uo')
+        ? { rows: [{ user_id: subject.userId }] }
+        : query(sql)
+      await checkSheetContext(memberQuery, request, lookups, subject, sheet)
+      expect(service.resolveSheetCapabilitiesForAccess).toHaveBeenLastCalledWith(
+        expect.any(Function), sheet.sheetId, expect.objectContaining({ userId: subject.userId, actingOrgId: 'session' }),
+      )
+      expect(vi.mocked(service.resolveSheetCapabilitiesForAccess).mock.lastCall?.[2]).not.toHaveProperty('authenticatedTenantId')
+    } finally {
+      strict.mockRestore()
+    }
+  })
   it('refuses a deleted sheet even when capability remains readable', async () => {
     vi.mocked(service.resolveSheetCapabilitiesForAccess).mockResolvedValueOnce({ access: { userId: 'actor', permissions: [], isAdminRole: false }, capabilities: caps, capabilityOrigin: {} as never, sheetLiveness: 'deleted' })
     expect((await checkSheetContext(query, req, lookups, subject, sheet)).visibility).toBe('unknown')

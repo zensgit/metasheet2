@@ -5,6 +5,7 @@
 
 import type { RequestHandler } from 'express'
 import type { Injector } from '@wendellhu/redi'
+import type { OrgBoundAccess } from '../org/object-org'
 import type {
   MultitableProvisioningFieldDescriptor,
   MultitableProvisioningFieldType,
@@ -382,6 +383,7 @@ export interface MultitableRepairTransactionSurface {
   }): Promise<{
     id: string
     baseId: string | null
+    isOrgDefault?: boolean
     name: string
     description: string | null
     /** Server-owned `meta_sheets.system_kind` (null when unset). See MultitableProvisioningAPI.findObjectSheet. */
@@ -467,6 +469,7 @@ export interface MultitableProvisioningAPI {
   }): Promise<{
     id: string
     baseId: string | null
+    isOrgDefault?: boolean
     name: string
     description: string | null
     /**
@@ -528,7 +531,7 @@ export interface MultitableProvisioningAPI {
    * (409 MULTITABLE_BASE_ADOPTION_REFUSED). OPTIONAL like `findObjectView`: a plugin newer than
    * its host must degrade, never crash.
    */
-  ensureSystemBase?(input: { baseId: string; name: string }): Promise<{ baseId: string; created: boolean }>
+  ensureSystemBase?(input: { baseId: string; name: string }, projectId?: string): Promise<{ baseId: string; created: boolean }>
   ensureObject(input: {
     projectId: string
     baseId?: string | null

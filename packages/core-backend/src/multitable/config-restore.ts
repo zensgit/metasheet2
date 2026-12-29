@@ -11,6 +11,7 @@
  */
 import { createHash } from 'node:crypto'
 
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { carryHumanWriteLock, humanWriteLockKindOfProperty } from './human-write-lock'
 import { carryManualRowPolicy, manualRowsPolicyValueOf } from './stock-preparation-manual-rows'
 import { carryPullBatchBandMarker, hasPullBatchBandMarkerKey } from './stock-preparation-pull-batch-band'
@@ -295,21 +296,31 @@ export const FIELD_CONFIG_SNAPSHOT_SQL = 'SELECT name, type, property, "order" F
 /** The same snapshot under the row lock — the config-restore EXECUTE transaction only (never the preview). */
 export const FIELD_CONFIG_SNAPSHOT_LOCKED_SQL = `${FIELD_CONFIG_SNAPSHOT_SQL} FOR NO KEY UPDATE`
 
+// Revisions outlive a dropped field or view. A reused id must still belong to the
+// revision's already-fenced sheet before a preview, a row lock or a write.
+export function revisionEntityScope(id: string, sheetId?: string) {
+  return isMultiOrgStrict()
+    ? { clause: ' AND sheet_id = $2', params: [id, sheetId ?? null] }
+    : { clause: '', params: [id] }
+}
+
 /**
  * `lock` (the config-restore EXECUTE transaction only): the snapshot is what the drift check and the baseline hash
  * compare, and what the revert then writes over — so it is read under the row lock, and a concurrent field write waits
  * until the revert commits instead of being overwritten without CONFIG_DRIFT. The preview never locks (it runs on the
  * pool, outside any transaction, and must stay lock-free and write-free).
  */
-export async function loadFieldConfigSnapshot(query: QueryFn, fieldId: string, lock = false): Promise<Record<string, unknown> | null> {
-  const res = await query(lock ? FIELD_CONFIG_SNAPSHOT_LOCKED_SQL : FIELD_CONFIG_SNAPSHOT_SQL, [fieldId])
+export async function loadFieldConfigSnapshot(query: QueryFn, fieldId: string, lock = false, sheetId?: string): Promise<Record<string, unknown> | null> {
+  const scope = revisionEntityScope(fieldId, sheetId)
+  const res = await query(`${FIELD_CONFIG_SNAPSHOT_SQL}${scope.clause}${lock ? ' FOR NO KEY UPDATE' : ''}`, scope.params)
   const row = res.rows[0] as { name: string; type: string; property: unknown; order: number } | undefined
   if (!row) return null
   return { name: row.name, type: row.type, property: row.property, order: row.order }
 }
 
-export async function loadViewConfigSnapshot(query: QueryFn, viewId: string): Promise<Record<string, unknown> | null> {
-  const res = await query('SELECT name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1', [viewId])
+export async function loadViewConfigSnapshot(query: QueryFn, viewId: string, sheetId?: string): Promise<Record<string, unknown> | null> {
+  const scope = revisionEntityScope(viewId, sheetId)
+  const res = await query(`SELECT name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1${scope.clause}`, scope.params)
   const row = res.rows[0] as Record<string, unknown> | undefined
   if (!row) return null
   return {
@@ -343,8 +354,8 @@ export async function loadEntityConfigSnapshot(
   rev: ConfigRevisionRow,
   opts: { lockField?: boolean } = {},
 ): Promise<Record<string, unknown> | null> {
-  if (rev.entity_type === 'field') return loadFieldConfigSnapshot(query, rev.entity_id, opts.lockField === true)
-  if (rev.entity_type === 'view') return loadViewConfigSnapshot(query, rev.entity_id)
+  if (rev.entity_type === 'field') return loadFieldConfigSnapshot(query, rev.entity_id, opts.lockField === true, rev.sheet_id)
+  if (rev.entity_type === 'view') return loadViewConfigSnapshot(query, rev.entity_id, rev.sheet_id)
   if (rev.entity_type === 'sheet_config') return loadSheetConfigSnapshot(query, rev.entity_id)
   return null
 }
@@ -392,7 +403,8 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   let storedFieldProperty: unknown = null
   const revertsFieldProperty = rev.entity_type === 'field' && rev.changed_keys.includes('property')
   if (revertsFieldProperty) {
-    const stored = await query(FIELD_REVERT_STORED_PROPERTY_SQL, [rev.entity_id])
+    const scope = revisionEntityScope(rev.entity_id, rev.sheet_id)
+    const stored = await query(FIELD_REVERT_STORED_PROPERTY_SQL + scope.clause, scope.params)
     storedFieldProperty = (stored.rows[0] as { property?: unknown } | undefined)?.property ?? null
   }
   const sets: string[] = []
@@ -408,5 +420,12 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   }
   if (sets.length === 0) return
   params.push(rev.entity_id)
-  await query(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`, params)
+  const update = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`
+  if (isMultiOrgStrict() && rev.entity_type !== 'sheet_config') {
+    params.push(rev.sheet_id)
+    const result = await query(`${update} AND sheet_id = $${params.length} RETURNING id`, params)
+    if (!result.rows.length) throw new Error('Config entity disappeared during restore')
+  } else {
+    await query(update, params)
+  }
 }

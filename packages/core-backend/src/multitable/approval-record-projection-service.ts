@@ -45,6 +45,7 @@ import { Logger } from '../core/logger'
 import { pool } from '../db/pg'
 import { pgClientCleanup } from '../db/pg-client-cleanup'
 import type { EventBus } from '../integration/events/event-bus'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ApprovalCompletionEventV1 } from '../services/ApprovalCompletionEvent'
 
 const logger = new Logger('ApprovalRecordProjection')
@@ -124,7 +125,7 @@ export type ProjectionOutcome =
   | { status: 'projected'; version: number }
   | { status: 'noop'; version: number; storedVersion: number }
   | { status: 'absent' }
-  | { status: 'skipped'; reason: 'no-pool' | 'no-template' }
+  | { status: 'skipped'; reason: 'no-pool' | 'no-template' | 'multi-org' }
 
 interface AuthoritativeInstance {
   id: string
@@ -220,6 +221,8 @@ export class ApprovalRecordProjectionService {
    * create hook, the completion-event subscription, the sweep, and the on-demand path.
    */
   async reconcile(instanceId: string): Promise<ProjectionOutcome> {
+    // Both the projection writer and its permission checks identify a single deployment-wide base.
+    if (isMultiOrgStrict()) return { status: 'skipped', reason: 'multi-org' }
     if (!pool) return { status: 'skipped', reason: 'no-pool' }
 
     const instance = await this.loadAuthoritativeInstance(instanceId)
@@ -304,7 +307,7 @@ export class ApprovalRecordProjectionService {
 
   /** On-demand: reconcile every instance of a template family (best-effort per instance). */
   async reconcileTemplateFamily(templateId: string): Promise<{ scanned: number; reconciled: number }> {
-    if (!pool) return { scanned: 0, reconciled: 0 }
+    if (isMultiOrgStrict() || !pool) return { scanned: 0, reconciled: 0 }
     const rows = await pool.query<{ id: string }>(
       'SELECT id FROM approval_instances WHERE template_id = $1 ORDER BY updated_at ASC',
       [templateId],
@@ -317,7 +320,7 @@ export class ApprovalRecordProjectionService {
    * that have no mapping row at all — a lost create write) and reconcile them. Bounded by `limit`.
    */
   async sweep(options: { limit?: number } = {}): Promise<{ scanned: number; reconciled: number }> {
-    if (!pool) return { scanned: 0, reconciled: 0 }
+    if (isMultiOrgStrict() || !pool) return { scanned: 0, reconciled: 0 }
     const limit = Math.max(1, Math.min(options.limit ?? 200, 1000))
     const rows = await pool.query<{ id: string }>(
       `SELECT i.id

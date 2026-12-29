@@ -18,8 +18,9 @@
  * cross-base lookup. A soft-deleted (`deleted_at IS NOT NULL`) sheet is
  * excluded — same "gone" treatment as a hard-deleted row (raw-id fallback).
  */
-import type { Kysely } from 'kysely'
+import { sql, type Kysely } from 'kysely'
 import type { Database } from '../db/types'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 
 export interface ExecutionNameMaps {
   ruleNames: Map<string, string>
@@ -28,6 +29,13 @@ export interface ExecutionNameMaps {
 
 function uniqueNonEmpty(ids: readonly (string | null | undefined)[]): string[] {
   return Array.from(new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+}
+
+/** A run's original sheet and its rule's current sheet can differ. Scope each lookup independently. */
+export function executionSheetIdsInFence(access: OrgBoundAccess) {
+  const org = fenceOrgOf(access)
+  return org === undefined ? undefined
+    : sql<string>`(SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE b.org_id = ${org})`
 }
 
 /**
@@ -39,23 +47,22 @@ export async function resolveExecutionNameMaps(
   db: Kysely<Database>,
   ruleIds: readonly (string | null | undefined)[],
   sheetIds: readonly (string | null | undefined)[],
+  access: OrgBoundAccess = {},
 ): Promise<ExecutionNameMaps> {
   const uniqueRuleIds = uniqueNonEmpty(ruleIds)
   const uniqueSheetIds = uniqueNonEmpty(sheetIds)
-
-  const [ruleRows, sheetRows] = await Promise.all([
-    uniqueRuleIds.length
-      ? db.selectFrom('automation_rules').select(['id', 'name']).where('id', 'in', uniqueRuleIds).execute()
-      : Promise.resolve([]),
-    uniqueSheetIds.length
-      ? db
-          .selectFrom('meta_sheets')
-          .select(['id', 'name'])
-          .where('id', 'in', uniqueSheetIds)
-          .where('deleted_at', 'is', null)
-          .execute()
-      : Promise.resolve([]),
-  ])
+  let rules = uniqueRuleIds.length
+    ? db.selectFrom('automation_rules').select(['id', 'name']).where('id', 'in', uniqueRuleIds)
+    : undefined
+  let sheets = uniqueSheetIds.length
+    ? db.selectFrom('meta_sheets').select(['id', 'name']).where('id', 'in', uniqueSheetIds).where('deleted_at', 'is', null)
+    : undefined
+  const visible = executionSheetIdsInFence(access)
+  if (visible) {
+    rules = rules?.where('sheet_id', 'in', visible)
+    sheets = sheets?.where('id', 'in', visible)
+  }
+  const [ruleRows, sheetRows] = await Promise.all([rules?.execute() ?? [], sheets?.execute() ?? []])
 
   const ruleNames = new Map<string, string>()
   for (const row of ruleRows) {

@@ -68,6 +68,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { types } from 'node:util'
+import { isSheetInsideFence } from '../org/object-org'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { executeSyntheticPreviewPlan, type SyntheticPreviewStepSummary } from '../multitable/automation-executor'
 import { createRunValueStore, isRunValueStoreError, type RunValueRef, type RunValueStore } from '../multitable/automation-run-values'
@@ -357,7 +358,8 @@ export async function admitPreviewOnTransaction(
   else if (rules[0].created_by !== scope.actorId) fail('DENIED')
   // L2
   const sheets = (await trx.query('SELECT id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL FOR SHARE', [scope.sheetId])).rows
-  if (sheets.length !== 1 || sheets[0]?.id !== scope.sheetId) fail('NOT_FOUND')
+  if (sheets.length !== 1 || sheets[0]?.id !== scope.sheetId
+    || !await isSheetInsideFence(trx.query.bind(trx), scope.sheetId, { authenticatedTenantId: scope.tenantId })) fail('NOT_FOUND')
   if (checkRowFill) await admitRowFillEditorOnTransaction(trx, scope)
   // L3
   const owner = checkRowFill ? { ...scope, actorId: String(rules[0].created_by) } : scope

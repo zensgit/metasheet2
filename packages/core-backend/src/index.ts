@@ -106,6 +106,7 @@ import { authService } from './auth/AuthService'
 import { classifyVerifiedSessionPayload } from './auth/strict-dingtalk-entry'
 import { cache } from './cache-init'
 import {
+  pluginProjectAccess,
   findObjectSheet as findProvisionedObjectSheet,
   getObjectSheetId as getProvisionedObjectSheetId,
   getObjectFieldId as getProvisionedObjectFieldId,
@@ -141,6 +142,7 @@ import {
   assertPluginOwnsObject,
   assertPluginOwnsSheet,
   claimPluginObjectScope,
+  isOrdinarySheetOfSession,
   isSheetOwnedByProject,
   readSheetChangeTimes,
   createPluginScopedMultitableApi,
@@ -448,6 +450,7 @@ import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fenc
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
 import { actingOrgOf } from './org/acting-org'
+import { actingForSheet, fenceOrgOf } from './org/object-org'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { secretManager } from './security/SecretManager'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
@@ -1372,7 +1375,7 @@ export class MetaSheetServer {
           // the prefix rule is applied by the plugin-scope wrapper in front of this, and every
           // refusal propagates unwrapped (connection-pool rethrows) so the plugin route sees
           // `.status` / `.code` on the original error.
-          ensureSystemBase: async ({ baseId, name }) => {
+          ensureSystemBase: async ({ baseId, name }, projectId) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableProvisioningQueryFn = async (sql, params) => {
                 const result = await query(sql, params)
@@ -1383,7 +1386,7 @@ export class MetaSheetServer {
                   rowCount: (result as { rowCount?: number | null }).rowCount ?? null,
                 }
               }
-              return ensureMultitableSystemBase({ query: txQuery, baseId, name })
+              return ensureMultitableSystemBase({ query: txQuery, baseId, name, projectId })
             })
           },
           // Display-name relabel of an already-provisioned object: compare-and-set, one transaction,
@@ -1458,7 +1461,7 @@ export class MetaSheetServer {
           // transaction (canonical writer fence → row lock + liveness → set-once UPDATE); refusals propagate
           // unwrapped. The scope wrapper (plugin-scope.ts) already refused everything about WHICH sheet and hands
           // this port to plugin-integration-core only. There is no reopen / unset counterpart.
-          closeSheetGridExport: async ({ sheetId, actorId }) => {
+          closeSheetGridExport: async ({ projectId, sheetId, actorId }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery = async (sql: string, params?: unknown[]) => {
                 const result = await query(sql, params)
@@ -1469,11 +1472,11 @@ export class MetaSheetServer {
                   rowCount: (result as { rowCount?: number | null }).rowCount ?? null,
                 }
               }
-              return closeSheetGridExport(txQuery, { sheetId, actorId })
+              return closeSheetGridExport(txQuery, { sheetId, actorId, access: pluginProjectAccess(projectId) })
             })
           },
           // Read-only twin: no transaction, no lock; column-tolerant.
-          getSheetGridExportClosure: async ({ sheetId }) => {
+          getSheetGridExportClosure: async ({ projectId, sheetId }) => {
             const readQuery = async (sql: string, params?: unknown[]) => {
               const result = await poolManager.get().query(sql, params)
               return {
@@ -1483,7 +1486,7 @@ export class MetaSheetServer {
                 rowCount: (result as { rowCount?: number | null }).rowCount ?? null,
               }
             }
-            return readSheetGridExportClosure(readQuery, { sheetId })
+            return readSheetGridExportClosure(readQuery, { sheetId, access: pluginProjectAccess(projectId) })
           },
         },
         records: {
@@ -2907,9 +2910,9 @@ export class MetaSheetServer {
               }
               // Copy-sheet CS-14 / §6 (S8): a snapshot copied FROM a plugin-managed sheet has no
               // registry row (it is deliberately unmanaged), which under the default 'observe' mode
-              // below would make it reachable by EVERY plugin. Refuse it FIRST, in every mode, off the
-              // server-written `meta_sheets.copied_from_kind` column — before the registry/mode decision.
-              await assertSheetNotCopiedFromPluginManaged(txQuery, { pluginName, sheetId })
+              // below would make it reachable by EVERY plugin. Strict mode first asks for the
+              // organization, so the sheets of another one and missing ones get the same refusal.
+              if (!isMultiOrgStrict()) await assertSheetNotCopiedFromPluginManaged(txQuery, { pluginName, sheetId })
               // P0-S S4 — sheet-scope enforcement mode. `assertPluginOwnsSheet` throws on a
               // DIFFERENT-owner sheet in every mode; for an UNREGISTERED sheet it returns
               // false (test-pinned legacy tolerance). Default 'observe' logs+continues (zero
@@ -2919,6 +2922,12 @@ export class MetaSheetServer {
                 pluginName,
                 sheetId,
               })
+              if (isMultiOrgStrict()) {
+                if (!ownsSheet && !await isOrdinarySheetOfSession(txQuery, sheetId)) {
+                  throw new MultitableSheetScopeError(pluginName, sheetId, 'unregistered')
+                }
+                await assertSheetNotCopiedFromPluginManaged(txQuery, { pluginName, sheetId })
+              }
               if (!ownsSheet) {
                 const scopeMode = resolvePluginSheetScopeMode()
                 this.logger.warn(
@@ -5693,6 +5702,8 @@ export class MetaSheetServer {
               // THROWN, not null-returned: null is the answer "nothing to write", which would make the
               // refusal metric-invisible and leave the content of this write in the document. This follows the FieldWritePermissionDeniedError
               // precedent below — rethrown past the generic catch so it reaches flushNow's failure counter.
+              const org = await actingForSheet(pool.query.bind(pool), sheetId)
+              if (fenceOrgOf(org) === null) throw new SheetNotLiveError(sheetId, 'absent')
               await assertSheetLive(pool.query.bind(pool), sheetId)
 
               const fieldResult = await pool.query(
@@ -5790,7 +5801,7 @@ export class MetaSheetServer {
                 fieldById: fieldById as any,
                 capabilities,
                 sheetScope,
-                access: { userId: actorId, permissions: actorPerms, isAdminRole },
+                access: { userId: actorId, permissions: actorPerms, isAdminRole, ...org },
                 // Mark bridge-originated writes so RecordWriteService does NOT
                 // fire the Yjs invalidation hook on them — those writes ARE the
                 // Y.Doc's authoritative content; wiping it would tear out any

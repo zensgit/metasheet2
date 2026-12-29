@@ -128,4 +128,5 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
   'integration_yida_config_actions.tenant_id': 'zzzz20261228100000_create_integration_yida_config_actions.ts',
   'integration_yida_target_reanchors.tenant_id': 'zzzz20261227210000_create_integration_yida_target_reanchors.ts',
+  'meta_bases.org_id': 'zzzz20261229230000_org_multitable_bases.ts',
 })

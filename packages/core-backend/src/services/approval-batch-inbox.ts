@@ -2,6 +2,8 @@ import {
   insertRecordSubscriptionNotifications,
   type QueryFn,
 } from '../multitable/record-subscription-service'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
 import { approvalDetailPath } from './approval-remind-notification'
 
 export function batchPostPath(sheetId: string, instanceId: string): string {
@@ -10,6 +12,7 @@ export function batchPostPath(sheetId: string, instanceId: string): string {
 
 interface Recipient {
   sheet_id: string
+  org_id?: string
   user_id: string
   title: string | null
   request_no: string | null
@@ -33,7 +36,7 @@ export async function notifyBatchPostInbox(query: QueryFn, instanceId: string, s
   const recipient = done ? 'p.actor_id' : 's.assignee_id'
   const rows = (
     await query(
-      `SELECT p.sheet_id, i.title, i.request_no, ${recipient} AS user_id
+      `SELECT p.sheet_id, i.title, i.request_no, ${recipient} AS user_id${isMultiOrgStrict() ? ', i.org_id' : ''}
             ${done ? '' : ", post->>'label' AS label, s.node_key, s.entry_epoch"}
        FROM multitable_batch_push_groups g
        JOIN multitable_batch_pushes p ON p.id=g.push_id
@@ -50,6 +53,9 @@ export async function notifyBatchPostInbox(query: QueryFn, instanceId: string, s
       [instanceId, status],
     )
   ).rows as Recipient[]
+  // One approval instance binds a single group, hence a single source sheet for all its seats.
+  const source = rows[0]
+  if (!source || !await isSheetInsideFence(query, source.sheet_id, { actingOrgId: source.org_id })) return
   for (const row of rows) {
     const reference = [text(row.title) || '本批记录', text(row.request_no)].filter(Boolean).join(' · ')
     const message = done

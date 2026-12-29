@@ -74,15 +74,18 @@ function adminExecutorOn(txQuery: StockPrepMembersQueryFn): typeof poolQuery {
  * so a code revoked a moment ago is not still honoured from the 60 s cache. On a transaction query
  * both reads run, one after the other, on that connection (and the memo is not consulted at all).
  */
-async function freshSheetAccess(userId: string, txQuery?: StockPrepMembersQueryFn): Promise<ResolvedRequestAccess> {
+async function freshSheetAccess(
+  userId: string, authenticatedTenantId?: string, txQuery?: StockPrepMembersQueryFn,
+): Promise<ResolvedRequestAccess> {
+  const tenant = authenticatedTenantId ? { authenticatedTenantId } : {}
   if (txQuery) {
     const permissions = await listUserPermissions(userId, txQuery)
     const isAdminRole = await isAdmin(userId, adminExecutorOn(txQuery))
-    return { userId, permissions, isAdminRole }
+    return { userId, permissions, isAdminRole, ...tenant }
   }
   invalidateUserPerms(userId)
   const [permissions, isAdminRole] = await Promise.all([listUserPermissions(userId), isAdmin(userId)])
-  return { userId, permissions, isAdminRole }
+  return { userId, permissions, isAdminRole, ...tenant }
 }
 
 export function createStockPrepMembersHostDeps(): StockPrepMembersDeps {
@@ -99,12 +102,12 @@ export function createStockPrepMembersHostDeps(): StockPrepMembersDeps {
     hasEffectiveNamespaceAdmission: (userId, namespace, txQuery) => (txQuery
       ? userHasEffectiveNamespaceAccess(userId, namespace, txQuery)
       : userHasEffectiveNamespaceAccess(userId, namespace)),
-    resolveReadableSheetIds: async (userId, sheetIds) => {
-      const access = await freshSheetAccess(userId)
+    resolveReadableSheetIds: async (userId, sheetIds, authenticatedTenantId) => {
+      const access = await freshSheetAccess(userId, authenticatedTenantId)
       return resolveReadableSheetIds(undefined, query, sheetIds, access)
     },
-    resolveWritableSheetIds: async (userId, sheetIds, txQuery) => {
-      const access = await freshSheetAccess(userId, txQuery)
+    resolveWritableSheetIds: async (userId, sheetIds, txQuery, authenticatedTenantId) => {
+      const access = await freshSheetAccess(userId, authenticatedTenantId, txQuery)
       const run = txQuery ?? query
       const writable = new Set<string>()
       for (const sheetId of Array.from(new Set(sheetIds))) {

@@ -8,6 +8,7 @@
  * fixed refusal.
  */
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
+import { isSheetInsideFence } from '../org/object-org'
 import { hasPermission, type ResolvedRequestAccess } from './access'
 import { BatchPushError, type BatchQuery } from './batch-push'
 import type { BatchHandlerResults, BatchPost } from './batch-results'
@@ -81,10 +82,8 @@ export async function loadBatchRowIds(
   query: BatchQuery, input: { instanceId: string; sheetId: string; access: ResolvedRequestAccess },
 ): Promise<string[] | null> {
   const { instanceId, sheetId } = input
-  const access = {
-    ...await loadDatabaseFreshRecoveryAccess(query, input.access.userId),
-    authenticatedTenantId: input.access.authenticatedTenantId,
-  }
+  const access = await loadDatabaseFreshRecoveryAccess(query, input.access.userId, input.access)
+  if (!await isSheetInsideFence(query, sheetId, access)) return null
   if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) return null
   const db = { query: query as Parameters<typeof canReadApprovalInstance>[0]['query'] }
   if (!(await canReadApprovalInstance(db, access.userId, instanceId))) return null

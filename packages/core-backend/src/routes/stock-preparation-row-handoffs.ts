@@ -1,5 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
+import { isSheetInsideFence } from '../org/object-org'
 import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
 import { canEditWhileLocked, lockableFromRow, type LockGuardRow } from '../multitable/record-lock'
@@ -384,7 +385,9 @@ export function createStockPreparationHandoffFlowDependencies() {
       await pool.transaction(({ query: tx }) => work(tx))
     },
     authorize: async (q: QueryFn, flow: HandoffFlowContext) => {
-      const access = await loadDatabaseFreshRecoveryAccess(q, flow.actorId)
+      const org = { actingOrgId: flow.tenantId }
+      if (!await isSheetInsideFence(q, flow.sheetId, org)) missing()
+      const access = await loadDatabaseFreshRecoveryAccess(q, flow.actorId, org)
       if (!access.userId) denied()
       const auth = await resolveSheetCapabilitiesForAccess(q, flow.sheetId, access)
       if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有读取此交接的权限')
@@ -398,7 +401,7 @@ export function createStockPreparationHandoffFlowDependencies() {
       if (flow.phase === 'entry' && items.some((item) => item.status !== 'active')) conflict('原始物料已撤回，不能重新放行')
       await admitHandoffSelection(q, s, items.filter((item) => item.status === 'active').map((item) => item.record_id))
       if (flow.evidenceActorId) {
-        const decisionAccess = await loadDatabaseFreshRecoveryAccess(q, flow.evidenceActorId)
+        const decisionAccess = await loadDatabaseFreshRecoveryAccess(q, flow.evidenceActorId, org)
         if (!decisionAccess.userId) denied()
         const decisionAuth = await resolveSheetCapabilitiesForAccess(q, flow.sheetId, decisionAccess)
         if (!decisionAuth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有读取此交接的权限')
@@ -940,10 +943,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         const requestAccess = await resolveRequestAccess(req)
         if (!requestAccess.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
-        const access = {
-          ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId),
-          authenticatedTenantId: requestAccess.authenticatedTenantId,
-        }
+        const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId, requestAccess)
         if (!access.userId) denied()
         if (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read')) denied()
         if (!z.string().uuid().safeParse(req.params.instanceId).success) missing()
@@ -951,7 +951,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         const linked = (await query(`SELECT h.* FROM stock_prep_row_handoff_flows f
           JOIN stock_prep_row_handoffs h ON h.id=f.batch_id
           WHERE f.instance_id=$1 AND h.project_sealed_at IS NULL`, [req.params.instanceId])).rows[0] as HandoffBatch | undefined
-        if (!linked) return null
+        if (!linked || !await isSheetInsideFence(query, linked.sheet_id, access)) return null
         const auth = await resolveSheetCapabilitiesForAccess(query, linked.sheet_id, access)
         if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有读取此交接的权限')
         if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(linked.sheet_id, auth.sheetLiveness)

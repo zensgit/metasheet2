@@ -935,6 +935,7 @@ async function copyInsideTransaction(
       }
       try {
         const created = await service.createRecord({
+          access: actor.access,
           sheetId: plan.newSheetId,
           data,
           actorId: actor.actorId,

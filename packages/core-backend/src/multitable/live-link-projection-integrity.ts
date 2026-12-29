@@ -1,6 +1,18 @@
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import type { QueryFn } from './permission-service'
 
 type LiveLinkRecord = { data: Record<string, unknown> }
+
+// Link values are record ids. Check their actual sheet even when the field definition came from storage.
+export function loadLinkTargetRows(query: QueryFn, sheetId: string, recordIds: string[], access: OrgBoundAccess) {
+  const orgId = fenceOrgOf(access)
+  const sql = 'SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])'
+  if (orgId === undefined) return query(sql, [sheetId, recordIds])
+  return query(
+    `${sql} AND sheet_id IN (SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE b.org_id = $3)`,
+    [sheetId, recordIds, orgId],
+  )
+}
 
 export function isRetryableLiveLinkDatabaseConflict(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
