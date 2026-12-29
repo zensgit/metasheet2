@@ -528,7 +528,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
       expect((await taskRow(f.id)).remind_at).toBe(before)
       const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, ...changes })
       expect(response.status).toBe(200)
-      expect(response.body).toEqual({ id: f.id, version: 2, remindAt: after })
+      expect(response.body).toEqual({ id: f.id, version: 2, remindAt: after, ...(after === before ? {} : missed(after)) })
       expect((await taskRow(f.id)).remind_at).toBe(after)
     }
   })

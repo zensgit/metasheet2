@@ -1117,6 +1117,13 @@ describe('send-time checks (design §4.6, §7.4)', () => {
     await completeTask({ orgId: f.orgId, actorId: f.assignee, taskId: f.taskId })
     await worker.runBatch()
     expect(await rowOf(after)).toMatchObject({ status: 'skipped', last_error: 'reminder_stale' })
+    // Someone added to a finished task has an unfinished part, and still nothing to do.
+    const joined = `usrJ_nudge_${f.stamp}`
+    await members(f.orgId, joined)
+    await poolManager.get().query('INSERT INTO task_assignees (task_id, user_id) VALUES ($1, $2)', [f.taskId, joined])
+    const closed = await seed(joined)
+    await worker.runBatch()
+    expect(await rowOf(closed)).toMatchObject({ status: 'skipped', last_error: 'reminder_stale' })
   })
 
   it('after a soft delete the deleted event’s rows are sent (any-state read, ASSUMPTION(task-m4): [own-3b-17]); an earlier event’s unsent row ⇒ task_missing', async () => {

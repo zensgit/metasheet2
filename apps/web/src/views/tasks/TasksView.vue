@@ -3738,7 +3738,7 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
   detailActionPending.value = true
   holdPickerFocus(token, retry)
   const remaining = userIds.filter(userId => !existing.has(userId)).length
-  const batch = userIds.length > 1 ? reactive<AddingBatch>({ remaining, sending: false }) : null
+  const batch = userIds.length > 1 || retry ? reactive<AddingBatch>({ remaining, sending: false }) : null
   addingBatch.value = batch
   let added = 0
   let failed = false

@@ -5645,6 +5645,25 @@ describe('package 1b — account switches on the detail page', () => {
     } else expect(shown(el, 'tasks-detail-batch')).toBeNull()
   })
 
+  it('a retry of the one person left is a batch too: leaving asks, and a second failure keeps the page', async () => {
+    const last = deferred<Response>()
+    h_.assigneeReply.mockReturnValueOnce(addedU7('assignee'))
+      .mockReturnValueOnce(jsonResponse(503, {})).mockReturnValueOnce(last.promise)
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush(30)
+    await click(el, 'tasks-detail-batch-retry')
+    await flush(30)
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('1 人正在添加')
+    last.resolve(jsonResponse(503, {}))
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('钱七')
+  })
+
   it('restores both Back presses when a batch fails before the router finishes checking', async () => {
     const last = deferred<Response>()
     const guard = deferred<boolean>()
