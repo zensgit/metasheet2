@@ -424,7 +424,12 @@ function createHttpAdapter({ system, fetchImpl = globalThis.fetch, logger } = {}
     })
     const locatedRecords = objectConfig.recordsPath ? getPath(data, objectConfig.recordsPath) : data
     const records = Array.isArray(locatedRecords) ? locatedRecords : []
-    const nextCursor = objectConfig.nextCursorPath ? getPath(data, objectConfig.nextCursorPath) : getPath(data, 'nextCursor')
+    const sentCursor = getPath(data, objectConfig.nextCursorPath || 'nextCursor')
+    const nextCursor = sentCursor === '' ? null : sentCursor
+    // Did the source itself state the end? A missing cursor does not count: the API may not page at all.
+    const statedEnd = objectConfig.donePath
+      ? getPath(data, objectConfig.donePath) === true
+      : nextCursor === null
     return createReadResult({
       records,
       nextCursor,
@@ -433,6 +438,7 @@ function createHttpAdapter({ system, fetchImpl = globalThis.fetch, logger } = {}
       metadata: {
         object: request.object,
         count: records.length,
+        ...(statedEnd ? { hasMore: false } : {}),
       },
     })
   }

@@ -422,6 +422,8 @@ function createYuantusPlmWrapperAdapter({ system, plmClient, context, logger } =
           source: 'plm-wrapper',
           productId: String(productId),
           count: records.length,
+          // The whole tree is in hand here, so the end is known even when the last page is full.
+          ...(treeMode ? { hasMore: nextCursor !== null } : {}),
         },
       })
     }
