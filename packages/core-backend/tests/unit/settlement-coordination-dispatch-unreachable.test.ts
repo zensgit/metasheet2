@@ -32,7 +32,7 @@ describe('the policy-refusal branch is unreachable in handed-over mode (r6.1 §1
 
   it('in dispatchAction a handed-over dispatch is refused unless the instance is a cancel round; the cancel-round gate runs before the policy check, and the policy branch refuses before committing when handed over', () => {
     const start = SOURCE.indexOf('  async dispatchAction(')
-    const end = SOURCE.indexOf('      await rollbackQuietly(client)', start)
+    const end = SOURCE.indexOf('      await cleanup?.rollbackAfterError()', start)
     const body = SOURCE.slice(start, end)
     // Handed over, only a cancel-round instance gets past the row lock (Codex S3 §4 B): the refusal
     // comes right after the instance row is read, before the gate and before any write.
@@ -57,7 +57,7 @@ describe('the policy-refusal branch is unreachable in handed-over mode (r6.1 §1
 
   it('the 55P03 → 503 mapping holds only when handed over: the default path keeps raising the raw 55P03 (Opus P2-2)', () => {
     const start = SOURCE.indexOf('  async dispatchAction(')
-    const catchAt = SOURCE.indexOf('      await rollbackQuietly(client)', start)
+    const catchAt = SOURCE.indexOf('      await cleanup?.rollbackAfterError()', start)
     const end = SOURCE.indexOf('    } finally {', catchAt)
     const catchBody = SOURCE.slice(catchAt, end)
     expect(catchBody).toContain("const contendedWhenHandedOver = handover !== undefined && rolloutLock.kind === 'required' && isLockNotAvailableSqlState(error)")

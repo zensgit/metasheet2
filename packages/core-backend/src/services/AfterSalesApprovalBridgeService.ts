@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 
 import { Logger } from '../core/logger'
 import { pool } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import type {
   ApprovalActionRequest,
   UnifiedApprovalDTO,
@@ -130,7 +131,7 @@ type Queryable = {
 }
 
 type TransactionClient = Queryable & {
-  release(): void
+  release(destroy?: boolean): void
 }
 
 type TransactionPool = Queryable & {
@@ -588,16 +589,17 @@ export class AfterSalesApprovalBridgeService {
 
   private async runInTransaction<T>(callback: (trx: TransactionClient) => Promise<T>): Promise<T> {
     const client = await this.db!.connect()
+    const cleanup = pgClientCleanup(client)
     try {
       await client.query('BEGIN')
       const result = await callback(client)
       await client.query('COMMIT')
       return result
     } catch (error) {
-      await client.query('ROLLBACK')
+      await cleanup.rollbackAfterError()
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
   }
 }

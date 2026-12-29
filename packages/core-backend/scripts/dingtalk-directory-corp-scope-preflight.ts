@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { Pool, type PoolClient } from 'pg'
+import { pgClientCleanup } from '../src/db/pg-client-cleanup'
 
 const OPERATION = 'dingtalk_directory_corp_scope_phase_b_preflight'
 const DEFAULT_CONNECTION_TIMEOUT_MS = 10_000
@@ -336,6 +337,7 @@ export async function runDirectoryCorpScopePreflight(
     throw new Error('PREFLIGHT_STATEMENT_TIMEOUT_INVALID')
   }
   const client = await pool.connect()
+  const cleanup = pgClientCleanup(client)
   try {
     await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     await client.query(`SET LOCAL statement_timeout = '${statementTimeoutMs}ms'`)
@@ -346,13 +348,13 @@ export async function runDirectoryCorpScopePreflight(
       throw new Error('PREFLIGHT_TRANSACTION_NOT_READ_ONLY')
     }
     const report = await collectDirectoryCorpScopePreflight(client)
-    await client.query('ROLLBACK')
+    await cleanup.rollback()
     return report
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined)
+    await cleanup.rollbackAfterError()
     throw error
   } finally {
-    client.release()
+    cleanup.release()
   }
 }
 

@@ -1284,7 +1284,7 @@ describeIfDatabase('WI-0 lock-order census (Q-F): the dispatchAction entry restr
     expect(methodStart).toBeGreaterThan(-1)
     // Anchored at BOTH ends: the slice stops at the method's own catch, so a later method's text
     // cannot satisfy any of the offsets below.
-    const methodEnd = source.indexOf('      await rollbackQuietly(client)', methodStart)
+    const methodEnd = source.indexOf('      await cleanup?.rollbackAfterError()', methodStart)
     expect(methodEnd).toBeGreaterThan(methodStart)
     const body = source.slice(methodStart, methodEnd)
 
@@ -1412,7 +1412,7 @@ describeIfDatabase('WI-0 lock-order census (Q-F): the dispatchAction entry restr
     )
     const methodStart = source.indexOf('  async dispatchAction(')
     expect(methodStart).toBeGreaterThan(-1)
-    const catchStart = source.indexOf('      await rollbackQuietly(client)', methodStart)
+    const catchStart = source.indexOf('      await cleanup?.rollbackAfterError()', methodStart)
     expect(catchStart).toBeGreaterThan(methodStart)
     // Both ends anchored: the catch block only, ending at its own rethrow.
     const catchEnd = source.indexOf('    } finally {', catchStart)
