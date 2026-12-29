@@ -17,8 +17,10 @@ test('settings are restricted to the two isolated synthetic deployments', () => 
   assert.throws(() => scenario({ OFFLINE_CASE: 'other' }), /CASE_INVALID/)
   assert.throws(() => scenario({ OFFLINE_CASE: 'beta', OFFLINE_TENANT: 'unapproved' }), /TENANT_INVALID/)
   assert.throws(() => scenario({ OFFLINE_CASE: 'alpha', OFFLINE_API: 'https://example.invalid/api' }), /API_INVALID/)
-  assert.throws(() => sourceConfig('postgresql://external.invalid/metasheet'), /DB_INVALID/)
-  assert.throws(() => sourceConfig('postgresql://metasheet@postgres:5432/other'), /DB_INVALID/)
+  const url = 'postgresql://metasheet:' + '1'.repeat(64) + '@postgres:5432/metasheet?sslmode=disable'
+  assert.equal(sourceConfig(url).database, 'metasheet')
+  assert.throws(() => sourceConfig(url.replace('@postgres:', '@other:')), /DB_INVALID/)
+  assert.throws(() => sourceConfig(url.replace('/metasheet?', '/other?')), /DB_INVALID/)
 })
 
 for (const id of ['alpha', 'beta']) {
