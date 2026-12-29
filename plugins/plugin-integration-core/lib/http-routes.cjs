@@ -5624,14 +5624,20 @@ function requireStockPreparationAudit() {
       provisioning: getMultitableProvisioning(),
       targetProjectId: resolveIntegrationStagingProjectId(tenantId, undefined),
       async pullState() {
-        if (!action.projectTarget) return await projectWriteUnfinished(action, tenantId, projectNo) === false ? 'ready' : 'unfinished'
+        // Shared sheets clear the write mark even when an ADD failed or was held.
+        if (!action.projectTarget) return await projectWriteUnfinished(action, tenantId, projectNo) === false ? 'partial' : 'unfinished'
         const row = await stockPreparationProjectTargets.get({ tenantId, projectNo })
         if (!row || row.sheetId !== action.target.sheetId) return 'unfinished'
+        if (row.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD) return 'partial'
         if (row.lastPullOutcome !== 'failed') return 'ready'
         return row.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED ? 'unfinished' : 'partial'
       },
-      readRows: readRows || (() => tableActionInternals.readExistingStockPreparationRows(recordsApi, action.target, projectNo,
-        { pullBatchBand: pullBatchBandFor(tenantId, action.target) })),
+      readRows: readRows || (componentSourceId => {
+        const field = action.target.fieldIdMap?.componentSourceId || 'componentSourceId'
+        return tableActionInternals.readExistingStockPreparationRows({
+          queryRecords: input => recordsApi.queryRecords({ ...input, filters: { ...input.filters, [field]: componentSourceId } }),
+        }, action.target, projectNo, { pullBatchBand: pullBatchBandFor(tenantId, action.target) })
+      }),
     }
   }
 
@@ -7176,13 +7182,15 @@ function requireStockPreparationAudit() {
    * DOMINANT row error code (the most frequent in the writer's values-free `errorSummaries`, ties to the
    * first in their code order), upper-cased into the registry's closed code shape (`select_option_not_found`
    * → `SELECT_OPTION_NOT_FOUND`); a partial failure is `failed` too. Held-only rows (an accepted
-   * manual-confirm hold) are not failures and still stamp `applied`. Pure; values-free.
+   * manual-confirm hold) still stamp `applied`, with the existing held code for rows left out.
    */
   function projectPullOutcomeForApply(result) {
     const apply = isPlainObject(result) && isPlainObject(result.apply) ? result.apply : null
     const counts = apply && isPlainObject(apply.counts) ? apply.counts : {}
     const failedRows = Number.isInteger(counts.failed) && counts.failed > 0 ? counts.failed : 0
-    if (failedRows === 0 && !(apply && apply.status === 'failed')) return { outcome: 'applied', code: null }
+    if (failedRows === 0 && !(apply && apply.status === 'failed')) {
+      return { outcome: 'applied', code: counts.held > 0 ? PROJECT_TARGET_PULL_CODE_HELD : null }
+    }
     let dominant = null
     for (const summary of (apply && Array.isArray(apply.errorSummaries) ? apply.errorSummaries : [])) {
       if (!isPlainObject(summary) || typeof summary.code !== 'string' || !Number.isInteger(summary.count)) continue
@@ -13905,12 +13913,12 @@ function requireStockPreparationAudit() {
         }
       }
       if (move) {
-        if (result.completionError) throw result.completionError
         await audit.append({
           tenantId, action: 'exception_resolve', actor: scope.actorId, subjectId: move.moveId,
           mode: 'parent_change_' + move.answer,
-          detail: { operation: 'parent_change_confirm', persisted: result.persisted, generationBumped },
+          detail: { operation: 'parent_change_confirm', persisted: result.persisted, completed: result.completed, generationBumped },
         })
+        if (result.completionError) throw result.completionError
         return sendOk(res, { answer: result.answer, completed: result.completed })
       }
       // The audit vocabulary is migration-frozen; a carry confirm resolves a planner exception, so

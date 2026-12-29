@@ -197,7 +197,10 @@ export interface StockPrepParentChange {
   oldParents: string[]
   newParents: string[]
   fields: string[]
-  binding?: { sourceId: string; sourceVersion: number; targetId: string; targetVersion: number; moveId: string }
+  binding?: {
+    componentSourceId: string; sourceId: string; sourceVersion: number; targetId: string; targetVersion: number; moveId: string
+    otherTargets?: [string, number][]
+  }
 }
 
 export interface StockPrepParentChanges {
@@ -403,8 +406,8 @@ export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}, _re
       }
       return page
     },
-    async answerParentChange(projectNo, { sourceId, sourceVersion, targetId, targetVersion, moveId }, answer) {
-      const parentChange = { projectNo, sourceId, sourceVersion, targetId, targetVersion, moveId, answer }
+    async answerParentChange(projectNo, { componentSourceId, sourceId, sourceVersion, targetId, targetVersion, moveId, otherTargets }, answer) {
+      const parentChange = { projectNo, componentSourceId, sourceId, sourceVersion, targetId, targetVersion, moveId, otherTargets, answer }
       const result = await postPrivateDecision(
         '/api/integration/stock-preparation/carry/confirm', withTenant(scope, { parentChange }),
         response => parseStockPreparationConfirmResponse<{ answer: ParentChangeAnswer; completed: boolean }>(response, { requireReceipt: true }),

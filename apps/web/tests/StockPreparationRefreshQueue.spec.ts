@@ -667,7 +667,7 @@ describe('parent changes on Material Changes', () => {
   beforeEach(setup)
   afterEach(teardown)
 
-  const binding = { sourceId: 'src', sourceVersion: 2, targetId: 'dst', targetVersion: 5, moveId: 'move-syn' }
+  const binding = { componentSourceId: 'X', sourceId: 'src', sourceVersion: 2, targetId: 'dst', targetVersion: 5, moveId: 'move-syn' }
   const move: StockPrepParentChange = {
     kind: 'choice', partNumber: 'PART-SYN', partName: 'Bracket', fields: ['notes', 'procurementReply', 'issueConfirmDate'],
     oldParents: ['A'], newParents: ['B'], binding,
@@ -688,7 +688,7 @@ describe('parent changes on Material Changes', () => {
     const root = await mountView(state)
     const text = section(root).textContent
     expect(text).toContain('PART-SYN Bracket')
-    expect(text).toContain(ordinary ? '从父件 A 移到了父件 B' : 'Moved from parent A to parent B')
+    expect(text).toContain(ordinary ? '从上级 A 移到了上级 B' : 'Moved from parent A to parent B')
     expect(text).toContain(ordinary ? '备注、采购回复、发料确认日期' : 'Notes, Procurement Reply, Issue confirmation date')
     expect(text).toContain(ordinary ? '沿用只填新行的空格' : 'Copy only into empty fields')
     expect(root.textContent).not.toContain('这里没有需要您处理的事')
@@ -707,18 +707,60 @@ describe('parent changes on Material Changes', () => {
     if (!ordinary) expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-typed-project-no"]')?.value).toBe(PROJECT)
   })
 
+  it.each(['zh-CN', 'en-US'])('lets a clerk close a single possible match without copying (%s)', async locale => {
+    h.locale = locale
+    const zh = locale === 'zh-CN'
+    const state = serverState({
+      parentChanges: () => page([{ ...move, kind: 'check', newParents: ['D'] }]),
+      parentAnswer: () => json(200, { ok: true, data: { completed: true, answer: 'leave' } }),
+    })
+    const root = await mountView(state)
+    const text = section(root).textContent
+    expect(text).toContain(zh ? '换了上级的物料' : 'Parts with a new parent')
+    expect(text).toContain(zh ? '原位置为上级 A，可能的新位置为上级 D' : 'Previous position · parent A. Possible new position · parent D')
+    expect(text).toContain(zh ? '手动补填' : 'by hand')
+    expect(text).toContain(zh ? '填齐后重新读取，或点「已核对，不沿用」，此项消失' : 'This item clears')
+    expect(section(root).querySelectorAll('button')).toHaveLength(1)
+    expect(control(root, leave).textContent).toBe(zh ? '已核对，不沿用' : 'Checked, do not copy')
+    state.parentChanges = () => page([])
+    await click(control(root, leave))
+    expect(state.requests.filter(r => r.method === 'POST').map(r => r.body)).toEqual([
+      { tenantId: SCOPE.tenantId, parentChange: { projectNo: PROJECT, ...binding, answer: 'leave' } },
+    ])
+    expect(section(root).textContent).not.toContain(move.partNumber)
+  })
+
+  it('checks several later uses of one old row together and sends every displayed version', async () => {
+    const group = { ...binding, otherTargets: [['later', 3]] as [string, number][] }
+    const state = serverState({
+      parentChanges: () => page([{ ...move, kind: 'manual', newParents: ['B', 'D'], binding: group }]),
+      parentAnswer: () => json(200, { ok: true, data: { completed: true, answer: 'leave' } }),
+    })
+    const root = await mountView(state)
+    expect(section(root).textContent).toContain('上级 B、上级 D')
+    expect(section(root).querySelectorAll('button')).toHaveLength(1)
+    expect(control(root, leave).textContent).toBe('已核对，不沿用')
+    state.parentChanges = () => page([])
+    await click(control(root, leave))
+    expect(state.requests.filter(r => r.method === 'POST').map(r => r.body)).toEqual([
+      { tenantId: SCOPE.tenantId, parentChange: { projectNo: PROJECT, ...group, answer: 'leave' } },
+    ])
+  })
+
   it('shows manual, unverified and interrupted cases without a copy control', async () => {
     const root = await mountView(serverState({ governed: 'protected', parentChanges: () => page([
-      { ...move, kind: 'manual', oldParents: ['', 'A'], binding: undefined },
+      { ...move, kind: 'manual', oldParents: ['', 'A'], newParents: ['B', 'D'], binding: undefined },
+      { ...move, kind: 'check', newParents: ['B', 'D'] },
       { ...move, kind: 'check', binding: undefined },
       { ...move, kind: 'interrupted', binding: undefined },
       { ...move, kind: 'unavailable', binding: undefined },
     ]) }))
-    expect(section(root).textContent).toContain('顶层、父件 A')
+    expect(section(root).textContent).toContain('原位置为顶层、上级 A，可能的新位置为上级 B、上级 D')
     expect(section(root).textContent).toContain('多个可能的位置')
-    expect(section(root).textContent).toContain('同一次拉取')
+    expect(section(root).textContent).toContain('填齐后重新读取，此项消失')
     expect(section(root).textContent).toContain('无法核实复制结果')
-    expect(section(root).textContent).toContain('确认账本尚未就绪')
+    expect(section(root).textContent).toContain('暂时无法保存选择，请联系管理员')
+    expect(section(root).textContent).not.toMatch(/确认账本|父件变更/)
     expect(section(root).querySelector('button')).toBeNull()
   })
 
@@ -741,7 +783,7 @@ describe('parent changes on Material Changes', () => {
 
   it('keeps holds usable when parent changes cannot be read', async () => {
     const root = await mountView(serverState({ parentChanges: () => json(503, { ok: false }) }))
-    expect(section(root).textContent).toContain('父件变更读取失败')
+    expect(section(root).textContent).toContain('换了上级的物料读取失败')
     expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(false)
   })
 
@@ -2051,7 +2093,7 @@ describe('物料变更确认 says what it is for, what happens otherwise, and wh
     for (const [state, project] of [[serverState(), ''], [serverState({ status: 'complete', holds: [] }), PROJECT], [serverState(), PROJECT]] as const) {
       const root = await mountView(state, project)
       expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['物料变更确认'])
-      expect(text(root, 'stock-prep-refresh-lead')).toBe('分批拉取遇到待确认的变更会暂停，确认前不会写入新数据。PLM 已移除的行会标为无效。父件变更后是否沿用旧行内容，不影响继续拉取。')
+      expect(text(root, 'stock-prep-refresh-lead')).toBe('分批拉取遇到待确认的变更会暂停，确认前不会写入新数据。PLM 已移除的行会标为无效。核对换了上级的物料不影响继续拉取。')
       teardown(); setup()
     }
     h.locale = 'en-US'

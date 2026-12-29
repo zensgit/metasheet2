@@ -21,6 +21,10 @@ function stamp(row) {
   return JSON.stringify([run, at])
 }
 
+function eventTime(event) {
+  return Date.parse(parse(event)?.[1])
+}
+
 function validPosition(row) {
   const key = parse(baseIdempotencyKeyOf(row.idempotencyKey))
   const path = Array.isArray(row.path) ? row.path : parse(row.path)
@@ -62,7 +66,7 @@ async function readRevisions(database, target, projectNo, rows) {
   const fields = ['projectNo', 'idempotencyKey', 'active', 'lastPlmRefreshRunId', 'lastPlmRefreshAt', 'lastPlmRefreshDecision']
   const ids = rows.map(row => row[REF]?.id).filter(Boolean)
   const revisions = await database.query(
-    `SELECT record_id AS id, version, action, source, changed_field_ids AS "changedFields",
+    `SELECT record_id AS id, version, action, source, created_at AS "writtenAt", changed_field_ids AS "changedFields",
             snapshot->>$4::text AS "idempotencyKey", snapshot->$5::text AS active,
             patch->>$6::text AS "lastPlmRefreshRunId", patch->>$7::text AS "lastPlmRefreshAt",
             patch->>$8::text AS "lastPlmRefreshDecision"
@@ -82,6 +86,7 @@ function positionHistory(row, revisions, occurrences) {
   const ref = row[REF]
   const stayedActive = new Set()
   let latest = null
+  let complete = false
   let state = row.active
   for (let i = 0; i < revisions.length; i++) {
     const rev = revisions[i]
@@ -94,6 +99,7 @@ function positionHistory(row, revisions, occurrences) {
     if (created || state !== prev.active) {
       const decision = created ? 'add' : state ? 'update' : 'inactive'
       if (rev.source !== 'plugin' || rev.lastPlmRefreshDecision !== decision || !stamp(rev)) break
+      if (created) complete = true
       const event = stamp(rev)
       if (!latest) latest = event
       group(occurrences, event, row)
@@ -109,7 +115,19 @@ function positionHistory(row, revisions, occurrences) {
     if ((row.active && ref.version === 1 && row.lastPlmRefreshDecision === 'add')
       || (!row.active && ref.version > 1 && retired(row))) latest = stamp(row)
   }
-  return { latest, stayedActive }
+  // A skipped live position has no revision in this pull. A human edit has
+  // no PLM stamp in its patch, so use the host write time for that revision.
+  const head = revisions[0]
+  const written = head?.writtenAt ?? (head?.source === 'plugin' && stamp(head) === stamp(row) ? head.lastPlmRefreshAt : null)
+  const lastWrite = written instanceof Date ? written.getTime() : Date.parse(written)
+  return { latest, stayedActive, complete, lastWrite }
+}
+
+function unchangedBefore(row, facts, source) {
+  const before = Date.parse(source.lastPlmRefreshAt)
+  if (!stamp(row) || !(Date.parse(row.lastPlmRefreshAt) < before)) return false
+  if (row.active === false) return facts.latest === retired(row)
+  return row.active === true && facts.complete && facts.lastWrite < before && eventTime(facts.latest) < before
 }
 
 function transferFields(sources, targets) {
@@ -132,18 +150,31 @@ function describe(kind, sources, targets, fields) {
   }
 }
 
-async function deriveParentChanges({ rows, projectNo, target, database }) {
+function differentParent(a, b) {
+  return (a.parentSourceId ?? null) !== (b.parentSourceId ?? null)
+}
+
+function candidateGroups(rows, projectNo) {
   const components = new Map()
   for (const row of rows) {
     if (row.projectNo === projectNo && !isBlank(row.componentSourceId)) group(components, row.componentSourceId, row)
   }
   // Once a component qualifies, retain all its positions, including empty
   // predecessors. Removing one of them here could manufacture uniqueness.
-  const groups = [...components.values()].filter(positions => positions.some(row => row.active === true)
-    && positions.some(row => retired(row) && HUMAN_PRESERVED_FIELD_IDS.some(field => !isBlank(row[field]))))
-  const history = await readRevisions(database, target, projectNo, groups.flat())
+  const groups = []
+  for (const positions of components.values()) {
+    const candidates = positions.filter(row => retired(row)
+      && HUMAN_PRESERVED_FIELD_IDS.some(field => !isBlank(row[field]))
+      && positions.some(other => other.active === true && differentParent(row, other)))
+    if (candidates.length) groups.push({ positions, candidates })
+  }
+  return groups
+}
+
+async function deriveParentChanges({ rows, projectNo, target, database, ready = false, groups = candidateGroups(rows, projectNo) }) {
+  const history = await readRevisions(database, target, projectNo, groups.flatMap(group => group.positions))
   const pairs = []
-  for (const positions of groups) {
+  for (const { positions, candidates, reviewed } of groups) {
     const old = new Map()
     const current = new Map()
     const occurrences = new Map()
@@ -174,35 +205,45 @@ async function deriveParentChanges({ rows, projectNo, target, database }) {
       }
     }
     for (const [event, sources] of old) {
-      const targets = current.get(event)
-      if (!targets || !sources.some(a => targets.some(b => (a.parentSourceId ?? null) !== (b.parentSourceId ?? null)))) continue
+      if (!sources.some(row => candidates.includes(row))) continue
+      // A failed ADD can land on a later pull, or the original destination
+      // may itself have moved. Only an activation counts, never a restamp.
+      const source = sources[0]
+      const checked = reviewed?.get(source)
+      const open = row => !checked?.has(row[REF]?.id)
+      const samePull = current.get(event)?.filter(open)
+      const targets = samePull?.length ? samePull : [...current].flatMap(([activation, active]) =>
+        eventTime(activation) > eventTime(event) ? active.filter(row => open(row) && sources.some(source => differentParent(source, row))) : [])
+      if (!sources.some(a => targets.some(b => differentParent(a, b)))) continue
       const fields = transferFields(sources, targets)
       const multiple = sources.length > 1 || targets.length > 1 || (occurrences.get(event)?.length || 0) > 2
-      const source = sources[0]
-      const destination = targets[0]
-      // A skipped position looks like a failed retirement or revival. A later
-      // transition, especially after revision pruning, says nothing about this
-      // pull. Require positive evidence for every other committed position:
-      // an UPDATE in this pull with active snapshots on both sides.
-      const proven = !uncertain && positions.every(row => row === source || row === destination
+      const proven = !multiple && samePull?.length && !uncertain && positions.every(row => row === source || row === targets[0]
         ? evidence.get(row)?.latest === event
-        : evidence.get(row)?.stayedActive.has(event))
+        : evidence.get(row)?.stayedActive.has(event) || (ready && !candidates.includes(row) && unchangedBefore(row, evidence.get(row), source)))
       const kind = multiple ? 'manual' : proven ? 'choice' : 'check'
       const item = describe(kind, sources, targets, fields)
-      if (multiple || !source[REF] || !destination[REF]) {
+      // One old row can be checked against several later uses. Bind every
+      // displayed version, using one still-empty position for K2's leave checks.
+      const review = !samePull?.length && sources.length === 1 && targets.length > 1 && !uncertain
+      if ((multiple && !review) || !source[REF] || !targets[0][REF]) {
         if (fields.length) pairs.push({ item })
         continue
       }
+      if (review) targets.sort((a, b) => a[REF].id.localeCompare(b[REF].id))
+      const destination = review ? targets.find(row => transferFields(sources, [row]).length) : targets[0]
+      if (!destination) continue
       const { id: sourceId, version: sourceVersion } = source[REF]
       const { id: targetId, version: targetVersion } = destination[REF]
       const moveId = moveIdFor(target, projectNo, sourceId, targetId, source)
       const binding = { moveId, sourceId, sourceVersion, targetId, targetVersion }
+      if (review) binding.otherTargets = targets.filter(row => row !== destination).map(row => [row[REF].id, row[REF].version])
       // Keep full targets internally until a possible interrupted copy has
       // been checked. Only the private projection goes back to the page.
-      pairs.push({ item, fields, binding, source, destination, revisions: history.get(targetId) || [] })
+      pairs.push({ item, fields: review ? transferFields(sources, [destination]) : fields,
+        binding, source, destination, revisions: history.get(targetId) || [] })
     }
   }
   return pairs
 }
 
-module.exports = { deriveParentChanges, moveIdFor, describe }
+module.exports = { candidateGroups, deriveParentChanges, moveIdFor, describe, differentParent }

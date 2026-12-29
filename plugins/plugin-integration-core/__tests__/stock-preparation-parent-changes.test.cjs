@@ -41,13 +41,14 @@ function sheet(beforeWrite) {
       assert.equal(scope, projectNo)
       assert.match(sql, /sheet_id = \$1 AND record_id = ANY/)
       return history.filter(r => ids.includes(r.id) && r.snapshot[project] === scope).map(r => ({
-        id: r.id, version: r.version, action: r.action, source: r.source, changedFields: Object.keys(r.patch),
+        id: r.id, version: r.version, action: r.action, source: r.source, writtenAt: r.writtenAt, changedFields: Object.keys(r.patch),
         idempotencyKey: r.snapshot[key], active: r.snapshot[active], lastPlmRefreshRunId: r.patch[run],
         lastPlmRefreshAt: r.patch[at], lastPlmRefreshDecision: r.patch[decision],
       }))
     },
   }
-  const read = async () => deriveParentChanges({ database, projectNo, target, rows: await rows() })
+  let ready = false
+  const read = async () => deriveParentChanges({ database, projectNo, target, rows: await rows(), ready })
   const part = async parent => (await rows()).find(row => row.componentSourceId === 'X' && row.parentSourceId === parent)
   for (const method of ['createRecord', 'patchRecord']) {
     const write = recordsApi[method]
@@ -83,6 +84,7 @@ function sheet(beforeWrite) {
   }
   async function apply(plan, failed = 0) {
     const result = await applyStockPreparationPlan({ plan, permission: 'write', target, recordsApi })
+    ready = result.status === 'succeeded'
     assert.equal(result.counts.failed, failed, JSON.stringify(result.errors))
     return result
   }
@@ -156,6 +158,49 @@ test('A → B → A → B reuses both rows but each move gets its own decision a
   assert.equal(new Set([first, back, again].map(p => p.binding.moveId)).size, 3)
 })
 
+test('a skipped second position needs an unbroken earlier history and a complete pull', async () => {
+  const s = sheet()
+  await s.pull(['A', 'C'])
+  await s.edit('A', { notes: 'keep' })
+  await s.pull(['A', 'C'], { usage: 2 })
+  const ref = (await s.part('C'))[REF]
+  await s.pull(['B', 'C'], { usage: 2 })
+  assert.deepEqual((await s.part('C'))[REF], ref)
+  const [pair] = await s.read()
+  assert.equal(pair.item.kind, 'choice')
+  assert.deepEqual(pair.item.newParents, ['Drawing-B Name-B'])
+  const latest = s.history.find(r => r.id === ref.id)
+  latest.writtenAt = new Date(pair.source.lastPlmRefreshAt)
+  assert.equal((await s.read())[0].item.kind, 'check')
+  latest.writtenAt = new Date(latest.writtenAt.getTime() - 1)
+  assert.equal((await s.read())[0].item.kind, 'choice')
+  const prior = s.history.find(r => r.id === ref.id && r.version === 1)
+  s.history.splice(s.history.indexOf(prior), 1)
+  assert.equal((await s.read())[0].item.kind, 'check')
+})
+
+test('a later edit and pull leave the same history for a skipped and a refused retirement', async () => {
+  async function history(refused) {
+    let other
+    const s = sheet((method, input) => {
+      if (refused && method === 'patchRecord' && input.changes.test_active === false && input.recordId === other) throw new Error('refused')
+    })
+    await s.pull(['A', 'D'])
+    other = (await s.part('D'))[REF].id
+    await s.edit('A', { notes: 'first' })
+    await s.edit('D', { notes: 'second' })
+    s.history[0].writtenAt = new Date(F.PLANNED_AT)
+    await s.apply(await s.plan(refused ? ['B'] : ['B', 'D']), refused ? 1 : 0)
+    assert.equal((await s.read())[0].item.kind, refused ? 'check' : 'choice')
+    await s.edit('D', { notes: 'later' })
+    s.history[0].writtenAt = new Date(Date.parse(F.PLANNED_AT) + 2)
+    await s.pull(['B', 'D'], { usage: 2 })
+    assert.equal((await s.read())[0].item.kind, 'check')
+    return s.history.filter(r => r.snapshot.test_componentSourceId === 'X')
+  }
+  assert.deepEqual(await history(false), await history(true))
+})
+
 test('an unchanged second position is neither a move nor a second destination, even when restamped', async () => {
   const s = sheet()
   await s.pull(['A', 'C'])
@@ -183,7 +228,65 @@ test('an unchanged second position is neither a move nor a second destination, e
   await removed.pull(['C'], { usage: 2 })
   assert.deepEqual(await removed.read(), [])
   await removed.pull(['C', 'D'])
-  assert.deepEqual(await removed.read(), [])
+  const [later] = await removed.read()
+  assert.equal(later.item.kind, 'check')
+  assert.deepEqual(later.item.newParents, ['Drawing-D Name-D'])
+})
+
+test('a missing ADD created by the next pull only offers a check, even after another restamp', async () => {
+  let refuse = true
+  const s = sheet((method, input) => {
+    if (refuse && method === 'createRecord' && input.data.test_parentSourceId === 'B') throw new Error('refused')
+  })
+  await s.pull(['A'])
+  await s.edit('A', { notes: 'keep' })
+  await s.apply(await s.plan(['B']), 1)
+  assert.deepEqual(await s.read(), [])
+  refuse = false
+  await s.pull(['B'])
+  await s.pull(['B'], { usage: 2 })
+  const [pair] = await s.read()
+  assert.equal(pair.item.kind, 'check')
+  assert.deepEqual(pair.item.oldParents, ['Drawing-A Name-A'])
+  assert.deepEqual(pair.item.newParents, ['Drawing-B Name-B'])
+})
+
+test('an older unanswered retirement still competes for a destination after its ADD was refused', async () => {
+  let refuse = true
+  const s = sheet((method, input) => {
+    if (refuse && method === 'createRecord' && input.data.test_parentSourceId === 'B') throw new Error('refused')
+  })
+  await s.pull(['A', 'D'])
+  await s.edit('A', { notes: 'first' })
+  await s.edit('D', { notes: 'second' })
+  await s.apply(await s.plan(['A', 'B']), 1)
+  refuse = false
+  await s.pull(['B'])
+  const pairs = await s.read()
+  assert.deepEqual(pairs.map(p => p.source.parentSourceId).sort(), ['A', 'D'])
+  assert.deepEqual(pairs.map(p => p.item.kind), ['check', 'check'])
+})
+
+test('when the unanswered target moves again, list only possible later positions and clear once filled', async () => {
+  const s = sheet()
+  await s.pull(['A', 'C'])
+  await s.edit('A', { notes: 'keep' })
+  await s.pull(['B', 'C'])
+  await s.pull(['A', 'C'])
+  await s.pull(['B', 'C'])
+  await s.pull(['C', 'D'])
+  const [later] = await s.read()
+  assert.equal(later.item.kind, 'check')
+  assert.deepEqual(later.item.oldParents, ['Drawing-A Name-A'])
+  assert.deepEqual(later.item.newParents, ['Drawing-D Name-D'])
+  await s.pull(['B', 'C', 'D'])
+  const [several] = await s.read()
+  assert.equal(several.item.kind, 'manual')
+  assert.equal(several.binding.otherTargets.length, 1)
+  assert.deepEqual(several.item.newParents.sort(), ['Drawing-B Name-B', 'Drawing-D Name-D'])
+  await s.edit('B', { notes: 'entered' })
+  await s.edit('D', { notes: 'entered' })
+  assert.deepEqual(await s.read(), [])
 })
 
 for (const failed of ['retirement', 'revival']) {
@@ -308,8 +411,11 @@ test('a nested path retaining its immediate parent is excluded and the five inhe
     for (const [key, value] of Object.entries(prep)) assert.equal(successor[key], value, key)
     assert.equal(successor.notes, undefined)
   }
-  const pairs = await deriveParentChanges({ rows, target, projectNo })
+  const queried = []
+  const database = { async query(_sql, [, ids]) { queried.push(...ids); return [] } }
+  const pairs = await deriveParentChanges({ rows, target, projectNo, database })
   assert.equal(pairs.length, 1)
+  assert.deepEqual(queried.sort(), [pairs[0].binding.sourceId, pairs[0].binding.targetId].sort())
   assert.equal(pairs[0].source.componentSourceId, 'S-001')
   assert.deepEqual(pairs[0].fields, ['notes'])
   assert.deepEqual(pairs[0].item.oldParents, [''])

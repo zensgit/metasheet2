@@ -22,7 +22,7 @@
     <header class="sp-refresh__header">
       <h2>{{ bi('物料变更确认', 'Material Changes') }}</h2>
       <p class="sp-refresh__lead" data-testid="stock-prep-refresh-lead">
-        {{ bi('分批拉取遇到待确认的变更会暂停，确认前不会写入新数据。PLM 已移除的行会标为无效。父件变更后是否沿用旧行内容，不影响继续拉取。', 'When batch refresh pauses for confirmation, the pull writes nothing new. Rows removed in PLM are marked inactive. Deciding whether to copy entries after a parent change never pauses a pull.') }}
+        {{ bi('分批拉取遇到待确认的变更会暂停，确认前不会写入新数据。PLM 已移除的行会标为无效。核对换了上级的物料不影响继续拉取。', 'When batch refresh pauses for confirmation, the pull writes nothing new. Rows removed in PLM are marked inactive. Reviewing parts with a new parent never pauses a pull.') }}
       </p>
       <p class="sp-refresh__other" data-testid="stock-prep-refresh-other-page">
         {{ bi('同步后，同一物料出现多行、系统无法判断的，请到另一页处理。', 'If the next sync finds conflicting rows for the same material, review them in Data Conflicts.') }}
@@ -36,7 +36,7 @@
     <div v-if="rendering === 'no_project'" class="sp-refresh__state sp-refresh__state--empty">
       <p data-testid="stock-prep-refresh-state">
         {{ bi(plainFor('no_project').zh, plainFor('no_project').en) }}
-        <span class="sp-refresh__hint">{{ bi('先在「项目列表」里打开一个项目。「只看物料变更确认」筛选等待拉取确认的项目。父件变更请打开项目后查看。', 'Open a project from Projects to check parent changes. “Material changes only” filters projects waiting for pull confirmation.') }}</span>
+        <span class="sp-refresh__hint">{{ bi('先在「项目列表」里打开一个项目，查看换了上级的物料。「只看物料变更确认」筛选等待拉取确认的项目。', 'Open a project from Projects to review parts with a new parent. “Material changes only” filters projects waiting for pull confirmation.') }}</span>
       </p>
       <button
         type="button" class="sp-refresh__button sp-refresh__button--primary"
@@ -139,10 +139,10 @@
       />
 
       <section v-if="parentRead || parentItems.length || parentNotice || parentPage?.unfinished" class="sp-refresh__parents" data-testid="stock-prep-parent-changes">
-        <h3>{{ bi('父件变更', 'Parent changes') }} <span v-if="parentItems.length" class="sp-refresh__count">· {{ parentItems.length }}</span></h3>
+        <h3>{{ bi('换了上级的物料', 'Parts with a new parent') }} <span v-if="parentItems.length" class="sp-refresh__count">· {{ parentItems.length }}</span></h3>
         <p v-if="parentNotice" class="sp-refresh__notice" role="status">{{ bi(parentNotice.zh, parentNotice.en) }}</p>
-        <p v-if="parentRead === 'loading'" role="status">{{ bi('正在核对父件变更…', 'Checking parent changes…') }}</p>
-        <p v-else-if="parentRead === 'failed'" role="alert">{{ bi('父件变更读取失败，请重新读取。', 'Could not check parent changes. Read again.') }}</p>
+        <p v-if="parentRead === 'loading'" role="status">{{ bi('正在读取换了上级的物料…', 'Loading parts with a new parent…') }}</p>
+        <p v-else-if="parentRead === 'failed'" role="alert">{{ bi('换了上级的物料读取失败，请重新读取。', 'Could not load parts with a new parent. Read again.') }}</p>
         <p v-if="parentPage?.unfinished">{{ bi('拉取尚未完成或进度无法核实，请在写入完成后重新读取。', 'The pull is unfinished or its progress could not be verified. Read again after it finishes.') }}</p>
         <p v-else-if="parentPage?.archived">{{ bi('项目已归档，只能查看。', 'This project is archived. You can only view these changes.') }}</p>
         <p v-else-if="parentBlock" role="status">{{ bi(parentBlock.zh, parentBlock.en) }}</p>
@@ -151,12 +151,15 @@
         </p>
         <ol v-if="parentItems.length" class="sp-refresh__holds">
           <li v-for="(item, index) in parentItems" :key="item.binding?.moveId ?? index" class="sp-refresh__hold" data-testid="stock-prep-parent-item">
-            <h4 class="sp-refresh__hold-title">{{ bi('零件', 'Part') }} {{ item.partNumber }} {{ item.partName }}</h4>
+            <h4 class="sp-refresh__hold-title">{{ bi('物料', 'Part') }} {{ item.partNumber }} {{ item.partName }}</h4>
             <p>{{ parentPositions(item) }}</p>
             <p v-if="item.fields.length">{{ bi(`旧行已填写${parentFields(item)}。`, `The old row has entries in ${parentFields(item)}.`) }}</p>
-            <p v-if="item.kind === 'manual'">{{ bi('有多个可能的位置，请核对后手动填写。', 'Several positions could match. Check them and enter the information by hand.') }}</p>
-            <p v-else-if="item.kind === 'check'">{{ bi('无法确认同一次拉取中新旧位置是否一一对应，请手动核对。', 'We could not verify a one-to-one move in this pull. Check the positions by hand.') }}</p>
-            <p v-else-if="item.kind === 'unavailable'">{{ bi('确认账本尚未就绪，请联系管理员。', 'The confirmation ledger is unavailable. Contact an administrator.') }}</p>
+            <p v-if="item.kind === 'manual' && canAnswerParent(item)">{{ bi('请逐一核对以上位置，按需手动补填。点「已核对，不沿用」可一次结清这条旧行，不会改动任何新行。', 'Check each position and fill in entries by hand as needed. Choose “Checked, do not copy” to close this old row without changing any new rows.') }}</p>
+            <p v-else-if="item.kind === 'manual'">{{ bi('有多个可能的位置，请逐一核对，手动补填新行。填齐后重新读取，此项消失。', 'Several positions could match. Check each one and fill in the new rows by hand. Read again after filling them in to clear this item.') }}</p>
+            <p v-else-if="item.kind === 'check'">{{ canAnswerParent(item)
+              ? bi('请核对位置，按需手动补填新行。填齐后重新读取，或点「已核对，不沿用」，此项消失。', 'Check the position and fill in the new row by hand as needed. This item clears when you reload after filling it in or choose “Checked, do not copy”.')
+              : bi('请核对位置，手动补填新行。填齐后重新读取，此项消失。', 'Check the position and fill in the new row by hand. Read again after filling it in to clear this item.') }}</p>
+            <p v-else-if="item.kind === 'unavailable'">{{ bi('暂时无法保存选择，请联系管理员。', 'Your choice cannot be saved right now. Contact an administrator.') }}</p>
             <p v-else-if="item.kind === 'interrupted'">{{ bi('已记录沿用，但无法核实复制结果。请手动核对当时的目标行。', 'The decision to copy was recorded. Check the original destination by hand to see whether the copy finished.') }}</p>
             <p v-else-if="item.kind === 'retry' && parentBlock">{{ bi('已记录沿用，仍需完成确认。', 'The decision to copy was recorded. Confirmation is still pending.') }}</p>
             <p v-else-if="item.kind === 'retry'">{{ canAnswerParent(item)
@@ -164,12 +167,12 @@
               : bi('已记录沿用，待管理员核对结果。', 'The decision to copy was recorded. An administrator must check the result.') }}</p>
             <p v-else>{{ bi('沿用只填新行的空格，不沿用则留空。旧行和新行已填的内容都保留。', 'Copy only into empty fields or leave them blank. Existing entries on both rows stay unchanged.') }}</p>
             <div v-if="canAnswerParent(item)" class="sp-refresh__actions">
-              <button type="button" class="sp-refresh__button sp-refresh__button--tinted" data-testid="stock-prep-parent-copy"
+              <button v-if="item.kind === 'choice' || item.kind === 'retry'" type="button" class="sp-refresh__button sp-refresh__button--tinted" data-testid="stock-prep-parent-copy"
                 :disabled="busy" @click="answerParent(item, 'copy')"
               >{{ item.kind === 'retry' ? bi('重试沿用', 'Retry copy') : bi('沿用到新行', 'Copy entries to the new row') }}</button>
-              <button v-if="item.kind === 'choice'" type="button" class="sp-refresh__button" data-testid="stock-prep-parent-leave"
+              <button v-if="item.kind !== 'retry'" type="button" class="sp-refresh__button" data-testid="stock-prep-parent-leave"
                 :disabled="busy" @click="answerParent(item, 'leave')"
-              >{{ bi('不沿用', 'Leave blank') }}</button>
+              >{{ item.kind === 'choice' ? bi('不沿用', 'Leave blank') : bi('已核对，不沿用', 'Checked, do not copy') }}</button>
             </div>
           </li>
         </ol>
@@ -681,8 +684,8 @@ const parentItems = computed(() => parentPage.value?.items ?? [])
 const parentRead = ref<'loading' | 'failed' | null>(null)
 const parentNotice = shallowRef<StockPrepPlainText | null>(null)
 const parentBlocks = {
-  recovery: { zh: '上次写入未完成。请先恢复上次写入，再确认父件变更。', en: 'The last write did not finish. Recover it before confirming parent changes.' },
-  specialist: { zh: '项目中的沿用关系需要专人处理。修复完成后才能确认父件变更。', en: 'A specialist must repair a relationship in this project before you can confirm parent changes.' },
+  recovery: { zh: '上次写入未完成。请先恢复上次写入，再核对换了上级的物料。', en: 'The last write did not finish. Recover it before reviewing parts with a new parent.' },
+  specialist: { zh: '项目中的沿用关系需要专人处理。修复后再核对换了上级的物料。', en: 'A specialist must repair a relationship in this project before you can review parts with a new parent.' },
 }
 const parentBlock = computed(() => parentPage.value?.blockedBy ? parentBlocks[parentPage.value.blockedBy] : null)
 const holdList = ref<HTMLOListElement | null>(null)
@@ -1081,10 +1084,10 @@ async function readParentChanges(): Promise<void> {
 
 function parentPositions(item: StockPrepParentChange): string {
   const positions = (parents: string[]) => parents.map(name => name
-    ? bi(`父件 ${name}`, `parent ${name}`) : bi('顶层', 'the top level')).join(bi('、', ', ')) || '—'
+    ? bi(`上级 ${name}`, `parent ${name}`) : bi('顶层', 'the top level')).join(bi('、', ', ')) || '—'
   const before = positions(item.oldParents)
   const after = positions(item.newParents)
-  return item.kind === 'manual' || item.kind === 'check'
+  return item.kind === 'manual' || item.kind === 'check' || item.kind === 'unavailable'
     ? bi(`原位置为${before}，可能的新位置为${after}。`, `Previous position · ${before}. Possible new position · ${after}.`)
     : bi(`从${before} 移到了${after}。`, `Moved from ${before} to ${after}.`)
 }
@@ -1097,15 +1100,18 @@ function parentFields(item: StockPrepParentChange): string {
 function canAnswerParent(item: StockPrepParentChange): boolean {
   const b = item.binding
   return parentPage.value?.canAnswer === true && !parentPage.value.archived && !parentPage.value.unfinished && !parentPage.value.blockedBy
-    && (item.kind === 'choice' || item.kind === 'retry') && !!b
-    && [b.sourceId, b.targetId, b.moveId].every(id => typeof id === 'string' && id.trim().length > 0)
+    && (item.kind === 'choice' || item.kind === 'retry'
+      || (item.kind === 'manual' && item.oldParents.length === 1 && item.newParents.length > 1
+        && Array.isArray(b?.otherTargets) && b.otherTargets.length === item.newParents.length - 1)
+      || (item.kind === 'check' && item.oldParents.length === 1 && item.newParents.length === 1)) && !!b
+    && [b.componentSourceId, b.sourceId, b.targetId, b.moveId].every(id => typeof id === 'string' && id.trim().length > 0)
     && [b.sourceVersion, b.targetVersion].every(version => Number.isSafeInteger(version) && version > 0)
 }
 
 async function answerParent(item: StockPrepParentChange, answer: 'copy' | 'leave'): Promise<void> {
   const binding = item.binding
   if (!binding || busy.value || !parentItems.value.includes(item) || !canAnswerParent(item)
-    || (answer === 'leave' && item.kind !== 'choice')) return
+    || (answer === 'leave' && item.kind === 'retry') || (answer === 'copy' && item.kind !== 'choice' && item.kind !== 'retry')) return
   parentNotice.value = null
   await guarded(async current => {
     try {

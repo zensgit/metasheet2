@@ -139,8 +139,13 @@ async function world({ shared, lines }, run) {
       const answered = send().then((res) => { throw new Error(`the request was answered: ${JSON.stringify(res.body)}`) })
       await Promise.race([died, answered])
     },
-    /** The dead process renews nothing: its lease and the grace after it pass. */
-    leasePasses: () => clock.advance(10 * 60 * 1000),
+    /** The dead process renews nothing: its lease and the grace after it pass. The outcome stamps use the real
+     *  clock and a later pull has to start strictly later, so let that clock move on as well. */
+    leasePasses: () => {
+      clock.advance(10 * 60 * 1000)
+      const at = Date.now()
+      while (Date.now() < at + 2);
+    },
   }
   h.records.createRecord = async (input) => {
     h.records.calls.push(['createRecord', input.sheetId])
@@ -162,6 +167,19 @@ async function world({ shared, lines }, run) {
 
 const refuseRow = () => { throw Object.assign(new Error('refused'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } }) }
 const NOTHING = [null, null]
+
+test('an applied pull with held rows warns on the overview, home and board', () => {
+  const { projectOverviewPosture } = require('../lib/stock-preparation-project-overview.cjs')
+  const { stockPrepPosture, stockPrepPullGap } = require('tsx/cjs/api').require(
+    '../../../apps/web/src/services/integration/stockPreparation/projectPosture.ts', __filename)
+  const input = { pulledRowCount: 5, lastPullOutcome: 'applied', lastPullCode: HELD[1], refreshStatus: 'not_governed' }
+  const warning = { key: 'pull_incomplete', zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' }
+  assert.deepEqual(projectOverviewPosture(input), warning)
+  assert.deepEqual(stockPrepPosture(input), warning)
+  assert.equal(stockPrepPullGap(input), 'partial')
+  assert.equal(stockPrepPullGap({ ...input, lastPullOutcome: 'previewed' }), 'held')
+  assert.equal(stockPrepPullGap({ ...input, lastPullCode: null }), null)
+})
 
 for (const shared of [false, true]) {
   const where = shared ? 'shared table' : 'own table'
@@ -242,7 +260,7 @@ for (const shared of [false, true]) {
       // Without an earlier unfinished write such a pull ends with its own outcome.
       w.lines = [...numbered(4), '0005', '0005', '0006']
       assert.equal((await w.pull({ acceptManualConfirmHold: true })).apply.counts.held, 1)
-      assert.deepEqual(await w.told(), later)
+      assert.deepEqual(await w.told(), shared ? NOTHING : ['applied', HELD[1]])
       await w.exported(5)
     })
   })

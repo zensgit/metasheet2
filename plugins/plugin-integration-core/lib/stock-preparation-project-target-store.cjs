@@ -114,7 +114,7 @@ const PROJECT_TARGET_PULL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/
 const PROJECT_TARGET_PULL_CODE_UNKNOWN = 'UNKNOWN'
 // Two codes the pages read (the web keeps the same two words in projectPosture.ts). With `failed`: a write, ordinary or in
 // the background, has started and has not ended (the stored word is older than the ordinary mark).
-// With `previewed`: the pull stopped on rows that need a decision, so nothing was written.
+// With `previewed`: the pull stopped before a write. With `applied`: held rows were skipped.
 const PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED = 'STOCK_PREP_LARGE_WRITE_UNFINISHED'
 const PROJECT_TARGET_PULL_CODE_HELD = 'STOCK_PREP_PULL_HELD'
 
@@ -963,7 +963,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * number). Values-free by shape: the outcome is a closed enum, the code must have error-code shape.
    * Returns whether a row was stamped (false = no registry row, or nothing to stamp; never a throw for that).
    *
-   * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a `failed` write left
+   * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a failed or held write left
    * incomplete: that mark stays until an apply ends, or until a complete preview finds nothing left to write
    * (`nothingToWrite`). A stopped apply cannot finish an earlier write either.
    *
@@ -999,6 +999,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
         last_pull_code: row.last_pull_code ?? null,
       }
       const failed = where.last_pull_outcome === 'failed'
+      const incomplete = failed || (where.last_pull_outcome === 'applied' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD)
       const unfinished = failed && where.last_pull_code === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED
       const markedAt = where.last_pull_at === null ? NaN : new Date(where.last_pull_at).getTime()
       const ownMark = input.writtenThrough instanceof Date && input.writtenThrough.getTime() >= markedAt
@@ -1009,7 +1010,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const preview = outcome === 'previewed' && code === null
       const saysLess = outcome === 'refused' || (preview && input.complete !== true) || (olderPull && (preview || input.wroteNothing === true))
       // An older look says nothing about a write that came after it.
-      const keep = (failed && (noWrite || (preview && olderPull))) || (held && saysLess) || (unfinished && !marking && !canFinish)
+      const keep = (incomplete && (noWrite || (preview && olderPull))) || (held && saysLess) || (unfinished && !marking && !canFinish)
       const set = { updated_at: at }
       if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
         set.missing_components_count = input.missingComponentsCount

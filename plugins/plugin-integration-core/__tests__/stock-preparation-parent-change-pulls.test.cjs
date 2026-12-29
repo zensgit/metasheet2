@@ -15,13 +15,14 @@ const tenantId = user.tenantId
 const actionPath = '/api/integration/table-actions/:actionId'
 const parameters = { projectNo }
 
-function sourceRows(parents) {
+function sourceRows(parents, extraBoms = {}) {
   return F.project({
     orders: [{ part: 'R', qty: 1 }],
     parts: ['R', 'A', 'B', 'D', 'X'].map(id => F.part(id, 'Drawing-' + id, 'Name-' + id)),
     boms: {
       R: ['A', 'B', 'D'].map(part => ({ part, usage: 1 })),
       ...Object.fromEntries(parents.map(p => [p, [{ part: 'X', usage: 1 }]])),
+      ...extraBoms,
     },
   })
 }
@@ -77,17 +78,17 @@ async function mount(t, parents, shared = false) {
     assert.equal(res.statusCode, status, JSON.stringify(res.body))
     return res.body.data
   }
-  async function pull() {
+  async function pull(confirm = {}) {
     const { dryRunToken } = await post(actionPath + '/dry-run', { parameters })
-    return post(actionPath + '/apply', { parameters, confirm: { dryRunToken } })
+    return post(actionPath + '/apply', { parameters, confirm: { dryRunToken, ...confirm } })
   }
-  async function approveLarge(expectedRetirements) {
+  async function approveLarge(expectedRetirements, confirm = {}) {
     const { jobId } = await post(JOBS_PATH, { parameters }, {}, 202)
     assert.equal((await post(JOBS_PATH + '/:jobId/run', {}, { jobId })).status, 'completed')
     const plan = await post(JOBS_PATH + '/:jobId/plan', {}, { jobId })
     assert.equal(plan.evidence.plan.counts.inactive, expectedRetirements)
     const jobs = JOBS_PATH + '/:jobId/apply-jobs'
-    const { jobId: applyJobId } = await post(jobs, {}, { jobId }, 202)
+    const { jobId: applyJobId } = await post(jobs, { confirm }, { jobId }, 202)
     return () => call('POST', jobs + '/:applyJobId/run', {}, { jobId, applyJobId })
   }
   async function page() {
@@ -108,6 +109,7 @@ async function mount(t, parents, shared = false) {
   Object.assign(data, sourceRows(['B']))
   return {
     call, page, pull, approveLarge, registration: h.registryRows()[0], unlock: () => { lockedId = null },
+    part, field, move: (...args) => Object.assign(data, sourceRows(...args)),
     records: h.records, ledgerId: h.provisioning.getObjectSheetId(h.staging, OBJECT_ID),
     cell: async (parent, key) => (await part(parent)).data[field(key)],
   }
@@ -137,7 +139,7 @@ for (const shared of [false, true]) {
         const items = await w.page()
         assert.equal(items.length, 1)
         assert.equal(items[0].kind, 'check')
-        assert.equal(items[0].binding, undefined)
+        assert.ok(items[0].binding)
         assert.equal(await w.cell('B', 'notes'), undefined)
       }
       await checkOnly()
@@ -149,6 +151,67 @@ for (const shared of [false, true]) {
     })
   }
 }
+
+for (const large of [false, true]) {
+  for (const missing of ['failed', 'held']) {
+    const shared = missing === 'failed'
+    test(`${large ? 'large' : 'ordinary'} pull, ${shared ? 'shared' : 'own'} sheet: ${missing} ADD under D rules out copying to B`, async t => {
+      const w = await mount(t, ['A'], shared)
+      const confirm = {}
+      if (shared) {
+        w.move(['B', 'D'])
+        const create = w.records.createRecord
+        w.records.createRecord = input => {
+          if (input.data[w.field('parentSourceId')] === 'D') {
+            throw Object.assign(new Error('synthetic refusal'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } })
+          }
+          return create(input)
+        }
+      } else {
+        w.move(['B'], { D: [{ part: 'X', usage: 1 }, { part: 'X', usage: 2 }] })
+        confirm.acceptManualConfirmHold = true
+      }
+      const result = large ? (await (await w.approveLarge(1, confirm))()).body.data : (await w.pull(confirm)).apply
+      assert.equal(result.status, 'partial')
+      assert.equal(result.counts[missing], 1)
+      assert.equal(await w.part('D'), undefined)
+      const [item] = await w.page()
+      assert.equal(item.kind, 'check')
+      assert.ok(item.binding)
+      if (!shared) {
+        // Previewing a clean plan to add D does not complete the earlier write.
+        w.move(['B', 'D'])
+        const preview = await w.call('POST', actionPath + '/dry-run', { parameters })
+        assert.equal(preview.body.data.status, 'ready')
+        assert.equal((await w.page())[0].kind, 'check')
+      }
+      const res = await w.call('POST', '/api/integration/stock-preparation/carry/confirm', {
+        parentChange: { projectNo, ...item.binding, answer: 'copy' },
+      })
+      assert.equal(res.statusCode, 409)
+      assert.equal(await w.cell('B', 'notes'), undefined)
+    })
+  }
+}
+
+test('the same part can stay under D while A moves to B and its entries are copied once', async t => {
+  const w = await mount(t, ['A'])
+  w.move(['A', 'D'])
+  await w.pull()
+  const before = await w.part('D')
+  w.move(['B', 'D'])
+  await w.pull()
+  assert.deepEqual(await w.part('D'), before)
+  const [item] = await w.page()
+  assert.equal(item.kind, 'choice')
+  const result = await w.call('POST', '/api/integration/stock-preparation/carry/confirm', {
+    parentChange: { projectNo, ...item.binding, answer: 'copy' },
+  })
+  assert.equal(result.statusCode, 200, JSON.stringify(result.body))
+  assert.equal(await w.cell('B', 'notes'), 'from A')
+  assert.deepEqual(await w.part('D'), before)
+  assert.deepEqual(await w.page(), [])
+})
 
 test('a committed copy invalidates an approved large job even if closing the ledger fails', async t => {
   const w = await mount(t, ['A'])

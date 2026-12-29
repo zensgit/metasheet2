@@ -108,6 +108,7 @@ export function stockPrepPullGap(
   // A project with batch refresh: its refresh state answers for its writes.
   if (input.refreshStatus && input.refreshStatus !== 'not_governed') return null
   if (input.lastPullOutcome === 'failed') return input.lastPullCode === WRITE_UNFINISHED_CODE ? 'unfinished' : 'partial'
+  if (input.lastPullOutcome === 'applied' && input.lastPullCode === PULL_HELD_CODE) return 'partial'
   return input.lastPullOutcome === 'previewed' && input.lastPullCode === PULL_HELD_CODE ? 'held' : null
 }
 
