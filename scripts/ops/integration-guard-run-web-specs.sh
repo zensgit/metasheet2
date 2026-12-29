@@ -219,6 +219,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationOperatorHome \
   StockPreparationPrepLineView \
   StockPreparationProjectArchive \
+  StockPreparationInstallView \
   StockPreparationProjectBoard \
   StockPreparationProjectDelete \
   StockPreparationProjectListUrl \

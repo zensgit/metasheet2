@@ -6,6 +6,11 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import {
+  buildStockPreparationTargetDescriptor,
+  sandboxStockPreparationTemplate,
+} from '../../plugins/plugin-integration-core/lib/stock-preparation-target-provisioning.cjs'
+
+import {
   DeriveTargetBindingError,
   META_ID_HASH,
   META_ID_HEX_LENGTH,
@@ -76,18 +81,64 @@ test('mirrors the host id algorithm in provisioning.ts', () => {
   )
 })
 
+// Independent of the template used by the CLI. A rename, a type change or a
+// transfer between the system and human bands must not hide behind an equal count.
+const SYSTEM = {
+  string: [
+    'projectNo', 'idempotencyKey', 'componentSourceId', 'parentSourceId', 'parentComponentCode',
+    'parentComponentName', 'path', 'componentCode', 'componentName', 'componentSpec', 'material',
+    'sourceVersion', 'lastPlmRefreshRunId', 'lastPlmConflictSummary', 'projectSpecModel',
+  ],
+  number: ['depth', 'rawQuantity', 'totalQuantity'],
+  boolean: ['active'],
+  date: ['lastPlmRefreshAt', 'issueConfirmDate'],
+  select: ['lastPlmRefreshDecision'],
+}
+const HUMAN = {
+  string: ['notes', 'procurementReply', 'warehouseConfirmation'],
+  number: ['leadTimeDays'],
+  boolean: ['procurementDone', 'warehouseDone'],
+  date: ['demandDate', 'procurementReplyDate', 'actualArrivalDate'],
+  select: ['materialType', 'blankType', 'stockPreparationStatus', 'makeOrBuy'],
+}
+const BASE_IDS = [...Object.values(SYSTEM).flat(), ...Object.values(HUMAN).flat()]
+
+test('the provisioned sandbox matches the independent field, ownership and required contract', () => {
+  const template = sandboxStockPreparationTemplate({ objectId: KNOWN.objectId })
+  const { fields } = buildStockPreparationTargetDescriptor({ template })
+  assert.equal(fields.length, 35)
+  const byId = new Map(fields.map((field) => [field.id, field]))
+  for (const [ownership, types] of Object.entries({ plm_system: SYSTEM, human_preserved: HUMAN })) {
+    for (const [type, ids] of Object.entries(types)) {
+      for (const id of ids) {
+        const field = byId.get(id)
+        assert.ok(field, `missing sandbox field ${id}`)
+        assert.equal(field.type, type, id)
+        assert.equal(field.property.stockPreparation.ownership, ownership, id)
+      }
+    }
+  }
+  assert.deepEqual(fields.filter((f) => f.property.stockPreparation.required).map((f) => f.id).sort(),
+    ['active', 'componentSourceId', 'idempotencyKey', 'path', 'projectNo', 'totalQuantity'])
+})
+
+function assertFieldMap(fieldIdMap, extensions = []) {
+  const ids = BASE_IDS.concat(extensions)
+  assert.deepEqual(Object.keys(fieldIdMap).sort(), ids.sort())
+  assert.equal(new Set(Object.values(fieldIdMap)).size, ids.length, 'physical ids must be distinct')
+  for (const id of ids) {
+    assert.match(fieldIdMap[id], /^fld_[0-9a-f]{24}$/)
+    assert.equal(fieldIdMap[id], getObjectFieldId(KNOWN.projectId, KNOWN.objectId, id), id)
+  }
+}
+
 test('binds every frozen template column', () => {
   const derived = deriveTargetBinding({ tenantId: KNOWN.tenantId, objectId: KNOWN.objectId })
-  assert.equal(derived.counts.templateFields, 25, 'the frozen template is 25 columns')
-  assert.equal(derived.counts.bound, 25)
+  assert.deepEqual(derived.counts, { templateFields: 35, extensionFields: 0, bound: 35 })
   assert.equal(derived.target.keyField, 'idempotencyKey')
   assert.equal(derived.target.sheetId, KNOWN.sheetId)
   assert.equal(derived.target.objectId, KNOWN.objectId)
-  assert.equal(Object.keys(derived.target.fieldIdMap).length, 25)
-  // Every value is a distinct, well-shaped physical id.
-  const ids = Object.values(derived.target.fieldIdMap)
-  assert.equal(new Set(ids).size, 25, 'physical ids must be distinct')
-  for (const id of ids) assert.match(id, /^fld_[0-9a-f]{24}$/)
+  assertFieldMap(derived.target.fieldIdMap)
 })
 
 test('a different object yields a different binding for the same field', () => {
@@ -140,13 +191,24 @@ test('adds the pack ext_ columns to the map, in both file shapes', () => {
       objectId: KNOWN.objectId,
       extensionFieldIds: info.extensionFieldIds,
     })
-    assert.equal(derived.counts.bound, 27, '25 template + 2 pack columns')
-    // The canonical half is untouched by the pack half.
+    assert.deepEqual(derived.counts, { templateFields: 35, extensionFields: 2, bound: 37 })
+    assertFieldMap(derived.target.fieldIdMap, info.extensionFieldIds)
     assert.equal(derived.target.fieldIdMap.projectNo, KNOWN.fields.projectNo)
-    assert.match(derived.target.fieldIdMap.ext_deriveOne, /^fld_[0-9a-f]{24}$/)
-    assert.equal(
-      derived.target.fieldIdMap.ext_deriveOne,
-      getObjectFieldId(KNOWN.projectId, KNOWN.objectId, 'ext_deriveOne'),
+  }
+})
+
+test('rejects an extension shadowing a base field or duplicating another extension', () => {
+  const [first, second] = SANDBOX_PACK.extensionFields
+  for (const [id, reason] of [
+    ['ext_notes', 'EXTENSION_FIELD_ID_INVALID'],
+    ['ext_issueConfirmDate', 'EXTENSION_FIELD_ID_INVALID'],
+    [first.id, 'EXTENSION_FIELD_DUPLICATE'],
+  ]) {
+    const pack = { ...SANDBOX_PACK, extensionFields: [first, { ...second, id }] }
+    assert.throws(
+      () => extensionFieldIdsFromPack(JSON.stringify(pack), { objectId: KNOWN.objectId }),
+      (error) => error instanceof DeriveTargetBindingError && error.code === 'PACK_INVALID' && error.details.reason === reason,
+      id,
     )
   }
 })
@@ -208,7 +270,7 @@ test('emits a clean JSON target block on stdout', () => {
   const parsed = JSON.parse(stdout)
   assert.equal(parsed.sheetId, KNOWN.sheetId)
   assert.equal(parsed.keyField, 'idempotencyKey')
-  assert.equal(Object.keys(parsed.fieldIdMap).length, 25)
+  assertFieldMap(parsed.fieldIdMap)
   assert.equal(parsed.fieldIdMap.projectNo, KNOWN.fields.projectNo)
 })
 
@@ -227,7 +289,7 @@ test('--action-fragment emits both halves an action config needs', (t) => {
   )
   const parsed = JSON.parse(stdout)
   assert.deepEqual(parsed.extensionFieldIds, ['ext_deriveOne', 'ext_deriveTwo'])
-  assert.equal(Object.keys(parsed.target.fieldIdMap).length, 27)
+  assertFieldMap(parsed.target.fieldIdMap, parsed.extensionFieldIds)
   // The two halves agree: everything declared is bound. This is precisely what
   // assertTargetFieldMapCompleteness checks at dry-run time.
   for (const fieldId of parsed.extensionFieldIds) {
@@ -242,7 +304,9 @@ test('--compact emits single-line JSON for an env var', () => {
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
   )
   assert.equal(stdout.trim().includes('\n'), false, 'compact output must be one line')
-  assert.equal(JSON.parse(stdout).sheetId, KNOWN.sheetId)
+  const parsed = JSON.parse(stdout)
+  assert.equal(parsed.sheetId, KNOWN.sheetId)
+  assertFieldMap(parsed.fieldIdMap)
 })
 
 test('reads no database and no network', () => {

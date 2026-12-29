@@ -28,7 +28,7 @@
 // columns. Deriving beats reading: an offline derivation cannot pick up a
 // half-migrated row, and it can be run before the sheet exists.
 //
-// THE FIELD VOCABULARY IS NOT RESTATED HERE. The 25 canonical ids and the key
+// THE FIELD VOCABULARY IS NOT RESTATED HERE. The canonical ids and the key
 // field are imported from the plugin's own frozen template and provisioning
 // modules, so this script cannot drift from the schema it binds. Only the hash
 // itself is re-implemented (it lives in TypeScript and this script must run
