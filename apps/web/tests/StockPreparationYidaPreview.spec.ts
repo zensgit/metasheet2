@@ -120,6 +120,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(shownSteps()).toEqual([2])
     expect(document.activeElement).toBe(q('mapping').querySelector('legend'))
     // The mapping is complete with this, and the reader is still checking it.
+    await choose('map-mode-8', 'original')
     await type('map-options-8', 'normal\nrush')
     expect(q('step-2').textContent).toBe('2 字段映射（已完成）')
     expect(shownSteps()).toEqual([2])
@@ -279,7 +280,7 @@ describe('宜搭表单配置 — four operator steps', () => {
       expect(scrolled).toEqual([])
       fetchSpy.mockResolvedValueOnce(failure('YIDA_CONNECTION_TEST_THROTTLED', 429)); await click('connection-test')
       expect(scrolled.splice(0)).toEqual(['sp-yida-status|YIDA_CONNECTION_TEST_THROTTLED'])
-      await testOk(); await type('map-options-8', 'normal\nrush'); await click('run'); await type('review', 'SYN-REVIEW')
+      await testOk(); await click('run'); await type('review', 'SYN-REVIEW')
       fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_ENCRYPTION_NOT_READY')).mockResolvedValueOnce(json(ready()))
       await click('save-submit'); await flush()
       expect(scrolled).toEqual(['sp-yida-status|YIDA_INITIALIZATION_ENCRYPTION_NOT_READY'])
@@ -304,9 +305,12 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect([...q<HTMLSelectElement>('map-target-0').options].map(option => option.value)).not.toContain('dateField_due')
     // The number source offers only number fields.
     expect([...q<HTMLSelectElement>('map-target-7').options].map(option => option.value)).toEqual(['', 'numberField_qty'])
-    // The select field asks for its options.
-    expect(q('map-options-8')).toBeTruthy()
-    expect(q('map-issues').textContent).toContain('优先级')
+    expect(q<HTMLSelectElement>('map-mode-8').value).toBe('raw')
+    expect(q('map-row-8').textContent).toContain('直接写入「优先级」的内容，不检查是否在宜搭选项中。')
+    expect(absent('map-options-8')).toBe(true)
+    expect(absent('map-issues')).toBe(true)
+    await click('run')
+    expect(q('summary').textContent).toContain('计划创建 2')
   })
 
   // 优先级 is row 8; the form has two text choice fields it can go to.
@@ -314,8 +318,40 @@ describe('宜搭表单配置 — four operator steps', () => {
     ...yidaFields.map(field => field.fieldId === 'selectField_pri' && first ? { ...field, options: first } : field),
     { fieldId: 'radioField_other', label: '处理方式', componentName: 'RadioField', parentId: null, ...(second ? { options: second } : {}) },
   ]
+  it('keeps the selected mode on a fresh read and explains an unmatched or unsafe value', async () => {
+    await mount(); await fillStep1(); await testOk(withOptions(['暂缓']))
+    await choose('map-mode-8', 'original')
+    await testOk(withOptions(['另行通知']))
+    expect(q<HTMLSelectElement>('map-mode-8').value).toBe('original')
+    await click('run')
+    expect(q('result-row-0').textContent).toContain('可改用「原样写入」')
+    await choose('map-mode-8', 'raw')
+    await testOk(withOptions(['待确认']))
+    expect(absent('map-options-note-8')).toBe(true)
+    await click('run')
+    expect(q('summary').textContent).toContain('计划创建 2')
+    const rows = JSON.parse(q<HTMLTextAreaElement>('rows').value)
+    rows[0].priority = 'SYN-PADDED '
+    await type('rows', JSON.stringify(rows)); await click('run')
+    expect(q('result-row-0').textContent).toContain('首尾不能有空格')
+  })
+  it('defaults manual choice controls to raw and protects the project lookup and scalar identity', async () => {
+    await mount(json(ready({ fields: false }))); await fillStep1()
+    for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
+    await choose('map-control-8', 'multiSelect')
+    expect(q<HTMLSelectElement>('map-mode-8').value).toBe('raw')
+    await choose('map-control-1', 'radio')
+    expect(absent('map-issues')).toBe(true)
+    await choose('map-control-1', 'checkbox')
+    expect(q('map-issues').textContent).toContain('不能用多选')
+    await choose('map-control-0', 'select')
+    expect(q<HTMLSelectElement>('map-mode-0').value).toBe('original')
+    await choose('map-mode-0', 'raw')
+    expect(q('map-issues').textContent).toContain('项目号用于查找')
+  })
   it('fills an empty option list from the form, and drops it when the row moves to another field', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急'], ['自制', '外协']))
+    await choose('map-mode-8', 'original')
     expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n加急')
     expect(q('map-options-note-8').textContent).toContain('选项已从宜搭表单读取，共 2 个')
     await choose('map-target-8', 'radioField_other')
@@ -331,6 +367,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   })
   it('follows the form on a new read only while the list is untouched', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await choose('map-mode-8', 'original')
     await testOk(withOptions(['普通', '特急']))
     expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n特急')
     await type('map-options-8', '普通\n暂缓')
@@ -343,6 +380,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   })
   it('a typed list that equals the form once is still typed: no later read replaces it and no move clears it', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(undefined))
+    await choose('map-mode-8', 'original')
     await type('map-options-8', '普通\n加急')
     await testOk(withOptions(['普通', '加急']))
     expect(q('map-options-note-8').textContent).toContain('与填写的一致')
@@ -355,6 +393,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   })
   it('keeps a list edited back to the original text when the form changes', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await choose('map-mode-8', 'original')
     await type('map-options-8', '普通\n暂缓')
     await type('map-options-8', '普通\n加急')
     await testOk(withOptions(['普通', '特急']))
@@ -363,6 +402,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   })
   it('a filled list does not follow the row to a component ID typed by hand', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await choose('map-mode-8', 'original')
     // The read fails, so the component ID is an input.
     fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'upstream_rejected', fields: [] }))); await click('connection-test')
     expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n加急')
@@ -386,13 +426,16 @@ describe('宜搭表单配置 — four operator steps', () => {
   })
   it('names a repeated line instead of calling the list equal to the form', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await choose('map-mode-8', 'original')
     await type('map-options-8', '普通\n普通\n加急')
     expect(q('map-options-note-8').textContent).toBe('与从宜搭表单读取的选项不一致，请核对。这里重复填写：普通。')
   })
   it('does not carry a filled list to another form', async () => {
     await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await choose('map-mode-8', 'original')
     await type('form-uuid', 'FORM-SYN-02')
     await testOk(withOptions(undefined))
+    await choose('map-mode-8', 'original')
     expect(q<HTMLSelectElement>('map-target-8').value).toBe('selectField_pri')
     expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('')
   })
@@ -453,7 +496,6 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(description).toBe(button.previousElementSibling)
     expect(description?.textContent).toMatch(/核对宜搭表单和执行人.*永久占用一个槽位.*仅保存配置.*不向宜搭发送数据/)
 
-    await type('map-options-8', 'normal\nrush')
     await type('review', 'SYN-REVIEW')
     expect(q('save-blocked').textContent).toContain('预演还没有通过')
     expect(button.disabled).toBe(true)
@@ -492,7 +534,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     })
     app.mount(root)
     await flush(); await fillStep1(); await testOk()
-    await click('next'); await type('map-options-8', 'normal\nrush')
+    await click('next')
     await click('next'); await click('run')
     await click('next'); await type('review', 'SYN-REVIEW')
     let reply!: (response: Response) => void
@@ -515,7 +557,6 @@ describe('宜搭表单配置 — four operator steps', () => {
     const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }))
     await mount(); await fillStep1(organization); await testOk()
-    const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     expect(absent('map-issues')).toBe(true)
     expect(q<HTMLButtonElement>('run').disabled).toBe(false)
     await click('run')
@@ -534,11 +575,12 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect('organizationId' in body.attestation).toBe(organization.trim() !== '')
     expect(body.draft.config).toMatchObject({ version: 2, intent: 'create', target: { appType: 'APP_SYN01', formUuid: 'FORM-SYN-01' },
       businessKey: ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'], emptyKeyFields: ['parentCode'] })
+    expect(body.draft.config.fieldCatalog[8]).toEqual({ id: 'selectField_pri', control: 'select', required: false, selection: { mode: 'raw' } })
     expect(body.draft.allocation).toEqual({ mode: 'original' })
     // The rule draft was archived automatically: rules only, no target or credential.
     expect(download).toHaveBeenCalledTimes(1)
     const archive = q<HTMLTextAreaElement>('rule-archive-text').value
-    expect(parseYidaRuleTemplate(archive).rules).toMatchObject({ version: 2, intent: 'create' })
+    expect(parseYidaRuleTemplate(archive).rules).toMatchObject({ version: 2, intent: 'create', fieldCatalog: body.draft.config.fieldCatalog })
     for (const leaked of ['APP_SYN01', 'FORM-SYN-01', 'SYN-KEY', 'SYN-SECRET', 'SYN-SYSTEM-TOKEN']) expect(archive).not.toContain(leaked)
     expect(q('archived').textContent).toContain('yida-rule-draft-FORM-SYN-01-')
     expect(q('initialized').textContent).toContain('保存配置不会向宜搭发送数据')
@@ -550,7 +592,6 @@ describe('宜搭表单配置 — four operator steps', () => {
 
   it('an edit after the preview drops it (no save from a stale preview); credentials typed first are kept', async () => {
     await mount(); await fillStep1(); await testOk()
-    const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     await click('run'); expect(q('step-3').textContent).toContain('已完成')
     await choose('map-target-0', '')
     expect(absent('result')).toBe(true)
@@ -565,7 +606,6 @@ describe('宜搭表单配置 — four operator steps', () => {
   ] as const)('changing %s cannot save field IDs from the previous form', async (input, value, target) => {
     const newFields = yidaFields.map(field => ({ ...field, fieldId: `${field.fieldId}_new` }))
     await mount(); await fillStep1(); await testOk()
-    await type('map-options-8', 'normal\nrush')
     await click('run'); await type('review', 'SYN-REVIEW')
     await type(input, value)
     await click('run'); await click('save-submit')
@@ -585,7 +625,6 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q<HTMLButtonElement>('connection-test').disabled).toBe(false)
     await testOk(newFields)
     expect(sentBody(2).form).toEqual({ ...target, systemToken, userId: secrets.userId })
-    await type('map-options-8', 'normal\nrush')
     await click('run')
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await click('save-submit')
     expect(sentBody(3).draft.config).toMatchObject({
@@ -599,7 +638,6 @@ describe('宜搭表单配置 — four operator steps', () => {
     ['systemToken', 'SYN-SYSTEM-TOKEN-2'],
   ] as const)('changing %s requires a successful read and a fresh preview before saving', async (input, value) => {
     await mount(); await fillStep1(); await testOk()
-    await type('map-options-8', 'normal\nrush')
     await click('run'); await type('review', 'SYN-REVIEW')
     expect(q('step-1').textContent).toContain('已完成')
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
@@ -721,7 +759,6 @@ describe('宜搭表单配置 — four operator steps', () => {
   it('a lost save reply is never re-POSTed: the page re-reads the status until it is known', async () => {
     vi.useFakeTimers()
     await mount(); await fillStep1(); await testOk()
-    const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
     await click('run'); await type('review', 'SYN-REVIEW')
     fetchSpy.mockRejectedValueOnce(new TypeError('synthetic network loss'))
     fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
@@ -996,7 +1033,6 @@ describe('宜搭表单配置 — four operator steps', () => {
     await type('form-uuid', 'FORM-SYN-02')
     fetchSpy.mockResolvedValueOnce(json({ ...probeView('ok', { outcome: 'ok', fields: yidaFields }), mode: 'saved' }))
     await click('connection-test')
-    await type('map-options-8', 'normal\nrush')
     await click('run')
     await type('review', 'SYN-REVIEW')
     expect(absent('save-blocked')).toBe(true)
@@ -1045,7 +1081,6 @@ describe('宜搭表单配置 — four operator steps', () => {
     await choose('map-target-7', 'numberField_qtyB')
     expect(q('map-name-7').textContent).toContain('numberField_qtyB')
     expect(q('map-flag-7-same-title').textContent).toContain('numberField_qtyA')
-    await type('map-options-8', 'normal\nrush')
     await click('run')
     // The first row as YiDa receives it, under each field's YiDa title, keyed by ID.
     expect(q('preview-sample').textContent).toContain('写进宜搭的样子')
@@ -1097,7 +1132,6 @@ describe('宜搭表单配置 — key-field confirmation (issue #7092 review)', (
     for (const [key, value] of Object.entries(secrets)) await type(key, value)
     fetchSpy.mockResolvedValueOnce(json(probeView('ok', { outcome: 'ok', fields })))
     q<HTMLButtonElement>('connection-test').click(); await flush()
-    await type('map-options-8', 'normal\nrush')
     q<HTMLButtonElement>('run').click(); await flush()
     await type('review', 'SYN-REVIEW')
   }

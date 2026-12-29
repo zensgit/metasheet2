@@ -54,6 +54,47 @@ function adapterWithFakePool(fp: ReturnType<typeof fakePgPool>): PostgresAdapter
   return adapter
 }
 
+describe('PostgresAdapter - transaction cleanup', () => {
+  for (const rollbackFails of [false, true]) {
+    it.each(['BEGIN', 'callback', 'COMMIT', 'explicit rollback'])(
+      `releases once after %s (rollback rejected: ${rollbackFails})`,
+      async (stage) => {
+        const original = new Error('transaction failed')
+        const timeout = new Error('rollback timeout')
+        const events: unknown[] = []
+        const client = {
+          async query(sql: string) {
+            events.push(sql)
+            if (sql === stage) throw original
+            if (sql === 'ROLLBACK' && rollbackFails) throw timeout
+          },
+          release(...args: boolean[]) { events.push(['release', ...args]) },
+        }
+        const fp = fakePgPool()
+        Object.assign(fp.pool, { connect: async () => client })
+        const adapter = adapterWithFakePool(fp)
+
+        const run = async () => {
+          const transaction = await adapter.beginTransaction()
+          if (stage === 'explicit rollback') return adapter.rollback(transaction)
+          return adapter.inTransaction(transaction, async () => {
+            if (stage === 'callback') throw original
+          })
+        }
+        if (stage !== 'explicit rollback') await expect(run()).rejects.toBe(original)
+        else if (rollbackFails) await expect(run()).rejects.toBe(timeout)
+        else await expect(run()).resolves.toBeUndefined()
+        expect(events).toEqual([
+          'BEGIN',
+          ...(stage === 'COMMIT' ? ['COMMIT'] : []),
+          'ROLLBACK',
+          rollbackFails ? ['release', true] : ['release'],
+        ])
+      },
+    )
+  }
+})
+
 describe('PostgresAdapter - query result mapping', () => {
   it('passes params through and maps row metadata from pg fields', async () => {
     const fp = fakePgPool([{

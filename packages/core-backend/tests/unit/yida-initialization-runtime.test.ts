@@ -15,7 +15,7 @@ import * as encryptedSecrets from '../../src/security/encrypted-secrets'
 import * as requestContext from '../../src/context/request-context'
 import * as coreLogger from '../../src/core/logger'
 import { createYidaInitializationRuntime, getYidaSealMaterialIssues, YIDA_SHORT_SEAL_MATERIAL_WARNING, yidaInitializationErrorCode,
-  type YidaInitializationInput, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
+  type YidaInitializationInput, type YidaInitializationProducer, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { YidaSavedConnectionResolved } from '../../src/integration/yida-saved-connection-runtime'
 import { createInternalYidaSendExecutionAuthority } from '../../src/integration/yida-send-approval-service'
@@ -290,7 +290,8 @@ describe('#7251 compare a named connection against a selected approved target', 
   async function ready(initialized = true) {
     let multi: unknown = 'true', enabled: unknown = 'true'
     const resolve = vi.fn(async (_trx: Queryable, _tenant: string, _connection: string): Promise<YidaSavedConnectionResolved | null> => saved)
-    const verify = vi.fn(async (_trx: Queryable, _input: unknown) => true)
+    type Verify = NonNullable<YidaInitializationProducer['verifyTargetConnectionInTransaction']>
+    const verify = vi.fn(async (_trx: Queryable, _input: unknown): ReturnType<Verify> => true)
     const f = fixture({ createRuntime: deps => createYidaInitializationRuntime({ ...deps,
       readMultiTargetEnablement: () => multi, readSavedConnectionsEnablement: () => enabled, resolveSavedConnection: resolve,
     }) })
@@ -337,7 +338,7 @@ describe('#7251 compare a named connection against a selected approved target', 
     await rejected(f.runtime.verifyTargetConnection({ ...actor, tenantId: 'other' }, request()), 'DENIED')
     await rejected(f.runtime.verifyTargetConnection(actor, { ...request(), targetRef: rowKey }), 'CONFLICT')
     f.state.material!.generation = 2
-    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'UNAVAILABLE')
+    await rejected(f.runtime.verifyTargetConnection(actor, request()), 'TARGET_UNAVAILABLE')
     f.memberships = false
     await rejected(f.runtime.verifyTargetConnection(actor, request()), 'DENIED')
     expect(resolve).not.toHaveBeenCalled()
@@ -354,6 +355,16 @@ describe('#7251 compare a named connection against a selected approved target', 
       await rejected(f.runtime.verifyTargetConnection(actor, request()), code)
     }
     expect(verify).not.toHaveBeenCalled()
+    for (const difference of ['KEY_MISMATCH', 'ORGANIZATION_MISMATCH', 'CREDENTIAL_MISMATCH'] as const) {
+      verify.mockResolvedValueOnce(difference)
+      expect(await f.runtime.verifyTargetConnection(actor, request())).toEqual({
+        connectionVersion: saved.version, credentialGeneration: 1, difference,
+      })
+    }
+    for (const code of ['APP_MISMATCH', 'INPUT', 'TARGET_UNAVAILABLE'] as const) {
+      verify.mockResolvedValueOnce(code)
+      await rejected(f.runtime.verifyTargetConnection(actor, request()), code)
+    }
     verify.mockResolvedValueOnce(false)
     await rejected(f.runtime.verifyTargetConnection(actor, request()), 'CONFLICT')
     verify.mockResolvedValueOnce({ matched: true, material: saved.material } as never)

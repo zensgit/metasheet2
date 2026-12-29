@@ -192,14 +192,18 @@ describe('首张表启用后撤销已保存的连接', () => {
     expect(client.revokeConnection).not.toHaveBeenCalled()
   })
 
-  it('撤销后通知编辑器清空字段目录，不能再用这条连接保存配置', async () => {
+  it('已登记的表单在撤销后仍可保存原对应，改选另一连接时再清空目录', async () => {
     const { get, catalog } = await listed()
     get('reuse-read').click(); await flush()
     expect(catalog).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: connection.connectionId }))
     get('reuse-revoke').click(); await nextTick()
-    expect(get('reuse-revoke-panel').textContent).toContain('未保存的字段对应也会清空')
+    expect(get('reuse-revoke-panel').textContent).toContain('可恢复仍适用的对应和选项')
     expect(catalog).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: connection.connectionId }))
     get('reuse-revoke-confirm').click(); await flush()
+    expect(catalog).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: connection.connectionId }))
+    expect(get('reuse-select').value).toBe('')
+    const select = get('reuse-select')
+    select.value = other.connectionId; select.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
     expect(catalog).toHaveBeenLastCalledWith(null)
   })
 

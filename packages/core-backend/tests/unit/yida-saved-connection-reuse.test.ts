@@ -266,6 +266,40 @@ describe('connection test with a saved connection (mode saved)', () => {
     // Another form, or another form of another application, is not covered by that read.
     expect(f.runtime.hasVerifiedFormRead(actor, initializationInput('FORM-SYNTHETIC-03'))).toBe(false)
   })
+
+  it('expires settings evidence after 15 minutes, on connection replacement, on a newer read and on restart', async () => {
+    const proof = { commandId, connectionId, connectionVersion: 1, material: resolvedMaterial(), attestation: {},
+      draft: { config: { target: savedInput().form, fieldMap: [{ target: 'textField_proj02', type: 'string' }],
+        fieldCatalog: [{ id: 'textField_proj02', control: 'text' }] } } }
+    const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const { runtime } = await active({ seededInitialization: true })
+      const matches = () => runtime.hasVerifiedFormRead(actor, proof, true)
+      await runtime.test(actor, savedInput())
+      expect(matches()).toBe(true)
+      expect(runtime.hasVerifiedFormRead(actor, { ...proof, connectionId: commandId }, true)).toBe(false)
+      expect(runtime.hasVerifiedFormRead(actor, { ...proof, connectionVersion: 2 }, true)).toBe(false)
+      clock.mockReturnValue(now + 15 * 60_000)
+      expect(matches()).toBe(true)
+      clock.mockReturnValue(now + 15 * 60_000 + 1)
+      expect(matches()).toBe(false)
+      await runtime.test(actor, savedInput())
+      expect(matches()).toBe(true)
+      await rejected(runtime.test(actor, savedInput()), 'THROTTLED')
+      expect(matches()).toBe(true)
+      clock.mockReturnValue(Date.now() + YIDA_CONNECTION_TEST_COOLDOWN_MS)
+      await runtime.test(actor, savedInput({ form: { ...savedInput().form, formUuid: 'FORM-OTHER' } }))
+      expect(matches()).toBe(false)
+      clock.mockReturnValue(Date.now() + YIDA_CONNECTION_TEST_COOLDOWN_MS)
+      await runtime.test(actor, savedInput())
+      expect(matches()).toBe(true)
+      await runtime.stop()
+      const restarted = await active({ seededInitialization: true })
+      expect(restarted.runtime.hasVerifiedFormRead(actor, proof, true)).toBe(false)
+      await restarted.runtime.test(actor, savedInput())
+      expect(restarted.runtime.hasVerifiedFormRead(actor, proof, true)).toBe(true)
+    } finally { clock.mockRestore() }
+  })
 })
 
 describe('保存启用 with a saved connection (connectionId instead of material)', () => {

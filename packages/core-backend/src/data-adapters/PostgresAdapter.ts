@@ -1,6 +1,7 @@
 // Note: stream() uses batch fetch instead of true cursor-based streaming.
 // For large result sets requiring true streaming, consider pg-cursor or pg-query-stream.
 import type { Pool as PgPool, PoolClient, QueryResult as _PgQueryResult } from 'pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import type {
   QueryOptions,
   QueryResult,
@@ -599,7 +600,12 @@ export class PostgresAdapter extends BaseDataAdapter {
     }
 
     const client = await this.pool.connect()
-    await client.query('BEGIN')
+    try {
+      await client.query('BEGIN')
+    } catch (error) {
+      await this.rollback(client).catch(() => undefined)
+      throw error
+    }
     return client as unknown as Transaction
   }
 
@@ -607,29 +613,33 @@ export class PostgresAdapter extends BaseDataAdapter {
     const client = transaction as unknown as PoolClient
     try {
       await client.query('COMMIT')
-    } finally {
-      client.release()
+    } catch (error) {
+      await this.rollback(transaction).catch(() => undefined)
+      throw error
     }
+    client.release()
   }
 
   async rollback(transaction: Transaction): Promise<void> {
-    const client = transaction as unknown as PoolClient
+    const cleanup = pgClientCleanup(transaction as PoolClient)
     try {
-      await client.query('ROLLBACK')
+      await cleanup.rollback()
     } finally {
-      client.release()
+      cleanup.release()
     }
   }
 
   async inTransaction<R = unknown>(transaction: Transaction, callback: () => Promise<R>): Promise<R> {
+    let result: R
     try {
-      const result = await callback()
-      await this.commit(transaction)
-      return result
+      result = await callback()
     } catch (error) {
-      await this.rollback(transaction)
+      await this.rollback(transaction).catch(() => undefined)
       throw error
     }
+    // commit owns the final release, including rollback after a failed COMMIT.
+    await this.commit(transaction)
+    return result
   }
 
   async *stream<T = Record<string, DbValue>>(

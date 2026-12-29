@@ -166,6 +166,9 @@ function build(options, internals = {}) {
         || material.userId !== effectiveYidaExecutionIdentity(approved)) fail('CONFLICT')
       assertYidaReconcileLayout({ keyDefinition: approved.envelope.keyDefinition, expectedKeyTargets: request.expectedKeyTargets,
         projectKeyTarget: request.projectKeyTarget })
+      // The remote TextField filter may miss unlisted choices. Other keys are compared locally.
+      if (approved.checked.compiled.source.config.fieldCatalog.some(field =>
+        field.id === request.projectKeyTarget && field.selection?.mode === 'raw')) fail('CONFLICT')
       // Decision R4: with project sheets ON, only a registered, active project may be reconciled.
       if (literalTrue(readProjectSheets)) {
         const registered = await trx.selectOne(PROJECT_TARGET, { tenant_id: context.tenantId, project_no: request.projectNo })

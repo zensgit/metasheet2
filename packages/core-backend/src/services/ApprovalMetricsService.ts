@@ -10,6 +10,7 @@
  */
 
 import { pool } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { Logger } from '../core/logger'
 import {
   getWorkdayCalendarRegistry,
@@ -1019,6 +1020,7 @@ async function defaultQuery<T = unknown>(sql: string, params: unknown[] = []): P
 async function defaultTransaction<T>(fn: (query: Query) => Promise<T>): Promise<T> {
   if (!pool) throw new Error('Database not available')
   const client = await pool.connect()
+  const cleanup = pgClientCleanup(client)
   const txQuery: Query = async <R = unknown>(sqlText: string, params: unknown[] = []) => {
     const result = await client.query<R>(sqlText, params)
     return { rows: result.rows, rowCount: result.rowCount }
@@ -1029,14 +1031,10 @@ async function defaultTransaction<T>(fn: (query: Query) => Promise<T>): Promise<
     await client.query('COMMIT')
     return result
   } catch (error) {
-    try {
-      await client.query('ROLLBACK')
-    } catch {
-      // Preserve the original metrics failure; rollback failures are secondary.
-    }
+    await cleanup.rollbackAfterError()
     throw error
   } finally {
-    client.release()
+    cleanup.release()
   }
 }
 

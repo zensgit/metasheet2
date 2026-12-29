@@ -24,6 +24,10 @@ const MAX_SLOT = 16
 const TARGET_REF = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const ERROR_CODES = new Set(['INPUT', 'UNAVAILABLE', 'NOT_FOUND', 'CONFLICT'])
 const ownErrors = new WeakMap()
+// Only the settings verifier needs to distinguish failure to open the already
+// scoped, locked material. The public error stays the same, with no extra fields.
+const unreadableMaterial = new WeakSet()
+export function isYidaTargetMaterialUnavailable(error) { return unreadableMaterial.has(error) }
 const { stableCanonicalStringify, deepCloneFrozenCanonical } = canonical
 
 export class YidaApprovedTargetError extends Error {
@@ -313,7 +317,11 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
       // material. Neither can produce a binding for use or replacement.
       const invalidated = inspectOnly && (row.credential_generation !== 1 || locked.status !== 'current')
       const head = invalidated ? null : await readChain(trx, row, envelope, locked)
-      const opened = inspectOnly && !head ? null : await openLockedMaterial(trx, locked)
+      const opened = inspectOnly && !head ? null : await openLockedMaterial(trx, locked).catch(() => {
+        const failure = new YidaApprovedTargetError('UNAVAILABLE')
+        unreadableMaterial.add(failure)
+        throw failure
+      })
       if (head && head.executionIdentity !== opened.executionIdentity) fail('UNAVAILABLE')
       const checked = await replay(trx, { operationId: row.operation_id })
       if (checked.operation.plan_digest !== row.plan_digest || checked.target.target_ref !== row.draft_target_ref
@@ -324,7 +332,10 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
       const approved = { target, envelope, current: opened.current, checked,
         ...(head ? { reanchor: { commandId: head.commandId, executionIdentity: head.executionIdentity } } : {}) }
       return { approved, opened, previousEvidence: head?.evidence ?? row.evidence_encrypted }
-    } catch (error) { fail(ownErrors.get(error) || 'UNAVAILABLE') }
+    } catch (error) {
+      if (unreadableMaterial.has(error)) throw error
+      fail(ownErrors.get(error) || 'UNAVAILABLE')
+    }
   }
   async function inspect(input = {}) {
     record(input, [])

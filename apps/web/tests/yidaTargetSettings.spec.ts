@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createYidaOwnerClient } from '../src/services/integration/yidaOwner'
-import { autoMatchYidaRows, buildTargetMapping, droppedYidaRows, inferYidaSource, registrationRows, sourceColumnType,
+import { autoMatchYidaRows, buildTargetMapping, changedYidaFields, droppedYidaRows, inferYidaSource, registrationRows, sourceColumnType,
   targetMappingRows, yidaSettingReason } from '../src/services/integration/yidaTargetSettings'
 import { buildYidaStaticPlan, parseYidaStaticRows } from '../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { catalog, connection, draft, fields, id, list, observation, ok, preview, setting, settingsList, submitted, token } from './fixtures/yidaTargetSettings'
@@ -146,6 +146,64 @@ describe('#7251 sheet mappings', () => {
     expect(targetMappingRows(form, fields, false, undefined, []).filter(row => row.fieldId)).toHaveLength(5)
   })
 
+  it('ignores optional unmapped changes and ordering but reports a newly required or renamed mapping', () => {
+    const before = catalog(2), after = catalog(2)
+    Object.assign(before.fields[0], { componentName: 'SelectField', options: ['甲', '乙'] })
+    Object.assign(after.fields[0], { componentName: 'SelectField', options: ['乙', '甲'] })
+    const draft = targetMappingRows(before, fields, false)
+    draft[4].fieldId = ''
+    after.fields.pop()
+    const newlyAdded = { fieldId: 'new', label: '备注', componentName: 'TextField', parentId: null }
+    after.fields.push(newlyAdded)
+    after.fields.reverse()
+    expect(changedYidaFields(before, after, draft)).toEqual([])
+    Object.assign(newlyAdded, { required: true })
+    after.fields[1].label = '新规格'
+    const names = changedYidaFields(before, after, draft).join('')
+    expect(names).toContain('备注')
+    expect(names).toContain('新规格')
+  })
+
+  it('does not restore an incompatible mapping when reopening a setting saved after field changes', () => {
+    const changed = catalog(2)
+    changed.fields[0].componentName = 'NumberField'
+    const saved = setting(2, { enabled: false, closedReason: 'FORM_READ_REQUIRED' })
+    const rows = targetMappingRows(changed, fields, false, saved)
+    expect(rows[0]).toMatchObject({ target: 'component0', control: 'number', fieldId: '' })
+    expect(rows[1]).toMatchObject({ target: 'component1', fieldId: fields[1].id })
+  })
+
+  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('defaults a new %s to raw even without a list', componentName => {
+    const form = catalog(2)
+    form.fields[0].componentName = componentName
+    const rows = targetMappingRows(form, [], false)
+    expect(autoMatchYidaRows(rows, fields, false)).toBe(5)
+    expect(rows[0].selection).toEqual({ mode: 'raw' })
+    const { config } = buildTargetMapping(form, rows, fields, false)
+    expect(config.fieldCatalog[0]).toEqual({ id: 'component0', control: rows[0].control, required: false, selection: { mode: 'raw' } })
+    const sample = JSON.parse(registrationRows(config, id(1)))
+    const value = '合成甲,合成乙'
+    sample[0][rows[0].source] = value
+    const payload = buildYidaStaticPlan({ config, rows: sample }).rows[0].payload
+    expect(payload?.component0).toEqual(['MultiSelectField', 'CheckboxField'].includes(componentName) ? [value] : value)
+    const again = catalog(2)
+    Object.assign(again.fields[0], { componentName, options: ['合成丙'] })
+    expect(changedYidaFields(form, again, rows)).toEqual([])
+    const restored = targetMappingRows(again, fields, false, setting(2, { config }))
+    expect(buildTargetMapping(again, restored, fields, false).config).toEqual(config)
+    const refreshed = targetMappingRows(again, fields, false, undefined, rows)
+    expect(refreshed[0]).toMatchObject({ selection: { mode: 'raw' }, optionsText: '合成丙' })
+    refreshed[0].optionsText = '合成手填'
+    const next = catalog(2)
+    Object.assign(next.fields[0], { componentName, options: ['合成丁'] })
+    expect(targetMappingRows(next, fields, false, undefined, refreshed)[0].optionsText).toBe('合成手填')
+    expect(droppedYidaRows(rows, rows.slice(1))).toEqual([rows[0].label])
+    delete rows[0].selection
+    expect(changedYidaFields(form, again, rows)).toEqual(['「项目号」选项已变'])
+    again.fields[0].componentName = 'TextField'
+    expect(changedYidaFields(form, again, restored)).toEqual(['「项目号」类型已变'])
+  })
+
   it('fills a new choice field from the form, and never replaces a saved or typed list', () => {
     const read = (options?: string[]) => {
       const form = catalog(2)
@@ -154,9 +212,13 @@ describe('#7251 sheet mappings', () => {
     }
     const fresh = targetMappingRows(read(['甲', '乙']), fields, false)
     expect(fresh[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '乙'] })
+    delete fresh[0].selection
     const saved = setting(2, buildTargetMapping(read(['甲', '乙']), fresh, fields, false))
     expect(saved.config.fieldCatalog[0]).toEqual({ id: 'component0', control: 'select', required: false, options: ['甲', '乙'] })
-    expect(targetMappingRows(read(['甲', '丙']), fields, false, saved)[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '丙'] })
+    const restored = targetMappingRows(read(['甲', '丙']), fields, false, saved)
+    expect(restored[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '丙'] })
+    expect(restored[0].selection).toBeUndefined()
+    expect(buildTargetMapping(read(['甲', '丙']), restored, fields, false).config).toEqual(saved.config)
     fresh[0].optionsText = '甲\n丁'
     expect(targetMappingRows(read(['甲', '丙']), fields, false, undefined, fresh)[0]).toMatchObject({ optionsText: '甲\n丁', formOptions: ['甲', '丙'] })
     // The next read could not tell: the text stays, and no earlier list is compared with it.
@@ -196,9 +258,10 @@ describe('#7251 sheet mappings', () => {
     rows[0].fieldId = fields[0].id
     rows[0].source = inferYidaSource(rows[0], fields)
     expect(rows[0].source).toBe('projectNo')
-    rows[0].optionsText = 'SYN-01\n设备乙'
     const multi = ['MultiSelectField', 'CheckboxField'].includes(componentName)
     const reason = '「设备编号」身份字段必须原样发送，不能改成其他选项，也不能用多选。'
+    expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(multi ? reason : '项目号用于查找宜搭已有记录')
+    rows[0].optionsText = 'SYN-01\n设备乙'
     const same = { mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['SYN-01'] }] }
     for (const selection of [{ mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['设备乙'] }] },
       { mode: 'map' as const, entries: [...same.entries, { from: 'SYN-02', values: ['设备乙'] }] },
@@ -231,6 +294,28 @@ describe('#7251 sheet mappings', () => {
     delete rows[0].selection
     expect(buildTargetMapping(form, rows, fields, true).config.fieldCatalog[0]).toEqual({ id: 'component0', control: data.config.fieldCatalog[0].control,
       required: data.config.fieldCatalog[0].required, options: ['SYN-01', '设备乙'] })
+  })
+
+  it('starts the project number of the product form with option matching, never with a rule it would refuse', () => {
+    const form = catalog(1)
+    Object.assign(form.fields[0], { componentName: 'SelectField', options: ['SYN-01'] })
+    const rows = targetMappingRows(form, fields, true)
+    expect(rows[0]).toMatchObject({ source: 'projectNo', optionsText: 'SYN-01' })
+    expect(rows[0].selection).toBeUndefined()
+    expect(buildTargetMapping(form, rows, fields, true).config.fieldCatalog[0]).toMatchObject({ options: ['SYN-01'] })
+    const managed = targetMappingRows(Object.assign(form, { formUuid: 'FORM-2' }), fields, false)
+    expect(managed[0].selection).toEqual({ mode: 'raw' })
+  })
+
+  it('allows a raw scalar on a non-query identity field but never a list', () => {
+    const form = catalog(1)
+    form.fields[1].componentName = 'SelectField'
+    const rows = targetMappingRows(form, fields, true)
+    const { config } = buildTargetMapping(form, rows, fields, true)
+    expect(config.fieldCatalog[1].selection).toEqual({ mode: 'raw' })
+    expect(config.businessKey).toContain('componentCode')
+    form.fields[1].componentName = 'MultiSelectField'
+    expect(() => buildTargetMapping(form, targetMappingRows(form, fields, true), fields, true)).toThrow('不能用多选')
   })
 
   it('a managed target has no identity field of its own: the same columns take a changed option, a fixed one or a list', () => {
@@ -391,9 +476,38 @@ describe('#7251 owner settings client', () => {
     expect(JSON.parse(fetchSpy.mock.calls[1][1].body)).toEqual({ sheetId: 'sheet1', withColumns: true })
     expect(JSON.parse(fetchSpy.mock.calls[2][1].body)).toEqual(query)
   })
+  it('accepts a disabled save only with a known reason, and the credential notice only in a save receipt', async () => {
+    const initial = setting(2)
+    const { version: _version, ...definition } = initial
+    const body = { ...definition, expectedVersion: 0, confirmRequired: true as const }
+    const closed = { ...initial, enabled: false, closedReason: 'FORM_READ_REQUIRED' }
+    const warning = { ...initial, notice: 'CREDENTIAL_MISMATCH' }
+    fetchSpy.mockResolvedValueOnce(ok(closed)).mockResolvedValueOnce(ok(settingsList([closed]))).mockResolvedValueOnce(ok(warning))
+    expect(await client.saveSetting({ ...body, reread: 'failed' })).toEqual(closed)
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toEqual({ ...body, reread: 'failed' })
+    expect((await client.listSettings('sheet1')).settings).toEqual([closed])
+    expect(await client.saveSetting(body)).toEqual(warning)
+    for (const receipt of [{ ...initial, enabled: false }, { ...closed, enabled: true }, { ...closed, closedReason: 'unknown' },
+      { ...initial, notice: 'unknown' }, { ...closed, notice: 'CREDENTIAL_MISMATCH' }, { ...closed, version: 2 }]) {
+      fetchSpy.mockResolvedValueOnce(ok(receipt))
+      await expect(client.saveSetting(body)).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    for (const entry of [warning, { ...closed, enabled: true }, { ...closed, closedReason: 'unknown' }]) {
+      fetchSpy.mockResolvedValueOnce(ok(settingsList([entry])))
+      await expect(client.listSettings('sheet1')).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    for (const reread of ['failed', 'changed'] as const) {
+      fetchSpy.mockResolvedValueOnce(ok(initial))
+      await expect(client.saveSetting({ ...body, reread })).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    fetchSpy.mockResolvedValueOnce(ok({ ...closed, version: 2 }))
+    await expect(client.setSettingState({ sheetId: initial.sheetId, targetRef: initial.targetRef, expectedVersion: 1, enabled: true }))
+      .rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+  })
   it('refuses stale, mixed or unconfirmed settings and malformed draft matches', async () => {
     const { version: _version, ...base } = setting(2)
-    for (const extra of [{ confirmRequired: false }, { material: {} }, { columns: [] }]) {
+    for (const extra of [{ confirmRequired: false }, { material: {} }, { columns: [] }, { reread: 'unknown' },
+      { closedReason: 'KEY_MISMATCH' }, { notice: 'CREDENTIAL_MISMATCH' }]) {
       expect(() => client.saveSetting({ ...base, expectedVersion: 0, confirmRequired: true, ...extra } as never)).toThrow('YIDA_OWNER_INPUT_INVALID')
     }
     expect(fetchSpy).not.toHaveBeenCalled()

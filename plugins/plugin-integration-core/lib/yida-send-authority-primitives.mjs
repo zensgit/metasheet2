@@ -7,6 +7,7 @@ import delivery from './yida-delivery-store.cjs'
 import executionDigest from './yida-execution-digest.cjs'
 import sendBudgetModule from './yida-send-budget.cjs'
 import { createInternalYidaApprovedTargetTransactionReader, effectiveYidaExecutionIdentity } from './yida-approved-target-store.mjs'
+import { yidaRawProjectConflict } from './yida-draft-compiler.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import { compileYidaSendDraft, yidaDraftPlanErrorKind } from './yida-draft-plan.mjs'
 import { buildYidaStaticPlan, parseYidaStaticRows, yidaGeneratedLayout, yidaTransformSourceColumns,
@@ -128,7 +129,7 @@ function reconstructRows(compiled) {
   // Allocation is already performed by the real full draft compiler. Recover
   // source field names from its executed payloads, never rowsText[ordinal] and
   // never a second implementation of equal_integer/equal_decimal_exact.
-  // #7366: a selection or a multi-choice field sends another value than its column held (a mapped
+  // #7366: a selection or a multi-choice field can send another value than its column held (a mapped
   // option, a list), so such a payload cannot be read back as its row: planned again it finds no
   // option for the mapped value, and a list is not a row value at all. The rows of a config with one
   // are therefore taken from the persisted source, as for v3, and projected onto the columns the
@@ -251,6 +252,7 @@ function createPrimitives(options) {
         || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
+      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
       return await writeDraft(db, compiled.source)
     } catch (error) { closed(error) }
   }
@@ -270,6 +272,7 @@ function createPrimitives(options) {
         || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
+      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
       const member = selected.members.find(row => row.row_key === requested.rowKey)
       if (!member) fail('NOT_FOUND')
       const { sourceRows, verified } = reconstructRows(compiled)
@@ -391,6 +394,7 @@ function createPrimitives(options) {
         || approved.target.key_definition_digest !== compiled.keyDefinitionDigest
         || !same(approved.envelope.locator, compiled.locator)
         || !same(approved.envelope.keyDefinition, compiled.keyDefinition)) fail('CONFLICT')
+      if (yidaRawProjectConflict(approved.checked.compiled.source, compiled.source.config.fieldCatalog)) fail('CONFLICT')
       const target = approved.target.target_ref
       const existing = await db.selectOne(GENERATED_LAYOUT, { target_ref: target })
       if (!existing) return layoutAdmissible(false)

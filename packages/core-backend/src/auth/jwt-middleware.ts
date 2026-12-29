@@ -6,6 +6,7 @@ import { apiPathEquals, isGateException } from './api-path-policy'
 import { authService } from './AuthService'
 import { isSessionOrgId, namedOrgId } from '../org/org-membership-at-home'
 import { pool } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { validateStrictSession } from '../rbac/strict-principal'
 import { strictSelectorMismatch, strictSessionOrgIdOf } from './strict-dingtalk-entry'
 import { markPublicFormSession, markSessionJwtRequest } from './session-request-mark'
@@ -256,6 +257,7 @@ export async function readOnlyAuthorizationJwtAuth(req: Request, res: Response, 
   if (!userId || !pool) return res.status(503).json({ ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } })
   try {
     const client = await pool.connect()
+    const cleanup = pgClientCleanup(client)
     try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
       await client.query("SET LOCAL statement_timeout = '2000ms'")
@@ -263,10 +265,10 @@ export async function readOnlyAuthorizationJwtAuth(req: Request, res: Response, 
       await client.query('COMMIT')
       if (!valid) return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Invalid token' } })
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined)
+      await cleanup.rollbackAfterError()
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
   } catch {
     return res.status(503).json({ ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } })

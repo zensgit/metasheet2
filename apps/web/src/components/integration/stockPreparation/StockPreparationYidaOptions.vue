@@ -2,7 +2,7 @@
   <fieldset class="yo" :disabled="disabled" :data-testid="'sp-choice-' + row.target">
     <legend>宜搭选项</legend>
     <div class="yo__setup">
-      <label class="yo__field">
+      <label v-if="mode !== 'raw'" class="yo__field">
         表单中的选项值（每行一个）
         <textarea
           ref="optionsBox" v-model="optionsText" rows="2" :aria-label="row.label + ' 可选值'"
@@ -11,13 +11,14 @@
       <label class="yo__field">
         取值方式
         <select v-model="mode" :data-testid="'sp-choice-mode-' + row.target">
+          <option value="raw">原样写入</option>
           <option value="original">按原值匹配</option>
           <option value="fixed">固定选项</option>
           <option value="map">自定义对应</option>
         </select>
       </label>
     </div>
-    <div v-if="row.formOptions" class="yo__form" :data-testid="'sp-choice-form-' + row.target">
+    <div v-if="mode !== 'raw' && row.formOptions" class="yo__form" :data-testid="'sp-choice-form-' + row.target">
       <template v-if="difference">
         <p class="yo__warning">上面的选项与从宜搭表单读取的不一致，系统没有改动上面的内容。</p>
         <p v-if="difference.added.length">表单里有、上面没有：{{ difference.added.join('、') }}</p>
@@ -28,14 +29,15 @@
       <p v-else>选项已从宜搭表单读取，共 {{ row.formOptions.length }} 个，与上面一致。</p>
       <p>保存后系统不会再自动核对。宜搭表单改了选项时，请重新读取表单字段。</p>
     </div>
-    <template v-else>
+    <template v-else-if="mode !== 'raw'">
       <p v-if="projectCode">请填写宜搭表单中实际可选的编号，每行一个，不要填写「设备编号」或「项目号」这样的字段名。</p>
       <p v-else>请填写宜搭表单里可选的文字，不要填写字段名。</p>
       <p>系统不会与宜搭核对这些选项，请从宜搭表单的选项设置中原样复制。</p>
     </template>
-    <p v-if="mode === 'original'">按「{{ sourceLabel }}」的值匹配宜搭选项。</p>
+    <p v-if="mode === 'raw' && !issue">直接写入「{{ sourceLabel }}」的内容，不检查是否在宜搭选项中。</p>
+    <p v-else-if="mode === 'original'">按「{{ sourceLabel }}」的值匹配宜搭选项。</p>
     <p v-else-if="mode === 'fixed'">「{{ sourceLabel }}」有值时，统一选用下列选项。</p>
-    <p v-else>为「{{ sourceLabel }}」中的每个来源值选择对应的宜搭选项。未配置对应的值将阻断推送。</p>
+    <p v-else-if="mode === 'map'">为「{{ sourceLabel }}」中的每个来源值选择对应的宜搭选项。未配置对应的值将阻断推送。</p>
     <div v-if="groups.length" class="yo__groups">
       <div v-for="(group, index) in groups" :key="index" class="yo__group">
         <div v-if="row.selection?.mode === 'map'" class="yo__source">
@@ -67,7 +69,7 @@
     </div>
     <button v-if="mode === 'map'" type="button" :data-testid="'sp-choice-add-' + row.target" :disabled="groups.length >= 64" @click="addEntry">＋ 添加来源值</button>
     <p v-if="issue" class="yo__warning">{{ issue }}</p>
-    <details class="yo__try">
+    <details v-if="mode !== 'raw'" class="yo__try">
       <summary>本地试算</summary>
       <label class="yo__field">
         测试来源值（可选）
@@ -82,6 +84,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { resolveYidaSelection } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
+import { rawYidaChoiceIssue } from '../../../services/integration/yidaSetupMapping'
 import { isYidaChoice, yidaChoiceIssue, yidaOptionDifference, yidaTargetOptions, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
 const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string; identity?: boolean }>()
@@ -105,10 +108,11 @@ function setSelection(selection: YidaSheetMapping['selection']) {
 const sample = ref('')
 watch(() => [props.row, props.row.fieldId, props.row.control], () => { sample.value = '' })
 
-const mode = computed<'original' | 'fixed' | 'map'>({
+const mode = computed<'raw' | 'original' | 'fixed' | 'map'>({
   get: () => props.row.selection?.mode ?? 'original',
   set(value) {
-    if (value === 'fixed') setSelection({ mode: 'fixed', values: [] })
+    if (value === 'raw') setSelection({ mode: 'raw' })
+    else if (value === 'fixed') setSelection({ mode: 'fixed', values: [] })
     else if (value === 'map') setSelection({ mode: 'map', entries: [{ from: '', values: [] }] })
     else setSelection(undefined)
   },
@@ -126,7 +130,7 @@ const multiple = computed(() => props.row.control === 'checkbox' || props.row.co
 const groups = computed(() => {
   const selection = props.row.selection
   if (selection?.mode === 'fixed') return [selection]
-  return selection?.entries ?? []
+  return selection?.mode === 'map' ? selection.entries : []
 })
 function addEntry() {
   const rule = props.row.selection
@@ -155,12 +159,13 @@ function toggleValue(index: number, option: string, event: Event) {
 }
 const result = computed(() => {
   const { row } = props
-  if (issue.value || !isYidaChoice(row.control)) return '请先补全选项配置，再试算。'
+  if (issue.value || row.selection?.mode === 'raw' || !isYidaChoice(row.control)) return '请先补全选项配置，再试算。'
   const resolved = resolveYidaSelection({
     id: row.target, control: row.control, options: options.value, required: row.yidaRequired,
     ...(row.selection ? { selection: row.selection } : {}),
   }, sample.value)
   if (resolved === undefined) return '没有匹配的宜搭选项，此值将阻断推送。'
+    + (rawYidaChoiceIssue(row, !!props.identity) ? '' : '可改用「原样写入」。')
   return '匹配结果：' + (Array.isArray(resolved) ? resolved.join('、') : resolved)
 })
 </script>

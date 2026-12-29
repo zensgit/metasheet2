@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { failingPgTransaction } from '../utils/pg-rollback'
 import { Logger } from '../../src/core/logger'
 import { getWorkdayCalendarRegistry } from '../../src/core/workday-calendar-port'
 import { ApprovalMetricsService, type Query, type TransactionRunner } from '../../src/services/ApprovalMetricsService'
+
+const pool = vi.hoisted(() => ({ connect: vi.fn() }))
+vi.mock('../../src/db/pg', () => ({ pool }))
 
 /**
  * Unit coverage for ApprovalMetricsService — uses an injected mock `Query`
@@ -24,6 +28,15 @@ describe('ApprovalMetricsService', () => {
   beforeEach(() => {
     queryMock = vi.fn()
     service = new ApprovalMetricsService(queryMock as unknown as Query)
+  })
+
+  it.each([false, true])('preserves the default transaction failure (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    pool.connect.mockResolvedValueOnce(tx.client)
+    await expect(new ApprovalMetricsService().recordNodeActivation({
+      instanceId: 'apr-1', nodeKey: 'review', activatedAt: new Date(),
+    })).rejects.toBe(tx.original)
+    tx.expectCleanup()
   })
 
   describe('recordInstanceStart', () => {

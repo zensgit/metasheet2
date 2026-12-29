@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
-import { buildYidaStaticPlan, parseYidaStaticRows, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
+import { buildYidaStaticPlan, parseYidaStaticRows, RAW_KEY_SOURCES, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
   YIDA_SOURCE_IDENTITY_ALGORITHM, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError } from './stock-preparation-yida-allocation.mjs'
 
@@ -39,7 +39,7 @@ const MAX_KEY_VALUE_LENGTH = 4096
 //                              whose source column the binding maps to keyFieldId): a column that merely holds the key's
 //                              value today may hold another value tomorrow (external review 2026-11-08, hardening).
 //   SOURCE_OPTION_UNMAPPED   - (#7366 follow-up) the ONLY row issues of the plan are FIELD_OPTION_INVALID: a cell whose value
-//                              has no option in its choice field (no map entry, not one of the options). The send entry
+//                              has no matching option or fails the raw choice text limits. The send entry
 //                              only; every other entry, and any mix with another issue, keeps PLAN. Like the others it
 //                              carries no field, row or cell value.
 //   SOURCE_REQUIRED_EMPTY    - the same for FIELD_REQUIRED, or KEY_MISSING of required key columns only, alone or together
@@ -297,6 +297,15 @@ function targetDefinition(config) {
   return { locator, locatorDigest, keyDefinition, keyDefinitionDigest: hashCanonical(keyDefinition) }
 }
 
+// The key digest binds target IDs, not source aliases. Renaming or swapping two sources
+// must not turn the registered project search field into a raw choice.
+export function yidaRawProjectConflict({ config, allocation }, fields = []) {
+  return config.version === 2 && config.fieldMap.some(entry =>
+    (!RAW_KEY_SOURCES.has(entry.source) || entry.source === allocation.projectField)
+    && config.businessKey.includes(entry.source)
+    && fields.some(field => field.id === entry.target && field.selection?.mode === 'raw'))
+}
+
 // Private save-time check. A mapping has no row data, so it cannot create a draft.
 export function compileYidaTargetDefinition(input) {
   try {
@@ -304,7 +313,8 @@ export function compileYidaTargetDefinition(input) {
     const checked = validateYidaStaticConfig(deepCloneFrozenCanonical(input))
     if (!checked.valid || checked.normalized.version !== 2 || checked.normalized.intent !== 'create') fail('CONFIG')
     const { locatorDigest, keyDefinitionDigest } = targetDefinition(checked.normalized)
-    return Object.freeze({ locatorDigest, keyDefinitionDigest })
+    const rawFields = checked.normalized.fieldCatalog.filter(field => field.selection?.mode === 'raw')
+    return Object.freeze({ locatorDigest, keyDefinitionDigest, ...(rawFields.length ? { rawFields } : {}) })
   } catch (error) { throw new YidaDraftPlanError(ownErrors.get(error) || 'INPUT') }
 }
 

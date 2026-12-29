@@ -712,8 +712,10 @@
 //     message, which could carry a value.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useWorkbenchDraft } from './workbenchDrafts'
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import {
   STOCK_PREPARATION_DECISION_STATUSES,
@@ -1436,13 +1438,14 @@ function recordError(error: unknown, about: string | null): void {
   }
 }
 
-async function run(task: () => Promise<void>): Promise<void> {
+async function run(task: () => Promise<void>, isCurrent: () => boolean = () => true): Promise<void> {
   const about = projectNo.value.trim()
   busy.value = true
   failure.value = null
   try {
     await task()
   } catch (error) {
+    if (!isCurrent()) return
     recordError(error, about)
   } finally {
     busy.value = false
@@ -1591,11 +1594,21 @@ async function exportMaterials(): Promise<void> {
   if (!projectNo.value) return
   exportEmptyNotice.value = false
   const requested = projectNo.value.trim()
+  const exportSignature = () => {
+    const browserScope = readStockPrepBrowserScope()
+    if (browserScope === null) return null
+    return JSON.stringify([readAuthSessionSignature(), browserScope, props.scope])
+  }
+  const requestedSession = exportSignature()
+  const sameSession = () => requestedSession !== null && exportSignature() === requestedSession
   await run(async () => {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo: projectNo.value })
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo: projectNo.value }, () => {
+      if (!sameSession()) throw new Error('session changed')
+    })
+    if (!sameSession()) return
     triggerExportDownload(result.blob, result.filename)
     exportEmptyNotice.value = result.activeRowCount === 0 && requested === projectNo.value.trim()
-  })
+  }, sameSession)
 }
 
 /**

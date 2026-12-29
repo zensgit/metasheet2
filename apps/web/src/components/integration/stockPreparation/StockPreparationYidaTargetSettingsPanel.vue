@@ -1,10 +1,11 @@
 <!-- Configuration of one sheet's YiDa targets, shared by the sheet dialog and the project page. It can never send:
      a host that offers sending puts its own checkbox into #pick. No root element, see stock-preparation-yida-controls.css. -->
 <template>
+  <p v-if="c.notice" ref="receipt" role="status">{{ c.notice }}</p>
   <StockPreparationYidaTargetEditor
     v-if="c.editing && c.state && c.client" ref="editor" :state="c.state" :client="c.client" :session-client="c.sessionClient"
     :sheet-id="sheetId" :views="views" :fields="c.columns" :targets="c.targets" :existing="c.editing.target" :previous="c.editing.setting"
-    @registered="c.targets = $event" @busy="c.busy = $event" @close="c.editing = null" @saved="c.saved"
+    @registered="c.targets = $event" @busy="saving" @close="c.editing = null" @saved="c.saved"
   />
   <div v-else-if="manage" class="sp-target-settings__tools">
     <strong>本表已配置 {{ c.settings.length }} 个目标</strong>
@@ -15,7 +16,6 @@
     >＋ 添加目标</button>
   </div>
   <p v-if="c.error" role="alert">{{ c.error }}</p>
-  <p v-if="c.notice" role="status">{{ c.notice }}</p>
   <p v-if="c.busy && !c.loaded" role="status">正在读取当前表配置…</p>
   <div v-if="manage" v-show="!c.editing" class="sp-target-settings__content">
     <slot v-if="!c.canEdit" name="edit-hint">
@@ -34,14 +34,15 @@
           <strong v-else>{{ target.slot === 1 ? '产品资料表' : '目标 ' + target.slot }}</strong>
           <span v-if="target.credentialUnavailable" class="sp-target-settings__state">{{ bi('凭据不可用', 'Credentials unavailable') }}</span>
           <span v-else class="sp-target-settings__state" :data-enabled="!!setting?.enabled">
-            {{ !setting ? '已登记，未关联本表' : setting.enabled ? '已启用' : '已停用' }}
+            {{ !setting ? '已登记，未关联本表' : setting.closedReason ? '暂未启用' : setting.enabled ? '已启用' : '已停用' }}
           </span>
           <button
-            v-if="c.canEdit" type="button" :disabled="c.blocked || target.credentialUnavailable" :data-testid="'sp-target-edit-' + target.slot"
+            v-if="c.canEdit" type="button" :disabled="c.blocked" :data-testid="'sp-target-edit-' + target.slot"
             @click="c.edit(target, setting)"
           >{{ setting ? '编辑' : '关联本表' }}</button>
           <button
-            v-if="setting" type="button" :data-testid="'sp-target-toggle-' + target.slot" :disabled="c.blocked || target.credentialUnavailable"
+            v-if="setting" type="button" :data-testid="'sp-target-toggle-' + target.slot"
+            :disabled="c.blocked || target.credentialUnavailable || !!setting.closedReason"
             @click="c.toggle(setting)"
           >{{ setting.enabled ? '停用' : '启用' }}</button>
           <button
@@ -49,6 +50,7 @@
             :disabled="c.blocked || !c.canEdit || target.credentialUnavailable" @click="c.rotate(target)"
           >{{ bi('更换凭据', 'Change credentials') }}</button>
         </div>
+        <p v-if="setting?.closedReason">{{ yidaClosedReasons[setting.closedReason] }}</p>
         <p>接收表单 {{ target.formUuid }} · 应用 {{ target.appType }}</p>
         <p v-if="!target.credentialUnavailable" :data-testid="'sp-target-generation-' + target.slot">
           {{ bi(`凭据第 ${target.credentialGeneration} 代`, `Credential generation ${target.credentialGeneration}`) }}
@@ -79,11 +81,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, proxyRefs, ref } from 'vue'
+import { computed, proxyRefs, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import type { YidaTargetSettingsController } from '../../../composables/useYidaTargetSettings'
 import type { YidaOwnerTarget } from '../../../services/integration/yidaOwner'
-import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
+import { yidaClosedReasons, type YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaView } from '../../../multitable/types'
 import StockPreparationYidaTargetEditor from './StockPreparationYidaTargetEditor.vue'
 import StockPreparationYidaCredentialRotation from './StockPreparationYidaCredentialRotation.vue'
@@ -106,7 +108,13 @@ const { locale } = useLocale()
 const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const editor = ref<InstanceType<typeof StockPreparationYidaTargetEditor>>()
 const rotation = ref<InstanceType<typeof StockPreparationYidaCredentialRotation>>()
+const receipt = ref<HTMLElement>()
+watch(receipt, note => note?.scrollIntoView?.({ block: 'nearest' }), { flush: 'post' })
 
+function saving(active: boolean) {
+  c.value.busy = active
+  if (active) c.value.notice = ''
+}
 function columnName(setting: YidaTargetSetting, source: string) {
   const column = setting.columns.find(item => item.source === source)
   return c.value.columns.find(field => field.id === column?.fieldId)?.name ?? '列不可用'

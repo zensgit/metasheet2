@@ -559,6 +559,63 @@ test('v2 create maps only the payload; the selected source supplies the business
   assert.equal(Object.hasOwn(after.payload, 'idempotencyKey'), false)
 })
 
+test('raw choices keep one whole bounded string, independent of the option list', async () => {
+  const { validateYidaStaticConfig, buildYidaStaticPlan, resolveYidaSelection } = await modulePromise
+  for (const control of ['select', 'radio', 'multiSelect', 'checkbox']) {
+    const config = protocolConfig()
+    const field = { id: 'f_priority', control, required: false, selection: { mode: 'raw' } }
+    const multiple = control === 'multiSelect' || control === 'checkbox'
+    const plan = priority => buildYidaStaticPlan({ config, rows: [{ ...protocolRow(), priority }] }).rows[0]
+    for (const extra of [{}, { options: [] }, { options: ['SYN-OTHER'] }]) {
+      config.fieldCatalog[8] = { ...field, ...extra }
+      assert.deepEqual(validateYidaStaticConfig(config).normalized.fieldCatalog[8], field)
+      for (const value of ['甲,乙、丙 | 丁', 'x'.repeat(128)]) {
+        const expected = multiple ? [value] : value
+        assert.deepEqual(resolveYidaSelection(config.fieldCatalog[8], value), expected)
+        const row = plan(value)
+        assert.deepEqual(row.payload.f_priority, expected)
+        assert.deepEqual(JSON.parse(row.protocolPreview.data.formDataJson), row.payload)
+      }
+    }
+    for (const invalid of [' x', 'x ', 'a\nb', 'a\u007fb', 'a\u0085b', 'a\u200bb', 'a\ud800b', 'x'.repeat(129)]) {
+      assert.equal(resolveYidaSelection(field, invalid), undefined)
+      assert.deepEqual(plan(invalid).issues.map(issue => issue.code), ['FIELD_OPTION_INVALID'])
+    }
+    assert.deepEqual(plan(1).issues.map(issue => issue.code), ['FIELD_TYPE'])
+    for (const blank of [null, '', '  ']) assert.equal(Object.hasOwn(plan(blank).payload, field.id), false)
+    config.fieldMap[8].required = true
+    for (const blank of [null, '', '  ']) assert.deepEqual(plan(blank).issues.map(issue => issue.code), ['FIELD_REQUIRED'])
+    for (const invalid of [{ control: 'text' }, { options: null }, { options: ['A', 'A'] },
+      { selection: { mode: 'raw', values: [] } }, { selection: { mode: 'raw', entries: [] } }]) {
+      config.fieldCatalog[8] = { ...field, ...invalid }
+      assert.equal(validateYidaStaticConfig(config).valid, false)
+    }
+  }
+})
+
+test('raw single-choice identity is unchanged, except the project lookup key; lists cannot identify a row', async () => {
+  const { buildYidaStaticPlan, validateYidaStaticConfig } = await modulePromise
+  const config = protocolConfig()
+  const rows = [protocolRow()]
+  const original = buildYidaStaticPlan({ config, rows })
+  Object.assign(config.fieldCatalog[1], { control: 'radio', selection: { mode: 'raw' } })
+  assert.deepEqual(buildYidaStaticPlan({ config, rows }), original)
+  config.fieldCatalog[1].control = 'checkbox'
+  assert.equal(validateYidaStaticConfig(config).valid, false)
+  config.fieldCatalog[1].control = 'radio'
+  Object.assign(config.fieldCatalog[0], { control: 'select', selection: { mode: 'raw' } })
+  assert.equal(validateYidaStaticConfig(config).valid, false)
+  assert.equal(validateYidaStaticConfig({ ...config, businessKey: ['idempotencyKey'], emptyKeyFields: [] }).valid, true)
+  // Another name for the project number does not make it a key that may leave the option list.
+  const renamed = structuredClone(config)
+  renamed.fieldMap.find(entry => entry.source === renamed.businessKey[0]).source = 'renamedProject'
+  renamed.businessKey[0] = 'renamedProject'
+  assert.equal(validateYidaStaticConfig(renamed).valid, false)
+  delete renamed.fieldCatalog[0].selection
+  Object.assign(renamed.fieldCatalog[0], { options: ['SYN-01'] })
+  assert.equal(validateYidaStaticConfig(renamed).valid, true)
+})
+
 test('v2 create validates closed, bounded option mappings and detaches the normalized config', async () => {
   const { validateYidaStaticConfig } = await modulePromise
   const config = protocolConfig()
@@ -603,6 +660,7 @@ test('v2 create validates closed, bounded option mappings and detaches the norma
 test('only sourced v2 create entries can introduce option conversions or multi-value controls', async () => {
   const { validateYidaStaticConfig, createYidaTransformExample, createYidaStaticExample } = await modulePromise
   for (const field of [
+    { control: 'select', selection: { mode: 'raw' } },
     { control: 'radio', selection: { mode: 'fixed', values: ['A'] } },
     { control: 'checkbox' }, { control: 'multiSelect' },
   ]) {
@@ -636,6 +694,7 @@ test('#7366: yidaUsesSelectionMapping is true exactly for a v2 config with a sel
   }
   // A rule that happens to keep the value still counts: the answer depends on the config alone, never on a row.
   for (const field of [
+    { control: 'select', selection: { mode: 'raw' } },
     { control: 'select', selection: { mode: 'fixed', values: ['A'] } },
     { control: 'radio', selection: { mode: 'map', entries: [{ from: 'A', values: ['A'] }] } },
     { control: 'multiSelect' }, { control: 'checkbox' },
