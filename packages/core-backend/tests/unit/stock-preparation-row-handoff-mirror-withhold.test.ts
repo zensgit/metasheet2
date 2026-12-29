@@ -181,6 +181,19 @@ describe('project workbook date reader', () => {
     }
   })
 
+  it.each(['disabled', 'no host', 'no project'])('needs only registration data for a shared workbook (%s)', async state => {
+    for (const port of Object.values(ports)) port.mockReset()
+    vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', state === 'disabled' ? 'false' : 'true')
+    ports.query.mockImplementation(async sql => {
+      if (state === 'no project' && sql.includes('FROM plugin_multitable_object_registry')) {
+        return { rows: [{ object_id: object, project_id: 'project', plugin_name: 'plugin-integration-core' }] }
+      }
+      return { rows: [] }
+    })
+    const dates = createStockPreparationExportDates({ context: vi.fn(), withhold: vi.fn() })({} as Request, target)
+    await expect(dates.readDemandDates(['child'], versions)).resolves.toMatchObject({ applicable: false, dates: [] })
+  })
+
   it('distinguishes an unregistered sheet from a failed registry read', async () => {
     const dates = createStockPreparationExportDates(world('formula', false, rows).reads)({} as Request, target)
     const query = ports.query.getMockImplementation()!

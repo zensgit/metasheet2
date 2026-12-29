@@ -262,7 +262,10 @@ function isPendingSelect(existing, inserted) {
   if (!isPlainObject(property) || 'options' in property) return false
   const stamp = property.stockPreparation
   if (!isPlainObject(stamp) || 'optionSync' in stamp || 'customerPack' in stamp) return false
-  return Object.entries(inserted).every(([key, value]) => stamp[key] === value)
+  // A retry can use a newer catalog while the original pack's INSERT stamp stays in place.
+  return Object.entries(inserted).every(([key, value]) => key === 'packVersion'
+    ? Number.isInteger(stamp.packVersion) && stamp.packVersion > 0 && stamp.packVersion <= value
+    : stamp[key] === value)
 }
 
 /**

@@ -338,11 +338,14 @@ test('PK-05 a genuine mid-install failure leaves NO registered row; repeated fai
   } finally { h.restore() }
 })
 
-for (const [name, repair, cleared] of [
+for (const [name, repair, cleared, upgraded] of [
   ['PK-05a first install resumes after creating a select but before writing its options', false, false],
   ['PK-05b interrupted repair resumes despite the previous live ledger row', true, false],
   ['PK-05c an explicit clear after the interruption wins even without sync provenance', true, true],
   ['PK-05d first-install retry leaves explicitly cleared options alone before ledger commit', false, true],
+  ['PK-05h a newer catalog resumes an interrupted first install', false, false, true],
+  ['PK-05i a newer catalog respects a clear after an interrupted first install', false, true, true],
+  ['PK-05j a current ledger recovers a pending select stamped by an older catalog', true, false, true],
 ]) {
   test(name, async () => {
     const pack = optionPack()
@@ -364,11 +367,17 @@ for (const [name, repair, cleared] of [
       const fields = h.provisioning.objects.get(`${STAGING}/${objectId}`).fields
       assert.equal(fields.get(EXT_GRADE).property.options, undefined)
       assert.deepEqual(fields.get('materialType').property.options, pack.optionSets[0].options)
+      if (upgraded) fields.get(EXT_GRADE).property.stockPreparation.packVersion = PACK_VERSION - 1
       if (cleared) {
         fields.get(EXT_GRADE).property.options = []
         fields.get('materialType').property.options = []
       }
-      h.provisioning.patchObjectFieldProperty = patch
+      h.provisioning.patchObjectFieldProperty = async (input) => {
+        if (input.fieldId === EXT_GRADE && input.propertyPatch.options) {
+          assert.deepEqual(input.expectedSelectProperty, fields.get(EXT_GRADE).property)
+        }
+        return patch(input)
+      }
       const retried = await createTarget(h)
       assert.equal(retried.statusCode, repair ? 200 : 201)
       assert.deepEqual(fields.get(EXT_GRADE).property.options, cleared ? [] : pack.optionSets[1].options)

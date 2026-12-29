@@ -655,7 +655,8 @@
               {{ planCountText(row.result.detail) }}
             </small>
             <small v-if="row.result.id === 'apply' && 'applyStatus' in row.result.detail" class="sp-sync__hint" data-testid="stock-prep-project-sync-created-count">
-              {{ bi('实际新增', 'Actually created') }} {{ reportedRows(row.result.detail.created) }}
+              {{ row.result.detail.applyStatus === 'succeeded' && !row.result.detail.failed
+                ? bi('实际新增', 'Actually created') : bi('已确认新增', 'Confirmed additions') }} {{ reportedRows(row.result.detail.created) }}
             </small>
             <small v-if="reasonNext(row.result)" class="sp-sync__next-line" data-testid="stock-prep-project-sync-step-next">
               {{ reasonNext(row.result) }}

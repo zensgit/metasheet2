@@ -127,16 +127,18 @@ const fillSelection = z.object({
 }).strict()
 
 async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'exportDates' | 'fill' = 'handoff', mode: 'read' | 'write' = 'read', sheet = req.params.sheetId) {
+  const registration = purpose === 'exportDates' ? await projectRegistration(sheet, q, mode, true) : undefined
+  if (registration === null) return null
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
   if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
   if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
-  const project = await governedScope(sheet, q, auth, auth.access.userId, mode, purpose === 'exportDates')
+  const project = await governedScope(sheet, q, auth, auth.access.userId, mode, registration)
   if (purpose === 'handoff' && project && !project.canReadHandoffs) denied()
   return project
 }
 
-async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>, actor: string, mode: 'read' | 'write' = 'read', forExport = false) {
+async function projectRegistration(sheet: string, q: QueryFn, mode: 'read' | 'write', forExport = false) {
   if (!stockPrepProjectSheetsEnabledForManualRows()) return null
   const host = await readManualRowsHostRegistry(q, sheet)
   if (forExport && host.kind === 'unreadable') throw new Error('无法读取备料表登记信息')
@@ -152,6 +154,17 @@ async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType
     target.row.status !== 'active'
   )
     return null
+  return { host, target }
+}
+
+async function governedScope(
+  sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>,
+  actor: string, mode: 'read' | 'write' = 'read',
+  registration?: NonNullable<Awaited<ReturnType<typeof projectRegistration>>>,
+) {
+  const project = registration ?? await projectRegistration(sheet, q, mode)
+  if (!project) return null
+  const { host, target } = project
   const tenant = String(target.row.tenantId)
   if (auth.access.authenticatedTenantId && auth.access.authenticatedTenantId !== tenant) denied()
   if (

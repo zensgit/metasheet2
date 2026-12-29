@@ -1082,11 +1082,12 @@ const sourcePreflightButtonNote = STOCK_PREP_SOURCE_PREFLIGHT_BUTTON_NOTE
 const sourceBinding = ref<StockPrepGettingStartedBinding | null>(null)
 /** What the source panel shows right now; `null` until it is mounted. */
 const sourceStatus = ref<StockPrepSourcePanelStatus | null>(null)
+let bindingRevision = 0
 function onBindingRead(binding: StockPrepGettingStartedBinding | null): void {
-  if (!binding && sourceBinding.value) {
-    lastSourcePreflight.value = null
-    lastSourcePreflightError.value = null
-  }
+  // Saving publishes null, then the binding read back from the server.
+  bindingRevision++
+  lastSourcePreflight.value = null
+  lastSourcePreflightError.value = null
   sourceBinding.value = binding
 }
 
@@ -1245,17 +1246,17 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
   busy.value = true
   lastSourcePreflightError.value = null
   const sourceId = visibleSourceId.value
-  const binding = sourceBinding.value
+  const revision = bindingRevision
   try {
     // The declaration rides as an argument, never as component state: each run says explicitly
     // whether a bridge was declared for THAT run, so a stale declaration cannot silently colour a
     // later check of a different source.
     const answer = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
-    if (binding && binding !== sourceBinding.value) return
+    if (revision !== bindingRevision) return
     lastSourcePreflight.value = answer
     if (measurementsFold.value && sourceMeasurementsMatter.value) measurementsFold.value.open = true
   } catch (error) {
-    if (binding && binding !== sourceBinding.value) return
+    if (revision !== bindingRevision) return
     // Only a status reaches state, plus — when the status and code name one of the route's own
     // refusals — a constant sentence chosen from plainLanguage.ts. A server message could carry a
     // value, and this page's whole contract with the customer's data is that none of it lands here.

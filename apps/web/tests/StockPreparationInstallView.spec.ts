@@ -1728,6 +1728,8 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       { sourcePreflightStatus: undefined, readFails: false, post: 'lost-mismatch' },
       { sourcePreflightStatus: undefined, readFails: false, post: 'delayed-mismatch' },
       { sourcePreflightStatus: 500, readFails: false, post: 'delayed-mismatch' },
+      { sourcePreflightStatus: 500, readFails: false, post: 'check-before-reload' },
+      { sourcePreflightStatus: 500, readFails: false, post: 'check-after-reload' },
     ])('wizard: a previous check does not count after a source change (%#)', async ({ sourcePreflightStatus, readFails, post }) => {
       h.permissions = PLATFORM
       const first = (boundSource().eligibleSources as Array<Record<string, unknown>>)[0]
@@ -1757,10 +1759,34 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       installRoutes(readFails ? { sourceBindingStatus: 500 } : {
         sourceBinding: boundSource({ eligibleSources, effectiveExternalSystemId: expectedId }),
       })
-      if (post.startsWith('lost')) h.apiFetch.mockRejectedValueOnce(new Error('response lost'))
+      let releaseSave = (): void => {}
+      if (post.startsWith('check-')) {
+        const saving = new Promise<void>(resolve => { releaseSave = resolve })
+        h.apiFetch.mockImplementationOnce(async () => {
+          await saving
+          return new Response(JSON.stringify({ ok: true, data: { changed: true } }))
+        })
+      } else if (post.startsWith('lost')) h.apiFetch.mockRejectedValueOnce(new Error('response lost'))
       else if (post === 'error') h.apiFetch.mockResolvedValueOnce(new Response(null, { status: 500 }))
       else h.apiFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { changed: true } })))
       await press(root, 'stock-prep-source-confirm-save')
+      if (post.startsWith('check-')) {
+        const checking = new Promise<void>(resolve => { releaseCheck = resolve })
+        const check = vi.fn(async () => {
+          await checking
+          return new Response(null, { status: 500 })
+        })
+        h.apiFetch.mockImplementationOnce(check)
+        await press(root, 'stock-prep-getting-started-run-source-preflight')
+        expect(check).toHaveBeenCalledOnce()
+        if (post === 'check-before-reload') {
+          releaseCheck()
+          await flush()
+        }
+        releaseSave()
+        await flush(16)
+        expect(root.querySelector('[data-testid="stock-prep-source-current-id"]')?.textContent?.trim()).toBe('plm-2')
+      }
       releaseCheck()
       await flush()
       if (readFails) {
@@ -1771,7 +1797,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
         expect(root.querySelector('[data-testid="stock-prep-source-current-id"]')?.textContent?.trim()).toBe(expectedId)
         if (expectedId === 'plm-2') expect(root.querySelector('[data-testid="stock-prep-source-current-name"]')?.textContent).toContain('另一个合成源')
       }
-      if (readFails || post !== 'ok') {
+      if (readFails || (post !== 'ok' && !post.startsWith('check-'))) {
         expect(root.querySelector('[data-testid="stock-prep-source-saved"]')).toBeNull()
         expect(root.querySelector('[data-testid="stock-prep-source-no-restart"]')).toBeNull()
       }

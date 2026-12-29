@@ -1206,6 +1206,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     const count = root.querySelector('[data-testid="stock-prep-project-sync-verdict-count"]') as HTMLElement
     expect(count).not.toBeNull()
     expect(count.textContent).toContain('1 行写入结果待核对')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('已确认新增 2\u00a0行')
     expect(root.textContent).not.toMatch(/没写进去|没写成|没有写成/)
 
     // The rows ARE in the sheet, so the way to look at them must be on screen.
@@ -1225,6 +1226,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(verdict?.textContent).toContain('未能确认写入结果')
     expect(verdict?.textContent).toContain('请先核对备料表')
     expect(verdict?.textContent).toContain('失败 1')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('已确认新增 0\u00a0行')
     expect(root.textContent).not.toMatch(/数据没有变化|这次没有写入数据/)
     expect(double.archive).not.toHaveBeenCalled()
   })
