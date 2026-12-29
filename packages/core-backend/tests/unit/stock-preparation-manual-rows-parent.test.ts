@@ -697,7 +697,7 @@ describe('G-07 the edit transaction\'s re-check — P5 on the locked, merged row
       ? assertManualRowEditInTransaction(duringTransition, sheet, row.id)
       : assertManualRowCreateInTransaction(duringTransition, mintManualRowCreateExtension(sheet, operation, undefined, source), S.PREG.fields)
     await expect(check).rejects.toMatchObject({
-      status: 503, reason: 'registry_unreadable', message: MANUAL_ROWS_REFUSAL_MESSAGES.registry_unreadable,
+      status: 409, reason: 'registration_busy', message: MANUAL_ROWS_REFUSAL_MESSAGES.registration_busy,
     })
   })
 
