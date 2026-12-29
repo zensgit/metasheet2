@@ -32,6 +32,11 @@ case "$1 $2" in
     esac
     arch=amd64
     rev=\${ref##*:}
+    # Docker 29 omits Config.Labels entirely on unlabelled official images.
+    if [[ $n -lt 3 ]]; then
+      [[ "$4" != *".Config.Labels"* ]] || exit 1
+      rev=""
+    fi
     if [[ $n == 4 ]]; then
       case "$FAULT" in
         missing) exit 1 ;;

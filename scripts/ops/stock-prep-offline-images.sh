@@ -9,7 +9,7 @@ inventory() {
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || die invalid-revision
   for ref in postgres:15-alpine redis:7-alpine \
     "ghcr.io/zensgit/metasheet2-backend:$sha" "ghcr.io/zensgit/metasheet2-web:$sha"; do
-    meta=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{if .Config.Labels}}{{index .Config.Labels "org.opencontainers.image.revision"}}{{end}}' "$ref" 2>/dev/null) ||
+    meta=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{with index .Config "Labels"}}{{index . "org.opencontainers.image.revision"}}{{end}}' "$ref" 2>/dev/null) ||
       die image-unavailable
     read -r id platform revision <<< "$meta"
     [[ $id =~ ^sha256:[0-9a-f]{64}$ && $platform == linux/amd64 ]] || die incompatible-image
