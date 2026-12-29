@@ -17,6 +17,7 @@ const props = defineProps<{
   modelValue?: string | null
   contextKey?: string | number
   commitOnChange?: boolean
+  reconfirmOnReselect?: boolean
   min?: string
   max?: string
   disabled?: boolean
@@ -202,13 +203,13 @@ function onBlur(event: FocusEvent): void {
   confirmDateWord(event)
 }
 
-function accept(value: string): void {
+function accept(value: string, reconfirm = false): void {
   const confirmingHeld = pendingWord || errorKind.value !== null
   draft.value = value
   showError.value = false
   setError(null)
   if (accepted.value === value) {
-    if (confirmingHeld) emit('reconfirm', value)
+    if (confirmingHeld || reconfirm) emit('reconfirm', value)
     return
   }
   accepted.value = value
@@ -248,9 +249,9 @@ function pickQuick(which: 'today' | 'tomorrow' | 'monday'): void {
   pick(iso)
 }
 
-function pick(value: string | null): void {
+function pick(value: string | null, reconfirm = false): void {
   if (blocked() || value === null || validationError(value)) return
-  accept(value)
+  accept(value, reconfirm)
   emit('select', value)
   input.value?.focus()
   open.value = false
@@ -500,7 +501,7 @@ defineExpose({ focus, openCalendar })
           :today="anchor"
           :min="min"
           :max="max"
-          @select="pick"
+          @select="pick($event, reconfirmOnReselect)"
           @cancel="resetDraft"
         />
         <div v-if="quick" class="ms-date__quick" role="group" :aria-label="isZh ? '快捷日期' : 'Quick dates'">
