@@ -46,8 +46,11 @@ export interface SignInApplication {
 }
 
 export interface StrictModeReadiness {
-  /** True when every switch requirement is met and every sign-in application resolves. */
+  /** Every switch and sign-in requirement is met and no sample or test plugin is active. */
   ready: boolean
+  activePlugins: string[]
+  /** The sample and test plugins among them. Their routes look at no organization, so each has to be switched off. */
+  pluginsToDisable: string[]
   switches: SwitchReadiness[]
   /** Every DingTalk application users can sign in with must resolve. */
   loginSource: {
@@ -191,13 +194,20 @@ async function readLoginSource(query: IsolationRulesQuery, registry: boolean): P
   return { webSelection, environment, met }
 }
 
+const SAMPLE_AND_TEST_PLUGINS = new Set(['hello-world', 'plugin-test-a', 'plugin-test-b', 'sample-basic'])
+
 /** `registry`: the database has the organization registry (MO-A2a). */
-export async function readStrictModeReadiness(query: IsolationRulesQuery, registry = true): Promise<StrictModeReadiness> {
+export async function readStrictModeReadiness(
+  query: IsolationRulesQuery, registry = true, activePlugins: readonly string[] = [],
+): Promise<StrictModeReadiness> {
   const switches = SWITCHES.map(readSwitch)
   const loginSource = await readLoginSource(query, registry)
   const admins = (await query(platformAdminWithoutOrgSql(registry))).rows[0]
+  const pluginsToDisable = activePlugins.filter(name => SAMPLE_AND_TEST_PLUGINS.has(name)).sort()
   return {
-    ready: loginSource.met && switches.every(item => item.met),
+    ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0,
+    activePlugins: [...activePlugins].sort(),
+    pluginsToDisable,
     switches,
     loginSource,
     platformAdministratorsWithoutOrganization: Number(admins?.count ?? 0),

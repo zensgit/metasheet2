@@ -467,12 +467,14 @@ export async function ensurePlatformAdmin(req: Request, res: Response): Promise<
 }
 
 /**
- * MO-A2b: `options` is passed by code only (tests reach strict mode through it); src/index.ts mounts the router without
- * it. In compatibility mode every surface below works in `default` exactly as before; in strict mode the list and
+ * Mode options are passed by code only in tests. The server supplies the live plugin states for readiness.
+ * In compatibility mode every surface below works in `default` exactly as before; in strict mode the list and
  * the create work in the verified session organization and an integration of another organization named by id is 404
  * (src/org/directory-acting-org.ts).
  */
-export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router {
+export function adminDirectoryRouter(options: MultiOrgModeOptions & {
+  pluginStatus?: ReadonlyMap<string, { status: string }>
+} = {}): Router {
   const router = Router()
 
   // Every id below is a uuid column (gen_random_uuid()). A malformed one in the path used to reach Postgres as
@@ -747,7 +749,9 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
   router.get('/sources/readiness', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
-      const report = await readReadinessSnapshot(transaction)
+      const activePlugins = Array.from(options.pluginStatus ?? [])
+        .filter(([, state]) => state.status === 'active').map(([name]) => name)
+      const report = await readReadinessSnapshot(transaction, activePlugins)
       if (req.query?.scan !== 'hard-rules') {
         jsonOk(res, report)
         return

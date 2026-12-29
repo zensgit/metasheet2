@@ -5,7 +5,7 @@
  * These routes handle dangerous operations that require confirmation.
  */
 
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
 import {
   requireSafetyCheck,
   createSafetyConfirmEndpoint,
@@ -23,7 +23,7 @@ import {
 } from '../guards';
 import { Logger } from '../core/logger';
 import { requireActingOrg } from '../org/acting-org';
-import { isMultiOrgStrict } from '../org/multi-org-mode';
+import { isMultiOrgStrict, isRequestStrict } from '../org/multi-org-mode';
 import type { PluginLoader, LoadedPlugin } from '../core/plugin-loader';
 import type { SnapshotService } from '../services/SnapshotService';
 
@@ -75,6 +75,18 @@ type AuthenticatedRequest = Request
 let services: AdminRouteServices = {};
 
 const router = Router();
+const checkAdmin = requireAdminRole();
+const strictAdminOnly: RequestHandler = (req, res, next) =>
+  isRequestStrict(req) ? checkAdmin(req, res, next) : next();
+/** In multi-organization mode a bulk change reaches the data sources of the acting organization and no other table. */
+const strictBulkTable: RequestHandler = (req, res, next) => {
+  if (!isRequestStrict(req) || req.body?.table === DATA_SOURCES_TABLE) return next();
+  res.status(404).json({
+    success: false,
+    error: 'This feature is disabled in multi-organization mode',
+    code: 'SURFACE_DISABLED_IN_MULTI_ORG'
+  });
+};
 
 // ═══════════════════════════════════════════════════════════════════
 // Failure envelope (ADM-05 follow-up)
@@ -802,7 +814,7 @@ router.post(
  *  - Returns 403 otherwise
  *  - Intended for local development visibility only; DO NOT enable in staging/prod
  */
-router.post('/plugins/reload-all-unsafe', async (req: AuthenticatedRequest, res: Response) => {
+router.post('/plugins/reload-all-unsafe', strictAdminOnly, async (req: AuthenticatedRequest, res: Response) => {
   try {
     if (process.env.ALLOW_UNSAFE_ADMIN !== 'true') {
       return res.status(403).json({
@@ -851,7 +863,7 @@ router.post('/plugins/reload-all-unsafe', async (req: AuthenticatedRequest, res:
  *  - Returns 403 otherwise
  *  - Intended for local development visibility only; DO NOT enable in staging/prod
  */
-router.post('/plugins/:id/reload-unsafe', async (req: AuthenticatedRequest, res: Response) => {
+router.post('/plugins/:id/reload-unsafe', strictAdminOnly, async (req: AuthenticatedRequest, res: Response) => {
   try {
     if (process.env.ALLOW_UNSAFE_ADMIN !== 'true') {
       return res.status(403).json({
@@ -1321,6 +1333,7 @@ router.delete(
   // 已认证的非 admin 开放（LOW 风险根本不要确认，MEDIUM 一次重试即可）。
   // 先过 requireAdminRole()（fail-closed：非 admin 403 ADMIN_REQUIRED，RBAC 挂了 503）。
   requireAdminRole(),
+  strictBulkTable,
   requireSafetyCheck({
     operation: OperationType.DELETE_DATA,
     getDetails: (req) => ({
@@ -1439,6 +1452,7 @@ router.put(
   // 已认证的非 admin 开放（LOW 风险根本不要确认，MEDIUM 一次重试即可）。
   // 先过 requireAdminRole()（fail-closed：非 admin 403 ADMIN_REQUIRED，RBAC 挂了 503）。
   requireAdminRole(),
+  strictBulkTable,
   requireSafetyCheck({
     operation: OperationType.BULK_UPDATE,
     getDetails: (req) => ({
@@ -2257,7 +2271,7 @@ router.get('/health/subsystem/:name', requireAdminRole(), async (req: Request, r
  * POST /api/admin/health/check
  * Force an immediate health check and return results
  */
-router.post('/health/check', async (req: Request, res: Response) => {
+router.post('/health/check', strictAdminOnly, async (req: Request, res: Response) => {
   try {
     const healthAggregator = getHealthAggregator();
     const health = await healthAggregator.checkHealth();
@@ -2275,8 +2289,7 @@ router.post('/health/check', async (req: Request, res: Response) => {
       summary: health.summary
     });
   } catch (error) {
-    // Deliberately ungated route (see the envelope module's note), so this body is readable by any
-    // authenticated caller — the redaction matters most here.
+    // In compatibility mode any authenticated caller can read this response.
     sendAdminWriteFailure(res, 'Failed to perform health check', error);
   }
 });

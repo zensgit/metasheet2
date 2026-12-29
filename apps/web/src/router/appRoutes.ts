@@ -1,4 +1,5 @@
 import { useFeatureFlags } from '../stores/featureFlags'
+import { guardPluginView } from '../composables/usePlugins'
 import type { RouteRecordRaw } from 'vue-router'
 import { AppRouteNames, ROUTE_PATHS } from './types'
 import { ATTENDANCE_RECORDS_PATH, ATTENDANCE_RECORDS_REDIRECT_TARGET } from './attendanceRecordsRedirect'
@@ -27,6 +28,11 @@ import LoginView from '../views/LoginView.vue'
 // opens — downloaded and parsed it. Lazy-load it like the other heavy routes;
 // attendance users pay one chunk fetch on first navigation instead.
 const AttendanceExperienceView = () => import('../views/attendance/AttendanceExperienceView.vue')
+
+function requireLegacySurface() {
+  const flags = useFeatureFlags()
+  return !flags.hasFeature('multiOrgStrict') || flags.resolveHomePath()
+}
 
 export const appRoutes: RouteRecordRaw[] = [
   {
@@ -78,24 +84,28 @@ export const appRoutes: RouteRecordRaw[] = [
   {
     path: '/kanban',
     name: 'kanban',
+    beforeEnter: requireLegacySurface,
     component: KanbanView,
     meta: { title: 'Kanban View', requiresAuth: true, deprecated: true }
   },
   {
     path: '/calendar',
     name: 'calendar',
+    beforeEnter: requireLegacySurface,
     component: CalendarView,
     meta: { title: 'Calendar View', requiresAuth: true, deprecated: true }
   },
   {
     path: '/gallery',
     name: 'gallery',
+    beforeEnter: requireLegacySurface,
     component: GalleryView,
     meta: { title: 'Gallery View', requiresAuth: true, deprecated: true }
   },
   {
     path: '/form',
     name: 'form',
+    beforeEnter: requireLegacySurface,
     component: FormView,
     meta: { title: 'Form View', requiresAuth: true, deprecated: true }
   },
@@ -237,18 +247,21 @@ export const appRoutes: RouteRecordRaw[] = [
   {
     path: '/p/:plugin/:viewId',
     name: 'plugin-view',
+    beforeEnter: to => guardPluginView(to),
     component: PluginViewHost,
     meta: { title: 'Plugin', requiresAuth: true }
   },
   {
     path: '/spreadsheets',
     name: 'spreadsheet-list',
+    beforeEnter: requireLegacySurface,
     component: SpreadsheetsView,
     meta: { title: 'Spreadsheets', requiresAuth: true }
   },
   {
     path: '/spreadsheets/:id',
     name: 'spreadsheet-detail',
+    beforeEnter: requireLegacySurface,
     component: SpreadsheetDetailView,
     meta: { title: 'Spreadsheet', requiresAuth: true }
   },
@@ -270,6 +283,7 @@ export const appRoutes: RouteRecordRaw[] = [
     // NOT by a metasheet session. Mirrors the public-form route's no-session meta.
     path: '/plm-embed/bom-review',
     name: 'plm-embed-bom-review',
+    beforeEnter: requireLegacySurface,
     component: () => import('../views/PlmEmbedBomReviewView.vue'),
     meta: { title: 'BOM Review', titleZh: 'BOM 评审（嵌入）', hideNavbar: true, requiresAuth: false, skipShellBootstrap: true }
   },

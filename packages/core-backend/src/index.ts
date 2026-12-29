@@ -450,6 +450,7 @@ import { adminOrgsRouter } from './routes/admin-orgs'
 import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
+import { refuseClosedSurface, strictModeSurfaceGate } from './org/strict-mode-surface-gate'
 import { actingOrgOf } from './org/acting-org'
 import { isSheetInsideFence } from './org/object-org'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
@@ -1846,6 +1847,7 @@ export class MetaSheetServer {
         if (!registration.active) {
           return next()
         }
+        if (refuseClosedSurface(req, res, pluginName)) return
 
         const endTimer = (res as unknown as Record<string, unknown>).__metricsTimer as ((opts: { route: string; method: string }) => (statusCode: number) => void) | undefined
         try {
@@ -2317,6 +2319,7 @@ export class MetaSheetServer {
     // Below the override on purpose: its exceptions are by method and path, and it must judge the verb the router
     // will dispatch, so a rewritten request can only lose an exception. No route sits between the gate and here.
     this.app.use(strictSessionOrgMiddleware())
+    this.app.use(strictModeSurfaceGate)
 
     // 健康检查
     const healthHandler = (req: Request, res: Response) => {
@@ -2580,7 +2583,8 @@ export class MetaSheetServer {
     // Transfer MVP T1 — mounted BEFORE the broader /api/admin/directory router so the more
     // specific path wins outright; same `ensurePlatformAdmin` RBAC gate.
     this.app.use('/api/admin/directory/org-transfers', adminDirectoryOrgTransfersRouter())
-    this.app.use('/api/admin/directory', adminDirectoryRouter())
+    const directoryOptions = { pluginStatus: this.pluginStatus }
+    this.app.use('/api/admin/directory', adminDirectoryRouter(directoryOptions))
     // MO-A2b: organization lifecycle and registry close (platform administrators; ensurePlatformAdmin in each handler).
     this.app.use('/api/admin/orgs', adminOrgsRouter())
     // Canonical Org MVP B2 (local departments/accounts/memberships CRUD) — mounted alongside
@@ -4776,7 +4780,7 @@ export class MetaSheetServer {
 
     // The BPMN runtime (ENABLE_BPMN_RUNTIME, default off; its timer poller needs ENABLE_BPMN_TIMER_POLLER): initialized
     // here, after the latch check, and no longer when routes/workflow.ts loads.
-    startWorkflowEngine()
+    if (!this.multiOrgFence.isStrict()) startWorkflowEngine()
 
     // 初始化可观测性（可选）
     const observabilityConfig = loadObservabilityConfig()

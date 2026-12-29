@@ -1,4 +1,6 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import type { RouteLocationNormalized } from 'vue-router'
+import { useFeatureFlags } from '../stores/featureFlags'
 import { getApiBase } from '../utils/api'
 
 export interface ContributedView {
@@ -36,12 +38,39 @@ export interface PluginNavItem {
 }
 
 const plugins = ref<PluginInfo[]>([])
-const views = ref<PluginViewEntry[]>([])
-const navItems = ref<PluginNavItem[]>([])
+const contributedViews = ref<PluginViewEntry[]>([])
+const views = computed(() => useFeatureFlags().hasFeature('multiOrgStrict')
+  ? contributedViews.value.filter(view => !isLegacyView(view))
+  : contributedViews.value)
+const navItems = computed<PluginNavItem[]>(() => views.value
+  .filter(shouldExposePluginNavItem)
+  .map(v => ({
+    id: `${v.plugin}:${v.id}`,
+    label: v.name,
+    path: `/p/${v.plugin}/${v.id}`,
+    order: v.order,
+  }))
+  .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.label.localeCompare(b.label)))
 const loading = ref(false)
 const error = ref<string | null>(null)
 const loaded = ref(false)
 let inflightFetch: Promise<void> | null = null
+
+function isLegacyView({ plugin, id, component }: Pick<PluginViewEntry, 'plugin' | 'id' | 'component'>): boolean {
+  return /(?:^|\/)plugin-(?:view-gantt|audit-logger)$/.test(plugin)
+    || ['kanban', 'calendar', 'gallery', 'form', 'workflow'].includes(id)
+    || ['KanbanView', 'CalendarView', 'GalleryView', 'FormView', 'WorkflowDesignerView', 'PlmProductView'].includes(component ?? '')
+}
+
+export async function guardPluginView({ params }: Pick<RouteLocationNormalized, 'params'>) {
+  const flags = useFeatureFlags()
+  if (!flags.hasFeature('multiOrgStrict')) return true
+  await fetchPlugins()
+  const plugin = String(params.plugin)
+  const id = String(params.viewId)
+  const view = contributedViews.value.find(item => item.plugin === plugin && item.id === id)
+  return !isLegacyView(view ?? { plugin, id }) || flags.resolveHomePath()
+}
 
 function shouldExposePluginNavItem(view: PluginViewEntry): boolean {
   if (view.location !== 'main-nav') return false
@@ -74,19 +103,9 @@ async function runFetchPlugins (): Promise<void> {
         if (v && v.id && v.name) agg.push({ ...v, plugin: p.name })
       }
     }
-    views.value = agg
+    contributedViews.value = agg
       .slice()
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name))
-
-    navItems.value = views.value
-      .filter(shouldExposePluginNavItem)
-      .map(v => ({
-        id: `${v.plugin}:${v.id}`,
-        label: v.name,
-        path: `/p/${v.plugin}/${v.id}`,
-        order: v.order,
-      }))
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.label.localeCompare(b.label))
     loaded.value = true
   } catch (e: any) {
     error.value = e?.message || 'Failed to load plugins'
