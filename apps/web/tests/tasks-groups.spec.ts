@@ -2357,6 +2357,95 @@ describe('C8 — automatic board refresh safety', () => {
     vi.useFakeTimers()
   })
 
+  it('hands one refresh timer back and forth between the board and the empty personal list', async () => {
+    const el = await mountAt('/tasks')
+    assigned = []
+    await vi.advanceTimersByTimeAsync(30_000)
+    must(el, 'tasks-list-empty')
+    expect(vi.getTimerCount()).toBe(1)
+    const search = must(el, 'tasks-search-input')
+    search.focus()
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    await click(el, 'tasks-list-refresh')
+    must(el, 'tasks-list-empty')
+    expect(document.activeElement).toBe(search)
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    await vi.advanceTimersByTimeAsync(30_000)
+    must(el, 'tasks-list-empty')
+    expect(document.activeElement).toBe(search)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    assigned = [row('new')]
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(6)
+    expect(board(el)?.textContent).toContain('Title-new')
+    expect(shown(el, 'tasks-list-refresh')).toBeNull()
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(reads(ASSIGNED)).toBe(7)
+    expect(reads(USER_GROUPS)).toBe(4)
+  })
+
+  it('keeps refreshing an empty search even while the old query is in flight', async () => {
+    assigned = []
+    const el = await mountAt('/tasks')
+    const late = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(late.promise)
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    await typeInto(must(el, 'tasks-search-input'), 'fresh')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    must(el, 'tasks-list-empty')
+    must(el, 'tasks-list-refresh')
+    assigned = [row('fresh')]
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(h_.tasksReply).toHaveBeenCalledTimes(4)
+    expect(h_.tasksReply.mock.calls[3][2].get('q')).toBe('fresh')
+    late.resolve(page([row('old')], ''))
+    await flush()
+    expect(board(el)?.textContent).toContain('Title-fresh')
+    expect(el.textContent).not.toContain('Title-old')
+  })
+
+  it.each(['account', 'org', 'detail'])('drops a late empty-list read on %s change and cleans up on unmount', async (change) => {
+    const token = (sub: string, tenantId: string) => `x.${btoa(JSON.stringify({ sub, tenantId }))}.x`
+    localStorage.setItem('auth_token', token('a', 'one'))
+    try {
+      assigned = []
+      const el = await mountAt('/tasks')
+      const late = deferred<Response>()
+      h_.tasksReply.mockReturnValueOnce(late.promise)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(reads(ASSIGNED)).toBe(2)
+      if (change === 'detail') {
+        await go('/tasks/t1')
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(reads(ASSIGNED)).toBe(2)
+      } else {
+        localStorage.setItem('auth_token', change === 'org' ? token('a', 'two') : token('b', 'one'))
+        window.dispatchEvent(new Event('storage'))
+        await flush()
+        expect(reads(ASSIGNED)).toBe(3)
+      }
+      late.resolve(jsonResponse(200, { degraded: true, reason: 'org_missing' }))
+      await flush()
+      if (change === 'detail') await go('/tasks')
+      must(el, 'tasks-list-empty')
+      app!.unmount()
+      app = null
+      expect(vi.getTimerCount()).toBe(0)
+      window.dispatchEvent(new Event('focus'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(reads(ASSIGNED)).toBe(3)
+    } finally {
+      localStorage.removeItem('auth_token')
+    }
+  })
+
   it('does not read while hidden and refreshes once when visible again', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     try {

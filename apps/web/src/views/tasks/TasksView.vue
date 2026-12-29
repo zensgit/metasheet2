@@ -37,6 +37,8 @@
               <template v-else>
                 <div v-if="editorUnsaved">{{ editorState.saveUnknown ? t.editorSaveUnknown : t.descriptionLeavePrompt }}</div>
                 <div v-if="commentDirty">{{ t.commentLeavePrompt }}</div>
+                <div v-if="addingBatch?.remaining">{{ fmt.batchRemaining(addingBatch.remaining) }}</div>
+                <div v-if="addingBatch?.sending">{{ t.batchSending }}</div>
               </template>
             </div>
             <button
@@ -44,12 +46,12 @@
               data-testid="tasks-description-continue"
               aria-describedby="tasks-description-prompt"
               @click="continueDescription()"
-            >{{ t.descriptionContinue }}</button>
+            >{{ batchPending ? t.batchStay : t.descriptionContinue }}</button>
             <button
               type="button"
               data-testid="tasks-description-discard"
               @click="discardChanges"
-            >{{ t.descriptionDiscard }}</button>
+            >{{ batchPending ? t.batchLeave : t.descriptionDiscard }}</button>
           </template>
         </div>
         <p v-else-if="editorState.saveUnknown && editorState.dirty" class="tasks-view__message" role="alert">{{ t.editorSaveUnknown }}</p>
@@ -584,7 +586,7 @@
               >{{ t.commentsTruncated }}</p>
               <ul v-if="commentsResult.kind === 'ok'" ref="commentsListRef" data-testid="tasks-detail-comments-list">
                 <li v-for="comment in commentsResult.items" :key="comment.id" class="tasks-view__comment" :data-comment-id="comment.id" :tabindex="comment.deleted ? -1 : undefined" data-testid="tasks-detail-comment">
-                  <template v-if="editingCommentId === comment.id">
+                  <template v-if="editingCommentId === comment.id && !comment.deleted">
                     <textarea
                       v-model="editingCommentBody"
                       @compositionstart="editCommentComposing = true"
@@ -606,7 +608,7 @@
                       :disabled="detailActionPending"
                       @click="requestCommentEdit(null)"
                     >{{ t.cancel }}</button>
-                    <p v-if="editCommentError" data-testid="tasks-detail-comment-edit-error" role="alert">{{ codeMessage(editCommentError, t) }}</p>
+                    <p v-if="editCommentError" data-testid="tasks-detail-comment-edit-error" role="alert">{{ editCommentError === 'unsaved' ? t.commentEditUnsaved : codeMessage(editCommentError, t) }}</p>
                   </template>
                   <template v-else>
                     <span class="tasks-view__comment-body" data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
@@ -670,7 +672,7 @@
                   data-testid="tasks-detail-comment-input"
                   :aria-label="t.commentNewLabel"
                 ></textarea>
-                <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending">{{ t.postComment }}</button>
+                <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending || sendingSameComment">{{ t.postComment }}</button>
               </form>
               <div v-if="commentError" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-error">
                 {{ codeMessage(commentError, t) }}
@@ -681,6 +683,7 @@
                   <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
                 </label>
                 <div v-if="post.state === 'resend'" data-testid="tasks-detail-comment-error">{{ codeMessage('COMMENT_RESEND', t) }}</div>
+                <div v-else-if="post.state === 'failed'" data-testid="tasks-detail-comment-error">{{ t.commentPostFailed }}</div>
                 <template v-else-if="post.state !== 'refused'">
                   <div data-testid="tasks-detail-comment-error">{{ codeMessage('COMMENT_UNCONFIRMED', t) }}</div>
                   <strong v-if="post.state === 'missing'" data-testid="tasks-detail-comment-missing">{{ t.commentNotFound }}</strong>
@@ -777,15 +780,19 @@
             @click="taskId && loadDetail(taskId)"
           >{{ t.retryDetail }}</button>
         </template>
+        <label v-for="(edit, index) in failedCommentEdits" :key="index" class="tasks-view__message">
+          {{ t.commentEditUnsaved }}
+          <textarea readonly :value="edit.body" data-testid="tasks-detail-comment-edit-draft"></textarea>
+        </label>
         <label v-if="newCommentBody && (orgMissingFromAction || !canCommentTask || childRefreshFailed)">
           {{ t.commentNewLabel }}
           <textarea readonly :value="newCommentBody" data-testid="tasks-detail-comment-draft"></textarea>
         </label>
+        <label v-if="editCommentDirty && !commentEditorVisible">
+          {{ t.commentEditLabel }}
+          <textarea readonly :value="editingCommentBody" data-testid="tasks-detail-comment-edit-draft"></textarea>
+        </label>
         <template v-if="orgMissingFromAction || detailResult.kind !== 'ok' || childRefreshFailed">
-          <label v-if="editCommentDirty">
-            {{ t.commentEditLabel }}
-            <textarea readonly :value="editingCommentBody" data-testid="tasks-detail-comment-edit-draft"></textarea>
-          </label>
           <label v-for="post in commentOriginals" :key="post.body">
             {{ t.commentOriginal }}
             <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
@@ -1237,8 +1244,26 @@
   </section>
 </template>
 
+<script lang="ts">
+import type { Router } from 'vue-router'
+
+type CommentPost = { body: string; restore?: boolean } & (
+  | { state: 'refused' | 'resend' }
+  | { state: 'sending' | 'failed' | 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string; sentDuring: number }
+)
+interface CommentDrafts {
+  taskId?: string
+  posts: Map<string, CommentPost>
+  matched: Set<string>
+  edits: Set<{ commentId: string; body: string; pending: boolean }>
+}
+
+// Another page can unmount TasksView. Keep only unsettled work within this app session.
+const commentSessions = new WeakMap<Router, { identity: string; tasks: Map<string, CommentDrafts> }>()
+</script>
+
 <script setup lang="ts">
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
@@ -1346,6 +1371,7 @@ import TaskDetailLists, { type DetailListsError, type MyListsState } from './Tas
 import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskParentLink from './TaskParentLink.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
+import { useTaskGroupBoardRefresh } from '../../tasks/useTaskGroupBoardRefresh'
 import { useTaskDueGroups, type TaskDueGroup } from '../../tasks/tasksDueGroups'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
@@ -1454,8 +1480,9 @@ const filterCount = computed(() => [
 const groupsPersonally = computed(() =>
   currentView.value === 'assigned' && groupBy.value === 'default' && currentSort.value === 'default')
 // The personal groups come with their own refresh button.
-const refreshOffered = computed(() => listQuery.value !== undefined
-  && (!groupsPersonally.value || listResult.value.kind === 'empty' || listResult.value.kind === 'error'))
+const emptyPersonalList = computed(() => groupsPersonally.value && listResult.value.kind === 'empty')
+const refreshOffered = computed(() => emptyPersonalList.value
+  || (listQuery.value !== undefined && (!groupsPersonally.value || listResult.value.kind === 'error')))
 watch(groupBy, (value) => {
   if (value === 'due') switchSort('default')
 })
@@ -1766,6 +1793,8 @@ function peopleIdentityHolds(): boolean {
   if (current === peopleIdentity) return true
   peopleIdentity = current
   peopleIdentitySwitches += 1
+  commentSession.tasks.clear()
+  commentSession.identity = current
   loadedPages = 1
   memberPeople.identityHolds()
   contextState.value = null
@@ -1873,18 +1902,62 @@ const newCommentBody = ref('')
 const newCommentComposing = ref(false)
 let postedDuringComposition: string | null = null
 const commentError = ref<string | null>(null)
-type CommentPost = { body: string } & (
-  | { state: 'refused' | 'resend' }
-  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string; sentDuring: number }
-)
-const commentPosts = ref(new Map<string, CommentPost>())
-// A later edit can give a confirmed row the text of a different pending comment.
-const matchedCommentIds = new Set<string>()
-const commentOriginals = computed(() => Array.from(commentPosts.value.values()))
+const savedSession = commentSessions.get(router)
+const commentSession = savedSession?.identity === peopleIdentity ? savedSession
+  : { identity: peopleIdentity, tasks: new Map<string, CommentDrafts>() }
+commentSessions.set(router, commentSession)
+
+function emptyCommentDrafts(): CommentDrafts {
+  return reactive<CommentDrafts>({ posts: new Map(), matched: new Set(), edits: new Set() })
+}
+
+const commentDrafts = shallowRef(emptyCommentDrafts())
+const commentPosts = computed(() => commentDrafts.value.posts)
+const commentOriginals = computed(() => Array.from(commentPosts.value.values()).filter(post => post.state !== 'sending'))
+const sendingSameComment = computed(() => commentPosts.value.get(normalizeUserText(newCommentBody.value) ?? '')?.state === 'sending')
+const failedCommentEdits = computed(() => Array.from(commentDrafts.value.edits).filter(edit => !edit.pending))
+
+function keepCommentDrafts(): void {
+  const drafts = commentDrafts.value
+  if (drafts.taskId && (drafts.posts.size || drafts.edits.size)) commentSession.tasks.set(drafts.taskId, drafts)
+}
+
+function releaseSettledDrafts(id: string, drafts: CommentDrafts): void {
+  if (!drafts.posts.size && !drafts.edits.size && commentSession.tasks.get(id) === drafts) commentSession.tasks.delete(id)
+}
+
+function restoreCommentDrafts(id: string): void {
+  const drafts = commentSession.tasks.get(id)
+  if (!drafts) {
+    commentDrafts.value.taskId = id
+    return
+  }
+  commentSession.tasks.delete(id)
+  for (const post of drafts.posts.values()) {
+    post.restore = true
+    // The next read starts after these sends, even in a fresh component instance.
+    if ('sentDuring' in post) post.sentDuring = -1
+  }
+  commentDrafts.value = drafts
+}
+
+watch(commentOriginals, (posts) => {
+  const id = commentDrafts.value.taskId
+  if (!id || !posts.some(post => post.restore) || !peopleIdentityHolds()) return
+  // The read on return may already confirm a send whose response just failed.
+  if (commentsResult.value.kind === 'ok') reconcileCommentPosts(id, 'restore')
+  const returning = commentOriginals.value.filter(post => post.restore)
+  if (!returning.length) return
+  for (const post of returning) post.restore = false
+  if (!newCommentBody.value && !newCommentComposing.value) newCommentBody.value = returning[returning.length - 1].body
+})
 const needsCommentCheck = computed(() => commentOriginals.value.some((post) => post.state === 'unchecked' || post.state === 'partial'))
 // A reread can remove the row while its draft still belongs to this visit.
 const editingComment = shallowRef<Comment | null>(null)
 const editingCommentId = computed(() => editingComment.value?.id ?? null)
+const commentEditorVisible = computed(() => !orgMissingFromAction.value && detailResult.value.kind === 'ok'
+  && !childRefreshFailed.value && commentsResult.value.kind === 'ok'
+  && commentsResult.value.items.some(item => item.id === editingCommentId.value && !item.deleted))
 const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
 const editCommentComposing = ref(false)
@@ -2058,8 +2131,16 @@ function failedListState(result: { kind: string; code?: string }): ListRenderSta
   return { kind: 'error', labelKey: result.code === 'INVALID_QUERY' ? 'searchInvalid' : 'listLoadFailed' }
 }
 
+useTaskGroupBoardRefresh({
+  enabled: () => emptyPersonalList.value && !taskId.value && !orgMissingFromAction.value && contextState.value?.state === 'ready',
+  identityHolds: peopleIdentityHolds,
+  interactionGeneration: () => listPageToken,
+  canRefresh: () => !refreshingList.value,
+  reload: (options) => reloadListQuietly(options?.isCurrent),
+})
+
 // An open page must not go on showing yesterday's rows as today's.
-watch(currentDue, (due, _previous, onCleanup) => {
+watch(() => emptyPersonalList.value ? 'any' : currentDue.value, (due, _previous, onCleanup) => {
   if (!isRelativeDueFilter(due)) return
   const check = () => {
     if (document.visibilityState !== 'visible' || taskId.value || orgMissingFromAction.value) return
@@ -2121,6 +2202,10 @@ async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promi
   const day = viewerDay()
   const result = await readList()
   if (!current() || (automatic && result.kind === 'error')) return
+  if (quiet && emptyPersonalList.value && (result.kind === 'error' || result.kind === 'predicate_error')) {
+    refreshingList.value = false
+    return
+  }
 
   // Publish the pages together so a quiet refresh never removes a focused row between reads.
   let rows = result.kind === 'ok' && result.items.length ? mergeListPage(result) : null
@@ -2166,7 +2251,7 @@ async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promi
 function restoreBoardRefreshFocus(mine: number): void {
   if (boardRefreshFocus !== mine) return
   void nextTick(() => {
-    if (mine === listGeneration) focusAfterListRetry(listRefreshRef.value)
+    if (mine === listGeneration) focusAfterListRetry(listQuery.value ? listRefreshRef.value : null)
   })
 }
 
@@ -2368,6 +2453,7 @@ watch([taskId, commentsResult, taskPeople, taskPeopleReady], ([id, comments, peo
  *  membership/parent mutation does not change the comment thread, and re-fetching the viewer's
  *  own id on every action would be pointless — `ensureCurrentUser` is itself idempotent). */
 async function enterDetail(id: string): Promise<void> {
+  restoreCommentDrafts(id)
   // M4: the "my lists" read runs on its own (own generation), outside the two reads this entry
   // waits for — it names the lists of the lists section and nothing else waits on it.
   void ensureCurrentUser()
@@ -3530,6 +3616,13 @@ interface StoppedBatch {
   failure: WriteFailure
 }
 const stoppedBatch = shallowRef<StoppedBatch | null>(null)
+interface AddingBatch {
+  remaining: number
+  sending: boolean
+  resume?: () => void
+}
+const addingBatch = shallowRef<AddingBatch | null>(null)
+const batchPending = computed(() => !!(addingBatch.value?.remaining || addingBatch.value?.sending))
 const nameSeparator = computed(() => isZh.value ? '、' : ', ')
 
 function pickedNames(picked: TaskPeoplePicked): string[] {
@@ -3596,16 +3689,28 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
   const token = ++detailActionToken
   detailActionPending.value = true
   holdPickerFocus(token, retry)
+  const remaining = userIds.filter(userId => !existing.has(userId)).length
+  const batch = userIds.length > 1 ? reactive<AddingBatch>({ remaining, sending: false }) : null
+  addingBatch.value = batch
   let added = 0
   let failed = false
   try {
     for (const userId of userIds) {
-      if (!batchIdentityHolds()) {
+      // A response can arrive while the leave prompt is open. Wait before sending the next add.
+      while (batch && addingBatch.value === batch && descriptionLeave.value) {
+        await new Promise<void>((resolve) => { batch.resume = resolve })
+      }
+      if (!batchIdentityHolds() || token !== detailActionToken || addingBatch.value !== batch) {
         if (added) notifyTasksChanged()
         return
       }
+      if (batch && !existing.has(userId)) {
+        batch.sending = true
+        batch.remaining -= 1
+      }
       const result = kind === 'assignee' ? await addAssignee(id, userId) : await addFollower(id, userId)
-      if (!detailActionHolds(token)) {
+      if (batch) batch.sending = false
+      if (!detailActionHolds(token) || addingBatch.value !== batch) {
         if (added || result.kind === 'ok') notifyTasksChanged()
         return
       }
@@ -3628,11 +3733,13 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
       added += 1
       if (kind === 'follower' && 'followers' in result.task) followersState.value = result.task.followers
     }
+    addingBatch.value = null
     if (!added) return
     if (!failed) orgMissingFromAction.value = false
     notifyTasksChanged()
     await refreshAfterMembershipChange(id, token, before)
   } finally {
+    if (addingBatch.value === batch) addingBatch.value = null
     if (token === detailActionToken) detailActionPending.value = false
     await restorePickerFocus(kind, token)
   }
@@ -3873,7 +3980,7 @@ function endCommentComposition(event?: Event): void {
 
 function finishCommentPost(text: string, body: string, comment: Comment): void {
   commentPosts.value.delete(text)
-  matchedCommentIds.add(comment.id)
+  commentDrafts.value.matched.add(comment.id)
   orgMissingFromAction.value = false
   if (normalizeUserText(comment.body ?? '') !== text) {
     // A replay returns the current body, which may have been edited since the first send.
@@ -3885,10 +3992,10 @@ function finishCommentPost(text: string, body: string, comment: Comment): void {
   notifyTasksChanged()
 }
 
-function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed' | 'viewer'): void {
+function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed' | 'viewer' | 'restore'): void {
   const authorId = currentUserId.value
   for (const [text, post] of commentPosts.value) {
-    if (!('before' in post)) continue
+    if (!('before' in post) || post.state === 'sending' || post.state === 'failed') continue
     if (source === 'partial' || source === 'failed') {
       if (post.state !== 'missing') post.state = source === 'partial' ? 'partial' : 'unchecked'
       continue
@@ -3899,7 +4006,7 @@ function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed'
       post.state = 'unchecked'
       continue
     }
-    const match = commentsResult.value.items.find((item) => !before.has(item.id) && !matchedCommentIds.has(item.id) && item.taskId === id
+    const match = commentsResult.value.items.find((item) => !before.has(item.id) && !commentDrafts.value.matched.has(item.id) && item.taskId === id
       && !item.deleted && item.authorId === authorId && normalizeUserText(item.body ?? '') === text)
     if (match) finishCommentPost(text, body, match)
     // Only a read that began after the latest send can say the comment is not there.
@@ -3927,7 +4034,7 @@ async function onReloadComments(): Promise<void> {
 
 async function onCreateComment(): Promise<void> {
   const id = currentActionTask()
-  if (!id || detailActionPending.value) return
+  if (!id || detailActionPending.value || sendingSameComment.value) return
   clearCommentDeleteFailure()
   const body = newCommentBody.value
   const check = checkCommentBody(body)
@@ -3941,23 +4048,36 @@ async function onCreateComment(): Promise<void> {
   const text = normalizeUserText(body) ?? body
   const original = commentPosts.value.get(text)
   const retry = original && 'createKey' in original ? original : undefined
-  let before: Set<string> | null = null
-  const sentDuring = commentsGeneration
-  if (retry) {
-    retry.body = body
-    retry.state = 'unchecked'
-    retry.sentDuring = sentDuring
-  } else if (commentsResult.value.kind === 'ok' && !commentsTruncated.value) {
-    // A later read may already include the first send.
-    before = new Set(commentsResult.value.items.map((comment) => comment.id))
-  }
+  // A later read may already include the first send. Keep the original baseline on retries.
+  const before = retry ? retry.before : commentsResult.value.kind === 'ok' && !commentsTruncated.value
+    ? new Set(commentsResult.value.items.map((comment) => comment.id)) : null
+  const createKey = retry?.createKey ?? randomUuid()
+  const drafts = commentDrafts.value
+  const post = reactive<CommentPost>({ body, before, state: 'sending', createKey, sentDuring: commentsGeneration })
+  drafts.posts.set(text, post)
   const token = ++detailActionToken
   detailActionPending.value = true
   postingCommentBody.value = body
   try {
-    const createKey = retry?.createKey ?? randomUuid()
     const result = await createComment(id, body, createKey).catch(() => ({ kind: 'error' as const, status: 0 }))
+    // A malformed success response is reported as an error with a 2xx status.
+    const uncertain = result.kind === 'error' && (
+      !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
+    )
+    const conflict = result.kind === 'conflict' && result.code === 'CREATE_KEY_CONFLICT'
     if (!detailActionHolds(token)) {
+      // Settle only the captured attempt. A different visit owns the visible thread and input.
+      if (drafts.posts.get(text) === post) {
+        if (result.kind === 'ok') {
+          drafts.posts.delete(text)
+          drafts.matched.add(result.comment.id)
+          releaseSettledDrafts(id, drafts)
+        } else if (conflict) {
+          drafts.posts.set(text, { state: 'resend', body, restore: true })
+        } else {
+          post.state = uncertain || retry ? 'unchecked' : 'failed'
+        }
+      }
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -3978,23 +4098,20 @@ async function onCreateComment(): Promise<void> {
       if (commentsResult.value.kind !== 'ok') void loadComments(id)
       return
     }
-    // A malformed success response is reported as an error with a 2xx status.
-    const uncertain = result.kind === 'error' && (
-      !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
-    )
     if (uncertain) {
-      if (!retry) commentPosts.value.set(text, { body, before, state: 'unchecked', createKey, sentDuring })
+      post.state = 'unchecked'
       await loadComments(id)
       return
     }
-    if (result.kind === 'conflict' && result.code === 'CREATE_KEY_CONFLICT') {
+    if (conflict) {
       commentPosts.value.set(text, { state: 'resend', body })
       void loadComments(id)
       return
     }
-    if (!retry && (newCommentComposing.value || newCommentBody.value !== body)) {
+    if (retry) post.state = 'unchecked'
+    else if (newCommentComposing.value || newCommentBody.value !== body) {
       commentPosts.value.set(text, { state: 'refused', body })
-    }
+    } else commentPosts.value.delete(text)
     applyDetailFailure(result, (code) => { commentError.value = code })
   } finally {
     if (token === detailActionToken) {
@@ -4025,6 +4142,21 @@ function setCommentEditor(comment: Comment | null): void {
   editCommentError.value = null
 }
 
+// A returned edit can only reopen on an editable row. Otherwise its text stays available to copy.
+watch([failedCommentEdits, commentsResult, canCommentTask, currentUserStatus], ([edits, comments]) => {
+  if (!edits.length || comments.kind !== 'ok' || editingComment.value || !peopleIdentityHolds()) return
+  for (const edit of edits) {
+    const row = comments.items.find(item => item.id === edit.commentId)
+    if (!row || !canEditOwnComment(row)) continue
+    commentDrafts.value.edits.delete(edit)
+    if (row.body === edit.body) continue
+    setCommentEditor(row)
+    editingCommentBody.value = edit.body
+    editCommentError.value = 'unsaved'
+    break
+  }
+})
+
 async function onSaveEditComment(commentId: string): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
@@ -4039,9 +4171,17 @@ async function onSaveEditComment(commentId: string): Promise<void> {
   const token = ++detailActionToken
   detailActionPending.value = true
   savingEditBody.value = body
+  const drafts = commentDrafts.value
+  const edit = reactive({ commentId, body, pending: true })
+  drafts.edits.add(edit)
   try {
-    const result = await editComment(id, commentId, body)
-    if (!detailActionHolds(token)) {
+    const result = await editComment(id, commentId, body).catch(() => ({ kind: 'error' as const, status: 0 }))
+    const current = detailActionHolds(token)
+    if (result.kind === 'ok' || (current && editingCommentBody.value === body && !editCommentComposing.value)) {
+      drafts.edits.delete(edit)
+      releaseSettledDrafts(id, drafts)
+    } else edit.pending = false
+    if (!current) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
@@ -4230,7 +4370,7 @@ type DraftPrompt = { origin: HTMLElement | null } & ({ resolve: (leave: boolean)
 const descriptionLeave = shallowRef<DraftPrompt | null>(null)
 // Unfinished dates live in the picker until it can emit a valid value.
 const editorUnsaved = computed(() => editorState.value.dirty || !!detailEditor.value?.entryInvalid)
-const hasUnsavedChanges = computed(() => editorUnsaved.value || commentDirty.value)
+const hasUnsavedChanges = computed(() => editorUnsaved.value || commentDirty.value || batchPending.value)
 let historyDelta = 0
 
 function confirmDraftLoss(write: () => void, userId?: string): void {
@@ -4280,6 +4420,7 @@ function discardChanges(): void {
   if (pending) {
     // Resolve the prompt first. Clearing the last invalid field cancels a pending navigation.
     settleDescriptionLeave(true)
+    if ('resolve' in pending) addingBatch.value = null
     // A write may fail. Until it succeeds the edits stay, and so does the half-typed date that blocks saving them.
     if ('write' in pending) pending.write()
     else if (detailEditor.value?.entryInvalid) detailEditor.value.resetEntries()
@@ -4299,6 +4440,7 @@ function settleDescriptionLeave(leave: boolean): void {
   const pending = descriptionLeave.value
   if (!pending) return
   descriptionLeave.value = null
+  addingBatch.value?.resume?.()
   // Superseding a navigation must never approve a write.
   if ('write' in pending) return
   const history = router.options.history
@@ -4632,6 +4774,7 @@ if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleSt
 
 onBeforeUnmount(() => {
   disposed = true
+  keepCommentDrafts()
   settleDescriptionLeave(false)
   cancelPickerFocus()
   ordinaryCreateAttempt.reset()
@@ -4745,6 +4888,7 @@ function resetPageState(): void {
   // viewer just navigated to (there is no still-in-flight request FOR that page yet).
   detailActionToken += 1
   detailActionPending.value = false
+  addingBatch.value = null
   childConfirm.value = null
   childMessage.value = null
   childRefreshFailed.value = null
@@ -4797,8 +4941,7 @@ function resetPageState(): void {
   newCommentBody.value = ''
   postingCommentBody.value = null
   savingEditBody.value = null
-  commentPosts.value.clear()
-  matchedCommentIds.clear()
+  commentDrafts.value = emptyCommentDrafts()
   commentError.value = null
   setCommentEditor(null)
   confirmingCommentDeleteId.value = null
@@ -4817,6 +4960,7 @@ function resetPageState(): void {
 
 watch(taskId, (id) => {
   if (contextState.value?.state !== 'ready' || !peopleIdentityHolds()) return
+  keepCommentDrafts()
   resetPageState()
   if (id) {
     void enterDetail(id)
