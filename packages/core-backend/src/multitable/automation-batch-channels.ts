@@ -1,11 +1,4 @@
-import { DirectoryConnectionError } from '../directory/connection-disable'
-import {
-  DingTalkBusinessError,
-  DingTalkRequestError,
-  isDingTalkOutcomeUnknown,
-} from '../integrations/dingtalk/client'
-import { isDingTalkIntegrationScopedCredentialsEnabled } from '../integrations/dingtalk/integration-scoped-credentials-flag'
-import { readDingTalkIntegrationScopedMessageTuple } from '../integrations/dingtalk/work-notification-settings'
+import { classifyDingTalkPersonFailure, preflightDingTalkIntegrations } from '../services/automation-dingtalk'
 import {
   AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR,
   buildAppLink,
@@ -105,20 +98,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // Match the ordinary scoped-credentials preflight across all integrations before any send.
   // No credential leaves this call. The client resolves the recipient's own integration again
   // after the worker commits the attempt and enforces the connection-disable lock at egress.
-  if (isDingTalkIntegrationScopedCredentialsEnabled()) {
-    try {
-      for (const integrationId of integrations) {
-        await readDingTalkIntegrationScopedMessageTuple(integrationId, {
-          query: async (sql, params) => {
-            const { rows } = await query(sql, params)
-            return { rows: rows as Record<string, unknown>[] }
-          },
-        })
-      }
-    } catch {
-      return { ok: false, reason: 'dingtalk_unavailable' }
-    }
-  }
+  if (!await preflightDingTalkIntegrations(query, integrations)) return { ok: false, reason: 'dingtalk_unavailable' }
   return { ok: true, recipients }
 }
 
@@ -166,13 +146,7 @@ export async function sendBatchDingTalk(
     if (!result.taskId?.trim()) return { status: 'unknown', reason: 'dingtalk_unknown' }
     return { status: 'sent', reason: null }
   } catch (error) {
-    if (!sending || (error instanceof DirectoryConnectionError && !isDingTalkOutcomeUnknown(error))) {
-      return { status: 'failed', reason: 'dingtalk_unavailable' }
-    }
-    if (!isDingTalkOutcomeUnknown(error)
-      && (error instanceof DingTalkBusinessError || error instanceof DingTalkRequestError)) {
-      return { status: 'failed', reason: 'dingtalk_refused' }
-    }
-    return { status: 'unknown', reason: 'dingtalk_unknown' }
+    const reason = classifyDingTalkPersonFailure(error, sending)
+    return { status: reason === 'dingtalk_unknown' ? 'unknown' : 'failed', reason }
   }
 }
