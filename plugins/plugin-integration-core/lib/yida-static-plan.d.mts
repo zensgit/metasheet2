@@ -216,6 +216,7 @@ export interface YidaGeneratedLayout {
 export function yidaGeneratedLayout(config: unknown): YidaGeneratedLayout | null
 /** Explicit configs require unique decoded JSON keys and raw decimal fidelity; v1 keeps its finite Number domain. Omitted config retains legacy parsing. */
 export function parseYidaStaticRows(text: string, config?: YidaStaticConfig): YidaStaticRow[]
+export const RAW_KEY_SOURCES: ReadonlySet<string>
 export function resolveYidaSelection(field: YidaProtocolCatalogEntry, value: unknown): string | string[] | undefined
 /** Replay the source for any v2 selection (raw / fixed / map) or multi-choice field. */
 export function yidaUsesSelectionMapping(config: YidaStaticConfig): boolean

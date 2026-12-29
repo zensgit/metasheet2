@@ -951,7 +951,7 @@ function draftContent(): YidaSetupDraftContent {
     // Drafts cannot distinguish an automatic list from a manual edit. Refill untouched lists on the next read.
     mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control,
       ...(row.selection?.mode === 'raw' ? { selection: row.selection } : {}),
-      optionsText: row.selection?.mode === 'raw' || row.optionsText === row.filled?.text ? '' : row.optionsText,
+      optionsText: row.optionsText === row.filled?.text ? '' : row.optionsText,
       yidaRequired: row.yidaRequired })),
     rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
 }

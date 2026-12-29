@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
-import { buildYidaStaticPlan, parseYidaStaticRows, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
+import { buildYidaStaticPlan, parseYidaStaticRows, RAW_KEY_SOURCES, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
   YIDA_SOURCE_IDENTITY_ALGORITHM, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError } from './stock-preparation-yida-allocation.mjs'
 
@@ -301,7 +301,7 @@ function targetDefinition(config) {
 // must not turn the registered project search field into a raw choice.
 export function yidaRawProjectConflict({ config, allocation }, fields = []) {
   return config.version === 2 && config.fieldMap.some(entry =>
-    (entry.source === 'projectNo' || entry.source === '项目号' || entry.source === allocation.projectField)
+    (!RAW_KEY_SOURCES.has(entry.source) || entry.source === allocation.projectField)
     && config.businessKey.includes(entry.source)
     && fields.some(field => field.id === entry.target && field.selection?.mode === 'raw'))
 }

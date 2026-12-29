@@ -606,6 +606,14 @@ test('raw single-choice identity is unchanged, except the project lookup key; li
   Object.assign(config.fieldCatalog[0], { control: 'select', selection: { mode: 'raw' } })
   assert.equal(validateYidaStaticConfig(config).valid, false)
   assert.equal(validateYidaStaticConfig({ ...config, businessKey: ['idempotencyKey'], emptyKeyFields: [] }).valid, true)
+  // Another name for the project number does not make it a key that may leave the option list.
+  const renamed = structuredClone(config)
+  renamed.fieldMap.find(entry => entry.source === renamed.businessKey[0]).source = 'renamedProject'
+  renamed.businessKey[0] = 'renamedProject'
+  assert.equal(validateYidaStaticConfig(renamed).valid, false)
+  delete renamed.fieldCatalog[0].selection
+  Object.assign(renamed.fieldCatalog[0], { options: ['SYN-01'] })
+  assert.equal(validateYidaStaticConfig(renamed).valid, true)
 })
 
 test('v2 create validates closed, bounded option mappings and detaches the normalized config', async () => {

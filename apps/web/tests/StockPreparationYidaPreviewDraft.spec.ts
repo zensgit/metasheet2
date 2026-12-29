@@ -275,6 +275,21 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q<HTMLSelectElement>('map-mode-8').value).toBe('raw')
     expect(absent('map-options-8')).toBe(true)
   })
+  it('keeps a typed option list through raw mode, a saved draft and the way back', async () => {
+    await mount(json(ready()), json(draftView(null)))
+    await type('map-target-8', 'SYN-CHOICE')
+    await choose('map-control-8', 'select')
+    await choose('map-mode-8', 'original')
+    await type('map-options-8', '合成甲\n合成乙')
+    await choose('map-mode-8', 'raw')
+    await autosave(json(savedReply(1)))
+    const saved = body(2).content
+    expect(saved.mappingRows[8]).toMatchObject({ selection: { mode: 'raw' }, optionsText: '合成甲\n合成乙' })
+    app?.unmount(); root?.remove()
+    await mount(json(ready()), json(stored(saved)))
+    await choose('map-mode-8', 'original')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('合成甲\n合成乙')
+  })
   it('reloads untouched options from the form after F5 and clears them on a target change', async () => {
     async function readForm(first = false) {
       for (const [key, value] of Object.entries(secrets)) await type(key, value)

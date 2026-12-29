@@ -19,6 +19,9 @@ const TYPES = new Set(['string', 'number', 'boolean'])
 const CONTROLS = new Set(['text', 'number', 'select', 'radio'])
 const MULTI_CONTROLS = new Set(['multiSelect', 'checkbox'])
 const OPTION_CONTROLS = new Set(['select', 'radio', ...MULTI_CONTROLS])
+// Reconciliation searches by project number as a TextField, so an out-of-list choice could miss an
+// existing record. Only these keys are known NOT to be the project number: a renamed one is refused too.
+export const RAW_KEY_SOURCES = new Set(['componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'])
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
 // Same C0/DEL/C1 range the form transport refuses in every identifier it sends.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u
@@ -309,12 +312,11 @@ function validateProtocolConfig(root) {
 
   const rawKeys = dataArray(root.businessKey?.value, 8)
   const rawEmptyKeys = dataArray(root.emptyKeyFields?.value, 8)
-  // Reconciliation searches by project number as a TextField. An out-of-list choice
-  // could miss an existing record. Other identity fields must remain scalar.
+  // Other identity fields must remain scalar.
   if (map.some(entry => {
     const field = catalog.find(item => item.id === entry.target)
     return field?.selection?.mode === 'raw' && rawKeys?.includes(entry.source)
-      && (entry.source === 'projectNo' || entry.source === '项目号' || MULTI_CONTROLS.has(field.control))
+      && (!RAW_KEY_SOURCES.has(entry.source) || MULTI_CONTROLS.has(field.control))
   })) issues.push(configIssue('CONFIG_KEY_INVALID', 'businessKey'))
   const sourceOnly = yidaUsesSourceIdentity({ version: 2, intent, businessKey: rawKeys, emptyKeyFields: rawEmptyKeys, fieldMap: map })
   if (!sourceOnly && (!rawKeys || rawKeys.length < 1 || new Set(rawKeys).size !== rawKeys.length

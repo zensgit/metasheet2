@@ -193,6 +193,10 @@ describe('#7251 sheet mappings', () => {
     expect(buildTargetMapping(again, restored, fields, false).config).toEqual(config)
     const refreshed = targetMappingRows(again, fields, false, undefined, rows)
     expect(refreshed[0]).toMatchObject({ selection: { mode: 'raw' }, optionsText: '合成丙' })
+    refreshed[0].optionsText = '合成手填'
+    const next = catalog(2)
+    Object.assign(next.fields[0], { componentName, options: ['合成丁'] })
+    expect(targetMappingRows(next, fields, false, undefined, refreshed)[0].optionsText).toBe('合成手填')
     expect(droppedYidaRows(rows, rows.slice(1))).toEqual([rows[0].label])
     delete rows[0].selection
     expect(changedYidaFields(form, again, rows)).toEqual(['「项目号」选项已变'])

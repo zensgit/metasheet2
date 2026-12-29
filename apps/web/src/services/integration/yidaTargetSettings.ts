@@ -221,7 +221,9 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
     const typed = draft.find(row => row.target === target)
     if (typed?.control === control) {
       return { ...typed, label, requiredByForm, formOptions, yidaRequired: requiredByForm || typed.yidaRequired,
-        optionsText: typed.selection?.mode !== 'raw' && typed.optionsText.trim() ? typed.optionsText : formText }
+        // Hidden while writing as is: a list this page copied follows the form, a typed one waits for the way back.
+        optionsText: typed.optionsText.trim() && !(typed.selection?.mode === 'raw'
+          && typed.optionsText === typed.formOptions?.join('\n')) ? typed.optionsText : formText }
     }
     // A field that changed type starts blank. Its saved mapping was made for the old type too.
     const oldField = previous?.config.fieldCatalog.find(entry => entry.id === target)
