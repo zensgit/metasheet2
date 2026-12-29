@@ -371,9 +371,17 @@ test('the password is asked for only when the server wants one', { skip }, () =>
   assert.match(wrong.text, /password authentication failed/)
   assert.match(wrong.text, /postgres 登录失败.*密码不对.*重新运行命令/)
   assert.ok(!databases().includes(TRIAL))
+  const was = [databases(), query('site', DIGEST)]
   const nobody = restore({}, { env })
-  assert.equal(nobody.code, 2, nobody.text)
-  assert.doesNotMatch(right.text + wrong.text + nobody.text, /admin-pw|app-pw/)
+  const failed = restore({}, { env, before: 'function Read-Host { throw "prompt failed" }' })
+  for (const run of [nobody, failed]) {
+    assert.equal(run.code, 2, run.text)
+    assert.match(run.text, /需要 postgres 的密码.*不能询问.*没有改动任何数据库.*普通 PowerShell 窗口.*%APPDATA%\\postgresql\\pgpass\.conf.*主机:端口:\*:postgres:密码.*只允许.*Windows 账户读取.*用完后删除/)
+    assert.match(run.text, /原来的数据库没有改动/)
+    assert.doesNotMatch(run.text, /prompt failed/)
+  }
+  assert.deepEqual([databases(), query('site', DIGEST)], was)
+  assert.doesNotMatch(right.text + wrong.text + nobody.text + failed.text, /admin-pw|app-pw/)
 })
 
 test('site logins stay off command lines and mixed percent escapes work', { skip }, () => {

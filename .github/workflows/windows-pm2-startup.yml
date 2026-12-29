@@ -63,26 +63,33 @@ concurrency:
 
 jobs:
   startup:
-    name: PM2 startup (${{ matrix.shell }})
+    name: PM2 startup (${{ matrix.shell }})${{ matrix.suffix }}
     runs-on: windows-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         shell: [powershell.exe, pwsh.exe]
+        node: [20.x]
+        include:
+          - shell: powershell.exe
+            node: 24.x
+            suffix: ' (Node 24)'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Setup Node.js 20.x
+      - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v4
         with:
-          node-version: 20.x
+          node-version: ${{ matrix.node }}
       - name: Verify the offline dependency cache with synthetic archives
+        if: matrix.node == '20.x'
         shell: pwsh
         run: |
           & '${{ matrix.shell }}' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Prepare-Offline.tests.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run the offline upgrade steps against a synthetic kit
+        if: matrix.node == '20.x'
         shell: pwsh
         env:
           TEMP: ${{ runner.temp }}
@@ -91,6 +98,7 @@ jobs:
           & '${{ matrix.shell }}' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Upgrade-Offline.tests.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Register the YiDa owner on a synthetic site
+        if: matrix.node == '20.x'
         shell: pwsh
         env:
           TEMP: ${{ runner.temp }}
@@ -106,14 +114,14 @@ jobs:
           node --test scripts/ops/attendance-onprem-start-pm2.test.mjs scripts/ops/ecosystem-env-loader.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check package recovery and YiDa switch handling on Windows
-        if: matrix.shell == 'powershell.exe'
+        if: matrix.shell == 'powershell.exe' && matrix.node == '20.x'
         shell: pwsh
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: node --test scripts/ops/metasheet-r88-test-package.test.mjs scripts/ops/metasheet-r88-yida-switches.test.mjs scripts/ops/multitable-onprem-yida.test.mjs
       - name: Verify R90 installer, offline checks and YiDa mode transitions
-        if: matrix.shell == 'powershell.exe'
+        if: matrix.shell == 'powershell.exe' && matrix.node == '20.x'
         shell: pwsh
         run: >-
           node --test scripts/ops/stock-preparation-phase2-runtime.test.mjs

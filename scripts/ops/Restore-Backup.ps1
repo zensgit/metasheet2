@@ -120,7 +120,12 @@ try {
   $env:PGCLIENTENCODING = 'UTF8'; $env:PGHOST = $server; $env:PGPORT = $port; $env:PGOPTIONS = '-c search_path=public -c statement_timeout=0 -c lc_messages=C'
   & { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 99; & $tool.psql -X -w -U postgres -d $live -c 'SELECT 1' 2>$null | Out-Null }
   if ($LASTEXITCODE) {
-    $env:PGPASSWORD = [Net.NetworkCredential]::new('', (Read-Host '请输入 postgres 的密码' -AsSecureString)).Password
+    $noInput = '需要 postgres 的密码，但这个会话不能询问，所以没有改动任何数据库。请在普通 PowerShell 窗口重新运行；也可以让管理员创建 %APPDATA%\postgresql\pgpass.conf，写入一行 主机:端口:*:postgres:密码（主机、端口和密码换成实际值，星号照写，因为还要连新建的库），只允许运行恢复的这个 Windows 账户读取，用完后删除。'
+    try {
+      if ((Get-Command Read-Host).CommandType -eq 'Cmdlet' -and (-not ([Environment]::UserInteractive) -or ([Console]::IsInputRedirected))) { throw $noInput }
+      $secret = Read-Host '请输入 postgres 的密码' -AsSecureString
+    } catch { throw $noInput }
+    $env:PGPASSWORD = [Net.NetworkCredential]::new('', $secret).Password
     & $tool.psql -X -w -U postgres -d $live -c 'SELECT 1' | Out-Null
     if ($LASTEXITCODE) { throw '用 postgres 登录失败，可能是密码不对。请重新运行命令。' }
   }

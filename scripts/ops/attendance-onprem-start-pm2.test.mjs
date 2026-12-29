@@ -314,6 +314,22 @@ function assertFailedWithoutReady(run) {
   assert.doesNotMatch(run.output, readyPattern)
 }
 
+test('Windows CI keeps both Node 20 check names and adds one PM2-only Node 24 run', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/windows-pm2-startup.yml'), 'utf8')
+  const [job, ...steps] = workflow.split(/^      - name: /m)
+  assert.ok(job.includes('name: PM2 startup (${{ matrix.shell }})${{ matrix.suffix }}'))
+  assert.match(job, /shell: \[powershell\.exe, pwsh\.exe\]\s+node: \[20\.x\]/)
+  assert.match(job, /include:\s+- shell: powershell\.exe\s+node: 24\.x\s+suffix: ' \(Node 24\)'\s+steps:\s*$/)
+  assert.ok(steps.find(step => step.includes('actions/setup-node@'))?.includes('node-version: ${{ matrix.node }}'))
+  const startup = steps.find(step => step.includes('attendance-onprem-start-pm2.test.mjs'))
+  assert.ok(startup?.includes('ONPREM_PM2_TEST_SHELL: ${{ matrix.shell }}'))
+  assert.ok(startup.includes('scripts/ops/ecosystem-env-loader.test.mjs'))
+  assert.doesNotMatch(startup, /^\s*if:/m)
+  for (const step of steps.filter(step => step !== startup && step.includes('scripts/ops/'))) {
+    assert.match(step, /^\s*if: .*matrix\.node == '20\.x'/m)
+  }
+})
+
 test(`${shellLabel}: Windows-only selected shell must exist`, () => {
   assert.equal(
     process.platform,

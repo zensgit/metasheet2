@@ -60,16 +60,28 @@ const text = execSync("pm2 jlist", { encoding: "utf8", maxBuffer: 1 << 26, stdio
 const entry = path.join("packages", "core-backend", "dist", "src", "index.js");
 for (const app of JSON.parse(text.slice(Math.max(0, text.indexOf("[{"))))) {
   const script = path.relative(process.argv[2], String(app.pm2_env.pm_exec_path)).toLowerCase();
-  if (app.name === "metasheet-backend" && app.pm2_env.status === "online" && script === entry) console.log(app.pid);
+  if (app.name === "metasheet-backend" && app.pm2_env.status === "online" && script === entry) {
+    const version = app.pm2_env.node_version;
+    const node = typeof version === "string" && /^v?\d+\.\d+\.\d+$/.test(version) ? version : "";
+    console.log(JSON.stringify({ pid: String(app.pid), node }));
+  }
 }
 '@
-  $own = @($js | node - $State.root)
+  $own = @($js | node - $State.root | ForEach-Object { $_ | ConvertFrom-Json })
   if ($LASTEXITCODE) { throw '读取 PM2 的进程列表失败。请使用原服务账户和原来的 PM2_HOME。' }
   $listening = @(Get-NetTCPConnection -State Listen -LocalPort $State.port -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
-  if (!$listening.Count -or @($listening | Where-Object { $own -notcontains "$_" }).Count) {
+  if (!$listening.Count -or @($listening | Where-Object { $own.pid -notcontains "$_" }).Count) {
     throw "端口 $($State.port) 上运行的不是这个站点的后端。请核对配置文件里的 PORT 和 PM2 里正在运行的实例。"
   }
   Write-Host "OK  端口 $($State.port) 属于这个站点的后端"
+  if ($Step -eq 'Plan') {
+    $backend = @($own | Where-Object { $listening -contains $_.pid })
+    if ($backend.Count -eq 1 -and $backend[0].node) {
+      $message = "PM2 显示当前后端使用 Node.js $($backend[0].node)。"
+      if ($backend[0].node -match '^v?20\.') { Write-Host $message }
+      else { Write-Warning "$message 预检将继续。升级完成后，请确认后端使用 Node.js 20。" }
+    }
+  }
 }
 
 # The caller runs powershell.exe itself, without a pipe: a process that the installer leaves running must not hold one open.
@@ -81,6 +93,16 @@ function Get-BootstrapArguments($State, [string]$PlanFile) {
 }
 
 function New-PlanFile { Join-Path $kit ('plan-' + [Guid]::NewGuid().ToString('N') + '.json') }
+
+# Check before creating the lock or retiring an unused plan.
+if ($Step -eq 'Plan') {
+  try { $version = & node --version 2>$null } catch { $version = '' }
+  if ($LASTEXITCODE -ne 0 -or "$version" -notmatch '^v?\d+\.\d+\.\d+$') { $version = '' }
+  if ($version -notmatch '^v?20\.') {
+    $found = if ($version) { "当前窗口使用的是 Node.js $version" } else { '无法读取当前窗口的 Node.js 版本' }
+    throw "${found}。未做任何更改。请把 Node.js 20 所在目录放到当前窗口的 PATH 最前面，再执行 -Step Plan。"
+  }
+}
 
 # One step at a time in this folder: a plan cannot change under an apply that is running.
 try { $lock = [IO.File]::Open((Join-Path $kit 'upgrade.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch {
