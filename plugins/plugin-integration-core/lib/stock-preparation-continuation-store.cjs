@@ -137,6 +137,7 @@ const {
 const pairing = require('./stock-preparation-continuation-pairing.cjs')
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, normalizeStockPreparationTemplate } = require('./stock-preparation-templates.cjs')
 const { __internals: plannerInternals } = require('./stock-preparation-conflict-planner.cjs')
+const { isRounding } = require('./stock-preparation-quantity.cjs')
 // Step 6a-1: the store admits the lane's journal through the intent module's own shape check (never re-derived here).
 const { assertExecutionIntent } = require('./stock-preparation-execution-intent.cjs')
 
@@ -488,11 +489,12 @@ function isLockNotAvailable(error) {
 // The legacy whole-plan path has no version-bound evidence that a row is open.
 // Compare the same numeric representation as the planner. Missing or ambiguous
 // old values cannot establish that a quantity update is safe.
-function assertSelectedQuantityNotReduced(before, after) {
+function assertSelectedQuantityNotReduced(before, after, key, quantities, expanded) {
   const field = { type: 'number' }
   const current = canonicalChangeValue(before, field)
   const next = canonicalChangeValue(after, field)
-  if (!Number.isFinite(current) || current < 0 || !Number.isFinite(next) || next < current) {
+  if (!Number.isFinite(current) || current < 0 || !Number.isFinite(next)
+    || (next < current && !plannerInternals.isQuantityCorrection(current, next, key, quantities, expanded))) {
     throw changePlanNotAllowed('reduction_requires_review')
   }
 }
@@ -2819,14 +2821,30 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
 
       // Use the records reconstructed from locked holds, including the old side of
       // relationship pairs. The physical scan rejects foreign or split rows first.
+      // Older holds may include a binary correction. Collect just its path
+      // from the same sheet scan, never infer rounding from the two totals alone.
+      const quantities = new Map()
+      if (!selection) {
+        for (const { fields, key } of records) {
+          const total = fields.totalQuantity
+          if (total && total.after < total.before && isRounding(total.before, total.after)) {
+            for (const position of plannerInternals.quantityPathKeys(key)) quantities.set(position, [])
+          }
+        }
+        // A real change of usage can itself round to the same decimal total.
+        for (const { fields, key } of records) if (fields.rawQuantity) quantities.delete(key)
+      }
       const targetRefusal = !selection && options.checkWholePlanTargetWithin
-        ? await options.checkWholePlanTargetWithin(trx, records) : null
+        ? await options.checkWholePlanTargetWithin(trx, records, quantities) : null
       if (!selection && (options.protectSelectedReductions === true || (options.registrationId
         && records.some(r => Object.hasOwn(r.fields, 'totalQuantity'))
         && await hasSelectedArchive({ ...scope, registrationId: options.registrationId }, trx)))) {
-        for (const { fields } of records) {
+        for (const { fields, key, recordId } of records) {
           if (Object.hasOwn(fields, 'totalQuantity')) {
-            assertSelectedQuantityNotReduced(fields.totalQuantity.before, fields.totalQuantity.after)
+            const { before, after } = fields.totalQuantity
+            const row = quantities.get(key)?.[0]
+            const bound = row?.recordId === recordId && row.totalQuantity === before
+            assertSelectedQuantityNotReduced(before, after, key, bound ? quantities : null)
           }
         }
       }

@@ -1179,6 +1179,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '把复核页的每一页都看完后再完成复核。',
     enNext: 'Read every page of the review, then complete it.',
   }),
+  TABLE_ACTION_CAPACITY_EXCEEDED: Object.freeze({
+    zh: '本次未写入。算上已停用的行，新增后备料表将达到或超过 10 万行，系统无法完整读取。',
+    en: 'Nothing was written. Including inactive rows, the additions would bring the sheet to 100,000 rows or more, and the system could no longer read it in full.',
+    zhNext: '请联系备料管理员，等表容量问题解决后再拉取。',
+    enNext: 'Ask the stock preparation administrator to resolve the capacity issue before pulling again.',
+  }),
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED: Object.freeze({
     zh: '备料表已有按批次拆分下发的物料，本次自动同步已暂停。',
     en: 'Automatic sync paused because the preparation sheet already contains materials dispatched in separate batches.',
@@ -1617,6 +1623,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     en: 'An active BOM in this PLM project has no component rows yet, so the project cannot be pulled.',
     zhNext: '未创建备料表。请在 PLM 中补全这份物料清单后再拉取，直接重试不会有变化。',
     enNext: 'No sheet was created. Complete that BOM in PLM, then pull again. Retrying alone will not help.',
+  }),
+  STOCK_PREP_READ_PAGE_INCOMPLETE: Object.freeze({
+    zh: '本次读取可能已达 PLM 的单次上限，无法确认物料清单是否完整。没有写入数据。',
+    en: 'We could not verify the full BOM. PLM may have reached its read limit. No data was written.',
+    zhNext: '请联系管理员检查数据源的分页设置或调高读取上限，然后重新拉取。',
+    enNext: 'Ask an administrator to check paging or raise the read limit, then pull again.',
   }),
   STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED: Object.freeze({
     zh: '没有查询该 PLM 项目的权限。',
@@ -2291,6 +2303,18 @@ export function stockPrepAccountRefusalPlain(code: string | null | undefined): S
  * Every other code reads exactly as `stockPrepErrorPlain`.
  */
 export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED: Object.freeze({
+    zh: '备料表中有之前拉取留下的重复行，行内已填写备料信息。本批没有写入任何数据。',
+    en: 'A duplicate row from an earlier pull still has entries in the stock preparation sheet. Nothing was written.',
+    zhNext: '请先把备料信息复制到要保留的行，核对后清空重复行中的备料信息，再重新拉取。',
+    enNext: 'Copy the entries to the row that stays. Check the copy, clear the entries on the duplicate row, then pull again.',
+  }),
+  LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED: Object.freeze({
+    zh: '有零件换了父件，后台分批写入时无法把旧行已填的备料信息安全转到新行。本批没有写入任何数据。',
+    en: 'Some parts have a new parent. A background pull writes in batches and cannot safely transfer the entries to the new rows. Nothing was written.',
+    zhNext: '请保留旧行的填写内容，联系平台管理员核对系统容量并调整普通拉取上限。调整后，重新从 PLM 完整拉取，再到「备料填写视图」核对新行的填写内容。',
+    enNext: 'Keep the entries on the original rows. Ask a platform administrator to check system capacity and adjust the regular pull limit. Then run a full pull from PLM again and check the new rows in Stock Preparation Fill.',
+  }),
   STOCK_PREP_PROJECT_PLAN_SUPERSEDED: Object.freeze({
     zh: 'BOM 已有更新的试算或写入，请重新展开后再规划。',
     en: 'This BOM has a newer preview or write; expand it again before planning.',
@@ -3838,6 +3862,7 @@ export function stockPrepEnumPlain(
  */
 export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
   SPLIT_BATCH_REVIEW_REQUIRED: STOCK_PREP_ERROR_PLAIN.STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED,
+  READ_PAGE_INCOMPLETE: STOCK_PREP_ERROR_PLAIN.STOCK_PREP_READ_PAGE_INCOMPLETE,
   // 1. 试算
   PLAN_READY: Object.freeze({
     zh: '算好了,没有需要人拿主意的地方',
@@ -4597,6 +4622,7 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
 })
 
 export function stockPrepSyncReasonPlain(reason: string, code?: string | number): StockPrepPlainEntry | null {
+  if (reason === 'WRITE_FAILED' && code === 'TABLE_ACTION_CAPACITY_EXCEEDED') return stockPrepErrorPlain(code)
   if (reason === 'WRITE_FAILED' && code === 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH') return {
     zh: '预览后，PLM 或备料表里的数据有了变化。这次没有写入，请重新拉取。',
     en: 'The data in PLM or the sheet changed after the preview. Nothing was written. Pull again.',

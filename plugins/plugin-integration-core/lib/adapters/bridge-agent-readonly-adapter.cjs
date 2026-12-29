@@ -456,7 +456,8 @@ function createBridgeAgentReadonlyAdapter({ system, fetchImpl = globalThis.fetch
     }
     return createReadResult({
       records,
-      nextCursor: data && data.nextCursor,
+      // /query has no cursor parameter. An echoed token cannot resume this read.
+      nextCursor: null,
       done: data && data.done !== undefined ? data.done : true,
       raw: data,
       metadata: {
@@ -464,6 +465,8 @@ function createBridgeAgentReadonlyAdapter({ system, fetchImpl = globalThis.fetch
         // Sourced from the VERIFIED agent echo (=== requested clamp), not the locally computed
         // request value — so this is evidence-backed provenance, not a fabricated assertion.
         limit: reportedLimit,
+        // Legacy agents always said done, even when capped. Only forward an explicit lookahead.
+        ...(typeof data.hasMore === 'boolean' ? { hasMore: data.hasMore } : {}),
         count: records.length,
         source: 'bridge:legacy-sql-readonly',
         filtersApplied: data && data.filtersApplied === true,
@@ -493,7 +496,8 @@ function createBridgeAgentReadonlyAdapterFactory(defaults = {}) {
 // v2 (2026-07-24): read() now VERIFIES the agent-echoed applied limit (data.limit must be a
 // positive integer equal to the requested clamp) and sources metadata.limit from it, closing
 // a completeness fail-open where a fabricated limit could make a full page look short.
-const BRIDGE_READONLY_ADAPTER_IMPLEMENTATION_VERSION = 'bridge-readonly-adapter.v2'
+// v3: expose the agent's boolean lookahead without manufacturing proof for old replies.
+const BRIDGE_READONLY_ADAPTER_IMPLEMENTATION_VERSION = 'bridge-readonly-adapter.v3'
 
 const BRIDGE_READONLY_ADAPTER_METADATA = {
   label: 'Readonly Bridge Agent',

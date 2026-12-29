@@ -866,6 +866,7 @@ const {
   countOpenLargeBomCheckpointApplyJobsForSheet,
   createLargeBomBackgroundExpansionJob,
   createLargeBomCheckpointApplyJob,
+  largeBomPrepCheck,
   loadLargeBomBackgroundExpansionJob,
   loadLargeBomCheckpointApplyJob,
   planLargeBomBackgroundExpansionJob,
@@ -5567,12 +5568,12 @@ function requireStockPreparationAudit() {
 
   // Called after the decision has locked both state and registration. The private host reader
   // accepts only its derived project sheet. Other registered layouts retain the ordinary guard.
-  async function checkWholePlanTargetWithin(trx, bound, specRecords, { requireCheckout = false } = {}) {
+  async function checkWholePlanTargetWithin(trx, bound, specRecords, { requireCheckout = false, quantities } = {}) {
     const target = bound.action.target
     const { tenantId, projectNo } = bound.scope
-    const scan = reader => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
-      reader, target, projectNo, { protectSelectedAppends: true, specRecords },
-    )
+    const scan = async reader => (await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+      reader, target, projectNo, { protectSelectedAppends: true, specRecords, quantities },
+    )).specRefusal
     const host = context.services?.stockPreparationSelectedDispatchHost ?? selectedDispatch?.originalArchive
     const provisioning = context.api?.multitable?.provisioning
     if (typeof host?.readProjectWithin !== 'function' || typeof provisioning?.getObjectSheetId !== 'function'
@@ -9382,6 +9383,9 @@ function requireStockPreparationAudit() {
     if (verdict === 'incomplete') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
     }
+    if (verdict === 'read_page_incomplete') {
+      throw new HttpRouteError(409, 'STOCK_PREP_READ_PAGE_INCOMPLETE', 'Cannot confirm that all BOM rows were read')
+    }
     // The check ran out of time before it found any material; nothing else is known to be wrong.
     if (verdict === 'slow') {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM project check ran out of time')
@@ -12059,11 +12063,11 @@ function requireStockPreparationAudit() {
       const approvePullBatchProbe = pullBatchLanes.pullBatchProbeStanza(approvePullBatchLane, await tableActionInternals.assertTargetFieldsExist(snapshotAction, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(approvePullBatchLane)))
       // #5860 at approval as well: a foreign project's active rows that landed between plan and
       // approval refuse here, before a checkpoint job that would write next to them exists.
-      await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+      const { assertPlanFits } = await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
         getMultitableRecordsApi(),
         snapshotAction.target,
         expansionJob.parameters && expansionJob.parameters.projectNo,
-        { protectSelectedAppends: true },
+        { protectSelectedAppends: true, prepCheck: largeBomPrepCheck(expansionJob) },
       )
       // 批次标识 BI-1b (P-4): BEFORE the binder's bump and before any checkpoint job exists — installing 409; a resolved
       // sheet refuses an expansion planned without its pull-batch plan (409 JOB_REPLAN_REQUIRED). Off => nothing.
@@ -12078,6 +12082,7 @@ function requireStockPreparationAudit() {
         : null
       const job = await createLargeBomCheckpointApplyJob({
         storage: context.storage,
+        assertPlanFits,
         ...routeScope,
         actionId,
         jobId,
@@ -12230,11 +12235,13 @@ function requireStockPreparationAudit() {
       const job = await chunkWriteLock.withProjectWriteLease(chunkWriteScope, { purpose: 'large_apply_chunk', runId: pendingJob.jobId, tenantId: routeScope.tenantId }, async (projectWriteGuard) => {
         // Use the existing sheet scan inside the lease so a late append cannot slip between the
         // check and this chunk. A refused run leaves the stored job and its checkpoint untouched.
-        await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
-          getMultitableRecordsApi(), runSnapshotAction.target, chunkPilotInput.projectNo, { protectSelectedAppends: true },
+        const { assertPlanFits } = await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+          getMultitableRecordsApi(), runSnapshotAction.target, chunkPilotInput.projectNo,
+          { protectSelectedAppends: true, prepCheck: largeBomPrepCheck(runExpansionJob, pendingJob) },
         )
         return pullMark.end(await runLargeBomCheckpointApplyJobChunk({
           storage: context.storage,
+          assertPlanFits,
           ...routeScope,
           actionId,
           applyJobId: pendingJob.jobId,
@@ -17740,8 +17747,8 @@ function requireStockPreparationAudit() {
         // are locked, enforce the same physical split guard as apply before confirming the whole
         // plan can close any holds. Existing splits still matter when capture has since been disabled.
         ...(bound.lockDecisionRegistrationWithin ? {
-          checkWholePlanTargetWithin(trx, records) {
-            return checkWholePlanTargetWithin(trx, bound, protectSelected ? records : undefined)
+          checkWholePlanTargetWithin(trx, records, quantities) {
+            return checkWholePlanTargetWithin(trx, bound, protectSelected ? records : undefined, { quantities })
           },
         } : {}),
       }

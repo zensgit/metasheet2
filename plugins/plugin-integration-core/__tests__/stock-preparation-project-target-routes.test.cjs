@@ -342,7 +342,7 @@ async function seedPlannedExpansionJob(h, { jobId, target, projectNo = PROJECT }
     },
     sourceKind: 'data-source:sql-readonly',
     artifactRevision: 'artifact-1',
-    artifact: { revision: 'artifact-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
+    artifact: { version: 1, revision: 'artifact-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
     planRevision: 'plan-1',
     planArtifact: { revision: 'plan-1', artifactRevision: 'artifact-1', plan: { revision: 'plan-1', decisions: [], plannedAt: at }, existingRowCount: 0, plannedAt: at },
     progress: { rowsExpanded: 0, readCount: 0, frontierRemaining: 0, completedChunks: 1 },
@@ -564,6 +564,7 @@ for (const [scenario, status, code] of [
   ['assembly without components', 422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE'],
   ['assembly whose components cannot be read', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
   ['assembly whose component list broke off', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+  ['assembly with an unproven full page', 409, 'STOCK_PREP_READ_PAGE_INCOMPLETE'],
 ]) {
   test(`First pull: ${scenario} leaves neither a new sheet nor a registry row`, async () => {
     const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
@@ -586,6 +587,9 @@ for (const [scenario, status, code] of [
       }
       if (scenario === 'assembly whose component list broke off' && input.object === 'DN_PDM_BomDetailsInfo') {
         return { records: [], done: false, nextCursor: null }
+      }
+      if (scenario === 'assembly with an unproven full page' && input.object === 'DN_PDM_BomDetailsInfo') {
+        return { records: [{ bom_pid: 'BOM-SYN', part_id: 'CHILD', Bom_ExAttr1: 1 }], done: true, metadata: { limit: 1 } }
       }
       if (scenario === 'source fails reading material' && input.object === 'DN_PDM_PartLibraryInfo') {
         throw new Error('synthetic-private-driver-detail')
