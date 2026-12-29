@@ -230,6 +230,14 @@ foreach ($caseName in @('ok','implicit','missingTask','multipleTasks','wrongPare
     Check $caseName $out @((L 'TASKS_ENABLED' 'literal-true' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'on'),
       'LIVEENV_RESULT keys=1 status=complete') @()
     if ($lastExit -ne 0 -or -not (Invoked $root)) { $fail++; '  FAIL runtime jlist' }
+    if ($caseName -eq 'ok') {
+      # The restart helper must leave a backend without a daemon alone, although its target is verified.
+      Copy-Item -LiteralPath (Join-Path $sourceDir 'Restart-P3BackendForSignoff.ps1') -Destination $base
+      Copy-Item -LiteralPath $runtimeProbe -Destination (Join-Path $base '03-live-env-check.ps1')
+      $restartOut = Run (Join-Path $base 'Restart-P3BackendForSignoff.ps1') $root $chosen @()
+      Check 'runtimeRestart' $restartOut @('P3_SIGNOFF_RESTART status=STOP reason=scheduled_backend') @()
+      if ($lastExit -ne 2) { $fail++; '  FAIL runtime restart exit' }
+    }
   } elseif ($caseName -in @('wrongApp','wrongRoot')) {
     Check $caseName $out @('LIVEENV_RESULT keys=1 status=incomplete reason=backend_target_unconfirmed',
       (L 'TASKS_ENABLED' 'unknown' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'unknown')) @()
