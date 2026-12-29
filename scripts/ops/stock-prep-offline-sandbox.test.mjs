@@ -57,3 +57,40 @@ test('existing source or role stops before any SQL changes', async () => {
   assert.equal(calls.length, 1)
   assert.match(calls[0], /^SELECT /)
 })
+
+const { validateReport, validateRows } = await import('./stock-prep-offline-sandbox.mjs')
+
+test('a green report must cover all steps and show first apply and second no-op', () => {
+  const report = {
+    summary: { pass: true, okCount: 8, skipCount: 0, failCount: 0 },
+    steps: ['preflight', 'managed-tables', 'customer-pack', 'source-wiring', 'confirmation-queue',
+      'acceptance-dry-run', 'acceptance-apply', 'acceptance-idempotent'].map(id => ({ id, status: 'OK' })),
+    confirmationQueue: { confirmedCount: 1, pendingAfter: 0 },
+    criterion1: { verdict: 'PASS', targetRowCount: 9, mappedExtNonEmptyFieldIds: ['a', 'b'] },
+    criterion2: { verdict: 'PASS', counts: { skip: 9 } },
+    acceptanceDryRun: { counts: { add: 9 } },
+  }
+  validateReport(report)
+  assert.throws(() => validateReport({ ...report, steps: report.steps.slice(1) }), /STEPS/)
+  assert.throws(() => validateReport({ ...report, criterion1: { ...report.criterion1, targetRowCount: 8 } }), /APPLY/)
+  assert.throws(() => validateReport({ ...report, criterion2: { verdict: 'FAIL' } }), /REPLAY/)
+  assert.throws(() => validateReport({ ...report, confirmationQueue: { confirmedCount: 0 } }), /CONFIRM/)
+  report.steps[4].status = 'SKIP'
+  assert.throws(() => validateReport(report), /STEPS/)
+})
+
+test('readback refuses loss, duplicates and unexpected project or mapped values', () => {
+  const spec = scenario({ OFFLINE_CASE: 'alpha' })
+  const keys = ['projectNo', 'idempotencyKey', 'componentCode', 'material', 'active', 'totalQuantity', ...spec.extensionFieldIds]
+  const ids = Object.fromEntries(keys.map(key => [key, key]))
+  const rows = [2, 6, 2, 24, 4, 30, 12, 6, 12].map((totalQuantity, i) => ({
+    totalQuantity, projectNo: spec.projectNo, idempotencyKey: String(i), componentCode: 'a', material: 'b',
+    ext_offlineCode: 'a', ext_offlineMaterial: 'b', active: true,
+  }))
+  validateRows(spec, ids, rows)
+  for (const altered of [{ idempotencyKey: '1' }, { projectNo: 'other' }, { totalQuantity: 99 }, { ext_offlineCode: '' }]) {
+    const changed = [{ ...rows[0], ...altered }, ...rows.slice(1)]
+    assert.throws(() => validateRows(spec, ids, changed), /ROWS/)
+  }
+  assert.throws(() => validateRows(spec, ids, rows.slice(1)), /ROWS/)
+})

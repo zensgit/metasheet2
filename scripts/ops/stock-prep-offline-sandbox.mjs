@@ -116,12 +116,146 @@ async function seed(spec, dir) {
   })
 }
 
+const bootstrap = await import(pathToFileURL(resolve('scripts/ops/stock-prep-acceptance-bootstrap.mjs')))
+const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE: template } = require(join(plugin, 'lib/stock-preparation-templates.cjs'))
+const { deriveProjectSheetObjectId } = require(join(plugin, 'lib/stock-preparation-project-targets.cjs'))
+
+async function fields(db, spec, objectId, extended) {
+  const { target } = deriveTargetBinding({ ...spec, objectId, extensionFieldIds: extended ? spec.extensionFieldIds : [] })
+  const result = await db.query('SELECT id,type,property FROM meta_fields WHERE sheet_id=$1', [target.sheetId])
+  const byId = new Map(result.rows.map(row => [row.id, row]))
+  check(byId.size === (extended ? 37 : 35), 'FIELDS_COUNT_' + byId.size)
+  for (const field of template.fields) {
+    const row = byId.get(target.fieldIdMap[field.id])
+    const stamp = row?.property?.stockPreparation
+    check(row?.type === field.type && stamp?.ownership === field.ownership
+      && stamp.required === (field.required === true), 'FIELDS_BASE')
+  }
+  if (extended) {
+    for (const key of spec.extensionFieldIds) {
+      const row = byId.get(target.fieldIdMap[key])
+      const stamp = row?.property?.stockPreparation
+      check(row?.type === 'string' && stamp?.ownership === 'plm_system' && stamp.packId === spec.packId, 'FIELDS_EXT')
+    }
+  }
+  console.log('bindings', byId.size)
+  return target
+}
+
+const steps = ['preflight', 'managed-tables', 'customer-pack', 'source-wiring', 'confirmation-queue',
+  'acceptance-dry-run', 'acceptance-apply', 'acceptance-idempotent']
+
+function stepOK(step, name) {
+  if (step?.status === 'OK') return
+  const detail = step?.reason?.match(/http=\d+ code=[A-Z0-9_]+/)?.[0] || 'UNMET'
+  throw new CheckFailed('STEPS_' + name + ' ' + detail)
+}
+
+function checkPull(report) {
+  check(report.acceptanceDryRun?.counts?.add === 9 && report.criterion1?.verdict === 'PASS'
+    && report.criterion1.targetRowCount === 9 && report.criterion1.mappedExtNonEmptyFieldIds.length === 2, 'APPLY')
+  check(report.criterion2?.verdict === 'PASS' && report.criterion2.counts.skip === 9, 'REPLAY')
+}
+
+export function validateReport(report) {
+  for (const [i, name] of steps.entries()) {
+    stepOK(report.steps[i], name)
+    check(report.steps[i].id === name, 'STEPS_ORDER')
+  }
+  check(report.summary.pass && report.summary.okCount === 8 && !report.summary.skipCount
+    && !report.summary.failCount && report.steps.length === 8, 'STEPS')
+  check(report.confirmationQueue?.confirmedCount === 1 && report.confirmationQueue.pendingAfter === 0, 'CONFIRM')
+  checkPull(report)
+}
+
+export function validateRows(spec, ids, rows) {
+  const keys = new Set()
+  const quantities = []
+  for (const row of rows) {
+    check(row[ids.projectNo] === spec.projectNo && row[ids.active] === true && row[ids.idempotencyKey]
+      && row[ids.componentCode] && row[ids.material]
+      && row[ids.ext_offlineCode] === row[ids.componentCode]
+      && row[ids.ext_offlineMaterial] === row[ids.material], 'ROWS_VALUES')
+    keys.add(row[ids.idempotencyKey])
+    quantities.push(Number(row[ids.totalQuantity]))
+  }
+  // Seven ordinary lines and two independently confirmed occurrences under the same parent.
+  check(keys.size === 9 && quantities.sort((a, b) => a - b).join(',') === '2,2,4,6,6,12,12,24,30', 'ROWS_SHAPE')
+}
+
+async function readback(db, spec, target) {
+  const result = await db.query('SELECT data FROM meta_records WHERE sheet_id=$1', [target.sheetId])
+  validateRows(spec, target.fieldIdMap, result.rows.map(row => row.data))
+  console.log('verified_rows', result.rowCount)
+}
+
+async function verify(db, ctx, spec) {
+  // The packaged driver checks readiness before its own ensure step. On an empty install
+  // provision the sandbox and ledger, then install the customer pack before running it in full.
+  stepOK(await bootstrap.runManagedTablesStep(ctx), 'MANAGED')
+  check(ctx.target.targetObjectId === spec.objectId, 'WRONG_SANDBOX')
+  await fields(db, spec, spec.objectId, false)
+  stepOK(await bootstrap.runCustomerPackStep(ctx), 'PACK')
+  const target = await fields(db, spec, spec.objectId, true)
+  const result = await bootstrap.runBootstrap({ env: ctx.env, fetchImpl: ctx.fetchImpl })
+  validateReport(result.report)
+  check(result.exitCode === 0, 'BOOTSTRAP')
+  await readback(db, spec, target)
+  console.log('bootstrap_ok=8 skipped=0 confirmed=1 replay_changes=0')
+}
+
+async function project(db, ctx, spec, login, readOnly) {
+  const endpoint = '/integration/stock-preparation/projects/' + spec.projectNo + '/target'
+  async function request(method, role, expected) {
+    const config = { ...ctx.config, token: await login(role) }
+    const res = await bootstrap.apiRequest(config, method, endpoint, {
+      body: method === 'POST' ? {} : undefined, accept: [expected], fetchImpl: ctx.fetchImpl,
+    })
+    check(res.httpOk && res.envelopeOk, 'PROJECT_' + method + '_' + res.status + '_' + res.errorCode)
+    return res.data
+  }
+  const objectId = deriveProjectSheetObjectId(spec.tenantId, spec.projectNo)
+  if (!readOnly) await request('POST', 'puller', 201)
+  const target = await fields(db, spec, objectId, true)
+  if (!readOnly) {
+    ctx.target = { targetObjectId: objectId, humanExtensionFieldIds: [] }
+    ctx.projectId = deriveTargetBinding(spec).projectId
+    stepOK(await bootstrap.runAcceptanceDryRunStep(ctx), 'PROJECT_DRY')
+    stepOK(await bootstrap.runAcceptanceApplyStep(ctx), 'PROJECT_APPLY')
+    stepOK(await bootstrap.runAcceptanceIdempotentStep(ctx), 'PROJECT_REPLAY')
+    checkPull(ctx.report)
+  }
+  const item = await request('GET', 'manager', 200)
+  check(item.status === 'active' && item.sheetId === target.sheetId && item.rowCount === 9, 'PROJECT_STATE')
+  await readback(db, spec, target)
+}
+
+async function business(command, spec, dir) {
+  check(process.env.MS_ACCEPT_HELD_PLAN !== '1', 'HELD_OVERRIDE')
+  const { login } = await import('./stock-prep-offline-users.mjs')
+  const env = {
+    MS_API: spec.api, MS_TENANT_ID: spec.tenantId, MS_PROJECT_NO: spec.projectNo,
+    MS_PACK_ID: spec.packId, MS_DATA_SOURCE_ID: spec.sourceId, MS_EXTERNAL_SYSTEM_ID: spec.systemId,
+    MS_DS_HOST: 'postgres', MS_DS_PORT: '5432', MS_DS_DATABASE: spec.database, MS_DS_USER: spec.reader,
+    MS_DS_PASSWORD: await readFile(join(dir, 'source.password'), 'utf8'), MS_DS_TYPE: 'postgresql',
+    MS_TOKEN: command === 'recheck' ? await login('manager') : await login('admin'),
+  }
+  const ctx = {
+    env, config: bootstrap.readEnvConfig(env), report: {}, leakGuardValues: new Set(), mappedFieldIds: [],
+    fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }),
+  }
+  await withDb(sourceConfig(process.env.DATABASE_URL), db => command === 'verify'
+    ? verify(db, ctx, spec)
+    : project(db, ctx, spec, login, command === 'recheck'))
+}
+
 async function main(command) {
   const spec = scenario(process.env)
   const dir = process.env.OFFLINE_DIR
   check(dir === '/instance', 'DIR_INVALID')
   if (command === 'config') await configure(spec, dir)
   else if (command === 'seed') await seed(spec, dir)
+  else if (['verify', 'project', 'recheck'].includes(command)) await business(command, spec, dir)
   else throw new CheckFailed('COMMAND_INVALID')
   console.log('sandbox', command, 'ok')
 }
