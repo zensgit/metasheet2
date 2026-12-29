@@ -367,7 +367,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
       const rotation = mode === 'rotate' ? captureRotation(supplied) : undefined
       const suppliedInput = (mode === 'initialize' || mode === 'register') && !savedMode ? captureInput(supplied) : undefined
       const parsed = record(options, mode === 'initialize' ? ['signal', 'expectedDraftVersion'] : ['signal'], [])
-      const expectedDraftVersion = parsed.expectedDraftVersion
+      const expectedDraftVersion = parsed.expectedDraftVersion as number | undefined
       if (expectedDraftVersion !== undefined && (typeof expectedDraftVersion !== 'number'
         || !Number.isInteger(expectedDraftVersion) || expectedDraftVersion < 0 || expectedDraftVersion > 2147483647)) fail('INPUT')
       const caller = signal(parsed), state = active
