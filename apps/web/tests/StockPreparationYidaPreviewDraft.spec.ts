@@ -527,5 +527,6 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q<HTMLInputElement>('form-uuid').value).toBe('')
     expect(q<HTMLTextAreaElement>('rows').value).toBe('')
     expect(absent('draft-restored')).toBe(true)
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
   })
 })

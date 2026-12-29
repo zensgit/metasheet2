@@ -262,6 +262,32 @@ for (const mode of ['count', 'register']) {
     assert.deepEqual(requests, [1, 2, 2])
   })
 
+  test(`RC9: ${mode} stops when a changed total arrives after a concurrent timeout`, async () => {
+    const requests = []
+    let failed
+    const h = await harness({ searchResponse: async ({ pageNumber }) => {
+      requests.push(pageNumber)
+      if (requests.length === 2) {
+        failed = await h.port.step(input)
+        return Response.json({ pageNumber, totalCount: 7, data: [remote(4), remote(5)] })
+      }
+      if (requests.length === 3) throw new Error('SYNTHETIC_TIMEOUT')
+      return Response.json({ pageNumber, totalCount: 8, data: [remote(1), remote(2)] })
+    } })
+    const input = h.input({ mode, pagesPerStep: 1 })
+    const first = await h.port.step(input)
+    const result = await h.port.step(input)
+    assert.deepEqual(requests, [1, 2, 2])
+    assert.deepEqual([failed.status, failed.lastErrorCode], ['failed', 'UNAVAILABLE'])
+    assert.deepEqual([result.status, result.lastErrorCode, result.nextPageNumber], ['failed', 'TOTAL_CHANGED', 2])
+    assert.deepEqual([result.totalCountFirst, result.totalCountLast], [8, 7])
+    assert.deepEqual(result.counts, first.counts)
+    assert.equal(h.memory.rows('integration_yida_reconciliation_pages').length, 1)
+    assert.equal(h.memory.rows(LEDGER).length, mode === 'register' ? 2 : 0)
+    assert.equal((await h.port.step(input)).lastErrorCode, 'TOTAL_CHANGED')
+    assert.deepEqual(requests, [1, 2, 2])
+  })
+
   test(`RC9: ${mode} stops on a changed middle page even if the total would recover after restart`, async () => {
     const reads = []
     const searchResponse = ({ pageNumber }) => {

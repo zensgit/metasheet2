@@ -276,6 +276,24 @@ describe('YiDa sheet/view source (Y2)', () => {
       expect(JSON.parse((await unchanged.read())!.rowsText)[0][alias]).toBe(iso)
     })
 
+    it('keeps a fresh sheet day when two days send the same option', async () => {
+      const earlier = '2026-09-17'
+      const { dependencies, row, alias, input, read } = dated(earlier, [earlier, day])
+      input.config.fieldCatalog[0] = { id: 'due', control: 'select', required: false, options: ['A', 'B'],
+        selection: { mode: 'map', entries: [earlier, day].map(from => ({ from, values: ['B'] })) } }
+      const sheet = source({ columns: [...input.columns, { fieldId: 'fld_line', source: 'idempotencyKey' }] })
+      const prepare = async () => {
+        const { rowsText, binding } = await readYidaSheetSourceRows(req, sheet, dependencies, input.config)
+        return compileSend({ config: input.config, rowsText, sourceBinding: binding, allocation })
+      }
+      const first = await prepare()
+      Object.assign(row.data, { fld_desc: day })
+      const next = await prepare()
+      expect(next.planDigest).not.toBe(first.planDigest)
+      expect(next.rowSpecs).toEqual(first.rowSpecs)
+      expect((await read())!.binding!.dateAliases).toEqual([alias])
+    })
+
     it('uses the day shown by the grid for full-width times and keeps the original in history', async () => {
       for (const raw of ['2026-09-17T16：00Z', '2026-09-17T１６:００Z', '2026-09-17 16：00:00+00']) {
         const { dependencies, read, history, alias, input } = dated(raw)
@@ -329,7 +347,7 @@ describe('YiDa sheet/view source (Y2)', () => {
     it('keeps both create fences and the source binding across upgrade, but detects a same-day raw edit under lock', async () => {
       const { input, read, alias, row } = dated(iso)
       const current = (await read())!
-      const { rawDates: _raw, ...sourceBinding } = current.binding!
+      const { rawDates: _raw, dateAliases: _aliases, ...sourceBinding } = current.binding!
       const rowsText = JSON.stringify([{ [alias]: iso, idempotencyKey: sourceBinding.records[0].keyValue }])
       const before = compileSend({ config: input.config, sourceBinding, rowsText, allocation })
       const after = compileSend({ config: input.config, sourceBinding: current.binding, rowsText: current.rowsText, allocation })
@@ -357,7 +375,7 @@ describe('YiDa sheet/view source (Y2)', () => {
     it('compares the original date cell for both legacy and upgraded acknowledged snapshots', async () => {
       const { input, row, alias, history, dependencies, read } = dated(iso)
       const original = (await read())!
-      const { rawDates: _raw, ...legacy } = original.binding!
+      const { rawDates: _raw, dateAliases: _aliases, ...legacy } = original.binding!
       const prior = { ...legacy.records[0], sheetId: input.sheetId, keyFieldId: legacy.keyFieldId, fieldBindings: legacy.fieldBindings }
       const context = { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.fixedOwnerId }
       const delivery = { record_id: row.id, version: 1, status: 'acknowledged', updated_at: new Date(0), id: 'delivery',

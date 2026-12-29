@@ -537,7 +537,9 @@ test('manual slot one retains required non-key fields during preparation and sel
   optional.config.fieldCatalog[8].required = false
   optional.rowsText = omitted.rowsText
   for (const input of [omitted, optional]) {
-    await rejected(f.port.checkGeneratedLayoutInTransaction(f.trx, input), 'CONFLICT')
+    const verdict = await f.port.checkGeneratedLayoutInTransaction(f.trx, input)
+    assert.deepEqual(verdict, { admissible: false, code: 'SOURCE_REQUIRED_EMPTY' })
+    assert.equal(Object.isFrozen(verdict), true)
     await rejected(f.port.prepareDraftInTransaction(f.trx, input), 'CONFLICT')
     const earlier = await f.addDraft(input)
     await rejected(f.port.resolveSelectionInTransaction(f.trx, f.selection(earlier)), 'CONFLICT')
@@ -1415,6 +1417,7 @@ test('a managed date replays the previewed option at execution and refuses an am
   const f = await fixture('original', undefined, registration)
   source.rowsText = JSON.stringify([JSON.parse(source.rowsText)[0]])
   source.sourceBinding.records = source.sourceBinding.records.slice(0, 1)
+  source.sourceBinding.dateAliases = ['day']
   source.sourceBinding.rawDates = { day: iso }
   for (const control of ['select', 'radio', 'multiSelect', 'checkbox']) {
     const raw = structuredClone(source)
@@ -1433,7 +1436,7 @@ test('a managed date replays the previewed option at execution and refuses an am
   assert.equal(preview.payload.due, 'B')
   assert.equal(selected.selectedRow.day, day)
   assert.equal(selected.source.sourceBinding.rawDates.day, iso)
-  assert.doesNotMatch(JSON.stringify([selected.selectedRow, selected.sourceBinding, preview]), /rawDates|T16:00/)
+  assert.doesNotMatch(JSON.stringify([selected.selectedRow, selected.sourceBinding, preview]), /dateAliases|rawDates|T16:00/)
   assert.deepEqual((await runnerPlan(selected)).payload, preview.payload)
   assert.equal(f.port.executionPayloadDigest(selected, grant()), oracleExecutionDigest(selected, grant(), preview.payload))
 })

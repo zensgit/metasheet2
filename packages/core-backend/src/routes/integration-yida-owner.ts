@@ -137,6 +137,10 @@ function record(value: unknown, keys: readonly string[], optional: readonly stri
   }
   return result
 }
+function requireDraftConfigVersion(config: unknown): void {
+  if (!config || typeof config !== 'object' || types.isProxy(config) || Array.isArray(config)) fail()
+  if (Object.getOwnPropertyDescriptor(config, 'version')?.value == null) fail('YIDA_OWNER_HTTP_REFRESH_REQUIRED')
+}
 function literalId(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
     || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail()
@@ -731,6 +735,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     if (!multi && !sheetSourceEnabled()) {
       const input = record(req.body, ['config', 'rowsText', 'allocation'])
       if (typeof input.rowsText !== 'string' || Buffer.byteLength(input.rowsText, 'utf8') > 128 * 1024) fail()
+      requireDraftConfigVersion(input.config)
       const result = await port.prepareDraft(operator, { config: input.config, rowsText: input.rowsText, allocation: input.allocation })
       return dto(() => draft(result))
     }
@@ -739,6 +744,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     const input = record(req.body, ['config', 'allocation'], multi ? ['rowsText', 'source', 'targetRef'] : ['rowsText', 'source'])
     if (Object.hasOwn(input, 'rowsText') === Object.hasOwn(input, 'source')) fail()
     const targetRef = Object.hasOwn(input, 'targetRef') ? id(input.targetRef) : undefined
+    requireDraftConfigVersion(input.config)
     let rowsText: string
     // Source binding (design baseline v2.3 §7.2): only the server-side sheet read can produce one; a pasted body
     // never carries it (the closed body above has no such key), so a pasted draft is always unbound.
@@ -747,8 +753,6 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
       if (typeof input.rowsText !== 'string' || Buffer.byteLength(input.rowsText, 'utf8') > 128 * 1024) fail()
       rowsText = input.rowsText
     } else {
-      if (!input.config || typeof input.config !== 'object' || types.isProxy(input.config) || Array.isArray(input.config)) fail()
-      if (Object.getOwnPropertyDescriptor(input.config, 'version')?.value == null) fail('YIDA_OWNER_HTTP_REFRESH_REQUIRED')
       if (!sheetSource) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
       // Drafts need the send switch anyway: while it is off, do not read the sheet at all.
       if (!sendEnabled()) fail('YIDA_OWNER_RUNTIME_DISABLED')

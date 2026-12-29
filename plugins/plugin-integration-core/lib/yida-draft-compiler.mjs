@@ -181,7 +181,9 @@ function parseSourceBinding(value, sourceRows) {
   const profiled = Object.hasOwn(value ?? {}, 'profileDigest')
   const keys = profiled ? [...BINDING_KEYS, 'profileVersion', 'profileDigest']
     : versioned ? [...BINDING_KEYS, 'profileVersion'] : BINDING_KEYS
-  exactRecord(value, profiled && Object.hasOwn(value, 'rawDates') ? [...keys, 'rawDates'] : keys)
+  const dated = Object.hasOwn(value ?? {}, 'dateAliases')
+  exactRecord(value, [...keys, ...(profiled && Object.hasOwn(value, 'rawDates') ? ['rawDates'] : []),
+    ...(dated ? ['dateAliases'] : [])])
   if (versioned && (!Number.isSafeInteger(value.profileVersion) || value.profileVersion < 1)) fail('INPUT')
   if (profiled && (typeof value.profileDigest !== 'string' || !/^[0-9a-f]{64}$/.test(value.profileDigest))) fail('INPUT')
   const sheetId = text(value.sheetId), keyFieldId = text(value.keyFieldId)
@@ -193,6 +195,9 @@ function parseSourceBinding(value, sourceRows) {
     fieldIds.add(fieldId)
     fieldBindings[alias] = fieldId
   }
+  if (dated && (!Array.isArray(value.dateAliases) || !value.dateAliases.length
+    || new Set(value.dateAliases).size !== value.dateAliases.length
+    || value.dateAliases.some(alias => typeof alias !== 'string' || !Object.hasOwn(fieldBindings, alias)))) fail('INPUT')
   const keyAlias = Object.keys(fieldBindings).find(alias => fieldBindings[alias] === keyFieldId)
   if (keyAlias === undefined) fail('INPUT')
   if (!Array.isArray(value.records) || value.records.length !== sourceRows.length) fail('INPUT')
@@ -213,7 +218,7 @@ function parseSourceBinding(value, sourceRows) {
   if (new Set(records.map(record => record.projectNo)).size !== 1) fail('INPUT')
   // keyAlias is the planner column the key field is bound to (unique: field ids are unique per binding); the preset
   // hook below compares rowIdOf's source column with it. It never enters a row spec or a digest.
-  return { sheetId, keyFieldId, keyAlias, fieldBindings, records }
+  return { sheetId, keyFieldId, keyAlias, fieldBindings, records, dateAliases: dated ? value.dateAliases : undefined }
 }
 
 // Only the sealed source retains the original date cells for history. The host's profileDigest
@@ -436,6 +441,10 @@ function compile(input, versions, purpose = 'local') {
         ...(bound ?? {}),
       }
     })
+    // Several days can map to one option. Keep the source days in the operation reuse
+    // check only. Snapshots without date aliases replay with their original digest.
+    const datesByRow = binding?.dateAliases && sourceRows.map(row => Object.fromEntries(
+      binding.dateAliases.map(alias => [alias, Object.hasOwn(row, alias) ? row[alias] : null])))
     // R-71 ⑦.3 (B2): only a v3 plan carries the mapping marker.
     // The key definition and row specs stay version-independent: a v3 draft of a v2 layout keeps
     // the slot's key definition and each row's business key digest (the create fence).
@@ -449,9 +458,10 @@ function compile(input, versions, purpose = 'local') {
       ...(Object.hasOwn(owned.sourceBinding ?? {}, 'profileDigest') ? { profileDigest: owned.sourceBinding.profileDigest } : {}),
       ...(config.version === 3 ? { mapping: 3 } : {}),
       ...(legacyRounding ? { quantityRounding: 'legacy-1dp' } : {}),
-      rows: rowSpecs.map(({ businessKeyDigest, payloadDigest, sourceRecordDigest, creationIdentityDigest }) => ({
+      rows: rowSpecs.map(({ index, businessKeyDigest, payloadDigest, sourceRecordDigest, creationIdentityDigest }) => ({
         businessKeyDigest, payloadDigest,
         ...(sourceRecordDigest === undefined ? {} : { sourceRecordDigest, creationIdentityDigest }),
+        ...(datesByRow ? { dates: datesByRow[origins[index].sourceIndex] } : {}),
       })).sort((left, right) => compareCodePoints(left.businessKeyDigest, right.businessKeyDigest)),
     })
     const result = { source, locator, locatorDigest, keyDefinition, keyDefinitionDigest, planDigest, plan, rowSpecs }

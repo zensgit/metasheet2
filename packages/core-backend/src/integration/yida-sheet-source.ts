@@ -87,6 +87,7 @@ export type YidaSheetSourceDependencies = Readonly<{
  */
 export type YidaSheetSourceBinding = Readonly<{
   sheetId: string; keyFieldId: string; profileVersion?: number; profileDigest?: string; fieldBindings: Readonly<Record<string, string>>
+  dateAliases?: readonly string[]
   // Only changed date cells of a managed row, by alias, for the encrypted history snapshot.
   rawDates?: Readonly<Record<string, string | number>>
   records: readonly Readonly<{ recordId: string; keyValue: string; projectNo: string }>[]
@@ -397,6 +398,7 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
     for (const column of columns) fieldBindings[column.source] = column.fieldId
     const binding: YidaSheetSourceBinding = Object.freeze({ sheetId: input.sheetId, keyFieldId,
       ...(selected ? { profileVersion: selected.version, profileDigest: sourceDigest } : {}),
+      ...(dates.size ? { dateAliases: Object.freeze([...dates.keys()]) } : {}),
       ...(Object.keys(rawDates).length ? { rawDates: Object.freeze(rawDates) } : {}),
       fieldBindings: Object.freeze(fieldBindings), records: Object.freeze(boundRecords.map(entry => Object.freeze(entry))) })
     return Object.freeze({ rowsText, rowCount: rows.length, binding, ...(selected ? { sourceDigest } : {}) })

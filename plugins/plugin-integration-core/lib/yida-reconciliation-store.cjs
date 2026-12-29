@@ -232,8 +232,9 @@ function createYidaReconciliationStore(options = {}) {
     try {
       return await transaction(async (trx) => {
         const run = await lockRunForWrite(trx, runId, targetRef, credentialGeneration)
-        if (run.status !== 'running' || pageNumber > run.next_page_number) fail('STALE')
-        const cursor = { id: runId, tenant_id: tenantId, status: 'running', next_page_number: run.next_page_number }
+        const retryable = run.status === 'failed' && !TERMINAL_FAILURES.has(run.last_error_code)
+        if ((run.status !== 'running' && !retryable) || pageNumber > run.next_page_number) fail('STALE')
+        const cursor = { id: runId, tenant_id: tenantId, status: run.status, next_page_number: run.next_page_number }
         const totalFirst = run.total_count_first ?? totalCount
         const done = completion({ pageNumber, recordCount: entries.length, totalCount, totalCountFirst: totalFirst })
         const page = emptyCounts()
@@ -244,7 +245,7 @@ function createYidaReconciliationStore(options = {}) {
           if (!updated || updated.status !== 'failed' || updated.last_error_code !== done.errorCode) fail('UNAVAILABLE')
           return Object.freeze({ run: projectRun(updated), page: Object.freeze(page) })
         }
-        if (run.next_page_number !== pageNumber) fail('STALE')
+        if (run.status !== 'running' || run.next_page_number !== pageNumber) fail('STALE')
         const seen = new Set()
         const observations = []
         for (const entry of entries) {

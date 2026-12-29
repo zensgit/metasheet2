@@ -357,13 +357,18 @@ describe('YD configurable defaults at the HTTP boundary — no IO fake host port
   }
   const drafts = (body: unknown, owner: YidaOwnerHttpPort) => dispatch('POST', body, port().value, { url: '/drafts', owner })
 
-  it('asks for a refresh when setup or a sheet draft omits the mapping version', async () => {
+  it('asks for a refresh when setup, a sheet or pasted rows omit the mapping version', async () => {
     const request = input(), f = port(), sheet = ownerPort(false, true)
     const { version: _version, ...config } = request.draft.config
     const expected = { status: 409, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_REFRESH_REQUIRED', message: '请刷新页面后重试。' } } }
     expect(await dispatch('POST', { ...request, draft: { ...request.draft, config } }, f.value)).toEqual(expected)
     expect(await drafts({ ...sheetBody, config }, sheet.value)).toEqual(expected)
     expect([...f.calls, ...sheet.calls]).toHaveLength(0)
+    for (const [multi, source] of [[false, false], [false, true], [true, false], [true, true]]) {
+      const pasted = ownerPort(multi, source)
+      expect(await drafts({ ...request.draft, config, ...(multi ? { targetRef } : {}) }, pasted.value)).toEqual(expected)
+      expect(pasted.calls).toHaveLength(0)
+    }
   })
   it('D17 b: with multi-target OFF the sheet source is admitted only while the switch bit is exactly true, never with a targetRef', async () => {
     for (const sheet of [false, undefined, 'true', 1]) {

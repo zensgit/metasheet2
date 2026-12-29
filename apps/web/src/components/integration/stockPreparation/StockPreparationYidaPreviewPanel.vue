@@ -1013,7 +1013,10 @@ useWorkbenchDraft(() => {
   return JSON.stringify(draftContent()) !== baseline
 })
 function clearDraftTimer(): void { if (draftTimer !== null) { clearTimeout(draftTimer); draftTimer = null } }
-function stopDrafts(): void { clearDraftTimer(); draftLoaded = false; draftAgain = false; draftWriteUncertain = false; restoredDraft.value = null; draftState.value = 'off' }
+function stopDrafts(): void {
+  clearDraftTimer(); draftLoaded = false; draftWriting = false; draftAgain = false; draftWriteUncertain = false
+  restoredDraft.value = null; draftState.value = 'off'
+}
 function resetDraftInputs(): void {
   appType.value = ''; formUuid.value = ''; organizationId.value = ''; reviewRef.value = ''; selectedConnectionId.value = ''
   mappingRows.splice(0, mappingRows.length, ...defaultMappingRows([]))
