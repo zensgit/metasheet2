@@ -36,6 +36,8 @@ export type ActorKey = 'aMember' | 'bMember' | 'aAdmin' | 'bAdmin' | 'moved' | '
 export interface Targets {
   /** Members of `b`, one per case so that no case spoils another. */
   readonly users: Readonly<Record<'bind' | 'batchBind' | 'localAccount' | 'delegated', string>>
+  readonly group: string
+  readonly scopeTemplate: string
   /** Unlinked accounts of `a`'s directory connection. */
   readonly directoryAccounts: readonly [string, string]
 }
@@ -255,9 +257,8 @@ async function seedPeople(db: Pool, orgs: Record<OrgKey | 'c', string>, users: R
 }
 
 /**
- * Members of `b` to be reached for, `a`'s unlinked directory accounts, and the delegation: the delegate administers the
- * `stock-prep` namespace for a member group, and member groups belong to no organization (MO-H14), so this one holds a
- * member of `b`.
+ * Members of `b` to be reached for, `a`'s unlinked directory accounts, and the delegation: a stale grant to the delegate of `a`
+ * names a member group in `b`, with a member of `b`.
  */
 async function seedTargets(
   db: Pool, orgs: Record<OrgKey | 'c', string>, delegate: string, integration: string, suffix: string,
@@ -281,11 +282,14 @@ async function seedTargets(
   const group = randomUUID()
   await db.query(`INSERT INTO roles (id, name) VALUES ('stock-prep_admin', 'stock-prep admin') ON CONFLICT DO NOTHING`)
   await db.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'stock-prep_admin') ON CONFLICT DO NOTHING`, [delegate])
-  await db.query('INSERT INTO platform_member_groups (id, name) VALUES ($1, $2)', [group, `s2a-group-${suffix}`])
+  await db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [group, `s2a-group-${suffix}`, orgs.b])
   await db.query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [group, users.delegated])
   await db.query(`INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id)
     VALUES ($1, 'stock-prep', $2)`, [delegate, group])
-  return { users, directoryAccounts }
+  const scopeTemplate = randomUUID()
+  await db.query('INSERT INTO delegated_role_scope_templates (id, name) VALUES ($1, $2)', [scopeTemplate, `s2a-scope-${suffix}`])
+  await db.query('INSERT INTO delegated_role_scope_template_member_groups (template_id, group_id) VALUES ($1, $2)', [scopeTemplate, group])
+  return { users, directoryAccounts, group, scopeTemplate }
 }
 
 /**
@@ -308,6 +312,7 @@ async function createObjects(call: MultiOrgFixture['call'], db: Pool, set: {
   const tag = (kind: string): string => `${marker}-${kind}`
 
   const base = await make('base', '/api/multitable/bases', { name: tag('base') }, d => d.data.base.id)
+  await db.query('UPDATE meta_bases SET org_id = $2 WHERE id = $1 AND org_id IS NULL', [base, org])
   const sheet = await make('sheet', '/api/multitable/sheets', { baseId: base, name: tag('sheet') }, d => d.data.sheet.id)
   const field = await make('field', '/api/multitable/fields', { sheetId: sheet, name: tag('field'), type: 'string' }, d => d.data.field.id)
   await make('view', '/api/multitable/views', { sheetId: sheet, name: tag('view'), type: 'grid' }, d => d.data.view.id)

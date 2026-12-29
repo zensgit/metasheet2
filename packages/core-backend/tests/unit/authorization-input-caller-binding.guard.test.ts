@@ -416,9 +416,9 @@ function operationProfileForwarder(file: string, call: ts.CallExpression): boole
   if (!fn || !ts.isArrowFunction(fn) || !ts.isCallExpression(fn.parent)) return false
   const outer = fn.parent
   if (file === ADMIN_USERS) {
-    return call.expression.getText() === 'commitAuthorizationOperation' && call.arguments.length === 3
+    return call.expression.getText() === 'commitAuthorizationOperation' && call.arguments.length === 4
       && call.arguments[0].getText() === 'actorId' && call.arguments[1].getText() === 'parseAuthorizationOperation(req.body, true)'
-      && call.arguments[2].getText() === 'syncLegacyAdminProfile'
+      && call.arguments[2].getText() === 'syncLegacyAdminProfile' && call.arguments[3].getText() === 'orgId'
       && outer.expression.getText() === 'r.post' && outer.arguments.length === 3 && outer.arguments[2] === fn
       && ts.isStringLiteral(outer.arguments[0]) && outer.arguments[0].text === '/api/admin/authorization-operations'
       && outer.arguments[1].getText() === 'readOnlyAuthorizationJwtAuth' && !declares(fn, 'syncLegacyAdminProfile')
@@ -427,7 +427,7 @@ function operationProfileForwarder(file: string, call: ts.CallExpression): boole
   }
   const enclosing = innermostFunction(outer)
   return file === OPERATION && call.expression.getText() === 'commitAuthorizationOperationWithinDeadline'
-    && call.arguments.map(arg => arg.getText()).join(',') === 'actorId,input,syncLegacyAdminProfile,signal,deadlineAt'
+    && call.arguments.map(arg => arg.getText()).join(',') === 'actorId,input,syncLegacyAdminProfile,signal,deadlineAt,orgId'
     && fn.body === call && fn.parameters.map(param => param.name.getText()).join(',') === 'signal,deadlineAt'
     && outer.expression.getText() === 'withOperationDeadline' && outer.arguments.length === 2
     && outer.arguments[0].kind === ts.SyntaxKind.TrueKeyword && outer.arguments[1] === fn
@@ -967,8 +967,8 @@ describe('authorization input caller binding', () => {
   it('requires both operation forwarding edges and the admin-role decision on the committing transaction', () => {
     const route = read(ADMIN_USERS)
     const service = read(OPERATION)
-    const routeEdge = 'commitAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, true), syncLegacyAdminProfile)'
-    const serviceEdge = 'commitAuthorizationOperationWithinDeadline(actorId, input, syncLegacyAdminProfile, signal, deadlineAt)'
+    const routeEdge = 'commitAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, true), syncLegacyAdminProfile, orgId)'
+    const serviceEdge = 'commitAuthorizationOperationWithinDeadline(actorId, input, syncLegacyAdminProfile, signal, deadlineAt, orgId)'
     for (const [file, source, from, to] of [
       [ADMIN_USERS, route, routeEdge, routeEdge.replace('syncLegacyAdminProfile', 'otherWriter')],
       [ADMIN_USERS, route, routeEdge, routeEdge.replace('commitAuthorizationOperation(', 'other.commitAuthorizationOperation(')],

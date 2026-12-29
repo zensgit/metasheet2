@@ -660,7 +660,7 @@ suite('MO-H0 hard-rule scan', () => {
       // the target's organization takes the organization of the plant.
       const spec = HARD_RULE_SPEC.tables[target.table]
       for (const [, remote] of pairs) if (!(spec?.via === 'column' && spec.column === remote)) over[remote] = seeder.value(catalog.get(target.table)!.get(remote)!)
-      const row = await seeder.row(target.table, org, over)
+      const row = target.table === 'orgs' ? { org_id: org } : await seeder.row(target.table, org, over)
       const values: Record<string, unknown> = {}
       for (const [local, remote] of pairs) values[local] = row[remote]
       values[column] ??= row[pairs[0][1]]
@@ -839,9 +839,9 @@ suite('MO-H0 hard-rule scan', () => {
         expected: { listed: 1 },
       },
       'v:V-37.scope-template-spanning-organizations': {
-        bad: async () => { await scopeTemplate([A, B]) },
-        good: async () => { await scopeTemplate([A, A]) },
-        expected: { violations: 1 },
+        bad: async () => { await scopeTemplate([A, B]); await scopeTemplate([A], B); await scopeTemplate([], A, B) },
+        good: async () => { await scopeTemplate([A, A], A); await scopeTemplate([], B, B) },
+        expected: { violations: 3 },
       },
       'v:V-44.legacy-audit-after-switch': {
         bad: async () => { await audit('legacy') },
@@ -926,11 +926,15 @@ suite('MO-H0 hard-rule scan', () => {
       const template = randomUUID()
       for (const org of orgs) await seeder.insert('approval_instances', { template_id: template, org_id: org })
     }
-    async function scopeTemplate(orgs: string[]): Promise<void> {
+    async function scopeTemplate(orgs: string[], ...groupOrgs: string[]): Promise<void> {
       const template = randomUUID()
       for (const org of orgs) {
         const department = await object('directory_departments', org)
         await seeder.insert('delegated_role_scope_template_departments', { template_id: template, directory_department_id: department })
+      }
+      for (const org of groupOrgs) {
+        const group = await object('platform_member_groups', org)
+        await seeder.insert('delegated_role_scope_template_member_groups', { template_id: template, group_id: group })
       }
     }
     async function audit(attribution: string): Promise<void> {
@@ -1523,7 +1527,7 @@ suite('MO-H0 hard-rule scan', () => {
       expect((await writer.query(`SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'`)).rows[0].mode).toBe('absent')
 
       const before = (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
-      const insert = (id: string, org: string | null) => writer.query(`INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)`, [id, org])
+      const insert = (id: string, org: string | null) => writer.query(`INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($1, $2, $3)`, [id, org, SECOND_ORG])
       await insert('h0-recorded-with', SECOND_ORG)
       await insert('h0-recorded-without', null)
       await writer.query('BEGIN')
@@ -1539,18 +1543,18 @@ suite('MO-H0 hard-rule scan', () => {
       const watched = new Client({ connectionString: scratchUrl })
       try {
         await watched.connect()
-        const insert = 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)'
+        const insert = 'INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($1, $2, $3)'
         await watched.query('BEGIN')
-        await watched.query(insert, ['h0-traced', null])
+        await watched.query(insert, ['h0-traced', null, SECOND_ORG])
         await watched.query('ROLLBACK')
-        await watched.query(insert, ['h0-traced-with', SECOND_ORG])
+        await watched.query(insert, ['h0-traced-with', SECOND_ORG, SECOND_ORG])
       } finally {
         restore()
         await watched.end()
       }
       expect(seen).toEqual([{
         database: scratchName, table: 'dingtalk_group_destinations',
-        statement: 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($?, $?)', origin: 'fixture',
+        statement: 'INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($?, $?, $?)', origin: 'fixture',
       }])
     })
 
@@ -1578,18 +1582,18 @@ suite('MO-H0 hard-rule scan', () => {
         await other.query('CREATE SCHEMA mo_h0')
         await other.query('CREATE SEQUENCE mo_h0.missing_0')
         await other.query(RECORD_MISSING_ORG_FUNCTION)
-        await other.query('CREATE TABLE dingtalk_group_destinations (id text, org_id text)')
+        await other.query('CREATE TABLE dingtalk_group_destinations (id text, owner_org_id text, org_id text)')
         await other.query(`CREATE TRIGGER aaa_mo_h0_record BEFORE INSERT ON dingtalk_group_destinations FOR EACH ROW
-          EXECUTE FUNCTION mo_h0.record_missing_org('org_id', 'mo_h0.missing_0', 'dingtalk_group_destinations')`)
+          EXECUTE FUNCTION mo_h0.record_missing_org('owner_org_id', 'mo_h0.missing_0', 'dingtalk_group_destinations')`)
         const count = async (): Promise<number> => (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
         const before = await count()
-        const insert = 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)'
+        const insert = 'INSERT INTO dingtalk_group_destinations (id, owner_org_id, org_id) VALUES ($1, $2, $3)'
         // The other database's fixture runs the statement first, then the application runs the same one here.
-        await other.query(insert, ['h0-there', null])
-        await asApplication(here, insert, ['h0-here', null])
-        await asApplication(pooled, insert, ['h0-here-pooled', null])
+        await other.query(insert, ['h0-there', null, SECOND_ORG])
+        await asApplication(here, insert, ['h0-here', null, SECOND_ORG])
+        await asApplication(pooled, insert, ['h0-here-pooled', null, SECOND_ORG])
         await other.query('BEGIN')
-        await other.query(insert, ['h0-there-rolled-back', null])
+        await other.query(insert, ['h0-there-rolled-back', null, SECOND_ORG])
         await other.query('ROLLBACK')
         const counted = { dingtalk_group_destinations: (await count()) - before }
         // All four reach this worker, each with the origin of its own database.

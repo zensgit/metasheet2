@@ -9,6 +9,7 @@ import {
 } from '../../src/multitable/readable-batches'
 import { readOrganizationReadiness } from '../../src/org/readiness'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
+import { orgMigrationsAfter } from '../helpers/org-migrations-after'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
 const baseUrl = process.env.DATABASE_URL
@@ -41,6 +42,7 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
   beforeAll(async () => {
     scratch = await createMigratedScratchDatabase(baseUrl!, 'org_bases')
     database = new Kysely({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: scratch.url }) }) })
+    for (const later of orgMigrationsAfter('20261229230000')) await database.transaction().execute(later.down)
     await database.transaction().execute(migration.down)
   }, 300_000)
 

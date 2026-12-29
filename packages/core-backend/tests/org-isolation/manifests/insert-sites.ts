@@ -72,9 +72,9 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'approval_instances | packages/core-backend/src/services/ApprovalBridgeService.ts | ApprovalBridgeService.upsertPlmMirror | b7cdd8d7':
     { from: 'none', owner: 'MO-H6a',
       why: 'a PLM source has no organization; the ratified approval org design keeps plm: mirrors NULL' },
-  'data_sources | packages/core-backend/src/data-adapters/DataSourceManager.ts | DataSourceManager.persistDataSource | c87d114e':
+  'data_sources | packages/core-backend/src/data-adapters/DataSourceManager.ts | DataSourceManager.persistDataSource | f9bf1712':
     { from: 'session', owner: 'MO-H14',
-      why: 'the record carries tenant_id: on create the data source route passes the verified tenant claim, an update keeps the stored value, a caller that passes none stores NULL' },
+      why: 'creation uses the verified organization and updates preserve the stored organization' },
   'integration_sealed_export_active_pointers | plugins/plugin-integration-core/lib/sealed-export/generation-store.cjs | createGenerationStore.build.createGeneration | c2cc0fae':
     { from: 'input', owner: 'MO-H10',
       why: 'the generation kernel builds this row with tenant_id of the sealed-export authority it was constructed with' },
@@ -154,9 +154,12 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'multitable_api_tokens | packages/core-backend/src/multitable/api-token-service.ts | ApiTokenService.rotateToken | e2ed215a':
     { from: 'pending-column', owner: 'MO-H3',
       why: 'rotation replaces a token of the same user: carry the organization of the rotated row once the column exists' },
-  'platform_member_groups | packages/core-backend/src/directory/directory-sync.ts | syncProjectedDepartmentMemberGroupsInTransaction | 907c6cae':
-    { from: 'pending-column', owner: 'MO-H14',
-      why: 'groups projected from the departments of one integration: the organization is that integration row\'s, once the column exists' },
+  'platform_member_groups | packages/core-backend/src/directory/directory-sync.ts | syncProjectedDepartmentMemberGroupsInTransaction | 59d1c07b':
+    { from: 'row', owner: 'MO-H14',
+      why: 'strict mode writes the organization of the directory being synchronized; compatibility mode leaves it to the fill trigger, which reads the marker in the row' },
+  'platform_member_groups | packages/core-backend/src/routes/admin-users.ts | adminUsersRouter | 09e627c2':
+    { from: 'session', owner: 'MO-H14',
+      why: 'strict mode writes the verified session organization, compatibility leaves it to the fill trigger' },
   'plugin_configs | packages/core-backend/src/routes/admin-routes.ts | upsertPluginConfig | cea7ae1a':
     { from: 'none', owner: 'MO-H10',
       why: 'one platform-wide config blob per plugin, no tenant_id is written; the column comes from SQL migration 008 and does not exist where that migration is excluded' },
@@ -234,7 +237,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'dingtalk_approval_card_deliveries | packages/core-backend/src/integrations/dingtalk/approval-card-deliveries.ts | insertDingTalkApprovalCardDelivery | 68118777': 'parent:instance_id',
   'dingtalk_group_deliveries | packages/core-backend/src/multitable/automation-executor.ts | recordDingTalkGroupDelivery | 89163210': 'parent:destination_id',
   'dingtalk_group_deliveries | packages/core-backend/src/multitable/dingtalk-group-destination-service.ts | DingTalkGroupDestinationService.recordDelivery | 27b081fa': 'parent:destination_id',
-  'dingtalk_group_destinations | packages/core-backend/src/multitable/dingtalk-group-destination-service.ts | DingTalkGroupDestinationService.createDestination | 7e27a87d': 'column:org_id',
+  'dingtalk_group_destinations | packages/core-backend/src/multitable/dingtalk-group-destination-service.ts | DingTalkGroupDestinationService.createDestination | aa6e37c5': 'column:owner_org_id',
   'dingtalk_person_deliveries | packages/core-backend/src/multitable/automation-executor.ts | recordDingTalkPersonDelivery | 8c733bd7': 'pending-column:MO-H11',
   'dingtalk_todo_mirrors | packages/core-backend/src/services/dingtalk-todo-mirror-service.ts | insertPendingSeat | b6d3ee64': 'column:org_id',
   'directory_account_departments | packages/core-backend/src/directory/controlled-handover.ts | finishDirectoryHandover | a9ada3e1': 'parent:directory_account_id',
@@ -517,7 +520,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_links | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 2ecae6f4': 'parent:record_id',
   'meta_links | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 2ecae6f4~2': 'parent:record_id',
   'meta_multitable_custom_templates | packages/core-backend/src/multitable/custom-template-store.ts | createCustomTemplate | a38aebcc': 'column:tenant_id',
-  'meta_multitable_template_installs | packages/core-backend/src/multitable/template-install-dedupe.ts | runDeduplicatedIntent | 3b9bec37': 'column:tenant_id',
+  'meta_multitable_template_installs | packages/core-backend/src/multitable/template-install-dedupe.ts | runDeduplicatedIntent | c2b83b88': 'column:tenant_id',
   'meta_record_history_operation_members | packages/core-backend/src/multitable/recovery-archive-seals.ts | sealRestoreAggregateOperation | d9df85a7': 'parent:sheet_id',
   'meta_record_history_operations | packages/core-backend/src/multitable/operation-ledger.ts | sealOperation | 4376ed34': 'parent:sheet_id',
   'meta_record_history_operations | packages/core-backend/src/multitable/recovery-archive-seals.ts | sealArchiveSnapshotOperation | 09c1c8ff': 'parent:sheet_id',
@@ -655,7 +658,6 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'platform_app_instances | packages/core-backend/src/services/elearning-app-installation.ts | changeElearningAppInstallation | d61418d0': 'column:tenant_id',
   'platform_member_group_members | packages/core-backend/src/directory/directory-sync.ts | syncProjectedDepartmentMemberGroupsInTransaction | f247fa81': 'parent:group_id',
   'platform_member_group_members | packages/core-backend/src/routes/admin-users.ts | adminUsersRouter | f247fa81': 'parent:group_id',
-  'platform_member_groups | packages/core-backend/src/routes/admin-users.ts | adminUsersRouter | 075acfa2': 'pending-column:MO-H14',
   'plugin_after_sales_template_installs | plugins/plugin-after-sales/lib/installer.cjs | writeInstallLedger | 1a16cd5f': 'column:tenant_id',
   'plugin_automation_rule_registry | packages/core-backend/src/services/PluginAutomationRegistryService.ts | upsertAutomationRules | d46737a3': 'column:tenant_id',
   'plugin_configs | packages/core-backend/src/plugin/PluginConfigManager.ts | PluginConfigManager.persistConfigValue | b52071a3': 'column:tenant_id',

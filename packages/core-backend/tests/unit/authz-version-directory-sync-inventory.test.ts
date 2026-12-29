@@ -132,7 +132,7 @@ describe('D21 directory sync takes its version rows in one sorted statement (ref
   it('I-03a the projection refuses a change for a subject the transaction does not hold, before any version-row statement or DML', async () => {
     const { calls, client } = projectionClient()
     await expect(__directorySyncInternalsForTests.syncProjectedDepartmentMemberGroupsInTransaction(
-      client as never, [plan], { defaultRoleIds: [], defaultNamespaces: [], heldUserIds: new Set([ADMIN]) }, 'system:test',
+      client as never, [plan], { orgId: 'default', defaultRoleIds: [], defaultNamespaces: [], heldUserIds: new Set([ADMIN]) }, 'system:test',
     )).rejects.toBeInstanceOf(DirectoryConflictError)
     expect(calls.some((call) => BUMP.test(call.sql))).toBe(false)
     expect(calls.some((call) => /DELETE FROM platform_member_group_members|INSERT INTO platform_member_group_members/.test(call.sql))).toBe(false)
@@ -141,7 +141,7 @@ describe('D21 directory sync takes its version rows in one sorted statement (ref
   it('I-03b a held subject: one sorted bump over the removed and added members, then the DELETE', async () => {
     const { calls, client } = projectionClient()
     await __directorySyncInternalsForTests.syncProjectedDepartmentMemberGroupsInTransaction(
-      client as never, [plan], { defaultRoleIds: [], defaultNamespaces: [], heldUserIds: new Set([ADMIN, TARGET]) }, 'system:test',
+      client as never, [plan], { orgId: 'default', defaultRoleIds: [], defaultNamespaces: [], heldUserIds: new Set([ADMIN, TARGET]) }, 'system:test',
     )
     const bumps = calls.filter((call) => BUMP.test(call.sql))
     expect(bumps).toHaveLength(1)
@@ -155,7 +155,7 @@ describe('D21 directory sync takes its version rows in one sorted statement (ref
     // The markers come only from configured departments this run fetched (the plans' marker set exactly).
     expect(source).toMatch(/const projectedGroupMarkers = buildDirectoryProjectedMemberGroupMarkers\(\{\s*integrationId,\s*memberGroupSyncMode: config\.memberGroupSyncMode,\s*memberGroupDepartmentIds: config\.memberGroupDepartmentIds\.filter\(\(id\) => departments\.has\(normalizeText\(id\)\)\),\s*\}\)/)
     expect(source).toMatch(/const syncAccess = await lockDirectorySyncAccessGraphUsers\(client, \{\s*integrationId,\s*provider: integration\.provider,\s*users: Array\.from\(users\.values\(\)\),\s*projectedGroupMarkers,\s*\}\)/)
-    expect(source).toMatch(/syncProjectedDepartmentMemberGroupsInTransaction\(\s*client,\s*memberGroupPlans,\s*\{\s*defaultRoleIds: config\.memberGroupDefaultRoleIds,\s*defaultNamespaces: config\.memberGroupDefaultNamespaces,\s*heldUserIds: new Set\(\[\.\.\.syncAccess\.lockedUserIds, \.\.\.newlyAdmittedUserIds\]\),\s*\},/)
+    expect(source).toMatch(/syncProjectedDepartmentMemberGroupsInTransaction\(\s*client,\s*memberGroupPlans,\s*\{\s*orgId: integration\.org_id,\s*defaultRoleIds: config\.memberGroupDefaultRoleIds,\s*defaultNamespaces: config\.memberGroupDefaultNamespaces,\s*heldUserIds: new Set\(\[\.\.\.syncAccess\.lockedUserIds, \.\.\.newlyAdmittedUserIds\]\),\s*\},/)
     // The projection builds its plans from the same config the markers come from.
     expect(source).toMatch(/buildDirectoryProjectedMemberGroupPlans\(\{\s*integrationId,\s*integrationName: integration\.name,\s*memberGroupSyncMode: config\.memberGroupSyncMode,\s*memberGroupDepartmentIds: config\.memberGroupDepartmentIds,/)
   })

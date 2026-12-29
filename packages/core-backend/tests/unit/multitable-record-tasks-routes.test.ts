@@ -13,6 +13,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  strict: false,
   query: vi.fn(),
   requireRecordReadable: vi.fn(),
   rbacGuard: vi.fn(),
@@ -21,6 +22,10 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/db/pg', () => ({ pool: null, query: mocks.query, transaction: vi.fn() }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mocks.strict,
+}))
 
 vi.mock('../../src/routes/univer-meta', () => ({
   requireRecordReadable: mocks.requireRecordReadable,
@@ -66,6 +71,7 @@ const previousFlag = process.env.TASKS_ENABLED
 
 beforeEach(() => {
   process.env.TASKS_ENABLED = 'true'
+  mocks.strict = false
   mocks.query.mockReset()
   mocks.requireRecordReadable.mockReset()
   mocks.rbacGuard.mockReset()
@@ -172,6 +178,27 @@ describe('mount', () => {
 })
 
 describe('gates, in order', () => {
+  it('strict reads hide records outside the task organization, including a dispatch key lookup', async () => {
+    mocks.strict = true
+    const absent = { ok: false, error: { code: 'RECORD_NOT_FOUND', message: 'Record not found' } }
+    const outside = await invoke({ query: { dispatchKey: KEY } })
+    expect(outside.res.statusCode).toBe(404)
+    expect(outside.res.body).toEqual(absent)
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('JOIN meta_bases'), [[SHEET], 'org_view'])
+    mocks.identity.org = undefined
+    const unbound = await invoke()
+    expect(unbound.res.statusCode).toBe(404)
+    expect(unbound.res.body).toEqual(absent)
+    expect(mocks.query).toHaveBeenCalledTimes(1)
+    expect(mocks.requireRecordReadable).not.toHaveBeenCalled()
+
+    mocks.identity.org = 'org_view'
+    mocks.query.mockResolvedValueOnce({ rows: [{ id: SHEET }] }).mockResolvedValueOnce({ rows: [taskRow()] })
+    const own = await invoke()
+    expect(own.res.statusCode).toBe(200)
+    expect(own.res.body).toMatchObject({ data: { items: [{ id: 'tsk_1' }] } })
+  })
+
   it('the task door refuses before the record gate and before any SQL', async () => {
     mocks.door.allow = false
     const { res } = await invoke()

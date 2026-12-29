@@ -28,9 +28,11 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261217100000_org_registry'
+import * as rootTables from '../../src/db/migrations/zzzz20261229232000_org_root_tables'
+import * as memberGroups from '../../src/db/migrations/zzzz20261229231000_org_member_groups'
+import * as bases from '../../src/db/migrations/zzzz20261229230000_org_multitable_bases'
 import * as homeOrganization from '../../src/db/migrations/zzzz20261223220000_org_home_organization'
 import * as refreshBlockers from '../../src/db/migrations/zzzz20261227180000_refresh_org_scoped_table_blockers'
-import * as multitableBases from '../../src/db/migrations/zzzz20261229230000_org_multitable_bases'
 import { MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL, MO_A2A_ORGANIZATION_ID_COLUMNS as ORGANIZATION_ID_COLUMNS } from '../../src/db/migrations/_org-registry-columns'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { readOrganizationReadiness, readReadinessSnapshot } from '../../src/org/readiness'
@@ -95,8 +97,10 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
     // The registry rollback requires removing the dependent base and home organization migrations first.
     const later = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: url, max: 1 }) }) })
     try {
-      await later.transaction().execute((trx) => multitableBases.down(trx))
-      await later.transaction().execute((trx) => homeOrganization.down(trx))
+      await later.transaction().execute(rootTables.down)
+      await later.transaction().execute(memberGroups.down)
+      await later.transaction().execute(bases.down)
+      await later.transaction().execute(homeOrganization.down)
     } finally {
       await later.destroy()
     }

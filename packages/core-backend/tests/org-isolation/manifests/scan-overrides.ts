@@ -101,6 +101,7 @@ const eventTargets: Record<NonNullable<EventCandidate['target_kind']>, ScanCase>
 
 /** `table.column` -> target. In a `table` case the empty column name stands for the polymorphic column itself. */
 export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
+  'dingtalk_group_destinations.org_id': table('orgs', 'org_id'),
   'audit_data_changes.record_id': object,
   'audit_logs.resource_id': object,
   'audit_logs_archive.resource_id': object,
@@ -145,6 +146,7 @@ export const SCAN_ANCHORS: Readonly<Record<string, string>> = {
 
 /** Organization columns of tables whose class does not carry one (the membership relation). */
 export const SCAN_ORG_COLUMNS: Readonly<Record<string, string>> = {
+  orgs: 'org_id',
   user_orgs: 'org_id',
 }
 

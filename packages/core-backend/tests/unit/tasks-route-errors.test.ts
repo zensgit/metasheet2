@@ -10,6 +10,16 @@ import request from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePinnedServer } from '../utils/pinned-server'
 
+const strict = vi.hoisted(() => ({ on: false, query: vi.fn() }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
+vi.mock('../../src/db/pg', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/db/pg')>(),
+  query: strict.query,
+}))
+
 const createTask = vi.fn()
 const patchTask = vi.fn()
 const completeTask = vi.fn()
@@ -120,6 +130,8 @@ afterAll(() => {
 })
 
 beforeEach(() => {
+  strict.on = false
+  strict.query.mockReset()
   createTask.mockReset()
   patchTask.mockReset()
   completeTask.mockReset().mockResolvedValue({ done: true, version: 1 })
@@ -397,6 +409,22 @@ describe('POST /api/tasks: source and dispatch key at the route', () => {
     access: { userId, permissions: ['multitable:read'], isAdminRole: false },
     capabilities: { canRead: true },
     capabilityOrigin: { source: 'global-rbac' },
+  })
+
+  it('strict dispatch checks the sheet against the task organization even when baseId is omitted', async () => {
+    strict.on = true
+    strict.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: SOURCE.sheetId }] })
+    requireRecordReadable.mockResolvedValue(readable())
+    createTask.mockResolvedValue({ id: 'tsk_s', sourceLinked: true })
+    const send = () => request(pinned.url()).post('/api/tasks').send({ title: 't', source: SOURCE })
+    const outside = await send()
+    expect(outside.status).toBe(422)
+    expect(outside.body).toEqual({ error: { code: 'SOURCE_NOT_READABLE' } })
+    expect(strict.query).toHaveBeenCalledWith(expect.stringContaining('JOIN meta_bases'), [[SOURCE.sheetId], 'org_route_errors'])
+    expect(requireRecordReadable).not.toHaveBeenCalled()
+    expect(createTask).not.toHaveBeenCalled()
+    expect((await send()).status).toBe(200)
+    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ orgId: 'org_route_errors' }))
   })
 
   it('a body without either key reaches the service with exactly the keys it had before, and the gate is not called', async () => {

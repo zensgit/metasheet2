@@ -233,9 +233,7 @@ export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
     state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'), shows: 'filed-by-someone-else',
   },
   { row: 'PATCH /api/approval-templates/:id', body: renamed, state: rowsOf('approval_templates', 'id', 'approvalTemplate'), shows: RENAMED },
-  { row: 'PUT /api/data-sources/:id', body: renamed, state: rowsOf('data_sources', 'id', 'dataSource'), shows: RENAMED },
   { row: 'PUT /api/spreadsheets/:id', body: renamed, state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: RENAMED },
-  { row: 'DELETE /api/data-sources/:id', state: rowsOf('data_sources', 'id', 'dataSource'), shows: null },
   { row: 'DELETE /api/spreadsheets/:id', state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: null },
 ]
 
@@ -247,11 +245,12 @@ export function writeRequest(row: { kind: string; method?: string }): { method: 
 }
 
 /**
- * Gap rows where what crosses is not a marked object but a person, a role or a permission answer. Each is shown by its
+ * Rows where what crosses is not a marked object but a person, a role or a permission answer. Each is shown by its
  * effect: `crossed` is true only when the other organization's person or object was really reached. Run in this order.
  */
 export interface Crossing {
   row: string
+  sealedStatus?: number
   run: (fx: MultiOrgFixture) => Promise<{ reply: Reply; crossed: boolean }>
 }
 
@@ -416,15 +415,114 @@ export const CROSSINGS: readonly Crossing[] = [
     },
   },
   {
+    row: 'GET /api/admin/role-delegation/member-groups',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'GET', delegated('/member-groups'))
+      return { reply, crossed: reply.text.includes(fx.targets.group) }
+    },
+  },
+  {
+    row: 'POST /api/admin/role-delegation/member-groups',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const name = `s2a-created-${fx.targets.group}`
+      const reply = await fx.call('aAdmin', 'POST', delegated('/member-groups'), { body: { name, orgId: fx.orgs.b } })
+      const local = await rows(fx, 'SELECT 1 FROM platform_member_groups WHERE name = $1 AND org_id = $2', [name, fx.orgs.a])
+      return { reply, crossed: local !== 1 }
+    },
+  },
+  {
+    row: 'GET /api/admin/role-delegation/member-groups/:groupId',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'GET', delegated(`/member-groups/${fx.targets.group}`))
+      return { reply, crossed: answered(reply) || reply.text.includes(fx.targets.group) }
+    },
+  },
+  {
+    row: 'GET /api/admin/role-delegation/scope-templates',
+    sealedStatus: 200,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'GET', delegated('/scope-templates'))
+      return { reply, crossed: reply.text.includes(fx.targets.scopeTemplate) }
+    },
+  },
+  {
+    row: 'GET /api/admin/role-delegation/scope-templates/:templateId',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'GET', delegated(`/scope-templates/${fx.targets.scopeTemplate}`))
+      return { reply, crossed: answered(reply) || reply.text.includes(fx.targets.group) }
+    },
+  },
+  {
+    row: 'POST /api/admin/role-delegation/scope-templates/:templateId/departments/:action(assign|unassign)',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const department = await fx.db.query(`INSERT INTO directory_departments (integration_id, external_department_id, name)
+        VALUES ($1, 'scope', 'Scope') RETURNING id`, [fx.objects.a.ids.integration])
+      const reply = await fx.call('aAdmin', 'POST', delegated(`/scope-templates/${fx.targets.scopeTemplate}/departments/assign`),
+        { body: { directoryDepartmentId: department.rows[0].id } })
+      const written = await rows(fx, 'SELECT 1 FROM delegated_role_scope_template_departments WHERE template_id = $1', [fx.targets.scopeTemplate])
+      return { reply, crossed: written > 0 || reply.code !== 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND' }
+    },
+  },
+  {
+    row: 'POST /api/admin/role-delegation/scope-templates/:templateId/member-groups/:action(assign|unassign)',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const { scopeTemplate, group } = fx.targets
+      const reply = await fx.call('aAdmin', 'POST', delegated(`/scope-templates/${scopeTemplate}/member-groups/unassign`),
+        { body: { groupId: group } })
+      const kept = await rows(fx, 'SELECT 1 FROM delegated_role_scope_template_member_groups WHERE template_id = $1 AND group_id = $2',
+        [scopeTemplate, group])
+      return { reply, crossed: kept !== 1 }
+    },
+  },
+  {
+    row: 'POST /api/admin/role-delegation/users/:userId/member-groups/:action(assign|unassign)',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'POST', delegated(`/users/${fx.users.aMember}/member-groups/assign`),
+        { body: { groupId: fx.targets.group } })
+      const written = await rows(fx, 'SELECT 1 FROM platform_member_group_members WHERE user_id = $1 AND group_id = $2',
+        [fx.users.aMember, fx.targets.group])
+      return { reply, crossed: written > 0 }
+    },
+  },
+  {
+    row: 'POST /api/admin/role-delegation/users/:userId/scope-groups/:action(assign|unassign)',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'POST', delegated(`/users/${fx.users.delegate}/scope-groups/unassign`),
+        { body: { groupId: fx.targets.group, namespace: 'stock-prep' } })
+      const kept = await rows(fx, 'SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = $1 AND group_id = $2',
+        [fx.users.delegate, fx.targets.group])
+      return { reply, crossed: kept !== 1 }
+    },
+  },
+  {
+    row: 'POST /api/admin/role-delegation/users/:userId/scope-templates/apply',
+    sealedStatus: 404,
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'POST', delegated(`/users/${fx.users.delegate}/scope-templates/apply`),
+        { body: { templateId: fx.targets.scopeTemplate, namespace: 'stock-prep' } })
+      return { reply, crossed: reply.code !== 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND' }
+    },
+  },
+  {
     row: 'GET /api/admin/role-delegation/summary',
+    sealedStatus: 200,
     run: async (fx) => {
       const reply = await fx.call('delegate', 'GET', delegated('/summary'))
-      // The group's only member belongs to `b`; the delegate is shown the count.
-      return { reply, crossed: answered(reply) && reply.data?.data?.groupAssignments?.[0]?.memberCount === 1 }
+      // The group belongs to `b`; even an empty count would reveal it.
+      return { reply, crossed: answered(reply) && reply.data?.data?.groupAssignments?.length > 0 }
     },
   },
   {
     row: 'GET /api/admin/role-delegation/users',
+    sealedStatus: 200,
     run: async (fx) => {
       const reply = await fx.call('delegate', 'GET', delegated('/users'))
       return { reply, crossed: answered(reply) && reply.text.includes(fx.targets.users.delegated) }
@@ -432,6 +530,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'GET /api/admin/role-delegation/users/:userId/access',
+    sealedStatus: 403,
     run: async (fx) => {
       const reply = await fx.call('delegate', 'GET', delegated(`/users/${fx.targets.users.delegated}/access`))
       return { reply, crossed: answered(reply) && reply.text.includes(fx.targets.users.delegated) }
@@ -439,20 +538,22 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'PATCH /api/admin/role-delegation/users/:userId/namespaces/:namespace/admission',
+    sealedStatus: 403,
     run: async (fx) => {
       const user = fx.targets.users.delegated
       const reply = await fx.call('delegate', 'PATCH', delegated(`/users/${user}/namespaces/stock-prep/admission`), { body: { enabled: true } })
       const written = await rows(fx, `SELECT 1 FROM user_namespace_admissions WHERE user_id = $1 AND namespace = 'stock-prep' AND enabled`, [user])
-      return { reply, crossed: answered(reply) && written > 0 }
+      return { reply, crossed: written > 0 }
     },
   },
   {
     row: 'POST /api/admin/role-delegation/users/:userId/roles/:action(assign|unassign)',
+    sealedStatus: 403,
     run: async (fx) => {
       const user = fx.targets.users.delegated
       const reply = await fx.call('delegate', 'POST', delegated(`/users/${user}/roles/assign`), { body: { roleId: 'stock-prep_puller' } })
       const written = await rows(fx, `SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = 'stock-prep_puller'`, [user])
-      return { reply, crossed: answered(reply) && written > 0 }
+      return { reply, crossed: written > 0 }
     },
   },
   ...[

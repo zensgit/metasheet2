@@ -77,6 +77,25 @@ function adapterWith(facade, principal = 'owner-1', system = SYSTEM) {
 }
 
 async function main() {
+  // The bound system supplies the work organization on every host call.
+  {
+    const f = fakeFacade()
+    const seen = []
+    for (const name of ['test', 'getSchema', 'getTableInfo', 'select']) {
+      const run = f.api[name]
+      f.api[name] = (...args) => {
+        seen.push(args.at(-1))
+        return run(...args)
+      }
+    }
+    const adapter = adapterWith(f, 'owner', { ...SYSTEM, tenantId: 'first' })
+    await adapter.testConnection()
+    await adapter.listObjects()
+    await adapter.getSchema({ object: 'items' })
+    await adapter.read({ object: 'items', tenantId: 'second' })
+    assert.deepEqual(seen, ['first', 'first', 'first', 'first'])
+  }
+
   // 1. Contract conformance + upsert NotSupported (read-only source can never be a write target).
   {
     const a = adapterWith(fakeFacade())

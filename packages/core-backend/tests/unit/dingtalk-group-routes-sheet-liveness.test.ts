@@ -34,6 +34,8 @@ function makeDestination(overrides: Record<string, unknown> = {}) {
 
 async function buildApp(options: {
   liveness: Liveness
+  strict?: boolean
+  sessionOrgId?: string
   canManageAutomation?: boolean
   capabilityError?: Error
   livenessErrorCode?: unknown
@@ -81,7 +83,8 @@ async function buildApp(options: {
     return { rows: [{ ok: 1 }], rowCount: 1 }
   })
   const authenticate = (req: any, _res: any, next: () => void) => {
-    req.user = { id: 'user_1', roles: [], perms: ['workflow:write'] }
+    req.user = { id: 'user_1', roles: [], perms: ['workflow:write'], tenantId: 'unverified' }
+    req.authenticatedTenantId = options.sessionOrgId
     next()
   }
 
@@ -93,6 +96,7 @@ async function buildApp(options: {
     DingTalkGroupDestinationService: vi.fn(() => service),
   }))
 
+  if (options.strict) vi.spyOn(await import('../../src/org/multi-org-mode'), 'isMultiOrgStrict').mockReturnValue(true)
   const { apiTokensRouter } = await import('../../src/routes/api-tokens')
   // Same module instance the router just loaded (registry was reset above, not since).
   const { Logger } = await import('../../src/core/logger')
@@ -180,7 +184,30 @@ describe('DingTalk group sheet-scoped routes refuse non-live sheets (capability 
     vi.resetModules()
   })
 
+  it('strict mode requires a verified organization even for private destinations', async () => {
+    const { service } = await buildApp({ liveness: 'live', strict: true })
+    const res = await base().get('/api/multitable/dingtalk-groups').set('x-tenant-id', 'unverified')
+    expect(res.status).toBe(403)
+    expect(res.body.error.code).toBe('SESSION_ORG_REQUIRED')
+    expectNoServiceCall(service)
+  })
+
+  it('passes only the verified organization to a manual test in strict mode', async () => {
+    const { service } = await buildApp({ liveness: 'live', strict: true, sessionOrgId: 'owner' })
+    const res = await base().post(`/api/multitable/dingtalk-groups/${DESTINATION_ID}/test-send`).set('x-tenant-id', 'other').send({})
+    expect(res.status).toBe(204)
+    expect(service.testSend).toHaveBeenCalledWith(DESTINATION_ID, 'user_1', {}, undefined, undefined, 'owner')
+  })
+
   describe.each(ROUTES)('$name', (route) => {
+    it('strict mode treats a sheet outside the session organization as absent', async () => {
+      const { service } = await buildApp({ liveness: 'live', strict: true, sessionOrgId: 'other' })
+      const res = await route.call()
+      expect(res.status).toBe(404)
+      expect(res.body.error.code).toBe('NOT_FOUND')
+      expectNoServiceCall(service)
+    })
+
     it('deleted sheet -> 404 SHEET_DELETED, service/sender never called', async () => {
       const { service, livenessCalls } = await buildApp({ liveness: 'deleted' })
       const res = await route.call()

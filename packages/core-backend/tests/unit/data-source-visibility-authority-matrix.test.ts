@@ -33,6 +33,11 @@ import express from 'express'
 import request from 'supertest'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
+vi.mock('../../src/org/multi-org-mode', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: vi.fn(() => false),
+}))
+
 // auditLog writes to the DB; record calls in-memory instead (assertions below inspect them).
 vi.mock('../../src/audit/audit', () => ({ auditLog: vi.fn(async () => {}) }))
 // rbacGuard consults these for non-admin users; make them deterministic (no DB in unit tests).
@@ -61,8 +66,11 @@ import type {
 import {
   DATA_SOURCE_REFERENCED_BY_EXTERNAL_SYSTEMS_CODE,
   DataSourceManager,
+  withDataSourceRequestOrg,
 } from '../../src/data-adapters/DataSourceManager'
 import { dataSourcesRouter, initializeDataSourceManager } from '../../src/routes/data-sources'
+import { isMultiOrgStrict } from '../../src/org/multi-org-mode'
+import { createDataSourcePluginFacade, createDataSourceWritePluginFacade } from '../../src/data-adapters/data-source-plugin-facade'
 import { auditLog } from '../../src/audit/audit'
 import { Logger } from '../../src/core/logger'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -237,6 +245,7 @@ class OkAdapter extends FakeBase {
 
 // ── app harness: one app, mutable request user, pinned listener ────────────────
 
+let verifiedOrg: string | undefined = 'tenant-dsv'
 let currentUser: Record<string, unknown> | undefined
 const app = express()
 app.use(express.json())
@@ -244,7 +253,7 @@ app.use((req, _res, next) => {
   req.user = currentUser as never
   // Model the verified JWT middleware output independently from req.user: the
   // production create route deliberately trusts only authenticatedTenantId.
-  req.authenticatedTenantId = currentUser ? 'tenant-dsv' : undefined
+  req.authenticatedTenantId = currentUser ? verifiedOrg : undefined
   next()
 })
 app.use(dataSourcesRouter())
@@ -1095,5 +1104,144 @@ describe('DataSourceManager.countExternalSystemReferencesByIds (batched; same se
     await expect(
       (await withSource(throwingDb(broken))).countExternalSystemReferencesByIds(['batch-err-src']),
     ).rejects.toThrow(/connection reset/)
+  })
+})
+
+describe('strict data source organization', () => {
+  it('limits management, health and owner reads to the verified session organization', async () => {
+    vi.mocked(isMultiOrgStrict).mockReturnValue(true)
+    const id = 'dsv-org'
+    try {
+      await createAsOwner(id)
+      expect((await as(ADMIN).get('/api/data-sources/' + id)).status).toBe(200)
+      const select = (user: Record<string, unknown>) => as(user).post('/api/data-sources/' + id + '/select').send({ table: 'items' })
+      expect((await select(OWNER)).status).toBe(200)
+      expect((await select(ADMIN)).status).toBe(404)
+      for (verifiedOrg of ['other-org', undefined]) {
+        for (const user of [ADMIN, OWNER]) {
+          const carried = { ...user, tenantId: 'tenant-dsv' }
+          const detail = await as(carried).get('/api/data-sources/' + id + '?tenantId=tenant-dsv')
+          expect(detail.body).toEqual(notFoundBody(id))
+          expect((await select(carried)).body).toEqual(notFoundBody(id))
+          const list = await as(carried).get('/api/data-sources')
+          expect(list.body.data.items).toEqual([])
+          const health = await as(carried).get('/api/data-sources/health')
+          expect(health.body.data.items).toEqual([])
+          expect((await as(carried).put('/api/data-sources/' + id + '/credentials')
+            .send({ credentials: { username: 'new-name' } })).body).toEqual(notFoundBody(id))
+        }
+      }
+      // Trying out a connection before it is saved needs an organization as well.
+      expect((await as(OWNER).post('/api/data-sources/test').send(sourcePayload('dsv-trial'))).status).toBe(403)
+    } finally {
+      verifiedOrg = 'tenant-dsv'
+      vi.mocked(isMultiOrgStrict).mockReturnValue(false)
+    }
+  })
+
+  it('requires the work organization for registration, display, binding and adapter execution', async () => {
+    vi.mocked(isMultiOrgStrict).mockReturnValue(true)
+    try {
+      const manager = new DataSourceManager()
+      manager.registerAdapterType('postgres', OkAdapter as never)
+      const id = 'dsv-org-bridge'
+      const owner = OWNER.id
+      const adapter = await manager.addDataSource({
+        id, name: id, type: 'postgres', connection: {},
+      }, { tenantId: 'first', ownerId: owner })
+      const facade = createDataSourcePluginFacade(() => manager)
+      const writes = createDataSourceWritePluginFacade(() => manager)
+      for (const org of ['second', undefined]) {
+        await expect(facade.describe(id, owner, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
+        await expect(facade.assertReferenceable(id, owner, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
+        await expect(facade.select(id, 'items', {}, owner, false, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
+        await expect(writes.test(id, owner, org)).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
+        expect(() => manager.getDataSource(id, org)).toThrow('not found')
+        expect(manager.getScope(id, org)).toBeUndefined()
+        expect(manager.getLoadState(id, org)).toBe('absent')
+        await expect(withDataSourceRequestOrg(org ?? null, () =>
+          facade.resolveConnectionRegistration(id, { tenantId: 'first', principal: owner }),
+        )).rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
+      }
+      expect(adapter.isConnected()).toBe(false)
+      expect(manager.getLoadState(id, 'first')).toBe('loaded')
+      expect(manager.getScope(id, 'first')).toMatchObject({ ownerId: owner })
+      await expect(facade.resolveConnectionRegistration(id, { tenantId: 'first\u00a0', principal: owner }))
+        .rejects.toMatchObject({ code: 'DATA_SOURCE_NOT_FOUND' })
+      await manager.addDataSource({ id: 'padded', name: 'padded', type: 'postgres', connection: {} },
+        { tenantId: 'first\u00a0', ownerId: owner })
+      expect(manager.getScope('padded', 'first')).toBeUndefined()
+      await expect(facade.resolveConnectionRegistration(id, { tenantId: 'first', principal: owner })).resolves.toMatchObject({ id })
+      await expect(facade.describe(id, owner, 'first')).resolves.toMatchObject({ id })
+      await expect(facade.assertReferenceable(id, owner, 'first')).resolves.toBeUndefined()
+      await expect(facade.select(id, 'items', {}, owner, false, 'first')).resolves.toMatchObject({ data: [{ ok: 1 }] })
+    } finally {
+      vi.mocked(isMultiOrgStrict).mockReturnValue(false)
+    }
+  })
+
+  it('answers for a source of another organization, or of none, as for an unknown id, method by method', async () => {
+    const manager = new DataSourceManager()
+    manager.registerAdapterType('postgres', OkAdapter as never)
+    const ownerId = OWNER.id
+    const config = (id: string) => ({ id, name: id, type: 'postgres', connection: {} })
+    await manager.addDataSource(config('dsv-second'), { tenantId: 'second', ownerId })
+    await manager.addDataSource(config('dsv-none'), { ownerId })
+    const answers = (id: string, session: string | null) => withDataSourceRequestOrg(session, async () => {
+      const tenantId = session ?? undefined
+      const actor = { userId: ownerId, platformAdmin: true, tenantId }
+      const replies: unknown[] = []
+      for (const ask of [
+        () => manager.getScope(id, session),
+        () => manager.getLoadState(id, tenantId),
+        () => manager.getDataSource(id, session),
+        () => manager.assertAccess(id, actor),
+        () => manager.resolveCredentialRouteTarget(id, actor),
+        () => manager.updateDataSource(id, config(id), { tenantId }),
+        () => manager.removeDataSource(id, { tenantId }),
+      ]) {
+        replies.push(await Promise.resolve().then<unknown>(ask).then(
+          value => value === undefined || typeof value === 'string' ? value : 'answered', (error: Error) => error.message.replace(id, '<id>')))
+      }
+      return replies
+    })
+    vi.mocked(isMultiOrgStrict).mockReturnValue(true)
+    try {
+      for (const session of ['first', null]) {
+        const unknown = await answers('dsv-missing', session)
+        expect(await answers('dsv-second', session)).toEqual(unknown)
+        expect(await answers('dsv-none', session)).toEqual(unknown)
+        expect(withDataSourceRequestOrg(session, () => manager.listDataSources())).toEqual([])
+      }
+      await expect(manager.addDataSource(config('dsv-new'), { ownerId })).rejects.toThrow('not found')
+      expect(withDataSourceRequestOrg('second', () => manager.listDataSources()).map(source => source.id)).toEqual(['dsv-second'])
+    } finally {
+      vi.mocked(isMultiOrgStrict).mockReturnValue(false)
+    }
+  })
+
+  it('applies the same organization boundary to sources that could not load', async () => {
+    vi.mocked(isMultiOrgStrict).mockReturnValue(true)
+    try {
+      const manager = new DataSourceManager()
+      const id = 'dsv-org-unsupported'
+      const builder = {
+        selectAll: () => builder, where: () => builder,
+        execute: async () => [{ id, type: 'unsupported', owner_id: OWNER.id, tenant_id: 'first' }],
+      }
+      await manager.initialize({ selectFrom: () => builder } as never)
+      const admin = { platformAdmin: true, tenantId: 'first' }
+      expect(manager.getLoadState(id, 'second')).toBe('absent')
+      expect(manager.getLoadState(id, 'first')).toBe('unsupported_type')
+      expect(manager.resolveCredentialRouteTarget(id, admin)).toBe('load_failed')
+      expect(manager.listLoadFailedDataSources({ actor: admin })).toHaveLength(1)
+      for (const actor of [{ ...admin, tenantId: 'second' }, { userId: OWNER.id }, { userId: OWNER.id, tenantId: 'second' }]) {
+        expect(manager.listLoadFailedDataSources({ actor })).toEqual([])
+        expect(() => manager.resolveCredentialRouteTarget(id, actor)).toThrow('not found')
+        expect(() => manager.assertLoadFailedAccess(id, actor)).toThrow('not found')
+      }
+    } finally {
+      vi.mocked(isMultiOrgStrict).mockReturnValue(false)
+    }
   })
 })

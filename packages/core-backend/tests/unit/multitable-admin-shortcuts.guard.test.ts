@@ -190,6 +190,7 @@ const requestSheet = behind('requestIncludesSheet')
 const sourceSheet = behind('resolveSheetCapabilities / resolveRecoverySheetAuthority / actingForSheet')
 const linkSource = behind('requireRecordReadable / resolveSheetCapabilities / resolveFormAuthority')
 const editSheet = behind('resolveSheetCapabilities / requestIncludesSheet')
+const destination = behind('strictDestinationOrg → actingOrgOf → destinations')
 const omissions: Inventory = {
   'index.ts': {
     'setSheetRoomAuthChecker → resolveSheetCapabilitiesForUser': [rooms],
@@ -257,6 +258,13 @@ const omissions: Inventory = {
   'routes/api-tokens.ts': {
     'requireSheetOutboundDestinationAccess → resolveSheetCapabilitiesForUser': [compatibility('resolveSheetCapabilitiesForUser')],
     'requireSheetOutboundDestinationAccess → loadSheetLiveness': [user],
+    'GET /api/multitable/dingtalk-groups → listDestinations (conditional)': [destination],
+    'POST /api/multitable/dingtalk-groups → createDestination (conditional)': [destination],
+    'PATCH /api/multitable/dingtalk-groups/:id → updateDestination (conditional)': [destination],
+    'DELETE /api/multitable/dingtalk-groups/:id → deleteDestination (conditional)': [destination],
+    'GET /api/multitable/dingtalk-groups/:id/deliveries → getDestinationById (conditional)': [destination],
+    'GET /api/multitable/dingtalk-groups/:id/deliveries → listDeliveries (conditional)': [destination],
+    'POST /api/multitable/dingtalk-groups/:id/test-send → testSend (conditional)': [destination],
     'GET /api/multitable/webhooks/:id/deliveries → authorizeWebhookOwnerCurrentAccess (conditional)': [compatibility('authorizeWebhookOwnerCurrentAccess')],
   },
   'routes/approvals.ts': { 'GET /api/approvals/directory/departments → resolveApprovalRequesterOrgRelations': [approvals] },
@@ -284,6 +292,7 @@ const omissions: Inventory = {
     'POST /sheets/:sheetId/copy → loadFieldsForSheet': [behind('executeCopySheet → resolveCopyTargetWritable')],
   },
   'routes/univer-meta.ts': {
+    'GET /sheets/:sheetId/automations/:ruleId/dingtalk-group-deliveries → listAutomationDingTalkGroupDeliveries (conditional)': [compatibility('listAutomationDingTalkGroupDeliveries')],
     'GET /context → loadFieldsForSheet': [snapshot],
     'GET /fields/:fieldId/link-options → loadFieldsForSheet': [readable],
     'GET /fields/:fieldId/link-options → loadSheetRow': [requestSheet],

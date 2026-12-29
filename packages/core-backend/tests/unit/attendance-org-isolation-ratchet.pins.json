@@ -258,7 +258,7 @@
       "'default'": 1,
       "resolveAttendanceOnboardingOrgId": 2,
       "DEFAULT_ATTENDANCE_ORG_ID": 2,
-      "orgId ??": 1,
+      "orgId ??": 2,
       "body.orgId": 2,
       "query.orgId": 1,
       "workspaceId": 1,
@@ -679,6 +679,15 @@
         "if (!await isSheetInsideFence(query, sheetId, { authenticatedTenantId: tenantContext.getTenantId() })) return false"
       ],
       "reason": "MO-H1 looks a sheet that no plugin registered up inside the verified organization of the session, before a plugin may use it; the file already asked the tenant context for it, no request is read here."
+    },
+    {
+      "cell": "core|routes/admin-users.ts|orgId ??",
+      "from": 1,
+      "to": 2,
+      "lines": [
+        "orgId ?? readAuthenticatedTenantId(req),"
+      ],
+      "reason": "MO-H14: in strict mode the list of people for a role delegation uses the acting organization that the route required before; compatibility mode keeps the verified request claim it already read. No new organization source is read."
     }
   ],
   "sealWaivers": []

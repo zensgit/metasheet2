@@ -449,11 +449,12 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     })
   })
 
-  describe('gap rows that cross by a person, a role or a permission answer: the effect is there', () => {
+  describe('crossings by a person, a role or a permission answer', () => {
     it.each(CROSSINGS.map(crossing => [rowOf(crossing.row).caseId, crossing] as const))('%s', async (_name, crossing) => {
-      expect(rowOf(crossing.row).status).toBe('gap')
+      const { status } = rowOf(crossing.row)
       const { reply, crossed } = await crossing.run(fx)
-      expect(crossed, describeReply(reply)).toBe(true)
+      if (status === 'sealed') expect(reply.status, describeReply(reply)).toBe(crossing.sealedStatus)
+      expect(crossed, describeReply(reply)).toBe(status === 'gap')
     })
   })
 
