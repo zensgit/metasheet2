@@ -9,7 +9,7 @@ import {
   lockYidaInitializationSlot, YidaInitializationError, type YidaInitializationDatabase,
   type YidaInitializationCode, yidaInitializationErrorCode,
 } from './yida-initialization-bootstrap'
-import type { YidaInitializationActor as Actor, YidaInitializationInput, YidaTargetSummary } from './yida-initialization-runtime'
+import type { VerifiedConnection, YidaInitializationActor as Actor, YidaInitializationInput, YidaTargetSummary } from './yida-initialization-runtime'
 import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
 import {
   isKeyColumn, parseYidaSheetSourceInput, readYidaHistoryPage, readYidaSelectedRow, selectedSourceDigest, YIDA_SHEET_SOURCE_FIELD_TYPES,
@@ -22,9 +22,13 @@ type Dependencies = HistoryDependencies & {
   enabled(): boolean
   resolveSavedConnection: YidaSavedConnectionResolver
   verifyTargetConnection(operator: Actor, input: { targetRef: string; connectionId: string; config: unknown },
-    options: { signal: AbortSignal }): Promise<Readonly<{ connectionVersion: number; credentialGeneration: number }>>
-  hasVerifiedFormRead(operator: Actor, input: YidaInitializationInput): boolean
+    options: { signal: AbortSignal }): Promise<VerifiedConnection>
+  hasVerifiedFormRead(operator: Actor, input: YidaInitializationInput & { connectionId: string; connectionVersion: number }): boolean
 }
+const closedReasons = ['FORM_READ_REQUIRED', 'CONNECTION_CHANGED', 'CONNECTION_REVOKED',
+  'TARGET_CREDENTIAL_UNAVAILABLE', 'KEY_MISMATCH', 'ORGANIZATION_MISMATCH'] as const
+type ClosedReason = typeof closedReasons[number]
+type Reread = 'retry' | 'failed' | 'changed'
 const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
 function fail(code: YidaInitializationCode = 'INPUT'): never { throw new YidaInitializationError(code) }
 // Why a settings write conflicted, for the causes an owner resolves differently. The refusal itself stays the
@@ -161,8 +165,10 @@ type Definition = ReturnType<typeof definition>
 function setting(row: Row, sheetId: string, targets: readonly YidaTargetSummary[]) {
   const target = targets.find(t => t.targetRef === row.target_ref)
   if (!target || typeof row.version !== 'number' || !Number.isSafeInteger(row.version) || row.version < 1) fail('UNAVAILABLE')
+  const closedReason = closedReasons.find(reason => reason === row.closed_reason)
+  if (row.closed_reason !== null && !closedReason) fail('UNAVAILABLE')
   return { ...definition(row.definition, sheetId, target), sheetId, targetRef: target.targetRef,
-    version: row.version, enabled: required(row.enabled) }
+    version: row.version, enabled: required(row.enabled) && !closedReason, ...(closedReason ? { closedReason } : {}) }
 }
 
 /** What a mapping may use: every column this account can read, whether or not a view hides it. */
@@ -190,10 +196,66 @@ async function access(req: Request, operator: Actor, sheet: YidaSheetSourceDepen
 }
 
 type Action = HistoryAction | { kind: 'list'; sheetId: string; withColumns?: true }
-  | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean; definition: unknown }
+  | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean; definition: unknown; reread?: Reread }
   | { kind: 'state'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean }
   | { kind: 'draft'; sheetId: string; targetRef: string; version: number; recordId: string }
 export function createYidaTargetSettings(deps: Dependencies) {
+  // Only the two known missing bindings can be stored without a comparison. Authority,
+  // malformed input, cancellation and unexpected runtime failures must still abort.
+  async function verify(operator: Actor, target: YidaTargetSummary, next: Definition, signal: AbortSignal) {
+    try {
+      return await deps.verifyTargetConnection(operator, {
+        targetRef: target.targetRef, connectionId: next.connectionId, config: next.config,
+      }, { signal })
+    } catch (error) {
+      switch (yidaInitializationErrorCode(error)) {
+        case 'YIDA_INITIALIZATION_CONNECTION_REVOKED': return 'CONNECTION_REVOKED' as const
+        case 'YIDA_INITIALIZATION_TARGET_UNAVAILABLE': return 'TARGET_CREDENTIAL_UNAVAILABLE' as const
+        case 'YIDA_INITIALIZATION_CONFLICT': conflict('YIDA_SETTING_TARGET_MISMATCH')
+        default: throw error
+      }
+    }
+  }
+
+  async function checkSave(trx: Queryable, identity: YidaIdentity, operator: Actor, commandId: string,
+    target: YidaTargetSummary, next: Definition, verified: Awaited<ReturnType<typeof verify>>,
+    reread?: Reread): Promise<ClosedReason | null> {
+    const { tenantId, fixedOwnerId } = identity
+    const connection = await deps.resolveSavedConnection(trx, tenantId, next.connectionId)
+    if (!connection) return 'CONNECTION_REVOKED'
+    if (connection.connectionId !== next.connectionId) fail('UNAVAILABLE')
+    if (connection.appType !== target.appType) fail('APP_MISMATCH')
+    if (target.credentialUnavailable) return 'TARGET_CREDENTIAL_UNAVAILABLE'
+    if (typeof verified === 'string') return verified
+    // A saved connection and the target's own material can change independently.
+    // The initialization lock excludes another change through commit.
+    const current = await trx.query(`SELECT m.generation FROM public.integration_yida_approved_target t
+      JOIN public.integration_yida_credential_materials m ON m.credential_ref=t.credential_ref
+      WHERE t.target_ref=$1 AND t.slot=$2 AND t.tenant_id=$3 AND t.owner_id=$4 AND t.workspace_id IS NULL
+        AND t.status='manually_confirmed' AND t.evidence_version=1 AND t.credential_generation=1
+        AND m.tenant_id=t.tenant_id AND m.owner_id=t.owner_id AND m.workspace_id IS NULL AND m.status='current'`,
+    [target.targetRef, target.slot, tenantId, fixedOwnerId])
+    if (current.rows.length !== 1) return 'TARGET_CREDENTIAL_UNAVAILABLE'
+    if (connection.version !== verified.connectionVersion || !Number.isInteger(verified.credentialGeneration)
+      || verified.credentialGeneration < 1 || verified.credentialGeneration > 2147483647
+      || current.rows[0].generation !== verified.credentialGeneration) {
+      if (!reread) conflict('YIDA_SETTING_CONNECTION_CHANGED')
+      return 'CONNECTION_CHANGED'
+    }
+    if (verified.difference === 'KEY_MISMATCH' || verified.difference === 'ORGANIZATION_MISMATCH') return verified.difference
+    if (verified.difference !== undefined && verified.difference !== 'CREDENTIAL_MISMATCH') fail('UNAVAILABLE')
+    // The page can request a disabled save, never attest to a read. A second loss of
+    // the process-local proof stores the confirmed content without enabling it.
+    if (reread === 'changed' || reread === 'failed') return 'FORM_READ_REQUIRED'
+    if (deps.hasVerifiedFormRead(operator, { commandId, material: connection.material,
+      connectionId: connection.connectionId, connectionVersion: connection.version,
+      draft: { config: next.config }, attestation: {} }) !== true) {
+      if (!reread) fail('FORM_READ_REQUIRED')
+      return 'FORM_READ_REQUIRED'
+    }
+    return null
+  }
+
   async function transaction<T>(operator: Actor, signal: AbortSignal, work: (trx: Queryable, identity: YidaIdentity, command: string) => Promise<T>,
     mode?: HistoryAction['kind']) {
     const check = () => {
@@ -231,24 +293,15 @@ export function createYidaTargetSettings(deps: Dependencies) {
       const sheetId = text(action.sheetId)
       const target = action.kind !== 'list' ? targets.find(t => t.targetRef === action.targetRef) : undefined
       if (action.kind !== 'list' && !target) fail('CONFLICT')
-      if (target?.credentialUnavailable && (action.kind === 'save' || action.kind === 'state' || action.kind === 'draft')) fail('UNAVAILABLE')
+      if (target?.credentialUnavailable && (action.kind === 'state' || action.kind === 'draft')) fail('UNAVAILABLE')
       const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
       if (next && target!.slot === 1 && identityAltered(next.config)) fail()
       const { capabilities } = await access(req, operator, sheet, sheetId, next)
-      // Verify the immutable send identity, application, executor and sealed key definition. A concurrent
-      // replacement between this check and the settings transaction must not silently redirect the form read.
-      const verified = next ? await deps.verifyTargetConnection(operator, {
-        targetRef: target!.targetRef, connectionId: next.connectionId, config: next.config,
-      }, { signal }).catch((error: unknown) => {
-        // The caller's own target list was read just before, so a conflict here is the sealed comparison: another
-        // credential, executor, organization or key mapping than at registration. Which one stays undisclosed.
-        if (yidaInitializationErrorCode(error) === 'YIDA_INITIALIZATION_CONFLICT') conflict('YIDA_SETTING_TARGET_MISMATCH')
-        throw error
-      }) : null
+      const verified = next ? await verify(operator, target!, next, signal) : null
       const rows = await transaction(operator, signal, async (trx, identity, command) => {
         const { tenantId, fixedOwnerId } = identity
         const scope = [tenantId, fixedOwnerId, sheetId]
-        const prior = await trx.query(`SELECT target_ref,version,enabled,definition FROM public.integration_yida_target_settings
+        const prior = await trx.query(`SELECT target_ref,version,enabled,definition,closed_reason FROM public.integration_yida_target_settings
           WHERE tenant_id=$1 AND owner_id=$2 AND sheet_id=$3 ORDER BY target_ref FOR UPDATE`, scope)
         const settings = prior.rows.map(row => setting(row, sheetId, targets))
         if (action.kind === 'list') return settings
@@ -258,42 +311,28 @@ export function createYidaTargetSettings(deps: Dependencies) {
           return [existing]
         }
         if (action.kind === 'draft') {
-          if (!existing?.enabled || existing.version !== action.version) fail('CONFLICT')
+          if (!existing?.enabled || existing.closedReason || existing.version !== action.version) fail('CONFLICT')
           return [existing]
         }
         if (existing && existing.version !== action.expectedVersion) {
           conflict(action.expectedVersion === 0 ? 'YIDA_SETTING_EXISTS' : 'YIDA_SETTING_CHANGED')
         }
         if (!existing && (!next || action.expectedVersion !== 0)) fail('CONFLICT')
-        if (next) {
-          const connection = await deps.resolveSavedConnection(trx, tenantId, next.connectionId)
-          if (!connection) fail('CONNECTION_REVOKED')
-          if (connection.appType !== target!.appType) fail('APP_MISMATCH')
-          if (connection.version !== verified?.connectionVersion) conflict('YIDA_SETTING_CONNECTION_CHANGED')
-          // The saved connection and the target's own material can change independently.
-          // The initialization lock now excludes a further change through commit.
-          const current = await trx.query(`SELECT m.generation FROM public.integration_yida_approved_target t
-            JOIN public.integration_yida_credential_materials m ON m.credential_ref=t.credential_ref
-            WHERE t.target_ref=$1 AND t.slot=$2 AND t.tenant_id=$3 AND t.owner_id=$4 AND t.workspace_id IS NULL
-              AND t.status='manually_confirmed' AND t.evidence_version=1 AND t.credential_generation=1
-              AND m.tenant_id=t.tenant_id AND m.owner_id=t.owner_id AND m.workspace_id IS NULL AND m.status='current'`,
-          [target!.targetRef, target!.slot, tenantId, fixedOwnerId])
-          if (!verified || !Number.isInteger(verified.credentialGeneration) || verified.credentialGeneration < 1
-            || verified.credentialGeneration > 2147483647 || current.rows.length !== 1
-            || current.rows[0].generation !== verified.credentialGeneration) conflict('YIDA_SETTING_CONNECTION_CHANGED')
-          if (!deps.hasVerifiedFormRead(operator, { commandId: command, material: connection.material,
-            draft: { config: next.config }, attestation: {} })) fail('FORM_READ_REQUIRED')
-        }
+        if (action.kind === 'state' && action.enabled && existing?.closedReason) fail('CONFLICT')
+        const closedReason = action.kind === 'save'
+          ? await checkSave(trx, identity, operator, command, target!, next!, verified!, action.reread)
+          : existing?.closedReason ?? null
+        const enabled = action.enabled && closedReason === null
         const written = existing
           ? await trx.query(`UPDATE public.integration_yida_target_settings SET version=version+1,enabled=$5,
-              definition=COALESCE($6::jsonb,definition),updated_at=now()
+              definition=COALESCE($6::jsonb,definition),closed_reason=$8,updated_at=now()
               WHERE tenant_id=$1 AND owner_id=$2 AND sheet_id=$3 AND target_ref=$4 AND version=$7
-              RETURNING target_ref,version,enabled,definition`, [...scope, action.targetRef, action.enabled,
-              next ? JSON.stringify(next) : null, existing.version])
+              RETURNING target_ref,version,enabled,definition,closed_reason`, [...scope, action.targetRef, enabled,
+              next ? JSON.stringify(next) : null, existing.version, closedReason])
           : await trx.query(`INSERT INTO public.integration_yida_target_settings
-              (tenant_id,owner_id,sheet_id,target_ref,enabled,definition,version) VALUES($1,$2,$3,$4,$5,$6::jsonb,1)
-              ON CONFLICT DO NOTHING RETURNING target_ref,version,enabled,definition`,
-            [...scope, action.targetRef, action.enabled, JSON.stringify(next)])
+              (tenant_id,owner_id,sheet_id,target_ref,enabled,definition,version,closed_reason) VALUES($1,$2,$3,$4,$5,$6::jsonb,1,$7)
+              ON CONFLICT DO NOTHING RETURNING target_ref,version,enabled,definition,closed_reason`,
+            [...scope, action.targetRef, enabled, JSON.stringify(next), closedReason])
         if (written.rows.length !== 1) fail('CONFLICT')
         const result = setting(written.rows[0], sheetId, targets)
         await appendYidaConfigAction(trx, identity, {
@@ -315,7 +354,13 @@ export function createYidaTargetSettings(deps: Dependencies) {
         return transaction(operator, signal, (trx, identity) =>
           projectYidaHistory(trx, deps, identity, current, sheet.filter, action, reads), action.kind)
       }
-      if (action.kind !== 'draft') return rows[0]
+      if (action.kind !== 'draft') {
+        // Send authority loads the registered target's own material, never the form reader's.
+        if (verified && typeof verified !== 'string' && verified.difference === 'CREDENTIAL_MISMATCH' && !rows[0].closedReason) {
+          return { ...rows[0], notice: 'CREDENTIAL_MISMATCH' as const }
+        }
+        return rows[0]
+      }
       const current = rows[0]
       const read = await readYidaSelectedRow(req, current, sheet, action.recordId, action.version)
       if (!read) return { matched: false, draft: null }
@@ -344,7 +389,7 @@ export async function checkYidaSetting(trx: Queryable, owner: YidaOwnerScope,
   targetRef: string, operationId: string,
   binding?: { sheetId: string; recordId: string } | null, requireManaged = false, beforeRecord?: () => Promise<void>): Promise<boolean> {
   const scope = [owner.tenantId, owner.fixedOwnerId, targetRef]
-  const result = await trx.query(`SELECT o.sheet_id,o.record_id,o.source_digest,o.version,s.enabled,
+  const result = await trx.query(`SELECT o.sheet_id,o.record_id,o.source_digest,o.version,s.enabled,s.closed_reason,
       s.version AS current_version,s.definition->>'viewId' AS view_id
     FROM public.integration_yida_setting_operations o JOIN public.integration_yida_target_settings s
       USING(tenant_id,owner_id,sheet_id,target_ref)
@@ -358,7 +403,7 @@ export async function checkYidaSetting(trx: Queryable, owner: YidaOwnerScope,
     return managed.rows.length === 0
   }
   const row = result.rows[0]
-  if (result.rows.length !== 1 || row.enabled !== true || row.version !== row.current_version || binding === null
+  if (result.rows.length !== 1 || row.enabled !== true || row.closed_reason !== null || row.version !== row.current_version || binding === null
     || (binding && (row.sheet_id !== binding.sheetId || row.record_id !== binding.recordId))) return false
   let filter: unknown = null
   if (row.view_id !== null) {

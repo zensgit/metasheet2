@@ -5,18 +5,33 @@ import { validYidaOption, type YidaFormFieldDefinition } from './yidaInitializat
 import type { MetaField } from '../../multitable/types'
 
 export type YidaTargetConfig = Extract<YidaProtocolConfig, { intent: 'create' }>
+export const yidaClosedReasons = Object.freeze({
+  FORM_READ_REQUIRED: '表单字段未核对通过。请重新读取表单，核对字段和选项后保存。',
+  CONNECTION_CHANGED: '连接已更新。请重新读取表单并保存。',
+  CONNECTION_REVOKED: '所选连接已失效。请换一个连接，重新读取表单并保存。',
+  TARGET_CREDENTIAL_UNAVAILABLE: '登记目标的凭据不可用。请联系管理员恢复凭据后再保存。',
+  KEY_MISMATCH: '关键字段的对应与登记时不一致。请按登记时的对应修改后再保存。',
+  ORGANIZATION_MISMATCH: '所选连接与登记目标的组织不同。请换用同一组织的连接后再保存。',
+})
+export type YidaClosedReason = keyof typeof yidaClosedReasons
 export interface YidaTargetSetting {
   readonly sheetId: string
   readonly targetRef: string
   readonly version: number
   readonly name: string
   readonly enabled: boolean
+  readonly closedReason?: YidaClosedReason
+  readonly notice?: 'CREDENTIAL_MISMATCH'
   readonly viewId?: string
   readonly config: YidaTargetConfig
   readonly columns: readonly Readonly<{ fieldId: string; source: string }>[]
   readonly connectionId: string
 }
-export type YidaTargetSave = Omit<YidaTargetSetting, 'version'> & { expectedVersion: number; confirmRequired: true }
+export type YidaTargetSave = Omit<YidaTargetSetting, 'version' | 'closedReason' | 'notice'> & {
+  expectedVersion: number
+  confirmRequired: true
+  reread?: 'retry' | 'failed' | 'changed'
+}
 export type YidaTargetState = Pick<YidaTargetSetting, 'sheetId' | 'targetRef' | 'enabled'> & { expectedVersion: number }
 export type YidaTargetDraftInput = Pick<YidaTargetSetting, 'sheetId' | 'targetRef' | 'version'> & { recordId: string }
 export type YidaTargetCatalog = Readonly<{
@@ -208,9 +223,10 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
         optionsText: typed.optionsText.trim() ? typed.optionsText : formText }
     }
     // A field that changed type starts blank. Its saved mapping was made for the old type too.
-    const base = typed ? undefined : previous
+    const oldField = previous?.config.fieldCatalog.find(entry => entry.id === target)
+    const base = typed || (previous?.closedReason && oldField?.control !== control) ? undefined : previous
     const saved = base?.config.fieldMap.find(entry => entry.target === target)
-    const prior = base?.config.fieldCatalog.find(entry => entry.id === target)
+    const prior = base && oldField
     const source = saved?.source ?? (primary ? '' : nextSource())
     const fieldId = base?.columns.find(col => col.source === saved?.source)?.fieldId ?? ''
     return { source, target, control, label, fieldId,
@@ -230,6 +246,32 @@ export function droppedYidaRows(draft: readonly YidaSheetMapping[], rows: readon
   const written = (row: YidaSheetMapping) => row.optionsText.trim() !== '' && row.optionsText !== row.formOptions?.join('\n')
   return draft.filter(old => (old.fieldId || written(old) || old.selection)
     && !rows.some(row => row.target === old.target && row.control === old.control)).map(old => old.label)
+}
+
+/** Only the fields being sent and the form's own requirements need another confirmation.
+ * A different order of fields or options has no effect on the mapping. */
+export function changedYidaFields(before: YidaTargetCatalog, after: YidaTargetCatalog, rows: readonly YidaSheetMapping[]) {
+  const mapped = new Set(rows.filter(row => row.fieldId).map(row => row.target))
+  const oldFields = before.fields.filter(field => field.parentId === null && (field.required || mapped.has(field.fieldId)))
+  const newFields = after.fields.filter(field => field.parentId === null)
+  const changes: string[] = []
+  for (const old of oldFields) {
+    const next = newFields.find(field => field.fieldId === old.fieldId)
+    const name = '「' + (old.label || old.fieldId) + '」'
+    if (!next) changes.push(name + '已移除')
+    else if (next.componentName !== old.componentName) changes.push(name + '类型已变')
+    else if (next.label !== old.label) changes.push(name + '已改名为「' + (next.label || next.fieldId) + '」')
+    else if (next.required !== old.required) changes.push(name + '必填要求已变')
+    else if (old.options?.length !== next.options?.length || old.options?.some(value => !next.options?.includes(value))) {
+      changes.push(name + '选项已变')
+    }
+  }
+  for (const field of newFields) {
+    if (field.required && !oldFields.some(old => old.fieldId === field.fieldId)) {
+      changes.push('「' + (field.label || field.fieldId) + '」现在必填')
+    }
+  }
+  return changes
 }
 
 // All column ids come from the current readable sheet. Extra targets send just

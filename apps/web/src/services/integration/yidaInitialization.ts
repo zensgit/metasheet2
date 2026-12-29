@@ -584,7 +584,7 @@ function input(value: unknown): YidaInitializationInput {
 /** Independent local management path, not a sending capability. Captured-session
  * and bounded original-reader guards mirror yidaOwner; no retries or persisted
  * payload/command keys. Only initialization consumes the observed ready state. */
-export function createYidaInitializationClient(options: { onInvalidated?: (code?: string) => void } = {}) {
+export function createYidaInitializationClient(options: { onInvalidated?: (code?: string) => void; retainEditor?: (code: string) => boolean } = {}) {
   const token = readStoredToken(), signature = readAuthSessionSignature()
   if (!token || token.length > 16384 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(token)
     || signature === 'invalid' || token !== readStoredToken()) throw new YidaInitializationClientError('UNAUTHORIZED')
@@ -668,13 +668,14 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
         const error = object(envelope.error, ['code'])
         const statuses = path === rotationEndpoint ? rotationErrorStatuses : path === activityEndpoint ? activityErrorStatuses : errorStatuses
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(statuses, error.code) || !statuses[error.code].includes(response.status)) invalid()
-        if (error.code === YIDA_MEMBERSHIP_REQUIRED || membershipRefused(response)) {
-          invalidate(YIDA_MEMBERSHIP_REQUIRED)
-          throw new YidaInitializationClientError(YIDA_MEMBERSHIP_REQUIRED)
+        // A refused automatic form read during save must leave the setting visible for correction.
+        const code = membershipRefused(response) ? YIDA_MEMBERSHIP_REQUIRED : error.code
+        if (code === YIDA_MEMBERSHIP_REQUIRED || code === 'YIDA_OWNER_HTTP_DENIED' || code === 'YIDA_INITIALIZATION_DENIED'
+          || code === 'YIDA_CONNECTION_TEST_DENIED' || code === 'YIDA_SETUP_DRAFT_DENIED' || code === 'YIDA_SAVED_CONNECTION_DENIED') {
+          const editing = path === `${endpoint}/connection-test` && options.retainEditor?.(code)
+          if (!editing) invalidate(code)
+          throw new YidaInitializationClientError(code)
         }
-        if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED'
-          || error.code === 'YIDA_CONNECTION_TEST_DENIED' || error.code === 'YIDA_SETUP_DRAFT_DENIED'
-          || error.code === 'YIDA_SAVED_CONNECTION_DENIED') invalidate(error.code)
         // A commit can succeed before its acknowledgement is lost (UNAVAILABLE).
         const unknown = path === rotationEndpoint && (response.status >= 500 || error.code === 'YIDA_INITIALIZATION_CANCELLED')
         throw new YidaInitializationClientError(error.code, unknown)

@@ -74,10 +74,12 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await click('sp-push-open')
     await click('sp-push-settings')
   }
+  const formReply = (formFields: readonly unknown[]) => ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
+    tokenRetained: false, externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields: formFields } })
+  const refusal = (code: string, status: number, reason?: string) => new Response(JSON.stringify({ ok: false, error: { code } }),
+    { status, headers: { 'content-type': 'application/json', ...(reason ? { 'X-Yida-Setting-Reason': reason } : {}) } })
   async function readForm(slot: number, formFields = catalog(slot).fields) {
-    fetchSpy.mockResolvedValueOnce(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
-      tokenRetained: false, externalWriteAttempted: false, canSend: false,
-      formRead: { outcome: 'ok', fields: formFields } }))
+    fetchSpy.mockResolvedValueOnce(formReply(formFields))
     await click('sp-yida-reuse-read')
   }
   async function prepare(slots: number[]) {
@@ -178,6 +180,20 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList(settings)))
       await click('sp-push-open')
     }
+    it('withholds a saved key mismatch from preview and approval', async () => {
+      await mount()
+      await menu([setting(1, { enabled: false, closedReason: 'KEY_MISMATCH' })])
+      expect(find('sp-push-pick-1')).toBeNull()
+      expect(find('sp-push-preview')).toBeNull()
+      fetchSpy.mockResolvedValueOnce(ok(initialized))
+      await click('sp-push-settings')
+      expect(q('sp-target-pick-1').disabled).toBe(true)
+      expect(q('sp-target-toggle-1').disabled).toBe(true)
+      expect(q('sp-target-preview').disabled).toBe(true)
+      expect(sent('/target-settings/draft')).toEqual([])
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+    })
     it('offers only enabled mappings for this sheet and previews exactly the checked targets on explicit action', async () => {
       availableRows.value = visibleRows
       selectedIds.value = ['offpage', 'record1']
@@ -577,7 +593,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(sent('/target-settings/save')).toEqual([])
   })
 
-  it('registers B with a synthetic sample and saves the selected mapping only after explicit review', async () => {
+  it.each([false, true])('registers B just once after explicit review, including a save retry (stale read %s)', async stale => {
     await open([1], [1])
     fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
     await click('sp-target-add')
@@ -593,18 +609,51 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(q('sp-target-save').disabled).toBe(false)
     fetchSpy.mockImplementationOnce(async (_url, req) => ok(list([1, 2], {
       commandId: JSON.parse(req.body).commandId, slot: 2, targetRef: id(2), draft: draft(2),
-    }), 201)).mockResolvedValueOnce(ok(setting(2, { viewId: 'view1' })))
+    }), 201))
+    if (stale) fetchSpy.mockResolvedValueOnce(refusal('YIDA_INITIALIZATION_FORM_READ_REQUIRED', 409))
+      .mockResolvedValueOnce(formReply(catalog(2).fields))
+    fetchSpy.mockResolvedValueOnce(ok(setting(2, { viewId: 'view1' })))
     await click('sp-target-save')
+    expect(sent('/targets')).toHaveLength(1)
     const [registered] = sent('/targets')
     expect(registered.commandId).not.toBe(commandId)
     expect(JSON.parse(registered.draft.rowsText)[0].idempotencyKey).toBe(registered.commandId)
-    expect(sent('/target-settings/save')).toEqual([expect.objectContaining({
+    const saved = sent('/target-settings/save')
+    expect(saved).toHaveLength(stale ? 2 : 1)
+    expect(saved[0]).toMatchObject({
       targetRef: id(2), expectedVersion: 0, viewId: 'view1', confirmRequired: true,
       columns: setting(2).columns, config: setting(2).config,
-    })])
+    })
+    if (stale) expect(saved[1]).toEqual({ ...saved[0], reread: 'retry' })
     expect(q('sp-target-mapping-1').textContent).toContain('数量')
     expect(q('sp-target-mapping-2').textContent).toContain('待办记录')
     expect(sent('/submissions')).toEqual([])
+  })
+  it.each([
+    ['YIDA_INITIALIZATION_APP_MISMATCH', 409, '另一个宜搭应用'],
+    ['YIDA_INITIALIZATION_CONNECTION_REVOKED', 409, '换一个可用的连接'],
+    ['YIDA_INITIALIZATION_ENCRYPTION_NOT_READY', 503, '凭据加密配置未就绪'],
+  ] as const)('shows the concrete registration refusal %s before falling back to an unknown-result message', async (code, status, text) => {
+    await open([1], [1])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-add')
+    await type('sp-target-name', '目标2')
+    await type('sp-yida-reuse-select', connection.connectionId)
+    await type('sp-yida-reuse-form', 'FORM-2')
+    await readForm(2)
+    await type('sp-target-review', 'R1')
+    await click('sp-target-confirm')
+    await click('sp-target-register-confirm')
+    fetchSpy.mockResolvedValueOnce(refusal(code, status))
+    await click('sp-target-save')
+    const message = q('sp-target-error').textContent ?? ''
+    expect(message).toContain(text)
+    expect(message).not.toContain('未确认登记结果')
+    expect(q('sp-target-name').value).toBe('目标2')
+    expect(q('sp-target-review').value).toBe('R1')
+    expect(q('sp-target-confirm').checked).toBe(true)
+    expect(q('sp-target-register-confirm').checked).toBe(true)
+    expect(sent('/target-settings/save')).toHaveLength(0)
   })
   describe('a refused save', () => {
     async function refuse(code: string, status: number, reason?: string, slot = 2) {
@@ -613,13 +662,15 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await click('sp-target-edit-' + slot)
       await readForm(slot)
       await click('sp-target-confirm')
-      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code } }), { status,
-        headers: { 'content-type': 'application/json', ...(reason ? { 'X-Yida-Setting-Reason': reason } : {}) } }))
+      fetchSpy.mockResolvedValueOnce(refusal(code, status, reason))
       await click('sp-target-save')
+      expect(q('sp-target-confirm').checked).toBe(true)
+      expect(q('sp-target-column-component0').value).toBe('column0')
+      expect(sent('/initialization/connection-test')).toHaveLength(1)
+      expect(sent('/target-settings/save')).toHaveLength(1)
     }
     it.each([
       ['YIDA_INITIALIZATION_CONFLICT', 409, '登记此目标时不一致'],
-      ['YIDA_INITIALIZATION_FORM_READ_REQUIRED', 409, '重新读取表单字段'],
       ['YIDA_INITIALIZATION_CONNECTION_REVOKED', 409, '换一个可用的连接'],
       ['YIDA_INITIALIZATION_APP_MISMATCH', 409, '另一个宜搭应用'],
       ['YIDA_INITIALIZATION_INPUT', 400, '不符合要求'],
@@ -630,14 +681,13 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(note.textContent).toContain(text)
       expect(document.activeElement).toBe(note)
       expect(note.nextElementSibling?.contains(q('sp-target-save'))).toBe(true)
-      expect(note.nextElementSibling?.textContent).toContain('重新勾选确认')
-      expect(q('sp-target-save').disabled).toBe(true)
+      expect(note.nextElementSibling?.textContent).not.toContain('重新勾选确认')
+      expect(q('sp-target-save').disabled).toBe(false)
     })
     it.each([
       ['YIDA_SETTING_CHANGED', 2, '已被别处修改'],
       ['YIDA_SETTING_EXISTS', 2, '本表已有这张宜搭表单的推送配置'],
-      ['YIDA_SETTING_CONNECTION_CHANGED', 2, '所选连接刚刚更新过'],
-      ['YIDA_SETTING_TARGET_MISMATCH', 2, '选择与表单当前凭据一致的连接。'],
+      ['YIDA_SETTING_TARGET_MISMATCH', 2, '核对应用和表单。'],
       // The product form also seals which fields identify a record.
       ['YIDA_SETTING_TARGET_MISMATCH', 1, '项目号、图号等关键字段的对应'],
       ['SOMETHING_ELSE', 2, '也可能是配置已在别处改过'],
@@ -652,12 +702,34 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await refuse('YIDA_INITIALIZATION_INPUT', 400, 'YIDA_SETTING_EXISTS')
       expect(q('sp-target-error').textContent).toContain('不符合要求')
     })
-    it('closes the window on a denied save, but leaves the reason until it is dismissed', async () => {
+    it('retains the editor on a permission refusal but still discards it on a session change', async () => {
       await refuse('YIDA_INITIALIZATION_DENIED', 403)
+      expect(q('sp-target-error').textContent).toContain('权限')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+      await flush()
       expect(find('sp-target-dialog')).toBeNull()
-      expect(q('sp-target-closed').textContent).toContain('此表已启用分批拉取试点')
-      await click('sp-target-closed-dismiss')
-      expect(find('sp-target-closed')).toBeNull()
+      expect(find('sp-yida-target-editor')).toBeNull()
+    })
+    it('preserves the typed name, range, column, option list and confirmation on a version conflict', async () => {
+      await open([1, 2])
+      fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+      await click('sp-target-edit-2')
+      await readForm(2, catalog(2).fields.map((field, i) => i ? field : { ...field, componentName: 'SelectField' }))
+      await type('sp-target-name', '更新后的名称')
+      await type('sp-target-view', 'view1')
+      await type('sp-target-column-component0', 'column5')
+      await type('sp-choice-options-component0', '甲\n乙')
+      await click('sp-target-confirm')
+      fetchSpy.mockResolvedValueOnce(refusal('YIDA_INITIALIZATION_CONFLICT', 409, 'YIDA_SETTING_CHANGED'))
+      await click('sp-target-save')
+      expect(q('sp-target-error').textContent).toContain('已被别处修改')
+      expect(q('sp-target-name').value).toBe('更新后的名称')
+      expect(q('sp-target-view').value).toBe('view1')
+      expect(q('sp-target-column-component0').value).toBe('column5')
+      expect(q('sp-choice-options-component0').value).toBe('甲\n乙')
+      expect(q('sp-target-confirm').checked).toBe(true)
+      expect(sent('/target-settings/save')).toHaveLength(1)
+      expect(sent('/initialization/connection-test')).toHaveLength(1)
     })
   })
   it('keeps typed options and columns when the same form is read again, and names what no longer fits', async () => {
@@ -885,8 +957,6 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     fetchSpy.mockResolvedValueOnce(ok(submitted(2, 'prepared', true)))
     await click('sp-send', row(2))
     await click('sp-target-pick-1')
-    const refusal = (code: string, status: number) => new Response(JSON.stringify({ ok: false, error: { code } }),
-      { status, headers: { 'Content-Type': 'application/json' } })
     fetchSpy.mockResolvedValueOnce(refusal('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
     await click('sp-target-preview')
     expect(row(1).textContent).toContain('齿轮')

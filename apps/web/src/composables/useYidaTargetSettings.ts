@@ -1,9 +1,9 @@
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { createYidaInitializationClient, type YidaInitializationState } from '../services/integration/yidaInitialization'
 import { yidaRotationFailure } from '../services/integration/yidaCredentialRotation'
 import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../services/integration/yidaOwnerActivity'
 import { createYidaOwnerClient, YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../services/integration/yidaOwner'
-import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
+import { yidaClosedReasons, type YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 import type { MetaField } from '../multitable/types'
 
 /** Why this page may or may not configure the sheet's YiDa targets. Display only: the server re-checks every request. */
@@ -57,7 +57,8 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   const missingEditSwitches = computed(() => editSwitches.filter(({ key }) => !state.value?.[key]))
   const canEdit = computed(() => !!state.value && !missingEditSwitches.value.length)
   const entries = computed(() => targets.value.map(target => ({ target, setting: settings.value.find(s => s.targetRef === target.targetRef) })))
-  const enabledEntries = computed(() => entries.value.flatMap(({ target, setting }) => setting?.enabled ? [{ target, setting }] : []))
+  const enabledEntries = computed(() => entries.value.flatMap(({ target, setting }) =>
+    setting?.enabled && !setting.closedReason ? [{ target, setting }] : []))
 
   let initialization: ReturnType<typeof createYidaInitializationClient> | undefined
   function end(reason: YidaSettingsAccess) {
@@ -70,10 +71,21 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     editing.value = null; rotating.value = null; targets.value = []; settings.value = []; columnIds.value = new Set()
     loaded.value = false; busy.value = false; error.value = ''; notice.value = ''
   }
-  // The clients end the session on a refusal BEFORE the caller's catch runs, and the server uses one code for the owner
-  // and for the sheet. Status and target list only prove the owner. What follows them on this client is about the sheet.
+  // The clients normally end the session on a refusal before the caller's catch runs. One code covers the owner
+  // and the sheet. Status and target list only prove the owner. What follows them on this client is about the sheet.
   let ownerProven = false
   const refused = (): YidaSettingsAccess => ownerProven ? 'sheet-denied' : 'not-owner'
+  // Keep only this editor open on a denied write. Never return to a stale list after that
+  // refusal unless a later save passed authorization. Session changes still close immediately.
+  let editorRefusal: string | undefined
+  function retainEditor(code: string) {
+    if (!saving.value || !editing.value) return false
+    editorRefusal = code
+    return true
+  }
+  watch(editing, value => {
+    if (!value && editorRefusal && !signal.aborted) invalidated(editorRefusal, refused())
+  }, { flush: 'sync' })
   function membershipRequired() {
     if (refreshingAfterRotation) rotationNotice.value = [
       '凭据已更换，但无法刷新列表。' + yidaMembershipMessage.zh,
@@ -114,10 +126,10 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     access.value = 'checking'
     try {
       // Setup status and saved connections never look at a sheet.
-      initialization = createYidaInitializationClient({ onInvalidated: code => invalidated(code, 'not-owner') })
+      initialization = createYidaInitializationClient({ onInvalidated: code => invalidated(code, 'not-owner'), retainEditor })
       await readStatus()
       if (signal.aborted) return
-      client.value = createYidaOwnerClient({ onInvalidated: code => invalidated(code, refused()) })
+      client.value = createYidaOwnerClient({ onInvalidated: code => invalidated(code, refused()), retainEditor })
       access.value = 'ready'
     } catch { end('unavailable') }
   }
@@ -176,13 +188,25 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     refreshingAfterRotation = true
     try { await load('both') } finally { refreshingAfterRotation = false }
   }
-  function saved(setting: YidaTargetSetting) {
-    settings.value = [...settings.value.filter(s => s.targetRef !== setting.targetRef), setting]
+  function saved(setting: YidaTargetSetting, review = false) {
+    editorRefusal = undefined
+    const previous = settings.value.find(s => s.targetRef === setting.targetRef)
+    settings.value = [...settings.value.filter(s => s !== previous), setting]
     options.onSaved?.(setting)
-    editing.value = null; notice.value = `已保存「${setting.name}」的配置，未发送数据。`
+    // A changed form has already been saved disabled. Reuse that version when the person confirms the remaining rows.
+    editing.value = review && setting.closedReason
+      ? { setting, target: targets.value.find(t => t.targetRef === setting.targetRef) } : null
+    if (setting.closedReason) {
+      const reason = review && setting.closedReason === 'FORM_READ_REQUIRED'
+        ? '表单字段已变，请核对后重新保存。' : yidaClosedReasons[setting.closedReason]
+      notice.value = '已保存，暂未启用。' + (previous?.enabled ? '原配置已停用。' : '') + reason
+    } else {
+      notice.value = setting.notice === 'CREDENTIAL_MISMATCH' ? '已保存。所选连接与登记目标的凭据不同，推送仍使用登记目标的凭据。'
+        : `已保存「${setting.name}」的配置，未发送数据。`
+    }
   }
   async function toggle(setting: YidaTargetSetting) {
-    if (!client.value || blocked.value) return
+    if (!client.value || blocked.value || setting.closedReason || targets.value.some(t => t.targetRef === setting.targetRef && t.credentialUnavailable)) return
     busy.value = true; error.value = ''; notice.value = ''
     try {
       const next = await client.value.setSettingState({ sheetId: options.sheetId(), targetRef: setting.targetRef,
