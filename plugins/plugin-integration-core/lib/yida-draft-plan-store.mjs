@@ -272,11 +272,11 @@ function createDraftInternals({ db, security, context } = {}) {
   }
   return { publicStore: Object.freeze({ createDraft, inspect: input => read(input, false), replay: input => read(input, true) }),
     readVerifiedInTransaction,
-    async createDraftInTransaction(trx, input) {
+    async createDraftInTransaction(trx, input, purpose) {
       // The actual compiler owns INPUT/CONFIG/PLAN/LIMIT and its error name.
       // Compile before closing persistence failures so DB-supplied lookalikes
       // cannot borrow compiler identity to carry private details.
-      const compiled = compileYidaStoredDraft(input)
+      const compiled = compileYidaStoredDraft(input, { registration: purpose === 'registration' })
       try { return await createDraftInTransaction(trx, input, compiled) }
       // A shared transaction gets a fresh closed CONFLICT, never TARGET_RACE
       // or an independent retry/transaction/isolation/commit from this writer.

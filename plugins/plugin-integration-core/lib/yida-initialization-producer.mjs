@@ -145,7 +145,7 @@ export function createYidaInitializationBinding(options) {
                   || (selection?.mode === 'map' && selection.entries.some(entry => entry.values.length !== 1 || entry.values[0] !== entry.from))) fail('IDENTITY_ALTERED')
               }
               const material = await writeMaterial(trx, { material: captured.material })
-              const draft = await writeDraft(trx, captured.draft)
+              const draft = await writeDraft(trx, captured.draft, 'registration')
               const target = await writeTarget(trx, { operationId: draft.operationId,
                 credentialRef: material.credentialRef, credentialGeneration: material.credentialGeneration,
                 attestation: captured.attestation })
@@ -159,7 +159,7 @@ export function createYidaInitializationBinding(options) {
             try {
               const captured = capturedInput(input), trx = crud(rawTrx)
               const material = await writeMaterial(trx, { material: captured.material })
-              const draft = await writeDraft(trx, captured.draft)
+              const draft = await writeDraft(trx, captured.draft, 'registration')
               const target = await writeAdditionalTarget(trx, { operationId: draft.operationId,
                 credentialRef: material.credentialRef, credentialGeneration: material.credentialGeneration,
                 attestation: captured.attestation })

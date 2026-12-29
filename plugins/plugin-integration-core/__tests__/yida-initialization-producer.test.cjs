@@ -103,6 +103,23 @@ test('real three writers use only actual db.cjs CRUD and inspect real persisted 
   for (const secret of Object.values(request.material)) assert.equal(output.includes(secret), false)
   assert.equal(f.statements.some(sql => /integration_yida_(send_|delivery_|create_fence)/u.test(sql)), false)
 })
+test('first and additional registration examples retain the original v2 source and plan', async () => {
+  const { compileYidaDraft } = await import('../lib/yida-draft-plan.mjs')
+  const [{ createYidaInitializationBinding }] = await modules, f = fixture(), request = await input()
+  const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+  for (const method of ['initializeInTransaction', 'registerTargetInTransaction']) {
+    const expected = compileYidaDraft(request.draft)
+    const { draft } = await producer[method](f.raw, request)
+    const row = f.rows.get('integration_yida_draft_operations').find(item => item.operation_id === draft.operationId)
+    const snapshot = JSON.parse(await f.security.decrypt(row.snapshot_encrypted))
+    assert.deepEqual(Object.keys(snapshot.source).sort(), ['allocation', 'config', 'rowsText'])
+    assert.deepEqual(snapshot.source, expected.source)
+    assert.equal(row.plan_digest, expected.planDigest)
+    assert.deepEqual(snapshot.plan, expected.plan)
+    request.draft.config.target.formUuid = 'FORM-SECOND'
+  }
+})
+
 test('slot 1 rejects list or changed identity values before the first write, including unused selection entries', async () => {
   const [{ createYidaInitializationBinding }] = await modules
   for (const change of [
