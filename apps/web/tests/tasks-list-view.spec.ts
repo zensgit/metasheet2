@@ -698,7 +698,7 @@ describe('TasksView create / complete / reopen mutations', () => {
     h.listTasks.mockResolvedValue({ kind: 'ok', items: [{ ...row, status: 'done' }] })
     shown(el, 'tasks-complete-button')!.click()
     await flush()
-    expect(h.completeTask).toHaveBeenCalledWith(row.id)
+    expect(h.completeTask).toHaveBeenCalledWith(row.id, { wholeTaskConfirmed: false })
     expect(shown(el, 'tasks-reopen-button')).not.toBeNull()
     expect(shown(el, 'tasks-list-item-link')?.textContent).toBe(row.title)
     expect(shown(el, 'tasks-list-item-due')?.textContent).toBe(row.due_date)
