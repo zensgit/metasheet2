@@ -1,0 +1,81 @@
+# Use a distinct Compose project (-p) and local environment per installation.
+# Pin IMAGE_TAG to the verified build commit. Generate independent hex secrets
+# (POSTGRES_PASSWORD is part of a URL). Never save rendered config in a bundle.
+services:
+  postgres:
+    image: postgres:15-alpine
+    pull_policy: never
+    environment:
+      POSTGRES_USER: metasheet
+      POSTGRES_DB: metasheet
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'metasheet', '-d', 'metasheet']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    pull_policy: never
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    image: ghcr.io/zensgit/metasheet2-backend:${IMAGE_TAG:?required}
+    pull_policy: never
+    environment:
+      NODE_ENV: production
+      PRODUCT_MODE: platform
+      DEPLOYMENT_MODEL: onprem
+      HOST: 0.0.0.0
+      PORT: '8900'
+      PUBLIC_APP_URL: http://127.0.0.1:${WEB_PORT:?required}
+      CORS_ORIGIN: http://127.0.0.1:${WEB_PORT:?required}
+      AUTH_SELF_REGISTRATION_ENABLED: 'false'
+      AUTH_TRUSTED_PROXY_COUNT: '1'
+      JWT_SECRET: ${JWT_SECRET:?required}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?required}
+      ENCRYPTION_SALT: ${ENCRYPTION_SALT:?required}
+      DATABASE_URL: postgresql://metasheet:${POSTGRES_PASSWORD:?required}@postgres:5432/metasheet?sslmode=disable
+      DB_SSL: 'false'
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      REDIS_URL: redis://redis:6379
+      ATTENDANCE_IMPORT_REQUIRE_TOKEN: '1'
+      ATTENDANCE_IMPORT_UPLOAD_DIR: /app/uploads/attendance-import
+      STORAGE_PATH: /app/uploads
+      ATTACHMENT_PATH: /app/data/attachments
+    volumes:
+      - uploads:/app/uploads
+      - attachments:/app/data/attachments
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    image: ghcr.io/zensgit/metasheet2-web:${IMAGE_TAG:?required}
+    pull_policy: never
+    ports:
+      - '127.0.0.1:${WEB_PORT:?required}:80'
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  uploads:
+  attachments:
