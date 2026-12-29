@@ -2303,6 +2303,12 @@ export function stockPrepAccountRefusalPlain(code: string | null | undefined): S
  * Every other code reads exactly as `stockPrepErrorPlain`.
  */
 export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED: Object.freeze({
+    zh: '备料表中有之前拉取留下的重复行，行内已填写备料信息。本批没有写入任何数据。',
+    en: 'A duplicate row from an earlier pull still has entries in the stock preparation sheet. Nothing was written.',
+    zhNext: '请先把备料信息复制到要保留的行，核对后清空重复行中的备料信息，再重新拉取。',
+    enNext: 'Copy the entries to the row that stays. Check the copy, clear the entries on the duplicate row, then pull again.',
+  }),
   LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED: Object.freeze({
     zh: '有零件换了父件，后台分批写入时无法把旧行已填的备料信息安全转到新行。本批没有写入任何数据。',
     en: 'Some parts have a new parent. A background pull writes in batches and cannot safely transfer the entries to the new rows. Nothing was written.',

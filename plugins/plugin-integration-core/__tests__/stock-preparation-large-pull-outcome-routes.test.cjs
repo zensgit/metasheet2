@@ -766,4 +766,27 @@ test('LP-26 a stop before the first create still needs room for both ADDs', asyn
   })
 })
 
+test('legacy expansions require a fresh pull before planning or approval, while approved jobs can finish', async () => {
+  await world({ lines: numbered(101) }, async w => {
+    const { jobId } = await w.plan(PULLER)
+    const artifact = id => [...w.h.context.storage.values()].find(job => job.jobId === id).artifact
+    delete artifact(jobId).version
+    const plan = await w.call('POST', JOBS_PATH + '/:jobId/plan', { params: { jobId } })
+    const approval = await w.call('POST', JOBS_PATH + '/:jobId/apply-jobs', { params: { jobId } })
+    for (const res of [plan, approval]) {
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_PLAN_SUPERSEDED')
+      assert.equal(res.body.error.details.reason, 'expansion_unbound')
+    }
+    assert.equal(w.creates(), 0)
+    const job = await w.approve(PULLER)
+    assert.equal(artifact(job.jobId).version, 1)
+    delete artifact(job.jobId).version
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
+    assert.equal(w.creates(), 100)
+    assert.equal((await w.finish(job, PULLER)).status, 'succeeded')
+    assert.equal(w.creates(), 101)
+  })
+})
+
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-large-pull-outcome-routes.test.cjs', tests)

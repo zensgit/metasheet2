@@ -57,6 +57,8 @@ const {
 const {
   changedFields,
   fieldMapForTemplate,
+  groupByKey,
+  isQuantityCorrection,
   normalizeComparableValueForField,
   pickFields,
   valuesEqualForTemplateField,
@@ -538,6 +540,8 @@ function normalizedItemValue(value, field) {
  */
 function compareSevenItems({ pairs, templateFields = new Map(), specSlotDeclared = false, nameAndSpecDeclared = false }) {
   const fields = sevenItemFields({ specSlotDeclared, nameAndSpecDeclared })
+  const previous = groupByKey(pairs.filter(({ root, oldRow, newRow }) =>
+    oldRow.rawQuantity === (root ? newRow.totalQuantity : newRow.rawQuantity)).map(pair => pair.oldRow)).keyed
   const items = []
   const differing = []
   const incomplete = []
@@ -551,7 +555,10 @@ function compareSevenItems({ pairs, templateFields = new Map(), specSlotDeclared
     for (const spec of fields) {
       const fieldMeta = templateFields.get(spec.field)
       const oldValue = pair.oldRow[spec.field]
-      const newValue = pair.newRow[spec.field]
+      const incoming = pair.newRow[spec.field]
+      // Keep the comparison fingerprint of an already paired branch.
+      const newValue = spec.field === 'totalQuantity' && isQuantityCorrection(oldValue, incoming, pair.oldKey, previous)
+        ? oldValue : incoming
       if (spec.excludeRoot && pair.root) {
         parentEdgeUsage = normalizedItemValue(newValue, fieldMeta)
         entry.fields[spec.field] = { item: spec.item, status: 'excluded_root_order_quantity', old: oldValue === undefined ? null : oldValue, new: newValue === undefined ? null : newValue }
@@ -1920,6 +1927,7 @@ function prepareGovernedPlanning(args) {
     for (const [fieldId, cell] of Object.entries(entry.fields)) {
       if (!triggerFieldIds.includes(fieldId)) continue
       const current = canonicalChangeValue(existingRow[fieldId], templateFields.get(fieldId))
+      if (fieldId === 'totalQuantity' && isQuantityCorrection(cell.afterCanonical, current, key, existing.keyed)) continue
       if (canonicalJson(current === undefined ? null : current) !== canonicalJson(cell.afterCanonical === undefined ? null : cell.afterCanonical)) moved.push(fieldId)
     }
     return moved.sort(compareStrings)
@@ -1996,6 +2004,7 @@ function prepareGovernedPlanning(args) {
       // Step 5 PR-8: the confirmed plan's own change of this row is authorized (the planner emits its UPDATE).
       if (authorizedEntryFor(existingRow)) return
       const fields = contentTriggerChanges(row, existingRow, { triggerFieldIds, templateFields })
+        .filter(field => field !== 'totalQuantity' || !isQuantityCorrection(existingRow.totalQuantity, row.totalQuantity, key, existing.keyed, expanded.keyed))
       // Review fix N3 (C06; design §10.3 (4) "any later relevant change invalidates"): the source did not change against
       // the sheet, but a cell a review (or the pending written plan) left under this row's key is no longer there — the
       // source and a host-side write moved it TOGETHER (pg lens V8PG-15), so no ordinary detection fires and the old review

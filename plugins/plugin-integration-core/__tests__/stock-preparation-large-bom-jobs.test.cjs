@@ -307,6 +307,7 @@ async function seedPlannedLargeBomJob({
     sourceKind: 'data-source:sql-readonly',
     artifactRevision: 'artifact-revision-1',
     artifact: {
+      version: 1,
       revision: 'artifact-revision-1',
       status: 'expanded',
       rows: [],

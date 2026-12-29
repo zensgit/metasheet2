@@ -24,7 +24,7 @@ const {
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
-const { hasReparentedPrepFields, preparedPositionIndex } = require('./stock-preparation-reparented-prep-fields.cjs')
+const { prepFieldsRefusal, preparedPositionIndex } = require('./stock-preparation-reparented-prep-fields.cjs')
 const {
   applyStockPreparationPlan,
   assertHostFencedWriteSupported,
@@ -729,6 +729,16 @@ function normalizeExpansionWriteObservation(observation) {
   return { writeScope: observation.writeScope, ...expectation }
 }
 
+// A pre-upgrade expansion may have lost siblings or counted folder roots twice.
+// An approved checkpoint job owns its plan and never goes through this gate.
+const EXPANSION_ARTIFACT_VERSION = 1
+function assertCurrentExpansion(job) {
+  if (job.artifact?.version !== EXPANSION_ARTIFACT_VERSION) {
+    throw new StockPreparationProjectWriteLockError(409, PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED,
+      'the BOM expansion rules have changed; expand again before planning', { reason: 'expansion_unbound', partial: false })
+  }
+}
+
 function expansionUnbound() {
   return new StockPreparationProjectWriteLockError(409, PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED, 'this large-BOM expansion predates the sheet write generation; expand again before planning', { reason: 'expansion_unbound', partial: false })
 }
@@ -1046,6 +1056,7 @@ function updateJobFromExpansion(job, expansion, now, logger) {
     job.authoritative = true
     job.artifactRevision = revision
     job.artifact = {
+      version: EXPANSION_ARTIFACT_VERSION,
       revision,
       status: expansion.status,
       rows: cloneJson(expansion.rows || []),
@@ -1217,7 +1228,15 @@ function hasWrittenRows(job) {
   return job.counts?.created > 0 || job.counts?.updated > 0 || job.counts?.inactive > 0
 }
 
-function reparentedPrepFieldsRequired() {
+function prepFieldsRequired(reason) {
+  if (reason === 'duplicate') {
+    return new StockPreparationLargeBomJobError(
+      'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED',
+      'a duplicate row from an earlier pull still has preparation entries; nothing was written',
+      { partial: false },
+      409,
+    )
+  }
   return new StockPreparationLargeBomJobError(
     'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED',
     'a background pull cannot safely transfer filled preparation fields to a new BOM position',
@@ -1236,15 +1255,15 @@ function largeBomPrepCheck(expansionJob, applyJob) {
   // The same scan can find a committed ADD whose reply never reached this job.
   const retryRunId = ['paused', 'failed'].includes(applyJob?.status) ? plan?.runId : null
   if (!checkMoves && !retryRunId) return null
-  const candidates = checkMoves ? inactiveKeysOf(plan) : null
-  const prepared = preparedPositionIndex()
+  const prepared = checkMoves ? preparedPositionIndex(expansionJob.artifact.rows, inactiveKeysOf(plan)) : null
   return {
     retryRunId,
     observe(row) {
-      if (candidates?.has(row.idempotencyKey)) prepared.observe(row)
+      prepared?.observe(row)
     },
     assertSafe(currentPlan) {
-      if (checkMoves && prepared.hasMove(expansionJob.artifact.rows, inactiveKeysOf(currentPlan))) throw reparentedPrepFieldsRequired()
+      const refusal = prepared?.refusal(inactiveKeysOf(currentPlan))
+      if (refusal) throw prepFieldsRequired(refusal)
     },
   }
 }
@@ -1399,6 +1418,7 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
     jobId: input.jobId,
   })
   assertAuthoritativeLargeBomPlan(sourceJob)
+  assertCurrentExpansion(sourceJob)
   const planArtifact = sourceJob.planArtifact
   // The person's yes to the held rows that the pull itself can ask about. Without it, or with any other held row, the held
   // plan stays.
@@ -1423,7 +1443,8 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
   try {
     input.assertPlanFits?.(plan)
   } catch (error) {
-    if (error.code === 'TABLE_ACTION_CAPACITY_EXCEEDED' || error.code === 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED') {
+    if (error.code === 'TABLE_ACTION_CAPACITY_EXCEEDED' || error.code === 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED'
+      || error.code === 'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED') {
       await discardLargeBomPlan(storage, backgroundJobKey(input), sourceJob)
     }
     throw error
@@ -1819,6 +1840,7 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     )
   }
   assertAuthoritativeLargeBomExpansion(job)
+  assertCurrentExpansion(job)
   // P1-b: a plan is made only while the sheet's write generation is still the one the expansion
   // observed (token compared; the epoch is compared at approval, inside the bump's CAS). Stale ->
   // 409 PLAN_SUPERSEDED `expansion_stale`; an unobserved (legacy) expansion -> `expansion_unbound`.
@@ -1844,6 +1866,7 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
   // refused by the route before this point). Pinned by the step-4 scan suite (SC-7) and the O-1 planner spy.
   const planWith = (acceptIdentityUpdates, plannedAt) => planStockPreparationConflicts({
     template: job.actionSnapshot && job.actionSnapshot.template,
+    targetObjectId: job.actionSnapshot?.target?.objectId,
     conflictStrategy: job.actionSnapshot && job.actionSnapshot.conflictStrategy,
     expandedRows,
     existingRows,
@@ -1883,9 +1906,10 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
   // A JSON snapshot and independent chunks cannot provide either. A manual_confirm
   // acknowledgement could still release the rest of the plan, so refuse the whole pull.
   if (!job.actionSnapshot?.carryPolicy && writablePlan.counts.inactive > 0) {
-    if (hasReparentedPrepFields(existingRows, expandedRows, inactiveKeysOf(writablePlan))) {
+    const refusal = prepFieldsRefusal(existingRows, expandedRows, inactiveKeysOf(writablePlan))
+    if (refusal) {
       await discardLargeBomPlan(storage, key, job)
-      throw reparentedPrepFieldsRequired()
+      throw prepFieldsRequired(refusal)
     }
   }
   const revision = largeBomPlanRevision({ job, plan, existingRows, conflictPolicyReview })

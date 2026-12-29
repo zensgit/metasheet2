@@ -31,7 +31,7 @@ const {
 } = require('./stock-preparation-templates.cjs')
 const { planBomSnapshotDiffForReview, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES } = require('./stock-preparation-snapshot-diff.cjs')
 const { optionalString, isPlainObject } = require('./stock-preparation-common.cjs')
-const { toDecimal, multiplyDecimals, decimalText } = require('./stock-preparation-quantity.cjs')
+const { toDecimal, multiplyDecimals, decimalText, isRounding } = require('./stock-preparation-quantity.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
 // The persist module's own strict version parser, so "newest" below means exactly what the persist's
 // monotonic-version rule means by it.
@@ -839,9 +839,6 @@ function projectReceivedSnapshot(batch, pageIndex = 0) {
 const SNAPSHOT_CHANGE_DETAIL_KINDS = Object.freeze(['added', 'removed', 'increased', 'decreased', 'specChanged',
   'unitChanged', 'positionChanged', 'levelChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
   'perLevelChanged', 'statusChanged', 'contentChanged'])
-
-// Whether two amounts differ by no more than the binary rounding of a product over 30 BOM levels.
-const isRounding = (left, right) => Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right))
 
 // A legacy total can be a binary product of the per-level quantities on the BOM path. Where all of them are archived and
 // give that total, their decimal product replaces it. Otherwise its last digits can be rounding, and are left out.

@@ -30,4 +30,24 @@ function quantityProduct(parent, own) {
   return storableQuantity(decimalText(multiplyDecimals(toDecimal(parent), toDecimal(own))))
 }
 
-module.exports = { toDecimal, multiplyDecimals, decimalText, storableQuantity, quantityProduct }
+// Whether two amounts differ by no more than the binary rounding of a product over 30 BOM levels.
+const isRounding = (left, right) => Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right))
+
+// Being close is not proof. Replay the original factors both ways, including
+// sheets that rounded the decimal product at each intermediate assembly.
+function isRoundedTotal(before, after, factors) {
+  if (!Number.isFinite(before) || !Number.isFinite(after) || before === after || !isRounding(before, after)
+    || !factors || factors.length < 2) return false
+  let binary = 1
+  let rounded = 1
+  let product = toDecimal(1)
+  for (const factor of factors) {
+    if (!Number.isFinite(factor)) return false
+    binary *= factor
+    if (rounded !== null) rounded = quantityProduct(rounded, factor)
+    product = multiplyDecimals(product, toDecimal(factor))
+  }
+  return (before === binary || before === rounded) && after === storableQuantity(decimalText(product))
+}
+
+module.exports = { toDecimal, multiplyDecimals, decimalText, storableQuantity, quantityProduct, isRounding, isRoundedTotal }

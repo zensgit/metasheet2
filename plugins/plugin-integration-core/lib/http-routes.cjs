@@ -5568,11 +5568,11 @@ function requireStockPreparationAudit() {
 
   // Called after the decision has locked both state and registration. The private host reader
   // accepts only its derived project sheet. Other registered layouts retain the ordinary guard.
-  async function checkWholePlanTargetWithin(trx, bound, specRecords, { requireCheckout = false } = {}) {
+  async function checkWholePlanTargetWithin(trx, bound, specRecords, { requireCheckout = false, quantities } = {}) {
     const target = bound.action.target
     const { tenantId, projectNo } = bound.scope
     const scan = async reader => (await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
-      reader, target, projectNo, { protectSelectedAppends: true, specRecords },
+      reader, target, projectNo, { protectSelectedAppends: true, specRecords, quantities },
     )).specRefusal
     const host = context.services?.stockPreparationSelectedDispatchHost ?? selectedDispatch?.originalArchive
     const provisioning = context.api?.multitable?.provisioning
@@ -17747,8 +17747,8 @@ function requireStockPreparationAudit() {
         // are locked, enforce the same physical split guard as apply before confirming the whole
         // plan can close any holds. Existing splits still matter when capture has since been disabled.
         ...(bound.lockDecisionRegistrationWithin ? {
-          checkWholePlanTargetWithin(trx, records) {
-            return checkWholePlanTargetWithin(trx, bound, protectSelected ? records : undefined)
+          checkWholePlanTargetWithin(trx, records, quantities) {
+            return checkWholePlanTargetWithin(trx, bound, protectSelected ? records : undefined, { quantities })
           },
         } : {}),
       }

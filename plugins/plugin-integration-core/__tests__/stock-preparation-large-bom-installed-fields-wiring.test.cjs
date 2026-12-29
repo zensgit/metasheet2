@@ -921,7 +921,24 @@ async function theDefaultDeploymentOnlyRewritesRowsTheIntakeReallyChanged() {
   )
 }
 
+async function testLargeRoundingWindow() {
+  const data = sourceData({ parts: ['A', 'B', 'C'] })
+  data.DN_PDM_OrderDetailInfo = [{ order_id: 'ORDER-1', part_id: 'PART-A', quantity: '3' }]
+  data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-A', bom_id: 'BOM-A', SysVer: 'V1', bom_able: true })
+  data.DN_PDM_BomDetailsInfo = ['B', 'C'].map(id => ({ bom_pid: 'BOM-A', part_id: 'PART-' + id, Bom_ExAttr1: '0.1' }))
+  const { routes, context, records } = mount({
+    sourceAdapter: createSourceAdapter(data), objectId: PROD_CANONICAL_OBJECT_ID, applyProduction: largeBomProductionPolicy(3),
+  })
+  await approveAndRunApply(routes, (await expandAndPlan(routes)).jobId)
+  assert.equal(records.rows.length, 3)
+  for (const row of records.rows.slice(1)) row.data.fld_totalQuantity = 3 * 0.1
+  context.config.stockPrepApplyProduction = largeBomProductionPolicy(1)
+  const { ran } = await approveAndRunApply(routes, (await expandAndPlan(routes)).jobId)
+  assert.equal(ran.body.data.counts.updated, 0)
+}
+
 async function main() {
+  await run('binary corrections alone use no production writes', testLargeRoundingWindow)
   await run('degraded resolution plans exactly what it always planned', degradedResolutionPlansExactlyWhatItAlwaysPlanned)
   await run('an installed pack widens the large-BOM plan band', installedPackWidensTheLargeBomPlanBand)
   await run('the approved band rejects a pack human column by name', theApprovedBandRejectsAPackHumanColumnByName)

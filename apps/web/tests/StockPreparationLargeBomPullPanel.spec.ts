@@ -271,6 +271,27 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(status).not.toContain(code)
   })
 
+  it.each([
+    ['zh-CN', '之前拉取留下的重复行', '已填写备料信息', '本批没有写入任何数据', '复制到要保留的行', '清空重复行中的备料信息', '重新拉取'],
+    ['en', 'duplicate row from an earlier pull', 'still has entries', 'Nothing was written', 'Copy the entries to the row that stays', 'clear the entries on the duplicate row', 'pull again'],
+  ])('explains how to keep entries from a duplicate row before retrying (%s)', async (locale, duplicate, entries, outcome, ...steps) => {
+    h.locale = locale
+    const code = 'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED'
+    const api = doneApi({
+      planExpansion: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, 'plan', { code, detailPartial: false })),
+    })
+    const root = mountPanel({ api })
+    await flushUi()
+
+    expect(phaseOf(root)).toBe('failed')
+    expect(api.startApply).not.toHaveBeenCalled()
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')
+    for (const text of [duplicate, entries, outcome]) expect(status?.querySelector('strong')?.textContent).toContain(text)
+    for (const step of steps) expect(status?.querySelector('span')?.textContent).toContain(step)
+    expect(status?.textContent).not.toContain(code)
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-tech-error-code"]')?.textContent).toBe(code)
+  })
+
   it.each(['startApply', 'runApplyChunk'] as const)('explains a capacity refusal at %s and stops before writing', async (step) => {
     const code = 'TABLE_ACTION_CAPACITY_EXCEEDED'
     const api = doneApi({

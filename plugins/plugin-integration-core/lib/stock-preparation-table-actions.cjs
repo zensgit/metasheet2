@@ -65,6 +65,7 @@ const {
   EXISTING_ROW_CREATED_BY,
   EXISTING_ROW_RECORD_REF,
   EXISTING_ROW_AMBIGUOUS_FIELDS,
+  __internals: { groupByKey },
   duplicateExpandedKeyDiagnosticsForRows,
   heldIdentityChangesOf,
   saysYesToIdentityUpdates,
@@ -1430,6 +1431,10 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
     for (const raw of pageRows) {
       const row = unmapRecordWithInverse(raw, inverse)
       specs?.observe(raw, row)
+      options.quantities?.get(row.idempotencyKey)?.push({
+        recordId: raw?.id, totalQuantity: row.totalQuantity,
+        rawQuantity: row.projectNo === projectNo && row.active === true && !row[EXISTING_ROW_AMBIGUOUS_FIELDS] ? row.rawQuantity : null,
+      })
       options.prepCheck?.observe(row)
       // Use the writer's lookup column. A logical alias on a mapped sheet cannot prove a hit.
       if (retryRunId && raw?.id && row.projectNo === projectNo && !row[EXISTING_ROW_AMBIGUOUS_FIELDS]
@@ -2654,6 +2659,7 @@ function planRefreshConflicts({ action, parameters, expansion, existingRows, run
   review, installedFieldProperties, complete, refresh, sourceContentDigest, reopenProtectedSpecification, acceptIdentityUpdates }) {
   return mapContinuationStraddle(planStockPreparationConflicts)({
     template: action.template,
+    targetObjectId: action.target.objectId,
     conflictStrategy: action.conflictStrategy,
     expandedRows: expansion.rows,
     ...(action.source.readPlan.bomDetail?.relationshipIdField ? { relationshipProjectNo: parameters.projectNo } : {}),
@@ -4075,11 +4081,13 @@ async function applyStockPreparationAction(input = {}) {
     && dryRun.plan.decisions.some(d => d.decision === DECISIONS.UPDATE && Object.hasOwn(d.patch, 'totalQuantity'))
     && await input.hasSelectedArchive(parameters.projectNo)
   if (governedApply && (selectedSandbox || archivedQuantityUpdate)) {
+    const quantities = groupByKey(dryRun.existingRows).keyed
+    const expanded = groupByKey(dryRun.expansion.rows).keyed
     for (const decision of dryRun.plan.decisions) {
       if (decision.decision !== DECISIONS.UPDATE) continue
       const prior = intentExpectedRecords.get(decision.idempotencyKey)
       if (Object.hasOwn(decision.patch, 'totalQuantity')) {
-        assertSelectedQuantityNotReduced(prior?.row.totalQuantity, decision.patch.totalQuantity)
+        assertSelectedQuantityNotReduced(prior?.row.totalQuantity, decision.patch.totalQuantity, decision.idempotencyKey, quantities, expanded)
       }
       if (selectedSandbox) assertSelectedSpecificationUpdate(prior, decision.patch)
     }

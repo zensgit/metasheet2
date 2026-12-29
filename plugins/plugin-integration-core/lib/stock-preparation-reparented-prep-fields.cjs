@@ -96,12 +96,19 @@ function isNestedPosition(oldPath, newPath) {
 
 // Keep only the positions, never the entries, during the sheet scan. As in the
 // planner's retirement sweep, only an explicit false means already inactive.
-function preparedPositionIndex() {
+function preparedPositionIndex(expandedRows, inactiveKeys) {
   const prepared = new Map()
+  const retained = new Map()
   return {
     observe(row) {
-      if (row.active === false || isBlank(row.projectNo) || isBlank(row.componentSourceId)
-        || !PREP_FIELD_IDS.some(field => !isBlank(row[field]))) return
+      if (row.active === false || isBlank(row.projectNo) || isBlank(row.componentSourceId)) return
+      if (!inactiveKeys.has(row.idempotencyKey)) {
+        // A previous folder pull could write both the standalone branch and its
+        // nested copy. The copy that stays can be blank and appear on either page.
+        if (!isBlank(row.idempotencyKey)) retained.set(row.idempotencyKey, row.projectNo)
+        return
+      }
+      if (!PREP_FIELD_IDS.some(field => !isBlank(row[field]))) return
       const key = componentKey(row)
       const group = prepared.get(key) || []
       group.push({ key: row.idempotencyKey, path: pathOf(row) })
@@ -109,24 +116,30 @@ function preparedPositionIndex() {
     },
     // A descendant can keep its immediate parent while the whole path moves.
     // A rename prevents a carry, but retiring the filled row would still lose its entries.
-    hasMove(expandedRows, inactiveKeys) {
-      if (!prepared.size) return false
-      return expandedRows.some(row => {
+    refusal(retiring = inactiveKeys) {
+      if (!prepared.size) return null
+      let reason = null
+      for (const row of expandedRows) {
         const sources = prepared.get(componentKey(row))
-        if (!sources) return false
+        if (!sources) continue
         const path = pathOf(row)
-        return sources.some(source => inactiveKeys.has(source.key) && isNestedPosition(source.path, path))
-      })
+        if (!sources.some(source => retiring.has(source.key) && isNestedPosition(source.path, path))) continue
+        if (retained.get(row.idempotencyKey) === row.projectNo) return 'duplicate'
+        reason = 'reparented'
+      }
+      return reason
     },
   }
 }
 
+function prepFieldsRefusal(existingRows, expandedRows, inactiveKeys) {
+  const prepared = preparedPositionIndex(expandedRows, inactiveKeys)
+  for (const row of existingRows) prepared.observe(row)
+  return prepared.refusal()
+}
+
 function hasReparentedPrepFields(existingRows, expandedRows, inactiveKeys) {
-  const prepared = preparedPositionIndex()
-  for (const row of existingRows) {
-    if (inactiveKeys.has(row.idempotencyKey)) prepared.observe(row)
-  }
-  return prepared.hasMove(expandedRows, inactiveKeys)
+  return prepFieldsRefusal(existingRows, expandedRows, inactiveKeys) !== null
 }
 
 // Rebuild demand from the old standalone root and the unchanged edges below it.
@@ -317,4 +330,4 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
   return { sources, successors, holds, protectedKeys }
 }
 
-module.exports = { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues, preparedPositionIndex, hasReparentedPrepFields, planReparentedPrepFields }
+module.exports = { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues, preparedPositionIndex, prepFieldsRefusal, hasReparentedPrepFields, planReparentedPrepFields }

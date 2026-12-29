@@ -1607,6 +1607,21 @@ async function testReparentedWholePathRounding() {
   assert.equal(pin.data.leadTimeDays, 4)
 }
 
+async function testRoundingWindow() {
+  const data = threeLevelBom('3', '0.1', '1')
+  const pull = createPullFixture(data)
+  await pull.apply(await pull.preview())
+  for (const row of pull.records.rows.slice(1)) row.data.totalQuantity = 3 * 0.1
+  pull.options.action.target.objectId = PROD_CANONICAL_OBJECT_ID
+  const preview = await pull.preview()
+  assert.equal(preview.counts.skip, 3)
+  const applied = await pull.apply(preview, { sandboxPolicy: undefined, productionPolicy: x6ProductionPolicy(1), now: X6_PROD_NOW })
+  assert.equal(applied.status, 'succeeded')
+  assert.equal(applied.apply.counts.updated, 0)
+  pull.records.rows[2].data.parentComponentName = 'old assembly name'
+  assert.equal((await pull.preview()).counts.update, 1)
+}
+
 async function testLegacyQuantityUpdatesOnce() {
   const pull = createPullFixture(quantityData('100', '0.29'))
   await pull.apply(await pull.preview())
@@ -1812,6 +1827,61 @@ async function testPreparedFolderRootBecomesAChild() {
   assert.deepEqual(JSON.parse(successor.data.path), ['PART-A', 'PART-B'])
   assert.equal(successor.data.leadTimeDays, changes.leadTimeDays)
   assert.equal(successor.data.demandDate, changes.demandDate)
+}
+
+async function testPreparedDuplicateFolderBranch() {
+  // Two explicit orders reproduce the five positions written by a child-first folder pull.
+  const data = threeLevelBom('1', '3', '4')
+  data.DN_PDM_OrderDetailInfo.unshift({ order_id: 'ORDER-1', part_id: 'PART-B', quantity: '1' })
+  for (const head of data.DN_PDM_BomHeadInfo) head.path_id = 'PATH-1'
+  data.DN_PDM_BomHeadInfo.reverse()
+  const { options, records, preview, apply } = createPullFixture(data)
+  options.action.source.readPlan = {
+    ...PLM_STOCK_PREPARATION_BOM_READ_PLAN,
+    maxReadCount: 200,
+    projectSubtree: { pathInfo: { parentIdField: 'Parent_OBJ_ID' }, bomHead: { pathIdField: 'path_id' } },
+  }
+  assert.equal((await apply(await preview())).apply.counts.created, 5)
+  const [duplicate, kept] = records.rows.filter(({ data }) => data.componentSourceId === 'PART-C')
+  assert.deepEqual(JSON.parse(duplicate.data.path), ['PART-B', 'PART-C'])
+  assert.deepEqual(JSON.parse(kept.data.path), ['PART-A', 'PART-B', 'PART-C'])
+  const setStatus = (row, stockPreparationStatus) => records.recordsApi.patchRecord({
+    sheetId: row.sheetId, recordId: row.id, changes: { stockPreparationStatus },
+  })
+
+  data.DN_PDM_OrderHeadInfo = []
+  const pull = await startBoundedPull(options)
+  const clean = await pull.plan()
+  assert.equal(clean.planEvidence.counts.inactive, 2)
+  await setStatus(duplicate, 'synthetic-ready')
+  const before = clone(records.rows)
+  const refusal = { code: 'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED', status: 409, details: { partial: false } }
+  const scan = (plan, approved) => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+    options.recordsApi, options.action.target, options.parameters.projectNo,
+    { limit: 2, prepCheck: largeBomJobs.largeBomPrepCheck(plan, approved) },
+  )
+  await assert.rejects(pull.approve(await scan(clean)), refusal)
+  await assert.rejects(pull.approve(), { code: 'LARGE_BOM_PLAN_ARTIFACT_NOT_AUTHORITATIVE' })
+  await assert.rejects(pull.plan(), refusal)
+  assert.deepEqual(records.rows, before)
+
+  await setStatus(kept, duplicate.data.stockPreparationStatus)
+  await assert.rejects(pull.plan(), refusal)
+  await setStatus(duplicate, null)
+  const retry = await startBoundedPull(options)
+  const repaired = await retry.plan()
+  const approved = await retry.approve(await scan(repaired))
+  const firstChunk = await scan(repaired, approved)
+  firstChunk.assertPlanFits(approved.plan)
+  let result = approved
+  for (let i = 0; i < approved.totalDecisions && result.status !== 'succeeded'; i++) result = await retry.chunk(approved.jobId)
+  assert.equal(result.status, 'succeeded')
+  assert.equal(result.counts.inactive, 2)
+  assert.equal(result.counts.created, 0)
+  assert.equal(duplicate.data.active, false)
+  assert.equal(kept.data.active, true)
+  assert.equal(kept.data.stockPreparationStatus, 'synthetic-ready')
+  assert.equal(records.rows.filter(({ data }) => data.active).length, 3)
 }
 
 function testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne() {
@@ -2317,10 +2387,12 @@ async function main() {
   await testDecimalQuantitiesOnPull()
   await testWholePathQuantitiesOnPull()
   await testReparentedWholePathRounding()
+  await testRoundingWindow()
   await testLegacyQuantityUpdatesOnce()
   await testReparentedPullRecognizesOnlyReproducibleRounding()
   await testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue()
   await testPreparedFolderRootBecomesAChild()
+  await testPreparedDuplicateFolderBranch()
   testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne()
   await testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch()
   await testRenamedMovedPartWithLegacyRoundingKeepsItsEntries()

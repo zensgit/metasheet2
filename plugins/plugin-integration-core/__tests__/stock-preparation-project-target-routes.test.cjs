@@ -342,7 +342,7 @@ async function seedPlannedExpansionJob(h, { jobId, target, projectNo = PROJECT }
     },
     sourceKind: 'data-source:sql-readonly',
     artifactRevision: 'artifact-1',
-    artifact: { revision: 'artifact-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
+    artifact: { version: 1, revision: 'artifact-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
     planRevision: 'plan-1',
     planArtifact: { revision: 'plan-1', artifactRevision: 'artifact-1', plan: { revision: 'plan-1', decisions: [], plannedAt: at }, existingRowCount: 0, plannedAt: at },
     progress: { rowsExpanded: 0, readCount: 0, frontierRemaining: 0, completedChunks: 1 },

@@ -1,6 +1,9 @@
 'use strict'
 
 const crypto = require('node:crypto')
+const { __internals: { makeIdempotencyKey, makePath } } = require('./stock-preparation-bom-expansion.cjs')
+const { onlyTotalInFingerprintChanged } = require('./stock-preparation-expansion-snapshot-mapper.cjs')
+const { isRounding, isRoundedTotal } = require('./stock-preparation-quantity.cjs')
 
 const DIFF_TYPES = Object.freeze({
   ADDED: 'added',
@@ -367,8 +370,38 @@ function storedTextChanged(left, right) {
   return before !== null && after !== null && before !== after
 }
 
-// The sync run freezes byChangeType in resultShape for exact replay. Both read views annotate
-// only the planner's matched pairs, after makeDiff has fixed the original held/ready verdict.
+// The sync run freezes byChangeType in resultShape for exact replay. Only the read views
+// reconcile a binary rollup, and only on a unique path with the same factors in both batches.
+function previousForReview(previous, current, previousByPath, currentByPath) {
+  const before = numberOrNull(previous.totalQuantity)
+  const after = numberOrNull(current.totalQuantity)
+  if (before === null || after === null || before === after || !isRounding(before, after)) return previous
+  let key
+  try { key = JSON.parse(current.pathKey) } catch { return previous }
+  const tokens = isPlainObject(key) ? key.path : key
+  if (!Array.isArray(tokens) || tokens.length < 2 || !tokens.every(part => typeof part === 'string' && part)) return previous
+  const configs = key.relationshipConfigs
+  if (isPlainObject(key) && (typeof key.projectNo !== 'string' || !Array.isArray(configs) || configs.length !== tokens.length - 1
+    || !configs.every(config => typeof config === 'string' && config))) return previous
+  const factors = []
+  for (let i = 0; i < tokens.length; i++) {
+    const path = tokens.slice(0, i + 1)
+    // Even in a relationship batch the root is an ordinary part path.
+    const position = configs && i > 0
+      ? makeIdempotencyKey(key.projectNo, tokens[i], tokens[i - 1], path, configs.slice(0, i))
+      : makePath(path)
+    if (i === tokens.length - 1 && position !== current.pathKey) return previous
+    const factor = numberOrNull(previousByPath.get(position)?.designQty)
+    if (factor === null || factor !== numberOrNull(currentByPath.get(position)?.designQty)) return previous
+    factors.push(factor)
+  }
+  if (!isRoundedTotal(before, after, factors)) return previous
+  const adjusted = { ...previous, totalQuantity: current.totalQuantity }
+  if (!configs && onlyTotalInFingerprintChanged(previous, current, tokens)) adjusted.sourceFingerprint = current.sourceFingerprint
+  return adjusted
+}
+
+// Add the read-only labels after makeDiff has fixed the held/ready verdict.
 function makeReviewDiff(input, compareSpecs) {
   const diff = makeDiff(input)
   // Keep legacy clients on their original row and rollup counts. Only the negotiated
@@ -401,6 +434,7 @@ function makeReviewDiff(input, compareSpecs) {
 function addMatchedByPathDiffs({
   diffs,
   makeMatchedDiff,
+  forReview,
   previousByPath,
   currentByPath,
   consumedPrevious,
@@ -408,11 +442,12 @@ function addMatchedByPathDiffs({
   previousSnapshotBatchId,
   currentSnapshotBatchId,
 }) {
-  for (const [key, previousLine] of previousByPath.entries()) {
+  for (const [key, previous] of previousByPath.entries()) {
     const currentLine = currentByPath.get(key)
     if (!currentLine) continue
-    consumedPrevious.add(previousLine)
+    consumedPrevious.add(previous)
     consumedCurrent.add(currentLine)
+    const previousLine = forReview ? previousForReview(previous, currentLine, previousByPath, currentByPath) : previous
     const changeTypes = compareMatchedRows(previousLine, currentLine)
     diffs.push(makeMatchedDiff({
       previousSnapshotBatchId,
@@ -575,6 +610,7 @@ function buildSnapshotDiff(input, { forReview = false, compareSpecs = false } = 
   addMatchedByPathDiffs({
     diffs,
     makeMatchedDiff,
+    forReview,
     previousByPath: previousSingles,
     currentByPath: currentSingles,
     consumedPrevious,
