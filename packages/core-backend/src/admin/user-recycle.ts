@@ -15,6 +15,7 @@ import {
   selectCredentialLegs,
   shareIntegrations,
 } from '../auth/strict-credential-chain'
+import { sessionAuditOrg } from '../audit/audit-org'
 import { Logger } from '../core/logger'
 import { ADMIN_USER_BATCH_LIMIT, type BatchItemResult } from './user-batch-plan'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE } from '../auth/user-access-lock'
@@ -992,12 +993,13 @@ async function insertRescrubReceipt(
   if (!Number.isInteger(input.auditRowsUpdated) || input.auditRowsUpdated < 0) throw new RescrubReceiptError()
   if (input.outcome === 'USER_NOT_FOUND' && input.resourceId !== null) throw new RescrubReceiptError()
   if (operatorId.length === 0 || operatorId.length > 255) throw new RescrubReceiptError()
+  const orgId = sessionAuditOrg()
   try {
     const inserted = await client.query(
       `INSERT INTO audit_logs (
          event_type, event_category, event_severity,
          resource_type, resource_id, action, action_details,
-         resource_name, user_name
+         resource_name, user_name, org_id, org_attribution
        ) VALUES (
          'UPDATE', 'USER', 'INFO',
          'user', $1::text, 'rescrub',
@@ -1007,10 +1009,11 @@ async function insertRescrubReceipt(
            'adminUserId', $4::text
          ),
          CASE WHEN $2::text = 'rescrubbed' THEN '${USER_TOMBSTONE_NAME}' ELSE NULL END,
-         CASE WHEN $2::text = 'rescrubbed' THEN '${USER_TOMBSTONE_NAME}' ELSE NULL END
+         CASE WHEN $2::text = 'rescrubbed' THEN '${USER_TOMBSTONE_NAME}' ELSE NULL END,
+         ${orgId ? "$5, 'org'" : "NULL, 'platform'"}
        )
        RETURNING id`,
-      [input.resourceId, input.outcome, input.auditRowsUpdated, operatorId],
+      [input.resourceId, input.outcome, input.auditRowsUpdated, operatorId, ...(orgId ? [orgId] : [])],
     )
     if (!inserted.rows[0]) throw new RescrubReceiptError()
   } catch (error) {
@@ -1056,6 +1059,8 @@ async function auditRecycle(
     resourceType: 'user',
     resourceId: userId,
     meta: { adminUserId: actorId, ...meta },
+    // The sweep works through the accounts of the whole platform.
+    ...(actorType === 'system' ? { orgId: null } : {}),
   })
 }
 

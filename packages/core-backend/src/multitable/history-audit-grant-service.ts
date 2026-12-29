@@ -10,6 +10,7 @@
  * A1 does NOT wire any reveal into the history mask: `resolveHistoryFieldAuditReveal` returns an empty set
  * (no reveal), so the #2968 history mask is byte-for-byte unchanged. That byte-identity is the A1/A2 seam.
  */
+import { baseAuditOrg } from '../audit/audit-org'
 import type { QueryFn } from './permission-service'
 
 /** The standalone platform capability that authorizes issuing/revoking grants. LOCK-2: it is NEVER folded
@@ -104,9 +105,9 @@ async function writeGrantAudit(
     ...extra,
   })
   await query(
-    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-     VALUES ($1, 'user', $2, 'meta_history_audit_grant', $3, $4::jsonb, $4::jsonb)`,
-    [actorId, action, grant.id, meta],
+    `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+     VALUES ($1, 'user', $2, 'meta_history_audit_grant', $3, $4::jsonb, $4::jsonb, ${baseAuditOrg('$5')})`,
+    [actorId, action, grant.id, meta, grant.baseId],
   )
 }
 

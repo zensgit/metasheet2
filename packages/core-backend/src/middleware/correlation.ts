@@ -96,6 +96,7 @@ export function correlationContextEnrichmentMiddleware(
   enrichRequestContext({
     userId: resolveRequestUserId(req),
     tenantId: resolveRequestTenantId(req),
+    authenticatedTenantId: req.authenticatedTenantId,
   })
   next()
 }

@@ -125,9 +125,9 @@ export async function openGradeTable<T extends NumericGrades>(
     if (updated.rowCount !== 1) throw new GradeTableError('revision_conflict')
     revision++
     const audit = await tx.query(
-      `INSERT INTO audit_logs (event_type, event_category, resource_type, resource_id, action, action_details, user_name)
-       VALUES ('elearning.gradebook.edit_table', 'elearning', 'private_grade_table', $1, 'update', $2::jsonb, $3)`,
-      [tableId, JSON.stringify({ orgId, operation: change.op, revision }), actorId],
+      `INSERT INTO audit_logs (event_type, event_category, resource_type, resource_id, action, action_details, user_name, org_id, org_attribution)
+       VALUES ('elearning.gradebook.edit_table', 'elearning', 'private_grade_table', $1, 'update', $2::jsonb, $3, $4, 'org')`,
+      [tableId, JSON.stringify({ orgId, operation: change.op, revision }), actorId, orgId],
     )
     if (audit.rowCount !== 1) throw new Error('audit_failed')
   }

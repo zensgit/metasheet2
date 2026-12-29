@@ -31,6 +31,7 @@
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 
+import { sessionAuditOrg } from '../audit/audit-org'
 import { Logger } from '../core/logger'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
@@ -166,9 +167,10 @@ async function auditRefusal(
 ): Promise<void> {
   try {
     await query(
-      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-       VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb)`,
-      [actorId, sourceSheetId, JSON.stringify({ sourceSheetId, ok: false, statusCode, errorCode, mode })],
+      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+       VALUES ($1, 'user', 'multitable.sheet.copy', 'meta_sheet', $2, $3::jsonb, $3::jsonb, $4, CASE WHEN $4::text IS NULL THEN 'legacy' ELSE 'org' END)`,
+      // The organization of the session: the refused sheet can be another one's.
+      [actorId, sourceSheetId, JSON.stringify({ sourceSheetId, ok: false, statusCode, errorCode, mode }), sessionAuditOrg()],
     )
   } catch (err) {
     logger.warn('[multitable.sheet.copy] refusal audit write failed', { errorName: err instanceof Error ? err.name : 'unknown' })

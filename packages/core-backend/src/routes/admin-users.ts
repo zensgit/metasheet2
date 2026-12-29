@@ -45,6 +45,8 @@ import { getUserSession, listUserSessions, revokeUserSession } from '../auth/ses
 import { SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, revokeUserSessions, sessionRevocationFailureMeta, sessionWatermarkOutcome } from '../auth/session-revocation'
 import { requestWriteDeadlineAt } from '../auth/user-access-deadline'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
+import { sessionAuditOrg } from '../audit/audit-org'
+import { auditReadScope } from '../audit/read-scope'
 import { auditLog } from '../audit/audit'
 import { authenticate } from '../middleware/auth'
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
@@ -3206,6 +3208,7 @@ export function adminUsersRouter(): Router {
         isPlatformAdmin,
         canManageScope: isPlatformAdmin || delegableNamespaces.length > 0,
         canManagePermissions: isRbacPlatformAdmin,
+        ...(isMultiOrgStrict() ? { multiOrgStrict: true } : {}),
         delegableNamespaces,
       })
     } catch (error) {
@@ -3694,12 +3697,13 @@ export function adminUsersRouter(): Router {
         await writeDelegationActivation(client.query, userId, namespace, enabled)
         const audit = await client.query(
           `INSERT INTO audit_logs (
-             event_type, event_category, event_severity, resource_type, resource_id, action, action_details
+             event_type, event_category, event_severity, resource_type, resource_id, action, action_details, org_id, org_attribution
            ) VALUES (
              'UPDATE', 'SECURITY', 'INFO', 'delegated-admin-activation', $1, $2,
-             jsonb_build_object('userId', $3::text, 'namespace', $4::text, 'adminUserId', $5::text, 'enabled', $6::boolean)
+             jsonb_build_object('userId', $3::text, 'namespace', $4::text, 'adminUserId', $5::text, 'enabled', $6::boolean),
+             $7, CASE WHEN $7::text IS NULL THEN 'legacy' ELSE 'org' END
            ) RETURNING id`,
-          [`${userId}:${namespace}`, enabled ? 'enable' : 'disable', userId, namespace, adminUserId, enabled],
+          [`${userId}:${namespace}`, enabled ? 'enable' : 'disable', userId, namespace, adminUserId, enabled, sessionAuditOrg()],
         )
         if (audit.rows.length !== 1) throw new Error('DELEGATED_SCOPE_ACTIVATION_AUDIT_NOT_CONFIRMED')
         return true
@@ -6318,6 +6322,8 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/audit-activity', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const scope = auditReadScope(req, res)
+    if (scope === null) return
 
     try {
       const q = String(req.query.q || '').trim()
@@ -6366,7 +6372,7 @@ export function adminUsersRouter(): Router {
         `SELECT COUNT(*)::int AS c
          FROM $AUDIT_FEED
          ${whereSql}`,
-        values,
+        values, scope,
       )
 
       values.push(pageSize, offset)
@@ -6389,7 +6395,7 @@ export function adminUsersRouter(): Router {
          ${whereSql}
          ORDER BY created_at DESC, source DESC, source_id DESC
          LIMIT $${values.length - 1} OFFSET $${values.length}`,
-        values,
+        values, scope,
       )
 
       return jsonOk(res, {
@@ -6412,6 +6418,8 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/audit-activity/export.csv', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const scope = auditReadScope(req, res)
+    if (scope === null) return
 
     try {
       const q = String(req.query.q || '').trim()
@@ -6472,7 +6480,7 @@ export function adminUsersRouter(): Router {
          WHERE ${where.join(' AND ')}
          ORDER BY created_at DESC, source DESC, source_id DESC
          LIMIT $${values.length}`,
-        values,
+        values, scope,
       )
 
       const filename = `iam-admin-audit-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`

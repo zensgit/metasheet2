@@ -13,6 +13,7 @@
  * Single-sourced here as named, frozen constants so the owner can change them without a code hunt.
  */
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
 /** OD-L9-8: RECOMMENDED, NOT locked — the process-scoped SHAPE (separate budget) is what is locked. */
 export const APPROVAL_PROCESS_ATTACHMENT_LIMITS = Object.freeze({
@@ -112,7 +113,9 @@ export async function bindProcessAttachmentsOnAction(
         SET status = 'bound', instance_id = $1, node_key = $2, action_record_id = $3, bound_at = now()
       WHERE id = ANY($4) AND uploader_id = $5 AND org_id = $6
         AND bind_kind = 'process' AND status = 'unbound'
-        AND staged_instance_id = $1 AND scan_state <> 'infected'`,
+        AND staged_instance_id = $1 AND scan_state <> 'infected'${isMultiOrgStrict()
+        ? ' AND EXISTS (SELECT 1 FROM approval_instances WHERE id = $1 AND org_id = $6)'
+        : ''}`,
     [opts.instanceId, opts.nodeKey, opts.actionRecordId, ids, opts.actorId, opts.orgId],
   )
   const n = Number(res.rowCount ?? 0)

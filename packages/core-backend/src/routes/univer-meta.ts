@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, fenceOrgOf, isBaseInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { baseAuditOrg } from '../audit/audit-org'
 import { businessAssistantSharedViewRouter } from './business-assistant-shared-view'
 import { businessAssistantFollowUpRouter } from './business-assistant-follow-up'
 import { createBusinessAssistantRoutes } from './business-assistant'
@@ -7025,9 +7026,9 @@ async function resolveHistoryRevealActive(
       grantId: grant.id, subjectType: grant.subjectType, subjectId: grant.subjectId,
     })
     await query(
-      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta)
-       VALUES ($1, 'user', 'history_field_audit.reveal', 'meta_history_audit_reveal', $2, $3::jsonb, $3::jsonb)`,
-      [userId, baseId, meta],
+      `INSERT INTO operation_audit_logs (actor_id, actor_type, action, resource_type, resource_id, metadata, meta, org_id, org_attribution)
+       VALUES ($1, 'user', 'history_field_audit.reveal', 'meta_history_audit_reveal', $2, $3::jsonb, $3::jsonb, ${baseAuditOrg('$4')})`,
+      [userId, baseId, meta, baseId],
     )
   } catch {
     return false // audit write failed → never disclose unaudited revealed data

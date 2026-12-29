@@ -497,7 +497,8 @@ async function audit(
   details?: Row,
 ) {
   await c.query(
-    `INSERT INTO audit_logs(event_type,event_category,resource_type,resource_id,action,action_details,user_name) VALUES('DINGTALK_LOGIN_REPAIR','SECURITY','dingtalk_login_repairs',$1,$2,$3::jsonb,$4)`,
+    `INSERT INTO audit_logs(event_type,event_category,resource_type,resource_id,action,action_details,user_name,org_attribution)
+     VALUES('DINGTALK_LOGIN_REPAIR','SECURITY','dingtalk_login_repairs',$1,$2,$3::jsonb,$4,'platform')`,
     [id, action, JSON.stringify({ actorId, ...details }), actorId],
   )
 }

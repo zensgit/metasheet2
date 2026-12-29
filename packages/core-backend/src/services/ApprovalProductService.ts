@@ -1,5 +1,5 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
-import type { OrgBoundAccess } from '../org/object-org'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
@@ -396,6 +396,12 @@ interface CreateApprovalActor extends OrgBoundAccess {
    */
   adminRoleClaims?: string[]
   permissions?: string[]
+}
+
+/** The organization whose staged uploads this actor may bind; in strict mode the acting one, and none without it. */
+function attachmentOrgOf(actor: CreateApprovalActor): string {
+  const acting = fenceOrgOf(actor)
+  return acting === undefined ? actor.tenantId?.trim() || 'default' : acting ?? ''
 }
 
 export interface ApprovalTemplateVisibilityActor {
@@ -9283,7 +9289,7 @@ export class ApprovalProductService {
             await bindAttachmentsOnSubmit(
               client,
               actor.userId,
-              actor.tenantId?.trim() || 'default',
+              attachmentOrgOf(actor),
               instanceId,
               attachmentIdsByField,
             )
@@ -12776,7 +12782,7 @@ export class ApprovalProductService {
               nodeKey: currentNodeKey,
               actionRecordId,
               actorId: actor.userId,
-              orgId: actor.tenantId?.trim() || 'default',
+              orgId: attachmentOrgOf(actor),
             })
           } catch (error) {
             const status = error instanceof ApprovalProcessAttachmentBindError ? error.httpStatus : 400

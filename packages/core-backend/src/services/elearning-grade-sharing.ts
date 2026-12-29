@@ -70,9 +70,9 @@ export async function manageGradeMembers(
         revision++
         const recipient = createHash('sha256').update(JSON.stringify([orgId, userId])).digest('hex')
         const audit = await tx.query(
-          `INSERT INTO audit_logs (event_type, event_category, resource_type, resource_id, action, action_details, user_name)
-           VALUES ('elearning.gradebook.membership', 'elearning', 'private_grade_table', $1, 'update', $2::jsonb, $3)`,
-          [tableId, JSON.stringify({ orgId, recipient, role, revision }), actorId],
+          `INSERT INTO audit_logs (event_type, event_category, resource_type, resource_id, action, action_details, user_name, org_id, org_attribution)
+           VALUES ('elearning.gradebook.membership', 'elearning', 'private_grade_table', $1, 'update', $2::jsonb, $3, $4, 'org')`,
+          [tableId, JSON.stringify({ orgId, recipient, role, revision }), actorId, orgId],
         )
         if (audit.rowCount !== 1) throw new Error('audit_failed')
       }

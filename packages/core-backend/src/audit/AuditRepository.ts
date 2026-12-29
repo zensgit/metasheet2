@@ -1,10 +1,13 @@
 import type { Pool } from 'pg';
 import { query, pool } from '../db/pg';
 import { Logger } from '../core/logger';
+import { sessionAuditOrg } from './audit-org';
 
 const logger = new Logger('AuditRepository');
 
 export interface AuditLogData {
+  /** The organization of the event; null for the platform's own work; left out, the session's. */
+  orgId?: string | null;
   eventType: string;
   eventCategory: string;
   eventSeverity?: string;
@@ -236,15 +239,19 @@ export class AuditRepository {
         response_status, response_time_ms, response_size_bytes,
         error_code, error_message, error_stack,
         compliance_flags, data_classification, retention_period,
-        tags, correlation_id, parent_event_id
+        tags, correlation_id, parent_event_id, org_id, org_attribution
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
         $11, $12, $13, $14, $15, $16, $17, $18, $19,
         $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
         $30, $31, $32, $33, $34, $35, $36, $37, $38, $39,
-        $40, $41, $42
+        $40, $41, $42, $43, $44
       ) RETURNING id
     `;
+
+    const orgId = (data.orgId === undefined ? sessionAuditOrg() : data.orgId) || null;
+    // Only the caller can say that an event is the platform's own. One that nobody attributed is not passed off as such.
+    const attribution = orgId ? 'org' : data.orgId === null ? 'platform' : 'legacy';
 
     const values: QueryValue[] = [
       data.eventType,
@@ -288,7 +295,9 @@ export class AuditRepository {
       data.retentionPeriod,
       data.tags,
       data.correlationId,
-      data.parentEventId
+      data.parentEventId,
+      orgId,
+      attribution
     ];
 
     const insertAuditLog = async (): Promise<number> => {
