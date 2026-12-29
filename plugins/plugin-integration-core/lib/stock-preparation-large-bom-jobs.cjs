@@ -1229,18 +1229,22 @@ function reparentedPrepFieldsRequired() {
 // Someone may fill in a predecessor between planning, approval and the first
 // write. Reuse each gate's existing sheet scan and check the actual plan.
 function largeBomPrepCheck(expansionJob, applyJob) {
-  if (expansionJob.actionSnapshot?.carryPolicy || (applyJob && hasWrittenRows(applyJob))) return null
+  if (applyJob && hasWrittenRows(applyJob)) return null
   const artifact = expansionJob.planArtifact
   const plan = applyJob ? applyJob.plan : artifact?.planWithIdentityUpdates || artifact?.plan
-  if (!plan?.counts?.inactive) return null
-  const candidates = inactiveKeysOf(plan)
+  const checkMoves = !expansionJob.actionSnapshot?.carryPolicy && plan?.counts?.inactive
+  // The same scan can find a committed ADD whose reply never reached this job.
+  const retryRunId = ['paused', 'failed'].includes(applyJob?.status) ? plan?.runId : null
+  if (!checkMoves && !retryRunId) return null
+  const candidates = checkMoves ? inactiveKeysOf(plan) : null
   const prepared = preparedPositionIndex()
   return {
+    retryRunId,
     observe(row) {
-      if (candidates.has(row.idempotencyKey)) prepared.observe(row)
+      if (candidates?.has(row.idempotencyKey)) prepared.observe(row)
     },
     assertSafe(currentPlan) {
-      if (prepared.hasMove(expansionJob.artifact.rows, inactiveKeysOf(currentPlan))) throw reparentedPrepFieldsRequired()
+      if (checkMoves && prepared.hasMove(expansionJob.artifact.rows, inactiveKeysOf(currentPlan))) throw reparentedPrepFieldsRequired()
     },
   }
 }
@@ -1671,7 +1675,8 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     // A chunk of holds can advance the checkpoint without a write. Conversely,
     // a first chunk stopped midway can already have ADDs in the sheet scan.
     const start = nextDecisionIndex(job)
-    if (!hasWrittenRows(job)) input.assertPlanFits?.(plan)
+    // A fenced stop retries the decision at start. A paused chunk attempted only those before it.
+    if (!hasWrittenRows(job)) input.assertPlanFits?.(plan, job.status === 'failed' ? start + 1 : start)
     // 批次标识 BI-1b (design §6.4): the route's pull-batch gate, INSIDE the lease and BEFORE the job turns `running`, on
     // every chunk (resumes and takeovers included): 409 INSTALL_IN_PROGRESS / JOB_REPLAN_REQUIRED and 503 leave the job
     // untouched. No gate (a direct lib caller) / switch off => null: the chunk is byte-identical.

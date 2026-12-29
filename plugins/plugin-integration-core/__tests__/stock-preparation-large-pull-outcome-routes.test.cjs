@@ -21,6 +21,7 @@
 //   LP-18..22  the whole pull must fit below the last full page before its first write
 //   LP-23  holds alone do not waive the capacity check
 //   LP-24  a moved part filled after planning still stops the pull before any write
+//   LP-25..26  on resume, count an unconfirmed ADD only once if the sheet proves it landed
 //
 // Synthetic values only.
 
@@ -714,6 +715,54 @@ test('LP-24 a renamed predecessor filled after planning stops approval or the fi
     assert.equal(w.creates(), 1)
     assert.equal(w.h.records.calls.some(([name]) => name === 'patchRecord'), false)
     assert.equal(old.data[field], 4)
+  })
+})
+
+test('LP-25 a lost first ADD reply does not count the landed row twice on resume', async () => {
+  await world({ lines: numbered(2) }, async w => {
+    w.seedHistory(99_997, 0, 'OTHER')
+    const job = await w.approve(PULLER)
+    assert.equal(job.counts.add, 2)
+    const create = w.h.records.createRecord
+    w.h.records.createRecord = async input => {
+      await create(input)
+      w.h.records.createRecord = create
+      throw Object.assign(new Error('lost reply'), { code: 'PLUGIN_WRITE_FENCE_UNAVAILABLE' })
+    }
+    assert.equal((await w.batch(job, PULLER)).statusCode, 503)
+    const stopped = w.stored(job)
+    assert.equal(stopped.counts.created, 0)
+    assert.equal(stopped.checkpoint.nextDecisionIndex, 0)
+    const { sheet_id: sheetId, object_id: objectId } = w.row()
+    const key = w.h.provisioning.getFieldId(w.h.staging, objectId, 'idempotencyKey')
+    assert.equal(w.creates(), 1)
+    const resumed = await w.finish(job, PULLER)
+    assert.equal(resumed.status, 'succeeded')
+    assert.deepEqual([resumed.counts.updated, resumed.counts.created], [1, 1])
+    const rows = w.live.filter(row => row.sheetId === sheetId)
+    assert.equal(rows.length, 99_999)
+    assert.deepEqual(rows.slice(-2).map(row => row.data[key]), stopped.plan.decisions.map(d => d.idempotencyKey))
+  })
+})
+
+test('LP-26 a stop before the first create still needs room for both ADDs', async () => {
+  await world({ lines: numbered(2) }, async w => {
+    const job = await w.approve(PULLER)
+    w.onCreate = () => { throw Object.assign(new Error('stop'), { code: 'PLUGIN_WRITE_FENCE_UNAVAILABLE' }) }
+    assert.equal((await w.batch(job, PULLER)).statusCode, 503)
+    w.onCreate = null
+    const before = harness.clone(w.stored(job))
+    w.seedHistory(99_998, 0, 'OTHER')
+    // A logical alias on a mapped sheet is not the column the writer looks up.
+    const field = id => w.h.provisioning.getFieldId(w.h.staging, w.row().object_id, id)
+    w.live.at(-1).data = {
+      [field('projectNo')]: PROJECT, [field('active')]: true, idempotencyKey: before.plan.decisions[0].idempotencyKey,
+      [field('lastPlmRefreshRunId')]: before.plan.runId, [field('lastPlmRefreshDecision')]: 'add',
+    }
+    const refused = await w.batch(job, PULLER)
+    assert.equal(refused.body.error.code, 'TABLE_ACTION_CAPACITY_EXCEEDED')
+    assert.deepEqual(harness.clone(w.stored(job)), before)
+    assert.equal(w.creates(), 1, 'no second attempt')
   })
 })
 

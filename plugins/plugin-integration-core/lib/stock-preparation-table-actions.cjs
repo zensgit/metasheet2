@@ -1408,6 +1408,9 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
   const inverse = invertFieldIdMap(target.fieldIdMap || {})
   const physicalKey = target.fieldIdMap?.idempotencyKey
   const specs = specificationCheck(options.specRecords, target, projectNo)
+  const retryRunId = options.prepCheck?.retryRunId
+  const retryKey = retryRunId && mapFieldName(target.keyField || 'idempotencyKey', target.fieldIdMap)
+  const landed = new Set()
   let rowCount = 0
   let foreignActiveRowCount = 0
   let hasSelectedAppendMarker = false
@@ -1428,6 +1431,12 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
       const row = unmapRecordWithInverse(raw, inverse)
       specs?.observe(raw, row)
       options.prepCheck?.observe(row)
+      // Use the writer's lookup column. A logical alias on a mapped sheet cannot prove a hit.
+      if (retryRunId && raw?.id && row.projectNo === projectNo && !row[EXISTING_ROW_AMBIGUOUS_FIELDS]
+        && row.lastPlmRefreshRunId === retryRunId && row.lastPlmRefreshDecision === DECISIONS.ADD) {
+        const key = raw.data?.[retryKey]
+        if (typeof key === 'string' && key) landed.add(key)
+      }
       if (options.protectSelectedAppends === true && !hasSelectedAppendMarker) {
         const data = isPlainObject(raw?.data) ? raw.data : raw
         // The key is only a stop marker here. Proving a dispatched split requires its server-held
@@ -1476,9 +1485,14 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
     specRefusal: specs?.refusal(),
     // The next full-sheet scan must still end on a SHORT page. Inactive and manual
     // rows still occupy space, and retiring a row never offsets an ADD.
-    assertPlanFits(plan) {
+    assertPlanFits(plan, attemptedEnd = 0) {
       options.prepCheck?.assertSafe(plan)
-      const additions = plan.decisions.filter(d => d.decision === DECISIONS.ADD).length
+      let additions = 0
+      for (const [index, decision] of plan.decisions.entries()) {
+        if (decision.decision !== DECISIONS.ADD) continue
+        if (index < attemptedEnd && plan.runId === retryRunId && landed.has(decision.idempotencyKey)) continue
+        additions += 1
+      }
       if (rowCount + additions >= limit * maxPages) {
         throw new StockPreparationTableActionError(422, 'TABLE_ACTION_CAPACITY_EXCEEDED',
           '本次未写入。算上已停用的行，新增后备料表将达到或超过 10 万行，系统无法完整读取。请联系备料管理员，等表容量问题解决后再拉取。',
