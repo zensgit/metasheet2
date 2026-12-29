@@ -1022,6 +1022,66 @@ describe('list page — local filters', () => {
     }
   })
 
+  it('restores raw search, status and due order together, including the collapsed phone count and a late old response', async () => {
+    phone()
+    const el = await mountAt('/task-lists/tl_1')
+    busListeners.push(installTaskListReturn(router!))
+    const storage = vi.spyOn(Storage.prototype, 'setItem')
+    const late = deferred<Response>()
+    try {
+      await click(el, filters)
+      await typeInto(el, 'tasks-list-detail-search', '  Two  ')
+      await chooseStatus(el, 'done')
+      await chooseSort(el, 'due')
+      await click(el, filters)
+      expect(text(el, filters)).toBe('筛选 (3)')
+      expect(ids(el)).toEqual(['t2'])
+
+      h_.itemsReply.mockReturnValueOnce(late.promise)
+      window.dispatchEvent(new Event('focus'))
+      await flush()
+      expect(itemReads()).toBe(2)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      await click(el, 'tasks-list-detail-item-link')
+      await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/t2'))
+      await go('/task-lists/tl_1')
+      expect([search(el).value, status(el).value, sort(el).value]).toEqual(['  Two  ', 'done', 'due'])
+      expect(text(el, filters)).toBe('筛选 (3)')
+      expect(must(el, filters).getAttribute('aria-expanded')).toBe('false')
+      expect(ids(el)).toEqual(['t2'])
+      expect(storage).not.toHaveBeenCalled()
+
+      late.resolve(page([item('stale', 'Stale old response')], 'offset=0'))
+      await flush()
+      expect(ids(el)).toEqual(['t2'])
+      expect(shown(el, 'tasks-list-detail-item-link').textContent).toContain('Task Two')
+      await go('/tasks')
+      await go('/task-lists/tl_1')
+      expect([search(el).value, status(el).value, sort(el).value]).toEqual(['', 'all', 'list'])
+      expect(ids(el)).toEqual(['t1', 't2'])
+    } finally {
+      storage.mockRestore()
+    }
+  })
+
+  it('shows the existing filtered-empty state when restored search and status match nothing', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    busListeners.push(installTaskListReturn(router!))
+    await typeInto(el, 'tasks-list-detail-search', 'Two')
+    await chooseStatus(el, 'done')
+    await chooseSort(el, 'due')
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await click(el, 'tasks-list-detail-item-link')
+    await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/t2'))
+    items.tl_1 = [item('t1', 'Task One'), item('t2', 'Task Two')]
+    await go('/task-lists/tl_1')
+
+    expect([search(el).value, status(el).value, sort(el).value]).toEqual(['Two', 'done', 'due'])
+    expect(ids(el)).toEqual([])
+    expect(shown(el, 'tasks-list-detail-items-empty')).toBeNull()
+    expect(text(el, 'tasks-list-detail-items-filtered-empty')).toBe('没有符合当前筛选条件的任务。')
+  })
+
   it('switches locally between the board and earliest due without losing focus', async () => {
     const early = { due_at: '2031-02-01T09:00:00Z' }
     items.tl_1 = [
@@ -4528,7 +4588,7 @@ describe('list page — task link origin', () => {
     expect(must(el, 'tasks-list-detail-item-link').getAttribute('href')).toBe(href)
     await click(el, 'tasks-list-detail-item-link')
     expect(h_.rememberTaskListOrigin).toHaveBeenCalledTimes(1)
-    expect(h_.rememberTaskListOrigin).toHaveBeenCalledWith(href, listId)
+    expect(h_.rememberTaskListOrigin).toHaveBeenCalledWith(href, listId, 'list', '', 'all')
     await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe(href))
   })
 
