@@ -340,21 +340,31 @@ const tests = {
   },
   async 'Yuantus BOM tree: a last page that is exactly full is complete'() {
     const tree = { id: 'P', code: 'P', children: rowsOf(4).map((row, i) => ({ id: row.code, code: row.code, quantity: 1, sequence: i + 1, children: [] })) }
-    let metadata = {}
+    let reply = {}
     const adapter = createYuantusPlmWrapperAdapter({
       system: { id: 'y', name: 'y', kind: 'plm:yuantus-wrapper', role: 'source', config: { defaultProductId: 'P' } },
-      plmClient: { async getProductBOM() { return { data: [tree], metadata } }, async getProducts() { return { data: [] } } },
+      plmClient: { async getProductBOM() { return { data: [tree], ...reply } }, async getProducts() { return { data: [] } } },
     })
     const all = await adapter.read({ object: 'bom', limit: 100 })
     assert.ok(all.records.length > 1)
     const keyField = Object.keys(all.records[0]).find((key) => new Set(all.records.map((row) => row[key])).size === all.records.length)
-    await assertComplete('tree', { batchSize: all.records.length, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false }, all.records.length)
-    // A PLM that says "no more" is believed, also when it repeats the cursor it was asked with.
-    for (metadata of [{ hasMore: false, cursor: '1' }, { hasMore: 'false', cursor: '1' }]) {
-      await assertComplete('tree, end stated', { batchSize: all.records.length, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false }, all.records.length)
+    const options = { batchSize: all.records.length, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false }
+    await assertComplete('tree', options, all.records.length)
+    for (const hasMore of [false, 'false']) {
+      reply = { metadata: { hasMore, cursor: '1' } }
+      await assertComplete('tree with echoed cursor', options, all.records.length)
     }
-    for (metadata of [{ hasMore: true }, { hasMore: 'true' }, { hasMore: 1 }, { nextCursor: 'more' }]) {
-      await assertRefused('tree with more upstream', { batchSize: 100, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false })
+    for (const metadata of [{ hasMore: true }, { hasMore: 'true' }, { hasMore: 1 }, { nextCursor: 'more' }]) {
+      reply = { metadata }
+      await assertRefused('tree with more upstream', { ...options, batchSize: 100 })
+    }
+    for (reply of [
+      { metadata: { hasMore: false, nextCursor: 'more' } },
+      { metadata: { hasMore: false, next_cursor: 'more' } },
+      { metadata: { hasMore: false, cursor: '1' }, nextCursor: 'more' },
+      { metadata: { hasMore: false }, pagination: { nextCursor: 'more' } },
+    ]) {
+      await assertRefused('next cursor despite hasMore=false', { ...options, batchSize: 100 })
     }
   },
   async 'supplied records are not judged as a page, and maxPages still ends as partial'() {
