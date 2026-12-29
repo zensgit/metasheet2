@@ -145,7 +145,8 @@ const describeReply = (reply: Reply): string => `${reply.status} ${reply.code ??
 type AbsentAnswer = readonly [status: number, code: string]
 const ABSENT: AbsentAnswer = [404, 'NOT_FOUND']
 const ABSENT_IN_OTHER_WORDS: ReadonlyArray<readonly [path: RegExp, answer: AbsentAnswer]> = [
-  [/^\/api\/multitable\/sheets\/:sheetId\/records\/:recordId\/(tasks|approvals)$/, [404, 'RECORD_NOT_FOUND']],
+  [/^\/api\/multitable\/sheets\/:sheetId\/records\/:recordId\/tasks$/, [404, 'RECORD_NOT_FOUND']],
+  [/^\/api\/multitable\/sheets\/:sheetId\/records\/:recordId\/approvals$/, [404, 'RECORD_APPROVAL_RECORD_NOT_FOUND']],
   [/\/business-assistant\/model-center\/models\/:id$/, [404, 'MODEL_NOT_FOUND']],
   [/^\/api\/elearning\/admin\/analytics\/.*\/multitable$/, [404, 'not_found']],
 ]
