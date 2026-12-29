@@ -349,7 +349,11 @@ const tests = {
     assert.ok(all.records.length > 1)
     const keyField = Object.keys(all.records[0]).find((key) => new Set(all.records.map((row) => row[key])).size === all.records.length)
     await assertComplete('tree', { batchSize: all.records.length, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false }, all.records.length)
-    for (metadata of [{ hasMore: true }, { nextCursor: 'more' }]) {
+    // A PLM that says "no more" is believed, also when it repeats the cursor it was asked with.
+    for (metadata of [{ hasMore: false, cursor: '1' }, { hasMore: 'false', cursor: '1' }]) {
+      await assertComplete('tree, end stated', { batchSize: all.records.length, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false }, all.records.length)
+    }
+    for (metadata of [{ hasMore: true }, { hasMore: 'true' }, { hasMore: 1 }, { nextCursor: 'more' }]) {
       await assertRefused('tree with more upstream', { batchSize: 100, read: (input) => adapter.read({ ...input, object: 'bom' }), keyField, watermark: false })
     }
   },
