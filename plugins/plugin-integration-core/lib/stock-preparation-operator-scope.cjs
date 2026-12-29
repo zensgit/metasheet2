@@ -471,8 +471,8 @@ function holdsOperatorValueTier(user, tier = OPERATOR_VALUE_TIER) {
  * rather than silently resolved in either direction.
  */
 function ownTenantId(user, authenticatedTenantId) {
-  const verified = optionalString(authenticatedTenantId) || ''
-  const carried = optionalString(user && user.tenantId) || ''
+  const verified = normalizeExplicitTenantId(authenticatedTenantId)
+  const carried = normalizeExplicitTenantId(user?.tenantId)
   if (verified && carried && verified !== carried) return { tenantId: '', contradicted: true }
   return { tenantId: verified || carried, contradicted: false }
 }
@@ -523,7 +523,7 @@ async function resolveProvenOwnTenant({
     throw new StockPreparationOperatorScopeError(401, 'OPERATOR_SCOPE_UNAUTHENTICATED', 'authentication is required for a value-bearing operator read')
   }
 
-  const verifiedClaim = optionalString(authenticatedTenantId) || ''
+  const verifiedClaim = normalizeExplicitTenantId(authenticatedTenantId)
   const { tenantId, contradicted } = ownTenantId(user, verifiedClaim)
   if (contradicted) {
     // A header tenant that disagrees with the verified token claim. There is no reading of that which

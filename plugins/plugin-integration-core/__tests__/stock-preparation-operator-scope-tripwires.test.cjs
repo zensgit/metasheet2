@@ -955,9 +955,14 @@ async function main() {
     let calls = 0
     const tenantPrincipalDirectory = { async verifyTenantMembership() { calls += 1; return { member: true } } }
     for (const value of [[TENANT_A], {}, 0, false]) {
-      await assert.rejects(resolveProvenOwnTenant({
-        user: OPERATOR_A, explicitTenantIds: [TENANT_A, value], tenantPrincipalDirectory,
-      }), { status: 403, code: 'OPERATOR_SCOPE_TENANT_MISMATCH' })
+      for (const input of [
+        { user: OPERATOR_A, explicitTenantIds: [TENANT_A, value] },
+        { user: OPERATOR_A, authenticatedTenantId: value },
+        { user: { ...OPERATOR_A, tenantId: value }, authenticatedTenantId: TENANT_A },
+      ]) {
+        await assert.rejects(resolveProvenOwnTenant({ ...input, tenantPrincipalDirectory }),
+          { status: 403, code: 'OPERATOR_SCOPE_TENANT_MISMATCH' })
+      }
     }
     assert.equal(calls, 0)
     const scope = await resolveProvenOwnTenant({

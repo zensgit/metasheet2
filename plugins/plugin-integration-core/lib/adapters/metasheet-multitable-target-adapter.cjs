@@ -884,8 +884,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
   const fieldMapCache = new Map()
-  // Stored ids of the target sheet's hidden columns, as `test()` was told.
-  let hiddenTargetColumns = new Set()
+  let targetRead = null
   // S3 fix round 2 (F3): per object, is the configured sheet a read-only system sheet (host probe, once per run).
   // PR-6: per object, the governed-sheet probe's answer — SHARED by `test()` and the row writes, so a C6 request
   // probes each object once (failures never cached).
@@ -930,6 +929,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
 
   return {
     async test() {
+      targetRead = null
       const recordsApi = context && context.api && context.api.multitable && context.api.multitable.records
       const ready = Boolean(
         recordsApi &&
@@ -959,11 +959,11 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
         }
         // Only the pipeline's own target: its rows are the ones the plan looks up.
         const target = getObjectConfig(objects, targetObject)
-        const { hidden } = await authorizeSheetRead({ context, operatorId, sheetId: target.sheetId })
+        const { readable, hidden } = await authorizeSheetRead({ context, operatorId, sheetId: target.sheetId })
         // The counts tell what a looked-up or compared column holds, so none of them may be a hidden one.
         const storedIds = hidden.size > 0 ? await fieldMapForObject(target) : {}
         if (!Array.isArray(targetFields) || targetFields.some((field) => hidden.has(mapLogicalFieldName(field, storedIds)))) throw sheetReadRefusal()
-        hiddenTargetColumns = hidden
+        targetRead = readable
       }
       return {
         success: ready,
@@ -971,8 +971,10 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       }
     },
     async lookupByKey(dataSourceId, object, key, policy, principal) {
+      if (object !== targetObject) throw sheetReadRefusal()
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
+      const readable = targetRead ?? (await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })).readable
       const logicalToPhysical = await fieldMapForObject(objectConfig)
       const physicalToLogical = invertFieldMap(logicalToPhysical)
       const physicalKeyData = mapRecordFieldsForWrite(key || {}, logicalToPhysical)
@@ -980,6 +982,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       if (physicalKeyFields.length === 0 || typeof recordsApi.queryRecords !== 'function') {
         return { data: [], metadata: {} }
       }
+      if (physicalKeyFields.some(field => !readable.has(field))) throw sheetReadRefusal()
       // IMPORTANT: fetch >1 (NOT the upsert helper's limit:1 findExistingRecord). MetaSheet
       // sheets do NOT enforce uniqueness on a logical key, so duplicate-key rows must surface
       // as multiple rows — that is what lets the C6 planner's ambiguity guard
@@ -990,7 +993,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       const matches = await recordsApi.queryRecords({ sheetId: objectConfig.sheetId, filters, limit: 2, offset: 0 })
       const list = Array.isArray(matches) ? matches : []
       // A mapping can reach into a column by path (`tags[]`), so hidden columns leave the row itself.
-      const shown = (data) => Object.fromEntries(Object.entries(data || {}).filter(([field]) => !hiddenTargetColumns.has(field)))
+      const shown = (data) => Object.fromEntries(Object.entries(data || {}).filter(([field]) => readable.has(field)))
       // map each stored physical record back to logical so the planner's writableFields
       // value-diff compares like-for-like.
       return { data: list.map((record) => mapRecordFieldsToLogical(shown(record.data), physicalToLogical)), metadata: {} }

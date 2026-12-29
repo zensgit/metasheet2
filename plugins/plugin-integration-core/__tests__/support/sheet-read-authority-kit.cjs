@@ -26,14 +26,24 @@ function withSheetReadPort(context, port) {
 }
 
 /** Wraps `createMetaSheetMultitableWriteSource`: an operator who may read the first configured object's sheet. */
-function withReadableTarget(createWriteSource) {
-  return (input) => createWriteSource({
-    operatorId: OPERATOR_ID,
-    targetObject: Object.keys(input.system.config.objects)[0],
-    targetFields: [],
-    ...input,
-    context: withSheetReadPort(input.context, sheetReadPort({ readableFieldIds: [] })),
-  })
+function withReadableTarget(createWriteSource, provisionedIds = []) {
+  return (input) => {
+    const targetObject = Object.keys(input.system.config.objects)[0]
+    const object = input.system.config.objects[targetObject]
+    const readableFieldIds = [
+      ...provisionedIds,
+      ...Object.values(object.fieldIdMap || {}),
+      ...(object.keyFields || []),
+      ...(object.fieldDetails || object.fields || []).map(field => field.id || field.name || field),
+    ]
+    return createWriteSource({
+      operatorId: OPERATOR_ID,
+      targetObject,
+      targetFields: [],
+      ...input,
+      context: withSheetReadPort(input.context, sheetReadPort({ readableFieldIds })),
+    })
+  }
 }
 
 module.exports = { OPERATOR_ID, sheetReadPort, withSheetReadPort, withReadableTarget }

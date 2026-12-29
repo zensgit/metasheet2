@@ -640,7 +640,7 @@ function buildSnapshotDiff(input, { reviewTarget, compareSpecs = false } = {}) {
   addMatchedByPathDiffs({
     diffs,
     makeMatchedDiff,
-    forReview,
+    forReview: Boolean(reviewTarget),
     previousByPath: previousSingles,
     currentByPath: currentSingles,
     consumedPrevious,

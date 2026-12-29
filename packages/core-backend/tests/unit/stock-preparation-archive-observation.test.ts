@@ -13,6 +13,7 @@ vi.mock('../../src/auth/AuthService', () => ({ authService: { verifyToken } }))
 
 const route = '/api/integration/table-actions/:actionId/mvp-persist'
 const syncRoute = '/api/integration/stock-preparation/mvp/sync/persist'
+const autoRoute = '/api/integration/stock-preparation/mvp/source-runs/plm-bom'
 const project = 'SYN_PROJECT_ARCHIVE'
 const material = 'SYN_MATERIAL_ARCHIVE'
 const credential = 'SYN_CREDENTIAL_ARCHIVE'
@@ -121,8 +122,19 @@ describe('stock-preparation observations over host HTTP', () => {
     expectOutcome('info', 'skip', 401, 'UNAUTHORIZED')
   })
 
+  it.each([[url, route], [syncRoute, syncRoute], [autoRoute, autoRoute]])('records an auth service failure for %s', async (target, template) => {
+    vi.stubEnv('MULTITABLE_STOCK_PREP_PLM_AUTOPERSIST_ENABLED', 'true')
+    verifyToken.mockRejectedValue(new Error(material))
+    const archiveEntered = hostApp()
+    await request(pinned.url()).post(target).set('authorization', `Bearer ${credential}`).expect(503)
+    expect(archiveEntered).not.toHaveBeenCalled()
+    expectOutcome('warn', 'fail', 503, 'AUTH_UNAVAILABLE', template)
+  })
+
   it('leaves neighboring paths and methods out of archive diagnostics', async () => {
     const archiveEntered = hostApp()
+    vi.stubEnv('MULTITABLE_STOCK_PREP_PLM_AUTOPERSIST_ENABLED', 'false')
+    await request(pinned.url()).post(autoRoute).expect(401)
     await request(pinned.url()).post(`${url}/extra`).expect(401)
     await request(pinned.url()).get(url).expect(401)
     await request(pinned.url()).post(`${syncRoute}/extra`).expect(401)

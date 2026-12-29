@@ -1294,11 +1294,13 @@ async function assertStockPreparationTargetBelongsToTenant({ provisioning, targe
   let reason = 'registry_failed'
   try {
     if (typeof provisioning?.isSheetOwnedByProject === 'function') {
-      ownedByProject = await provisioning.isSheetOwnedByProject(boundSheetId, targetProjectId) === true
+      ownedByProject = await provisioning.isSheetOwnedByProject(boundSheetId, targetProjectId)
+      if (typeof ownedByProject !== 'boolean') throw new TypeError()
       if (!ownedByProject) {
         reason = 'derivation_failed'
         if (typeof provisioning.getObjectSheetId === 'function') {
-          derivedSheetId = String(await provisioning.getObjectSheetId(targetProjectId, objectId) || '')
+          derivedSheetId = await provisioning.getObjectSheetId(targetProjectId, objectId)
+          if (typeof derivedSheetId !== 'string') throw new TypeError()
         }
       }
     }
@@ -1568,7 +1570,7 @@ function isAdmin(user) {
 
 function isTenantlessPlatformAdmin(user) {
   if (!listUserPermissions(user).includes('role:admin')) return false
-  const userTenantId = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const userTenantId = normalizeExplicitTenantId(user?.tenantId)
   return userTenantId.length === 0
 }
 
@@ -1680,6 +1682,7 @@ function firstString(...values) {
 }
 
 function resolveTenantId(req, input = {}) {
+  collectExplicitTenantIds(req, input)
   const user = getUser(req)
   const tenantId = firstString(input.tenantId, req.query && req.query.tenantId, req.params && req.params.tenantId, user && user.tenantId)
   if (!tenantId) {
@@ -1733,7 +1736,7 @@ function stockPreparationExportFilename(projectNo, now) {
 // vector, so this fail-closed helper derives the tenant without consulting the request at all.
 function resolveAuthUserTenantId(req) {
   const user = getUser(req)
-  const tenantId = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const tenantId = normalizeExplicitTenantId(user?.tenantId)
   if (!tenantId) {
     throw new HttpRouteError(400, 'TENANT_REQUIRED', 'authenticated tenant context is required')
   }
@@ -1788,7 +1791,7 @@ function scopedAuthenticatedWriteInput(req, input = {}) {
 // carried tenant that contradicts the claim (403). Same posture as the operator value scope
 // (#5445) for reads, applied to the one write route with a delete behind it.
 function resolveVerifiedClaimTenantId(req, input = {}) {
-  const claimed = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+  const claimed = normalizeExplicitTenantId(req.authenticatedTenantId)
   if (!claimed) {
     throw new HttpRouteError(
       403,
@@ -1797,7 +1800,7 @@ function resolveVerifiedClaimTenantId(req, input = {}) {
     )
   }
   const user = getUser(req)
-  const carried = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const carried = normalizeExplicitTenantId(user?.tenantId)
   if (carried && carried !== claimed) {
     throw new HttpRouteError(403, 'TENANT_MISMATCH', 'tenant scope mismatch')
   }
@@ -1873,7 +1876,7 @@ function assertVerifiedTenantClaim(req, resolvedTenantId) {
   // OFF is the default and OFF must be a no-op — see the flag's own comment. Checked HERE, once, so
   // that the three call sites cannot drift into disagreeing about when the door is shut.
   if (!stockPreparationTenantClaimRequired()) return
-  const claimed = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+  const claimed = normalizeExplicitTenantId(req.authenticatedTenantId)
   if (!claimed) {
     throw new HttpRouteError(
       403,
@@ -1882,7 +1885,7 @@ function assertVerifiedTenantClaim(req, resolvedTenantId) {
     )
   }
   const user = getUser(req)
-  const carried = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const carried = normalizeExplicitTenantId(user?.tenantId)
   if (carried && carried !== claimed) {
     throw new HttpRouteError(
       403,
@@ -2582,6 +2585,12 @@ const MVP_PERSIST_LOGGABLE_CODES = new Set([
   'STOCK_PREPARATION_PROJECT_DELETE_BUSY',
   'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE',
   'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID',
+  'STOCK_PREPARATION_PLM_AUTOPERSIST_STEERING_NOT_ALLOWED',
+  'STOCK_PREPARATION_PLM_AUTOPERSIST_CONFIG_TARGET_FORBIDDEN',
+  'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
+  'SOURCE_RUN_CONFIG_INVALID',
+  'SOURCE_RUN_EMPTY',
+  'SOURCE_RUN_READ_FAILED',
   'SYNC_RUN_PLAN_CONFIG_INVALID',
   'SYNC_RUN_PLAN_FIELD_NOT_GROUNDED',
   'SYNC_RUN_PLAN_PERMISSION_DENIED',
@@ -18740,13 +18749,15 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
     const toValuesFree = valuesFreeRouteErrorMapperFor(handlerName)
     const archive = handlerName === 'tableActionMvpPersist' || handlerName === 'stockPreparationMvpSyncPersist'
     context.api.http.addRoute(method, path, async (req, res) => {
+      const autoArchive = handlerName === 'stockPreparationPlmBomSourceRun' && stockPreparationPlmAutoPersistEnabled()
       try {
         const response = await handler(req, res)
-        if (archive) logMvpPersistOutcome(logger || context.logger, path, res.statusCode)
+        if (archive || autoArchive) logMvpPersistOutcome(logger || context.logger, path, res.statusCode)
         return response
       } catch (error) {
-        if (archive) {
-          const { status, error: body } = mvpPersistErrorResponse(toValuesFree(error))
+        if (archive || autoArchive) {
+          const safeError = toValuesFree(error)
+          const { status, error: body } = autoArchive ? errorResponse(safeError) : mvpPersistErrorResponse(safeError)
           const response = sendJson(res, status, { ok: false, error: body })
           logMvpPersistOutcome(logger || context.logger, path, status, body.code)
           return response

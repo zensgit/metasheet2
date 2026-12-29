@@ -660,7 +660,8 @@ function c6RemarkInput({ records, sourceRows, tokenStore = memoryTokenStore(), p
     ],
   }
   input.targetSystem = { ...input.targetSystem, config: { ...input.targetSystem.config, keyFields, writableFields: [REMARK, MACHINE].filter((field) => !keyFields.includes(field)) } }
-  input.dataSourceWrites = createMetaSheetMultitableWriteSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
+  const createRemarkSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource, Object.values(MAIN_PHYS))
+  input.dataSourceWrites = createRemarkSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
   return input
 }
 

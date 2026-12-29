@@ -1161,6 +1161,20 @@ async function main() {
     })
   }
 
+  await run('T9-n: ownership replies follow the host types', async () => {
+    for (const method of ['isSheetOwnedByProject', 'getObjectSheetId']) {
+      const { routes, env } = mountCarryRoute({ seedDerivedSheet: true, targetOverride: t => ({ ...t, sheetId: DERIVED_SANDBOX_SHEET }) })
+      env.sheetOwner.clear()
+      env.provisioning[method] = async () => [DERIVED_SANDBOX_SHEET]
+      const res = await call(routes, 'POST', CARRY_ROUTE, {
+        user: ADMIN, authenticatedTenantId: TENANT_ID, body: { decision: decisionFixture() },
+      })
+      assert.equal(res.statusCode, 503)
+      assert.equal(res.body.error.code, 'STOCK_PREPARATION_TARGET_OWNERSHIP_UNAVAILABLE')
+      assert.equal(env.records.patchCalls.length, 0)
+    }
+  })
+
   await run('T8e: the route still audits values-free, and the audit rides the same exception_resolve vocabulary', async () => {
     const { routes, auditDb } = mountCarryRoute({ boundSheet: SANDBOX_SHEET })
     const res = await call(routes, 'POST', CARRY_ROUTE, { user: ADMIN, body: { decision: decisionFixture() } })

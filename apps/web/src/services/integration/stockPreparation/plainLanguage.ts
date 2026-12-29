@@ -4604,10 +4604,10 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'The archive gives a new batch a version above every earlier one, and this time the earlier batches could not be read or did not line up (technical detail reason=history_unprovable or not_monotonic). Syncing again does not change the kept records. Give the error code and the reason to a platform administrator to check the snapshot ledger.',
   }),
   BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND: Object.freeze({
-    zh: '数据已经写进去了;存档这一步没找到这个项目的 PLM 数据源,这次没有存档',
-    en: 'The data is in; the archive step could not find this project’s PLM data source, so nothing was kept',
-    zhNext: '服务器返回「找不到」（技术详情 status=404）。最常见的原因是存档查找数据源的范围与试算、写入不同。存档请求不带页面的工作区，可能找不到只建在某个工作区里的数据源。再同步一般不会改变这个结果。请平台管理员检查 PLM 数据源建在租户级还是工作区内，以及这个动作是否仍绑定该数据源。',
-    enNext: 'The server returned “not found” (technical details status=404). The most common cause is a difference in how the archive looks up the data source. The archive request omits the page’s workspace, so it may miss a source defined only in that workspace. Syncing again usually does not change this. Ask a platform administrator to check whether the PLM source is tenant-wide or workspace-specific and whether this action is still bound to it.',
+    zh: '数据已经写进去了，存档时没找到这个项目的 PLM 数据源。',
+    en: 'Data was written, but the archive could not find this project’s PLM source.',
+    zhNext: '最常见的原因是工作区不一致（status=404）。再同步一般不会改变结果，请平台管理员检查数据源的工作区和绑定。',
+    enNext: 'The most common cause is a workspace mismatch (status=404). Retrying usually won’t help. Ask a platform administrator to check the source workspace and binding.',
   }),
   BATCH_ARCHIVE_SERVICE_UNAVAILABLE: Object.freeze({
     zh: '数据已经写进去了;存档时服务器(或它前面的网关)没能正常答复,这次存档没有确认完成',

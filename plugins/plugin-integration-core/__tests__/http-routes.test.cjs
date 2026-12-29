@@ -196,7 +196,7 @@ function createMockContext(options = {}) {
       services: {
         stockPreparationProjectWriterActivity: options.writerActivity,
         // Default: whoever sends the request may read the whole sheet. `sheetReadAuthority` sets another answer, or none.
-        multitableSheetReadAuthority: 'sheetReadAuthority' in options ? options.sheetReadAuthority : sheetReadPort({ readableFieldIds: [] }),
+        multitableSheetReadAuthority: 'sheetReadAuthority' in options ? options.sheetReadAuthority : sheetReadPort({ readableFieldIds: ['code', 'name', 'qty'] }),
       },
       api: {
         http: {
@@ -4768,9 +4768,16 @@ async function testStockPreparationPullDoesNotAskTheSheetReadAuthority() {
         externalSystemRegistry: { async getExternalSystemForAdapter(input) {
           return { id: input.id, tenantId: input.tenantId, workspaceId: input.workspaceId, name: 'PLM', kind, role: 'source', config: { dataSourceId: 'ds_plm', object: 'DN_PDM_PathExAttrInfo' } }
         } },
-        adapterRegistry: { createAdapter(_system, deps) { adapterDeps.push(deps); return createTableActionSourceAdapter() } },
+        adapterRegistry: { createAdapter(_system, deps) {
+          adapterDeps.push(deps)
+          const source = createTableActionSourceAdapter()
+          if (kind !== 'bridge:legacy-sql-readonly') return source
+          return { async read(input) {
+            return { ...await source.read(input), metadata: { limit: input.limit } }
+          } }
+        } },
       })
-      const { routes } = mountRoutes(services, {
+      const { routes, registered } = mountRoutes(services, {
         recordsApi: records.recordsApi,
         sheetReadAuthority,
         config: {
@@ -4781,6 +4788,15 @@ async function testStockPreparationPullDoesNotAskTheSheetReadAuthority() {
       const send = (path, body) => invoke(routes, 'POST', `/api/integration/table-actions/:actionId/${path}`, {
         user: WRITE_USER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID }, body,
       })
+      const { createIntegrationRunPort } = require('../lib/integration-run-port.cjs')
+      const port = createIntegrationRunPort({ governedEntries: registered.governedEntries })
+      const automatic = await port.run({
+        context: { user: WRITE_USER, authUser: WRITE_USER, authenticatedTenantId: WRITE_USER.tenantId,
+          query: {}, params: {}, body: { parameters: { projectNo: 'P-001' } } },
+        job: { kind: 'stock_prep_pull', projectNo: 'P-001' },
+        checkpoint: async () => {},
+      })
+      assert.equal(automatic.status, 'succeeded', kind)
       const dry = await send('dry-run', { parameters: { projectNo: 'P-001' } })
       assertOkResponse(dry, 200)
       assert.equal(dry.body.data.status, 'ready')
@@ -5805,6 +5821,16 @@ async function testTableActionRoutes() {
       stockPrepApplySandbox: { enabled: true, allowedTargetObjectIds: ['stockPreparationMain'] },
     },
   })
+
+  for (const tenantId of [0, false, {}, [WRITE_USER.tenantId]]) {
+    const invalid = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/dry-run', {
+      user: WRITE_USER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+      body: { parameters: { projectNo: 'P-001' } }, query: { tenantId },
+    })
+    assert.equal(invalid.statusCode, 403)
+    assert.equal(invalid.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+    assert.equal(adapterCalls.length, 0)
+  }
 
   let res = await invoke(routes, 'GET', '/api/integration/table-actions', {
     user: READ_USER,
@@ -10217,7 +10243,7 @@ function t3bNormalizedPlmConfig(fieldMap) {
 // harness counts adapter CREATION separately from reads: the config-guard rejection path must show the
 // adapter was never even constructed (design-lock: rejection with records/provisioning/source-adapter
 // call counts at ZERO).
-function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivity, fieldMap = T3B_DEFAULT_FIELD_MAP, rows = T3B_DEFAULT_ROWS } = {}) {
+function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivity, logger, fieldMap = T3B_DEFAULT_FIELD_MAP, rows = T3B_DEFAULT_ROWS } = {}) {
   const plmConfig = t3bNormalizedPlmConfig(Array.isArray(fieldMap) ? fieldMap.map((entry) => ({ ...entry })) : fieldMap)
   const sourceReadCalls = []
   const adapterCreateCalls = []
@@ -10253,7 +10279,7 @@ function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivi
       },
     },
   })
-  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity })
+  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity, logger })
   return { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls }
 }
 
@@ -10286,7 +10312,11 @@ function withPlmAutoPersistFlag(value, run) {
 async function testStockPreparationPlmSourceRunAutoPersistOn() {
   await withPlmAutoPersistFlag('true', async () => {
     const store = createInMemoryMvpPersistStore()
+    const logs = []
     const { routes, sourceReadCalls, externalWriteCalls } = createPlmAutoPersistHarness({
+      logger: { logWithoutRequestContext(_level, message, fields) {
+        if (message.endsWith(T3B_SOURCE_RUN_PATH)) logs.push(fields)
+      } },
       recordsApi: store.recordsApi,
       provisioningApi: store.provisioningApi,
     })
@@ -10342,6 +10372,12 @@ async function testStockPreparationPlmSourceRunAutoPersistOn() {
     assert.equal(replay.body.data.evidence.internalWriteExecuted, false)
     assert.equal(replay.body.data.autoPersist.persisted, false)
     assert.equal(replay.body.data.autoPersist.mode, 'skipped_existing')
+    await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: READ_USER, body: t3bRequestBody() })
+    assert.deepEqual(logs, [
+      { outcome: 'ok', status: 201, code: null },
+      { outcome: 'ok', status: 200, code: null },
+      { outcome: 'skip', status: 403, code: 'FORBIDDEN' },
+    ])
     assert.ok(sourceReadCalls.length > readsBeforeReplay, 'the replay reads the source again')
     assert.equal(store.writes.filter((write) => write.op === 'create').length, createsBeforeReplay, 'an exact replay creates no new rows')
   })

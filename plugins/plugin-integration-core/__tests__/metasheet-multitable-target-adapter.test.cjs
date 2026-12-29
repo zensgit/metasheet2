@@ -311,6 +311,10 @@ async function testWriteSourceAsksForTheTargetSheet() {
     return { port, calls, source: createWriteSource({ system, context: withSheetReadPort(context, port), operatorId: OPERATOR_ID, targetObject: 'approved_materials', targetFields: ['code', 'name'], ...rest }) }
   }
 
+  const direct = build({ port: sheetReadPort(null) })
+  await assert.rejects(direct.source.lookupByKey('mt', 'approved_materials', { code: 'MAT-001' }), { status: 403 })
+  assert.deepEqual(direct.calls, [])
+
   const onlyTarget = build({ port: sheetReadPort(({ sheetId }) => (sheetId === 'sheet_approved_materials' ? { readableFieldIds: [] } : null)) })
   assert.deepEqual(await onlyTarget.source.test('mt', 'owner-1'), { success: true, capabilityState: { ownSheetTarget: true, externalWrite: false } })
   assert.deepEqual(onlyTarget.port.calls, [{ userId: OPERATOR_ID, sheetId: 'sheet_approved_materials' }], 'asked once, for the target object only')
@@ -363,6 +367,13 @@ async function testWriteSourceKeepsHiddenColumnsOutOfThePlan() {
 
   const unused = build(['f_qty'], ['code', 'name'])
   assert.equal((await unused.source.test('mt', 'owner-1')).success, true, 'a hidden column the plan does not use changes nothing')
+
+  existing[0].data.retired = 'old'
+  const projected = build([], ['code', 'name'])
+  await projected.source.test('mt', 'owner-1')
+  const result = await projected.source.lookupByKey('mt', 'approved_materials', { code: 'MAT-001' })
+  assert.deepEqual(result.data, [{ code: 'MAT-001', name: 'Bolt', f_tags: ['blue'] }])
+  await assert.rejects(projected.source.lookupByKey('mt', 'approved_materials', { retired: 'old' }), { status: 403 })
 
   // A mapping can reach into a column by path. The preview is the same whatever the source row holds.
   target.fieldDetails.push({ id: 'f_tags[]', name: 'Tag', type: 'string' })
