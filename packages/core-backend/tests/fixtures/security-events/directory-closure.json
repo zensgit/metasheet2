@@ -3767,6 +3767,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/multitable/automation-batch-worker.ts",
+      "symbol": "logFailure",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "5ce5354b958e1bdeb2d8c43802b63027170efa865817c26227a388716cd8b1a6",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/multitable/automation-executor.ts",
       "symbol": "warnUnreadableConditionValueOnce",
       "category": "warning-or-error",
@@ -3920,22 +3928,6 @@
     },
     {
       "file": "packages/core-backend/src/multitable/automation-executor.ts",
-      "symbol": "checkNotificationRecipients",
-      "category": "warning-or-error",
-      "ordinal": 1,
-      "sha256": "0302c0546dfc6ae404ac830d13c11ce86d579a9946977202ea0efb6598dd8d14",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/automation-executor.ts",
-      "symbol": "checkNotificationRecipients",
-      "category": "warning-or-error",
-      "ordinal": 2,
-      "sha256": "118143e23ad43c5225e771121e6b10d434c438b414414a07e4b2ad45433ab153",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/automation-executor.ts",
       "symbol": "executeSendDingTalkApprovalCard",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -3948,6 +3940,22 @@
       "category": "warning-or-error",
       "ordinal": 2,
       "sha256": "1484e23ea450a4b2c14171a04b675cd1fd7caafc4da44b8254ce5c6e73a36a2d",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-message-channels.ts",
+      "symbol": "checkNotificationRecipients",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "6e33360611d6555bc24f1d2043b32855f93971d39d34bd5581dfa46876d655c9",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-message-channels.ts",
+      "symbol": "checkNotificationRecipients",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "6abfdda2e47d937400307334815343f0d3399f652ce8f5a37c3892c72ef11302",
       "coverage": "pending_other_source"
     },
     {
@@ -3987,6 +3995,14 @@
       "symbol": "task",
       "category": "warning-or-error",
       "ordinal": 1,
+      "sha256": "e9ec5b1d63fbe29c190dd7c0d91c39cbcafe5dc1917200136ef2c2b207ffa59b",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-scheduler.ts",
+      "symbol": "task",
+      "category": "warning-or-error",
+      "ordinal": 2,
       "sha256": "917bd8403b86d443faf9c73aa8dfec891741cfa644db2d24ccbd68e58175a7cc",
       "coverage": "pending_other_source"
     },
