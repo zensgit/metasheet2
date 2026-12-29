@@ -1693,4 +1693,5 @@ export interface DingTalkPersonDeliveriesTable {
   initiated_by: string | null
   created_at: CreatedAt
   delivered_at: NullableTimestamp
+  org_id: string | null
 }

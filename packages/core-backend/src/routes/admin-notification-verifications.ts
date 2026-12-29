@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express'
 import { query } from '../db/pg'
-import { integrationInActingOrg, type IntegrationOrgQuery } from '../org/directory-acting-org'
+import { integrationInActingOrg, requireDirectoryActingOrg, type IntegrationOrgQuery } from '../org/directory-acting-org'
 import type { MultiOrgModeOptions } from '../org/multi-org-mode'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
@@ -54,6 +54,8 @@ export function createAdminNotificationVerificationsRouter(deps: AdminNotificati
     }
     // MO-A2b: strict mode only, another organization's integration is 404; compatibility mode reads nothing more.
     if (!await integrationInActingOrg(req, res, body.integrationId, deps.orgQuery ?? ((sql, params) => query(sql, params)), deps.multiOrg)) return
+    const acting = requireDirectoryActingOrg(req, res, deps.multiOrg)
+    if (!acting) return
     if (body.level !== 'token' && body.level !== 'send') {
       res.status(400).json({ error: { code: 'INVALID_REQUEST' } })
       return
@@ -65,6 +67,7 @@ export function createAdminNotificationVerificationsRouter(deps: AdminNotificati
     try {
       const response = await deps.service.verify({
         integrationId: body.integrationId, level: body.level,
+        ...(acting.strict ? { orgId: acting.orgId } : {}),
         recipientUserId: body.recipientUserId, verifiedBy: adminUserId,
       })
       await auditLog({

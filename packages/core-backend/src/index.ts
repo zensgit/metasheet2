@@ -505,6 +505,7 @@ import { apiTokensRouter } from './routes/api-tokens'
 import { SnapshotService } from './services/SnapshotService'
 import { MetricsStreamService } from './services/MetricsStreamService'
 import { DingTalkInteractiveCardStreamWorker } from './integrations/dingtalk/interactive-card-stream'
+import { DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED, isDingTalkIntegrationScopedCredentialsEnabled } from './integrations/dingtalk/integration-scoped-credentials-flag'
 import { notificationService } from './services/NotificationService'
 import { AfterSalesApprovalBridgeService } from './services/AfterSalesApprovalBridgeService'
 import {
@@ -4774,6 +4775,9 @@ export class MetaSheetServer {
     }
     if (this.multiOrgFence.isStrict() && !isRealtimeRevalidationEnabled()) {
       throw new Error(`Strict multi-organization mode requires ${REALTIME_REVALIDATION_FLAG}=true`)
+    }
+    if (this.multiOrgFence.isStrict() && !isDingTalkIntegrationScopedCredentialsEnabled()) {
+      throw new Error(`Strict multi-organization mode requires ${DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED}=true`)
     }
     // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.
     this.multiOrgFence.start()

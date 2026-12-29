@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
 import { withDingTalkConnectionOperation } from '../../directory/connection-disable'
 import { assertDingTalkCorpAllowed } from './runtime-policy'
 import { parseDingTalkDepartmentIds } from './directory-response-ids'
@@ -54,6 +56,7 @@ export interface DingTalkDirectoryConfig {
 
 export interface DingTalkMessageConfig extends DingTalkDirectoryConfig {
   integrationId?: string
+  orgId?: string
   agentId: string
 }
 
@@ -96,6 +99,7 @@ export interface DingTalkWorkNotificationResult {
 interface DingTalkRequestOptions {
   connectionAppKey?: string
   connectionIntegrationId?: string
+  connectionOrgId?: string
   fetchFn?: typeof fetch
   /** Override the default per-request timeout (DT-HARDEN-06); applies PER ATTEMPT. */
   timeoutMs?: number
@@ -214,7 +218,7 @@ async function requestDingTalkJson(
     logUpstreamMessage: options?.logUpstreamMessage,
   })
   return kind === 'send' || options?.connectionAppKey !== undefined
-    ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId)
+    ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId, options?.connectionOrgId)
     : perform()
 }
 
@@ -243,7 +247,7 @@ async function requestDingTalkDirectoryJson(
     logUpstreamMessage: options?.logUpstreamMessage,
   })
   return kind === 'send' || options?.connectionAppKey !== undefined
-    ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId)
+    ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId, options?.connectionOrgId)
     : perform()
 }
 
@@ -437,13 +441,19 @@ export async function fetchDingTalkCurrentUser(
 // container login). Keyed by appKey|baseUrl; expires_in minus a 120s margin
 // (conservative 3300s fallback); failures are never cached; concurrent
 // callers share one in-flight request. Known trade-off (lock §2): a secret
-// rotated mid-TTL keeps failing until expiry/invalidate/restart.
+// rotated mid-TTL keeps failing until expiry/invalidate/restart. In strict
+// multi-organization mode the key also holds a hash of the secret, so another
+// secret has its own entry and its own request.
 const APP_TOKEN_EXPIRY_MARGIN_MS = 120 * 1000
 const APP_TOKEN_FALLBACK_TTL_MS = 3300 * 1000
 const appTokenCache = new Map<string, { token: string; expiresAt: number }>()
 const appTokenInFlight = new Map<string, Promise<string>>()
 
 function appTokenCacheKey(config: DingTalkDirectoryConfig): string {
+  if (isMultiOrgStrict()) {
+    const fingerprint = createHash('sha256').update(config.appSecret).digest('hex')
+    return JSON.stringify([config.appKey, normalizeDirectoryBaseUrl(config.baseUrl), fingerprint])
+  }
   return `${config.appKey}|${normalizeDirectoryBaseUrl(config.baseUrl)}`
 }
 
@@ -878,8 +888,18 @@ export interface DingTalkInteractiveApprovalCardInput {
 
 export interface DingTalkInteractiveCardConfig {
   integrationId?: string
+  orgId?: string
   appKey?: string
   openApiBaseUrl?: string
+}
+
+function sendOptions(config: DingTalkInteractiveCardConfig, options?: DingTalkRequestOptions): DingTalkRequestOptions {
+  return {
+    ...options,
+    connectionAppKey: isMultiOrgStrict() ? config.appKey : config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'),
+    connectionIntegrationId: config.integrationId,
+    connectionOrgId: config.orgId,
+  }
 }
 
 function normalizeDingTalkOpenApiBaseUrl(baseUrl?: string): string {
@@ -956,7 +976,7 @@ export async function sendDingTalkInteractiveApprovalCard(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkWorkNotificationResult> {
-  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
+  options = sendOptions(config, options)
   const userId = input.userId.trim()
   const robotCode = input.robotCode.trim()
   const cardTemplateId = input.cardTemplateId.trim()
@@ -1065,7 +1085,7 @@ export async function updateDingTalkInteractiveApprovalCard(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<{ requestId?: string; raw: Record<string, unknown> }> {
-  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
+  options = sendOptions(config, options)
   const outTrackId = input.outTrackId.trim()
   const statusText = input.statusText.trim()
   const cardParamMap: Record<string, string> = { statusText }
@@ -1120,7 +1140,7 @@ export async function sendDingTalkWorkNotificationActionCard(
   config: DingTalkMessageConfig = readDingTalkMessageConfig(),
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkWorkNotificationResult> {
-  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
+  options = sendOptions(config, options)
   const userIds = Array.from(new Set(
     input.userIds
       .map((userId) => String(userId ?? '').trim())
@@ -1189,7 +1209,7 @@ export async function sendDingTalkWorkNotification(
   config: DingTalkMessageConfig = readDingTalkMessageConfig(),
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkWorkNotificationResult> {
-  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
+  options = sendOptions(config, options)
   const userIds = Array.from(new Set(
     input.userIds
       .map((userId) => String(userId ?? '').trim())
@@ -1307,7 +1327,7 @@ export async function createDingTalkTodoTask(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkTodoTaskResult> {
-  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
+  options = sendOptions(config, options)
   const operator = operatorUnionId.trim()
   const sourceId = input.sourceId.trim()
   const subject = input.subject.trim()
@@ -1367,7 +1387,7 @@ export async function completeDingTalkTodoTask(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkTodoTaskResult> {
-  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
+  options = sendOptions(config, options)
   const operator = operatorUnionId.trim()
   const task = taskId.trim()
   if (!accessToken.trim()) throw new Error('DingTalk access token is required')
@@ -1404,7 +1424,7 @@ export async function deleteDingTalkTodoTask(
   config: DingTalkInteractiveCardConfig = {},
   options?: DingTalkRequestOptions,
 ): Promise<DingTalkTodoTaskResult> {
-  options = { ...options, connectionAppKey: config.appKey ?? readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'), connectionIntegrationId: config.integrationId }
+  options = sendOptions(config, options)
   const operator = operatorUnionId.trim()
   const task = taskId.trim()
   if (!accessToken.trim()) throw new Error('DingTalk access token is required')

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { query, transaction } from '../db/pg'
+import { DINGTALK_LIVE_SOURCE_JOIN } from '../integrations/dingtalk/runtime-policy'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
 
 type Client = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
@@ -98,7 +100,13 @@ export async function assertDirectoryConnectionEnabled(integrationId: string, cl
 }
 
 /** Serialize registered-app egress against disable; the callback must encompass the actual HTTP attempt(s). */
-export async function withDingTalkConnectionOperation<T>(appKey: string | undefined, operation: () => Promise<T>, integrationId?: string): Promise<T> {
+export async function withDingTalkConnectionOperation<T>(
+  appKey: string | undefined, operation: () => Promise<T>, integrationId?: string, orgId?: string,
+): Promise<T> {
+  const strict = isMultiOrgStrict()
+  if (strict && (!orgId?.trim() || !integrationId?.trim() || !appKey?.trim())) {
+    throw new DirectoryConnectionError('DIRECTORY_CONNECTION_SCOPE_REQUIRED', 409)
+  }
   let operationStarted = false
   let operationCompleted = false
   return transaction(async (client) => {
@@ -128,10 +136,19 @@ export async function withDingTalkConnectionOperation<T>(appKey: string | undefi
     if (integrationId) {
       // Recheck the source after acquiring its freeze lock. Hold the row until the send finishes
       // so an ordinary credential edit cannot move the source to another app mid-delivery.
-      const source = await client.query(
-        `SELECT id FROM directory_integrations WHERE id = $2::uuid AND provider = 'dingtalk'
+      // Strict mode holds the organization and its enterprise binding too, the connection first: the
+      // order in which the commands on a directory source lock them.
+      const source = strict
+        ? await client.query(
+          `SELECT i.id FROM directory_integrations i
+            ${DINGTALK_LIVE_SOURCE_JOIN}
+            WHERE i.id = $2::uuid AND i.provider = 'dingtalk' AND i.org_id = $3 AND i.status = 'active'
+              AND i.config->>'appKey' = $1 FOR SHARE OF i, s, o`, [appKey, integrationId, orgId],
+        )
+        : await client.query(
+          `SELECT id FROM directory_integrations WHERE id = $2::uuid AND provider = 'dingtalk'
             AND config->>'appKey' = $1 FOR SHARE`, [appKey, integrationId],
-      )
+        )
       if (!source.rows.length) throw new DirectoryConnectionError('DIRECTORY_CONNECTION_SCOPE_REQUIRED', 409)
     }
     operationStarted = true

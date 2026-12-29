@@ -23,6 +23,7 @@
  * helpers ahead of need).
  */
 import { randomUUID } from 'crypto'
+import { activeMemberInOrgSql } from '../../org/org-membership'
 
 export const DINGTALK_APPROVAL_CARD_DELIVERY_KINDS = ['work_notice_action_card', 'interactive_card'] as const
 export type DingTalkApprovalCardDeliveryKind = (typeof DINGTALK_APPROVAL_CARD_DELIVERY_KINDS)[number]
@@ -137,6 +138,23 @@ export async function findDingTalkApprovalCardDeliveryById(
     [id],
   )
   return (result.rows[0] as DingTalkApprovalCardDeliveryRow | undefined) ?? null
+}
+
+/** A terminal update addresses the original interactive card, even when the decision came from the web. */
+export async function readDingTalkApprovalCardDeliveryOrg(
+  query: QueryFn,
+  deliveryId: string,
+  integrationId: string,
+): Promise<string | null> {
+  const result = await query(
+    `SELECT i.org_id FROM dingtalk_approval_card_deliveries d
+       JOIN approval_instances i ON i.id = d.instance_id
+      WHERE d.id = $1 AND d.integration_id = $2 AND d.delivery_kind = 'interactive_card'
+        AND ${activeMemberInOrgSql('d.recipient_user_id', 'i.org_id')}`,
+    [deliveryId, integrationId],
+  )
+  const row = result.rows[0] as { org_id: string | null } | undefined
+  return row?.org_id ?? null
 }
 
 /**

@@ -8,6 +8,7 @@ export interface NotificationAdapter {
 }
 
 export interface AdapterPrepareContext {
+  readonly orgId?: string
   readonly connectionId: string
   readonly target: ResolvedTarget
   readonly reverify: () => Promise<ResolveResult>

@@ -518,15 +518,15 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
   // The work-notification routes may name no integration and then use "the preferred one". Strict mode: a named one must
   // be the acting organization's, and none named means the acting organization's preferred one (404 when it has none).
   // Compatibility mode passes the request's own value through untouched. Null when it answered.
-  async function workNotificationIntegration(req: Request, res: Response, named: unknown, preferWhenNone: boolean): Promise<{ id: unknown } | null> {
+  async function workNotificationIntegration(req: Request, res: Response, named: unknown, preferWhenNone: boolean): Promise<{ id: unknown; orgId?: string } | null> {
     const acting = requireDirectoryActingOrg(req, res, options)
     if (!acting) return null
     if (!acting.strict) return { id: named }
     const id = serviceIdOf(named)
-    if (id) return await owned(req, res, 'integration', id, INTEGRATION_NOT_FOUND) ? { id } : null
-    if (!preferWhenNone) return { id: named }
+    if (id) return await owned(req, res, 'integration', id, INTEGRATION_NOT_FOUND) ? { id, orgId: acting.orgId } : null
+    if (!preferWhenNone) return { id: named, orgId: acting.orgId }
     const preferred = await actingOrgPreferredDingTalkIntegration(acting.orgId, (sql, params) => query(sql, params))
-    if (preferred) return { id: preferred }
+    if (preferred) return { id: preferred, orgId: acting.orgId }
     jsonError(res, 404, INTEGRATION_NOT_FOUND.code, INTEGRATION_NOT_FOUND.message)
     return null
   }
@@ -572,14 +572,16 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
 
     try {
       const integrationId = scoped.id as string | undefined
-      const status = await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId)
+      const status = scoped.orgId
+        ? await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId, scoped.orgId)
+        : await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId)
       jsonOk(res, { status })
     } catch (error) {
       sendDirectoryFailure(res, error, 'DINGTALK_WORK_NOTIFICATION_STATUS_FAILED', 'Failed to load DingTalk work notification status')
     }
   })
 
-  // PRE-SWITCH check, unchanged: the service builds the tuple env-first per field (and lets the request
+  // In compatibility mode the service builds the tuple env-first per field (and lets the request
   // override the Agent ID), which is not the integration-scoped resolution. Its result says so
   // (`credentialResolution: 'pre_switch_env_first'`, `integrationScopedEvidence: false`); the check for
   // that resolution is POST /dingtalk/work-notification/verify below.
@@ -591,7 +593,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
     if (!scoped) return
 
     try {
-      const body = scoped.id === (req.body as Record<string, unknown> | undefined)?.integrationId ? req.body : { ...req.body, integrationId: scoped.id }
+      const body = scoped.orgId ? { ...req.body, integrationId: scoped.id, orgId: scoped.orgId } : req.body
       const result = await testDingTalkWorkNotificationAgentId(body as never)
       jsonOk(res, { result })
     } catch (error) {
@@ -617,7 +619,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
     }
   })
 
-  // PRE-SWITCH check before the save, unchanged (same env-first rule as /test; see the note there).
+  // The same credential selection as /test applies before the save.
   router.put('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -626,7 +628,8 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
     if (!scoped) return
 
     try {
-      const result = await saveDingTalkWorkNotificationAgentId(req.body as never)
+      const body = scoped.orgId ? { ...req.body, integrationId: scoped.id, orgId: scoped.orgId } : req.body
+      const result = await saveDingTalkWorkNotificationAgentId(body as never)
       await auditLog({
         actorId: adminUserId,
         actorType: 'user',
@@ -686,11 +689,13 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
       jsonError(res, 400, ID_PARAM_INVALID.integrationId.code, ID_PARAM_INVALID.integrationId.message)
       return
     }
-    if (!await owned(req, res, 'integration', integrationId, INTEGRATION_NOT_FOUND)) return
+    const scoped = await workNotificationIntegration(req, res, integrationId, false)
+    if (!scoped) return
 
     try {
       const result = await verifyDingTalkWorkNotificationIntegration({
         integrationId,
+        ...(scoped.orgId ? { orgId: scoped.orgId } : {}),
         level: body.level,
         recipientUserId: body.recipientUserId,
       })

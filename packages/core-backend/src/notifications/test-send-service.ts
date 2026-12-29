@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { resolveNotificationAdapter, type NotificationAdapter } from './adapters/notification-adapter'
 import { classifyNotificationTestSendOutcome } from './delivery-outcome'
 import { NotificationHttpError } from './notification-errors'
@@ -147,6 +148,7 @@ export function createNotificationTestSendService(deps: NotificationTestSendDeps
       let prepared
       try {
         prepared = await adapter.prepare({
+          ...(isMultiOrgStrict() ? { orgId: input.orgId } : {}),
           connectionId: target.connectionId,
           target,
           budgetMs: deps.prepareBudgetMs,

@@ -1,3 +1,7 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { activeMemberInOrgSql } from '../org/org-membership'
+import { dingTalkConnectionOfOrgJoin } from './dingtalk-person-recipient-status'
+
 export interface DingTalkPersonDelivery {
   id: string
   localUserId: string
@@ -106,18 +110,28 @@ function mapDeliveryRow(row: DeliveryRow): DingTalkPersonDelivery {
   }
 }
 
+/**
+ * Strict mode confines the list to `sessionOrgId`, the verified organization of the reader: no delivery of another
+ * organization, a link only where the sender finds it, and a recipient who never was a member reads like an id that
+ * belongs to nobody. The address is looked up now, so a member who left keeps the name only. Without that organization
+ * the list is empty.
+ */
 export async function listAutomationDingTalkPersonDeliveries(
   queryFn: QueryFn,
   ruleId: string,
   limit = 50,
-  options: { status?: DingTalkPersonDeliveryStatusFilter } = {},
+  options: { status?: DingTalkPersonDeliveryStatusFilter; sessionOrgId?: string } = {},
 ): Promise<DingTalkPersonDelivery[]> {
+  const strict = isMultiOrgStrict()
+  if (strict && !options.sessionOrgId) return []
   const normalizedLimit = Math.min(Math.max(limit, 1), 200)
   // Review round 2: the run log's 「查看钉钉个人消息投递记录」 opens on skipped rows — filtered HERE, before the
   // LIMIT, so skipped rows older than the latest page are not lost. Same normalisation as mapDeliveryRow.
   const status = options.status && (DINGTALK_PERSON_DELIVERY_STATUS_FILTERS as readonly string[]).includes(options.status)
     ? options.status
     : undefined
+  const params: unknown[] = status ? [ruleId, normalizedLimit, status] : [ruleId, normalizedLimit]
+  const org = strict ? `$${params.push(options.sessionOrgId)}` : ''
   const result = await queryFn(
     `SELECT d.id,
             d.local_user_id,
@@ -136,21 +150,22 @@ export async function listAutomationDingTalkPersonDeliveries(
             d.created_at,
             d.delivered_at,
             u.name AS local_user_name,
-            u.email AS local_user_email,
+            ${strict ? `CASE WHEN ${activeMemberInOrgSql('u.id', org)} THEN u.email END` : 'u.email'} AS local_user_email,
             u.is_active AS local_user_is_active,
             (u.id IS NOT NULL) AS local_user_exists,
             EXISTS (
               SELECT 1
                 FROM directory_account_links l
-                JOIN directory_accounts a ON a.id = l.directory_account_id
+                JOIN directory_accounts a ON a.id = l.directory_account_id${strict ? dingTalkConnectionOfOrgJoin(org) : ''}
                WHERE l.local_user_id = u.id
                  AND l.link_status = 'linked'
                  AND a.provider = 'dingtalk'
                  AND a.is_active = TRUE
             ) AS local_user_dingtalk_linked
        FROM dingtalk_person_deliveries d
-       LEFT JOIN users u ON u.id = d.local_user_id
-      WHERE d.automation_rule_id = $1${status ? `
+       LEFT JOIN users u ON u.id = d.local_user_id${strict ? `
+             AND EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = u.id AND m.org_id = ${org})` : ''}
+      WHERE d.automation_rule_id = $1${strict ? ` AND COALESCE(d.org_id, ${org}) = ${org}` : ''}${status ? `
         AND (CASE
                WHEN d.status IN ('success', 'failed', 'skipped', 'outcome_unknown') THEN d.status
                WHEN d.success THEN 'success'
@@ -158,7 +173,7 @@ export async function listAutomationDingTalkPersonDeliveries(
              END) = $3` : ''}
       ORDER BY d.created_at DESC
       LIMIT $2`,
-    status ? [ruleId, normalizedLimit, status] : [ruleId, normalizedLimit],
+    params,
   )
 
   return (result.rows as DeliveryRow[]).map(mapDeliveryRow)

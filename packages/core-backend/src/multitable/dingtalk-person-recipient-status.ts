@@ -18,13 +18,25 @@
  * so the sender can notify with the right corp's credentials).
  */
 
+import { dingTalkAccountSourceJoin } from '../integrations/dingtalk/runtime-policy'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { activeMemberInOrgSql } from '../org/org-membership'
+
 export type DingTalkPersonRecipientStatusQueryFn = (
   sql: string,
   params?: unknown[],
 ) => Promise<{ rows: unknown[] }>
 
-/** $1 = text[] of local user ids. Byte-identical to what the sender ran before it was shared. */
-export const DINGTALK_PERSON_RECIPIENT_STATUS_SQL = `SELECT u.id AS local_user_id,
+/** Strict mode: the live connection of the organization that a linked account `a` is written to through. */
+export function dingTalkConnectionOfOrgJoin(orgParameter: string): string {
+  return `
+             JOIN directory_integrations i ON i.id = a.integration_id
+              AND i.provider = 'dingtalk' AND i.status = 'active' AND i.org_id = ${orgParameter}${dingTalkAccountSourceJoin()}`
+}
+
+function recipientSql(scoped: boolean): string {
+  const integration = scoped ? dingTalkConnectionOfOrgJoin('$2') : ''
+  return `SELECT u.id AS local_user_id,
               u.is_active AS local_user_active,
               linked.external_user_id AS dingtalk_user_id,
               linked.integration_id AS integration_id
@@ -32,7 +44,7 @@ export const DINGTALK_PERSON_RECIPIENT_STATUS_SQL = `SELECT u.id AS local_user_i
          LEFT JOIN LATERAL (
            SELECT a.external_user_id, a.integration_id::text AS integration_id
              FROM directory_account_links l
-             JOIN directory_accounts a ON a.id = l.directory_account_id
+             JOIN directory_accounts a ON a.id = l.directory_account_id${integration}
             WHERE l.local_user_id = u.id
               AND l.link_status = 'linked'
               AND a.provider = 'dingtalk'
@@ -40,7 +52,20 @@ export const DINGTALK_PERSON_RECIPIENT_STATUS_SQL = `SELECT u.id AS local_user_i
             ORDER BY a.updated_at DESC
             LIMIT 1
          ) linked ON TRUE
-        WHERE u.id = ANY($1::text[])`
+        WHERE u.id = ANY($1::text[])${scoped ? ' AND ' + activeMemberInOrgSql('u.id', '$2') : ''}`
+}
+
+export const DINGTALK_PERSON_RECIPIENT_STATUS_SQL = recipientSql(false)
+
+/** Filter before ordering the linked accounts. The most recent link can belong to a previous organization. */
+export function readDingTalkRecipientsInOrg(
+  query: DingTalkPersonRecipientStatusQueryFn,
+  userIds: string[],
+  orgId: string | null | undefined,
+): Promise<{ rows: unknown[] }> {
+  if (!orgId) return Promise.resolve({ rows: [] })
+  return query(recipientSql(true), [userIds, orgId])
+}
 
 /** Most ids one preflight request may ask about (a rule's typed recipient list, not a directory scan). */
 export const DINGTALK_PERSON_RECIPIENT_STATUS_MAX_IDS = 200
@@ -128,9 +153,13 @@ export function resolveDingTalkPersonRecipientRows(rows: unknown[]): DingTalkPer
 export async function readDingTalkPersonRecipientStatuses(
   queryFn: DingTalkPersonRecipientStatusQueryFn,
   userIds: string[],
+  access: OrgBoundAccess = {},
 ): Promise<DingTalkPersonRecipientStatus[]> {
   if (userIds.length === 0) return []
-  const result = await queryFn(DINGTALK_PERSON_RECIPIENT_STATUS_SQL, [userIds])
+  const orgId = fenceOrgOf(access)
+  const result = orgId === undefined
+    ? await queryFn(DINGTALK_PERSON_RECIPIENT_STATUS_SQL, [userIds])
+    : await readDingTalkRecipientsInOrg(queryFn, userIds, orgId)
   const resolution = resolveDingTalkPersonRecipientRows(result.rows)
   return userIds.map((userId) => ({
     userId,

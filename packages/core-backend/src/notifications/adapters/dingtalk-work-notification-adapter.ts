@@ -5,6 +5,7 @@ import {
 } from '../../integrations/dingtalk/client'
 import { DingTalkMessageConfigError } from '../../integrations/dingtalk/config-validation-error'
 import { readDingTalkIntegrationScopedMessageTuple } from '../../integrations/dingtalk/work-notification-settings'
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
 import {
   isAllowedTaskDingTalkBaseUrl,
   TASK_DELIVERY_PREPARE_BUDGET_MS,
@@ -87,8 +88,8 @@ export class DingTalkWorkNotificationAdapter implements NotificationAdapter {
     this.sendWorkNotification = options.sendWorkNotification ?? sendDingTalkWorkNotification
   }
 
-  private async config(connectionId: string): Promise<Config> {
-    const { config } = await this.readTuple(connectionId)
+  private async config(connectionId: string, orgId?: string): Promise<Config> {
+    const { config } = orgId ? await this.readTuple(connectionId, undefined, orgId) : await this.readTuple(connectionId)
     return { ...config, baseUrl: this.normalizeBaseUrl(config.baseUrl) }
   }
 
@@ -112,13 +113,15 @@ export class DingTalkWorkNotificationAdapter implements NotificationAdapter {
   async prepare(context: AdapterPrepareContext): Promise<AdapterPrepared> {
     const startedAt = Date.now()
     const target = { ...context.target }
-    if (!context.connectionId.trim() || target.connectionId !== context.connectionId
+    const strict = isMultiOrgStrict()
+    const orgId = strict ? context.orgId : undefined
+    if ((strict && !orgId?.trim()) || !context.connectionId.trim() || target.connectionId !== context.connectionId
       || target.provider !== this.provider || target.transport !== this.transport) {
       return { ok: false, retryable: false, skip: true, code: 'routed_target_capability_unavailable' }
     }
     let config: Config
     try {
-      config = await this.config(context.connectionId)
+      config = await this.config(context.connectionId, orgId)
     } catch (error) {
       return unavailable(error)
     }
@@ -138,7 +141,7 @@ export class DingTalkWorkNotificationAdapter implements NotificationAdapter {
     }
     try {
       const currentTarget = await context.reverify()
-      const currentConfig = await this.config(context.connectionId)
+      const currentConfig = await this.config(context.connectionId, orgId)
       if (!currentTarget.ok || !sameTarget(target, currentTarget.target) || !sameConfig(config, currentConfig)) {
         return { ok: false, retryable: true, code: 'routed_destination_changed' }
       }

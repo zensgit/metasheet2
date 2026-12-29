@@ -10,6 +10,8 @@ import {
   type DingTalkWorkNotificationResult,
 } from '../integrations/dingtalk/client'
 import { normalizeDingTalkWorkNotificationAgentId } from '../integrations/dingtalk/work-notification-settings'
+import { dingTalkAccountSourceJoin } from '../integrations/dingtalk/runtime-policy'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { decryptStoredSecretValue } from '../security/encrypted-secrets'
 
 export type ElearningNotificationKind =
@@ -163,7 +165,7 @@ async function lookupDestination(
          ON integration.id = account.integration_id
         AND integration.org_id = membership.org_id
         AND integration.provider = 'dingtalk'
-        AND integration.status = 'active'
+        AND integration.status = 'active'${dingTalkAccountSourceJoin('account', 'integration')}
       WHERE membership.org_id = $1
         AND membership.user_id = $2
         AND membership.is_active = TRUE
@@ -191,6 +193,10 @@ async function lookupDestination(
   }
   if (!integrationId || !dingtalkUserId || !messageConfig) {
     return { outcome: 'failed', code: 'DINGTALK_CONFIG_UNAVAILABLE' }
+  }
+  if (isMultiOrgStrict()) {
+    messageConfig.orgId = orgId
+    messageConfig.integrationId = integrationId
   }
   return {
     outcome: 'ready',

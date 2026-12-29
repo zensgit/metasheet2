@@ -33,6 +33,7 @@
  * secret in it.
  */
 import { randomBytes } from 'node:crypto'
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
 import { createLogger } from '../../core/logger'
 import { classifyDirectoryFailureText } from '../../directory/directory-failure-text'
 import {
@@ -64,6 +65,7 @@ export type DingTalkWorkNotificationVerifyLevel = (typeof DINGTALK_WORK_NOTIFICA
 export type DingTalkWorkNotificationVerifyReachedLevel = 'none' | DingTalkWorkNotificationVerifyLevel
 
 export type DingTalkWorkNotificationVerifyInput = {
+  orgId?: string
   /**
    * Required and explicit. A blank id is refused here, before any read (the shared reader would otherwise
    * fall back to the store's preferred row for an empty id); the route additionally requires UUID shape.
@@ -307,9 +309,16 @@ export async function verifyDingTalkWorkNotificationIntegration(
   // ── level config ──────────────────────────────────────────────────────────────────────────────────────
   let tuple: DingTalkIntegrationScopedMessageTuple
   try {
-    tuple = internal.client
-      ? await readDingTalkIntegrationScopedMessageTuple(integrationId, internal.client)
-      : await readDingTalkIntegrationScopedMessageTuple(integrationId)
+    if (isMultiOrgStrict()) {
+      if (!input.orgId?.trim()) {
+        throw new DingTalkMessageConfigError('integration_not_found', 'DingTalk work notifications are not configured for this organization')
+      }
+      tuple = await readDingTalkIntegrationScopedMessageTuple(integrationId, internal.client, input.orgId)
+    } else {
+      tuple = internal.client
+        ? await readDingTalkIntegrationScopedMessageTuple(integrationId, internal.client)
+        : await readDingTalkIntegrationScopedMessageTuple(integrationId)
+    }
   } catch (error) {
     // Only the resolver's typed verdicts are a report; a decryption or driver failure is the route's 400.
     if (!(error instanceof DingTalkMessageConfigError)) throw error

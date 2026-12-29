@@ -20,6 +20,7 @@ import type {
   NotificationPreferences
 } from '../types/plugin'
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { BackoffStrategy } from '../utils/BackoffStrategy'
 import { maskDingTalkWebhookUrl } from '../integrations/dingtalk/runtime-policy'
 import {
@@ -466,6 +467,11 @@ export class DingTalkNotificationChannel implements NotificationChannel {
 
   async sender(notification: Notification, recipients: NotificationRecipient[]): Promise<NotificationResult> {
     const id = `dingtalk_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`
+
+    // A caller-provided robot URL has no verified organization, including on a delayed send.
+    if (isMultiOrgStrict()) {
+      return { id, status: 'cancelled', metadata: { channel: 'dingtalk', reason: NOTIFICATION_RECIPIENTS_NOT_BOUND_REASON } }
+    }
 
     try {
       const robotRecipients = recipients.filter((recipient) => recipient.type === 'webhook' || recipient.type === 'group')

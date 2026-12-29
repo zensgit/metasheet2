@@ -1,4 +1,5 @@
 import { query } from '../../db/pg'
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
 import { decryptStoredSecretValue, normalizeStoredSecretValue } from '../../security/encrypted-secrets'
 import {
   fetchDingTalkAppAccessToken,
@@ -9,6 +10,7 @@ import {
 } from './client'
 import { DingTalkConfigValidationError, DingTalkMessageConfigError } from './config-validation-error'
 import { isDingTalkIntegrationScopedCredentialsEnabled } from './integration-scoped-credentials-flag'
+import { DINGTALK_LIVE_SOURCE_JOIN } from './runtime-policy'
 
 const DEFAULT_PROVIDER = 'dingtalk'
 const AGENT_ID_CONFIG_KEY = 'workNotificationAgentId'
@@ -37,6 +39,7 @@ export type DingTalkWorkNotificationRuntimeStatusWithStore =
   }
 
 export type DingTalkWorkNotificationAgentIdTestInput = {
+  orgId?: string
   integrationId?: string
   agentId?: string
   recipientUserId?: string
@@ -64,8 +67,11 @@ export type DingTalkWorkNotificationAgentIdTestResult = {
    * appSecret / baseUrl env-then-stored, the Agent ID from the request or the row), which is not the rule the
    * integration-scoped send path applies. A passing test is therefore no evidence about that path — see
    * `integrationScopedEvidence` and work-notification-verify.ts.
+   *
+   * `integration` in strict multi-organization mode: the row of the organization's integration and no
+   * environment value. The Agent ID still comes from the request or the row, so it proves no more.
    */
-  credentialResolution: 'pre_switch_env_first'
+  credentialResolution: 'pre_switch_env_first' | 'integration'
   /** Always false here: this result never proves what the integration-scoped resolution would send with. */
   integrationScopedEvidence: false
 }
@@ -152,10 +158,24 @@ export interface DingTalkMessageTupleClient {
 async function loadStoredWorkNotificationConfig(
   integrationId?: string,
   client?: DingTalkMessageTupleClient,
+  orgId?: string,
 ): Promise<StoredWorkNotificationConfig | null> {
   const reader = client ?? { query }
   const normalizedIntegrationId = normalizeText(integrationId)
-  const result = normalizedIntegrationId
+  const strict = isMultiOrgStrict()
+  // Fingerprint reads may name just a connection. Without either anchor there is no preferred row.
+  if (strict && !normalizedIntegrationId && !orgId?.trim()) return null
+  const result = strict
+    ? await reader.query(
+      `SELECT i.id, i.name, i.status, i.corp_id, i.org_id, i.config, i.updated_at
+       FROM directory_integrations i
+       ${DINGTALK_LIVE_SOURCE_JOIN}
+       WHERE i.provider = 'dingtalk' AND i.status = 'active'
+         AND ($1::uuid IS NULL OR i.id = $1) AND ($2::text IS NULL OR i.org_id = $2)
+       ORDER BY i.updated_at DESC, i.id LIMIT 1`,
+      [normalizedIntegrationId || null, orgId ?? null],
+    )
+    : normalizedIntegrationId
     ? await reader.query(
       `SELECT id, name, status, corp_id, org_id, config, updated_at
        FROM directory_integrations
@@ -367,18 +387,26 @@ export function resolveDingTalkMessageTuple(
  * The id must be non-blank: for a blank id the row loader falls back to the store's preferred row (the
  * pre-switch behaviour it shares), so both callers refuse a blank id before calling this — the send path
  * only calls it for a non-empty normalised id, the verification throws a typed error first.
+ *
+ * Strict multi-organization mode: the row's own values and nothing from the environment. With an organization
+ * the row must be an active connection of it, and a blank id then means its preferred one.
  */
 export async function readDingTalkIntegrationScopedMessageTuple(
   integrationId: string,
   client?: DingTalkMessageTupleClient,
+  orgId?: string,
 ): Promise<DingTalkIntegrationScopedMessageTuple> {
   const env = readDingTalkMessageEnvSnapshot()
-  const stored = await loadStoredWorkNotificationConfig(integrationId, client)
+  const strict = isMultiOrgStrict()
+  const stored = await loadStoredWorkNotificationConfig(integrationId, client, orgId)
+  if (strict && !stored) {
+    throw new DingTalkMessageConfigError('integration_not_found', 'DingTalk work notifications are not configured for this organization')
+  }
   // Throws integration_not_found on a missing row, so `stored` is non-null past this line.
-  const resolution = resolveDingTalkMessageTuple(env, stored, integrationId)
+  const resolution = resolveDingTalkMessageTuple(strict ? { appKey: '', appSecret: '', agentId: '' } : env, stored, integrationId)
   return {
     ...resolution,
-    config: { ...resolution.config, integrationId: stored.integrationId },
+    config: { ...resolution.config, integrationId: stored.integrationId, ...(strict && orgId ? { orgId } : {}) },
     sourceScope: stored.sourceScope,
     integration: {
       id: stored.integrationId,
@@ -401,20 +429,30 @@ export async function readDingTalkIntegrationScopedMessageTuple(
  * callers pass nothing and get the default.
  */
 export type DingTalkMessageConfigRuntimeDeps = {
-  readScoped: (integrationId: string) => Promise<DingTalkIntegrationScopedMessageTuple>
+  orgId?: string
+  readScoped?: (integrationId: string) => Promise<DingTalkIntegrationScopedMessageTuple>
 }
 
 export async function readDingTalkMessageConfigFromRuntime(
   integrationId?: string,
   deps: DingTalkMessageConfigRuntimeDeps = { readScoped: readDingTalkIntegrationScopedMessageTuple },
 ): Promise<DingTalkMessageConfig> {
+  if (isMultiOrgStrict()) {
+    if (!deps.orgId?.trim()) {
+      throw new DingTalkMessageConfigError('integration_not_found', 'DingTalk work notifications are not configured for this organization')
+    }
+    return (await readDingTalkIntegrationScopedMessageTuple(normalizeText(integrationId), undefined, deps.orgId)).config
+  }
   // Switch ON and an integration named: anchor the tuple to that integration (always reads the row).
   // Switch ON, no integration named: the pre-switch path below, after checking the shape of the env
   // Agent ID (on that path a non-empty env Agent ID is always the one sent).
   // Switch OFF: the pre-switch path below, unchanged.
   if (isDingTalkIntegrationScopedCredentialsEnabled()) {
     const scopedIntegrationId = normalizeText(integrationId)
-    if (scopedIntegrationId) return (await deps.readScoped(scopedIntegrationId)).config
+    if (scopedIntegrationId) {
+      if (deps.readScoped) return (await deps.readScoped(scopedIntegrationId)).config
+      return (await readDingTalkIntegrationScopedMessageTuple(scopedIntegrationId)).config
+    }
     checkEnvAgentIdShape(readStringEnv('DINGTALK_AGENT_ID', 'DINGTALK_NOTIFY_AGENT_ID'))
   }
 
@@ -454,12 +492,14 @@ export async function readDingTalkMessageConfigFromRuntime(
 
 export async function getDingTalkWorkNotificationRuntimeStatusFromStore(
   integrationId?: string,
+  orgId?: string,
 ): Promise<DingTalkWorkNotificationRuntimeStatusWithStore> {
-  const stored = await loadStoredWorkNotificationConfig(integrationId)
-  const appKeyEnv = readEnvStatus(['DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'] as const)
-  const appSecretEnv = readEnvStatus(['DINGTALK_APP_SECRET', 'DINGTALK_CLIENT_SECRET'] as const)
-  const agentIdEnv = readEnvStatus(['DINGTALK_AGENT_ID', 'DINGTALK_NOTIFY_AGENT_ID'] as const)
-  const baseUrlEnv = readEnvStatus(['DINGTALK_BASE_URL'] as const)
+  const strict = isMultiOrgStrict()
+  const stored = strict && !orgId?.trim() ? null : await loadStoredWorkNotificationConfig(integrationId, undefined, orgId)
+  const appKeyEnv = readEnvStatus(strict ? [] : ['DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID'])
+  const appSecretEnv = readEnvStatus(strict ? [] : ['DINGTALK_APP_SECRET', 'DINGTALK_CLIENT_SECRET'])
+  const agentIdEnv = readEnvStatus(strict ? [] : ['DINGTALK_AGENT_ID', 'DINGTALK_NOTIFY_AGENT_ID'])
+  const baseUrlEnv = readEnvStatus(strict ? [] : ['DINGTALK_BASE_URL'])
 
   const appKey = buildSelectedKeyStatus(
     appKeyEnv,
@@ -546,7 +586,8 @@ function buildTestContent(input: DingTalkWorkNotificationAgentIdTestInput): stri
 export async function testDingTalkWorkNotificationAgentId(
   input: DingTalkWorkNotificationAgentIdTestInput,
 ): Promise<DingTalkWorkNotificationAgentIdTestResult> {
-  const stored = await loadStoredWorkNotificationConfig(input.integrationId)
+  const strict = isMultiOrgStrict()
+  const stored = strict && !input.orgId?.trim() ? null : await loadStoredWorkNotificationConfig(input.integrationId, undefined, input.orgId)
   if (!stored) throw new DingTalkConfigValidationError('DingTalk directory integration not found')
 
   const suppliedAgentId = normalizeText(input.agentId)
@@ -555,10 +596,11 @@ export async function testDingTalkWorkNotificationAgentId(
     : normalizeDingTalkWorkNotificationAgentId(stored.agentId)
   const config: DingTalkMessageConfig = {
     integrationId: stored.integrationId,
-    appKey: readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID') || stored.appKey,
-    appSecret: readStringEnv('DINGTALK_APP_SECRET', 'DINGTALK_CLIENT_SECRET') || stored.appSecret,
+    ...(strict ? { orgId: input.orgId } : {}),
+    appKey: strict ? stored.appKey : readStringEnv('DINGTALK_APP_KEY', 'DINGTALK_CLIENT_ID') || stored.appKey,
+    appSecret: strict ? stored.appSecret : readStringEnv('DINGTALK_APP_SECRET', 'DINGTALK_CLIENT_SECRET') || stored.appSecret,
     agentId,
-    baseUrl: readStringEnv('DINGTALK_BASE_URL') || stored.baseUrl,
+    baseUrl: strict ? stored.baseUrl : readStringEnv('DINGTALK_BASE_URL') || stored.baseUrl,
   }
 
   if (!config.appKey) throw new DingTalkConfigValidationError('DingTalk appKey is required')
@@ -594,7 +636,7 @@ export async function testDingTalkWorkNotificationAgentId(
     },
     accessTokenVerified: true,
     notificationSent: Boolean(notificationResult),
-    credentialResolution: 'pre_switch_env_first',
+    credentialResolution: strict ? 'integration' : 'pre_switch_env_first',
     integrationScopedEvidence: false,
     ...(notificationResult
       ? {
@@ -640,7 +682,7 @@ export async function saveDingTalkWorkNotificationAgentId(
     [integrationId, normalizeStoredSecretValue(agentId), DEFAULT_PROVIDER],
   )
 
-  const status = await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId)
+  const status = await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId, input.orgId)
   return {
     ...testResult,
     saved: true,

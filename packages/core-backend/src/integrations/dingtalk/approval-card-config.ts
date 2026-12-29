@@ -23,6 +23,8 @@ import { randomBytes } from 'crypto'
 import { query } from '../../db/pg'
 import { decryptStoredSecretValue, normalizeStoredSecretValue } from '../../security/encrypted-secrets'
 import { DingTalkConfigValidationError } from './config-validation-error'
+import { readDingTalkApprovalCardDeliveryOrg } from './approval-card-deliveries'
+import { readDingTalkMessageConfigFromRuntime } from './work-notification-settings'
 
 const DEFAULT_PROVIDER = 'dingtalk'
 export const APPROVAL_CARD_LINK_SECRET_CONFIG_KEY = 'approvalCardLinkSecret'
@@ -31,6 +33,11 @@ export const APPROVAL_CARD_PUBLIC_APP_URL_CONFIG_KEY = 'approvalCardPublicAppUrl
 type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
 
 type JsonRecord = Record<string, unknown>
+
+export async function resolveApprovalCardUpdateConfig(deliveryId: string, integrationId: string) {
+  const orgId = await readDingTalkApprovalCardDeliveryOrg(query, deliveryId, integrationId)
+  return orgId ? readDingTalkMessageConfigFromRuntime(integrationId, { orgId }) : null
+}
 
 function normalizeText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
