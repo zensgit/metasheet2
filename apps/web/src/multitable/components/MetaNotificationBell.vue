@@ -90,7 +90,7 @@ const l = (key: MetaRecordLabelKey) => recordLabel(key, isZh.value)
 const { notifications, unreadCount, loading, error, hasUnread, eventLabel, loadInbox, refreshUnreadCount, markRead, markAllRead, markingAllRead } =
   useNotificationInbox(props.apiClient, canUseInbox)
 
-// 催办站内通知点了跳审批详情；没有路由（如独立挂载）时只标已读。
+// 审批和合并多行消息使用站内链接。没有路由（如独立挂载）时只标已读。
 const router = inject(routerKey, null)
 
 const alignLeft = ref(false)
@@ -216,9 +216,8 @@ async function onItemClick(n: MetaRecordSubscriptionNotification, event: MouseEv
   if (n.sheetId && n.sheetId.trim() && n.recordId && n.recordId.trim()) {
     emit('navigate', { sheetId: n.sheetId, recordId: n.recordId })
   } else {
-    // 催办站内通知（不挂表、不挂记录，正文末行是审批详情路径）：跳到审批详情。
-    const approvalLink = parseApprovalNotificationLink(n)
-    if (approvalLink && router) void router.push(approvalLink.path).catch(() => undefined)
+    const link = parseApprovalNotificationLink(n)
+    if (link && router) void router.push(link.path).catch(() => undefined)
   }
   open.value = false
 }

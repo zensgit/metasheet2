@@ -401,6 +401,7 @@
         <MetaBatchRowsBanner
           v-if="batchRows !== undefined && !showDashboardView && !assistantFollowUpActive"
           :is-zh="isZh" :refused="batchRowsRefused" :total="grid.batchRowsTotal?.value ?? null"
+          :partial="grid.batchRowsPartial?.value"
           :shown="grid.loading.value || viewLoadError ? null : grid.page.value.total"
           @show-all="onShowWholeTable"
         />

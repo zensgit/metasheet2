@@ -15,6 +15,8 @@ import type { MetaRecordSubscriptionNotification } from '../src/multitable/types
 import { parseApprovalNotificationLink } from '../src/multitable/utils/approval-notification-link'
 
 const REMIND_TEXT = '【催办】发起人甲 提醒你处理审批「采购申请」（编号 AP-0001）'
+const MERGED_TEXT = '采购：有 2 行待处理'
+const MERGED_PATH = '/multitable/project%3Asheet/grid%201?batchRows=a.145f46c0-b547-45a2-9b42-386643d60d34'
 
 function remindRow(overrides: Partial<MetaRecordSubscriptionNotification> = {}): MetaRecordSubscriptionNotification {
   return {
@@ -61,6 +63,25 @@ async function openPanel(container: HTMLElement) {
 }
 
 describe('parseApprovalNotificationLink', () => {
+  it('accepts only an exact sheet-bound automation delivery as the final line', () => {
+    const merged = { sheetId: 'project:sheet', message: MERGED_TEXT + '\n' + MERGED_PATH }
+    expect(parseApprovalNotificationLink(remindRow(merged))).toEqual({ text: MERGED_TEXT, path: MERGED_PATH })
+    for (const invalid of [
+      { sheetId: '' }, { sheetId: 'another' }, { recordId: 'record' }, { eventType: 'record.updated' as const },
+      { message: MERGED_PATH }, { message: merged.message + '\n后续正文' },
+    ]) expect(parseApprovalNotificationLink(remindRow({ ...merged, ...invalid }))).toBeNull()
+    for (const path of [
+      MERGED_PATH + '&mode=edit', MERGED_PATH + '#fragment', MERGED_PATH + ' ', MERGED_PATH + '&batchRows=another',
+      MERGED_PATH.replace('a.', ''), MERGED_PATH.replace('a.', 'b.'), MERGED_PATH.replace('a.', 'a%2E'),
+      MERGED_PATH.replace('-45a2-', '-05a2-'), MERGED_PATH.replace('-9b42-', '-AB42-'),
+      'https://example.invalid' + MERGED_PATH, '/' + MERGED_PATH, MERGED_PATH.replace('project%3Asheet', '..'),
+      ...['.', '..', '%2E%2E', '%2F', '%5C', '%3F', '%23', '%252F', '%00', '%0A', '%', '%41', 'a/b'].map(
+        part => MERGED_PATH.replace('grid%201', part),
+      ),
+    ]) {
+      expect(parseApprovalNotificationLink(remindRow({ ...merged, message: MERGED_TEXT + '\n' + path })), path).toBeNull()
+    }
+  })
   it('rejects malformed batch routes, paths into the full sheet, and other notification types', () => {
     const path = '/multitable/sheet/batch?batchInstance=apv_1'
     for (const last of [
@@ -100,6 +121,21 @@ describe('parseApprovalNotificationLink', () => {
 describe('MetaNotificationBell — 催办站内通知', () => {
   let mounted: { container: HTMLElement; app: App } | null = null
   afterEach(() => { if (mounted) { mounted.app.unmount(); mounted.container.remove(); mounted = null } })
+
+  it('shows the merged text, marks it read and opens only this delivery', async () => {
+    const push = vi.fn(async () => undefined)
+    const onNavigate = vi.fn()
+    const item = remindRow({ id: 'merged', sheetId: 'project:sheet', message: MERGED_TEXT + '\n' + MERGED_PATH })
+    const m = mount([item], { router: { push }, onNavigate })
+    mounted = m
+    await openPanel(m.container)
+    expect(m.container.querySelector('[data-test="notification-message"]')?.textContent).toBe(MERGED_TEXT)
+    m.container.querySelector<HTMLElement>('[data-test="notification-item"]')!.click()
+    await flush()
+    expect(m.apiClient.markRecordSubscriptionNotificationsRead).toHaveBeenCalledWith(['merged'])
+    expect(push).toHaveBeenCalledWith(MERGED_PATH)
+    expect(onNavigate).not.toHaveBeenCalled()
+  })
 
   it('opens the exact batch from an assignment notice without entering the full sheet', async () => {
     const path = '/multitable/project%3Asheet/batch?batchInstance=apv_1'

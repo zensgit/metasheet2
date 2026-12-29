@@ -1343,6 +1343,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer src/multitable/automation-durable-dispatch-loop.ts processClaimedRow setInterval((function))',
   'timer src/multitable/automation-durable-dispatch-loop.ts startDurableDispatchLoop setInterval((function))',
   'timer src/multitable/automation-scheduler.ts AutomationScheduler.register setInterval((function))',
+  'timer src/multitable/automation-scheduler.ts AutomationScheduler.startBatchWorker setInterval(tick)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armLongInterval this.armRuleTimer(rule.id)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer this.armRuleTimer(ruleId)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',
