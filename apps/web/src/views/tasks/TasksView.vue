@@ -273,13 +273,15 @@
               >{{ detailCompleteNoop === 'not_assignee' ? t.completeNoopNotAssignee : t.completeNoopOwnPartDone }}</p>
             </template>
             <template v-if="detailResult.task.status === 'done' && detailResult.task.canReopen">
+              <CompleteConfirmation v-if="completeConfirm === detailResult.task" :task="detailResult.task" />
               <button
+                v-else
                 type="button"
                 data-testid="tasks-detail-reopen-button"
                 :disabled="detailActionPending || detailReopenSelfNoop"
                 :aria-describedby="detailReopenSelfNoop ? 'tasks-detail-reopen-reason' : undefined"
-                @click="$event.detail < 2 && onDetailReopen('self')"
-              >{{ t.reopen }}</button>
+                @click="$event.detail < 2 && requestCompletion(detailResult.task)"
+              >{{ completesForEveryone(detailResult.task) ? t.reopenWhole : t.reopen }}</button>
               <!-- Reopening for everyone reopens other assignees' finished parts too, so it asks
                    first: an inline two-step confirmation (no window.confirm), as the delete and
                    the remove-from-list controls do. Cancelling it sends nothing. -->
@@ -1125,9 +1127,9 @@
                     type="button"
                     data-testid="tasks-reopen-button"
                     :disabled="rowActionPending.has(task.id)"
-                    :aria-label="fmt.rowReopenNamed(task.title)"
-                    @click="$event.detail < 2 && onReopen(task.id)"
-                  >{{ t.reopen }}</button>
+                    :aria-label="completesForEveryone(task) ? `${t.reopenWhole} ${task.title}` : fmt.rowReopenNamed(task.title)"
+                    @click="$event.detail < 2 && requestCompletion(task)"
+                  >{{ completesForEveryone(task) ? t.reopenWhole : t.reopen }}</button>
                 </template>
               </template>
             </TaskPersonalGroups>
@@ -1173,9 +1175,9 @@
                       type="button"
                       data-testid="tasks-reopen-button"
                       :disabled="rowActionPending.has(task.id)"
-                      :aria-label="fmt.rowReopenNamed(task.title)"
-                      @click="$event.detail < 2 && onReopen(task.id)"
-                    >{{ t.reopen }}</button>
+                      :aria-label="completesForEveryone(task) ? `${t.reopenWhole} ${task.title}` : fmt.rowReopenNamed(task.title)"
+                      @click="$event.detail < 2 && requestCompletion(task)"
+                    >{{ completesForEveryone(task) ? t.reopenWhole : t.reopen }}</button>
                   </template>
                 </li>
               </template>
@@ -1996,7 +1998,7 @@ const deleteError = ref<string | null>(null)
  *  handled separately — 'ok' refreshes the list, 'org_missing' switches to the guidance block).
  *  'not_found' and 'error' share one generic message: neither is actionable differently by the
  *  viewer, unlike 'forbidden', which names the real cause. */
-const actionErrorKind = ref<'forbidden' | 'not_found' | 'error' | 'invalid_version' | 'changed' | null>(null)
+const actionErrorKind = ref<'forbidden' | 'not_found' | 'error' | 'invalid_version' | 'changed' | 'reopen_changed' | null>(null)
 
 const actionErrorMessage = computed(() => {
   if (actionErrorKind.value === 'forbidden') return t.value.actionForbidden
@@ -2004,6 +2006,7 @@ const actionErrorMessage = computed(() => {
   // on the form, so it takes the page banner, with its own copy.
   if (actionErrorKind.value === 'invalid_version') return t.value.codeInvalidVersion
   if (actionErrorKind.value === 'changed') return t.value.completeChanged
+  if (actionErrorKind.value === 'reopen_changed') return t.value.reopenChanged
   if (actionErrorKind.value) return t.value.actionFailed
   return null
 })
@@ -2758,16 +2761,17 @@ function holdRowFocus(id: string): () => Promise<void> {
   }
 }
 
-async function onComplete(id: string): Promise<void> {
+async function onComplete(id: string, wholeTaskConfirmed: boolean): Promise<void> {
   if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
   const reader = peopleIdentitySwitches
   const restoreFocus = holdRowFocus(id)
+  let unconfirmed = false
   rowActionPending.value = new Set(rowActionPending.value).add(id)
   try {
-    const result = await completeTask(id)
+    const result = await completeTask(id, { wholeTaskConfirmed })
     // Guard against the viewer having moved on WHILE the request was in flight — navigated to a
     // task's detail page, or switched to a different list view — mirroring the detail page's own
     // `taskId.value !== id` guard below. A late forbidden/error/org_missing must not paint its
@@ -2778,32 +2782,41 @@ async function onComplete(id: string): Promise<void> {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
-    if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
+    if ('unconfirmed' in result) {
+      unconfirmed = true
+      await loadList(loadedPages)
+    } else if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
   } finally {
     releaseRow(id, reader)
     await restoreFocus()
   }
+  if (unconfirmed) await askAboutRow(id, 'open', page)
 }
 
-async function onReopen(id: string): Promise<void> {
+async function onReopen(id: string, wholeTaskConfirmed: boolean): Promise<void> {
   if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
   const reader = peopleIdentitySwitches
   const restoreFocus = holdRowFocus(id)
+  let unconfirmed = false
   rowActionPending.value = new Set(rowActionPending.value).add(id)
   try {
-    const result = await reopenTask(id, 'self')
+    const result = await reopenTask(id, 'self', undefined, wholeTaskConfirmed)
     if (!peopleIdentityHolds() || page !== listPageToken) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
-    if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
+    if ('unconfirmed' in result) {
+      unconfirmed = true
+      await loadList(loadedPages)
+    } else if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
   } finally {
     releaseRow(id, reader)
     await restoreFocus()
   }
+  if (unconfirmed) await askAboutRow(id, 'done', page)
 }
 
 // True while a detail complete/reopen request is in flight — disables both detail action buttons
@@ -2841,21 +2854,51 @@ function detailActionHolds(token: number): boolean {
 
 type CompletionTarget = TaskListItem | TaskDetail
 const completeConfirm = shallowRef<CompletionTarget | null>(null)
+/** Tasks the server said would change the part of someone else, whatever the page can tell. */
+const wholeTasks = new WeakSet<CompletionTarget>()
 
+/** In `any` mode a complete or reopen changes every assignee's part. */
 function completesForEveryone(task: CompletionTarget): boolean {
-  return 'completion_mode' in task
-    ? task.completion_mode === 'any' && hasMultipleAssignees(task)
-    : task.completionMode === 'any' && task.assignees.length > 1
+  if ('completion_mode' in task) {
+    return task.completion_mode === 'any'
+      && (wholeTasks.has(task) || hasMultipleAssignees(task) || (task.viewerAssigned === false && task.assignee_progress?.total === 1))
+  }
+  const viewer = completionViewerId.value
+  return task.completionMode === 'any'
+    && (wholeTasks.has(task) || task.assignees.length > 1 || (viewer !== null && task.assignees.some((row) => row.userId !== viewer)))
+}
+
+/** The write was refused because it would change other people's parts: ask now, on the row just read. */
+async function askAboutRow(id: string, status: TaskListItem['status'], page: number): Promise<void> {
+  // The reload closes an open question first.
+  await nextTick()
+  if (page !== listPageToken || !peopleIdentityHolds() || listResult.value.kind === 'error') return
+  const row = listResult.value.kind === 'ok' ? listResult.value.items.find((item) => item.id === id) : undefined
+  if (!row || !askWholeTask(row, status)) actionErrorKind.value = status === 'open' ? 'changed' : 'reopen_changed'
+}
+
+async function askAboutDetail(id: string, status: TaskDetail['status'], token: number, loaded: boolean): Promise<void> {
+  await nextTick()
+  if (token !== detailActionToken || currentActionTask() !== id || detailResult.value.kind !== 'ok') return
+  if (!loaded || !askWholeTask(detailResult.value.task, status)) actionErrorKind.value = status === 'open' ? 'changed' : 'reopen_changed'
+}
+
+function askWholeTask(task: CompletionTarget, status: TaskDetail['status']): boolean {
+  if (task.status !== status) return false
+  wholeTasks.add(task)
+  if (!canConfirmCompletion(task)) return false
+  swapCompletion(task, true, 'refresh')
+  return true
 }
 
 function canConfirmCompletion(task: CompletionTarget): boolean {
-  if (orgMissingFromAction.value || task.status !== 'open' || !completesForEveryone(task)) return false
+  if (orgMissingFromAction.value || !completesForEveryone(task)) return false
   if ('completion_mode' in task) {
     return !taskId.value && listResult.value.kind === 'ok' && listResult.value.items.includes(task)
       && offersRowActions(task) && !rowActionPending.value.has(task.id)
   }
   return taskId.value === task.id && detailResult.value.kind === 'ok' && detailResult.value.task === task
-    && task.canComplete && !detailActionPending.value
+    && (task.status === 'open' ? task.canComplete : task.canReopen) && !detailActionPending.value
 }
 
 watch([listResult, detailResult, groupBy, searchInput], () => { completeConfirm.value = null })
@@ -2863,10 +2906,17 @@ watch(() => completeConfirm.value && canConfirmCompletion(completeConfirm.value)
   if (!available) completeConfirm.value = null
 })
 
+function completionPrefix(task: CompletionTarget): string {
+  return `${'completion_mode' in task ? 'tasks' : 'tasks-detail'}-${task.status === 'open' ? 'complete' : 'reopen'}`
+}
+
 function swapCompletion(task: CompletionTarget, opening: boolean, source: 'user' | 'refresh' = 'user'): void {
   const row = 'completion_mode' in task ? { attr: 'data-task-id', value: task.id } : undefined
-  const prefix = row ? 'tasks-complete' : 'tasks-detail-complete'
+  const prefix = completionPrefix(task)
   completeConfirm.value = opening ? task : null
+  // A question nobody asked for must not take the focus from where the viewer has gone.
+  if (opening && source === 'refresh' && document.activeElement !== document.body
+    && !(row && rowIdAt(document.activeElement) === task.id)) return
   if (!opening && (source === 'refresh' || document.activeElement !== document.body)
     && !document.activeElement?.closest('.tasks-view__complete-confirm')) return
   const revision = focusRevision
@@ -2885,13 +2935,16 @@ function requestCompletion(task: CompletionTarget, confirmed = false): void {
     if (canConfirmCompletion(task) && peopleIdentityHolds()) swapCompletion(task, true)
     return
   }
-  if ('completion_mode' in task) void onComplete(task.id)
-  else void onDetailComplete()
+  if ('completion_mode' in task) void (task.status === 'open' ? onComplete : onReopen)(task.id, confirmed)
+  else if (task.status === 'open') void onDetailComplete(confirmed)
+  else void onDetailReopen('self', confirmed)
 }
 
 function CompleteConfirmation({ task }: { task: CompletionTarget }) {
-  const prefix = 'completion_mode' in task ? 'tasks-complete' : 'tasks-detail-complete'
+  const prefix = completionPrefix(task)
   const prompt = `${prefix}-prompt`
+  const reopens = task.status === 'done'
+  const confirm = reopens ? t.value.childConfirmReopen : t.value.childConfirmComplete
   const cancel = () => {
     if (completeConfirm.value === task) swapCompletion(task, false)
   }
@@ -2902,15 +2955,15 @@ function CompleteConfirmation({ task }: { task: CompletionTarget }) {
       if (event.key === 'Escape') cancelOnEscape(event, cancel)
     },
   }, [
-    h('span', { id: prompt, 'data-testid': prompt }, t.value.childCompletePrompt),
+    h('span', { id: prompt, 'data-testid': prompt }, reopens ? t.value.childReopenPrompt : t.value.childCompletePrompt),
     h('button', {
       type: 'button',
       'data-testid': `${prefix}-confirm-yes`,
       'aria-describedby': prompt,
-      'aria-label': `${t.value.childConfirmComplete} ${task.title}`,
+      'aria-label': `${confirm} ${task.title}`,
       onKeydown: (event: KeyboardEvent) => { if (event.key === 'Enter') ignoreHeldKey(event) },
       onClick: (event: MouseEvent) => { if (event.detail < 2) requestCompletion(task, true) },
-    }, t.value.childConfirmComplete),
+    }, confirm),
     h('button', { type: 'button', 'data-testid': `${prefix}-confirm-cancel`, onClick: cancel }, t.value.cancel),
   ])
 }
@@ -3043,8 +3096,8 @@ async function onChildToggle(child: TaskChild, confirmed = false): Promise<void>
       return
     } else {
       const result = shown.status === 'done'
-        ? await reopenTask(id, 'self', assertSession)
-        : await completeTask(id, { pending: decision.pending, assertSession })
+        ? await reopenTask(id, 'self', assertSession, confirmed)
+        : await completeTask(id, { pending: decision.pending, wholeTaskConfirmed: confirmed, assertSession })
       if (!detailActionHolds(token)) {
         if (result.kind === 'ok') notifyTasksChanged()
         return
@@ -3091,11 +3144,12 @@ async function retryChildRefresh(): Promise<void> {
   }
 }
 
-async function onDetailComplete(): Promise<void> {
+async function onDetailComplete(wholeTaskConfirmed: boolean): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value || detailCompleteNoop.value !== null) return
   actionErrorKind.value = null
   const token = ++detailActionToken
+  let loaded: boolean | undefined
   detailActionPending.value = true
   try {
     // Completing my part must not end the whole task because someone changed the mode meanwhile.
@@ -3106,7 +3160,9 @@ async function onDetailComplete(): Promise<void> {
       && task.assignees.some((row) => row.userId === viewer && row.completedAt === null)
       ? { version: task.version, completionMode: task.completionMode }
       : undefined
-    const result = pending ? await completeTask(id, { pending, assertSession: todoSessionGuard() }) : await completeTask(id)
+    const result = await completeTask(id, pending
+      ? { pending, wholeTaskConfirmed, assertSession: todoSessionGuard() }
+      : { wholeTaskConfirmed })
     // Guard against a navigation (to a different id, OR back to the list) that happened WHILE the
     // request was in flight. Checked BEFORE `applyActionOutcome` — not just before the reload:
     // a late 403/error/org_missing result must not paint its banner/guidance over whatever the
@@ -3119,6 +3175,10 @@ async function onDetailComplete(): Promise<void> {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
+    if ('unconfirmed' in result) {
+      loaded = await loadDetail(id, { token, assertSession: todoSessionGuard() })
+      return
+    }
     if (pending && result.kind === 'error' && result.status === 409) {
       actionErrorKind.value = 'changed'
       // A failed read keeps the page, with any unsaved text on it; trying again checks and reads again.
@@ -3128,23 +3188,29 @@ async function onDetailComplete(): Promise<void> {
     if (applyActionOutcome(result.kind) === 'ok') await loadDetail(id)
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
+    if (loaded !== undefined) void askAboutDetail(id, 'open', token, loaded)
   }
 }
 
 /** `'self'` reopens the viewer's own part (in any mode the server reopens the whole task either
  *  way); `'all'` every assignee's part of a done "all" mode task, offered by `detailOffersReopenAll`
  *  and sent only from its open confirmation. */
-async function onDetailReopen(scope: ReopenScope): Promise<void> {
+async function onDetailReopen(scope: ReopenScope, wholeTaskConfirmed = scope === 'all'): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
   if (scope === 'self' ? detailReopenSelfNoop.value : !detailOffersReopenAll.value || !reopenAllConfirmVisible.value) return
   actionErrorKind.value = null
   const token = ++detailActionToken
+  let loaded: boolean | undefined
   detailActionPending.value = true
   try {
-    const result = await reopenTask(id, scope)
+    const result = await reopenTask(id, scope, undefined, wholeTaskConfirmed)
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
+      return
+    }
+    if ('unconfirmed' in result) {
+      loaded = await loadDetail(id, { token, assertSession: todoSessionGuard() })
       return
     }
     if (applyActionOutcome(result.kind) === 'ok') {
@@ -3153,6 +3219,7 @@ async function onDetailReopen(scope: ReopenScope): Promise<void> {
     }
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
+    if (loaded !== undefined) void askAboutDetail(id, 'done', token, loaded)
   }
 }
 

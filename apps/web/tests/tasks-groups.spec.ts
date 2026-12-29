@@ -2822,7 +2822,7 @@ describe('/tasks — the row actions stay the page\'s', () => {
     assigned = assigned.map((item) => (item.id === 't2' ? { ...item, completion_mode: 'any' } : item))
     const el = await mountAt('/tasks')
     await clickIn(el, 't2', 'tasks-complete-button')
-    expect(writes()).toEqual(['POST /api/tasks/t2/complete'])
+    expect(writes()).toEqual(['POST /api/tasks/t2/complete {"wholeTaskConfirmed":false}'])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(reads(ASSIGNED)).toBe(2)
     expect(reads(USER_GROUPS)).toBe(2)
@@ -3987,7 +3987,7 @@ describe('/tasks — assignee progress and whole-task completion', () => {
     yes.click()
     yes.click()
     await flush()
-    expect(writes()).toEqual(['POST /api/tasks/a/complete'])
+    expect(writes()).toEqual(['POST /api/tasks/a/complete {"wholeTaskConfirmed":true}'])
     const search = must(el, 'tasks-search-input')
     if (layout === 'moved') search.focus()
     assigned = [shared('b')]
@@ -4007,6 +4007,46 @@ describe('/tasks — assignee progress and whole-task completion', () => {
       expect(shown(el, 'tasks-complete-confirm')).toBeNull()
     }
     expect(h_.completeReply.mock.calls).toEqual([['0'], ['1'], ['2'], ['3']])
+  })
+
+  it.each(['board', 'flat', 'moved', 'gone'])('asks on the row when the server says it now covers someone else (%s)', async (layout) => {
+    assigned = ['a', 'b'].map((id) => row(id, { completion_mode: 'any', assignee_progress: { done: 0, total: 1 } }))
+    const el = await mountAt('/tasks')
+    if (layout === 'flat') await click(el, 'tasks-view-switch-created')
+    h_.completeReply.mockImplementationOnce(() => {
+      // The reread carries no count, so only the refusal says it covers someone else.
+      assigned = (layout === 'gone' ? ['b'] : ['a', 'b']).map((id) => row(id, { completion_mode: 'any' }))
+      return jsonResponse(409, { error: { code: 'WHOLE_TASK_UNCONFIRMED' } })
+    })
+    const button = inRow(el, 'a', 'tasks-complete-button')
+    button.focus()
+    button.click()
+    const search = must(el, 'tasks-search-input')
+    if (layout === 'moved') search.focus()
+    await flush()
+    if (layout === 'gone') {
+      expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+      expect(text(el, 'tasks-action-error')).toBe('任务刚刚有变化，这次没有执行完成操作。请核对最新内容')
+      return
+    }
+    const yes = inRow(el, 'a', 'tasks-complete-confirm-yes')
+    expect(document.activeElement).toBe(layout === 'moved' ? search : yes)
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    yes.click()
+    await flush()
+    expect(writes()).toEqual([false, true].map((sent) => `POST /api/tasks/a/complete {"wholeTaskConfirmed":${sent}}`))
+  })
+
+  it('asks before a done row is reopened for everyone', async () => {
+    assigned = [{ ...shared('a'), status: 'done' }]
+    const el = await mountAt('/tasks')
+    expect(text(rowOf(el, 'a'), 'tasks-reopen-button')).toBe('重启整项')
+    await clickIn(el, 'a', 'tasks-reopen-button')
+    expect(text(el, 'tasks-reopen-prompt')).toBe('这会重启所有负责人的部分。确认重启吗？')
+    expect(writes()).toEqual([])
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+    await clickIn(el, 'a', 'tasks-reopen-confirm-yes')
+    expect(writes()).toEqual(['POST /api/tasks/a/reopen {"scope":"self","wholeTaskConfirmed":true}'])
   })
 
   it('dismisses on a quiet reread, even before the same task returns', async () => {
@@ -4314,8 +4354,8 @@ describe('/tasks — group loaded rows by due date', () => {
   })
 
   it.each([
-    { action: 'complete', status: 'open', next: 'done', button: 'reopen', request: 'POST /api/tasks/t1/complete' },
-    { action: 'reopen', status: 'done', next: 'open', button: 'complete', request: 'POST /api/tasks/t1/reopen {"scope":"self"}' },
+    { action: 'complete', status: 'open', next: 'done', button: 'reopen', request: 'POST /api/tasks/t1/complete {"wholeTaskConfirmed":false}' },
+    { action: 'reopen', status: 'done', next: 'open', button: 'complete', request: 'POST /api/tasks/t1/reopen {"scope":"self","wholeTaskConfirmed":false}' },
   ] as const)('guards $action per row and regroups the result after reload', async ({ action, status, next, button, request }) => {
     assigned = ['t1', 't2'].map((id) => dated(id, -1, { status, completion_mode: 'any' }))
     const el = await mountAt('/tasks')
@@ -4435,7 +4475,7 @@ describe('/tasks — group loaded rows by due date', () => {
       action.click()
       await flush()
     }
-    expect(writes()).toEqual(['POST /api/tasks/a/complete', 'POST /api/tasks/b/complete'])
+    expect(writes()).toEqual(['a', 'b'].map((id) => `POST /api/tasks/${id}/complete {"wholeTaskConfirmed":false}`))
     writesById[first].resolve(jsonResponse(200, { done: true }))
     await flush()
     const partial = page(assigned.filter((item) => item.id !== first), '')
@@ -4489,7 +4529,7 @@ describe('/tasks — group loaded rows by due date', () => {
       button.click()
       await flush()
     }
-    expect(writes()).toEqual([...actions].map((id) => `POST /api/tasks/${id}/complete`))
+    expect(writes()).toEqual([...actions].map((id) => `POST /api/tasks/${id}/complete {"wholeTaskConfirmed":false}`))
     const last = actions[actions.length - 1]
     const neighbours = last === 'a' ? 'abc' : last === 'b' ? 'bac' : 'cab'
     for (const id of replies) {
@@ -4532,7 +4572,7 @@ describe('/tasks — group loaded rows by due date', () => {
     expect(board(el)).not.toBeNull()
     checkFocus()
     expect(rowOf(el, 't3').getAttribute('aria-label')).toBe('Title-t3')
-    expect(writes()).toEqual(['POST /api/tasks/t4/complete'])
+    expect(writes()).toEqual(['POST /api/tasks/t4/complete {"wholeTaskConfirmed":false}'])
   })
 
   it.each(['forward', 'backward'] as const)('uses the displayed due order across pages to look %s after reloading page one', async (direction) => {

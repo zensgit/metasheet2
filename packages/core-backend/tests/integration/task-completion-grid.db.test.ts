@@ -207,4 +207,52 @@ describe('gate 3 surviving completion cells', () => {
     await assertAnyOpenInvariant(created.id)
     expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: false }])
   })
+
+  it('refuses an unconfirmed any-mode write that covers someone else, and writes nothing', async () => {
+    const stamp = randomUUID()
+    const orgId = `${ORG_PREFIX}whole_${stamp}`
+    const creator = `usrC_${stamp}`
+    const a = `usrA_${stamp}`
+    const b = `usrB_${stamp}`
+    await orgMembers.seed(orgId, [a, b])
+    const make = async (assignees: string[], completionMode: 'any' | 'all') =>
+      (await createTask({ orgId, creatorId: creator, title: '备料复核', assignees, completionMode })).id
+    const snapshot = async (id: string) => (await poolManager.get().query(
+      `SELECT status, version, completed_at,
+              (SELECT json_agg(a ORDER BY a.user_id) FROM task_assignees a WHERE a.task_id = tasks.id) AS rows,
+              (SELECT count(*)::text FROM task_events e WHERE e.task_id = tasks.id) AS events
+       FROM tasks WHERE id = $1`, [id])).rows[0]
+    const unconfirmed = { status: 409, code: 'WHOLE_TASK_UNCONFIRMED' }
+    const send = { orgId, actorId: a, wholeTaskConfirmed: false }
+
+    const shared = await make([a, b], 'any')
+    let before = await snapshot(shared)
+    await expect(completeTask({ ...send, taskId: shared })).rejects.toMatchObject(unconfirmed)
+    expect(await snapshot(shared)).toEqual(before)
+    await expect(completeTask({ ...send, taskId: shared, wholeTaskConfirmed: 'yes' }))
+      .rejects.toMatchObject({ status: 422, code: 'INVALID_WHOLE_TASK_CONFIRMED' })
+    await completeTask({ ...send, taskId: shared, wholeTaskConfirmed: true })
+    expect(await anyRow(shared)).toMatchObject({ status: 'done', stamped: '2' })
+    before = await snapshot(shared)
+    for (const scope of ['self', 'all'] as const) {
+      await expect(reopenTask({ ...send, taskId: shared, scope })).rejects.toMatchObject(unconfirmed)
+    }
+    expect(await snapshot(shared)).toEqual(before)
+    // Completing a done task changes nothing, so there is nothing to confirm.
+    await expect(completeTask({ ...send, taskId: shared })).resolves.toMatchObject({ done: true })
+    await reopenTask({ ...send, taskId: shared, wholeTaskConfirmed: true })
+    await assertAnyOpenInvariant(shared)
+
+    // The only assignee is somebody else: the creator is asked, the assignee is not.
+    const theirs = await make([a], 'any')
+    await expect(completeTask({ ...send, actorId: creator, taskId: theirs })).rejects.toMatchObject(unconfirmed)
+    await completeTask({ ...send, taskId: theirs })
+    await expect(reopenTask({ ...send, actorId: creator, taskId: theirs })).rejects.toMatchObject(unconfirmed)
+    await reopenTask({ ...send, taskId: theirs })
+
+    // In all mode each write covers the part of the caller alone.
+    const parts = await make([a, b], 'all')
+    await expect(completeTask({ ...send, taskId: parts })).resolves.toMatchObject({ done: false })
+    await reopenTask({ ...send, taskId: parts })
+  })
 })

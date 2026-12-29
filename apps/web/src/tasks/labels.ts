@@ -109,6 +109,7 @@ export const TASKS_ZH = {
   complete: '完成',
   completeWhole: '完成整项',
   reopen: '重启',
+  reopenWhole: '重启整项',
   // the detail page's complete / reopen buttons when the click would change nothing ("all" mode)
   completeNoopNotAssignee: '你不是此任务的负责人：「全部负责人完成」模式下由各负责人完成自己的部分',
   completeNoopOwnPartDone: '你已完成自己的部分，正在等待其他负责人完成',
@@ -141,6 +142,7 @@ export const TASKS_ZH = {
   actionForbidden: '您没有权限修改此任务',
   actionFailed: '操作失败，请稍后重试',
   completeChanged: '任务刚刚有变化，这次没有执行完成操作。请核对最新内容',
+  reopenChanged: '任务刚刚有变化，这次没有重启。请核对最新内容',
 
   // /tasks/:id — detail page chrome
   detailTitle: '任务详情',
@@ -638,6 +640,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   complete: 'Complete',
   completeWhole: 'Complete for everyone',
   reopen: 'Reopen',
+  reopenWhole: 'Reopen for everyone',
   completeNoopNotAssignee: 'You are not an assignee: in "All assignees complete" mode each assignee completes their own part',
   completeNoopOwnPartDone: 'Your part is done; waiting for the other assignees',
   reopenSelfNoop: 'You have no completed part to reopen',
@@ -663,6 +666,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   actionForbidden: 'You do not have permission to change this task',
   actionFailed: 'The action failed. Please try again later.',
   completeChanged: 'The task has just changed, so your completion was not applied. Check the latest details.',
+  reopenChanged: 'The task has just changed, so it was not reopened. Check the latest details.',
 
   detailTitle: 'Task details',
   backToList: 'Back to task list',

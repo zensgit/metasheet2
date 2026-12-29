@@ -520,7 +520,7 @@ describe('TasksView detail — completing for everyone', () => {
     yes.click()
     await flush()
     expect(h_.completeTask.mock.calls).toEqual([['t1', {
-      pending: { version: 7, completionMode: 'any' }, assertSession: expect.any(Function),
+      pending: { version: 7, completionMode: 'any' }, wholeTaskConfirmed: true, assertSession: expect.any(Function),
     }]])
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(shown(el, 'tasks-action-error')?.textContent?.trim()).toBe('任务刚刚有变化，这次没有执行完成操作。请核对最新内容')
@@ -541,6 +541,77 @@ describe('TasksView detail — completing for everyone', () => {
     expect(h_.completeTask).not.toHaveBeenCalled()
   })
 
+  const everyone = { ...shared, canReopen: true }
+  const both = [['open', 'complete', h_.completeTask], ['done', 'reopen', h_.reopenTask]] as const
+
+  it('asks before reopening for everyone, and sends only after the answer', async () => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...everyone, status: 'done' } })
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAt('/tasks/t1')
+    const open = shown(el, 'tasks-detail-reopen-button')!
+    expect(open.textContent).toBe('重启整项')
+    open.click()
+    await flush()
+    expect(document.getElementById('tasks-detail-reopen-prompt')?.textContent).toBe('这会重启所有负责人的部分。确认重启吗？')
+    expect(document.activeElement).toBe(shown(el, 'tasks-detail-reopen-confirm-yes'))
+    shown(el, 'tasks-detail-reopen-confirm-cancel')!.click()
+    await flush()
+    expect(document.activeElement).toBe(shown(el, 'tasks-detail-reopen-button'))
+    expect(h_.reopenTask).not.toHaveBeenCalled()
+    shown(el, 'tasks-detail-reopen-button')!.click()
+    await flush()
+    shown(el, 'tasks-detail-reopen-confirm-yes')!.click()
+    await flush()
+    expect(h_.reopenTask.mock.calls).toEqual([['t1', 'self', undefined, true]])
+  })
+
+  it.each(both)('asks when the server says an %s task grew, then %s sends the answer once', async (status, action, send) => {
+    const mine = { ...everyone, status, assignees: assignees.slice(0, 1) }
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: mine }).mockResolvedValue({ kind: 'ok', task: { ...everyone, status } })
+    send.mockResolvedValueOnce({ kind: 'error', status: 409, unconfirmed: true }).mockResolvedValue({ kind: 'ok', done: true })
+    const el = await mountAt('/tasks/t1')
+    shown(el, `tasks-detail-${action}-button`)!.click()
+    await flush()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]).toContainEqual(action === 'complete' ? expect.objectContaining({ wholeTaskConfirmed: false }) : false)
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    expect(document.activeElement).toBe(shown(el, `tasks-detail-${action}-confirm-yes`))
+    shown(el, `tasks-detail-${action}-confirm-yes`)!.click()
+    await flush()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]).toContainEqual(action === 'complete' ? expect.objectContaining({ wholeTaskConfirmed: true }) : true)
+  })
+
+  it.each(both)('says an %s task changed when %s no longer applies after the refusal', async (status, action, send) => {
+    const mine = { ...everyone, status, assignees: assignees.slice(0, 1) }
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: mine })
+      .mockResolvedValue({ kind: 'ok', task: { ...everyone, status: status === 'open' ? 'done' : 'open' } })
+    send.mockResolvedValueOnce({ kind: 'error', status: 409, unconfirmed: true })
+    const el = await mountAt('/tasks/t1')
+    shown(el, `tasks-detail-${action}-button`)!.click()
+    await flush()
+    expect(shown(el, 'tasks-action-error')?.textContent?.trim()).toBe(
+      action === 'complete' ? '任务刚刚有变化，这次没有执行完成操作。请核对最新内容' : '任务刚刚有变化，这次没有重启。请核对最新内容')
+    expect(el.querySelector('.tasks-view__complete-confirm')).toBeNull()
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks nothing after the viewer has left the task it was refused for', async () => {
+    const answer = deferred<unknown>()
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...everyone, assignees: assignees.slice(0, 1) } })
+    h_.completeTask.mockReturnValueOnce(answer.promise)
+    const el = await mountAt('/tasks/t1')
+    shown(el, 'tasks-detail-complete-button')!.click()
+    await flush()
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...everyone, id: 't2' } })
+    await router!.push('/tasks/t2')
+    await flush()
+    answer.resolve({ kind: 'error', status: 409, unconfirmed: true })
+    await flush()
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
   it.each([['any', 0], ['any', 1], ['all', 2]] as const)('completes directly for %s with %i assignees', async (completionMode, count) => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ completionMode, assignees: assignees.slice(0, count) }) })
     const el = await mountAt('/tasks/t1')
@@ -548,7 +619,7 @@ describe('TasksView detail — completing for everyone', () => {
     expect(open.textContent).toBe('完成')
     open.click()
     await flush()
-    expect(h_.completeTask.mock.calls).toEqual([['t1']])
+    expect(h_.completeTask.mock.calls).toEqual([['t1', { wholeTaskConfirmed: false }]])
     expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
   })
 })
@@ -564,7 +635,7 @@ describe('TasksView detail — complete/reopen actions', () => {
     ;(shown(el, 'tasks-detail-complete-button') as HTMLButtonElement).click()
     await flush()
 
-    expect(h_.completeTask).toHaveBeenCalledWith('t1')
+    expect(h_.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: false })
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(shown(el, 'tasks-detail-status')?.textContent).toBe('已完成')
@@ -579,7 +650,7 @@ describe('TasksView detail — complete/reopen actions', () => {
     ;(shown(el, 'tasks-detail-reopen-button') as HTMLButtonElement).click()
     await flush()
 
-    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self')
+    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self', undefined, false)
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
@@ -775,7 +846,7 @@ describe('TasksView detail — navigate-away while a complete/reopen request is 
 
     ;(shown(el, 'tasks-detail-complete-button') as HTMLButtonElement | null)?.click()
     await flush()
-    expect(h_.completeTask).toHaveBeenLastCalledWith('t2')
+    expect(h_.completeTask).toHaveBeenLastCalledWith('t2', { wholeTaskConfirmed: false })
   })
 
   it('reopening t1 while navigating to t2: a late ok keeps t2 shown, and the next click targets t2', async () => {
@@ -803,7 +874,7 @@ describe('TasksView detail — navigate-away while a complete/reopen request is 
 
     ;(shown(el, 'tasks-detail-reopen-button') as HTMLButtonElement | null)?.click()
     await flush()
-    expect(h_.reopenTask).toHaveBeenLastCalledWith('t2', 'self')
+    expect(h_.reopenTask).toHaveBeenLastCalledWith('t2', 'self', undefined, false)
   })
 
   it.each([
@@ -1268,10 +1339,10 @@ describe('TasksView list — an "all" mode row offers complete / reopen on the t
     const el = await mountAt('/tasks')
     ;(shown(el, 'tasks-complete-button') as HTMLButtonElement).click()
     await flush()
-    expect(h_.completeTask).toHaveBeenCalledWith('t3')
+    expect(h_.completeTask).toHaveBeenCalledWith('t3', { wholeTaskConfirmed: false })
     ;(shown(el, 'tasks-reopen-button') as HTMLButtonElement).click()
     await flush()
-    expect(h_.reopenTask).toHaveBeenCalledWith('t4', 'self')
+    expect(h_.reopenTask).toHaveBeenCalledWith('t4', 'self', undefined, false)
     expect(h_.getTask).not.toHaveBeenCalled()
   })
 })
@@ -1347,9 +1418,13 @@ describe('TasksView detail — complete / reopen that would change nothing', () 
     const el = await mountAsViewer(taskDetail({ ...OPEN_ALL_OTHERS, completionMode: 'any' }), 'u1')
     expect(button(el, 'tasks-detail-complete-button').disabled).toBe(false)
     expect(shown(el, 'tasks-detail-complete-reason')).toBeNull()
+    // It is somebody else's part, so it asks first.
     button(el, 'tasks-detail-complete-button').click()
     await flush()
-    expect(h_.completeTask).toHaveBeenCalledWith('t1')
+    expect(h_.completeTask).not.toHaveBeenCalled()
+    button(el, 'tasks-detail-complete-confirm-yes').click()
+    await flush()
+    expect(h_.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: true })
 
     app?.unmount()
     container?.remove()
@@ -1376,7 +1451,7 @@ describe('TasksView detail — complete / reopen that would change nothing', () 
     expect(shown(el, 'tasks-detail-complete-reason')).toBeNull()
     button(el, 'tasks-detail-complete-button').click()
     await flush()
-    expect(h_.completeTask).toHaveBeenCalledWith('t1')
+    expect(h_.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: false })
 
     app?.unmount()
     container?.remove()
@@ -1434,7 +1509,7 @@ describe('TasksView detail — complete / reopen that would change nothing', () 
     expect(shown(el2, 'tasks-detail-reopen-reason')).toBeNull()
     reopen2.click()
     await flush()
-    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self')
+    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self', undefined, false)
   })
 
   it('reopen (self) stays on for a non-assignee when a done task still has an open row (it does reopen), off when none', async () => {
@@ -1523,7 +1598,7 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ ...DONE_ALL, status: 'open' }) })
     await reopenAllConfirmed(el)
     expect(h_.reopenTask).toHaveBeenCalledTimes(1)
-    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'all')
+    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'all', undefined, true)
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(shown(el, 'tasks-detail-status')?.textContent).toBe('进行中')
@@ -1535,7 +1610,7 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(shown(el, 'tasks-detail-reopen-all-button')).toBeTruthy()
     ;(shown(el, 'tasks-detail-reopen-button') as HTMLButtonElement).click()
     await flush()
-    expect(h_.reopenTask).toHaveBeenLastCalledWith('t1', 'self')
+    expect(h_.reopenTask).toHaveBeenLastCalledWith('t1', 'self', undefined, false)
   })
 
   it('not offered without canReopen, in any mode, on an open task, with no assignees, or when the viewer is the only assignee', async () => {
@@ -1645,7 +1720,7 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     yes.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
     expect(enter(yes, false)).toBe(false)
     await flush()
-    expect(h_.reopenTask.mock.calls).toEqual([['t1', 'all']])
+    expect(h_.reopenTask.mock.calls).toEqual([['t1', 'all', undefined, true]])
   })
 
   it('an open confirmation does not outlive its task: another task\'s detail starts from the button', async () => {

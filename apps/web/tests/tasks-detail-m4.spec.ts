@@ -1907,14 +1907,15 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
   })
 
   it.each([
-    ['my open part', 'u1', [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }], { pending: { version: 3, completionMode: 'all' } }],
-    ['a creator without a part', 'u7', [{ userId: 'u2', completedAt: null }], null],
-    ['an unknown viewer', null, [{ userId: 'u1', completedAt: null }], null],
+    ['my open part', 'u1', [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }], { pending: { version: 3, completionMode: 'all' }, wholeTaskConfirmed: false }],
+    ['a creator without a part', 'u7', [{ userId: 'u2', completedAt: null }], { wholeTaskConfirmed: true }],
+    ['an unknown viewer', null, [{ userId: 'u1', completedAt: null }], { wholeTaskConfirmed: false }],
   ])('completing states what was on screen only for %s', async (_name, viewer, assignees, sent) => {
     h_.getCurrentUserId.mockResolvedValue(viewer)
     h_.detailReply.mockImplementation((id: string) => jsonResponse(200, detailBody({ id, createdBy: 'u7', assignees, completionMode: viewer === 'u7' ? 'any' : 'all' })))
     const el = await mountAt('/tasks/t1')
     await click(el, 'tasks-detail-complete-button')
+    if (viewer === 'u7') await click(el, 'tasks-detail-complete-confirm-yes')
     const [[, init]] = requests('POST', '/api/tasks/t1/complete')
     expect(init?.body === undefined ? null : JSON.parse(init.body)).toEqual(sent)
   })
@@ -1927,7 +1928,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(text(el, 'tasks-action-error')).toBe(TASKS_ZH.completeChanged)
     expect(detailReads()).toBe(2)
     await click(el, 'tasks-detail-complete-button')
-    expect(JSON.parse(requests('POST', '/api/tasks/t1/complete')[1][1]!.body!)).toEqual({ pending: { version: 3, completionMode: 'any' } })
+    expect(JSON.parse(requests('POST', '/api/tasks/t1/complete')[1][1]!.body!)).toEqual({ pending: { version: 3, completionMode: 'any' }, wholeTaskConfirmed: false })
     expect(shown(el, 'tasks-action-error')).toBeNull()
   })
 

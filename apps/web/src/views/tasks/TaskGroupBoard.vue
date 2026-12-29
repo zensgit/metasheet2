@@ -765,6 +765,12 @@ watch(() => model.value !== null, async (shown) => {
   const rows = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
   const row = first ? rows[0] : rows.find((element) => element.dataset.taskId === taskId)
   if (row === undefined) return
+  // The page may have opened a question on the row while the groups were being read.
+  const question = row.querySelector<HTMLElement>('.tasks-view__complete-confirm button')
+  if (question) {
+    question.focus()
+    return
+  }
   row.tabIndex = -1
   row.focus()
 })

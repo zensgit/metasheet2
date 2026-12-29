@@ -651,6 +651,19 @@ describe('completeTask', () => {
   })
 })
 
+describe('a complete or reopen nobody confirmed for the whole task', () => {
+  it.each([
+    ['complete', () => completeTask('t1', { wholeTaskConfirmed: false }), '{"wholeTaskConfirmed":false}'],
+    ['reopen', () => reopenTask('t1', 'self', undefined, false), '{"scope":"self","wholeTaskConfirmed":false}'],
+  ] as const)('%s sends the flag and tells that refusal from any other 409', async (_name, send, body) => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(409, { error: { code: 'WHOLE_TASK_UNCONFIRMED' } }))
+    await expect(send()).resolves.toEqual({ kind: 'error', status: 409, unconfirmed: true })
+    expect(lastCall()[1]?.body).toBe(body)
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(409, { error: { code: 'PENDING_CHANGED' } }))
+    await expect(send()).resolves.toEqual({ kind: 'error', status: 409 })
+  })
+})
+
 describe('reopenTask', () => {
   it('POSTs scope in the body and resolves ok', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { ok: true }))

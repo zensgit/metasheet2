@@ -662,7 +662,7 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     const assertSession = h_.getTask.mock.calls[1][1]
     expect(assertSession).toEqual(expect.any(Function))
     expect(h_.getTask.mock.calls).toEqual([['t1'], ['c1', assertSession], ['t1', assertSession]])
-    expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 4, completionMode: 'all' }, assertSession }]])
+    expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 4, completionMode: 'all' }, wholeTaskConfirmed: false, assertSession }]])
     const write = h_.completeTask.mock.invocationCallOrder[0]
     expect(write).toBeGreaterThan(h_.getTask.mock.invocationCallOrder[1])
     expect(write).toBeLessThan(h_.getTask.mock.invocationCallOrder[2])
@@ -924,10 +924,10 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     const assertSession = h_.getTask.mock.calls[2][1]
     expect(assertSession).toEqual(expect.any(Function))
     if (status === 'open') {
-      expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 7, completionMode: 'any' }, assertSession }]])
+      expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 7, completionMode: 'any' }, wholeTaskConfirmed: true, assertSession }]])
       expect(h_.reopenTask).not.toHaveBeenCalled()
     } else {
-      expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', assertSession]])
+      expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', assertSession, true]])
       expect(h_.completeTask).not.toHaveBeenCalled()
     }
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -959,7 +959,7 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     toggle(el).click()
     expect(toggle(el).checked).toBe(true)
     await flush()
-    expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', h_.getTask.mock.calls[1][1]]])
+    expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', h_.getTask.mock.calls[1][1], false]])
     expect(shown(el, 'tasks-detail-loading')).toBeNull()
     expect(toggle(el).disabled).toBe(true)
     const back = shown(el, 'tasks-detail-back-link')!
@@ -2161,13 +2161,13 @@ describe('TasksView detail — reopen all during a refresh', () => {
     expect(confirmation).toBeTruthy()
     clickOn(el, 'tasks-detail-reopen-button')
     await flush()
-    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self')
+    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self', undefined, false)
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(shown(el, prompt)).toBe(confirmation)
 
     clickOn(el, 'tasks-detail-reopen-all-confirm-yes')
     await flush()
-    expect(h_.reopenTask).toHaveBeenLastCalledWith('t1', 'all')
+    expect(h_.reopenTask).toHaveBeenLastCalledWith('t1', 'all', undefined, true)
     expect(shown(el, prompt)).toBeNull()
     expect(shown(el, opener)).toBeTruthy()
   })

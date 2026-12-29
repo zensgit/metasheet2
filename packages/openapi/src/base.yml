@@ -11185,6 +11185,9 @@ components:
       properties:
         # Only the literal "all" changes the action. Any other input has the same effect as omission.
         scope: {}
+        wholeTaskConfirmed:
+          type: boolean
+          description: false when the person was not asked. The write is then refused if it would change another assignee in any mode. Omit to skip this check.
     TaskReopenResult:
       type: object
       additionalProperties: false
