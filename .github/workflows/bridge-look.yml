@@ -11,25 +11,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - shell: pwsh
+      - shell: powershell
         run: |
-          git checkout -q efaa46e2b84c19e1a6725ac2385c8ac4d47f5e4a -- scripts/ops
-          $root = 'C:\ms89'; New-Item -ItemType Directory -Force "$root\scripts" | Out-Null
-          Copy-Item scripts\ops "$root\scripts\ops" -Recurse
-          $dir = 'C:\ProgramData\MetaSheet\BridgeAgent'; New-Item -ItemType Directory -Force $dir | Out-Null
-          $c = Get-Content "$root\scripts\ops\fixtures\bridge-agent-readonly\config.example.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-          $c.database.server = '127.0.0.1,1'; $c.database.database = 'nothing'; $c.database.connectTimeoutSec = 2
-          [IO.File]::WriteAllText("$dir\config.json", ($c | ConvertTo-Json -Depth 9), (New-Object Text.UTF8Encoding($false)))
-          foreach ($k in 'SQL_USERNAME', 'SQL_PASSWORD', 'SHARED_SECRET') { [Environment]::SetEnvironmentVariable("METASHEET_BRIDGE_$k", 'made-up-value', 'Machine') }
-          Write-Host '== validate'; powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\bridge-agent-readonly.ps1" -ConfigPath "$dir\config.json" -ValidateConfigOnly; Write-Host "exit $LASTEXITCODE"
-          Write-Host '== foreground for 8 seconds'
-          $p = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File $root\scripts\ops\bridge-agent-readonly.ps1 -ConfigPath $dir\config.json" -PassThru -NoNewWindow -RedirectStandardOutput o.txt -RedirectStandardError e.txt
-          if (-not $p.WaitForExit(8000)) { Write-Host 'still running (good)'; $p.Kill() } else { Write-Host "ended with $($p.ExitCode)" }
-          Get-Content o.txt, e.txt
-          Write-Host '== as a task'
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\bridge-agent-readonly-scheduled-task.ps1" -Action Install -RootDir $root -StartAfterInstall
-          (Get-ScheduledTask MetaSheetReadonlyBridgeAgent).Actions | Format-List Execute, Arguments, WorkingDirectory
-          netsh http show servicestate view=requestq | Select-String 19091
-          netstat -ano | Select-String 19091
-          Get-WinEvent -LogName 'Windows PowerShell' -MaxEvents 5 | Format-List TimeCreated, Id, Message | Out-String | Write-Host
-          exit 0
+          [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+          Write-Host "== code pages of this computer: $([Text.Encoding]::Default.CodePage)"
+          foreach ($v in 'efaa46e2b84c19e1a6725ac2385c8ac4d47f5e4a', '6319565d143b6f956375f1ff3e58d735c9ef2fd5') {
+            git checkout -q $v -- scripts/ops
+            foreach ($f in Get-ChildItem scripts\ops -Filter *.ps1 -Recurse) {
+              $b = [IO.File]::ReadAllBytes($f.FullName)
+              if ($b.Length -gt 2 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB) { continue }
+              if (-not ($b | Where-Object { $_ -gt 127 } | Select-Object -First 1)) { continue }
+              $r = foreach ($cp in 936, 1252, 65001) {
+                $e = $null; $t = $null
+                [void][Management.Automation.Language.Parser]::ParseInput([Text.Encoding]::GetEncoding($cp).GetString($b), [ref]$t, [ref]$e)
+                "$cp=$(if ($e.Count) { "FAILS line $($e[0].Extent.StartLineNumber)" } else { 'ok' })"
+              }
+              Write-Host "== $($v.Substring(0,10)) $($f.Name): $($r -join '  ')"
+            }
+          }
