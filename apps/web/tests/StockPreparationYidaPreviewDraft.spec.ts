@@ -82,6 +82,11 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     fetchSpy.mockResolvedValueOnce(reply)
     vi.advanceTimersByTime(1600); await flush(); await flush()
   }
+  function delayNextReply() {
+    let finish!: (reply: Response) => void
+    fetchSpy.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+    return finish
+  }
   const calls = () => fetchSpy.mock.calls.map(call => `${(call[1] as RequestInit | undefined)?.method ?? 'GET'} ${String(call[0]).replace(endpoint, '').replace(ownerSendRoot, '')}`)
   const body = (index: number) => JSON.parse(fetchSpy.mock.calls[index][1].body as string)
 
@@ -99,6 +104,42 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     await type('review', 'SYN-REVIEW')
     await autosave(json(savedReply(2)))
     expect(body(3).expectedVersion).toBe(1)
+  })
+
+  it.each([true, false])('keeps edits made before a draft reply (existing=%s)', async existing => {
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    const finish = delayNextReply()
+    await mount()
+    await type('app-type', 'APP_LOCAL')
+    finish(json(existing ? stored() : draftView(null)))
+    await flush(); await flush()
+    expect(q<HTMLInputElement>('app-type').value).toBe('APP_LOCAL')
+    if (existing) {
+      vi.advanceTimersByTime(5000); await flush()
+      expect(q('draft-status').getAttribute('data-state')).toBe('conflict')
+      expect(calls()).toEqual(['GET ', 'GET /draft'])
+    } else {
+      await autosave(json(savedReply(1)))
+      expect(body(2)).toMatchObject({ expectedVersion: 0, content: { appType: 'APP_LOCAL' } })
+    }
+  })
+
+  it('keeps an in-flight edit reverted to the saved value unsynced until the revert is saved', async () => {
+    await mount(json(ready()), json(stored({ reviewRef: 'A' })))
+    await click('step-open-4')
+    const finish = delayNextReply()
+    await type('review', 'B')
+    vi.advanceTimersByTime(1600); await flush()
+    expect(body(2)).toMatchObject({ expectedVersion: 3, content: { reviewRef: 'B' } })
+    await type('review', 'A')
+    expect(q('draft-status').textContent).toContain('尚未同步')
+    finish(json(savedReply(4))); await flush(); await flush()
+    expect(q('draft-status').textContent).toContain('尚未同步')
+    await autosave(json(savedReply(5)))
+    expect(body(3)).toMatchObject({ expectedVersion: 4, content: { reviewRef: 'A' } })
+    expect(q('draft-status').textContent).toContain('草稿已保存')
+    vi.advanceTimersByTime(5000); await flush()
+    expect(calls()).toHaveLength(4)
   })
 
   it('2 · after F5 the mapping, controls, options, preview rows and allocation come back; the test and preview do not', async () => {
@@ -142,11 +183,17 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
   it('3 · a draft that could not be discarded says so on whichever step shows', async () => {
     await mount(json(ready()), json(stored()))
     await click('step-open-3')
-    fetchSpy.mockResolvedValueOnce(failure('YIDA_SETUP_DRAFT_UNAVAILABLE', 503))
+    await type('rows', '[]')
+    const finish = delayNextReply()
     await click('draft-discard')
+    vi.advanceTimersByTime(1600); await flush()
+    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /draft/discard'])
+    finish(failure('YIDA_SETUP_DRAFT_UNAVAILABLE', 503)); await flush(); await flush()
     expect(q('connection-error').textContent).toBe('YIDA_SETUP_DRAFT_UNAVAILABLE')
     expect(q('connection-error').closest('fieldset, [style*="none"]')).toBeNull()
     expect(q<HTMLInputElement>('form-uuid').value).toBe('FORM-SYN-02')
+    await autosave(json(savedReply(4)))
+    expect(body(3)).toMatchObject({ expectedVersion: 3, content: { rowsText: '[]' } })
   })
 
   it('4 · credentials and tokens never reach the draft, browser storage or the URL', async () => {
@@ -170,15 +217,29 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
 
   it('3 · 丢弃草稿 deletes it on the server and clears the inputs; it is not offered again', async () => {
     await mount(json(ready()), json(stored()))
-    fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))
+    await type('review', 'B')
+    const finish = delayNextReply()
     await click('draft-discard')
+    vi.advanceTimersByTime(1600); await flush()
+    expect(calls()).toHaveLength(3)
+    finish(json({ commandId: command, discarded: true })); await flush(); await flush()
     expect(calls()[2]).toBe('POST /draft/discard')
-    expect(body(2)).toEqual({ commandId: command })
+    expect(body(2)).toEqual({ commandId: command, expectedVersion: 3 })
     expect(absent('draft-restored')).toBe(true)
     expect(q<HTMLInputElement>('form-uuid').value).toBe('')
     expect(q<HTMLTextAreaElement>('rows').value).toBe('')
     vi.advanceTimersByTime(5000); await flush()
     expect(calls()).toHaveLength(3)
+  })
+
+  it('a stale discard shows the conflict and keeps the restored inputs', async () => {
+    await mount(json(ready()), json(stored()))
+    fetchSpy.mockResolvedValueOnce(failure('YIDA_SETUP_DRAFT_CONFLICT', 409))
+    await click('draft-discard')
+    expect(body(2)).toEqual({ commandId: command, expectedVersion: 3 })
+    expect(q('draft-status').getAttribute('data-state')).toBe('conflict')
+    expect(q<HTMLInputElement>('review').value).toBe('SYN-REVIEW')
+    expect(absent('draft-restored')).toBe(false)
   })
 
   it('3 · 保存启用 succeeding drops the draft; the page shows 已保存启用, not a draft state', async () => {
@@ -197,12 +258,11 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(absent('key-check-ack')).toBe(true)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
-    fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))
     await click('save-submit'); await flush()
-    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST ', 'POST /draft/discard'])
+    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST '])
     // The pending autosave was dropped with the draft: nothing is written after the save.
     vi.advanceTimersByTime(5000); await flush()
-    expect(calls()).toHaveLength(5)
+    expect(calls()).toHaveLength(4)
     expect(absent('draft-status')).toBe(true)
     expect(q('initialized').textContent).toContain('首次接入已完成')
   })
@@ -240,6 +300,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))
     await click('save-submit'); await flush()
     expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST ', 'POST /draft/discard'])
+    expect(body(4)).toEqual({ commandId: command, expectedVersion: 3 })
     const sent = body(3)
     expect(sent.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW', executionIdentity: 'SYN-USER' })
     expect('organizationId' in sent.attestation).toBe(false)

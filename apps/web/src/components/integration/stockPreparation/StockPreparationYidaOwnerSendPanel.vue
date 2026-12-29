@@ -41,6 +41,7 @@
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH'" data-testid="sp-yida-owner-source-key-field-mismatch">编码模板的行标识没有指向表格的行键列（另一列即使内容相同也不行）。未保存草稿，原样再试仍会被拒绝。请把模板的行标识改为行键列对应的字段后重新预演。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED'" data-testid="sp-yida-owner-source-option-unmapped">来源值没有对应的宜搭选项，草稿未保存。请核对第 2 步的选项或修改来源值。除查重用的项目号外，也可改用「原样写入」。已选原样写入时，请检查长度和特殊字符后重新预演。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY'" data-testid="sp-yida-owner-source-required-empty">有必填的字段没有值：来源表中是空的，或没有选择来源列。未保存草稿，原样再试仍会被拒绝。请补上后重新预演。</p>
+    <p v-if="errorCode === 'YIDA_SHEET_SOURCE_DATE_MAPPING'" data-testid="sp-yida-owner-source-date-mapping">未保存草稿。请核对日期列的唯一标识和选项对应，日期请按 YYYY-MM-DD 填写。</p>
     <p v-if="disabled" data-testid="sp-yida-owner-disabled">服务端发送开关关闭；未取得新的发送授权。已有授权仅可手动查看或撤销。</p>
 
     <section v-if="draft" data-testid="sp-yida-owner-draft">
@@ -152,6 +153,7 @@ const disabled = ref(false)
 const expiredLocally = ref(false)
 const errorCode = ref('')
 function refusalText(code: string) {
+  if (code === 'YIDA_OWNER_HTTP_REFRESH_REQUIRED') return '请刷新页面后重试。'
   if (code === YIDA_MEMBERSHIP_REQUIRED) return yidaMembershipMessage.zh
   return code === 'YIDA_SEND_APPROVAL_PREVIEW_STALE' ? YIDA_PREVIEW_STALE : code
 }

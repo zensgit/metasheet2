@@ -3,7 +3,7 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { AutomationActorAuthorityError } from './automation-live-authority'
 import { appendYidaConfigAction } from './yida-config-actions'
 import { lockYidaOperator, resolveYidaIdentity, type YidaMembership } from './yida-owner-identity'
-import type { YidaInitializationDatabase } from './yida-initialization-bootstrap'
+import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 
 // YiDa setup drafts (issue #7066, 「填写过程中刷新后继续」). The 宜搭表单配置 panel autosaves what the admin has typed so
 // far — form ids, the chosen saved connection's id, the field mapping, the preview rows, the allocation and the review
@@ -179,6 +179,7 @@ async function authorize(trx: Queryable, operator: YidaSetupDraftActor) {
       && Object.getOwnPropertyDescriptor(error, 'code')?.value === 'AUTOMATION_ACTOR_AUTHORITY_DENIED') fail('DENIED')
     fail('UNAVAILABLE')
   }
+  await lockYidaInitializationSlot(trx)
   const anchors = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
   const anchor = anchors.rows[0] as Row | undefined
   if (anchors.rows.length !== 1 || !anchor || anchor.slot !== 1 || anchor.workspace_id !== null) fail('UNAVAILABLE')
@@ -187,7 +188,7 @@ async function authorize(trx: Queryable, operator: YidaSetupDraftActor) {
   let commandId: string
   try { commandId = uuid(anchor.command_id) } catch { fail('UNAVAILABLE') }
   const done = await trx.query('SELECT command_id FROM integration_yida_initializations WHERE slot=1')
-  if (done.rows.length > 1) fail('UNAVAILABLE')
+  if (done.rows.length > 1 || (done.rows.length === 1 && done.rows[0].command_id !== commandId)) fail('UNAVAILABLE')
   return { ...identity, commandId, initialized: done.rows.length === 1 }
 }
 function captureActor(value: unknown): YidaSetupDraftActor {
@@ -265,11 +266,21 @@ export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeD
           WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 FOR UPDATE`, [slot.tenantId, slot.fixedOwnerId, commandId])
         const current = selected.rows.length === 0 ? 0 : version((selected.rows[0] as Row).version)
         if (current !== expected || current === MAX_VERSION) fail('CONFLICT')
-        const next = current + 1
+        let next = current + 1
+        if (current === 0) {
+          // The slot lock also covers an empty slot. Continue the version sequence after
+          // discard or expiry, above the low versions used before action history.
+          const history = await trx.query(`SELECT COALESCE(MAX(result_version), 0) AS last_version
+            FROM integration_yida_config_actions WHERE tenant_id=$1 AND owner_id=$2
+              AND action IN ('save_setup_draft','discard_setup_draft')`, [slot.tenantId, slot.fixedOwnerId])
+          const last = version(history.rows[0].last_version, 0)
+          if (last === MAX_VERSION) fail('CONFLICT')
+          next = Math.max(1_000_000, last + 1)
+        }
         const sealed = await seal(security, { tenantId: slot.tenantId, ownerId: slot.fixedOwnerId, commandId, version: next }, content)
         const written = current === 0
           ? await trx.query(`INSERT INTO integration_yida_setup_drafts (tenant_id,owner_id,command_id,version,payload_encrypted)
-              VALUES ($1,$2,$3,1,$4) ON CONFLICT DO NOTHING RETURNING version,updated_at`, [slot.tenantId, slot.fixedOwnerId, commandId, sealed])
+              VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING version,updated_at`, [slot.tenantId, slot.fixedOwnerId, commandId, next, sealed])
           : await trx.query(`UPDATE integration_yida_setup_drafts SET version=$4, payload_encrypted=$5, updated_at=NOW()
               WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 AND version=$6 RETURNING version,updated_at`,
             [slot.tenantId, slot.fixedOwnerId, commandId, next, sealed, current])
@@ -284,15 +295,22 @@ export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeD
     /** 丢弃草稿 (also called by the panel right after 保存启用 succeeded). Idempotent. */
     async discard(actorInput: unknown, supplied: unknown): Promise<Readonly<{ commandId: string; discarded: true }>> {
       const operator = captureActor(actorInput)
-      const commandId = uuid(record(supplied, ['commandId']).commandId)
+      const input = record(supplied, ['commandId', 'expectedVersion'])
+      const commandId = uuid(input.commandId), expected = version(input.expectedVersion)
       requireEnabled()
       return run(async trx => {
         const slot = await authorize(trx, operator)
-        const deleted = await trx.query('DELETE FROM integration_yida_setup_drafts WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 RETURNING version',
-          [slot.tenantId, slot.fixedOwnerId, commandId])
-        if (deleted.rows.length) await appendYidaConfigAction(trx, slot, {
-          action: 'discard_setup_draft', resultVersion: version(deleted.rows[0].version),
-        })
+        if (slot.commandId !== commandId) fail('CONFLICT')
+        const scope = [slot.tenantId, slot.fixedOwnerId, commandId]
+        const selected = await trx.query(`SELECT version FROM integration_yida_setup_drafts
+          WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 FOR UPDATE`, scope)
+        if (selected.rows.length) {
+          if (selected.rows.length !== 1 || selected.rows[0].version !== expected) fail('CONFLICT')
+          const deleted = await trx.query(`DELETE FROM integration_yida_setup_drafts
+            WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 AND version=$4 RETURNING version`, [...scope, expected])
+          if (deleted.rows.length !== 1 || deleted.rows[0].version !== expected) fail('CONFLICT')
+          await appendYidaConfigAction(trx, slot, { action: 'discard_setup_draft', resultVersion: expected })
+        }
         return Object.freeze({ commandId, discarded: true as const })
       })
     },

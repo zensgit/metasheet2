@@ -103,6 +103,64 @@ test('real three writers use only actual db.cjs CRUD and inspect real persisted 
   for (const secret of Object.values(request.material)) assert.equal(output.includes(secret), false)
   assert.equal(f.statements.some(sql => /integration_yida_(send_|delivery_|create_fence)/u.test(sql)), false)
 })
+test('slot 1 rejects list or changed identity values before the first write, including unused selection entries', async () => {
+  const [{ createYidaInitializationBinding }] = await modules
+  for (const change of [
+    { control: 'multiSelect' }, { control: 'checkbox' },
+    { control: 'select', selection: { mode: 'fixed', values: ['MAT-1'] } },
+    { control: 'radio', selection: { mode: 'map', entries: [
+      { from: 'MAT-1', values: ['MAT-1'] }, { from: 'MAT-2', values: ['MAT-1'] },
+    ] } },
+  ]) {
+    const f = fixture(), request = await input()
+    Object.assign(request.draft.config.fieldCatalog[4], change, { options: ['MAT-1'] })
+    const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+    await assert.rejects(producer.initializeInTransaction(f.raw, request), fixed('IDENTITY_ALTERED'))
+    request.draft.config.businessKey = request.draft.config.businessKey.filter(key => key !== 'material')
+    await assert.rejects(producer.initializeInTransaction(f.raw, request), fixed('IDENTITY_ALTERED'))
+    assert.equal(f.statements.length, 0)
+  }
+})
+
+test('slot 1 accepts an unlisted scalar identity and a raw list on another field', async () => {
+  const [{ createYidaInitializationBinding }] = await modules
+  const { raw, security } = fixture(), request = await input()
+  const catalog = request.draft.config.fieldCatalog
+  Object.assign(catalog[4], { control: 'radio', selection: { mode: 'raw' } })
+  catalog[8] = { id: catalog[8].id, control: 'multiSelect', required: false, selection: { mode: 'raw' } }
+  const producer = createYidaInitializationBinding({ security }).createInitializationProducer(actor())
+  assert.equal((await producer.initializeInTransaction(raw, request)).credentialGeneration, 1)
+})
+
+test('slot 1 keeps scalar identity and required parent through preview and verification, managed targets allow lists', async () => {
+  const [{ createYidaInitializationBinding }] = await modules
+  const { createYidaSendAuthorityPrimitives } = await native(pathToFileURL(path.resolve(__dirname, '../lib/yida-send-authority-primitives.mjs')).href)
+  const { raw, security } = fixture(), owner = actor(), request = await input()
+  const producer = createYidaInitializationBinding({ security }).createInitializationProducer(owner)
+  const { config } = request.draft
+  Object.assign(config.fieldCatalog[4], { control: 'select', options: ['MAT-1'],
+    selection: { mode: 'map', entries: [{ from: 'MAT-1', values: ['MAT-1'] }] } })
+  config.fieldCatalog[6].required = config.fieldMap[6].required = true
+  config.emptyKeyFields = []
+  config.fieldCatalog[8].control = 'checkbox'
+  const rows = JSON.parse(request.draft.rowsText)
+  rows[0].parentCode = 'PARENT-2'
+  request.draft.rowsText = JSON.stringify(rows)
+  const { targetRef, draft } = await producer.initializeInTransaction(raw, request)
+  const port = createYidaSendAuthorityPrimitives({ security, context: {
+    tenantId: owner.tenantId, workspaceId: null, ownerId: owner.actorId,
+  } })
+  await port.previewInTransaction(raw, { operationId: draft.operationId, rowKey: draft.rows[0].rowKey })
+  assert.equal(await producer.verifyTargetConnectionInTransaction(raw, {
+    targetRef, config, material: request.material, organizationId: request.attestation.organizationId,
+  }), true)
+  config.target.formUuid = 'FORM-SECOND'
+  config.businessKey = ['idempotencyKey']
+  config.fieldCatalog[4] = { id: 'material', control: 'multiSelect', required: true, options: ['MAT-1'] }
+  request.draft.rowsText = JSON.stringify(rows.map((row, i) => ({ ...row, idempotencyKey: 'example-' + i })))
+  assert.equal((await producer.registerTargetInTransaction(raw, request)).slot, 2)
+})
+
 test('private generation-one verifier returns only frozen metadata and locks material once before replay', async () => {
   const { createInternalYidaBindingVerifier } = await import('../lib/yida-approved-target-store.mjs')
   const [{ createYidaInitializationBinding }] = await modules, f = fixture(), request = await input()

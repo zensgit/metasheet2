@@ -525,7 +525,7 @@ import { resolvePluginRuntimeConfig } from './plugin-runtime-config'
 
 import { createYidaOwnerRuntime, type YidaOwnerRuntimeDependencies } from './integration/yida-owner-runtime'
 import type { TransactionalQueryable } from './multitable/pg-transaction-guard'
-import { createYidaInitializationRuntime } from './integration/yida-initialization-runtime'
+import { createYidaInitializationRuntime, YIDA_FIELD_INDEX_HEADER } from './integration/yida-initialization-runtime'
 import { createYidaConnectionTestRuntime } from './integration/yida-connection-test-runtime'
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
 import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
@@ -766,7 +766,7 @@ export class MetaSheetServer {
     database: { transaction: yidaOwnerTransaction },
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
-    hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    hasVerifiedFormRead: (actor, input, missing) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, false, missing),
     readRotationEnablement: () => process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED,
     hasVerifiedRotationForm: (actor, command, form, saved) =>
       this.yidaConnectionTestRuntime.hasVerifiedRotationForm(actor, command, form, saved),
@@ -2103,7 +2103,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER, 'X-Stock-Prep-Export-Row-Count', 'Content-Disposition'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER, YIDA_FIELD_INDEX_HEADER, 'X-Stock-Prep-Export-Row-Count', 'Content-Disposition'],
     }))
 
     // Once the stop has begun, a request that arrives on a connection kept open is answered 503

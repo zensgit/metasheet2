@@ -198,19 +198,26 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     const content = { appType: '', formUuid: '', connectionId: '', mappingRows: [], rowsText: 'synthetic-private-row',
       allocationMode: 'original', allocationProjectsText: '', reviewRef: 'synthetic-private-review' }
     const save = (expectedVersion: number) => drafts.write(actor, { commandId, expectedVersion, content })
-    await save(0)
+    const first = await save(0)
     await expect(save(0)).rejects.toThrow('YIDA_SETUP_DRAFT_CONFLICT')
-    await save(1)
-    await drafts.discard(actor, { commandId })
-    await drafts.discard(actor, { commandId })
+    const second = await save(first.version)
+    const discard = (expectedVersion: number) => drafts.discard(actor, { commandId, expectedVersion })
+    await expect(discard(first.version)).rejects.toThrow('YIDA_SETUP_DRAFT_CONFLICT')
+    await discard(second.version)
+    await discard(second.version)
     expect((await drafts.read(actor)).draft).toBeNull()
+    const fresh = await save(0)
+    expect(fresh.version).toBeGreaterThan(second.version)
+    await expect(discard(second.version)).rejects.toThrow('YIDA_SETUP_DRAFT_CONFLICT')
+    await expect(save(first.version)).rejects.toThrow('YIDA_SETUP_DRAFT_CONFLICT')
     const { rows } = await admin.query('SELECT * FROM integration_yida_config_actions ORDER BY result_version,action')
     const scope = { id: expect.any(String), created_at: expect.any(Date), tenant_id: actor.tenantId, owner_id: actor.actorId,
       operator_id: actor.actorId, connection_id: null, target_ref: null, command_id: null, outcome: 'committed', run_updated_at: null }
     expect(rows).toEqual([
-      { ...scope, action: 'save_setup_draft', result_version: 1 },
-      { ...scope, action: 'discard_setup_draft', result_version: 2 },
-      { ...scope, action: 'save_setup_draft', result_version: 2 },
+      { ...scope, action: 'save_setup_draft', result_version: first.version },
+      { ...scope, action: 'discard_setup_draft', result_version: second.version },
+      { ...scope, action: 'save_setup_draft', result_version: second.version },
+      { ...scope, action: 'save_setup_draft', result_version: fresh.version },
     ])
   })
   it('second actual qualified admin and alternate actual membership tenant cannot read ready or initialize', async () => {

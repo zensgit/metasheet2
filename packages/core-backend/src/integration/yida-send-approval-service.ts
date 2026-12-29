@@ -413,7 +413,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     let verdict: unknown
     try {
       verdict = checkSetting ? await reauthorizeSourceBinding(trx, operator, selected.sourceBinding,
-        { operationId: selected.operationId, fixedOwnerId })
+        { operationId: selected.operationId, fixedOwnerId, config: selected.config, selectedRow: selected.selectedRow })
         : await reauthorizeSourceBinding(trx, operator, selected.sourceBinding)
     } catch { fail('UNAVAILABLE') }
     assertReauthorizationVerdict(verdict)
