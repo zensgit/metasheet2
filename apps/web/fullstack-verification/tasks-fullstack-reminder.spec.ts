@@ -66,9 +66,19 @@ for (const scenario of [
     name: 'compact date after a skipped time and a cleared reminder',
     partial: '2028-03-', completed: '20280311', key: 'Tab', serverReminder: null, fromGap: true,
   },
+  {
+    name: 'cross-edit followed by a skipped time and a cleared reminder',
+    partial: '2028-03-', serverReminder: null, fromGap: true, crossEditTime: true,
+  },
+  {
+    name: 'same-task reload after an undone incomplete time and a moved reminder',
+    partial: '今', completed: '今天', key: 'Enter', serverReminder: '2028-03-14T09:30:12.345Z', fromGap: true, incompleteTimeEscape: true,
+  },
 ] as const) {
   test(`${scenario.name} keeps an invalid draft and restores the original instant`, async ({ page }, info) => {
     const fromGap = 'fromGap' in scenario
+    const crossEditTime = 'crossEditTime' in scenario
+    const draftDay = crossEditTime ? '2028-03-12' : scenario.partial
     const { now, original, originalDay, originalTime } = fromGap
       ? { now: '2028-03-11T09:10:00.000Z', original: '2028-03-11T10:30:12.345Z', originalDay: '2028-03-11', originalTime: '02:30' }
       : { now: NOW, original: ORIGINAL_REMINDER, originalDay: '2026-12-20', originalTime: '09:30' }
@@ -88,15 +98,37 @@ for (const scenario of [
     await title.fill(nextTitle)
     await expect(date).toHaveValue(originalDay)
     await expect(time).toHaveValue(originalTime)
+    if ('incompleteTimeEscape' in scenario) {
+      await time.fill('02:')
+      await date.fill('2028-03-13')
+      await date.press('Tab')
+      await date.fill(originalDay)
+      await date.press('Tab')
+      await expect(time).toHaveValue('02:')
+      await time.press('Escape')
+      await expect(time).toHaveValue(originalTime)
+    }
+    if (crossEditTime) {
+      await date.fill(scenario.partial)
+      await date.press('Tab')
+      await time.fill('')
+      await time.fill(originalTime)
+      await time.press('Tab')
+      await expect(date).toHaveValue(scenario.partial)
+      await expect(date).toHaveAttribute('aria-invalid', 'true')
+      await expect(save).toBeDisabled()
+    }
     if (fromGap) {
       await date.fill('2028-03-12')
       await date.press('Tab')
       await expect(gap).toBeVisible()
       await expect(save).toBeDisabled()
     }
-    await date.fill(scenario.partial)
-    await date.press('Tab')
-    await expect(date).toHaveValue(scenario.partial)
+    if (!crossEditTime) {
+      await date.fill(scenario.partial)
+      await date.press('Tab')
+    }
+    await expect(date).toHaveValue(draftDay)
     await expect(date).toHaveAttribute('aria-invalid', 'true')
     await expect(save).toBeDisabled()
 
@@ -124,16 +156,22 @@ for (const scenario of [
     expect(current).toMatchObject({ remindAt: scenario.serverReminder })
 
     await expect(title).toHaveValue(nextTitle)
-    await expect(date).toHaveValue(scenario.partial)
+    await expect(date).toHaveValue(draftDay)
     await expect(date).toHaveAttribute('aria-invalid', 'true')
     await expect(save).toBeDisabled()
     if (fromGap) await expect(gap).toBeVisible()
+    if (crossEditTime) await expect(time).toHaveValue(originalTime)
     expect(patches).toEqual([])
 
     await expect(date).toBeEnabled()
     await advanceClock(page, 2000, now)
-    await date.fill(scenario.completed)
-    await page.keyboard.press(scenario.key)
+    if (crossEditTime) {
+      await page.locator('[data-testid="tasks-detail-editor-reminder"] [data-ms-date-button]').click()
+      await page.locator(`[data-ms-calendar] [data-date="${originalDay}"]`).click()
+    } else {
+      await date.fill(scenario.completed)
+      await page.keyboard.press(scenario.key)
+    }
     await expect(gap).toHaveCount(0)
     await expect(save).toBeEnabled()
     const dayBeforeSave = await date.isVisible() ? await date.inputValue() : null
