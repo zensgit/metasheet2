@@ -1983,6 +1983,34 @@ describe('auth login routes', () => {
     }))
   })
 
+  it('names the organization of the new session in the audit record of an activate callback', async () => {
+    dingtalkOauthMocks.validateState.mockResolvedValue({
+      valid: true, intent: 'activate', activateUserId: 'pending-user', activateAdminUserId: 'platform-admin',
+    })
+    dingtalkOauthMocks.isDingTalkConfigured.mockReturnValue(true)
+    dingtalkOauthMocks.exchangeCodeForDingTalkProfile.mockResolvedValue({ openId: 'open-1', unionId: 'union-1', nick: 'Pending Person' })
+    rbacMocks.isAdmin.mockResolvedValue(true)
+    rbacMocks.listUserPermissions.mockResolvedValue([])
+    authServiceMocks.createToken.mockReturnValue('activated-session-token')
+    authServiceMocks.readTokenPayload.mockReturnValue(null)
+    activationMocks.activatePendingUser.mockImplementation(async (_input, registerSession) => ({ session: await registerSession(issuerClient) }))
+
+    for (const [memberOf, orgId] of [['org-b', 'org-b'], [undefined, undefined]]) {
+      authServiceMocks.resolveSessionTenantId.mockResolvedValue(memberOf)
+      auditMocks.auditLog.mockClear()
+      pgMocks.query
+        .mockResolvedValueOnce({ rows: [{ is_active: true, activation_status: 'activated' }] })
+        .mockResolvedValueOnce({ rows: [{ directory_account_id: 'account-1' }] })
+        .mockResolvedValueOnce({ rows: [{
+          id: 'pending-user', email: null, name: 'Pending Person', role: 'user', is_active: true, activation_status: 'activated',
+        }] })
+        .mockResolvedValueOnce({ rows: [] })
+      const response = await invokeRoute('post', '/dingtalk/callback', { body: { code: 'auth-code', state: 'state-activate-1' } })
+      expect(response.statusCode).toBe(200)
+      expect(auditMocks.auditLog.mock.calls.map(([event]) => event.orgId)).toEqual([orgId])
+    }
+  })
+
   it('issues no session when the activate callback source is not an exact match', async () => {
     dingtalkOauthMocks.validateState.mockResolvedValue({
       valid: true,

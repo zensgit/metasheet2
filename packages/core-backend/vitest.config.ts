@@ -297,6 +297,7 @@ export default defineConfig({
       'tests/integration/multitable-org-fence-bases.db.test.ts',
       'tests/integration/multitable-org-fence.db.test.ts',
       'tests/integration/dingtalk-outbound-org.db.test.ts',
+      'tests/integration/audit-files-org.db.test.ts',
       'tests/integration/strict-mode-closed-surfaces.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired

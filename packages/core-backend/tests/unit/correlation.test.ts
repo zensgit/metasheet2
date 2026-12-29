@@ -177,6 +177,26 @@ describe('correlationIdMiddleware (express integration)', () => {
     })
     expect(Math.abs(Date.now() - res.body.context.receivedAt)).toBeLessThan(60_000)
   })
+
+  it('carries the verified organization of the session apart from the tenant a header can fill in', async () => {
+    const app = express()
+    app.use(correlationIdMiddleware)
+    app.use((req, _res, next) => {
+      req.user = { id: 'user-1', tenantId: 'from-a-header' } as Express.Request['user']
+      if (req.path === '/session') req.authenticatedTenantId = 'org-a'
+      next()
+    })
+    app.use(correlationContextEnrichmentMiddleware)
+    app.use((_req, res) => { res.json({ context: getRequestContext() }) })
+
+    pinned.setApp(app)
+    const tenants = async (path: string) => {
+      const { context } = (await request(pinned.url()).get(path)).body
+      return [context.tenantId, context.authenticatedTenantId]
+    }
+    expect(await tenants('/session')).toEqual(['from-a-header', 'org-a'])
+    expect(await tenants('/other')).toEqual(['from-a-header', undefined])
+  })
 })
 
 describe('correlationErrorHandler', () => {

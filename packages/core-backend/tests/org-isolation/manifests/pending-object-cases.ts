@@ -94,13 +94,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/employee-directory/phone-settings/preview',
   'PUT /api/employee-directory/:id/work-email',
   'PUT /api/employee-directory/phone-settings',
-  // MX-11
-  'GET /api/admin/audit-activity',
-  'GET /api/admin/audit-activity/export.csv',
-  'GET /api/audit-logs',
-  'listener src/audit/AuditService.ts AuditService.middleware res.on(finish)',
-  'delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))',
-  'delay src/routes/admin-routes.ts (module) setImmediate((function))',
   // MX-12
   'DELETE /api/approvals/:id/comments/:commentId',
   'GET /api/approval-card-deliveries/:deliveryId',
@@ -309,14 +302,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'OVERRIDE DELETE /api/multitable/webhooks/:id',
   'PATCH /api/multitable/webhooks/:id',
   'POST /api/multitable/webhooks',
-  // MX-24
-  'DELETE /api/files/:id',
-  'GET /api/files',
-  'GET /api/files/:id',
-  'GET /api/files/:id/download',
-  'OVERRIDE DELETE /api/files/:id',
-  'POST /api/files/presign',
-  'POST /api/files/upload',
   // MX-26
   'GET /api/integration/yida-owner-send/approvals/:grantId',
   'GET /api/integration/yida-owner-send/connections',

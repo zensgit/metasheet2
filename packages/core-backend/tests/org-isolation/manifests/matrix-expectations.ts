@@ -564,6 +564,24 @@ export const REALTIME_CASES = {
 /** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
   {
+    file: 'integration/audit-files-org.db.test.ts',
+    test: 'filters audit pages, counts and exports by the verified organization and explicit platform scope',
+    rows: ['GET /api/admin/audit-activity', 'GET /api/admin/audit-activity/export.csv', 'GET /api/audit-logs'],
+  },
+  {
+    file: 'helpers/files-org-cases.ts',
+    test: 'writes the session organization on upload (strict %s)',
+    rows: ['POST /api/files/presign', 'POST /api/files/upload'],
+  },
+  {
+    file: 'helpers/files-org-cases.ts',
+    test: 'requires the same organization before granting owner or administrator access',
+    rows: [
+      'GET /api/files', 'GET /api/files/:id', 'GET /api/files/:id/download',
+      'DELETE /api/files/:id', 'OVERRIDE DELETE /api/files/:id',
+    ],
+  },
+  {
     file: 'unit/dingtalk-outbound-workers-org.test.ts',
     test: 'cancels a scheduled robot notification without an organization-owned destination',
     rows: [

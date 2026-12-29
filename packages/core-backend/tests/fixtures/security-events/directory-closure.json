@@ -77,6 +77,20 @@
   ],
   "edges": [
     [
+      "packages/core-backend/scripts/backfill-file-orgs.ts",
+      "require",
+      "loader-reference",
+      "<module>",
+      "2293466d491281bf4f97bd1f32eea201bf804064a4c9ddbef523baff6e98cc6c"
+    ],
+    [
+      "packages/core-backend/scripts/backfill-file-orgs.ts",
+      "require",
+      "loader-reference",
+      "<module>",
+      "cdc343b874a1bcd1adbe29b26877b5c39f97333a2c9155b6fbafc83b4da1c4f0"
+    ],
+    [
       "packages/core-backend/scripts/bootstrap-yida-initialization-owner.ts",
       "require",
       "loader-reference",
@@ -2083,7 +2097,7 @@
       "symbol": "audit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "22eb8ab97d2c6c3f4181ec435554f025d56f3a8a0ab7cdabbc70ea39a491adc9",
+      "sha256": "9e84b4f68ecd2641a32308d0bcaffa26dd3ce0a209e90ab79f6059893bfe5eea",
       "coverage": "pending_other_source"
     },
     {
@@ -2091,7 +2105,7 @@
       "symbol": "audit",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "10db65b49d1a47966bab677a8ed0bfc3ea225c48dcffd44c9a0b64de2c9fc19b",
+      "sha256": "c18b20428bba9a056bf58a984806e88b80093c75ab2fb377602c4fdf043883db",
       "coverage": "pending_other_source"
     },
     {
@@ -2211,7 +2225,7 @@
       "symbol": "inserted",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "3bf8930af2750ee6df315728ad6a38d34090c3326990c8a05a138da81cf2d06f",
+      "sha256": "667cb38bc9bcadfc4b66bac13630885b21181147257af8ab9f5abef77e1b0a9c",
       "coverage": "pending_other_source"
     },
     {
@@ -2219,7 +2233,7 @@
       "symbol": "inserted",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "165f883735567c4b3187434721b3b9fdfe2dc40930ce1b92caf54f93f50519f6",
+      "sha256": "3390a73be4e8f4ea06bb35a953160c5e2cb230658f36c721a7ff23b8c19660b4",
       "coverage": "pending_other_source"
     },
     {
@@ -2227,7 +2241,7 @@
       "symbol": "auditRecycle",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "1be8dd4f0d8f3dae1877f638ac6dc752056bcc6549127351d91db83ff44ca525",
+      "sha256": "878c1981836f95465e82a27b45fbf0022f7ced7f89d27e0af6bc6abae7cdbefa",
       "coverage": "pending_other_source"
     },
     {
@@ -2243,7 +2257,7 @@
       "symbol": "sql",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "5b4247054af96677d8c74c397c3c6581657fe71e32fe11faa61a6fe52d482729",
+      "sha256": "51c39e1d728352260b43e1abd03557c0d879c229b3d9a8cd41e7c5974abb554e",
       "coverage": "pending_other_source"
     },
     {
@@ -2603,7 +2617,7 @@
       "symbol": "inserted",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "92139591f19da8b14026f5e9eaff842f47d88792801f39451df9e984270ea7bc",
+      "sha256": "c2df39a0420df2e318c6f1aa38d63c90a574b32314a085030a215185397954d0",
       "coverage": "pending_other_source"
     },
     {
@@ -2611,7 +2625,7 @@
       "symbol": "inserted",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "dc8e989e5529702ff13d3010e7047bfef2b5d305aa29b6f170b025bab7c6e617",
+      "sha256": "4eb799c4838123f0039a9f27604526b230c047b767c6bfbdc44047f4318e2b03",
       "coverage": "pending_other_source"
     },
     {
@@ -2619,7 +2633,7 @@
       "symbol": "audit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "2bf833fa6d1cd4097527eb1f2322facb625c588232255d526e577f1deb231390",
+      "sha256": "c637de9869cb9076e5ab097e1922f60beb4f0d4f6d520f4fc1914ae0153fc340",
       "coverage": "pending_other_source"
     },
     {
@@ -2627,7 +2641,7 @@
       "symbol": "audit",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "b90cffd18f22b5a5c9255776029f146f9296812202ec50e3be87629988d38d42",
+      "sha256": "3efedac6ae51b434bc7e6bfafbb51990ccebac2518694d9f5edfb148b6c505ed",
       "coverage": "pending_other_source"
     },
     {
@@ -2830,6 +2844,30 @@
       "category": "audit-sql-text",
       "ordinal": 1,
       "sha256": "9d77d0363de1bf218c32c3c8216d558068fc3fb5aeb214a209d8d70d4243dddc",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/_org-registry-columns.ts",
+      "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "07b3dc85140785da77b74e63e28f571419416b7e494768029bbf3be384d2616f",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/_org-registry-columns.ts",
+      "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "378a1056d82bbd1c6e3095c675b8a3676f91d4936c60ff7c54203781b540b426",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/_org-registry-columns.ts",
+      "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
+      "category": "audit-sql-text",
+      "ordinal": 2,
+      "sha256": "c1bf084b033f79c913cce258488795b291d6e37597de637d13f48b5437d3b118",
       "coverage": "pending_other_source"
     },
     {
@@ -3177,6 +3215,38 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229235000_audit_files_org.ts",
+      "symbol": "UP",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "f4cecbc70ccd93b0b9eb59b8c87f4e3102e3f822af2bdac38afa106cd9c18482",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229235000_audit_files_org.ts",
+      "symbol": "UP",
+      "category": "audit-sql-text",
+      "ordinal": 2,
+      "sha256": "71690bdaa0c2c2697282bd82472c74d5e969567d8fc27cc2f227bf2fdeb5fab9",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229235000_audit_files_org.ts",
+      "symbol": "DOWN",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "1a250e27d1453486d1f7e57699a9724061ac71ffcde5310ce45aa40264894908",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229235000_audit_files_org.ts",
+      "symbol": "DOWN",
+      "category": "audit-sql-text",
+      "ordinal": 2,
+      "sha256": "95402c00f5ae48cd53eb03ed548d2803b4a803c06457b65725f4eddbae4a4e69",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/directory/adapters/dingtalk-directory-adapter.ts",
       "symbol": "fetchAllDepartments",
       "category": "warning-or-error",
@@ -3342,7 +3412,7 @@
       "symbol": "emitLocalIntegrationAnchorAudit",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "4edab917f6e366c43145d3ae73bd2898041e21d990f078af2c8184124bf56066",
+      "sha256": "2c27c28805c67f3ddf66eefad99b9328f2d1baca2b7b1a9f679e9efaa12f9893",
       "coverage": "pending_other_source"
     },
     {
@@ -3350,7 +3420,7 @@
       "symbol": "emitLocalIntegrationAnchorAudit",
       "category": "audit-call",
       "ordinal": 2,
-      "sha256": "481b717c3099d41a0d8e491fe2240c58c577dd5813d79900b02aecf59255b46a",
+      "sha256": "cbc9dce755d966bc82bc83f3a9eaed9dd00f2e49e0872f8c54e7dbf3d5bc71a9",
       "coverage": "pending_other_source"
     },
     {
@@ -3454,7 +3524,7 @@
       "symbol": "syncDirectoryIntegration",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "15f7908152f01c7c76c8f0e6b4be4aa7d9794ac197c6b49306d23a39713ed20f",
+      "sha256": "d79ba859b0412fdbe3adb3e07437f8a53658eb5fe4aa303b407672a1e996eec6",
       "coverage": "pending_other_source"
     },
     {
@@ -3514,16 +3584,15 @@
       "symbol": "claimDingTalkDirectoryMember",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "3435670a7995bdb2283dc9cfd93d560e7e7f77c40c66bb64ba46765e021eb88a",
-      "coverage": "pending_other_source",
-      "reason": "The single-member intake transaction writes its own SECURITY audit event."
+      "sha256": "91105f85414272103abbb45ef46fcf71db97bbac7c672a08bb3f7ae00739533e",
+      "coverage": "pending_other_source"
     },
     {
       "file": "packages/core-backend/src/directory/single-member-intake.ts",
       "symbol": "claimDingTalkDirectoryMember",
       "category": "audit-sql-or-wrapper",
       "ordinal": 2,
-      "sha256": "10d4c81d3f39199da7f2c60e073a4fc4506d33c09c188ce53720a21428988bae",
+      "sha256": "3a737390cda0f1b4522439f02610c918b7a6a15b4f06195ee5f243fe04674634",
       "coverage": "pending_other_source"
     },
     {
@@ -3531,7 +3600,7 @@
       "symbol": "claimDingTalkDirectoryMember",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "d446555823393dfcee435b4f39a8b1cdd4e6d6447cbad7e702535be67c60bcce",
+      "sha256": "5d44188e19dc5d66ce0a91e80282084e2e4dc74f68565f6df3f5ad368d5967a6",
       "coverage": "pending_other_source"
     },
     {
@@ -3555,7 +3624,7 @@
       "symbol": "logSafetyOperation",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "41a86545c3ea7f35741ec81e9f6236b02a81c0c9ceffbdbb79017a1502f4abc6",
+      "sha256": "bad1e93898cd5fc2e80956c3dca4842cd5850697209a5610e3cf9a231a5655e2",
       "coverage": "pending_other_source"
     },
     {
@@ -3563,7 +3632,7 @@
       "symbol": "logSafetyOperation",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "7fad273d9737c85e592edb2df8a541df09535c7205dc4fc16f9ab40b77d7fa38",
+      "sha256": "006fd4706836bcebb9d546fc54a421e7b8382e3b36b95539cbdd3b7de799b04d",
       "coverage": "pending_other_source"
     },
     {
@@ -4499,7 +4568,7 @@
       "symbol": "copyInsideTransaction",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "6a9e3f13088d9c51a7ca9c03286f07e558c9031882261c5a3cc29d9c4bec2d88",
+      "sha256": "420fd0d5fed41982df6752f32685e980b1aeaa8b5181400cd1b7d20fb39bcd9c",
       "coverage": "pending_other_source"
     },
     {
@@ -4507,7 +4576,7 @@
       "symbol": "copyInsideTransaction",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "ded0b3e1df0b413f0f0d3d453a10ccb1bd8dcab4e34dbad5115171c3ada5fc68",
+      "sha256": "0a49d75be24d7a24b00290ad2bbfb87c8e5c816a34d73d173966a7a8bacc0eb9",
       "coverage": "pending_other_source"
     },
     {
@@ -4515,7 +4584,7 @@
       "symbol": "copyInsideTransaction",
       "category": "audit-sql-or-wrapper",
       "ordinal": 2,
-      "sha256": "eddce15d7d03e8b0f9be2a9bdb8400aee09a9c6f7d742f825f976889bc1b85f1",
+      "sha256": "3ff9adc75718f1a38bf26d5ad62d633b013064219ac31f4cdd9c2aea97232aef",
       "coverage": "pending_other_source"
     },
     {
@@ -4523,7 +4592,7 @@
       "symbol": "copyInsideTransaction",
       "category": "audit-sql-text",
       "ordinal": 2,
-      "sha256": "fd51b181c7fa4158fbe7f96e69e00a6bc68230f871b91383bdd9301d836a3663",
+      "sha256": "3ab5ee9722a29ac0925b1d48b07c8dde6588f77ea864b590a583873809f20922",
       "coverage": "pending_other_source"
     },
     {
@@ -4547,7 +4616,7 @@
       "symbol": "writeAuditRow",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "0b14f1de0bb3a5393f10bf796a6652d6018c6e51caaaa342bf9d28a33a9646e2",
+      "sha256": "41a69d88cb5b01ac80c4f0a43e3e8d80e906cd0c241b804b34a9722e502d949b",
       "coverage": "pending_other_source"
     },
     {
@@ -4555,7 +4624,7 @@
       "symbol": "writeAuditRow",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "4c573c44123a5f3190f59e68a12eb67233437a16c041c91438256ea2cbc787c8",
+      "sha256": "a7e92f07a639387c9c9daabe97440ff231783276f8c038b237f47db7fc9e39ad",
       "coverage": "pending_other_source"
     },
     {
@@ -4603,7 +4672,7 @@
       "symbol": "writeGrantAudit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "c119717fccfe0f8b852cff44c4453b8a1f83061ef4b7a1ebe298aeb06cfa66df",
+      "sha256": "e1ed18bfd42cf001d584107adbec51b1e1ff25ab3b2d80f78d29f34f1b6d1951",
       "coverage": "pending_other_source"
     },
     {
@@ -4611,7 +4680,7 @@
       "symbol": "writeGrantAudit",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "8cb029ae93054c47cf2e76ac86e7c0a72a7845b376e8dd90d8d6ec6bcc951452",
+      "sha256": "87841146a9625eaa5c2ba691dc9772daa0564f2f58c6fb148687b061901039d4",
       "coverage": "pending_other_source"
     },
     {
@@ -5059,7 +5128,7 @@
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 17,
-      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "sha256": "ebe9beb2ee6dac84581ca2720dc702a5317d1a2550efda6d563a51802cc7b24c",
       "coverage": "excluded",
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
@@ -5077,7 +5146,7 @@
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 19,
-      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "sha256": "efb189c3b721206aea112961671726e57ed3670f0bd81fc3d24c56e49cea943c",
       "coverage": "excluded",
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
@@ -5086,7 +5155,7 @@
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 20,
-      "sha256": "9e41da28d1e43a464b5d8d9e2989e46b9afe0f7d8b87f772e5b81245619a04ab",
+      "sha256": "cafdefa11b4e7ea4319cf6064def127e7d68ee4c0259f2655ddd4c75d8e40548",
       "coverage": "excluded",
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
@@ -5113,6 +5182,42 @@
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 23,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 24,
+      "sha256": "9e41da28d1e43a464b5d8d9e2989e46b9afe0f7d8b87f772e5b81245619a04ab",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 25,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 26,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 27,
       "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
       "coverage": "excluded",
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
@@ -6145,7 +6250,7 @@
       "symbol": "auditSourceCommand",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "302f4dec6b0739633f7e3810d634f639f023e5d4d8a5069920212bb6f7aaa480",
+      "sha256": "8807df6098185b8074062b99dde149041b38ea1716c06b25f6779125aa50c548",
       "coverage": "pending_other_source"
     },
     {
@@ -6153,7 +6258,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 4,
-      "sha256": "e8ea2e40054a1c147daa92081a12e726867300d4820d4647682a3d9237ab56dd",
+      "sha256": "9ff0fa98ed97ae349994dcc344d603375083b976af4bf48adfbb6f4e8c4174bf",
       "coverage": "pending_other_source"
     },
     {
@@ -6281,7 +6386,7 @@
       "symbol": "adminHomeOrgRouter",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "430848d398d892cb832f58c1d727c2348317488bcc17e5e860b476be607d098c",
+      "sha256": "45d77c2001b616ed598f9df890cb66146e9325604a09042791bb4f88fc0ea2d7",
       "coverage": "pending_other_source"
     },
     {
@@ -6289,7 +6394,7 @@
       "symbol": "adminHomeOrgRouter",
       "category": "audit-call",
       "ordinal": 2,
-      "sha256": "543dd32ea2ca60a94dc2f87af84ea58c4eaf69e1f739e5882f091049fae723e5",
+      "sha256": "793215574749b75a534adc470c9696dcacddad0f00ac30e8fdcdc7f83a561d10",
       "coverage": "pending_other_source"
     },
     {
@@ -6329,7 +6434,7 @@
       "symbol": "runStatusCommand",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "a20102fa397cd9da485c58ee3aba33843091bed08cb425dd21c14f53a351121f",
+      "sha256": "af798faca825b88c38f214f2b295b7b9fe323997de2c8f2ea3260102ddfbda21",
       "coverage": "pending_other_source"
     },
     {
@@ -6337,7 +6442,7 @@
       "symbol": "adminOrgsRouter",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "03af7186f4435e0728f27051cf395b99e6e2e815a499e7296fec010a56c5b2fe",
+      "sha256": "249318d13b325ee5201ef16863cffbcb954b57390718dada65d003a79bc0b505",
       "coverage": "pending_other_source"
     },
     {
@@ -6345,7 +6450,7 @@
       "symbol": "adminOrgsRouter",
       "category": "audit-call",
       "ordinal": 2,
-      "sha256": "021a796557e07fdeabadcf4c58809250246ca01c59329b29d775d631372ddba4",
+      "sha256": "fe4d1318c38db188616bd30fcf4a8d1dfdeacc1ee02e2b84f2de3234ff61d55c",
       "coverage": "pending_other_source"
     },
     {
@@ -6489,7 +6594,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "967370d2f9af62c7911612049e988c889ef658e5f614dc2cfaabf4c1a3fdfbe2",
+      "sha256": "a324782d63fc34eb4283c2f2daee0f11dbe00aec4f8b6cf78debf8ab3c53371a",
       "coverage": "pending_other_source"
     },
     {
@@ -6497,7 +6602,7 @@
       "symbol": "updated",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "7707c47cce7500336bfa916dabb3eb82f5693f9b13a699c4d0411b4cfd20d913",
+      "sha256": "f8cb34cbde6b78b9093bb3db892518018ef0f32f8593f87f924821955a4120a0",
       "coverage": "pending_other_source"
     },
     {
@@ -6505,7 +6610,7 @@
       "symbol": "audit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "32dba4dab5417a3e20dd84b4326d039f195b46babdbc4c1c87fe2703c21fc10f",
+      "sha256": "a20bff5db7d4952bca882a31cb77b083ebac9b124f1cf98f12d6d314844a9cf9",
       "coverage": "pending_other_source"
     },
     {
@@ -6513,7 +6618,7 @@
       "symbol": "audit",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "141cc166b2fb02a655cb1b845120e1a2ad9a44e9a5d36033d82581a8fad8d583",
+      "sha256": "3a049a398b09db123554217c2e037dee6876378155938bb25a4032b0b668e2e3",
       "coverage": "pending_other_source"
     },
     {
@@ -6801,7 +6906,7 @@
       "symbol": "auditLogsRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "b0f440cda8d9d159fb2f877ed9b5fda467661f39092c3224d42e82e1ddc13126",
+      "sha256": "aaddecefd6d651ca45fc8ab628f866c0d053204a1ecb612e070ab4df8ca454ce",
       "coverage": "pending_other_source"
     },
     {
@@ -6841,7 +6946,7 @@
       "symbol": "buildAuthRouter",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "816871225afd67cf351a65e0035b3fd5fa8c62a295c46f71db0be34158e75db0",
+      "sha256": "99e417a3e46dc1bb205209253cc1a783d5a417e6f7afbde3c9d33a281daa373e",
       "coverage": "pending_other_source"
     },
     {
@@ -6849,7 +6954,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "ebee1e84e76de360b23dac417f65285c7ef877d1b8ebc71ee5e791358ed39ef7",
+      "sha256": "f7da542f819aedc15776189e84acb7ae7e2b6b459fab2005fcd68fb8ebcbaf52",
       "coverage": "pending_other_source"
     },
     {
@@ -6857,7 +6962,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-or-wrapper",
       "ordinal": 2,
-      "sha256": "2610c82df15fd03d763b0bfb60813639826474c84ab10b2c48ade2e6282ae0b8",
+      "sha256": "0b030d71bbd8c4d270cdcbe0bb9bc2f613d180e8f324aa3d8d1c9040d3fdcc78",
       "coverage": "pending_other_source"
     },
     {
@@ -6865,7 +6970,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "273a3ae09d360ba3d4a1fde6d746fc0fef3f6dd902754ef103e02cd15b1c12a1",
+      "sha256": "f9e22ea22097238ff5232cb3bd5bd7f3ca33a6c4573b3c016c781891043b3e59",
       "coverage": "pending_other_source"
     },
     {
@@ -7041,7 +7146,7 @@
       "symbol": "auditRefusal",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8059148ced5772f19c7fb0032e1756cc0d230d8311280e3d2a2c138bc281ea18",
+      "sha256": "8f6839439eea7584fcbeef7f938183725ea8ac508d81421af1cb1b6961b0c2ed",
       "coverage": "pending_other_source"
     },
     {
@@ -7049,7 +7154,7 @@
       "symbol": "auditRefusal",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "0205b86d8a3bc29648ffafba9ae9bd51453bb11ce47cde13ccf375c1d89010b3",
+      "sha256": "3b03a2884463ea93cf2bec6e1596ef6703d3ff5bba427034d7534bb5de82a21b",
       "coverage": "pending_other_source"
     },
     {
@@ -7089,7 +7194,7 @@
       "symbol": "persistPlmCollaborativeAuditEvent",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "68623a9b27ab00ad73d5f3825e73841d381cedf3fd0b5d36ae7c8255f3fc1460",
+      "sha256": "aa1c121406470744e8283ad8e3bf2de0bd90832836db09cc5953d04300da81a6",
       "coverage": "pending_other_source"
     },
     {
@@ -7097,7 +7202,7 @@
       "symbol": "persistPlmCollaborativeAuditEvent",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "ba745003c26cc1c106883ed47a58a2383bb20892741eaec1022f77f9b0d747cb",
+      "sha256": "1304f95c82d6413d530bd442722b645377cdd6bcb2ae816b20b8d4f54edcea44",
       "coverage": "pending_other_source"
     },
     {
@@ -7369,7 +7474,7 @@
       "symbol": "resolveHistoryRevealActive",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "1ca5cf4bd68e2ad33743cfc1b1f0495bd70b91b3b740bdfaa6607540c94e2a4f",
+      "sha256": "842c394da7e5506d9d73be02e4152f7b0dc586256d2120b3c0647e1c5480f17c",
       "coverage": "pending_other_source"
     },
     {
@@ -7377,7 +7482,7 @@
       "symbol": "resolveHistoryRevealActive",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "e4f898f668dabe1e995f1c5c845b3232c89280a9bf87d470bdf86bb3fe7c0a6a",
+      "sha256": "f2eb9eea2527f297c9cd37cdbd0ea15dc221b477d8734cd5a6d7d62f4d280314",
       "coverage": "pending_other_source"
     },
     {
@@ -9937,7 +10042,7 @@
       "symbol": "manageGradeMembers",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "d9e57c34de4da59d415a86468f2217a3669884abb24ee5614f0d0a83933733c6",
+      "sha256": "0e66ddb6d3ee1aa54b225ac1b0e9141e8c3646bbf69549b2ebc0fdb0f6019cb8",
       "coverage": "pending_other_source"
     },
     {
@@ -9945,7 +10050,7 @@
       "symbol": "audit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "da9cf1df331fa21049fb812ae4b87cf5d736fe389b5dc7155373917c872ac891",
+      "sha256": "e21e14cd7704ddb0b3555edbc2e8871841a442b16664919e22f28599395f463f",
       "coverage": "pending_other_source"
     },
     {
@@ -9953,7 +10058,7 @@
       "symbol": "audit",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "fdc68f20df6a89cb9cda2a3c26e9188c6d4f17a81bbc5d9243f9cb686b659552",
+      "sha256": "28cc8a4548e20913b15c0c731dde60e4e8d8d50404989b8618db4e3d3edd5f60",
       "coverage": "pending_other_source"
     },
     {
@@ -9961,7 +10066,7 @@
       "symbol": "audit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "6db7294a794c73bf813b859391188c572261f093a494653d7d12f29e687268d1",
+      "sha256": "e4cbc8720ced954da7c1714fcfc67b37611b1b3230ce6048f3bedfaa9b1fb623",
       "coverage": "pending_other_source"
     },
     {
@@ -9969,7 +10074,7 @@
       "symbol": "audit",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "e61af7431fe4ba9aec4a595ff21c6fdd24e58a6f6c04d4977f21af95dfc2d62d",
+      "sha256": "cd43acbe6938b5e8b63de9907e626507ba5e9e78c16abb58a48301a46da9b2f4",
       "coverage": "pending_other_source"
     },
     {
@@ -9977,7 +10082,7 @@
       "symbol": "readElearningGradebook",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "434723cbf14cc3ef598adf639a970a903d1562974267c2388300ef3b9b451bdd",
+      "sha256": "ad6a67812ef12e673af91522fe952d864360fd55a5c8e24b84e5c7317be2560f",
       "coverage": "pending_other_source"
     },
     {
@@ -9985,7 +10090,7 @@
       "symbol": "audit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "536079d26a22efa5139b5db50cbf9440e6f886b09bcd1e726e822d83730d3318",
+      "sha256": "7c2d67716c8b1382f1bf5a57fcde420cb9f203ced62537c8486ac47aad96d9f0",
       "coverage": "pending_other_source"
     },
     {
@@ -9993,7 +10098,7 @@
       "symbol": "audit",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "c9ba0bcd68df143144b6d9d0bc3acb1e5747168153382ca1aae5031aabcbd183",
+      "sha256": "7e95f974dcab83f9545f1fd383aa1babd982855c297afaf0ac898645b5c1f370",
       "coverage": "pending_other_source"
     },
     {
@@ -10001,7 +10106,7 @@
       "symbol": "audit",
       "category": "audit-sql-or-wrapper",
       "ordinal": 2,
-      "sha256": "ed72e08f11f11e83031785b06d949efadcf9c923adfec205ffa9c2e730732e21",
+      "sha256": "a8f251a906dfd656a93b057a41d7f8fe50146e4b7052e07dac612f7b3873d05f",
       "coverage": "pending_other_source"
     },
     {
@@ -10009,7 +10114,7 @@
       "symbol": "audit",
       "category": "audit-sql-text",
       "ordinal": 2,
-      "sha256": "d731fd503ab483bd1b48337eb72e53469185519bd151aa95a5c2bb765120230d",
+      "sha256": "cc3769bbd4db4008bf1297274e0dbf3457b3105350742be038c08b8d0119a741",
       "coverage": "pending_other_source"
     },
     {

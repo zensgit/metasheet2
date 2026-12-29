@@ -12,12 +12,14 @@ import * as memberGroups from '../../src/db/migrations/zzzz20261229231000_org_me
 import * as rootTables from '../../src/db/migrations/zzzz20261229232000_org_root_tables'
 import * as apiTokens from '../../src/db/migrations/zzzz20261229233000_org_api_tokens'
 import * as personDeliveries from '../../src/db/migrations/zzzz20261229234000_dingtalk_person_delivery_org'
+import * as auditAndFiles from '../../src/db/migrations/zzzz20261229235000_audit_files_org'
 
 export interface OrgMigration {
   down(db: Kysely<unknown>): Promise<void>
 }
 
 const NEWEST_FIRST: ReadonlyArray<readonly [stamp: string, migration: OrgMigration]> = [
+  ['20261229235000', auditAndFiles],
   ['20261229234000', personDeliveries],
   ['20261229233000', apiTokens],
   ['20261229232000', rootTables],

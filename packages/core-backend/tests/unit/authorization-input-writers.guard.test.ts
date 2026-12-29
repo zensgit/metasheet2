@@ -4142,7 +4142,7 @@ describe('work closures make no external call, and production callers pass no te
     expect(workClosureProblems(runtime, runtimeFetch)).toEqual([`${runtime}: work closure references fetch`])
     expect(problemsOf({ [runtime]: runtimeFetch })).not.toEqual([])
     reject(command, '    return work(tx, plan)\n  })', '    return work(tx, plan)\n  }, { transaction: runner })')
-    reject(command, '      await insertCommandAudit(tx, inserted)\n      committedWork = true\n      return inserted\n    })', '      await insertCommandAudit(tx, inserted)\n      committedWork = true\n      return inserted\n    }, { transaction: runner })')
+    reject(command, '      await insertCommandAudit(tx, inserted, intent.orgId)\n      committedWork = true\n      return inserted\n    })', '      await insertCommandAudit(tx, inserted, intent.orgId)\n      committedWork = true\n      return inserted\n    }, { transaction: runner })')
   })
 })
 
