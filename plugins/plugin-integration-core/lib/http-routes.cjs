@@ -243,7 +243,7 @@ const ROUTES = [
   //   POST target/archive  — S4: 归档代替删除 (Q2). active → archived on the REGISTRY ROW ONLY: the
   //                  sheet is neither soft- nor hard-deleted, its grants, rows, ledger and handoff
   //                  cursor are untouched. PULL tier; the body is the closed allowlist
-  //                  `{ confirmProjectNo }`, which must repeat the path's project number; audited
+  //                  `{ confirmProjectNo, expectedTargetId }`, bound to the registration seen on GET; audited
   //                  `project_target_archive` once. Archiving an archived project is a typed 409.
   //   POST target/restore  — S4: archived → active, same gate, same body, audited
   //                  `project_target_restore` once; restoring an active project is a typed 409. The
@@ -2447,9 +2447,9 @@ const VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS = new Set(['tenantId', '
 // cannot drift.
 const STOCK_PREPARATION_PROJECT_TARGET_CREATE_AUDIT_ACTION = 'project_target_create'
 const STOCK_PREPARATION_PROJECT_TARGET_GRANT_AUDIT_ACTION = 'project_target_grant'
-// S4 (ADR §6, register R-38): the archive / restore body is ONE key — the typed confirmation — and
-// the two lifecycle actions migration 088 already declared for this slice (no new vocabulary).
-const VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS = new Set(['confirmProjectNo'])
+// Archive / restore also bind the registration shown to the operator. Pilot enable keeps its own one-key body.
+const VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS = new Set(['confirmProjectNo', 'expectedTargetId'])
+const VALID_STOCK_PREPARATION_PROJECT_PILOT_ENABLE_BODY_KEYS = new Set(['confirmProjectNo'])
 // G1 field defect (R67): the options-sync REPAIR leg's body is ONE key — the project number. No option
 // set, no tenant, no projectId, no objectId: the sheet comes from the registry row, the sets from the
 // server. Its audit row reuses 088's `project_target_create` (it is the part of creating the sheet that
@@ -3057,16 +3057,13 @@ function stockPreparationProjectFieldsResponse(projectNo, fields) {
 }
 
 /**
- * S4: the archive / restore REQUEST — pure, no IO, so a malformed or mismatched request costs nothing.
- * The body is the closed allowlist `{ confirmProjectNo }`; the path's project number must be a plain
- * project number; the confirmation must repeat it EXACTLY (both sides trimmed the same way, nothing
- * else folded — no case folding, no prefix match). The refusal names the FIELD and never echoes
- * either value. Returns the path's project number.
+ * Archive, restore and pilot enable require the exact path number (trimmed, no case folding).
+ * Each route has its own closed body allowlist. Check before any IO.
  */
-function stockPreparationProjectTargetLifecycleRequest(req) {
+function stockPreparationProjectConfirmation(req, allowedKeys) {
   const body = normalizeStockPreparationConfirmBody(
     requestBody(req),
-    VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS,
+    allowedKeys,
     'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID',
   )
   const projectNo = firstString(requestParams(req).projectNo)
@@ -3077,7 +3074,16 @@ function stockPreparationProjectTargetLifecycleRequest(req) {
   if (confirmProjectNo !== projectNo) {
     throw new HttpRouteError(400, STOCK_PREPARATION_PROJECT_CONFIRM_MISMATCH_CODE, 'confirmProjectNo must repeat the project number in the path exactly', { field: 'confirmProjectNo' })
   }
-  return projectNo
+  return { projectNo, body }
+}
+
+function stockPreparationProjectTargetLifecycleRequest(req) {
+  const { projectNo, body } = stockPreparationProjectConfirmation(req, VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS)
+  const { expectedTargetId } = body
+  if (typeof expectedTargetId !== 'string' || !expectedTargetId.trim()) {
+    throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', 'reload the page and reopen the project before confirming', { field: 'expectedTargetId' })
+  }
+  return { projectNo, expectedTargetId }
 }
 
 /** S4: what archive / restore answer — the row's handles and enums, `may.*` from its new status. */
@@ -11640,11 +11646,11 @@ function requireStockPreparationAudit() {
         const applyWriteScope = stockPreparationProjectWriteScope(action, body.parameters)
         await projectWriteLock.withProjectWriteLease(applyWriteScope, { purpose: 'small_apply', runId: applyB2aRunId, tenantId: applyTenantId }, async (projectWriteGuard) => {
           leaseEntered = true
-          await assertProjectWritableInLease(action, applyTenantId)
           writeMark = projectWriteMark(action, applyTenantId, {
             sheetId: action.target.sheetId, projectNo: normalizeActionParameters(body.parameters).projectNo,
             runId: applyB2aRunId, startedAt: applyStartedAt, fencingEpoch: projectWriteGuard.fencingEpoch,
           })
+          await assertProjectWritableInLease(action, applyTenantId)
           // B2a entry point (1), apply half — ahead of the credential reload AND of the token consume,
           // so a refusal never burns a single-use dry-run token.
           const {
@@ -14077,6 +14083,7 @@ function requireStockPreparationAudit() {
       return sendOk(res, {
         projectNo,
         status: row.status,
+        ...(canPull ? { targetId: row.targetId } : {}),
         sheetId: row.sheetId,
         viewId: handles.viewId,
         todoViewId: handles.todoViewId,
@@ -14394,7 +14401,7 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_PULL)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      const projectNo = stockPreparationProjectTargetLifecycleRequest(req)
+      const { projectNo, expectedTargetId } = stockPreparationProjectTargetLifecycleRequest(req)
       const scope = await resolveOperatorValueScope({
         user,
         authenticatedTenantId: req.authenticatedTenantId,
@@ -14406,7 +14413,7 @@ function requireStockPreparationAudit() {
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_ARCHIVE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
       const archived = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
-        store.archive({ tenantId, projectNo, actorId: actor, fence }))
+        store.archive({ tenantId, projectNo, expectedTargetId, actorId: actor, fence }))
       await audit.append({
         tenantId,
         projectId: projectNo,
@@ -14428,7 +14435,7 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_PULL)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      const projectNo = stockPreparationProjectTargetLifecycleRequest(req)
+      const { projectNo, expectedTargetId } = stockPreparationProjectTargetLifecycleRequest(req)
       const scope = await resolveOperatorValueScope({
         user,
         authenticatedTenantId: req.authenticatedTenantId,
@@ -14440,7 +14447,7 @@ function requireStockPreparationAudit() {
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_RESTORE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
       const restored = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
-        store.restore({ tenantId, projectNo, actorId: actor, fence }))
+        store.restore({ tenantId, projectNo, expectedTargetId, actorId: actor, fence }))
       await audit.append({
         tenantId,
         projectId: projectNo,
@@ -14991,7 +14998,7 @@ function requireStockPreparationAudit() {
     async stockPreparationProjectPilotEnable(req, res) {
       const user = requireAccess(req, STOCK_PREP_ADMIN)
       requireProjectSheetsEnabled()
-      const projectNo = stockPreparationProjectTargetLifecycleRequest(req)
+      const { projectNo } = stockPreparationProjectConfirmation(req, VALID_STOCK_PREPARATION_PROJECT_PILOT_ENABLE_BODY_KEYS)
       const scope = await resolveOperatorValueScope({
         user,
         authenticatedTenantId: req.authenticatedTenantId,

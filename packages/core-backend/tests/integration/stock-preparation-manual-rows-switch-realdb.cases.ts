@@ -111,6 +111,7 @@ export function defineStockPreparationManualRowsSwitchRealDbCases(): void {
     const routes = new Map<string, any>()
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let registry: any
+    let expectedTargetId: string
     let sheetId = ''
     let objectId = ''
     let fields: Record<string, string> = {}
@@ -168,7 +169,7 @@ export function defineStockPreparationManualRowsSwitchRealDbCases(): void {
       lastPullKey = manualRowsLib.manualRowsLastPullKey(sheetId)
       const db = createDb({ database: pluginContext.api.database })
       registry = projectTargetStoreLib.createStockPreparationProjectTargetStore({ db })
-      await registry.create({ tenantId, projectNo, sheetId, objectId, createdBy: 'syn' })
+      expectedTargetId = (await registry.create({ tenantId, projectNo, sheetId, objectId, createdBy: 'syn' })).targetId
 
       // The plugin's routes over the PRODUCTION plugin context: the plugin-scoped provisioning port and plugin_kv.
       const routeContext = {
@@ -294,7 +295,7 @@ export function defineStockPreparationManualRowsSwitchRealDbCases(): void {
     test('MR4-RD-04 archived: the plugin SET is 409 with meta_fields untouched; the GET answers; the deployment switch not exactly true → plugin 404 and host project_sheets_off', async () => {
       const before = await keyProperty()
       const auditBefore = (await auditRows()).length
-      await registry.archive({ tenantId, projectNo, actorId: 'syn' })
+      await registry.archive({ tenantId, projectNo, actorId: 'syn', expectedTargetId })
       try {
         const refused = await setSwitch('disabled')
         expect(refused.statusCode, JSON.stringify(refused.body)).toBe(409)
@@ -305,7 +306,7 @@ export function defineStockPreparationManualRowsSwitchRealDbCases(): void {
         expect(got.statusCode, JSON.stringify(got.body)).toBe(200)
         expect(got.body.data).toMatchObject({ status: 'archived', policy: 'allowed', may: { set: false } })
       } finally {
-        await registry.restore({ tenantId, projectNo, actorId: 'syn' })
+        await registry.restore({ tenantId, projectNo, actorId: 'syn', expectedTargetId })
       }
       process.env[SWITCH] = 'TRUE'
       try {
