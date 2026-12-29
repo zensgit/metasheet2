@@ -2236,6 +2236,8 @@ async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promi
   // After a failed quiet read the day stays open, so the day check reads again.
   if (!quiet || result.kind !== 'error') listDay = day
   if (rows) {
+    // The board brings its own refresh button.
+    if (automatic && emptyPersonalList.value && listRefreshRef.value === document.activeElement) boardRefreshFocus = mine
     listResult.value = rows
     return
   }
@@ -3709,7 +3711,8 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
         batch.remaining -= 1
       }
       const result = kind === 'assignee' ? await addAssignee(id, userId) : await addFollower(id, userId)
-      if (batch) batch.sending = false
+      // After the last one the end of the batch answers the leave prompt; clearing this first would cancel it.
+      if (batch && (batch.remaining || result.kind !== 'ok')) batch.sending = false
       if (!detailActionHolds(token) || addingBatch.value !== batch) {
         if (added || result.kind === 'ok') notifyTasksChanged()
         return
@@ -3733,6 +3736,9 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
       added += 1
       if (kind === 'follower' && 'followers' in result.task) followersState.value = result.task.followers
     }
+    // Everyone was added while the leave prompt was open, so nothing is left to ask about.
+    if (batch && !failed && descriptionLeave.value && 'resolve' in descriptionLeave.value
+      && !editorUnsaved.value && !commentDirty.value) settleDescriptionLeave(true)
     addingBatch.value = null
     if (!added) return
     if (!failed) orgMissingFromAction.value = false

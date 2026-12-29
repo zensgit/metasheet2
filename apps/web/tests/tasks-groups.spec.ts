@@ -2387,6 +2387,16 @@ describe('C8 — automatic board refresh safety', () => {
     expect(reads(USER_GROUPS)).toBe(4)
   })
 
+  it('moves focus from the empty refresh button to the one of the board', async () => {
+    assigned = []
+    const el = await mountAt('/tasks')
+    must(el, 'tasks-list-refresh').focus()
+    assigned = [row('new')]
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(board(el)?.textContent).toContain('Title-new')
+    expect(document.activeElement).toBe(must(el, 'tasks-groups-refresh'))
+  })
+
   it('keeps refreshing an empty search even while the old query is in flight', async () => {
     assigned = []
     const el = await mountAt('/tasks')

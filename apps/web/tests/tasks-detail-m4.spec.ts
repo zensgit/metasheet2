@@ -5484,6 +5484,25 @@ describe('package 1b — account switches on the detail page', () => {
     expect(unloadPrevented()).toBe(false)
   })
 
+  it.each([[true, false], [true, true], [false, false]])('ends the leave prompt when the last add answers (ok %s, draft %s)', async (ok, draft) => {
+    const last = deferred<Response>()
+    h_.assigneeReply.mockImplementationOnce(() => addedU7('assignee')).mockImplementationOnce(() => last.promise)
+    const el = await mountAt('/tasks/t1')
+    if (draft) typeComment(el, 'also unsaved')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush(30)
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('1 人正在添加')
+    last.resolve(ok ? addedU7('assignee') : jsonResponse(500, {}))
+    await flush(30)
+    // A draft still has its question, and a failure is shown on the page.
+    expect(router!.currentRoute.value.path).toBe(ok && !draft ? '/tasks' : '/tasks/t1')
+    if (draft) expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+    else expect(shown(el, 'tasks-description-leave')).toBeNull()
+  })
+
   it.each(['before', 'after'] as const)('stops a batch on confirmed leave %s the first response', async (when) => {
     const first = holdFirstAdd('assignee')
     const el = await mountAt('/tasks/t1')
