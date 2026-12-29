@@ -2053,6 +2053,7 @@ exec npx vitest run \
   multitable-api-token-manager \
   multitable-attachment-editor \
   multitable-attachment-list \
+  multitable-automation-batch-workflows.spec.ts \
   multitable-automation-integration-preview \
   multitable-automation-interval-minutes \
   multitable-automation-manager \

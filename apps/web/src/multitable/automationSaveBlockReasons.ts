@@ -27,6 +27,7 @@ export interface SaveBlockReason {
 }
 
 export interface SaveBlockGroupMessageSnapshot {
+  merged?: boolean
   destinationIdCount: number
   destinationFieldPathCount: number
   titleTemplate: string
@@ -351,21 +352,21 @@ export function computeSaveBlockReasons(input: SaveBlockReasonsInput): SaveBlock
           anchor: `${scope} [data-field="dingtalkDestinationPickerId"]`,
         })
       }
-      if (!m.titleTemplate.trim()) {
+      if (!m.merged && !m.titleTemplate.trim()) {
         reasons.push({
           key: `action-${action.index}-title`,
           message: zh ? `「${label}」标题模板为空，请填写标题。` : `"${label}" is missing a title template.`,
           anchor: `${scope} [data-field="dingtalkTitleTemplate"]`,
         })
       }
-      if (!m.bodyTemplate.trim()) {
+      if (!m.merged && !m.bodyTemplate.trim()) {
         reasons.push({
           key: `action-${action.index}-body`,
           message: zh ? `「${label}」正文模板为空，请填写正文。` : `"${label}" is missing a body template.`,
           anchor: `${scope} [data-field="dingtalkBodyTemplate"]`,
         })
       }
-      if (m.publicFormBlockingErrorCount > 0) {
+      if (!m.merged && m.publicFormBlockingErrorCount > 0) {
         reasons.push({
           key: `action-${action.index}-publicFormLink`,
           message: zh
@@ -374,7 +375,7 @@ export function computeSaveBlockReasons(input: SaveBlockReasonsInput): SaveBlock
           anchor: `${scope} [data-field="publicFormViewId"]`,
         })
       }
-      if (m.internalViewBlockingErrorCount > 0) {
+      if (!m.merged && m.internalViewBlockingErrorCount > 0) {
         reasons.push({
           key: `action-${action.index}-internalViewLink`,
           message: zh

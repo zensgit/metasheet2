@@ -7,10 +7,11 @@ const rowTriggers = new Set<AutomationTriggerType>([
 ])
 export const mergeWaitDefaults = { quietSeconds: 10, maxWaitSeconds: 60 } as const
 type Config = Record<string, unknown>
-type Wait = number | ''
+export type Wait = number | ''
+export interface MergeWaits { quietSeconds?: Wait; maxWaitSeconds?: Wait }
 export interface MergeRowsDraft {
   title: string
-  settings: { viewId: string; quietSeconds?: Wait; maxWaitSeconds?: Wait }
+  settings: MergeWaits & { viewId: string }
   keepStoredView?: boolean
   unsupported?: boolean
 }
@@ -20,7 +21,7 @@ export function canMergeRows(trigger: AutomationTriggerType): boolean {
 }
 
 export function isMergeMessage(type: string): boolean {
-  return type === 'send_notification' || type === 'send_dingtalk_person_message'
+  return type === 'send_notification' || type === 'send_dingtalk_person_message' || type === 'send_dingtalk_group_message'
 }
 
 function safeSegment(value: string): boolean {
@@ -48,18 +49,22 @@ export function mergeDisplayTitle(title: string, ruleName: string, isZh: boolean
   return Array.from(text.replace(/[\r\n]+/g, ' ')).slice(0, 200).join('')
 }
 
+export function storedWaits(values: Config): MergeWaits {
+  const settings: MergeWaits = {}
+  for (const key of ['quietSeconds', 'maxWaitSeconds'] as const) {
+    const seconds = values[key]
+    if (Object.hasOwn(values, key)) settings[key] = typeof seconds === 'number' ? seconds : ''
+  }
+  return settings
+}
+
 export function storedMergeRows(config: Config): MergeRowsDraft | undefined {
   if (!Object.hasOwn(config, 'mergeRows')) return undefined
   const raw = config.mergeRows
   const valid = !!raw && typeof raw === 'object' && !Array.isArray(raw)
   const values = valid ? raw as Config : {}
-  const settings: MergeRowsDraft['settings'] = { viewId: typeof values.viewId === 'string' ? values.viewId : '' }
-  for (const key of ['quietSeconds', 'maxWaitSeconds'] as const) {
-    const seconds = values[key]
-    if (Object.hasOwn(values, key)) settings[key] = typeof seconds === 'number' ? seconds : ''
-  }
   return {
-    settings,
+    settings: { viewId: typeof values.viewId === 'string' ? values.viewId : '', ...storedWaits(values) },
     title: mergeTitle(config),
     keepStoredView: true,
     unsupported: !valid || Object.keys(values).some(key => !['viewId', 'quietSeconds', 'maxWaitSeconds'].includes(key)),
@@ -67,7 +72,7 @@ export function storedMergeRows(config: Config): MergeRowsDraft | undefined {
 }
 
 export type MergeRowsErrors = Partial<Record<
-  'mergeRows' | 'mergeRowsTitle' | 'mergeRowsViewId' | 'mergeRowsQuietSeconds' | 'mergeRowsMaxWaitSeconds', string
+  'mergeRows' | 'mergeRowsTitle' | 'mergeRowsViewId' | 'mergeRowsTemplateId' | 'mergeRowsQuietSeconds' | 'mergeRowsMaxWaitSeconds', string
 >>
 
 export function mergeRowsErrors(
@@ -79,10 +84,16 @@ export function mergeRowsErrors(
   else if (draft.unsupported) errors.mergeRows = automationLabel('mergeRows.configError', isZh)
   if (hasTemplate(draft.title)) errors.mergeRowsTitle = automationLabel('mergeRows.titleTemplateError', isZh)
   else if (Array.from(draft.title.trim()).length > 200) errors.mergeRowsTitle = automationLabel('mergeRows.titleLengthError', isZh)
-  const { viewId, quietSeconds = mergeWaitDefaults.quietSeconds, maxWaitSeconds = mergeWaitDefaults.maxWaitSeconds } = draft.settings
+  const { viewId } = draft.settings
   if (!views.some(view => view.id === viewId)) {
     errors.mergeRowsViewId = automationLabel(viewId ? 'mergeRows.missingView' : 'mergeRows.needView', isZh)
   }
+  return { ...errors, ...mergeWaitErrors(draft.settings, isZh) }
+}
+
+export function mergeWaitErrors(settings: MergeWaits, isZh: boolean): MergeRowsErrors {
+  const errors: MergeRowsErrors = {}
+  const { quietSeconds = mergeWaitDefaults.quietSeconds, maxWaitSeconds = mergeWaitDefaults.maxWaitSeconds } = settings
   if (quietSeconds === '' || !Number.isInteger(quietSeconds) || quietSeconds < 2 || quietSeconds > 60) {
     errors.mergeRowsQuietSeconds = automationLabel('mergeRows.quietError', isZh)
   }

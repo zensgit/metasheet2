@@ -1049,9 +1049,11 @@ import {
   type AutomationRuleTemplateSeed,
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
-import { firstReadConfig, hasMergedMessages, ruleActions } from '../automationFlowView'
+import { firstReadConfig, hasMergedApproval, hasMergedMessages, isMergedApproval, ruleActions } from '../automationFlowView'
+import { isMergeMessage } from '../automationMergeRows'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
 import { callConnectionErrorText } from '../callConnectionStepView'
+import { mergeRefusalText } from '../automationMergeRefusals'
 import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
 
 const props = defineProps<{
@@ -2167,10 +2169,11 @@ function readErrorMessage(err: unknown): string {
 
 function pendingTestRun(ruleId: string): AutomationTestRunState {
   const rule = rules.value.find((item) => item.id === ruleId)
-  if (rule && hasMergedMessages(rule)) {
+  const approval = rule && hasMergedApproval(rule)
+  if (rule && (approval || hasMergedMessages(rule))) {
     return {
       status: 'running', simulatedMerge: true,
-      message: `${l('manager.testRunning')}${isZh.value ? '' : ' '}${l('mergeRows.simulated')}`,
+      message: `${l('manager.testRunning')}${isZh.value ? '' : ' '}${l(approval ? 'mergeApproval.simulated' : 'mergeRows.simulated')}`,
     }
   }
   const dingTalk = rule && ruleActions(rule).some(({ type }) => isDingTalkActionType(type))
@@ -2205,7 +2208,8 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
     }
     return {
       status: 'failed',
-      message: automationTestRunFailed(callConnectionErrorText(raw, isZh.value) ?? raw, isZh.value),
+      message: automationTestRunFailed(mergeRefusalText(failedStep?.error, isZh.value) ?? mergeRefusalText(raw, isZh.value)
+        ?? callConnectionErrorText(raw, isZh.value) ?? raw, isZh.value),
     }
   }
   // 客户反馈 2026-10-21 (a): a DingTalk person message that skipped recipients is never reported as a plain
@@ -2234,11 +2238,11 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
   const simulatedPersonMessage = (execution.steps ?? []).some(
     (step) => step.actionType === 'send_dingtalk_person_message' && step.simulated === true,
   )
-  const simulatedMerge = execution.steps?.some((step) => step.simulated === true && isSimulatedMerge(step.output))
+  const mergedStep = execution.steps?.find((step) => step.simulated === true && isSimulatedMerge(step.output))
   const messages = [automationTestRunSucceeded(duration, isZh.value, simulatedReads(execution))]
-  if (simulatedMerge) messages.push(l('mergeRows.simulated'))
+  if (mergedStep) messages.push(l(mergedStep.actionType === 'start_approval' ? 'mergeApproval.simulated' : 'mergeRows.simulated'))
   if (simulatedPersonMessage) messages.push(l('manager.testRunDingTalkSimulatedNote'))
-  return { status: 'success', simulatedMerge, message: messages.join(isZh.value ? '' : ' ') }
+  return { status: 'success', simulatedMerge: !!mergedStep, message: messages.join(isZh.value ? '' : ' ') }
 }
 
 // G-B2-23: stats used to load one rule at a time (`for (const rule of rules.value) await
@@ -2372,7 +2376,7 @@ function openCreateForm() {
 // form stays coherent if it is ever wired back to a card.
 function openEditForm(rule: AutomationRule) {
   // The quick form rebuilds a single action and cannot preserve batch settings.
-  if (hasMergedMessages(rule)) return openRuleEditor(rule)
+  if (hasMergedMessages(rule) || hasMergedApproval(rule)) return openRuleEditor(rule)
   editingRuleId.value = rule.id
   quickRuleUpdatedAt = rule.updatedAt
   const legacyFolded: AutomationActionType = rule.actionType === 'notify'
@@ -2617,12 +2621,14 @@ function describeAction(rule: AutomationRule): string {
 }
 
 function describeActionType(actionType: AutomationActionType, actionConfig: Record<string, unknown>): string {
-  if (actionConfig?.mergeRows && (actionType === 'send_notification' || actionType === 'send_dingtalk_person_message')) {
+  if (isMergedApproval(actionType, actionConfig)) return l('mergeApproval.short')
+  if (actionConfig?.mergeRows && isMergeMessage(actionType)) {
     return `${automationCardActionSummary(actionType, '', isZh.value)} · ${l('mergeRows.label')}`
   }
   switch (actionType) {
     case 'notify':
     case 'send_notification':
+    case 'start_approval':
       return automationCardActionSummary(actionType, '', isZh.value)
     case 'update_field': {
       const fid = actionConfig?.fieldId as string | undefined
