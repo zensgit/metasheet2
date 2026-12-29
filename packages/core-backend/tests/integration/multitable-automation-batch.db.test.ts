@@ -646,7 +646,7 @@ suite('自动化合并多行 · PostgreSQL', () => {
       const subset = receipts.find(d => d.destination_id === secondary)!
       expect((await read(subset.id, alice))?.ids).toEqual([row(2)])
       const both = (user: string, view = viewId) => {
-        const query = { sheetId, viewId: view, batchRows: 'a.' + all.id }
+        const query = { sheetId, viewId: view, batchRows: 'a.' + all.id, limit: 50 }
         return Promise.all([`${root}/view`, `${root}/sheets/${sheetId}/view-aggregate`].map(path =>
           api().get(path).query(query).set('x-test-user', user)))
       }
