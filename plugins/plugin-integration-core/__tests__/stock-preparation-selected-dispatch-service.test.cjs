@@ -372,7 +372,7 @@ test('an old independent preflight cannot authorize a reduction or reach the wri
   })
   const body = { ...f.body, confirmProjectNo: f.ctx.scope.projectNo, disposition }
   const refusal = { status: 409, code: 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED',
-    message: /独立需求.*不能.*扣减.*待确认.*发起人/, details: { reason: 'independent_reduction', partial: false } }
+    message: /独立需求.*不能.*扣减.*刷新.*待确认.*发起人/, details: { reason: 'independent_reduction', partial: false } }
   const allow = async () => true
   await assert.rejects(service.preflightReduction(f.ctx, body, allow), refusal)
   await assert.rejects(service.applyReduction(f.ctx, { ...body, confirmReduction: true,

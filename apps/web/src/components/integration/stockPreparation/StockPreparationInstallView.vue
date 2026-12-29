@@ -1083,6 +1083,10 @@ const sourceBinding = ref<StockPrepGettingStartedBinding | null>(null)
 /** What the source panel shows right now; `null` until it is mounted. */
 const sourceStatus = ref<StockPrepSourcePanelStatus | null>(null)
 function onBindingRead(binding: StockPrepGettingStartedBinding | null): void {
+  if (!binding && sourceBinding.value) {
+    lastSourcePreflight.value = null
+    lastSourcePreflightError.value = null
+  }
   sourceBinding.value = binding
 }
 
@@ -1121,15 +1125,17 @@ onBeforeUnmount(() => {
 // ---------------------------------------------------------------------------
 /** The chosen source, where this account may see it. */
 const visibleSourceId = computed(() => (sourceStatus.value?.state === 'ready' ? sourceStatus.value.externalSystemId : null))
-/** A check counts only for the connection it was made on. One that names none, or a source nobody can see here, is kept. */
-const checkedCurrentSource = (id: string | null): boolean => !id || !visibleSourceId.value || id === visibleSourceId.value
+/** When the binding is visible, only a check that identifies that source counts. */
+const checkedCurrentSource = (id: string | null): boolean =>
+  sourceStatus.value?.state === 'admin-only' || (!!visibleSourceId.value && id === visibleSourceId.value)
 const lastSourcePreflight = ref<StockPrepSourcePreflight | null>(null)
 const sourcePreflight = computed(() => (
   lastSourcePreflight.value && checkedCurrentSource(lastSourcePreflight.value.externalSystemId) ? lastSourcePreflight.value : null
 ))
 const lastSourcePreflightError = ref<{ status: number; sourceId: string | null } | null>(null)
 const sourcePreflightErrorStatus = computed(() => (
-  lastSourcePreflightError.value && checkedCurrentSource(lastSourcePreflightError.value.sourceId) ? lastSourcePreflightError.value.status : null
+  lastSourcePreflightError.value && (!lastSourcePreflightError.value.sourceId || checkedCurrentSource(lastSourcePreflightError.value.sourceId))
+    ? lastSourcePreflightError.value.status : null
 ))
 // WHICH OF 「检查这个源」's OWN REFUSALS this was, as a constant entry from plainLanguage.ts — never the
 // server's code or text. `null` keeps the generic read-failure sentence (an outage, a proxy error).
@@ -1239,13 +1245,17 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
   busy.value = true
   lastSourcePreflightError.value = null
   const sourceId = visibleSourceId.value
+  const binding = sourceBinding.value
   try {
     // The declaration rides as an argument, never as component state: each run says explicitly
     // whether a bridge was declared for THAT run, so a stale declaration cannot silently colour a
     // later check of a different source.
-    lastSourcePreflight.value = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
+    const answer = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
+    if (binding && binding !== sourceBinding.value) return
+    lastSourcePreflight.value = answer
     if (measurementsFold.value && sourceMeasurementsMatter.value) measurementsFold.value.open = true
   } catch (error) {
+    if (binding && binding !== sourceBinding.value) return
     // Only a status reaches state, plus — when the status and code name one of the route's own
     // refusals — a constant sentence chosen from plainLanguage.ts. A server message could carry a
     // value, and this page's whole contract with the customer's data is that none of it lands here.

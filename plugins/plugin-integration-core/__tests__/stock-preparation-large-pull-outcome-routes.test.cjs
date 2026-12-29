@@ -24,6 +24,8 @@
 //   LP-25..26  on resume, count an unconfirmed ADD only once if the sheet proves it landed
 //   LP-27..29  archive and a writer race in either order, on both lanes
 //   LP-30  an unreadable registration fails closed before the token is spent
+//   LP-31..32 only a strictly newer unchanged comparison can clear a failure without writing
+//   LP-33..34 a successful writer cannot erase a later row failure
 //
 // Synthetic values only.
 
@@ -246,6 +248,20 @@ test('LP-4 a write with refused rows ends as failed with the row code, and only 
     assert.equal(code, last.evidence.errorCodes[0].toUpperCase())
     assert.notEqual(code, UNFINISHED[1])
     assert.deepEqual(await w.shown(), { overview: 'pull_incomplete', listedRows: 123, pageRows: 123 })
+  })
+})
+
+test('LP-4b a terminal partial job reports the row error when none of the writes landed', async () => {
+  await world({ lines: numbered(125) }, async (w) => {
+    w.onCreate = () => { throw Object.assign(new Error('refused'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } }) }
+    const job = await w.approve(PULLER)
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
+    const last = (await w.batch(job, PULLER)).body.data
+    assert.equal(last.status, 'partial')
+    assert.deepEqual([last.counts.created, last.counts.updated, last.counts.inactive, last.counts.failed], [0, 0, 0, 125])
+    assert.equal(last.evidence.errorCodes[0].toUpperCase(), 'TARGET_RECORD_VALIDATION_FAILED')
+    assert.deepEqual(w.lastPull(), ['failed', 'TARGET_RECORD_VALIDATION_FAILED'])
+    assert.equal((await w.shown()).overview, 'pull_incomplete')
   })
 })
 
@@ -596,6 +612,10 @@ test('LP-17 a batch of held rows only does not mark the write as unfinished', as
     assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
     assert.equal(w.creates(), 0)
     assert.deepEqual(w.lastPull(), HELD)
+    await w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: 'failed', code: 'VALIDATION_ERROR' })
+    const last = await w.finish(job, PULLER)
+    assert.equal(last.counts.held, 101)
+    assert.deepEqual(w.lastPull(), ['failed', 'VALIDATION_ERROR'])
   })
 })
 
@@ -891,5 +911,107 @@ test('LP-30 a failed in-lease registration read exposes no host error and leaves
     assert.equal((await w.apply(preview)).body.data.apply.status, 'succeeded')
   })
 })
+
+test('LP-31 a failed pull needs a complete unchanged preview starting strictly after the failure', async () => {
+  await world({ lines: numbered(1) }, async (w) => {
+    await w.apply(await w.dryRun())
+    const stamp = (facts) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, ...facts })
+    const at = new Date(20)
+    await stamp({ outcome: 'failed', code: 'VALIDATION_ERROR', at })
+    const preview = { outcome: 'previewed', complete: true, nothingToWrite: true }
+    for (const startedAt of [new Date(19), at, undefined, new Date(NaN)]) {
+      assert.equal(await stamp({ ...preview, startedAt }), false)
+      assert.equal(await stamp({ outcome: 'applied', wroteNothing: true, startedAt }), false)
+    }
+    const later = new Date(21)
+    assert.equal(await stamp({ ...preview, startedAt: later, complete: false }), false)
+    assert.equal(await stamp({ ...preview, startedAt: later, nothingToWrite: false }), false)
+    assert.deepEqual(w.lastPull(), ['failed', 'VALIDATION_ERROR'])
+    assert.equal(w.row().last_pull_at, at)
+    w.row().last_pull_at = null
+    assert.equal(await stamp({ ...preview, startedAt: later }), false)
+    w.row().last_pull_at = at
+
+    w.store.now = () => later
+    assert.equal((await w.dryRun()).counts.skip, 1)
+    assert.deepEqual(w.lastPull(), ['previewed', null])
+    assert.equal((await w.shown()).overview, 'ready')
+  })
+})
+
+for (const lane of ['ordinary', 'background']) {
+  test(`LP-32 a late all-skip ${lane} apply cannot clear a newer row failure`, async () => {
+    await world({ lines: numbered(1) }, async (w) => {
+      await w.apply(await w.dryRun())
+      const same = lane === 'ordinary' ? await w.dryRun() : await w.approve(PULLER)
+      const record = w.store.recordPullOutcome
+      w.store.recordPullOutcome = async (input) => {
+        w.store.recordPullOutcome = record
+        await record({ tenantId: TENANT, projectNo: PROJECT, outcome: 'failed', code: 'VALIDATION_ERROR', at: new Date(input.startedAt.getTime() + 1) })
+        return record(input)
+      }
+      const result = lane === 'ordinary' ? (await w.apply(same)).body.data.apply : await w.finish(same, PULLER)
+      assert.equal(result.counts.skipped, 1)
+      assert.deepEqual(w.lastPull(), ['failed', 'VALIDATION_ERROR'])
+      assert.equal((await w.shown()).overview, 'pull_incomplete')
+    })
+  })
+}
+
+test('LP-33 the next pull can start at release without losing its failure to the previous writer', async () => {
+  await world({ lines: numbered(1) }, async (w) => {
+    w.store.now = () => new Date(10)
+    const plan = await w.dryRun()
+    const { lockDb } = w.h
+    const update = lockDb.updateRow
+    let atRelease, unchanged, second
+    lockDb.updateRow = async (name, set, where) => {
+      const result = await update(name, set, where)
+      if (set.lease_id === null && where.lease_id && result.length) {
+        lockDb.updateRow = update
+        atRelease = w.lastPull()
+        w.store.now = () => new Date(20)
+        unchanged = await w.dryRun()
+        w.lines = numbered(2)
+        w.onCreate = () => { throw Object.assign(new Error('refused'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } }) }
+        second = await w.apply(await w.dryRun())
+      }
+      return result
+    }
+    assert.equal((await w.apply(plan)).body.data.apply.counts.created, 1)
+    assert.equal(unchanged.counts.skip, 1)
+    assert.equal(second.body.data.apply.counts.failed, 1)
+    assert.deepEqual(atRelease, ['applied', null])
+    assert.deepEqual(w.lastPull(), ['failed', 'TARGET_RECORD_VALIDATION_FAILED'])
+    assert.equal((await w.shown()).overview, 'pull_incomplete')
+  })
+})
+
+for (const lane of ['ordinary', 'background']) {
+  test(`LP-34 a retried ${lane} success cannot replace the next writer's row failure`, async () => {
+    await world({ lines: numbered(1) }, async (w) => {
+      const { db } = w.h
+      const update = db.updateRow
+      const stamp = (facts) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, ...facts })
+      const recorded = []
+      db.updateRow = async (name, set, where) => {
+        if (set.last_pull_outcome === 'applied') {
+          db.updateRow = update
+          const preview = new Date(where.last_pull_at.getTime() + 1)
+          const next = new Date(preview.getTime() + 1)
+          recorded.push(await stamp({ outcome: 'previewed', complete: true, nothingToWrite: true, startedAt: preview, at: preview }))
+          recorded.push(await w.mark(next))
+          recorded.push(await stamp({ outcome: 'failed', code: 'VALIDATION_ERROR', startedAt: next, writtenThrough: next, at: next }))
+        }
+        return update(name, set, where)
+      }
+      const result = lane === 'ordinary' ? (await w.apply(await w.dryRun())).body.data.apply : await w.finish(await w.approve(PULLER), PULLER)
+      assert.equal(result.counts.created, 1)
+      assert.deepEqual(recorded, [true, true, true])
+      assert.deepEqual(w.lastPull(), ['failed', 'VALIDATION_ERROR'])
+      assert.equal((await w.shown()).overview, 'pull_incomplete')
+    })
+  })
+}
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-large-pull-outcome-routes.test.cjs', tests)

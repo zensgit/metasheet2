@@ -2992,11 +2992,12 @@ function materialChangeRulesRequest(req, write) {
   const query = requestQuery(req)
   const body = requestBody(req)
   const allowed = write ? ['expectedTargetId', 'expectedVersion', 'rules'] : []
+  if (write && isPlainObject(body) && Object.hasOwn(body, 'editorVersion')) allowed.push('editorVersion')
   if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
     key === 'history' ? write || value !== 'previous'
       : !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
     || !isPlainObject(body) || Object.keys(body).length !== allowed.length || !allowed.every(key => Object.hasOwn(body, key))) {
-    throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid project material change settings request')
+    throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', '规则请求无效，请刷新页面后重试。')
   }
   return { projectNo: stockPreparationProjectFieldsProjectNo(req), query, body }
 }
@@ -7247,16 +7248,17 @@ function requireStockPreparationAudit() {
         return overUnfinished
       },
       async end(job) {
-        if (begun && job.counts && ['created', 'updated', 'inactive'].some(key => job.counts[key] > 0)) {
+        const wroteRows = job.counts && ['created', 'updated', 'inactive'].some(key => job.counts[key] > 0)
+        if (begun && wroteRows) {
           pullTargetScanCache.forgetSheet(pendingJob.target.sheetId)
         }
         ended = job.status !== 'paused'
         if (begun && ended) {
           await stampProjectPullOutcome(action, tenantId, {
             ...projectPullOutcomeForApply({ apply: { counts: job.counts, errorCodes: job.evidence && job.evidence.errorCodes } }),
-            startedAt, writtenThrough, wroteNothing: writtenThrough === undefined,
+            startedAt, writtenThrough, wroteNothing: !wroteRows,
             // Rows left open do not finish an earlier write.
-            stopped: job.status !== 'succeeded' && job.overUnfinishedWrite === true,
+            stopped: job.status !== 'succeeded' && (job.overUnfinishedWrite === true || (!wroteRows && job.counts.failed === 0)),
           })
           await mark.finishShared(job.status === 'succeeded')
         }
@@ -11641,17 +11643,16 @@ function requireStockPreparationAudit() {
       const applyStartedAt = projectPullNow()
       // S3 (ADR §5: apply 结束): the registry row the overlay resolved gets `last_pull_*` stamped —
       // `applied` with the run's distinct missing-component count, or `refused` with the typed code.
-      // The stamp runs AFTER the lease is released (S12), so a slow stamp never holds the sheet.
+      // Publish before releasing the sheet to the next pull. Only the overview recount can wait.
       let applyResult
       let applyFailure = null
       let leaseEntered = false
-      let writeMark
       try {
         const projectWriteLock = requireStockPreparationProjectWriteLock()
         const applyWriteScope = stockPreparationProjectWriteScope(action, body.parameters)
         await projectWriteLock.withProjectWriteLease(applyWriteScope, { purpose: 'small_apply', runId: applyB2aRunId, tenantId: applyTenantId }, async (projectWriteGuard) => {
           leaseEntered = true
-          writeMark = projectWriteMark(action, applyTenantId, {
+          const writeMark = projectWriteMark(action, applyTenantId, {
             sheetId: action.target.sheetId, projectNo: normalizeActionParameters(body.parameters).projectNo,
             runId: applyB2aRunId, startedAt: applyStartedAt, fencingEpoch: projectWriteGuard.fencingEpoch,
           })
@@ -11744,12 +11745,24 @@ function requireStockPreparationAudit() {
             if (applyResult.apply.written > 0) pullTargetScanCache.forgetSheet(action.target.sheetId)
             await writeMark.finishShared(applyLeftNothingOpen(applyResult))
           } catch (error) {
-            if (error.details?.partial === true) pullTargetScanCache.forgetSheet(action.target.sheetId)
+            const partial = error.details?.partial === true
+            if (partial) pullTargetScanCache.forgetSheet(action.target.sheetId)
             applyFailure = error
             // Only a run that says it changed no row takes its mark back, and only while the sheet is still its own.
             const wroteNothing = error.details?.partial === false || error.writerPhase === 'pre_io'
             if (wroteNothing && error.code !== PROJECT_WRITE_ERROR_CODES.LEASE_LOST) await writeMark.takeBack()
+            await stampProjectPullOutcome(action, applyTenantId, { outcome: partial ? 'failed' : 'refused', code: error.code, startedAt: applyStartedAt, stopped: partial })
+            return
           }
+          await stampProjectPullOutcome(action, applyTenantId, {
+            ...projectPullOutcomeForApply(applyResult),
+            startedAt: applyStartedAt,
+            writtenThrough: writeMark.at,
+            wroteNothing: applyResult.apply.written === 0,
+            // Rows left open do not finish an earlier write.
+            stopped: !applyLeftNothingOpen(applyResult) && (writeMark.at === undefined || writeMark.overUnfinished),
+            missingComponentsCount: distinctMissingComponentCount(applyResult),
+          })
         })
       } catch (error) {
         // Refused before the lease was held (review round 1, item 8); B2a / adapter refusals inside the
@@ -11758,25 +11771,11 @@ function requireStockPreparationAudit() {
         throw error
       }
       if (applyFailure) {
-        // A run the fence STOPPED after some rows landed is a failed pull, not a refusal: rows are on
-        // the sheet. Everything else that threw wrote nothing and keeps its `refused` stamp.
-        const partial = Boolean(applyFailure.details && applyFailure.details.partial === true)
-        await stampProjectPullOutcome(action, applyTenantId, { outcome: partial ? 'failed' : 'refused', code: applyFailure.code, startedAt: applyStartedAt, stopped: partial })
+        const partial = applyFailure.details?.partial === true
         // S3 fix round 1 (R5): the project's overview row follows its outcome; best-effort, never the answer.
         if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(applyTenantId, action.projectTarget.projectNo, partial ? { recount: true } : undefined)
         throw applyFailure
       }
-      // G1 field defect (R67): `applied` only when no row failed; otherwise `failed` + the dominant row code.
-      // Either way the overview row is RECOUNTED, so its 「物料行数」 is what actually landed on the sheet.
-      const applyOutcome = projectPullOutcomeForApply(applyResult)
-      await stampProjectPullOutcome(action, applyTenantId, {
-        ...applyOutcome,
-        startedAt: applyStartedAt,
-        writtenThrough: writeMark.at,
-        // Rows left open do not finish an earlier write.
-        stopped: !applyLeftNothingOpen(applyResult) && (writeMark.at === undefined || writeMark.overUnfinished),
-        missingComponentsCount: distinctMissingComponentCount(applyResult),
-      })
       if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(applyTenantId, action.projectTarget.projectNo, { recount: true })
       // #6475: WHICH source this write read — the tenant and source `action` was resolved under here,
       // with this request's workspace hint — as the values-free token mvp-persist checks itself
@@ -15358,7 +15357,8 @@ function requireStockPreparationAudit() {
         }
       }
       const state = await store.updateMaterialChangeRules({
-        tenantId, projectNo, expectedTargetId: body.expectedTargetId, expectedVersion: body.expectedVersion, rules: body.rules,
+        tenantId, projectNo, expectedTargetId: body.expectedTargetId, expectedVersion: body.expectedVersion,
+        editorVersion: body.editorVersion, rules: body.rules,
         recheckAccess: async () => {
           accessVerified = await recheckOperatorAccess(req, scope)
           return accessVerified
@@ -16592,9 +16592,10 @@ function requireStockPreparationAudit() {
             if (unfinished) {
               throw new StockPreparationExportGateError(409, EXPORT_GATE_ERROR_CODES.BLOCKED, 'the last pull of this project did not finish writing; pull again before exporting', { reason: 'write_unfinished', partial: false })
             }
-            // The export rows FIRST (today's read, byte for byte for a not-governed project)...
+            // Read printed rows and their grid dates inside the same export gate.
             const exportResult = await exportStockPreparationPrepLines({
               recordsApi: exportRecordsApi,
+              dates: stockPreparationXlsxExport.datesFor?.(req, exportScope),
               target: action.target,
               projectNo,
               permission: 'admin',

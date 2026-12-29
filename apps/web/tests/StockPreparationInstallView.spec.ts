@@ -567,7 +567,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
 
   it('copilot signals become non-null and the propose button enables once the source preflight succeeds', async () => {
     h.permissions = ['stock-prep:admin', 'integration:admin']
-    installRoutes()
+    installRoutes({ sourceBinding: boundSource() })
     const root = await mountView()
 
     const runSource = root.querySelector('[data-testid="stock-prep-source-preflight-run"]') as HTMLButtonElement
@@ -1707,26 +1707,75 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(fold.open).toBe(true)
     })
 
-    it.each([[undefined], [500]])('wizard: a check of the previous source does not count for a new one (%s)', async (sourcePreflightStatus) => {
+    it.each([null, undefined, ''])('wizard: an unnamed result cannot verify a visible source (%s)', async externalSystemId => {
+      h.permissions = PLATFORM
+      installRoutes({ sourceBinding: boundSource(), sourcePreflightData: { externalSystemId } })
+      const root = await mountView('wizard')
+      const verify = () => wizardStep(root, 'source-verify').textContent
+      const before = verify()
+      await press(root, 'stock-prep-getting-started-run-source-preflight')
+      expect(verify()).toBe(before)
+    })
+
+    it.each([
+      { sourcePreflightStatus: undefined, readFails: false, post: 'ok' },
+      { sourcePreflightStatus: 500, readFails: false, post: 'ok' },
+      { sourcePreflightStatus: undefined, readFails: true, post: 'ok' },
+      { sourcePreflightStatus: undefined, readFails: false, post: 'lost' },
+      { sourcePreflightStatus: undefined, readFails: false, post: 'error' },
+      { sourcePreflightStatus: undefined, readFails: true, post: 'lost' },
+      { sourcePreflightStatus: undefined, readFails: false, post: 'mismatch' },
+      { sourcePreflightStatus: undefined, readFails: false, post: 'lost-mismatch' },
+      { sourcePreflightStatus: undefined, readFails: false, post: 'delayed-mismatch' },
+      { sourcePreflightStatus: 500, readFails: false, post: 'delayed-mismatch' },
+    ])('wizard: a previous check does not count after a source change (%#)', async ({ sourcePreflightStatus, readFails, post }) => {
       h.permissions = PLATFORM
       const first = (boundSource().eligibleSources as Array<Record<string, unknown>>)[0]
       const eligibleSources = [first, { ...first, externalSystemId: 'plm-2', name: '另一个合成源' }]
       installRoutes({ sourceBinding: boundSource({ eligibleSources }), sourcePreflight: true, sourcePreflightStatus })
       const root = await mountView('wizard')
-      const verify = () => wizardStep(root, 'source-verify')
-      const before = verify().textContent
+      const verify = () => wizardStep(root, 'source-verify').getAttribute('data-badge')
+      expect(verify()).toBe('not_checked')
+      let releaseCheck = (): void => {}
+      if (post === 'delayed-mismatch') {
+        const answer = h.apiFetch.getMockImplementation()!
+        const held = new Promise<void>(resolve => { releaseCheck = resolve })
+        h.apiFetch.mockImplementationOnce(async (input: string) => {
+          await held
+          return answer(input)
+        })
+      }
       await press(root, 'stock-prep-getting-started-run-source-preflight')
-      expect(verify().textContent).not.toBe(before)
+      if (post !== 'delayed-mismatch') expect(verify()).toBe(sourcePreflightStatus ? 'unknown' : 'done')
 
       const select = wizardStep(root, 'source-bind').querySelector('select') as HTMLSelectElement
       select.value = 'plm-2'
       select.dispatchEvent(new Event('change'))
       await nextTick()
       await press(root, 'stock-prep-source-save')
-      installRoutes({ sourceBinding: boundSource({ eligibleSources, effectiveExternalSystemId: 'plm-2' }) })
+      const expectedId = post.endsWith('mismatch') ? first.externalSystemId : 'plm-2'
+      installRoutes(readFails ? { sourceBindingStatus: 500 } : {
+        sourceBinding: boundSource({ eligibleSources, effectiveExternalSystemId: expectedId }),
+      })
+      if (post.startsWith('lost')) h.apiFetch.mockRejectedValueOnce(new Error('response lost'))
+      else if (post === 'error') h.apiFetch.mockResolvedValueOnce(new Response(null, { status: 500 }))
+      else h.apiFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { changed: true } })))
       await press(root, 'stock-prep-source-confirm-save')
-      expect(strip(root).source?.text ?? wizardStep(root, 'source-bind').textContent).toContain('另一个合成源')
-      expect(verify().textContent).toBe(before)
+      releaseCheck()
+      await flush()
+      if (readFails) {
+        expect(root.textContent).toContain(post === 'ok' ? '来源已更改，请刷新页面后重新检查' : '无法确认当前来源，请刷新页面后重新检查')
+        expect(root.querySelector('[data-testid="stock-prep-source-current-id"]')).toBeNull()
+        expect(root.querySelector('[data-testid="stock-prep-source-empty"]')).toBeNull()
+      } else {
+        expect(root.querySelector('[data-testid="stock-prep-source-current-id"]')?.textContent?.trim()).toBe(expectedId)
+        if (expectedId === 'plm-2') expect(root.querySelector('[data-testid="stock-prep-source-current-name"]')?.textContent).toContain('另一个合成源')
+      }
+      if (readFails || post !== 'ok') {
+        expect(root.querySelector('[data-testid="stock-prep-source-saved"]')).toBeNull()
+        expect(root.querySelector('[data-testid="stock-prep-source-no-restart"]')).toBeNull()
+      }
+      expect(verify()).toBe('not_checked')
     })
 
     it('wizard: 「下一步」 waits for the source panel to answer', async () => {

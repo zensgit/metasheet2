@@ -403,6 +403,7 @@ test('O-02 the posture mirrors the web word for word; 「已归档」 first even
   assert.deepEqual(p({ pendingDecisionCount: 2, missingComponentsCount: 5, pulledRowCount: 9 }), { key: 'pending_decision', zh: '等您拿主意 2 件', en: '2 waiting on your decision', tone: 'warning' })
   assert.deepEqual(p({ pendingDecisionCount: 0, missingComponentsCount: 5, pulledRowCount: 9 }), { key: 'blocked', zh: '卡住了:缺件 5 种', en: 'Blocked: 5 missing part(s)', tone: 'danger' })
   assert.deepEqual(p({ pulledRowCount: 1 }), { key: 'ready', zh: '可以导出', en: 'Ready to export', tone: 'success' })
+  assert.deepEqual(p({ pulledRowCount: 1, lastPullOutcome: 'failed' }), { key: 'pull_incomplete', zh: '写入结果待核对', en: 'Check the write result', tone: 'warning' })
   assert.deepEqual(p({}), { key: 'not_pulled', zh: '还没拉过', en: 'Not pulled yet', tone: 'neutral' })
   assert.deepEqual(p({ pulledRowCount: -3, pendingDecisionCount: -1 }), p({}), 'negative counts read as zero')
 })

@@ -216,7 +216,7 @@ function refreshBlockedPosture(input) {
 const PULL_INCOMPLETE_POSTURE_KEY = 'pull_incomplete'
 const PULL_INCOMPLETE_POSTURE = Object.freeze({
   unfinished: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '上次没有写完', en: 'Last write did not finish', tone: 'danger' }),
-  partial: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' }),
+  partial: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '写入结果待核对', en: 'Check the write result', tone: 'warning' }),
   held: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '上次拉取未写入', en: 'Last pull not written', tone: 'warning' }),
 })
 

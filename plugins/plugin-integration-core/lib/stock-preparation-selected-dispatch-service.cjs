@@ -93,7 +93,7 @@ function reductionSummary(candidate, evidence) {
 function reductionHold(ctx, { holdId, comparisonSelection }) {
   if (isIndependentDemand(comparisonSelection.demandId)) {
     throw new decisions.StockPreparationRefreshDecisionError(409, codes.CHANGE_PLAN_NOT_ALLOWED,
-      '独立需求单独下发，不能在这里扣减。请保留为待确认，与发起人核对减量安排。',
+      '独立需求不能在这里扣减。请刷新页面，保留为待确认，与发起人核对。',
       { reason: 'independent_reduction', partial: false })
   }
   const hold = ctx.consult.holds.find(h => h.id === holdId)

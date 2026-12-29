@@ -60,7 +60,7 @@ const { retargetCustomerPack } = require('./stock-preparation-customer-pack.cjs'
 const {
   installCustomerPack,
   preflightCustomerPackInstallCapabilities,
-  hasPendingPackOptionFields,
+  pendingPackOptionFields,
 } = require('./stock-preparation-customer-pack-installer.cjs')
 const { LIVE_STATUSES: PACK_INSTALL_LIVE_STATUSES } = require('./stock-preparation-pack-install-store.cjs')
 // G1 field defect (R67): the contract option sets (server-held), written onto THIS project sheet.
@@ -764,11 +764,16 @@ async function installProjectSheetCustomerPacks({
       if (existing && PACK_INSTALL_LIVE_STATUSES.includes(existing.status)) {
         mode = 'reinstall'
         optionMode = String(existing.packVersion) === String(pack.packVersion) ? 'repair' : 'replace'
-        if (optionMode === 'repair'
-          && await packColumnsPresent({ provisioning, projectId, objectId, pack })
-          && !await hasPendingPackOptionFields({ provisioning, projectId, pack })) {
-          outcomes.push({ packId: pack.packId, packVersion: pack.packVersion, outcome: 'already_installed', createdFieldCount: 0, stampedFieldCount: 0 })
-          continue
+        if (optionMode === 'repair' && await packColumnsPresent({ provisioning, projectId, objectId, pack })) {
+          try {
+            const pending = await pendingPackOptionFields({ provisioning, projectId, pack, optionMode })
+            if (pending.size === 0) {
+              outcomes.push({ packId: pack.packId, packVersion: pack.packVersion, outcome: 'already_installed', createdFieldCount: 0, stampedFieldCount: 0 })
+              continue
+            }
+          } catch (error) {
+            throw wrapPackInstallError(error, pack.packId)
+          }
         }
       }
     }

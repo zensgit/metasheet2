@@ -340,7 +340,7 @@
          nothing about the project. The large-BOM panel below tells how it goes. -->
     <p v-if="report && !showsLargeBomPull" class="sp-sync__verdict" data-testid="stock-prep-project-sync-verdict" :data-verdict="report.verdict">
       <strong>{{ verdictText }}</strong>
-      <!-- The count that makes a partial write actionable: HOW MANY are still missing. It lives here
+      <!-- The count that makes a partial write actionable: how many need checking. It lives here
            rather than inside the plain-language table because only the component has the number. -->
       <strong v-if="verdictCount" class="sp-sync__verdict-count" data-testid="stock-prep-project-sync-verdict-count">
         {{ verdictCount }}
@@ -2085,7 +2085,7 @@ const stepRows = computed(() => STOCK_PREPARATION_PROJECT_SYNC_STEPS.map((descri
     descriptor,
     result: found,
     status,
-    shown: (applyStepUnconfirmed(found) ? 'unconfirmed' : status) as ShownStepStatus,
+    shown: (applyStepUnconfirmed(found) && found?.reason !== 'WRITE_ROWS_UNCONFIRMED' ? 'unconfirmed' : status) as ShownStepStatus,
   }
 }))
 const writeUnconfirmed = computed(() => stepRows.value.some(row => row.shown === 'unconfirmed'))
@@ -2190,7 +2190,7 @@ const verdictNext = computed<string>(() => {
   return bi(plain.zhNext ?? '', plain.enNext ?? '')
 })
 
-/** The one verdict that needs a number in its headline: how many rows are still missing. PR-7: and how many holds. */
+/** Counts of rows to check or holds to resolve. */
 const verdictCount = computed<string>(() => {
   const value = report.value
   if (value && value.verdict === 'suspended') {
@@ -2200,7 +2200,7 @@ const verdictCount = computed<string>(() => {
   if (!value || value.verdict !== 'partial') return ''
   const failedRows = value.written?.failed ?? 0
   if (failedRows <= 0) return ''
-  return bi(`还有 ${failedRows} 行没有写成。`, `${failedRows} rows did not write.`)
+  return bi(`${failedRows} 行写入结果待核对。`, `${failedRows} ${failedRows === 1 ? 'row needs' : 'rows need'} checking.`)
 })
 
 /**

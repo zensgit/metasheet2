@@ -393,6 +393,63 @@ test('PK-05e the first install can verify a template select individually if its 
   } finally { h.restore() }
 })
 
+test('PK-05f an unreadable template select prevents the ledger write until the same request can verify it', async () => {
+  const pack = optionPack()
+  const h = mount({ packs: { [PACK_ID]: pack }, fieldReads: true })
+  try {
+    const read = h.provisioning.readObjectFieldsContent
+    const get = h.provisioning.getObjectField
+    h.provisioning.readObjectFieldsContent = async (input) => {
+      if (input.fieldIds.includes('materialType')) throw new Error('synthetic batch failure')
+      return read(input)
+    }
+    h.provisioning.getObjectField = async (input) => {
+      if (input.fieldId === 'materialType') throw new Error('synthetic field failure')
+      return get(input)
+    }
+    const failed = await createTarget(h)
+    assert.equal(failed.statusCode, 503)
+    assert.equal(failed.body.error.details.installCode, 'CUSTOMER_PACK_OPTION_READ_FAILED')
+    assert.equal(h.ledgerRowsOn(h.projectObjectId()).length, 0)
+    assert.equal(h.registryRows().length, 0)
+    h.provisioning.getObjectField = get
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields
+    assert.deepEqual(fields.get('materialType').property.options, pack.optionSets[0].options)
+    assert.deepEqual(fields.get(EXT_GRADE).property.options, pack.optionSets[1].options)
+  } finally { h.restore() }
+})
+
+test('PK-05g select initialization keeps edits saved between the probe and the locked write', async () => {
+  const h = mount({ packs: { [PACK_ID]: optionPack() } })
+  try {
+    const objectId = h.projectObjectId()
+    const patch = h.provisioning.patchObjectFieldProperty
+    let interrupt = false
+    h.provisioning.patchObjectFieldProperty = async (input) => {
+      if (![EXT_GRADE, 'materialType'].includes(input.fieldId) || !input.propertyPatch.options) return patch(input)
+      if (interrupt) throw new Error('synthetic interruption')
+      const field = h.provisioning.objects.get(`${STAGING}/${objectId}`).fields.get(input.fieldId)
+      const before = clone(field.property)
+      field.property.options = input.fieldId === EXT_GRADE ? [{ value: 'custom' }] : []
+      if (!input.expectedSelectProperty) return patch(input)
+      assert.deepEqual(input.expectedSelectProperty, before)
+      return { propertyPatchSkipped: true, property: field.property }
+    }
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${objectId}`).fields
+    assert.deepEqual(fields.get('materialType').property.options, [])
+    assert.deepEqual(fields.get(EXT_GRADE).property.options, [{ value: 'custom' }])
+    fields.delete(EXT_GRADE)
+    interrupt = true
+    assert.equal((await createTarget(h)).body.error.details.installCode, 'CUSTOMER_PACK_OPTION_SYNC_FAILED')
+    interrupt = false
+    assert.equal((await createTarget(h)).statusCode, 200)
+    assert.deepEqual(fields.get(EXT_GRADE).property.options, [{ value: 'custom' }])
+    assert.equal(h.ledgerRowsOn(objectId)[0].summary_json.optionFields, 0)
+  } finally { h.restore() }
+})
+
 test('PK-06 a declared band no pack covers is refused 409 PACK_INCOMPLETE before anything is provisioned', async () => {
   for (const [label, options] of [
     ['no ledger row on the env object', { ledger: [] }],
@@ -569,7 +626,7 @@ test('PK-12b same-version repair initializes only the newly created select, pres
   } finally { h.restore() }
 })
 
-test('PK-12c missing options alone or an unreadable option probe cannot trigger a reinstall', async () => {
+test('PK-12c missing options with sync provenance alone cannot trigger a reinstall', async () => {
   const h = mount({ packs: { [PACK_ID]: optionPack() } })
   try {
     assert.equal((await createTarget(h)).statusCode, 201)
@@ -577,9 +634,57 @@ test('PK-12c missing options alone or an unreadable option probe cannot trigger 
     delete fields.get(EXT_GRADE).property.options
     h.provisioning.calls.length = 0
     assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
-    h.provisioning.readObjectFieldsContent = async () => { throw new Error('synthetic read failure') }
-    assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
     assert.deepEqual(hostWrites(h), [])
+  } finally { h.restore() }
+})
+
+test('PK-12d a failed probe during interrupted repair cannot report already installed', async () => {
+  const pack = optionPack()
+  const h = mount({ packs: { [PACK_ID]: pack } })
+  try {
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields
+    fields.delete(EXT_GRADE)
+    const patch = h.provisioning.patchObjectFieldProperty
+    h.provisioning.patchObjectFieldProperty = async (input) => {
+      if (input.fieldId === EXT_GRADE) throw new Error('synthetic interruption')
+      return patch(input)
+    }
+    assert.equal((await createTarget(h)).body.error.details.installCode, 'CUSTOMER_PACK_OPTION_SYNC_FAILED')
+    h.provisioning.patchObjectFieldProperty = patch
+    const read = h.provisioning.readObjectFieldsContent
+    for (const unavailable of [async () => { throw new Error('synthetic read failure') }, async () => ({})]) {
+      h.provisioning.readObjectFieldsContent = unavailable
+      h.provisioning.calls.length = 0
+      const failed = await createTarget(h)
+      assert.equal(failed.statusCode, 503)
+      assert.equal(failed.body.error.details.installCode, 'CUSTOMER_PACK_OPTION_READ_FAILED')
+      assert.deepEqual(hostWrites(h), [])
+    }
+    h.provisioning.readObjectFieldsContent = read
+    assert.equal((await createTarget(h)).body.data.customerPacks.reinstalled, 1)
+    assert.deepEqual(fields.get(EXT_GRADE).property.options, pack.optionSets[1].options)
+  } finally { h.restore() }
+})
+
+test('PK-12e a current ledger still recovers an untouched template select', async () => {
+  const pack = optionPack()
+  const h = mount({ packs: { [PACK_ID]: pack } })
+  try {
+    let untouched
+    const patch = h.provisioning.patchObjectFieldProperty
+    h.provisioning.patchObjectFieldProperty = async (input) => {
+      if (input.fieldId === 'materialType') {
+        untouched = clone(h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields.get('materialType').property)
+      }
+      return patch(input)
+    }
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields
+    fields.get('materialType').property = untouched
+    assert.equal((await createTarget(h)).body.data.customerPacks.reinstalled, 1)
+    assert.deepEqual(fields.get('materialType').property.options, pack.optionSets[0].options)
+    assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
   } finally { h.restore() }
 })
 

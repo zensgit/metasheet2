@@ -561,12 +561,17 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     const { expectedTargetId, expectedVersion, recheckAccess, onUpdated } = input
     const rules = parseMaterialChangeRules(input.rules)
     if (!rules || !optionalString(expectedTargetId) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
-      throw new StockPreparationProjectTargetStoreError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid material change rules or registration version')
+      throw new StockPreparationProjectTargetStoreError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', '规则或版本无效，请刷新页面后重试。')
     }
     if (typeof recheckAccess !== 'function' || typeof onUpdated !== 'function') {
       throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the settings transaction requires access and audit callbacks')
     }
     return writeMaterialRules({ tenantId, projectNo, expectedTargetId, expectedVersion, recheckAccess, onUpdated }, async (_trx, row, current) => {
+      // Older editors can replace a saved copy by name when restoring history. They can still
+      // activate or append a plan if every existing copy stays intact.
+      if (input.editorVersion !== 2 && current.rules.saved.some((copy, i) => !isDeepStrictEqual(copy, rules.saved[i]))) {
+        throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT', '请刷新页面后再修改已有副本。')
+      }
       if (isDeepStrictEqual(current.rules, rules)) return null
       // A sheet that now works from another plan no longer follows the shared one. An edit under the same name does.
       const leaves = optionalString(row.material_rule_plan_id)
@@ -964,8 +969,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * Returns whether a row was stamped (false = no registry row, or nothing to stamp; never a throw for that).
    *
    * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a `failed` write left
-   * incomplete: that mark stays until an apply ends, or until a complete preview finds nothing left to write
-   * (`nothingToWrite`). A stopped apply cannot finish an earlier write either.
+   * incomplete. A complete preview or all-skip apply must have started strictly after the failure to clear it
+   * without writing. A stopped apply cannot finish an earlier write either.
    *
    * A pull that stopped at held rows stays the last word as well until a `complete` preview or an apply: an attempt that
    * could not read the source, a first look at a large project, or a pull that began reading before that one ended
@@ -987,7 +992,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     const at = input.at instanceof Date ? input.at : now()
     const key = { tenant_id: tenantId, project_no: projectNo }
     const marking = outcome === 'failed' && code === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED
-    const noWrite = outcome === 'refused' || (outcome === 'previewed' && input.nothingToWrite !== true)
+    const unchanged = outcome === 'previewed' && code === null && input.complete === true && input.nothingToWrite === true
     // A competing stamp can change the answer even when both outcomes are 'failed'.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const row = await db.selectOne(PROJECT_TARGET_TABLE, key)
@@ -1003,13 +1008,21 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const markedAt = where.last_pull_at === null ? NaN : new Date(where.last_pull_at).getTime()
       const ownMark = input.writtenThrough instanceof Date && input.writtenThrough.getTime() >= markedAt
       const newerPull = input.startedAt instanceof Date && input.startedAt.getTime() > markedAt
+      // A row failure in place of our unfinished mark belongs to another write. Recheck on every
+      // retry, including a timestamp tie. An apply without a mark must have started later.
+      if (failed && !unfinished && outcome === 'applied' && (input.writtenThrough !== undefined || !newerPull)) return false
       const olderPull = input.startedAt instanceof Date && input.startedAt.getTime() < markedAt
       const canFinish = !input.stopped && (ownMark || newerPull)
       const held = where.last_pull_outcome === 'previewed' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD
       const preview = outcome === 'previewed' && code === null
       const saysLess = outcome === 'refused' || (preview && input.complete !== true) || (olderPull && (preview || input.wroteNothing === true))
-      // An older look says nothing about a write that came after it.
-      const keep = (failed && (noWrite || (preview && olderPull))) || (held && saysLess) || (unfinished && !marking && !canFinish)
+      // Without a write, only a complete comparison known to have started after the failure can supersede it.
+      const keepFailure = failed && (
+        outcome === 'refused'
+        || (outcome === 'previewed' && !(unchanged && newerPull))
+        || (outcome === 'applied' && input.wroteNothing === true && (!newerPull || input.stopped))
+      )
+      const keep = keepFailure || (held && saysLess) || (unfinished && !marking && !canFinish)
       const set = { updated_at: at }
       if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
         set.missing_components_count = input.missingComponentsCount

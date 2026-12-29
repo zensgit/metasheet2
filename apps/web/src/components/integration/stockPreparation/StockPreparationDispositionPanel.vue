@@ -432,8 +432,10 @@ const effectiveOverrides = computed(() => {
 const options = computed(() => [
   ...presets.map(plan => effectiveOverrides.value[plan.preset] ?? plan), ...saved.value, ...trialCopies.value,
 ])
-const selectedIndex = computed(() => options.value.findIndex(plan =>
-  plan.preset === selected.value.preset && equalName(plan.name, selected.value.name)))
+// An earlier plan applied from the preview can be active alongside a different copy of the same name.
+const selectedIndex = computed(() => options.value.findIndex((plan, index) =>
+  plan.preset === selected.value.preset && equalName(plan.name, selected.value.name)
+  && (index < presets.length || samePlan(plan, { ...selected.value, name: plan.name }))))
 // The name is how a built-in plan is found again. Renaming one in place made the original leave the list.
 const builtinSelected = computed(() => selectedIndex.value >= 0 && selectedIndex.value < presets.length)
 const builtinChanged = computed(() => builtinSelected.value && !samePlan(candidate.value, defaultPlan(candidate.value.preset)))
@@ -597,7 +599,9 @@ function nameInUse(name: string, except = -1, owner?: PresetId) {
 // History records the active plan, not the identity of a saved copy. Even after
 // editing that plan, a matching name alone never authorizes replacing a copy.
 const historyCopy = computed(() => {
-  if (!props.settingsOnly || historyVersion.value === null || builtinSelected.value || naming.value) return null
+  if (!props.settingsOnly || builtinSelected.value || naming.value) return null
+  if (historyVersion.value === null && (selectedIndex.value >= 0
+    || !saved.value.some(other => equalName(other.name, selected.value.name)))) return null
   const plan = parsePlan(candidate.value)
   if (!plan) return null
   const existing = saved.value.find(other => equalName(other.name, plan.name))

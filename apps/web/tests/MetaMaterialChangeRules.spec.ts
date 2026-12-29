@@ -230,8 +230,19 @@ describe('material change rules in sheet settings', () => {
       await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
       const restored = { ...first, name: 'A (2)' }
       expect(writes).toEqual([expect.objectContaining({
-        expectedVersion: 4, rules: { active: restored, saved: [renamed, later, restored] },
+        expectedVersion: 4, editorVersion: 2, rules: { active: restored, saved: [renamed, later, restored] },
       })])
+    })
+
+    it('keeps a different same-name copy after a preview made an earlier plan active', async () => {
+      rules = { active: first, saved: [later] }
+      mount()
+      await vi.waitFor(() => expect(host.textContent).toContain('保存后会新增一份副本「A (2)」'))
+      await click('保存')
+      const restored = { ...first, name: 'A (2)' }
+      await vi.waitFor(() => expect(writes).toEqual([expect.objectContaining({
+        rules: { active: restored, saved: [later, restored] },
+      })]))
     })
 
     it('still protects the newer copy when a save that was not sent is tried again', async () => {
@@ -280,7 +291,7 @@ describe('material change rules in sheet settings', () => {
       await click('保存')
       await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
       const edited = { ...later, name: 'Edited' }
-      expect(writes).toEqual([expect.objectContaining({ rules: { active: edited, saved: [renamed, edited, ...otherCopies] } })])
+      expect(writes).toEqual([expect.objectContaining({ editorVersion: 2, rules: { active: edited, saved: [renamed, edited, ...otherCopies] } })])
     })
 
     it('asks for a shorter name when the suffix would exceed 32 characters', async () => {
