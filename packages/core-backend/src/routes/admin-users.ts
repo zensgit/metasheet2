@@ -1,3 +1,7 @@
+import { requireActingOrg } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
+import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
@@ -705,12 +709,12 @@ export async function ensurePlatformAdmin(req: Request, res: Response): Promise<
   return userId
 }
 
-async function fetchUserProfile(userId: string): Promise<AdminUserProfile | null> {
+async function fetchUserProfile(userId: string, orgId?: string): Promise<AdminUserProfile | null> {
   const result = await query<AdminUserProfile>(
     `SELECT ${ADMIN_USER_PROFILE_SELECT}
      FROM users
-     WHERE id = $1 AND ${visibleUserPredicate()}`,
-    [userId],
+     WHERE id = $1 AND ${visibleUserPredicate()}${orgId ? ` AND ${activeMemberInOrgSql('users.id', '$2')}` : ''}`,
+    orgId ? [userId, orgId] : [userId],
   )
   return result.rows[0] ?? null
 }
@@ -779,7 +783,7 @@ function includeChildrenAuditFields(stored: boolean | null): {
  * Call it only after any access-subject locks. It waits, then the caller re-reads.
  * It does not compare updated_at, so it serializes edits without lost-update detection.
  */
-async function lockDelegatedScopeTemplate(client: TemplateStatementClient, templateId: string): Promise<boolean> {
+async function lockDelegatedScopeTemplate(client: TemplateStatementClient, templateId: string, orgId: string | undefined): Promise<boolean> {
   const locked = await client.query(
     `SELECT id
      FROM delegated_role_scope_templates
@@ -787,7 +791,10 @@ async function lockDelegatedScopeTemplate(client: TemplateStatementClient, templ
      FOR UPDATE`,
     [templateId],
   )
-  return locked.rows.length > 0
+  if (!locked.rows.length) return false
+  if (!orgId) return true
+  const local = await client.query(`SELECT 1 WHERE ${scopeTemplateInOrgSql('$1', '$2')}`, [templateId, orgId])
+  return local.rows.length > 0
 }
 
 async function readStoredTemplateIncludeChildren(
@@ -1520,7 +1527,7 @@ async function fetchDelegatedRoleCatalogRows(namespaces?: string[]) {
   }))
 }
 
-async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: string[]) {
+async function fetchDelegatedScopeAssignments(orgId: string | undefined, adminUserId: string, namespaces?: string[]) {
   if (Array.isArray(namespaces) && namespaces.length === 0) return []
 
   const result = Array.isArray(namespaces)
@@ -1546,9 +1553,9 @@ async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: 
        JOIN directory_departments d ON d.id = s.directory_department_id
        JOIN directory_integrations i ON i.id = d.integration_id
        WHERE s.admin_user_id = $1
-         AND s.namespace = ANY($2::text[])
+         AND s.namespace = ANY($2::text[])${orgId ? ' AND i.org_id = $3' : ''}
        ORDER BY s.namespace ASC, i.name ASC, COALESCE(d.full_path, d.name) ASC`,
-      [adminUserId, namespaces],
+      orgId ? [adminUserId, namespaces, orgId] : [adminUserId, namespaces],
     )
     : await query<DelegatedScopeAssignmentRow>(
       `SELECT
@@ -1571,9 +1578,9 @@ async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: 
        FROM delegated_role_admin_scopes s
        JOIN directory_departments d ON d.id = s.directory_department_id
        JOIN directory_integrations i ON i.id = d.integration_id
-       WHERE s.admin_user_id = $1
+       WHERE s.admin_user_id = $1${orgId ? ' AND i.org_id = $2' : ''}
        ORDER BY s.namespace ASC, i.name ASC, COALESCE(d.full_path, d.name) ASC`,
-      [adminUserId],
+      orgId ? [adminUserId, orgId] : [adminUserId],
     )
 
   return result.rows.map((row) => ({
@@ -1596,7 +1603,7 @@ async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: 
   }))
 }
 
-async function fetchDelegatedDepartmentCatalog(search: string, limit = 50) {
+async function fetchDelegatedDepartmentCatalog(orgId: string | undefined, search: string, limit = 50) {
   const trimmed = search.trim()
   const term = trimmed ? `%${trimmed}%` : '%'
   const result = await query<DelegatedDepartmentCatalogRow>(
@@ -1619,10 +1626,10 @@ async function fetchDelegatedDepartmentCatalog(search: string, limit = 50) {
          OR COALESCE(d.full_path, '') ILIKE $1
          OR i.name ILIKE $1
          OR d.external_department_id ILIKE $1
-       )
+       )${orgId ? ' AND i.org_id = $3' : ''}
      ORDER BY i.name ASC, COALESCE(d.full_path, d.name) ASC
      LIMIT $2`,
-    [term, limit],
+    orgId ? [term, limit, orgId] : [term, limit],
   )
 
   return result.rows.map((row) => ({
@@ -1642,7 +1649,17 @@ function sanitizeScopeTemplateText(value: unknown, maxLength: number): string {
   return String(value ?? '').trim().replace(/[<>'"&;]/g, '').slice(0, maxLength)
 }
 
-async function fetchPlatformMemberGroups(search = '') {
+function findMemberGroup(groupId: string, orgId: string | undefined) {
+  return orgId
+    ? query<{ id: string }>('SELECT id FROM platform_member_groups WHERE id = $1 AND org_id = $2 LIMIT 1', [groupId, orgId])
+    : query<{ id: string }>('SELECT id FROM platform_member_groups WHERE id = $1 LIMIT 1', [groupId])
+}
+
+function activeGroupMemberJoin(orgId: string | undefined, alias: 'gm' | 'gm2' = 'gm'): string {
+  return orgId ? ` AND ${activeMemberInOrgSql(`${alias}.user_id`, 'g.org_id')}` : ''
+}
+
+async function fetchPlatformMemberGroups(orgId: string | undefined, search = '') {
   const trimmed = search.trim()
   const term = trimmed ? `%${trimmed}%` : '%'
   const result = await query<PlatformMemberGroupRow>(
@@ -1656,15 +1673,15 @@ async function fetchPlatformMemberGroups(search = '') {
         g.updated_at,
         COUNT(gm.user_id)::int AS member_count
      FROM platform_member_groups g
-     LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id
+     LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id${activeGroupMemberJoin(orgId)}
      WHERE (
        $1 = '%'
        OR g.name ILIKE $1
        OR COALESCE(g.description, '') ILIKE $1
-     )
+     )${orgId ? ' AND g.org_id = $2' : ''}
      GROUP BY g.id, g.name, g.description, g.created_by, g.updated_by, g.created_at, g.updated_at
      ORDER BY g.updated_at DESC, g.name ASC`,
-    [term],
+    orgId ? [term, orgId] : [term],
   )
 
   return result.rows.map((row) => ({
@@ -1679,7 +1696,7 @@ async function fetchPlatformMemberGroups(search = '') {
   }))
 }
 
-async function fetchPlatformMemberGroupMembers(groupId: string) {
+async function fetchPlatformMemberGroupMembers(orgId: string | undefined, groupId: string) {
   const result = await query<PlatformMemberGroupMemberRow>(
     `SELECT
         gm.group_id,
@@ -1691,10 +1708,10 @@ async function fetchPlatformMemberGroupMembers(groupId: string) {
         u.is_admin
      FROM platform_member_group_members gm
      JOIN users u ON u.id = gm.user_id
-     WHERE gm.group_id = $1
+     WHERE gm.group_id = $1${orgId ? ` AND ${memberGroupInOrgSql('gm.group_id', '$2')} AND ${activeMemberInOrgSql('gm.user_id', '$2')}` : ''}
        AND ${visibleUserPredicate('u')}
      ORDER BY COALESCE(u.name, u.email) ASC, u.email ASC`,
-    [groupId],
+    orgId ? [groupId, orgId] : [groupId],
   )
 
   const userIds = result.rows.map((row) => row.user_id).filter(Boolean)
@@ -1754,7 +1771,7 @@ async function fetchPlatformMemberGroupMembers(groupId: string) {
   })
 }
 
-async function fetchPlatformMemberGroupMembershipsForUser(userId: string, allowedGroupIds?: string[]) {
+async function fetchPlatformMemberGroupMembershipsForUser(orgId: string | undefined, userId: string, allowedGroupIds?: string[]) {
   if (Array.isArray(allowedGroupIds) && allowedGroupIds.length === 0) {
     return []
   }
@@ -1771,13 +1788,13 @@ async function fetchPlatformMemberGroupMembershipsForUser(userId: string, allowe
           g.updated_at,
           COUNT(gm2.user_id)::int AS member_count
        FROM platform_member_groups g
-       JOIN platform_member_group_members gm ON gm.group_id = g.id
-       LEFT JOIN platform_member_group_members gm2 ON gm2.group_id = g.id
+       JOIN platform_member_group_members gm ON gm.group_id = g.id${activeGroupMemberJoin(orgId)}
+       LEFT JOIN platform_member_group_members gm2 ON gm2.group_id = g.id${activeGroupMemberJoin(orgId, 'gm2')}
        WHERE gm.user_id = $1
-         AND g.id = ANY($2::uuid[])
+         AND g.id = ANY($2::uuid[])${orgId ? ' AND g.org_id = $3' : ''}
        GROUP BY g.id, g.name, g.description, g.created_by, g.updated_by, g.created_at, g.updated_at
        ORDER BY g.name ASC`,
-      [userId, allowedGroupIds],
+      orgId ? [userId, allowedGroupIds, orgId] : [userId, allowedGroupIds],
     )
     : await query<PlatformMemberGroupRow>(
       `SELECT
@@ -1790,12 +1807,12 @@ async function fetchPlatformMemberGroupMembershipsForUser(userId: string, allowe
           g.updated_at,
           COUNT(gm2.user_id)::int AS member_count
        FROM platform_member_groups g
-       JOIN platform_member_group_members gm ON gm.group_id = g.id
-       LEFT JOIN platform_member_group_members gm2 ON gm2.group_id = g.id
-       WHERE gm.user_id = $1
+       JOIN platform_member_group_members gm ON gm.group_id = g.id${activeGroupMemberJoin(orgId)}
+       LEFT JOIN platform_member_group_members gm2 ON gm2.group_id = g.id${activeGroupMemberJoin(orgId, 'gm2')}
+       WHERE gm.user_id = $1${orgId ? ' AND g.org_id = $2' : ''}
        GROUP BY g.id, g.name, g.description, g.created_by, g.updated_by, g.created_at, g.updated_at
        ORDER BY g.name ASC`,
-      [userId],
+      orgId ? [userId, orgId] : [userId],
     )
 
   return result.rows.map((row) => ({
@@ -1810,7 +1827,7 @@ async function fetchPlatformMemberGroupMembershipsForUser(userId: string, allowe
   }))
 }
 
-async function fetchPlatformMemberGroupDetail(groupId: string) {
+async function fetchPlatformMemberGroupDetail(orgId: string | undefined, groupId: string) {
   const [groupResult, members] = await Promise.all([
     query<PlatformMemberGroupRow>(
       `SELECT
@@ -1823,13 +1840,13 @@ async function fetchPlatformMemberGroupDetail(groupId: string) {
           g.updated_at,
           COUNT(gm.user_id)::int AS member_count
        FROM platform_member_groups g
-       LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id
-       WHERE g.id = $1
+       LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id${activeGroupMemberJoin(orgId)}
+       WHERE g.id = $1${orgId ? ' AND g.org_id = $2' : ''}
        GROUP BY g.id, g.name, g.description, g.created_by, g.updated_by, g.created_at, g.updated_at
        LIMIT 1`,
-      [groupId],
+      orgId ? [groupId, orgId] : [groupId],
     ),
-    fetchPlatformMemberGroupMembers(groupId),
+    fetchPlatformMemberGroupMembers(orgId, groupId),
   ])
 
   const group = groupResult.rows[0]
@@ -1848,7 +1865,13 @@ async function fetchPlatformMemberGroupDetail(groupId: string) {
   }
 }
 
-async function fetchDelegatedScopeTemplates(search = '') {
+function findDelegatedScopeTemplate(templateId: string, orgId: string | undefined) {
+  return orgId
+    ? query<{ id: string }>(`SELECT id FROM delegated_role_scope_templates WHERE id = $1 AND ${scopeTemplateInOrgSql('$1', '$2')} LIMIT 1`, [templateId, orgId])
+    : query<{ id: string }>('SELECT id FROM delegated_role_scope_templates WHERE id = $1 LIMIT 1', [templateId])
+}
+
+async function fetchDelegatedScopeTemplates(orgId: string | undefined, search = '') {
   const trimmed = search.trim()
   const term = trimmed ? `%${trimmed}%` : '%'
   const result = await query<DelegatedScopeTemplateRow>(
@@ -1869,10 +1892,10 @@ async function fetchDelegatedScopeTemplates(search = '') {
        $1 = '%'
        OR t.name ILIKE $1
        OR COALESCE(t.description, '') ILIKE $1
-     )
+     )${orgId ? ` AND ${scopeTemplateInOrgSql('t.id', '$2')}` : ''}
      GROUP BY t.id, t.name, t.description, t.created_by, t.updated_by, t.created_at, t.updated_at
      ORDER BY t.updated_at DESC, t.name ASC`,
-    [term],
+    orgId ? [term, orgId] : [term],
   )
 
   return result.rows.map((row) => ({
@@ -1925,7 +1948,7 @@ async function fetchDelegatedScopeTemplateDepartments(templateId: string, reader
   }))
 }
 
-async function fetchDelegatedScopeTemplateMemberGroups(templateId: string, reader: TemplateStatementClient = { query }) {
+async function fetchDelegatedScopeTemplateMemberGroups(orgId: string | undefined, templateId: string, reader: TemplateStatementClient = { query }) {
   const result = await reader.query(
     `SELECT
         tg.template_id,
@@ -1935,11 +1958,11 @@ async function fetchDelegatedScopeTemplateMemberGroups(templateId: string, reade
         COUNT(gm.user_id)::int AS member_count
      FROM delegated_role_scope_template_member_groups tg
      JOIN platform_member_groups g ON g.id = tg.group_id
-     LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id
-     WHERE tg.template_id = $1
+     LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id${activeGroupMemberJoin(orgId)}
+     WHERE tg.template_id = $1${orgId ? ' AND g.org_id = $2' : ''}
      GROUP BY tg.template_id, g.id, g.name, g.description
      ORDER BY g.name ASC`,
-    [templateId],
+    orgId ? [templateId, orgId] : [templateId],
   )
   const rows = result.rows as DelegatedScopeTemplateMemberGroupRow[]
 
@@ -1951,7 +1974,7 @@ async function fetchDelegatedScopeTemplateMemberGroups(templateId: string, reade
   }))
 }
 
-async function fetchDelegatedScopeTemplateDetail(templateId: string) {
+async function fetchDelegatedScopeTemplateDetail(orgId: string | undefined, templateId: string) {
   const [templateResult, departments, memberGroups] = await Promise.all([
     query<DelegatedScopeTemplateRow>(
       `SELECT
@@ -1967,13 +1990,13 @@ async function fetchDelegatedScopeTemplateDetail(templateId: string) {
        FROM delegated_role_scope_templates t
        LEFT JOIN delegated_role_scope_template_departments td ON td.template_id = t.id
        LEFT JOIN delegated_role_scope_template_member_groups tg ON tg.template_id = t.id
-       WHERE t.id = $1
+       WHERE t.id = $1${orgId ? ` AND ${scopeTemplateInOrgSql('t.id', '$2')}` : ''}
        GROUP BY t.id, t.name, t.description, t.created_by, t.updated_by, t.created_at, t.updated_at
        LIMIT 1`,
-      [templateId],
+      orgId ? [templateId, orgId] : [templateId],
     ),
     fetchDelegatedScopeTemplateDepartments(templateId),
-    fetchDelegatedScopeTemplateMemberGroups(templateId),
+    fetchDelegatedScopeTemplateMemberGroups(orgId, templateId),
   ])
 
   const template = templateResult.rows[0]
@@ -1995,7 +2018,7 @@ async function fetchDelegatedScopeTemplateDetail(templateId: string) {
   }
 }
 
-async function fetchDelegatedGroupAssignments(adminUserId: string, namespaces?: string[]) {
+async function fetchDelegatedGroupAssignments(orgId: string | undefined, adminUserId: string, namespaces?: string[]) {
   if (Array.isArray(namespaces) && namespaces.length === 0) return []
 
   const result = Array.isArray(namespaces)
@@ -2013,12 +2036,12 @@ async function fetchDelegatedGroupAssignments(adminUserId: string, namespaces?: 
           COUNT(gm.user_id)::int AS member_count
        FROM delegated_role_admin_member_groups gscope
        JOIN platform_member_groups g ON g.id = gscope.group_id
-       LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id
+       LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id${activeGroupMemberJoin(orgId)}
        WHERE gscope.admin_user_id = $1
-         AND gscope.namespace = ANY($2::text[])
+         AND gscope.namespace = ANY($2::text[])${orgId ? ' AND g.org_id = $3' : ''}
        GROUP BY gscope.id, gscope.admin_user_id, gscope.namespace, gscope.group_id, gscope.created_by, gscope.created_at, gscope.updated_at, g.name, g.description
        ORDER BY gscope.namespace ASC, g.name ASC`,
-      [adminUserId, namespaces],
+      orgId ? [adminUserId, namespaces, orgId] : [adminUserId, namespaces],
     )
     : await query<DelegatedGroupAssignmentRow>(
       `SELECT
@@ -2034,11 +2057,11 @@ async function fetchDelegatedGroupAssignments(adminUserId: string, namespaces?: 
           COUNT(gm.user_id)::int AS member_count
        FROM delegated_role_admin_member_groups gscope
        JOIN platform_member_groups g ON g.id = gscope.group_id
-       LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id
-       WHERE gscope.admin_user_id = $1
+       LEFT JOIN platform_member_group_members gm ON gm.group_id = g.id${activeGroupMemberJoin(orgId)}
+       WHERE gscope.admin_user_id = $1${orgId ? ' AND g.org_id = $2' : ''}
        GROUP BY gscope.id, gscope.admin_user_id, gscope.namespace, gscope.group_id, gscope.created_by, gscope.created_at, gscope.updated_at, g.name, g.description
        ORDER BY gscope.namespace ASC, g.name ASC`,
-      [adminUserId],
+      orgId ? [adminUserId, orgId] : [adminUserId],
     )
 
   return result.rows.map((row) => ({
@@ -2062,7 +2085,7 @@ function hasDelegatedAudienceAssignments(
   return scopeAssignments.length > 0 || groupAssignments.length > 0
 }
 
-async function fetchScopedDelegationUsers(adminUserId: string, namespaces: string[], search: string, pageSize: number, offset: number) {
+async function fetchScopedDelegationUsers(orgId: string | undefined, adminUserId: string, namespaces: string[], search: string, pageSize: number, offset: number) {
   if (namespaces.length === 0) {
     return { total: 0, items: [] as AdminUserProfile[] }
   }
@@ -2079,7 +2102,11 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
       OR u.id ILIKE $3
     )`
     : ''
-  const paginationParams = term ? [adminUserId, namespaces, term, pageSize, offset] : [adminUserId, namespaces, pageSize, offset]
+  const params: unknown[] = term ? [adminUserId, namespaces, term] : [adminUserId, namespaces]
+  if (orgId) params.push(orgId)
+  const departmentOrg = orgId ? ` AND ${directoryDepartmentInOrgSql('d.id', `$${params.length}`)}` : ''
+  const groupOrg = orgId ? ` AND ${memberGroupInOrgSql('gscope.group_id', `$${params.length}`)}` : ''
+  const memberOrg = orgId ? ` AND ${activeMemberInOrgSql('gm.user_id', `$${params.length}`)}` : ''
 
   const countSql = `
     WITH RECURSIVE seed_departments AS (
@@ -2091,7 +2118,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
       JOIN directory_departments d ON d.id = s.directory_department_id
       WHERE s.admin_user_id = $1
         AND s.namespace = ANY($2::text[])
-        AND d.is_active = true
+        AND d.is_active = true${departmentOrg}
       GROUP BY d.id, d.integration_id, d.external_department_id
     ),
     allowed_departments AS (
@@ -2110,7 +2137,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
       SELECT DISTINCT gscope.group_id
       FROM delegated_role_admin_member_groups gscope
       WHERE gscope.admin_user_id = $1
-        AND gscope.namespace = ANY($2::text[])
+        AND gscope.namespace = ANY($2::text[])${groupOrg}
     ),
     scoped_users AS (
       SELECT DISTINCT u.id
@@ -2133,7 +2160,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
       JOIN platform_member_group_members gm
         ON gm.user_id = u.id
       JOIN allowed_groups scoped_groups
-        ON scoped_groups.group_id = gm.group_id
+        ON scoped_groups.group_id = gm.group_id${memberOrg}
       WHERE u.deleted_at IS NULL
       ${filterSql}
     )
@@ -2151,7 +2178,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
       JOIN directory_departments d ON d.id = s.directory_department_id
       WHERE s.admin_user_id = $1
         AND s.namespace = ANY($2::text[])
-        AND d.is_active = true
+        AND d.is_active = true${departmentOrg}
       GROUP BY d.id, d.integration_id, d.external_department_id
     ),
     allowed_departments AS (
@@ -2170,7 +2197,7 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
       SELECT DISTINCT gscope.group_id
       FROM delegated_role_admin_member_groups gscope
       WHERE gscope.admin_user_id = $1
-        AND gscope.namespace = ANY($2::text[])
+        AND gscope.namespace = ANY($2::text[])${groupOrg}
     ),
     scoped_users AS (
       SELECT DISTINCT
@@ -2223,18 +2250,18 @@ async function fetchScopedDelegationUsers(adminUserId: string, namespaces: strin
       JOIN platform_member_group_members gm
         ON gm.user_id = u.id
       JOIN allowed_groups scoped_groups
-        ON scoped_groups.group_id = gm.group_id
+        ON scoped_groups.group_id = gm.group_id${memberOrg}
       WHERE u.deleted_at IS NULL
       ${filterSql}
     )
     SELECT id, email, username, name, mobile, "employeeNo", department, position, "hireDate", role, is_active, is_admin, last_login_at, created_at, updated_at
     FROM scoped_users
     ORDER BY created_at DESC
-    LIMIT $${term ? 4 : 3} OFFSET $${term ? 5 : 4}
+    LIMIT $${params.length + 1} OFFSET $${params.length + 2}
   `
 
-  const count = await query<{ c: number }>(countSql, term ? [adminUserId, namespaces, term] : [adminUserId, namespaces])
-  const list = await query<AdminUserProfile>(listSql, paginationParams)
+  const count = await query<{ c: number }>(countSql, params)
+  const list = await query<AdminUserProfile>(listSql, [...params, pageSize, offset])
 
   return {
     total: count.rows[0]?.c ?? 0,
@@ -2255,11 +2282,12 @@ async function resolveManageableNamespaces(
   actorId: string,
   delegableNamespaces: string[],
   userId: string,
+  orgId: string | undefined,
 ): Promise<string[]> {
   if (delegableNamespaces.length <= 1) return [...delegableNamespaces]
   const manageable: string[] = []
   for (const namespace of delegableNamespaces) {
-    if (await isUserWithinDelegatedScope(actorId, [namespace], userId, query)) manageable.push(namespace)
+    if (await isUserWithinDelegatedScope(actorId, [namespace], userId, query, orgId)) manageable.push(namespace)
   }
   return manageable
 }
@@ -2275,10 +2303,11 @@ function deriveManageableNamespacesFromCatalog(roleIds: string[]): string[] {
 async function loadTargetRoleCatalog(
   delegation: { actorId: string, isPlatformAdmin: boolean, delegableNamespaces: string[] },
   userId: string,
+  orgId: string | undefined,
 ) {
   const scopedNamespaces = delegation.isPlatformAdmin
     ? undefined
-    : await resolveManageableNamespaces(delegation.actorId, delegation.delegableNamespaces, userId)
+    : await resolveManageableNamespaces(delegation.actorId, delegation.delegableNamespaces, userId, orgId)
   const catalogs = await fetchDelegatedRoleCatalogs(scopedNamespaces)
   return {
     roleCatalog: catalogs.assignable,
@@ -2347,10 +2376,11 @@ const GREY_SUGGESTION_MAX = 100
  * return nothing.
  *
  * Exclusion mirrors fetchScopedDelegationUsers / isUserWithinDelegatedScope:
- * authority_seeds are every configured active scope department, with no
- * org, provider, status, or corp proof. A user authorized through any of
- * those links or member groups is omitted, including a second account that
- * sits in the validated org.
+ * authority_seeds are every configured active scope department (in strict
+ * multi-organization mode those of the organization), with no provider,
+ * status, or corp proof. A user authorized through any of those links or
+ * member groups is omitted, including a second account that sits in the
+ * validated org.
  *
  * Candidate rows stay on the proof-filtered walk. The statement returns at
  * most pageSize rows and never more than 100. Search still applies. These
@@ -2381,7 +2411,7 @@ async function fetchIneligibleDelegationUsers(
         JOIN directory_departments d ON d.id = s.directory_department_id
         WHERE s.admin_user_id = $1
           AND s.namespace = ANY($2::text[])
-          AND d.is_active = true
+          AND d.is_active = true${isMultiOrgStrict() ? ` AND ${directoryDepartmentInOrgSql('d.id', '$3')}` : ''}
         GROUP BY d.id, d.integration_id, d.external_department_id
       ),
       authority_departments AS (
@@ -2413,7 +2443,7 @@ async function fetchIneligibleDelegationUsers(
         JOIN delegated_role_admin_member_groups gscope
           ON gscope.group_id = gm.group_id
          AND gscope.admin_user_id = $1
-         AND gscope.namespace = ANY($2::text[])
+         AND gscope.namespace = ANY($2::text[])${isMultiOrgStrict() ? ` AND ${memberGroupInOrgSql('gm.group_id', '$3')} AND ${activeMemberInOrgSql('gm.user_id', '$3')}` : ''}
       ),
       scope_seeds AS (
         SELECT d.id,
@@ -2718,13 +2748,13 @@ async function fetchMemberAdmissionOrganizations(userId: string): Promise<Member
   }
 }
 
-async function fetchMemberAdmissionSnapshot(userId: string) {
+async function fetchMemberAdmissionSnapshot(userId: string, orgId: string | undefined) {
   const [profile, roles, directoryMemberships, dingtalkAccess, memberGroups, namespaceAdmissions] = await Promise.all([
     fetchUserProfile(userId),
     fetchUserRoleIds(userId),
     fetchDirectoryMemberships(userId),
     fetchDingTalkAccessSnapshot(userId),
-    fetchPlatformMemberGroupMembershipsForUser(userId),
+    fetchPlatformMemberGroupMembershipsForUser(orgId, userId),
     listUserNamespaceAdmissionSnapshots(userId),
   ])
   if (!profile) return null
@@ -3096,19 +3126,25 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/authorization-operations/preview', readOnlyAuthorizationJwtAuth, async (req: Request, res: Response) => {
     const actorId = getRequestUserId(req)
     if (!actorId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
-    try { return res.json(await previewAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, false))) }
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
+    try { return res.json(await previewAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, false), orgId)) }
     catch (error) { return authorizationOperationFailure(res, error, false) }
   })
   r.post('/api/admin/authorization-operations', readOnlyAuthorizationJwtAuth, async (req: Request, res: Response) => {
     const actorId = getRequestUserId(req)
     if (!actorId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
-    try { return res.json(await commitAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, true), syncLegacyAdminProfile)) }
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
+    try { return res.json(await commitAuthorizationOperation(actorId, parseAuthorizationOperation(req.body, true), syncLegacyAdminProfile, orgId)) }
     catch (error) { return authorizationOperationFailure(res, error, true) }
   })
   r.get('/api/admin/authorization-operations/:clientOperationId', readOnlyAuthorizationJwtAuth, async (req: Request, res: Response) => {
     const actorId = getRequestUserId(req)
     if (!actorId) return jsonError(res, 401, 'UNAUTHENTICATED', 'Authentication required')
-    try { return res.json(await getAuthorizationOperation(actorId, parseClientOperationId(req.params.clientOperationId))) }
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
+    try { return res.json(await getAuthorizationOperation(actorId, parseClientOperationId(req.params.clientOperationId), orgId)) }
     catch (error) { return authorizationOperationFailure(res, error, false) }
   })
 
@@ -3178,6 +3214,8 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/summary', authenticate, async (req: Request, res: Response) => {
     const delegation = await ensureRoleDelegationAdmin(req, res)
     if (!delegation) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const [roleCatalog, scopeAssignments, groupAssignments] = await Promise.all([
@@ -3186,10 +3224,10 @@ export function adminUsersRouter(): Router {
         ),
         delegation.isPlatformAdmin
           ? Promise.resolve([])
-          : fetchDelegatedScopeAssignments(delegation.actorId, delegation.delegableNamespaces),
+          : fetchDelegatedScopeAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
         delegation.isPlatformAdmin
           ? Promise.resolve([])
-          : fetchDelegatedGroupAssignments(delegation.actorId, delegation.delegableNamespaces),
+          : fetchDelegatedGroupAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
       ])
       return jsonOk(res, {
         actorId: delegation.actorId,
@@ -3208,10 +3246,12 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/departments', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const q = String(req.query.q || '').trim()
-      const items = await fetchDelegatedDepartmentCatalog(q)
+      const items = await fetchDelegatedDepartmentCatalog(orgId, q)
       return jsonOk(res, {
         actorId: adminUserId,
         items,
@@ -3225,10 +3265,12 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/member-groups', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const q = String(req.query.q || '').trim()
-      const items = await fetchPlatformMemberGroups(q)
+      const items = await fetchPlatformMemberGroups(orgId, q)
       return jsonOk(res, {
         actorId: adminUserId,
         items,
@@ -3242,6 +3284,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/member-groups', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const name = sanitizeScopeTemplateText(req.body?.name, 100)
@@ -3250,14 +3294,14 @@ export function adminUsersRouter(): Router {
 
       const created = await query<{ id: string }>(
         `INSERT INTO platform_member_groups (
-           name, description, created_by, updated_by, created_at, updated_at
+           name, description, created_by, updated_by, created_at, updated_at${orgId ? ', org_id' : ''}
          )
-         VALUES ($1, NULLIF($2, ''), $3, $3, NOW(), NOW())
+         VALUES ($1, NULLIF($2, ''), $3, $3, NOW(), NOW()${orgId ? ', $4' : ''})
          RETURNING id`,
-        [name, description, adminUserId],
+        orgId ? [name, description, adminUserId, orgId] : [name, description, adminUserId],
       )
 
-      const item = await fetchPlatformMemberGroupDetail(created.rows[0].id)
+      const item = await fetchPlatformMemberGroupDetail(orgId, created.rows[0].id)
       await auditLog({
         actorId: adminUserId,
         actorType: 'user',
@@ -3284,12 +3328,14 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/member-groups/:groupId', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const groupId = String(req.params.groupId || '').trim()
       if (!groupId) return jsonError(res, 400, 'GROUP_ID_REQUIRED', 'groupId is required')
 
-      const item = await fetchPlatformMemberGroupDetail(groupId)
+      const item = await fetchPlatformMemberGroupDetail(orgId, groupId)
       if (!item) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
 
       return jsonOk(res, {
@@ -3304,10 +3350,12 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/scope-templates', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const q = String(req.query.q || '').trim()
-      const items = await fetchDelegatedScopeTemplates(q)
+      const items = await fetchDelegatedScopeTemplates(orgId, q)
       return jsonOk(res, {
         actorId: adminUserId,
         items,
@@ -3321,6 +3369,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/scope-templates', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const name = sanitizeScopeTemplateText(req.body?.name, 100)
@@ -3336,7 +3386,7 @@ export function adminUsersRouter(): Router {
         [name, description, adminUserId],
       )
 
-      const template = await fetchDelegatedScopeTemplateDetail(created.rows[0].id)
+      const template = await fetchDelegatedScopeTemplateDetail(orgId, created.rows[0].id)
       await auditLog({
         actorId: adminUserId,
         actorType: 'user',
@@ -3363,12 +3413,14 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/scope-templates/:templateId', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const templateId = String(req.params.templateId || '').trim()
       if (!templateId) return jsonError(res, 400, 'TEMPLATE_ID_REQUIRED', 'templateId is required')
 
-      const item = await fetchDelegatedScopeTemplateDetail(templateId)
+      const item = await fetchDelegatedScopeTemplateDetail(orgId, templateId)
       if (!item) return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
 
       return jsonOk(res, {
@@ -3383,6 +3435,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/scope-templates/:templateId/departments/:action(assign|unassign)', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const templateId = String(req.params.templateId || '').trim()
@@ -3396,10 +3450,7 @@ export function adminUsersRouter(): Router {
       }
       if (refuseExplicitExactDepartment(res, action, includeChildrenIntent)) return
 
-      const templateExists = await query<{ id: string }>(
-        'SELECT id FROM delegated_role_scope_templates WHERE id = $1 LIMIT 1',
-        [templateId],
-      )
+      const templateExists = await findDelegatedScopeTemplate(templateId, orgId)
       if (!templateExists.rows.length) {
         return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
       }
@@ -3409,9 +3460,9 @@ export function adminUsersRouter(): Router {
           `SELECT id
            FROM directory_departments
            WHERE id = $1
-             AND is_active = true
+             AND is_active = true${orgId ? ' AND integration_id IN (SELECT id FROM directory_integrations WHERE org_id = $2)' : ''}
            LIMIT 1`,
-          [directoryDepartmentId],
+          orgId ? [directoryDepartmentId, orgId] : [directoryDepartmentId],
         )
         if (!department.rows.length) {
           return jsonError(res, 404, 'DIRECTORY_DEPARTMENT_NOT_FOUND', 'Directory department not found')
@@ -3423,7 +3474,7 @@ export function adminUsersRouter(): Router {
         // matching apply, so the later FK check cannot invert that lock order.
         const subjects = await lockSharedAccessSubjects(client, [adminUserId])
         await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        const templateHeld = await lockDelegatedScopeTemplate(client, templateId)
+        const templateHeld = await lockDelegatedScopeTemplate(client, templateId, orgId)
         if (!templateHeld) return { missing: true as const }
         const stored = await readStoredTemplateIncludeChildren(client, templateId, directoryDepartmentId)
         let persisted: boolean | null = null
@@ -3467,7 +3518,7 @@ export function adminUsersRouter(): Router {
       }
       if (written.refused) return exactDepartmentDisabled(res)
 
-      const item = await fetchDelegatedScopeTemplateDetail(templateId)
+      const item = await fetchDelegatedScopeTemplateDetail(orgId, templateId)
       await auditLog({
         actorId: adminUserId,
         actorType: 'user',
@@ -3493,6 +3544,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/scope-templates/:templateId/member-groups/:action(assign|unassign)', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const templateId = String(req.params.templateId || '').trim()
@@ -3502,14 +3555,8 @@ export function adminUsersRouter(): Router {
       if (!groupId) return jsonError(res, 400, 'GROUP_ID_REQUIRED', 'groupId is required')
 
       const [templateExists, groupExists] = await Promise.all([
-        query<{ id: string }>(
-          'SELECT id FROM delegated_role_scope_templates WHERE id = $1 LIMIT 1',
-          [templateId],
-        ),
-        query<{ id: string }>(
-          'SELECT id FROM platform_member_groups WHERE id = $1 LIMIT 1',
-          [groupId],
-        ),
+        findDelegatedScopeTemplate(templateId, orgId),
+        findMemberGroup(groupId, orgId),
       ])
       if (!templateExists.rows.length) {
         return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
@@ -3521,7 +3568,7 @@ export function adminUsersRouter(): Router {
       const linked = await transaction(async (client) => {
         const subjects = await lockSharedAccessSubjects(client, [adminUserId])
         await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        const templateHeld = await lockDelegatedScopeTemplate(client, templateId)
+        const templateHeld = await lockDelegatedScopeTemplate(client, templateId, orgId)
         if (!templateHeld) return false
         if (action === 'assign') {
           await client.query(
@@ -3553,7 +3600,7 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 404, 'ROLE_DELEGATION_SCOPE_TEMPLATE_NOT_FOUND', 'Scope template not found')
       }
 
-      const item = await fetchDelegatedScopeTemplateDetail(templateId)
+      const item = await fetchDelegatedScopeTemplateDetail(orgId, templateId)
       await auditLog({
         actorId: adminUserId,
         actorType: 'user',
@@ -3578,6 +3625,8 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/users/:userId/scopes', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -3586,8 +3635,8 @@ export function adminUsersRouter(): Router {
       const [profile, roleIds, scopeAssignments, groupAssignments] = await Promise.all([
         fetchUserProfile(userId),
         fetchUserRoleIds(userId),
-        fetchDelegatedScopeAssignments(userId),
-        fetchDelegatedGroupAssignments(userId),
+        fetchDelegatedScopeAssignments(orgId, userId),
+        fetchDelegatedGroupAssignments(orgId, userId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
@@ -3600,7 +3649,7 @@ export function adminUsersRouter(): Router {
         scopeAssignments: scopeAssignments.filter((scope) => adminNamespaces.includes(scope.namespace)),
         groupAssignments: groupAssignments.filter((assignment) => adminNamespaces.includes(assignment.namespace)),
         ...(isDelegatedScopeActivationEnabled()
-          ? { scopeActivations: await readDelegationActivations(query, adminUserId, userId, adminNamespaces) }
+          ? { scopeActivations: await readDelegationActivations(query, adminUserId, userId, adminNamespaces, orgId) }
           : {}),
       })
     } catch (error) {
@@ -3611,6 +3660,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/users/:userId/scopes/activation', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
     if (!isDelegatedScopeActivationEnabled()) {
       return jsonError(res, 403, 'ROLE_DELEGATION_ACTIVATION_DISABLED', 'Delegation activation changes are unavailable')
     }
@@ -3631,7 +3682,7 @@ export function adminUsersRouter(): Router {
         await assertPlatformActorAuthority(client, subjects.get(adminUserId))
         const namespaces = deriveDelegableNamespaces(await fetchUserRoleIds(userId, client))
         if (!namespaces.includes(namespace)) return false
-        const [current] = await readDelegationActivations(client.query, adminUserId, userId, [namespace])
+        const [current] = await readDelegationActivations(client.query, adminUserId, userId, [namespace], orgId)
         if (!current || current.version !== expectedVersion) {
           throw new DelegationActivationConflict('ROLE_DELEGATION_ACTIVATION_CONFLICT')
         }
@@ -3670,6 +3721,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/users/:userId/scopes/:action(assign|unassign)', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -3701,9 +3754,9 @@ export function adminUsersRouter(): Router {
           `SELECT id
            FROM directory_departments
            WHERE id = $1
-             AND is_active = true
+             AND is_active = true${orgId ? ` AND ${directoryDepartmentInOrgSql('id', '$2')}` : ''}
            LIMIT 1`,
-          [directoryDepartmentId],
+          orgId ? [directoryDepartmentId, orgId] : [directoryDepartmentId],
         )
         if (!department.rows.length) {
           return jsonError(res, 404, 'DIRECTORY_DEPARTMENT_NOT_FOUND', 'Directory department not found')
@@ -3711,6 +3764,7 @@ export function adminUsersRouter(): Router {
       }
 
       const locked = await writeDelegatedAdminScopeCommand({
+        orgId,
         actorId: adminUserId,
         userId,
         action: action === 'assign' ? 'assign' : 'unassign',
@@ -3739,8 +3793,8 @@ export function adminUsersRouter(): Router {
       })
 
       const [scopeAssignments, groupAssignments] = await Promise.all([
-        fetchDelegatedScopeAssignments(userId),
-        fetchDelegatedGroupAssignments(userId),
+        fetchDelegatedScopeAssignments(orgId, userId),
+        fetchDelegatedGroupAssignments(orgId, userId),
       ])
       return jsonOk(res, {
         actorId: adminUserId,
@@ -3761,6 +3815,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/users/:userId/scope-groups/:action(assign|unassign)', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -3772,9 +3828,9 @@ export function adminUsersRouter(): Router {
       if (!groupId) return jsonError(res, 400, 'GROUP_ID_REQUIRED', 'groupId is required')
 
       const [profile, roleIds, groupRow] = await Promise.all([
-        fetchUserProfile(userId),
+        fetchUserProfile(userId, orgId),
         fetchUserRoleIds(userId),
-        query<{ id: string }>('SELECT id FROM platform_member_groups WHERE id = $1 LIMIT 1', [groupId]),
+        findMemberGroup(groupId, orgId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       if (!groupRow.rows.length) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
@@ -3785,12 +3841,16 @@ export function adminUsersRouter(): Router {
       }
 
       const locked = await writeDelegatedAdminMemberGroupsCommand({
+        orgId,
         actorId: adminUserId,
         userId,
         action: action === 'assign' ? 'assign' : 'unassign',
         namespace,
         groupId,
       })
+      if (locked.refused === 'missing-group') {
+        return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
+      }
       if (locked.refused) {
         return jsonError(res, 409, 'ROLE_DELEGATION_NAMESPACE_NOT_HELD', 'Selected user does not hold that delegated admin namespace')
       }
@@ -3810,8 +3870,8 @@ export function adminUsersRouter(): Router {
       })
 
       const [scopeAssignments, groupAssignments] = await Promise.all([
-        fetchDelegatedScopeAssignments(userId),
-        fetchDelegatedGroupAssignments(userId),
+        fetchDelegatedScopeAssignments(orgId, userId),
+        fetchDelegatedGroupAssignments(orgId, userId),
       ])
 
       return jsonOk(res, {
@@ -3833,6 +3893,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/users/:userId/member-groups/:action(assign|unassign)', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -3842,8 +3904,8 @@ export function adminUsersRouter(): Router {
       if (!groupId) return jsonError(res, 400, 'GROUP_ID_REQUIRED', 'groupId is required')
 
       const [profile, groupRow] = await Promise.all([
-        fetchUserProfile(userId),
-        query<{ id: string }>('SELECT id FROM platform_member_groups WHERE id = $1 LIMIT 1', [groupId]),
+        fetchUserProfile(userId, orgId),
+        findMemberGroup(groupId, orgId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       if (!groupRow.rows.length) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
@@ -3852,6 +3914,9 @@ export function adminUsersRouter(): Router {
         const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
         requireWritableTarget(subjects, userId)
         await assertPlatformActorAuthority(client, subjects.get(adminUserId))
+        if (orgId && !await isActiveMember(client.query, userId, orgId)) {
+          throw new AccessGraphUserUnavailableError('NOT_FOUND')
+        }
         if (action === 'assign') {
           await client.query(
             `INSERT INTO platform_member_group_members (group_id, user_id, created_at)
@@ -3871,7 +3936,7 @@ export function adminUsersRouter(): Router {
 
       const [snapshot, memberGroups] = await Promise.all([
         fetchUserAccessSnapshot(userId),
-        fetchPlatformMemberGroupMembershipsForUser(userId),
+        fetchPlatformMemberGroupMembershipsForUser(orgId, userId),
       ])
 
       await auditLog({
@@ -3903,6 +3968,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/users/:userId/scope-templates/apply', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -3919,7 +3986,7 @@ export function adminUsersRouter(): Router {
       }
 
       const [profile, roleIds] = await Promise.all([
-        fetchUserProfile(userId),
+        fetchUserProfile(userId, orgId),
         fetchUserRoleIds(userId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
@@ -3930,6 +3997,7 @@ export function adminUsersRouter(): Router {
       }
 
       const locked = await applyDelegatedScopeTemplateCommand({
+        orgId,
         actorId: adminUserId,
         userId,
         namespace,
@@ -3953,8 +4021,8 @@ export function adminUsersRouter(): Router {
       const adminNamespaces = locked.adminNamespaces
 
       const [scopeAssignments, groupAssignments] = await Promise.all([
-        fetchDelegatedScopeAssignments(userId),
-        fetchDelegatedGroupAssignments(userId),
+        fetchDelegatedScopeAssignments(orgId, userId),
+        fetchDelegatedGroupAssignments(orgId, userId),
       ])
       await auditLog({
         actorId: adminUserId,
@@ -3996,6 +4064,8 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/users', authenticate, async (req: Request, res: Response) => {
     const delegation = await ensureRoleDelegationAdmin(req, res)
     if (!delegation) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const q = String(req.query.q || '').trim()
@@ -4033,9 +4103,9 @@ export function adminUsersRouter(): Router {
           })(),
         ])
         : await Promise.all([
-          fetchDelegatedScopeAssignments(delegation.actorId, delegation.delegableNamespaces),
-          fetchDelegatedGroupAssignments(delegation.actorId, delegation.delegableNamespaces),
-          fetchScopedDelegationUsers(delegation.actorId, delegation.delegableNamespaces, q, pageSize, offset),
+          fetchDelegatedScopeAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
+          fetchDelegatedGroupAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
+          fetchScopedDelegationUsers(orgId, delegation.actorId, delegation.delegableNamespaces, q, pageSize, offset),
         ])
 
       // Platform admin already lists the directory. The flag does not add grey rows
@@ -4051,7 +4121,7 @@ export function adminUsersRouter(): Router {
             const grey = await fetchIneligibleDelegationUsers(
               delegation.actorId,
               delegation.delegableNamespaces,
-              readAuthenticatedTenantId(req),
+              orgId ?? readAuthenticatedTenantId(req),
               q,
               pageSize,
             )
@@ -4081,6 +4151,8 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/role-delegation/users/:userId/access', authenticate, async (req: Request, res: Response) => {
     const delegation = await ensureRoleDelegationAdmin(req, res)
     if (!delegation) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -4089,14 +4161,14 @@ export function adminUsersRouter(): Router {
       const [scopeAssignments, groupAssignments] = delegation.isPlatformAdmin
         ? await Promise.all([Promise.resolve([]), Promise.resolve([])])
         : await Promise.all([
-          fetchDelegatedScopeAssignments(delegation.actorId, delegation.delegableNamespaces),
-          fetchDelegatedGroupAssignments(delegation.actorId, delegation.delegableNamespaces),
+          fetchDelegatedScopeAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
+          fetchDelegatedGroupAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
         ])
       if (!delegation.isPlatformAdmin && !hasDelegatedAudienceAssignments(scopeAssignments, groupAssignments)) {
         return jsonError(res, 403, 'ROLE_DELEGATION_SCOPE_REQUIRED', 'No delegated department or member-group scope is configured for your plugin admin role')
       }
       if (!delegation.isPlatformAdmin) {
-        const allowed = await isUserWithinDelegatedScope(delegation.actorId, delegation.delegableNamespaces, userId, query)
+        const allowed = await isUserWithinDelegatedScope(delegation.actorId, delegation.delegableNamespaces, userId, query, orgId)
         if (!allowed) {
           return jsonError(res, 403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE', 'User is outside your delegated department or member-group scope')
         }
@@ -4107,7 +4179,7 @@ export function adminUsersRouter(): Router {
         : deriveVisibleDelegatedMemberGroupIds(groupAssignments)
       const [snapshot, memberGroups, namespaceAdmissions] = await Promise.all([
         fetchUserAccessSnapshot(userId),
-        fetchPlatformMemberGroupMembershipsForUser(userId, visibleMemberGroupIds),
+        fetchPlatformMemberGroupMembershipsForUser(orgId, userId, visibleMemberGroupIds),
         fetchVisibleNamespaceAdmissions(
           userId,
           delegation.isPlatformAdmin ? undefined : delegation.delegableNamespaces,
@@ -4115,7 +4187,7 @@ export function adminUsersRouter(): Router {
       ])
       if (!snapshot) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      const { roleCatalog, revocable, manageableNamespaces } = await loadTargetRoleCatalog(delegation, userId)
+      const { roleCatalog, revocable, manageableNamespaces } = await loadTargetRoleCatalog(delegation, userId, orgId)
 
       return jsonOk(res, {
         actorId: delegation.actorId,
@@ -4143,6 +4215,8 @@ export function adminUsersRouter(): Router {
   r.patch('/api/admin/role-delegation/users/:userId/namespaces/:namespace/admission', authenticate, async (req: Request, res: Response) => {
     const delegation = await ensureRoleDelegationAdmin(req, res)
     if (!delegation) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
@@ -4162,23 +4236,24 @@ export function adminUsersRouter(): Router {
         fetchUserProfile(userId),
         delegation.isPlatformAdmin
           ? Promise.resolve([])
-          : fetchDelegatedScopeAssignments(delegation.actorId, delegation.delegableNamespaces),
+          : fetchDelegatedScopeAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
         delegation.isPlatformAdmin
           ? Promise.resolve([])
-          : fetchDelegatedGroupAssignments(delegation.actorId, delegation.delegableNamespaces),
+          : fetchDelegatedGroupAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       if (!delegation.isPlatformAdmin && !hasDelegatedAudienceAssignments(scopeAssignments, groupAssignments)) {
         return jsonError(res, 403, 'ROLE_DELEGATION_SCOPE_REQUIRED', 'No delegated department or member-group scope is configured for your plugin admin role')
       }
       if (!delegation.isPlatformAdmin) {
-        const allowed = await isUserWithinDelegatedScope(delegation.actorId, [namespace], userId, query)
+        const allowed = await isUserWithinDelegatedScope(delegation.actorId, [namespace], userId, query, orgId)
         if (!allowed) {
           return jsonError(res, 403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE', 'User is outside your delegated department or member-group scope')
         }
       }
 
       await writeRoleDelegationNamespaceAdmissionCommand({
+        orgId,
         actorId: delegation.actorId,
         userId,
         namespace,
@@ -4225,6 +4300,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/role-delegation/users/:userId/roles/:action(assign|unassign)', authenticate, async (req: Request, res: Response) => {
     const delegation = await ensureRoleDelegationAdmin(req, res)
     if (!delegation) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       // One budget for the request: it covers the membership transaction.
@@ -4276,15 +4353,15 @@ export function adminUsersRouter(): Router {
       const [scopeAssignments, groupAssignments] = delegation.isPlatformAdmin
         ? await Promise.all([Promise.resolve([]), Promise.resolve([])])
         : await Promise.all([
-          fetchDelegatedScopeAssignments(delegation.actorId, delegation.delegableNamespaces),
-          fetchDelegatedGroupAssignments(delegation.actorId, delegation.delegableNamespaces),
+          fetchDelegatedScopeAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
+          fetchDelegatedGroupAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
         ])
       if (!delegation.isPlatformAdmin && !hasDelegatedAudienceAssignments(scopeAssignments, groupAssignments)) {
         return jsonError(res, 403, 'ROLE_DELEGATION_SCOPE_REQUIRED', 'No delegated department or member-group scope is configured for your plugin admin role')
       }
       if (!delegation.isPlatformAdmin) {
         const scopedNamespaces = deriveMatchingNamespacesForRole(roleId, delegation.delegableNamespaces)
-        const allowed = await isUserWithinDelegatedScope(delegation.actorId, scopedNamespaces, userId, query)
+        const allowed = await isUserWithinDelegatedScope(delegation.actorId, scopedNamespaces, userId, query, orgId)
         if (!allowed) {
           return jsonError(res, 403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE', 'User is outside your delegated department or member-group scope')
         }
@@ -4328,6 +4405,7 @@ export function adminUsersRouter(): Router {
               userId,
               deriveMatchingNamespacesForRole(roleId, delegation.delegableNamespaces),
               subjects.get(delegation.actorId),
+              orgId,
             )
             if (roleHeld) {
               const codes = await client.query(
@@ -4406,13 +4484,13 @@ export function adminUsersRouter(): Router {
 
       const [snapshot, memberGroups, namespaceAdmissions] = await Promise.all([
         fetchUserAccessSnapshot(userId),
-        fetchPlatformMemberGroupMembershipsForUser(userId),
+        fetchPlatformMemberGroupMembershipsForUser(orgId, userId),
         fetchVisibleNamespaceAdmissions(
           userId,
           delegation.isPlatformAdmin ? undefined : delegation.delegableNamespaces,
         ),
       ])
-      const { roleCatalog, revocable, manageableNamespaces } = await loadTargetRoleCatalog(delegation, userId)
+      const { roleCatalog, revocable, manageableNamespaces } = await loadTargetRoleCatalog(delegation, userId, orgId)
 
       return jsonOk(res, {
         actorId: delegation.actorId,
@@ -5585,12 +5663,14 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/users/:userId/member-admission', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
 
-      const snapshot = await fetchMemberAdmissionSnapshot(userId)
+      const snapshot = await fetchMemberAdmissionSnapshot(userId, orgId)
       if (!snapshot) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const departments = localMemberProfileEnabled() && isLocalMemberProfileTenant(req)

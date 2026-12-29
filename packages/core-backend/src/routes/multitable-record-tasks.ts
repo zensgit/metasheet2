@@ -13,7 +13,8 @@
  *
  * GATE ORDER (every step fail-closed, every refusal values-free):
  *   1. `authenticate`, `rbacGuard('tasks', 'read')` as route middleware: the door of every task read.
- *   2. `requireRecordReadable(req, query, sheetId, recordId)`: the record routes' own read gate (the
+ *   2. In strict mode, the sheet belongs to the task organization. Then
+ *      `requireRecordReadable(req, query, sheetId, recordId)`: the record routes' own read gate (the
  *      record exists on this sheet, the sheet is live, the caller may read it). 403 and 404 are answered
  *      with one code each; a 401 passes through.
  *   3. The gated reader is the task actor (the id the task routes use).
@@ -27,6 +28,7 @@ import { Router, type Request, type Response } from 'express'
 import { Logger } from '../core/logger'
 import { query } from '../db/pg'
 import { authenticate } from '../middleware/auth'
+import { isSheetInsideFence } from '../org/object-org'
 import { rbacGuard } from '../rbac/rbac'
 import { listRecordTasks } from '../services/task-records'
 import { isTasksEnabled } from '../tasks/feature-flag'
@@ -70,6 +72,10 @@ export function createMultitableRecordTaskRoutes(): Router | null {
     const limit = clampRecordTaskListLimit(req.query.limit)
 
     try {
+      const org = orgId(req)
+      if (!await isSheetInsideFence(recordQuery, sheetId, { authenticatedTenantId: org })) {
+        return fail(res, 404, 'RECORD_NOT_FOUND', 'Record not found')
+      }
       const gate = await requireRecordReadable(req, recordQuery, sheetId, recordId)
       if ('status' in gate) return refuseFromReadGate(res, gate)
       // The reader the gate passed is the actor whose tasks are listed.
@@ -88,7 +94,6 @@ export function createMultitableRecordTaskRoutes(): Router | null {
         dispatchKey = rawKey
       }
 
-      const org = orgId(req)
       if (!org) {
         return res.json({ ok: true, data: { items: [], hasMore: false, degraded: true, reason: 'org_missing' } })
       }

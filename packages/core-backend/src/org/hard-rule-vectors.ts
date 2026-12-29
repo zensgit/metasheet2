@@ -105,11 +105,16 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
   },
   {
     id: 'v:V-37.scope-template-spanning-organizations', kind: 'sql', owner: 'MO-H14',
-    needs: ['delegated_role_scope_template_departments.directory_department_id', 'directory_departments.integration_id', 'directory_integrations.org_id'],
-    sql: counts({ violations: 'count(*)' }, `(SELECT t.template_id FROM public.delegated_role_scope_template_departments t
-      JOIN public.directory_departments d ON d.id = t.directory_department_id
-      JOIN public.directory_integrations i ON i.id = d.integration_id
-      GROUP BY t.template_id HAVING count(DISTINCT i.org_id) > 1) s`),
+    needs: ['delegated_role_scope_template_departments.directory_department_id', 'directory_departments.integration_id',
+      'directory_integrations.org_id', 'delegated_role_scope_template_member_groups.group_id', 'platform_member_groups.org_id'],
+    sql: counts({ violations: 'count(*)' }, `(SELECT template_id FROM (
+      SELECT t.template_id, i.org_id FROM public.delegated_role_scope_template_departments t
+        JOIN public.directory_departments d ON d.id = t.directory_department_id
+        JOIN public.directory_integrations i ON i.id = d.integration_id
+      UNION ALL
+      SELECT t.template_id, g.org_id FROM public.delegated_role_scope_template_member_groups t
+        JOIN public.platform_member_groups g ON g.id = t.group_id
+    ) scopes GROUP BY template_id HAVING count(DISTINCT org_id) > 1) s`),
   },
   {
     id: 'v:V-44.legacy-audit-after-switch', kind: 'sql', owner: 'MO-H12',
@@ -141,7 +146,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-07': of(actions, action),
   'V-08': of(actions, 'x:multitable_automation_approval_bridges.approval_template_id', 'x:multitable_automation_approval_bridges.record_id'),
   'V-09': of(actions, action, 'p-live:dingtalk_person_deliveries.local_user_id'),
-  'V-10': of(actions, 'x:dingtalk_group_deliveries.destination_id', 'x:dingtalk_group_destinations.sheet_id', 'org:dingtalk_group_destinations.org_id'),
+  'V-10': of(actions, 'x:dingtalk_group_deliveries.destination_id', 'x:dingtalk_group_destinations.sheet_id', 'org:dingtalk_group_destinations.owner_org_id', 'x:dingtalk_group_destinations.org_id'),
   'V-11': of(actions, 'x:integration_pipelines.project_id'),
   'V-12': none('the data leaves the platform under the send switches; no reference crosses organizations'),
   'V-13': of('v:V-13.rule-owner'),
@@ -173,7 +178,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-34': of('json:approval_template_versions.form_schema'),
   'V-35': of('x:approval_attachments.instance_id', 'x:multitable_attachments.storage_file_id', 'v:V-35.file-without-organization'),
   'V-36': of('v:V-36.person-in-several-organizations', 'v:V-36.active-person-without-organization'),
-  'V-37': of('x:platform_member_group_members.group_id', 'p-live:platform_member_group_members.user_id', 'v:V-37.scope-template-spanning-organizations'),
+  'V-37': of('org:platform_member_groups.org_id', 'x:platform_member_group_members.group_id', 'p-live:platform_member_group_members.user_id', 'v:V-37.scope-template-spanning-organizations'),
   'V-38': of('p-live:directory_account_links.local_user_id', 'p-live:user_external_identities.local_user_id'),
   'V-39': of('x:integration_external_systems.connection_id', 'org:data_sources.tenant_id'),
   'V-40': of('x:integration_pipelines.source_system_id', 'x:integration_pipelines.target_system_id', 'x:integration_pipelines.staging_sheet_id',

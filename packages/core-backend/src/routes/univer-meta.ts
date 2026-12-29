@@ -16,6 +16,7 @@ import { z } from 'zod'
 import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
+import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
 import {
   deriveFieldPermissions,
   deriveRecordPermissions,
@@ -44,7 +45,6 @@ import { projectFormContextView } from '../multitable/form-context-view-projecti
 import { resolveDateTimeFieldTimeZone, resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { dateTimeMinuteKey, formatDateOnlyValue, formatDateTimeValue } from '../multitable/date-time-wall-clock'
 import { rbacGuard } from '../rbac/rbac'
-import { actingOrgOf, refuseWithoutSessionOrg, requireActingOrg } from '../org/acting-org'
 import { ACTIVE_ORG_MEMBERS, isActiveMember } from '../org/org-membership'
 import {
   deriveCapabilities,
@@ -10698,6 +10698,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
   })
 
+  router.use('/templates', (req, res, next) => {
+    if (!isMultiOrgStrict() || requireActingOrg(req, res)) next()
+  })
+
   /**
    * 模板列表 = 内置常量表(只读,来自 template-library.ts 的 TEMPLATE_LIBRARY)
    *          + 本租户里**这个人看得见的**自定义模板(共享给租户的 + 他自己建的私有模板)。
@@ -10810,6 +10814,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const capabilities = deriveCapabilities(access.permissions, access.isAdminRole)
       if (!capabilities.canManageFields) return sendForbidden(res, SAVE_AS_TEMPLATE_FORBIDDEN_MESSAGE)
+
+      if (!await isBaseInsideFence(pool.query.bind(pool), baseId, access)) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
+      }
 
       if (parsed.data.includeBatchWorkflow === true) {
         if (!capabilities.canManageAutomation) {
@@ -25508,7 +25516,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const limit = parseDingTalkAutomationDeliveryLimit(req.query.limit)
-      const deliveries = await listAutomationDingTalkGroupDeliveries(pool.query.bind(pool), ruleId, limit)
+      const deliveries = await listAutomationDingTalkGroupDeliveries(
+        pool.query.bind(pool), ruleId, limit, ...(isMultiOrgStrict() ? [req.authenticatedTenantId] : []),
+      )
       return res.json({ ok: true, data: { deliveries } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)

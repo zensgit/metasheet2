@@ -376,6 +376,7 @@ import { spreadsheetsRouter } from './routes/spreadsheets'
 import { spreadsheetPermissionsRouter } from './routes/spreadsheet-permissions'
 import { eventsRouter } from './routes/events'
 import { commentsRouter } from './routes/comments'
+import { withDataSourceRequestOrg } from './data-adapters/DataSourceManager'
 import { dataSourcesRouter, getDataSourceManager, initializeDataSourceManager } from './routes/data-sources'
 import {
   createDataSourcePluginFacade,
@@ -633,13 +634,14 @@ async function resolveStockPreparationHandoffDingTalkService(): Promise<
 // including the "one broken webhook must not silence the others" rule, lives in
 // multitable/stock-preparation-handoff-notifier.ts so a unit test can prove it.
 //
-// The seam takes destination ids, a title and a body, and nothing else. `sendToDestination` also
+// The seam takes destination ids, a title, a body and the verified tenant. `sendToDestination` also
 // accepts an `initiatedBy` for the delivery ledger, but it is deliberately NOT plumbed through from
 // the plugin: an id arriving over this seam is not one the host authenticated, and a ledger row that
 // names an unverified human as the initiator of a server-originated send is worse than one that
 // honestly records none. Server sends land with `initiated_by: null`.
 async function sendStockPreparationHandoffNotification(params: {
   destinationIds: string[]
+  tenantId?: string
   title: string
   body: string
 }): Promise<{ delivered: number; failed: number }> {
@@ -1846,7 +1848,11 @@ export class MetaSheetServer {
 
         const endTimer = (res as unknown as Record<string, unknown>).__metricsTimer as ((opts: { route: string; method: string }) => (statusCode: number) => void) | undefined
         try {
-          await handler(req, res, next)
+          if (pluginName === 'plugin-integration-core' && isMultiOrgStrict()) {
+            await withDataSourceRequestOrg(actingOrgOf(req), () => handler(req, res, next))
+          } else {
+            await handler(req, res, next)
+          }
         } catch (error) {
           this.logger.error(`Plugin route handler error: ${pluginName} ${methodUpper} ${path}`, error as Error)
           if (!res.headersSent) {

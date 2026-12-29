@@ -14,6 +14,8 @@ import type { Request, Response } from 'express'
 import { Router } from 'express'
 import type { Kysely } from 'kysely'
 import { z } from 'zod'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { rbacGuard } from '../rbac/rbac'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
@@ -24,6 +26,7 @@ import {
   DATA_SOURCE_LOAD_FAILED_NOT_RESEALABLE_CODE,
   DATA_SOURCE_REFERENCED_BY_EXTERNAL_SYSTEMS_CODE,
   DataSourceManager,
+  withDataSourceRequestOrg,
   isGenericQueryDisabledConfig,
   SUPPORTED_DATA_SOURCE_TYPES
 } from '../data-adapters/DataSourceManager'
@@ -507,6 +510,10 @@ async function referenceCountsForDisplay(
 
 export function dataSourcesRouter(): Router {
   const router = Router()
+  router.use('/api/data-sources', (req, _res, next) => {
+    if (!isMultiOrgStrict()) return next()
+    return withDataSourceRequestOrg(actingOrgOf(req), next)
+  })
 
   /**
    * GET /api/data-sources
@@ -523,8 +530,7 @@ export function dataSourcesRouter(): Router {
       }
       const manager = getManager()
       const actor = resolveActor(req)
-      // Authority model: owners see their own sources; platform admins see
-      // every source (management metadata only — never credentials).
+      // Platform admins can manage all sources in scope, owners only their own.
       const sources = manager.listDataSources({ actor })
       // ONE grouped count for the whole page (never one query per row). The
       // integer is management metadata like `connected`/`ownerId`: it says HOW
@@ -578,7 +584,7 @@ export function dataSourcesRouter(): Router {
       }
 
       const manager = getManager()
-      // Same actor scoping as the listing: owners see their own, admins see all.
+      // Health has the same visibility as the listing.
       const healthMap = await manager.healthCheck({ actor: resolveActor(req) })
 
       const health: Array<{
@@ -772,6 +778,7 @@ export function dataSourcesRouter(): Router {
       }
       const manager = getManager()
       const config = parse.data as DataSourceConfig
+      if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
       const result = await manager.testEphemeralConnection(config)
       // Audit the dial-out attempt (values-free: id/name/type + outcome only — never connection/creds).
       // This is a write-tier capability that connects to an arbitrary host, so it leaves a probe trail.

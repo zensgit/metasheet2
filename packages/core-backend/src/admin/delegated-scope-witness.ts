@@ -1,3 +1,7 @@
+import { directoryDepartmentInOrgSql, memberGroupInOrgSql } from '../org/object-org'
+import { activeMemberInOrgSql } from '../org/org-membership'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+
 export type ScopeMembershipWitness = Readonly<{
   groupId: string
   targetUserId: string
@@ -24,7 +28,7 @@ type DepartmentNode = DepartmentTuple & {
   externalParentDepartmentId: string | null
 }
 
-const SEED_SQL = `SELECT d.id,
+const seedSql = (inOrg = '') => `SELECT d.id,
        d.integration_id,
        d.external_department_id,
        bool_or(COALESCE(s.include_children, TRUE)) AS include_children
@@ -32,7 +36,7 @@ FROM delegated_role_admin_scopes s
 JOIN directory_departments d ON d.id = s.directory_department_id
 WHERE s.admin_user_id = $1
   AND s.namespace = ANY($2::text[])
-  AND d.is_active = true
+  AND d.is_active = true${inOrg}
 GROUP BY d.id, d.integration_id, d.external_department_id`
 
 const CHILD_SQL = `SELECT child.id,
@@ -186,10 +190,13 @@ export async function enumerateScopePathWitness(
   actorId: string,
   namespaces: readonly string[],
   targetUserId: string,
+  orgId?: string,
 ): Promise<ScopePathWitness> {
-  if (namespaces.length === 0) return freezeWitness([], [])
+  if (namespaces.length === 0 || (isMultiOrgStrict() && !orgId)) return freezeWitness([], [])
   const namespaceList = [...namespaces]
-  const seedRows = await query(SEED_SQL, [actorId, namespaceList])
+  const seedRows = orgId
+    ? await query(seedSql(` AND ${directoryDepartmentInOrgSql('d.id', '$3')}`), [actorId, namespaceList, orgId])
+    : await query(seedSql(), [actorId, namespaceList])
   const seeds = seedRows.rows.flatMap((row) => {
     const seed = readSeed(row)
     return seed ? [seed] : []
@@ -207,7 +214,10 @@ export async function enumerateScopePathWitness(
     : await query(LEAF_SQL, [targetUserId])
   const leafIds = leafRows.rows.flatMap((row) => typeof row.id === 'string' && row.id.length > 0 ? [row.id] : [])
   const departmentIds = successfulDepartmentIds(seeds, nodes, leafIds)
-  const groupRows = await query(GROUP_SQL, [actorId, namespaceList, targetUserId])
+  const groupRows = orgId
+    ? await query(`${GROUP_SQL} AND ${memberGroupInOrgSql('gscope.group_id', '$4')} AND ${activeMemberInOrgSql('gm.user_id', '$4')}`,
+      [actorId, namespaceList, targetUserId, orgId])
+    : await query(GROUP_SQL, [actorId, namespaceList, targetUserId])
   const groupIds = [...new Set(groupRows.rows.flatMap((row) => typeof row.group_id === 'string' && row.group_id.length > 0 ? [row.group_id] : []))].sort(compareCodeUnits)
   const memberships = groupIds.map((groupId) => ({ groupId, targetUserId }))
   return freezeWitness(departmentIds, memberships)

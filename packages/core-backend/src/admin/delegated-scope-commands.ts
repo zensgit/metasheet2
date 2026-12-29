@@ -1,3 +1,6 @@
+import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
+import { isActiveMember } from '../org/org-membership'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { AccessGraphUserUnavailableError } from '../directory/access-graph-mutex'
 import { query } from '../db/pg'
 import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'
@@ -25,6 +28,7 @@ export type DelegatedScopeIncludeChildrenIntent =
 
 export type WriteDelegatedAdminScopeCommandInput = {
   actorId: string
+  orgId?: string
   userId: string
   action: DelegatedScopeAction
   namespace: string
@@ -39,6 +43,7 @@ export type WriteDelegatedAdminScopeCommandResult =
 
 export type WriteDelegatedAdminMemberGroupsCommandInput = {
   actorId: string
+  orgId?: string
   userId: string
   action: DelegatedScopeAction
   namespace: string
@@ -46,13 +51,14 @@ export type WriteDelegatedAdminMemberGroupsCommandInput = {
 }
 
 export type WriteDelegatedAdminMemberGroupsCommandResult =
-  | { refused: true; adminNamespaces: readonly string[] }
+  | { refused: true | 'missing-group'; adminNamespaces: readonly string[] }
   | { refused: false; adminNamespaces: readonly string[] }
 
 export type DelegatedScopeTemplateMode = 'replace' | 'merge'
 
 export type ApplyDelegatedScopeTemplateCommandInput = {
   actorId: string
+  orgId?: string
   userId: string
   namespace: string
   templateId: string
@@ -84,6 +90,7 @@ export type ApplyDelegatedScopeTemplateCommandResult =
 
 type ScopeRequest = Readonly<{
   actorId: string
+  orgId?: string
   userId: string
   action: DelegatedScopeAction
   namespace: string
@@ -93,6 +100,7 @@ type ScopeRequest = Readonly<{
 
 type GroupRequest = Readonly<{
   actorId: string
+  orgId?: string
   userId: string
   action: DelegatedScopeAction
   namespace: string
@@ -101,6 +109,7 @@ type GroupRequest = Readonly<{
 
 type TemplateRequest = Readonly<{
   actorId: string
+  orgId?: string
   userId: string
   namespace: string
   templateId: string
@@ -110,6 +119,7 @@ type TemplateRequest = Readonly<{
 
 type DelegatedScopeContext = Readonly<{
   actorId: string
+  orgId?: string
   userId: string
   rawRoleIds: readonly string[]
   roleIds: readonly string[]
@@ -165,6 +175,7 @@ function snapshotIntent(intent: DelegatedScopeIncludeChildrenIntent): DelegatedS
 function snapshotScope(input: WriteDelegatedAdminScopeCommandInput): ScopeRequest {
   return Object.freeze({
     actorId: input.actorId,
+    orgId: input.orgId,
     userId: input.userId,
     action: input.action,
     namespace: input.namespace,
@@ -176,6 +187,7 @@ function snapshotScope(input: WriteDelegatedAdminScopeCommandInput): ScopeReques
 function snapshotGroup(input: WriteDelegatedAdminMemberGroupsCommandInput): GroupRequest {
   return Object.freeze({
     actorId: input.actorId,
+    orgId: input.orgId,
     userId: input.userId,
     action: input.action,
     namespace: input.namespace,
@@ -186,6 +198,7 @@ function snapshotGroup(input: WriteDelegatedAdminMemberGroupsCommandInput): Grou
 function snapshotTemplate(input: ApplyDelegatedScopeTemplateCommandInput): TemplateRequest {
   return Object.freeze({
     actorId: input.actorId,
+    orgId: input.orgId,
     userId: input.userId,
     namespace: input.namespace,
     templateId: input.templateId,
@@ -260,7 +273,8 @@ function assertStructural(
   assertAuthorizationInputTx(tx, { client: tx, userId: context.userId })
   const plan = context.plan
   if (
-    tx.plan !== plan
+    (isMultiOrgStrict() && !context.orgId)
+    || tx.plan !== plan
     || tx.world !== 'shared'
     || plan.intent !== 'SET_DELEGATED_SCOPE'
     || !Object.isFrozen(context)
@@ -464,7 +478,7 @@ async function writeDelegatedAdminScopeOnTx(
     })
     if (decision.outcome === 'refuse') return { refused: 'exact', adminNamespaces }
     assertBeforeDml(tx, context, nested)
-    await initializeDelegationActivation(tx.query, context.userId, context.namespace)
+    await initializeDelegationActivation(tx.query, context.userId, context.namespace, context.orgId)
     const includeChildren = literalBoolean(decision.includeChildren)
     await tx.query(
       `INSERT INTO delegated_role_admin_scopes (
@@ -482,7 +496,7 @@ async function writeDelegatedAdminScopeOnTx(
   }
   assertBeforeDml(tx, context, nested)
   const active = adminNamespaces.includes(context.namespace)
-    && await initializeDelegationActivation(tx.query, context.userId, context.namespace)
+    && await initializeDelegationActivation(tx.query, context.userId, context.namespace, context.orgId)
   await tx.query(
     `DELETE FROM delegated_role_admin_scopes
      WHERE admin_user_id = $1
@@ -490,7 +504,7 @@ async function writeDelegatedAdminScopeOnTx(
        AND directory_department_id = $3`,
     [context.userId, context.namespace, context.directoryDepartmentId],
   )
-  await assertConfiguredActiveDelegation(tx.query, context.userId, context.namespace, active)
+  await assertConfiguredActiveDelegation(tx.query, context.userId, context.namespace, active, context.orgId)
   return { refused: false, adminNamespaces, persisted: stored }
 }
 
@@ -502,12 +516,19 @@ async function writeDelegatedAdminMemberGroupsOnTx(
   requireWritableTarget(tx, context.userId)
   await assertActorS0(tx, context.actorId)
   const adminNamespaces = await freshNamespaces(tx, context.userId)
+  if (context.orgId) {
+    const group = await tx.query('SELECT id FROM platform_member_groups WHERE id = $1 AND org_id = $2', [context.groupId, context.orgId])
+    if (!group.rows.length) return { refused: 'missing-group', adminNamespaces }
+    if (!await isActiveMember(tx.query, context.userId, context.orgId)) {
+      throw new AccessGraphUserUnavailableError('NOT_FOUND')
+    }
+  }
   if (context.action === 'assign' && !adminNamespaces.includes(context.namespace)) {
     return { refused: true, adminNamespaces }
   }
   assertBeforeDml(tx, context)
   const active = adminNamespaces.includes(context.namespace)
-    && await initializeDelegationActivation(tx.query, context.userId, context.namespace)
+    && await initializeDelegationActivation(tx.query, context.userId, context.namespace, context.orgId)
   if (context.action === 'assign') {
     await tx.query(
       `INSERT INTO delegated_role_admin_member_groups (
@@ -528,7 +549,7 @@ async function writeDelegatedAdminMemberGroupsOnTx(
          AND group_id = $3`,
       [context.userId, context.namespace, context.groupId],
     )
-    await assertConfiguredActiveDelegation(tx.query, context.userId, context.namespace, active)
+    await assertConfiguredActiveDelegation(tx.query, context.userId, context.namespace, active, context.orgId)
   }
   return { refused: false, adminNamespaces }
 }
@@ -544,6 +565,11 @@ async function applyDelegatedScopeTemplateOnTx(
   if (!adminNamespaces.includes(context.namespace)) return { refused: 'namespace', adminNamespaces }
   const templateHeld = await lockDelegatedScopeTemplate(tx, context.templateId)
   if (!templateHeld) return { refused: 'missing-template', adminNamespaces }
+  if (context.orgId) {
+    const local = await tx.query(`SELECT 1 WHERE ${scopeTemplateInOrgSql('$1', '$2')}`, [context.templateId, context.orgId])
+    if (!local.rows.length) return { refused: 'missing-template', adminNamespaces }
+    if (!await isActiveMember(tx.query, context.userId, context.orgId)) throw new AccessGraphUserUnavailableError('NOT_FOUND')
+  }
   const departments = await readTemplateDepartments(tx, context.templateId)
   const memberGroups = await readTemplateMemberGroups(tx, context.templateId)
   if (context.expectedScopeVersion !== undefined
@@ -558,19 +584,19 @@ async function applyDelegatedScopeTemplateOnTx(
     return { refused: 'exact', adminNamespaces }
   }
   assertBeforeDml(tx, context)
-  const active = await initializeDelegationActivation(tx.query, context.userId, context.namespace)
+  const active = await initializeDelegationActivation(tx.query, context.userId, context.namespace, context.orgId)
   if (context.mode === 'replace') {
     await tx.query(
       `DELETE FROM delegated_role_admin_scopes
        WHERE admin_user_id = $1
-         AND namespace = $2`,
-      [context.userId, context.namespace],
+         AND namespace = $2${context.orgId ? ` AND ${directoryDepartmentInOrgSql('directory_department_id', '$3')}` : ''}`,
+      context.orgId ? [context.userId, context.namespace, context.orgId] : [context.userId, context.namespace],
     )
     await tx.query(
       `DELETE FROM delegated_role_admin_member_groups
        WHERE admin_user_id = $1
-         AND namespace = $2`,
-      [context.userId, context.namespace],
+         AND namespace = $2${context.orgId ? ` AND ${memberGroupInOrgSql('group_id', '$3')}` : ''}`,
+      context.orgId ? [context.userId, context.namespace, context.orgId] : [context.userId, context.namespace],
     )
   }
   for (const department of departments) {
@@ -600,7 +626,7 @@ async function applyDelegatedScopeTemplateOnTx(
       [context.userId, context.namespace, group.id, context.actorId],
     )
   }
-  await assertConfiguredActiveDelegation(tx.query, context.userId, context.namespace, active)
+  await assertConfiguredActiveDelegation(tx.query, context.userId, context.namespace, active, context.orgId)
   return { refused: false, adminNamespaces, departments, memberGroups }
 }
 

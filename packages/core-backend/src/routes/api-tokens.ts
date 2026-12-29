@@ -4,6 +4,7 @@
 
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -272,6 +273,10 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
     res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'orgId is required' } })
     return false
   }
+  if (isMultiOrgStrict() && orgId !== actingOrgOf(res.req)) {
+    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
+    return false
+  }
   // W4-PRE-1b item E (owner CHANGES_REQUESTED on the W4 re-ratify PR #4522, 2026-07-21): same
   // shape/same finding as attendance-admin.ts's `canReadAttendanceDirectoryReadiness` — a
   // deactivated platform account (`users.is_active=false`) must not keep DingTalk-group-
@@ -300,6 +305,11 @@ async function requireOrgAdminAccess(req: Request, res: Response, userId: string
     return false
   }
   return requireOrgMemberAccess(res, userId, orgId)
+}
+
+/** The acting organization as an extra argument in strict mode; nothing in compatibility mode. */
+function strictDestinationOrg(req: Request): [] | [string | undefined] {
+  return isMultiOrgStrict() ? [actingOrgOf(req) ?? undefined] : []
 }
 
 /** Delivery list item: status fields only (the stored request and response bodies are not returned). */
@@ -465,6 +475,11 @@ export function apiTokensRouter(): Router {
     [...tokenListPaths, ...tokenItemPaths, ...tokenRotatePaths, ...webhookPaths, ...dingTalkGroupPaths],
     authenticate,
   )
+
+  router.use(dingTalkGroupPaths, (req, res, next) => {
+    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
+    next()
+  })
 
   router.get(tokenListPaths, async (req: Request, res: Response) => {
     const userId = getUserId(req)
@@ -697,7 +712,7 @@ export function apiTokensRouter(): Router {
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
-    const destinations = await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined)
+    const destinations = await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
     const filtered = orgId ? destinations.filter((destination) => destination.orgId === orgId || destination.scope === 'private') : destinations
     res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse) } })
   })
@@ -724,7 +739,7 @@ export function apiTokensRouter(): Router {
         scope: input.scope,
         sheetId: sheetId || undefined,
         orgId: orgId || undefined,
-      })
+      }, ...strictDestinationOrg(req))
       res.status(201).json({ ok: true, data: toDingTalkGroupDestinationResponse(destination) })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -754,7 +769,7 @@ export function apiTokensRouter(): Router {
         webhookUrl: input.webhookUrl,
         secret: input.secret,
         enabled: input.enabled,
-      }, sheetId || undefined, orgId || undefined)
+      }, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
       res.json({ ok: true, data: toDingTalkGroupDestinationResponse(destination) })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -778,7 +793,7 @@ export function apiTokensRouter(): Router {
       if (rejectMixedScope(res, sheetId, orgId)) return
       if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
-      await dingTalkGroupDestinationService.deleteDestination(req.params.id, userId, sheetId || undefined, orgId || undefined)
+      await dingTalkGroupDestinationService.deleteDestination(req.params.id, userId, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
       res.status(204).end()
     } catch (err) {
       logger.error('Failed to delete DingTalk group destination', err instanceof Error ? err : undefined)
@@ -797,7 +812,7 @@ export function apiTokensRouter(): Router {
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
-    const destination = await dingTalkGroupDestinationService.getDestinationById(req.params.id)
+    const destination = await dingTalkGroupDestinationService.getDestinationById(req.params.id, ...strictDestinationOrg(req))
     if (!destination) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND' } })
       return
@@ -809,7 +824,7 @@ export function apiTokensRouter(): Router {
       return
     }
     const limit = historyLimit(req.query.limit)
-    const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit)
+    const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit, ...strictDestinationOrg(req))
     // A sheet's group was checked for automation rights above, a private one for its owner.
     const managesGroup = !destination.orgId || isAdminRequest(req)
     res.json({ ok: true, data: { deliveries: deliveries.map((delivery) => toDingTalkGroupDeliveryListItem(delivery, managesGroup)) } })
@@ -828,7 +843,7 @@ export function apiTokensRouter(): Router {
       if (rejectMixedScope(res, sheetId, orgId)) return
       if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
-      await dingTalkGroupDestinationService.testSend(req.params.id, userId, input, sheetId || undefined, orgId || undefined)
+      await dingTalkGroupDestinationService.testSend(req.params.id, userId, input, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
       res.status(204).end()
     } catch (err) {
       if (err instanceof z.ZodError) {

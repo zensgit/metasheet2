@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { sql, type Kysely } from 'kysely'
+import { CompiledQuery, sql, type Kysely } from 'kysely'
 import { Logger } from '../core/logger'
 import type { Database } from '../db/types'
 import { nowTimestamp } from '../db/type-helpers'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
 import {
   buildDingTalkMarkdown,
   buildSignedDingTalkWebhookUrl,
@@ -159,7 +161,9 @@ export class DingTalkGroupDestinationService {
     this.fetchFn = fetchFn ?? globalThis.fetch
   }
 
-  async createDestination(userId: string, input: DingTalkGroupDestinationCreateInput): Promise<DingTalkGroupDestination> {
+  async createDestination(
+    userId: string, input: DingTalkGroupDestinationCreateInput, sessionOrgId?: string,
+  ): Promise<DingTalkGroupDestination> {
     const name = input.name?.trim()
     const webhookUrl = normalizeDingTalkRobotWebhookUrl(input.webhookUrl)
     const secret = normalizeDingTalkRobotSecret(input.secret)
@@ -171,6 +175,15 @@ export class DingTalkGroupDestinationService {
     if (scope === 'sheet' && !sheetId) throw new Error('sheetId is required for sheet-scoped DingTalk group destinations')
     if (scope === 'org' && !orgId) throw new Error('orgId is required for organization DingTalk group destinations')
     if (scope === 'private' && (sheetId || orgId)) throw new Error('private DingTalk group destinations cannot include sheetId or orgId')
+
+    if (isMultiOrgStrict()) {
+      if (!sessionOrgId || (orgId && orgId !== sessionOrgId)) throw new Error('Destination not found')
+      if (sheetId && !await isSheetInsideFence(
+        (text, params) => this.db.executeQuery(CompiledQuery.raw(text, params ?? [])),
+        sheetId,
+        { authenticatedTenantId: sessionOrgId },
+      )) throw new Error('Destination not found')
+    }
 
     const id = generateId()
     const enabled = input.enabled ?? true
@@ -185,6 +198,7 @@ export class DingTalkGroupDestinationService {
       enabled,
       sheet_id: sheetId,
       org_id: orgId,
+      owner_org_id: isMultiOrgStrict() ? sessionOrgId : undefined,
       created_by: userId,
       created_at: now,
     }).execute()
@@ -204,10 +218,25 @@ export class DingTalkGroupDestinationService {
     }
   }
 
-  async listDestinations(userId: string, sheetId?: string, orgId?: string): Promise<DingTalkGroupDestination[]> {
+  private destinations(actingOrgId?: string) {
+    const rows = this.db.selectFrom('dingtalk_group_destinations')
+    if (!isMultiOrgStrict()) return rows
+    return rows.where(sql<boolean>`owner_org_id = ${actingOrgId || null}
+      AND (org_id IS NULL OR org_id = owner_org_id)
+      AND (sheet_id IS NULL OR EXISTS (
+        SELECT 1 FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+        WHERE s.id = dingtalk_group_destinations.sheet_id AND b.org_id = dingtalk_group_destinations.owner_org_id
+      ))`)
+  }
+
+  private destinationKey(id: string, actingOrgId?: string) {
+    return isMultiOrgStrict() ? this.destinations(actingOrgId).select('id').where('id', '=', id) : id
+  }
+
+  async listDestinations(userId: string, sheetId?: string, orgId?: string, sessionOrgId?: string): Promise<DingTalkGroupDestination[]> {
     const normalizedSheetId = typeof sheetId === 'string' && sheetId.trim() ? sheetId.trim() : ''
     const normalizedOrgId = namedOrgId(orgId) ?? ''
-    let builder = this.db.selectFrom('dingtalk_group_destinations').selectAll()
+    let builder = this.destinations(sessionOrgId).selectAll()
     if (normalizedOrgId) {
       builder = builder.where((eb) =>
         eb.or([
@@ -283,8 +312,8 @@ export class DingTalkGroupDestinationService {
     return rows.map((row) => rowToDestination(row as Parameters<typeof rowToDestination>[0]))
   }
 
-  async getDestinationById(id: string): Promise<DingTalkGroupDestination | undefined> {
-    const row = await this.db.selectFrom('dingtalk_group_destinations')
+  async getDestinationById(id: string, sessionOrgId?: string): Promise<DingTalkGroupDestination | undefined> {
+    const row = await this.destinations(sessionOrgId)
       .selectAll()
       .where('id', '=', id)
       .executeTakeFirst()
@@ -292,10 +321,10 @@ export class DingTalkGroupDestinationService {
     return rowToDestination(row as Parameters<typeof rowToDestination>[0])
   }
 
-  async listDeliveries(id: string, limit = 50): Promise<DingTalkGroupDelivery[]> {
+  async listDeliveries(id: string, limit = 50, sessionOrgId?: string): Promise<DingTalkGroupDelivery[]> {
     const rows = await this.db.selectFrom('dingtalk_group_deliveries')
       .selectAll()
-      .where('destination_id', '=', id)
+      .where('destination_id', '=', this.destinationKey(id, sessionOrgId))
       .orderBy('created_at', 'desc')
       .limit(limit)
       .execute()
@@ -307,8 +336,9 @@ export class DingTalkGroupDestinationService {
     userId: string,
     sheetId?: string,
     orgId?: string,
+    sessionOrgId?: string,
   ): Promise<DingTalkGroupDestinationRow> {
-    const row = await this.db.selectFrom('dingtalk_group_destinations')
+    const row = await this.destinations(sessionOrgId)
       .selectAll()
       .where('id', '=', id)
       .executeTakeFirst()
@@ -331,8 +361,9 @@ export class DingTalkGroupDestinationService {
     input: DingTalkGroupDestinationUpdateInput,
     sheetId?: string,
     orgId?: string,
+    sessionOrgId?: string,
   ): Promise<DingTalkGroupDestination> {
-    await this.loadAuthorizedDestination(id, userId, sheetId, orgId)
+    await this.loadAuthorizedDestination(id, userId, sheetId, orgId, sessionOrgId)
 
     const updates: Record<string, unknown> = { updated_at: nowTimestamp() }
     if (input.name !== undefined) {
@@ -352,20 +383,20 @@ export class DingTalkGroupDestinationService {
 
     await this.db.updateTable('dingtalk_group_destinations')
       .set(updates as never)
-      .where('id', '=', id)
+      .where('id', '=', this.destinationKey(id, sessionOrgId))
       .execute()
 
-    const updated = await this.db.selectFrom('dingtalk_group_destinations')
+    const updated = await this.destinations(sessionOrgId)
       .selectAll()
       .where('id', '=', id)
       .executeTakeFirstOrThrow()
     return rowToDestination(updated as Parameters<typeof rowToDestination>[0])
   }
 
-  async deleteDestination(id: string, userId: string, sheetId?: string, orgId?: string): Promise<void> {
-    await this.loadAuthorizedDestination(id, userId, sheetId, orgId)
+  async deleteDestination(id: string, userId: string, sheetId?: string, orgId?: string, sessionOrgId?: string): Promise<void> {
+    await this.loadAuthorizedDestination(id, userId, sheetId, orgId, sessionOrgId)
     await this.db.deleteFrom('dingtalk_group_destinations')
-      .where('id', '=', id)
+      .where('id', '=', this.destinationKey(id, sessionOrgId))
       .execute()
   }
 
@@ -501,8 +532,9 @@ export class DingTalkGroupDestinationService {
     input: DingTalkGroupTestSendInput,
     sheetId?: string,
     orgId?: string,
+    sessionOrgId?: string,
   ): Promise<{ ok: true }> {
-    const row = await this.loadAuthorizedDestination(id, userId, sheetId, orgId)
+    const row = await this.loadAuthorizedDestination(id, userId, sheetId, orgId, sessionOrgId)
 
     const subject = input.subject?.trim() || 'MetaSheet DingTalk group test'
     const content = input.content?.trim() || 'This is a standard DingTalk group destination test message.'
@@ -522,7 +554,7 @@ export class DingTalkGroupDestinationService {
           last_test_status: 'success',
           last_test_error: null,
         })
-        .where('id', '=', id)
+        .where('id', '=', this.destinationKey(id, sessionOrgId))
         .execute()
 
       logger.info(
@@ -540,7 +572,7 @@ export class DingTalkGroupDestinationService {
           last_test_status: 'failed',
           last_test_error: message,
         })
-        .where('id', '=', id)
+        .where('id', '=', this.destinationKey(id, sessionOrgId))
         .execute()
       throw new Error(message)
     }
@@ -591,9 +623,9 @@ export class DingTalkGroupDestinationService {
    */
   async sendToDestination(
     id: string,
-    input: { subject?: string; content?: string; initiatedBy?: string | null },
+    input: { subject?: string; content?: string; initiatedBy?: string | null; tenantId?: string },
   ): Promise<{ ok: true }> {
-    const row = await this.db.selectFrom('dingtalk_group_destinations')
+    const row = await this.destinations(input.tenantId)
       .selectAll()
       .where('id', '=', id)
       .executeTakeFirst()

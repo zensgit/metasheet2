@@ -84,7 +84,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { fenceOrgOf } from '../org/object-org'
+import { fenceOrgOf, isBaseInsideFence } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
 export type TemplateInstallQueryFn = (
   sql: string,
@@ -425,6 +426,10 @@ export async function runDeduplicatedIntent(
   input: RunDeduplicatedIntentInput,
 ): Promise<DeduplicatedTemplateInstall> {
   const { query, scope, install } = input
+  const strict = isMultiOrgStrict()
+  if (strict && !scope.tenantId?.trim()) throw new Error('A template installation organization is required')
+  const tenantCondition = strict ? ' AND tenant_id = $2' : ''
+  const sameTenant = strict ? ` WHERE ${TEMPLATE_INSTALL_LEDGER_TABLE}.tenant_id = EXCLUDED.tenant_id` : ''
   const windowMs = input.windowMs ?? TEMPLATE_INSTALL_DEDUPE_WINDOW_MS
   const digest = buildIntentScopeDigest(scope)
 
@@ -445,8 +450,8 @@ export async function runDeduplicatedIntent(
     `SELECT base_id, sheet_ids, response, tenant_id, actor_id, template_id, workspace_id, intent_kind
        FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
       WHERE scope_digest = $1
-        AND installed_at > now() - ($2::bigint * interval '1 millisecond')`,
-    [digest, windowMs],
+        AND installed_at > now() - ($2::bigint * interval '1 millisecond')${strict ? ' AND tenant_id = $3' : ''}`,
+    strict ? [digest, windowMs, scope.tenantId] : [digest, windowMs],
   )
   const prior = (priorResult.rows?.[0] ?? null) as LedgerRow | null
   if (prior && rowMatchesScope(prior, scope)) {
@@ -465,12 +470,16 @@ export async function runDeduplicatedIntent(
       return { replayed: true, baseId: priorBaseId, body: prior.response, lockHeld }
     }
     // ③ 陈账:删掉,继续往下真做。
-    await ledgerQuery(query, `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE} WHERE scope_digest = $1`, [digest])
+    await ledgerQuery(query, `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE} WHERE scope_digest = $1${tenantCondition}`,
+      strict ? [digest, scope.tenantId] : [digest])
   }
 
   // ④ 真做 + 记账。`template_id` 列承载 intentKey(模板安装 = templateId;别的 kind = 自己的键),
   // 列名保留是为了不碰既有语句与索引(见迁移 zzzz20260927121000 头注释)。
   const fresh = await install()
+  if (strict && !await isBaseInsideFence(query, fresh.baseId, { actingOrgId: scope.tenantId ?? undefined })) {
+    throw new Error('Installed base does not belong to the installation organization')
+  }
   await ledgerQuery(
     query,
     `INSERT INTO ${TEMPLATE_INSTALL_LEDGER_TABLE}
@@ -485,7 +494,7 @@ export async function runDeduplicatedIntent(
        sheet_ids = EXCLUDED.sheet_ids,
        response = EXCLUDED.response,
        installed_at = EXCLUDED.installed_at,
-       intent_kind = EXCLUDED.intent_kind`,
+       intent_kind = EXCLUDED.intent_kind${sameTenant}`,
     [
       digest,
       scope.tenantId,
@@ -507,12 +516,12 @@ export async function runDeduplicatedIntent(
     `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
       WHERE scope_digest IN (
         SELECT scope_digest FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
-         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')
+         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')${tenantCondition}
          ORDER BY installed_at
          LIMIT ${TEMPLATE_INSTALL_SWEEP_LIMIT}
          FOR UPDATE SKIP LOCKED
       )`,
-    [windowMs],
+    strict ? [windowMs, scope.tenantId] : [windowMs],
   )
 
   return { replayed: false, baseId: fresh.baseId, body: fresh.body, lockHeld }

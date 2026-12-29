@@ -22,6 +22,8 @@ import {
   getIdempotencyStats
 } from '../guards';
 import { Logger } from '../core/logger';
+import { requireActingOrg } from '../org/acting-org';
+import { isMultiOrgStrict } from '../org/multi-org-mode';
 import type { PluginLoader, LoadedPlugin } from '../core/plugin-loader';
 import type { SnapshotService } from '../services/SnapshotService';
 
@@ -1246,13 +1248,14 @@ function referencedRefusalBody(ids: string[]) {
  * judged STRICTLY by the SQLSTATE, never by message prose — same posture as
  * DataSourceManager.countExternalSystemReferences (DataSourceManager.ts:710).
  */
-async function findReferencedDataSourceIds(filters: Record<string, unknown>): Promise<string[]> {
+async function findReferencedDataSourceIds(filters: Record<string, unknown>, tenantId?: string): Promise<string[]> {
   // Same filter application as the mutation below, so the pre-check and the write see the same set.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let idQuery = db.selectFrom(DATA_SOURCES_TABLE as any).select('id' as any) as any;
   for (const [key, value] of Object.entries(filters)) {
     idQuery = idQuery.where(key, '=', value);
   }
+  if (tenantId) idQuery = idQuery.where('tenant_id', '=', tenantId);
   const candidateRows = (await idQuery.execute()) as Array<{ id?: unknown }>;
   const candidateIds = candidateRows
     .map((row) => row?.id)
@@ -1261,14 +1264,15 @@ async function findReferencedDataSourceIds(filters: Record<string, unknown>): Pr
 
   let referenceRows: Array<{ connection_id?: unknown }>;
   try {
-    referenceRows = (await db
+    let references = db
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .selectFrom('integration_external_systems' as any)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .select('connection_id' as any)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .where('connection_id' as any, 'in', candidateIds as any)
-      .execute()) as Array<{ connection_id?: unknown }>;
+      .where('connection_id' as any, 'in', candidateIds as any);
+    if (tenantId) references = references.where('tenant_id' as never, '=', tenantId as never);
+    referenceRows = (await references.execute()) as Array<{ connection_id?: unknown }>;
   } catch (err) {
     if ((err as { code?: string } | null)?.code === UNDEFINED_TABLE_SQLSTATE) return [];
     throw err;
@@ -1293,9 +1297,9 @@ async function findReferencedDataSourceIds(filters: Record<string, unknown>): Pr
  * port, database and login) and returns "nothing known to be referenced". The cost of that choice is
  * bounded: the refusal may then carry an empty `ids` list, never a wrong status.
  */
-async function referencedDataSourceIdsForRefusal(filters: Record<string, unknown>): Promise<string[]> {
+async function referencedDataSourceIdsForRefusal(filters: Record<string, unknown>, tenantId?: string): Promise<string[]> {
   try {
-    return await findReferencedDataSourceIds(filters);
+    return await findReferencedDataSourceIds(filters, tenantId);
   } catch (err) {
     logger.warn('Reference lookup for bulk data_sources mutation failed; the database constraint remains the guard', {
       context: 'AdminRoutes',
@@ -1327,6 +1331,8 @@ router.delete(
   }),
   async (req: Request, res: Response) => {
     const { table, filters, estimatedCount } = req.body;
+    const tenantId = table === DATA_SOURCES_TABLE && isMultiOrgStrict() ? requireActingOrg(req, res) : undefined;
+    if (tenantId === null) return;
     logger.warn('Bulk data deletion requested', {
       context: 'AdminRoutes',
       table,
@@ -1364,7 +1370,7 @@ router.delete(
       // a source an external system still points at is refused by the live-id foreign key; answer
       // 409 with the ids BEFORE attempting the write, so the caller learns which rows to unbind.
       if (table === DATA_SOURCES_TABLE) {
-        const referencedIds = await referencedDataSourceIdsForRefusal(filters);
+        const referencedIds = await referencedDataSourceIdsForRefusal(filters, tenantId);
         if (referencedIds.length > 0) {
           logger.warn('Bulk deletion refused: target data sources are still referenced', {
             context: 'AdminRoutes',
@@ -1384,6 +1390,7 @@ router.delete(
         query = query.where(key, '=', value);
       }
 
+      if (tenantId) query = query.where('tenant_id', '=', tenantId);
       const result = await query.execute();
       const deletedCount = result.length;
 
@@ -1413,7 +1420,7 @@ router.delete(
           table,
           constraint: (err as { constraint?: string }).constraint
         });
-        res.status(409).json(referencedRefusalBody(await referencedDataSourceIdsForRefusal(filters)));
+        res.status(409).json(referencedRefusalBody(await referencedDataSourceIdsForRefusal(filters, tenantId)));
         return;
       }
       sendAdminWriteFailure(res, 'Bulk deletion failed', err);
@@ -1442,6 +1449,12 @@ router.put(
   }),
   async (req: Request, res: Response) => {
     const { table, updates, filters, estimatedCount } = req.body;
+    const tenantId = table === DATA_SOURCES_TABLE && isMultiOrgStrict() ? requireActingOrg(req, res) : undefined;
+    if (tenantId === null) return;
+    if (tenantId && updates && Object.prototype.hasOwnProperty.call(updates, 'tenant_id') && updates.tenant_id !== tenantId) {
+      res.status(403).json({ success: false, error: 'Data source organization cannot be changed' });
+      return;
+    }
     logger.warn('Bulk data update requested', {
       context: 'AdminRoutes',
       table,
@@ -1495,7 +1508,7 @@ router.put(
         (updates as Record<string, unknown>).deleted_at !== null &&
         (updates as Record<string, unknown>).deleted_at !== undefined;
       if (table === DATA_SOURCES_TABLE && clearsLiveId) {
-        const referencedIds = await referencedDataSourceIdsForRefusal(filters);
+        const referencedIds = await referencedDataSourceIdsForRefusal(filters, tenantId);
         if (referencedIds.length > 0) {
           logger.warn('Bulk update refused: target data sources are still referenced', {
             context: 'AdminRoutes',
@@ -1515,6 +1528,7 @@ router.put(
         query = query.where(key, '=', value);
       }
 
+      if (tenantId) query = query.where('tenant_id', '=', tenantId);
       const result = await query.execute();
       const updatedCount = result.length;
 
@@ -1541,7 +1555,7 @@ router.put(
           table,
           constraint: (err as { constraint?: string }).constraint
         });
-        res.status(409).json(referencedRefusalBody(await referencedDataSourceIdsForRefusal(filters)));
+        res.status(409).json(referencedRefusalBody(await referencedDataSourceIdsForRefusal(filters, tenantId)));
         return;
       }
       sendAdminWriteFailure(res, 'Bulk update failed', err);

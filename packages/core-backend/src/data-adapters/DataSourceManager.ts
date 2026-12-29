@@ -1,7 +1,9 @@
 import { EventEmitter } from 'eventemitter3'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { sql } from 'kysely'
 import type { Kysely } from 'kysely'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { BaseDataAdapter, DataSourceConfig, QueryOptions, QueryResult, DbValue, WhereClause, ConnectionConfig, Credentials, AdapterOptions, ConfigValue } from './BaseAdapter'
 import { PostgresAdapter } from './PostgresAdapter'
 import { HTTPAdapter } from './HTTPAdapter'
@@ -177,7 +179,7 @@ export interface DataSourceResealResult {
  * - a {@link DataSourceActorContext} object is the MANAGEMENT shape resolved
  *   from the request: `platformAdmin: true` (the rbac global-admin tier that
  *   already bypasses every `data_sources:*` rbacGuard) grants management
- *   access to every source. It never grants credential readback — credentials
+ *   access within the acting organization in strict mode. It never grants credential readback — credentials
  *   are write-only for every tier at the response-sanitization layer.
  *
  * Because the scoping semantics live HERE (not in individual routes), every
@@ -187,6 +189,7 @@ export interface DataSourceResealResult {
 export interface DataSourceActorContext {
   userId?: string
   platformAdmin?: boolean
+  tenantId?: string | null
 }
 export type DataSourceActor = string | DataSourceActorContext | undefined
 
@@ -194,6 +197,21 @@ function normalizeActor(actor: DataSourceActor): DataSourceActorContext {
   if (actor === undefined) return {}
   if (typeof actor === 'string') return { userId: actor }
   return actor
+}
+
+// A session constrains every resolution in its call chain, including work delegated to a
+// binding owner. A missing claim (null) must not be mistaken for request-free work.
+const requestOrg = new AsyncLocalStorage<string | null>()
+
+export function withDataSourceRequestOrg<T>(orgId: string | null, work: () => T): T {
+  return requestOrg.run(orgId, work)
+}
+
+function inSourceOrg(stored: string | null | undefined, workOrg?: string | null): boolean {
+  if (!isMultiOrgStrict()) return true
+  const session = requestOrg.getStore()
+  if (!stored || (session !== undefined && session !== stored)) return false
+  return (workOrg === undefined ? session : workOrg) === stored
 }
 
 type AdapterConstructor = new (config: DataSourceConfig) => BaseDataAdapter
@@ -393,7 +411,8 @@ function isDataSourceScopeKind(value: unknown): value is DataSourceScopeKind {
 }
 
 function normalizeTenantId(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+  if (typeof value !== 'string' || !value.trim()) return null
+  return isMultiOrgStrict() ? value : value.trim()
 }
 
 /**
@@ -401,7 +420,7 @@ function normalizeTenantId(value: unknown): string | null {
  * them in `scopes`. Both the load-failure snapshot and the re-seal's stale check go through this
  * one function, so "the row changed since it failed to load" is a like-for-like comparison.
  */
-function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'workspace_id' | 'tenant_id' | 'scope_kind'>): {
+function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'workspace_id' | 'tenant_id' | 'tenant_backfilled' | 'scope_kind'>): {
   ownerId: string | null
   workspaceId: string | null
   tenantId: string | null
@@ -412,7 +431,7 @@ function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'work
     workspaceId: record.workspace_id ?? null,
     // Older databases do not have these columns. Treat absent or
     // malformed scope metadata as the narrowest legacy posture.
-    tenantId: normalizeTenantId(record.tenant_id),
+    tenantId: !isMultiOrgStrict() && record.tenant_backfilled ? null : normalizeTenantId(record.tenant_id),
     scopeKind: isDataSourceScopeKind(record.scope_kind) ? record.scope_kind : 'legacy_private',
   }
 }
@@ -433,6 +452,7 @@ interface DataSourceRecord {
   owner_id: string
   workspace_id: string | null
   tenant_id?: string | null
+  tenant_backfilled?: boolean
   scope_kind?: string | null
   is_active: boolean
   auto_connect: boolean
@@ -452,8 +472,7 @@ export class DataSourceManager extends EventEmitter {
   private adapters: Map<string, BaseDataAdapter> = new Map()
   private adapterTypes: Map<string, AdapterConstructor> = new Map()
   private connectionPool: Map<string, Promise<void>> = new Map()
-  // Per-source ownership for scope enforcement (A0.1). Owner is the enforced
-  // boundary this slice; workspace is stored for a future workspace-shared model.
+  // Workspace is stored for a future workspace-shared model.
   private scopes: Map<string, {
     ownerId: string
     workspaceId: string | null
@@ -521,7 +540,7 @@ export class DataSourceManager extends EventEmitter {
           this.loadFailures.delete(record.id)
 
           if (record.auto_connect) {
-            await this.connectDataSource(config.id).catch((err) => {
+            await this.connectDataSource(config.id, record.tenant_id).catch((err) => {
               console.error(`[DataSourceManager] Auto-connect failed for ${config.id}:`, err)
             })
           }
@@ -705,6 +724,7 @@ export class DataSourceManager extends EventEmitter {
     const ownerId = options?.ownerId || 'system'
     const workspaceId = options?.workspaceId
     const tenantId = normalizeTenantId(options?.tenantId)
+    if (!inSourceOrg(tenantId, tenantId)) throw new Error(`Data source with id '${config.id}' not found`)
     const scopeKind = options?.scopeKind ?? 'private'
     if (!isDataSourceScopeKind(scopeKind)) {
       throw new Error(`Invalid data source scope kind: ${String(scopeKind)}`)
@@ -754,7 +774,7 @@ export class DataSourceManager extends EventEmitter {
     }
   ): Promise<BaseDataAdapter> {
     const existing = this.adapters.get(id)
-    if (!existing) {
+    if (!existing || !inSourceOrg(this.scopes.get(id)?.tenantId, options?.tenantId)) {
       throw new Error(`Data source with id '${id}' not found`)
     }
     const priorScope = this.scopes.get(id)
@@ -824,9 +844,7 @@ export class DataSourceManager extends EventEmitter {
    * Semantics by actor shape (see {@link DataSourceActor}):
    * - bare user-id string / undefined: OWNER-ONLY — unchanged legacy behavior
    *   for data-plane call sites (facade, workbench).
-   * - actor context with `platformAdmin: true`: passes for any EXISTING
-   *   source — the management tier that already holds the rbac global-admin
-   *   bypass over `data_sources:*` codes is no longer stopped here.
+   * - actor context with `platformAdmin: true`: manages all sources visible in its organization.
    * - actor context without platformAdmin: owner equality on `userId`.
    *
    * Throws the same "not found" wording as getDataSource in every refusal so
@@ -840,10 +858,10 @@ export class DataSourceManager extends EventEmitter {
    */
   assertAccess(id: string, actor: DataSourceActor): void {
     const scope = this.scopes.get(id)
-    if (!this.adapters.has(id) || !scope) {
+    const { userId, platformAdmin, tenantId } = normalizeActor(actor)
+    if (!this.adapters.has(id) || !scope || !inSourceOrg(scope.tenantId, tenantId)) {
       throw new Error(`Data source with id '${id}' not found`)
     }
-    const { userId, platformAdmin } = normalizeActor(actor)
     if (platformAdmin === true) return
     if (userId === undefined || scope.ownerId !== userId) {
       throw new Error(`Data source with id '${id}' not found`)
@@ -851,31 +869,31 @@ export class DataSourceManager extends EventEmitter {
   }
 
   /** Stored ownership scope for a data source, if present. */
-  getScope(id: string): {
+  getScope(id: string, tenantId?: string | null): {
     ownerId: string
     workspaceId: string | null
     tenantId: string | null
     scopeKind: DataSourceScopeKind
   } | undefined {
-    return this.scopes.get(id)
+    const scope = this.scopes.get(id)
+    return inSourceOrg(scope?.tenantId, tenantId) ? scope : undefined
   }
 
   /**
    * Load state of an id, read from memory — the input of the integration facade's server-side
-   * refusal reason (#6067 §5 R1). It takes NO actor and decides NO access: its answer names a word
-   * in the server log and is never returned to a caller.
+   * refusal reason. A different organization's source has the same state as a missing id.
    *
    * EQUAL COST, by construction: the same three in-memory lookups run whatever the id is — loaded,
    * failed to load, or nonexistent — and the verdict is taken only afterwards. No database read, no
    * promise, no allocation. `loaded` mirrors the registry predicate of assertAccess (adapter AND
    * scope present), so an id that is only half registered is not reported as loaded.
    */
-  getLoadState(id: string): 'loaded' | DataSourceLoadState | 'absent' {
+  getLoadState(id: string, tenantId?: string): 'loaded' | DataSourceLoadState | 'absent' {
     const adapterPresent = this.adapters.has(id)
-    const scopePresent = this.scopes.has(id)
+    const scope = this.scopes.get(id)
     const failure = this.loadFailures.get(id)
-    if (adapterPresent && scopePresent) return 'loaded'
-    if (failure !== undefined) return failure.reason
+    if (adapterPresent && scope && inSourceOrg(scope.tenantId, tenantId)) return 'loaded'
+    if (failure && inSourceOrg(failure.tenantId, tenantId)) return failure.reason
     return 'absent'
   }
 
@@ -897,10 +915,12 @@ export class DataSourceManager extends EventEmitter {
     const loaded = this.adapters.has(id)
     const scope = this.scopes.get(id)
     const failure = this.loadFailures.get(id)
-    const { userId, platformAdmin } = normalizeActor(actor)
+    const { userId, platformAdmin, tenantId } = normalizeActor(actor)
     const admin = platformAdmin === true
-    const loadedPermitted = loaded && scope !== undefined && (admin || (userId !== undefined && scope.ownerId === userId))
-    const loadFailedPermitted = !loaded && failure !== undefined && (
+    const loadedPermitted = loaded && scope !== undefined && inSourceOrg(scope.tenantId, tenantId) && (
+      admin || (userId !== undefined && scope.ownerId === userId)
+    )
+    const loadFailedPermitted = !loaded && failure !== undefined && inSourceOrg(failure.tenantId, tenantId) && (
       admin || (userId !== undefined && failure.ownerId !== null && failure.ownerId === userId)
     )
     if (loadedPermitted) return 'loaded'
@@ -918,8 +938,8 @@ export class DataSourceManager extends EventEmitter {
    */
   assertLoadFailedAccess(id: string, actor: DataSourceActor): DataSourceLoadFailure {
     const failure = this.loadFailures.get(id)
-    const { userId, platformAdmin } = normalizeActor(actor)
-    const permitted = failure !== undefined && !this.adapters.has(id) && (
+    const { userId, platformAdmin, tenantId } = normalizeActor(actor)
+    const permitted = failure !== undefined && !this.adapters.has(id) && inSourceOrg(failure.tenantId, tenantId) && (
       platformAdmin === true || (userId !== undefined && failure.ownerId !== null && failure.ownerId === userId)
     )
     if (!permitted) {
@@ -929,7 +949,7 @@ export class DataSourceManager extends EventEmitter {
   }
 
   /**
-   * Load-failed sources visible to this actor: platform admin sees all, an owner sees their own,
+   * Within the acting organization a platform admin sees all failed sources, an owner sees their own,
    * an actor with no user id sees NOTHING — the same rule scopePermitsListing applies to loaded
    * sources, evaluated against the owner recorded at load time. Management metadata only (id,
    * name, type, state, owner) — never config, credentials or the failure's error text.
@@ -938,10 +958,10 @@ export class DataSourceManager extends EventEmitter {
    * treats its entries as usable (adapter-backed) sources can receive one of these.
    */
   listLoadFailedDataSources(filter: { actor: DataSourceActor }): DataSourceLoadFailedListItem[] {
-    const { userId, platformAdmin } = normalizeActor(filter.actor)
+    const { userId, platformAdmin, tenantId } = normalizeActor(filter.actor)
     const out: DataSourceLoadFailedListItem[] = []
     for (const [id, failure] of this.loadFailures) {
-      if (this.adapters.has(id)) continue
+      if (this.adapters.has(id) || !inSourceOrg(failure.tenantId, tenantId)) continue
       const visible = platformAdmin === true || (userId !== undefined && failure.ownerId !== null && failure.ownerId === userId)
       if (!visible) continue
       out.push({ id, name: failure.name, type: failure.type, loadState: failure.reason, ownerId: failure.ownerId })
@@ -1086,7 +1106,7 @@ export class DataSourceManager extends EventEmitter {
           )
         }
         Object.assign(credentials, supplied)
-        if (credentials.username !== storedCredentials.username) await this.assertNotShared(trx, id)
+        if (credentials.username !== storedCredentials.username) await this.assertNotShared(trx, id, current.tenantId)
 
         // Everything but `credentials` comes from the ROW, never from the request.
         const config: DataSourceConfig = {
@@ -1182,7 +1202,7 @@ export class DataSourceManager extends EventEmitter {
     this.loadFailures.delete(id)
 
     if (record.auto_connect) {
-      await this.connectDataSource(id).catch((err) => {
+      await this.connectDataSource(id, record.tenant_id).catch((err) => {
         console.error(`[DataSourceManager] Auto-connect failed for ${id}:`, err)
       })
     }
@@ -1203,9 +1223,9 @@ export class DataSourceManager extends EventEmitter {
    * WHY owner-attributed, not raw (P2-A): the raw dataSourceId match let any
    * integration:write holder in ANY tenant pin a foreign user's source id and
    * make it permanently un-deletable by its owner, and the count aggregated
-   * across tenants. data_sources carries no tenant column — owner_id is its
-   * only authority key, and the integration read path already authorizes
-   * per-owner (the plugin facade refuses non-owner principals at every read,
+   * across tenants. In strict mode a binding must also have the source's
+   * organization. The integration read path already authorizes per-owner
+   * (the plugin facade refuses non-owner principals at every read,
    * and a pipeline's runtime principal is its creator) — so owner-attribution
    * is the join the model actually supports. The stamp is written server-side
    * at bind time by the external-system registry AFTER the facade's
@@ -1238,17 +1258,19 @@ export class DataSourceManager extends EventEmitter {
   ): Promise<number> {
     const db = executor ?? this.db
     if (!db) return 0
-    const ownerId = this.scopes.get(id)?.ownerId
+    const scope = this.scopes.get(id)
+    const ownerId = scope?.ownerId
     // No known owner scope → nothing can be attributed to it. (Route callers
     // sit behind assertAccess, so the scope exists on every real delete path.)
-    if (ownerId === undefined) return 0
+    if (ownerId === undefined || !inSourceOrg(scope?.tenantId, scope?.tenantId)) return 0
     let canonicalCount: number
     try {
-      const canonicalRows = await db
+      let canonical = db
         .selectFrom('integration_external_systems' as never)
         .select(sql<number>`count(*)::int`.as('count') as never)
         .where('connection_id' as never, '=', id as never)
-        .execute() as Array<{ count: number }>
+      if (isMultiOrgStrict()) canonical = canonical.where('tenant_id' as never, '=', scope?.tenantId as never)
+      const canonicalRows = await canonical.execute() as Array<{ count: number }>
       canonicalCount = canonicalRows[0]?.count ?? 0
     } catch (err) {
       // Only the FIRST observation may prove that the referencing layer does
@@ -1259,13 +1281,14 @@ export class DataSourceManager extends EventEmitter {
       throw err
     }
 
-    const legacyRows = await db
+    let legacy = db
       .selectFrom('integration_external_systems' as never)
       .select(sql<number>`count(*)::int`.as('count') as never)
       .where('connection_id' as never, 'is', null as never)
       .where(sql`config->>'dataSourceId'` as never, '=', id as never)
       .where(sql`config->>'dataSourceOwnerId'` as never, '=', ownerId as never)
-      .execute() as Array<{ count: number }>
+    if (isMultiOrgStrict()) legacy = legacy.where('tenant_id' as never, '=', scope?.tenantId as never)
+    const legacyRows = await legacy.execute() as Array<{ count: number }>
     return canonicalCount + (legacyRows[0]?.count ?? 0)
   }
 
@@ -1311,18 +1334,25 @@ export class DataSourceManager extends EventEmitter {
     if (!this.db || counts.size === 0) return counts
 
     // Only owner-scoped ids can be attributed; unscoped ones stay 0 unqueried.
-    const attributable = [...counts.keys()].filter((id) => this.scopes.get(id)?.ownerId !== undefined)
+    const attributable = [...counts.keys()].filter((id) => {
+      const scope = this.scopes.get(id)
+      return scope?.ownerId !== undefined && inSourceOrg(scope.tenantId, scope.tenantId)
+    })
     if (attributable.length === 0) return counts
 
     try {
-      const canonicalRows = await this.db
+      let canonical = this.db
         .selectFrom('integration_external_systems' as never)
         .select([
           sql<string>`connection_id`.as('reference_id') as never,
           sql<number>`count(*)::int`.as('count') as never,
         ] as never)
         .where('connection_id' as never, 'in', attributable as never)
-        .groupBy('connection_id' as never)
+      if (isMultiOrgStrict()) canonical = canonical.where(sql<boolean>`EXISTS (
+        SELECT 1 FROM data_sources d WHERE d.id = integration_external_systems.connection_id
+          AND d.tenant_id = integration_external_systems.tenant_id
+      )`)
+      const canonicalRows = await canonical.groupBy('connection_id' as never)
         .execute() as Array<{ reference_id: string | null; count: number }>
       for (const row of canonicalRows) {
         const id = row.reference_id
@@ -1337,7 +1367,7 @@ export class DataSourceManager extends EventEmitter {
       throw err
     }
 
-    const legacyRows = await this.db
+    let legacy = this.db
       .selectFrom('integration_external_systems' as never)
       .select([
         sql<string>`config->>'dataSourceId'`.as('reference_id') as never,
@@ -1346,6 +1376,11 @@ export class DataSourceManager extends EventEmitter {
       ] as never)
       .where('connection_id' as never, 'is', null as never)
       .where(sql`config->>'dataSourceId'` as never, 'in', attributable as never)
+    if (isMultiOrgStrict()) legacy = legacy.where(sql<boolean>`EXISTS (
+      SELECT 1 FROM data_sources d WHERE d.id = integration_external_systems.config->>'dataSourceId'
+        AND d.tenant_id = integration_external_systems.tenant_id
+    )`)
+    const legacyRows = await legacy
       .groupBy([
         sql`config->>'dataSourceId'` as never,
         sql`config->>'dataSourceOwnerId'` as never,
@@ -1451,15 +1486,16 @@ export class DataSourceManager extends EventEmitter {
         .execute() as DataSourceRecord[]
       // The stored secrets stay encrypted: they are no part of the target and may be unreadable here.
       if (stored) {
+        if (!inSourceOrg(stored.tenant_id, tenantId)) throw new Error(`Data source with id '${config.id}' already exists`)
         const before = { ...(isPlainRecord(stored.config) ? stored.config : {}), type: stored.type } as unknown as DataSourceConfig
-        if (dataSourceTargetChanged(before, config)) await this.assertNotShared(trx, config.id)
+        if (dataSourceTargetChanged(before, config)) await this.assertNotShared(trx, config.id, tenantId)
       }
 
-      await trx
+      const results = await trx
         .insertInto('data_sources' as never)
         .values(record as never)
-        .onConflict((oc) =>
-          oc.column('id' as never).doUpdateSet({
+        .onConflict((oc) => {
+          const upsert = oc.column('id' as never).doUpdateSet({
             name: record.name,
             type: record.type,
             config: record.config,
@@ -1475,8 +1511,13 @@ export class DataSourceManager extends EventEmitter {
             deleted_at: null,
             updated_at: new Date()
           } as never)
-        )
+          // Two creates may both find no row to lock.
+          return isMultiOrgStrict() ? upsert.where(sql<boolean>`data_sources.tenant_id = excluded.tenant_id`) : upsert
+        })
         .execute()
+      if (isMultiOrgStrict() && results?.[0]?.numInsertedOrUpdatedRows === 0n) {
+        throw new Error(`Data source with id '${config.id}' already exists`)
+      }
     })
   }
 
@@ -1484,7 +1525,7 @@ export class DataSourceManager extends EventEmitter {
    * An owner's grant lets others read this source as them, and it names the source by id. Pointing that id at another
    * database, or logging in as another user, would extend the grant to data nobody agreed to share.
    */
-  private async assertNotShared(trx: Kysely<unknown>, id: string): Promise<void> {
+  private async assertNotShared(trx: Kysely<unknown>, id: string, tenantId: string | null): Promise<void> {
     // A table is missing where the integration migrations have not run. That aborts only the savepoint; every other
     // error refuses the write.
     await sql`SAVEPOINT data_source_share_check`.execute(trx)
@@ -1492,19 +1533,19 @@ export class DataSourceManager extends EventEmitter {
     try {
       // Opening a grant holds the system row FOR UPDATE, so this waits for one under way. KEY SHARE is enough for that
       // and does not wait for an ordinary update of the row, such as one moving the system to another connection.
-      await trx
+      let bindings = trx
         .selectFrom('integration_external_systems' as never)
         .select('id' as never)
         .where('connection_id' as never, '=', id as never)
-        .forKeyShare()
-        .execute()
-      const rows = await trx
+      if (isMultiOrgStrict()) bindings = bindings.where('tenant_id' as never, '=', tenantId as never)
+      await bindings.forKeyShare().execute()
+      let shares = trx
         .selectFrom('integration_connection_shares' as never)
         .select('id' as never)
         .where('connection_id' as never, '=', id as never)
         .where('revoked_at' as never, 'is', null as never)
-        .limit(1)
-        .execute()
+      if (isMultiOrgStrict()) shares = shares.where('tenant_id' as never, '=', tenantId as never)
+      const rows = await shares.limit(1).execute()
       shared = rows.length > 0
     } catch (err) {
       if ((err as { code?: string } | null)?.code !== UNDEFINED_TABLE_SQLSTATE) throw err
@@ -1539,11 +1580,16 @@ export class DataSourceManager extends EventEmitter {
         updateData.last_error = error
       }
 
-      await this.db
+      let update = this.db
         .updateTable('data_sources' as never)
         .set(updateData as never)
         .where('id' as never, '=', id as never)
-        .execute()
+      if (isMultiOrgStrict()) {
+        const tenantId = this.scopes.get(id)?.tenantId
+        if (!tenantId) return
+        update = update.where('tenant_id' as never, '=', tenantId as never)
+      }
+      await update.execute()
     } catch (err) {
       // Non-critical, log and continue
       console.warn(`[DataSourceManager] Failed to update status for ${id}:`, err)
@@ -1590,9 +1636,9 @@ export class DataSourceManager extends EventEmitter {
    * database refuses the same delete on `DATA_SOURCE_LIVE_CONNECTION_FK`
    * (23503), which this method also maps to the same 409.
    */
-  async removeDataSource(id: string, options?: { hardDelete?: boolean }): Promise<void> {
+  async removeDataSource(id: string, options?: { hardDelete?: boolean; tenantId?: string }): Promise<void> {
     const adapter = this.adapters.get(id)
-    if (!adapter) {
+    if (!adapter || !inSourceOrg(this.scopes.get(id)?.tenantId, options?.tenantId)) {
       throw new Error(`Data source with id '${id}' not found`)
     }
 
@@ -1658,17 +1704,19 @@ export class DataSourceManager extends EventEmitter {
     // fail-open the autocommit path had. Migration 057 creates the table in
     // every deployment, so this is a posture note, not a live path.
     if (this.db) {
+      const absent = new Error(`Data source with id '${id}' not found`)
       try {
         await this.db.transaction().execute(async (trx) => {
           // Lock step 1. Soft-deleted rows are not re-locked: `removeDataSource`
           // is reached only for a source still present in memory, and a row that
           // is already deleted has nothing left to protect.
-          await trx
+          let lock = trx
             .selectFrom('data_sources' as never)
             .select('id' as never)
             .where('id' as never, '=', id as never)
-            .forUpdate()
-            .execute()
+          if (isMultiOrgStrict()) lock = lock.where('tenant_id' as never, '=', this.scopes.get(id)?.tenantId as never)
+          const locked = await lock.forUpdate().execute()
+          if (isMultiOrgStrict() && !locked.length) throw absent
 
           // ALWAYS counted — there is no force bypass (owner ruling 2026-09-20 ①).
           const referenceCount = await this.countExternalSystemReferences(id, trx)
@@ -1692,6 +1740,7 @@ export class DataSourceManager extends EventEmitter {
           }
         })
       } catch (err) {
+        if (err === absent) throw err
         // The referential 409 is a DECISION, not a persistence failure: it must
         // reach the client as itself. Only an uncoded failure is translated.
         if ((err as { code?: string } | null)?.code === DATA_SOURCE_REFERENCED_BY_EXTERNAL_SYSTEMS_CODE) {
@@ -1746,9 +1795,9 @@ export class DataSourceManager extends EventEmitter {
     }
   }
 
-  getDataSource(id: string): BaseDataAdapter {
+  getDataSource(id: string, tenantId?: string | null): BaseDataAdapter {
     const adapter = this.adapters.get(id)
-    if (!adapter) {
+    if (!adapter || !inSourceOrg(this.scopes.get(id)?.tenantId, tenantId)) {
       throw new Error(`Data source with id '${id}' not found`)
     }
     return adapter
@@ -1769,8 +1818,8 @@ export class DataSourceManager extends EventEmitter {
     return attempt
   }
 
-  async connectDataSource(id: string): Promise<void> {
-    const adapter = this.getDataSource(id)
+  async connectDataSource(id: string, tenantId?: string | null): Promise<void> {
+    const adapter = this.getDataSource(id, tenantId)
     try {
       await this.connectOnce(id, adapter)
     } catch (error) {
@@ -1934,12 +1983,13 @@ export class DataSourceManager extends EventEmitter {
   async select<T = Record<string, DbValue>>(
     dataSourceId: string,
     table: string,
-    options?: QueryOptions
+    options?: QueryOptions,
+    tenantId?: string
   ): Promise<QueryResult<T>> {
-    const adapter = this.getDataSource(dataSourceId)
+    const adapter = this.getDataSource(dataSourceId, tenantId)
 
     if (!adapter.isConnected()) {
-      await this.connectDataSource(dataSourceId)
+      await this.connectDataSource(dataSourceId, tenantId)
     }
 
     return adapter.select<T>(table, options)
@@ -1948,9 +1998,10 @@ export class DataSourceManager extends EventEmitter {
   async insert<T = Record<string, DbValue>>(
     dataSourceId: string,
     table: string,
-    data: Record<string, DbValue> | Record<string, DbValue>[]
+    data: Record<string, DbValue> | Record<string, DbValue>[],
+    tenantId?: string
   ): Promise<QueryResult<T>> {
-    const adapter = this.getDataSource(dataSourceId)
+    const adapter = this.getDataSource(dataSourceId, tenantId)
     adapter.assertWritable() // defense-in-depth: reject mutations on a read-only source
     // G-4 DESTINATION FENCE (insert). Refuse a K3 destination — declared (marker) or betrayed by a
     // K3 business-table target — before connecting or touching the driver. This is the chokepoint the
@@ -1958,7 +2009,7 @@ export class DataSourceManager extends EventEmitter {
     assertNotK3Destination(adapter.getConfig())
 
     if (!adapter.isConnected()) {
-      await this.connectDataSource(dataSourceId)
+      await this.connectDataSource(dataSourceId, tenantId)
     }
 
     return adapter.insert<T>(table, data)
@@ -1968,16 +2019,17 @@ export class DataSourceManager extends EventEmitter {
     dataSourceId: string,
     table: string,
     data: Record<string, DbValue>,
-    where: WhereClause
+    where: WhereClause,
+    tenantId?: string
   ): Promise<QueryResult<T>> {
-    const adapter = this.getDataSource(dataSourceId)
+    const adapter = this.getDataSource(dataSourceId, tenantId)
     adapter.assertWritable() // defense-in-depth: reject mutations on a read-only source
     // G-4 DESTINATION FENCE (update). Same refusal as insert — a K3 destination is a K3 destination
     // whichever mutation verb reaches it.
     assertNotK3Destination(adapter.getConfig())
 
     if (!adapter.isConnected()) {
-      await this.connectDataSource(dataSourceId)
+      await this.connectDataSource(dataSourceId, tenantId)
     }
 
     return adapter.update<T>(table, data, where)
@@ -1986,9 +2038,10 @@ export class DataSourceManager extends EventEmitter {
   async delete<T = Record<string, DbValue>>(
     dataSourceId: string,
     table: string,
-    where: WhereClause
+    where: WhereClause,
+    tenantId?: string
   ): Promise<QueryResult<T>> {
-    const adapter = this.getDataSource(dataSourceId)
+    const adapter = this.getDataSource(dataSourceId, tenantId)
     adapter.assertWritable() // defense-in-depth: reject mutations on a read-only source
     // G-4 DESTINATION FENCE (delete). A delete against a K3 destination is an external write-back too.
     assertNotK3Destination(adapter.getConfig())
@@ -1997,7 +2050,7 @@ export class DataSourceManager extends EventEmitter {
     }
 
     if (!adapter.isConnected()) {
-      await this.connectDataSource(dataSourceId)
+      await this.connectDataSource(dataSourceId, tenantId)
     }
 
     return adapter.delete<T>(table, where)
@@ -2126,20 +2179,22 @@ export class DataSourceManager extends EventEmitter {
 
   /**
    * True when this id is visible to the scoping filter. Two filter shapes:
-   * - `{ actor }`: the authority model — platformAdmin sees every source;
+   * - `{ actor }`: platformAdmin sees every source in the acting organization;
    *   a plain actor sees only its own (an actor with no userId sees NOTHING —
    *   fail closed, unlike the legacy unfiltered call).
    * - `{ ownerId }` (legacy): owner equality, unchanged.
-   * - no filter: unscoped (internal/ops callers only).
+   * - no filter: unscoped in compatibility mode only.
    */
   private scopePermitsListing(id: string, filter?: { ownerId?: string; actor?: DataSourceActor }): boolean {
     if (filter && 'actor' in filter) {
-      const { userId, platformAdmin } = normalizeActor(filter.actor)
+      const { userId, platformAdmin, tenantId } = normalizeActor(filter.actor)
+      if (!inSourceOrg(this.scopes.get(id)?.tenantId, tenantId)) return false
       if (platformAdmin === true) return true
       if (userId === undefined) return false
       const scope = this.scopes.get(id)
       return scope !== undefined && scope.ownerId === userId
     }
+    if (!inSourceOrg(this.scopes.get(id)?.tenantId)) return false
     if (filter?.ownerId !== undefined) {
       const scope = this.scopes.get(id)
       return scope !== undefined && scope.ownerId === filter.ownerId
