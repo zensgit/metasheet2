@@ -1481,7 +1481,7 @@ export interface TaskPatchRequest extends TaskPatch {
   expectedVersion: number
 }
 
-export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null } | WriteFailure
+export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null; reminderMissed?: true } | WriteFailure
 
 function isIdVersion(value: unknown): value is { id: string; version: number } {
   if (!value || typeof value !== 'object') return false
@@ -1508,7 +1508,10 @@ export async function patchTask(id: string, patch: TaskPatchRequest): Promise<Pa
     const { id: savedId, version } = sent.body
     // Older servers only return the version. The editor also reloads the detail after saving.
     if (!('remindAt' in sent.body)) return { kind: 'ok', id: savedId, version }
-    if (isNullableString(sent.body.remindAt)) return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt }
+    if (isNullableString(sent.body.remindAt)) {
+      const missed = 'reminderMissed' in sent.body && sent.body.reminderMissed === true
+      return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt, ...(missed ? { reminderMissed: true as const } : {}) }
+    }
   }
   return { kind: 'error', status: sent.status }
 }
@@ -2062,10 +2065,12 @@ export async function listTaskListGroupItems(id: string, options: ReadAllOptions
 
 /** `PUT /api/task-lists/:id/group-items/:taskId` `{ groupId, position }` — `groupId: null` names
  *  the default group; `position` is the index in the target group's visible set. Codes:
- *  `INVALID_GROUP` `INVALID_POSITION`. The same group and index is a no-op, still 200. */
-export async function placeTaskInListGroup(id: string, taskId: string, groupId: string | null, position: number): Promise<PlaceTaskResult> {
+ *  `INVALID_GROUP` `INVALID_POSITION`. The same group and index is a no-op, still 200.
+ *  `expectedGroupId` names the group the page shows the task in; `TASK_GROUP_CHANGED` (409) when it
+ *  has left that group. An older server ignores the key. */
+export async function placeTaskInListGroup(id: string, taskId: string, groupId: string | null, position: number, expectedGroupId?: string | null): Promise<PlaceTaskResult> {
   if (!isPathSafeSegment(id) || !isPathSafeSegment(taskId)) return { kind: 'not_found' }
-  const sent = await sendWrite(listPath(id, `/group-items/${encodeURIComponent(taskId)}`), 'PUT', { groupId, position })
+  const sent = await sendWrite(listPath(id, `/group-items/${encodeURIComponent(taskId)}`), 'PUT', { groupId, position, expectedGroupId })
   return sent.ok ? placeResult(sent) : sent.failure
 }
 
@@ -2109,9 +2114,9 @@ export async function listUserGroupItems(options: ReadAllOptions = {}): Promise<
  *  default group; the 200 body's `groupId` is the real id once the default group's row exists. A
  *  task outside the caller's assigned view is a plain 404. Codes: `INVALID_GROUP`
  *  `INVALID_POSITION`. */
-export async function placeTaskInUserGroup(taskId: string, groupId: string | null, position: number): Promise<PlaceTaskResult> {
+export async function placeTaskInUserGroup(taskId: string, groupId: string | null, position: number, expectedGroupId?: string | null): Promise<PlaceTaskResult> {
   if (!isPathSafeSegment(taskId)) return { kind: 'not_found' }
-  const sent = await sendWrite(`/api/task-groups/items/${encodeURIComponent(taskId)}`, 'PUT', { groupId, position })
+  const sent = await sendWrite(`/api/task-groups/items/${encodeURIComponent(taskId)}`, 'PUT', { groupId, position, expectedGroupId })
   return sent.ok ? placeResult(sent) : sent.failure
 }
 

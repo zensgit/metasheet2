@@ -77,6 +77,11 @@
             {{ actionErrorMessage }}
           </p>
 
+          <!-- Outside the detail block, which the read after a save replaces. -->
+          <div role="status">
+            <p v-if="savedReminderMissed" class="tasks-view__message" data-testid="tasks-edit-reminder-missed">{{ t.editReminderMissed }}</p>
+          </div>
+
           <div
             v-if="detailResult.kind === 'ok'"
             v-show="!childRefreshFailed"
@@ -1661,6 +1666,8 @@ const createErrorMessage = computed(() => {
 const createdHidden = ref<{ id: string; viewLists: boolean; byStatus: boolean; byDue: boolean; bySearch: boolean } | null>(null)
 /** The task just created with a reminder time already past; cleared by the next create or a route change. */
 const missedReminderId = ref<string | null>(null)
+/** The last save on this detail page set a reminder that was already past. */
+const savedReminderMissed = ref(false)
 const createdHiddenText = computed(() => {
   const hidden = createdHidden.value
   if (!hidden) return ''
@@ -4710,6 +4717,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
     return
   }
   const touchesBadge = BADGE_PATCH_KEYS.some((key) => key in patch)
+  savedReminderMissed.value = false
   editorState.value = { ...state, phase: 'pending', saveUnknown: false, conflictVersion: null, fieldErrors: {}, serverUpdated: false }
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -4724,6 +4732,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
       orgMissingFromAction.value = false
       if (!commentDirty.value) settleDescriptionLeave(true)
       editorState.value = createDetailEditorState()
+      savedReminderMissed.value = result.reminderMissed === true
       // The save may report a new version before the next read sees it.
       if (result.version !== detail.task.version) confirmedTask = ''
       if (touchesBadge) notifyTasksChanged()
@@ -4915,6 +4924,7 @@ function resetPageState(): void {
   listPageToken += 1
   createdHidden.value = null
   missedReminderId.value = null
+  savedReminderMissed.value = false
   // Text still waiting on the debounce is taken as typed: no read now (the viewer left the list), and
   // the list this route edge or the way back loads reads under what the box shows.
   clearSearchTimer()

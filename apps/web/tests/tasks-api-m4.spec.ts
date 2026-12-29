@@ -1674,6 +1674,10 @@ describe('list-scope groups', () => {
     expect(result).toStrictEqual({ kind: 'ok', taskId: 'tsk_1', groupId: 'tgrp_1', position: 2 })
     await placeTaskInListGroup('tlst_1', 'tsk_1', 'tgrp_2', 0)
     expect(sentBody()).toStrictEqual({ groupId: 'tgrp_2', position: 0 })
+    await placeTaskInListGroup('tlst_1', 'tsk_1', 'tgrp_2', 0, 'tgrp_2')
+    expect(sentBody()).toStrictEqual({ groupId: 'tgrp_2', position: 0, expectedGroupId: 'tgrp_2' })
+    await placeTaskInUserGroup('tsk_1', null, 0, null)
+    expect(sentBody()).toStrictEqual({ groupId: null, position: 0, expectedGroupId: null })
   })
 
   it.each(['INVALID_GROUP', 'INVALID_POSITION'])('placeTaskInListGroup resolves validation %s', async (code) => {

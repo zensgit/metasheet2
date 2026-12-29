@@ -28954,6 +28954,12 @@ export interface components {
                 done: number;
                 total: number;
             };
+            readonly assignees: {
+                userId: string;
+                name: string | null;
+                /** Format: date-time */
+                completedAt: string | null;
+            }[];
         };
         TaskRow: {
             id: string;
@@ -29224,6 +29230,11 @@ export interface components {
             version: number;
             /** Format: date-time */
             remindAt: string | null;
+            /**
+             * @description Present when this change set a reminder time that had already passed, so no reminder will be sent.
+             * @enum {boolean}
+             */
+            reminderMissed?: true;
         };
         TaskVersionConflict: {
             error: {
@@ -29242,7 +29253,7 @@ export interface components {
         };
         TaskReopen: {
             scope?: unknown;
-            /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+            /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check. */
             wholeTaskConfirmed?: boolean;
         };
         TaskReopenResult: {
@@ -29442,6 +29453,8 @@ export interface components {
         TaskGroupPlacementInput: {
             groupId: string | null;
             position: number;
+            /** @description The group the task was shown in, null for the default group. The request is refused with TASK_GROUP_CHANGED when the task is in another group. Omit to skip this check. */
+            expectedGroupId?: string | null;
         };
         TaskGroupPlacement: {
             groupId: string;
@@ -40561,6 +40574,15 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
+            /** @description TASK_GROUP_CHANGED when the task is no longer in expectedGroupId */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
             /** @description Invalid request */
             422: {
                 headers: {
@@ -40832,6 +40854,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description TASK_GROUP_CHANGED when the task is no longer in expectedGroupId */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -41577,7 +41608,7 @@ export interface operations {
                         /** @enum {string} */
                         completionMode: "all" | "any";
                     };
-                    /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+                    /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check. */
                     wholeTaskConfirmed?: boolean;
                 };
             };
@@ -41683,7 +41714,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned */
+            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change the part of someone else */
             409: {
                 headers: {
                     [name: string]: unknown;

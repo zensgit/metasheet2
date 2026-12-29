@@ -684,14 +684,17 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
   const applied = applyMove(board, move)
   // The place the user sees: the shown index, which the PUT position exceeds by the hidden entries
   // before it.
+  // Sorting inside a group says nothing about which group the task belongs to: if a colleague has moved
+  // it since this board was read, the server refuses. Choosing another group is a decision of its own.
+  const expected = from !== null && from.key === move.key ? move.groupId : undefined
   const shownPlace = shownIds(applied, move.key).indexOf(move.taskId) + 1
   override.value = applied
   liveMessage.value = t.value.groupsSaving
   try {
     const result =
       props.scope === 'list'
-        ? await placeTaskInListGroup(props.listId ?? '', move.taskId, move.groupId, move.position)
-        : await placeTaskInUserGroup(move.taskId, move.groupId, move.position)
+        ? await placeTaskInListGroup(props.listId ?? '', move.taskId, move.groupId, move.position, expected)
+        : await placeTaskInUserGroup(move.taskId, move.groupId, move.position, expected)
     if (!writeIsCurrent(token)) return
     if (result.kind === 'ok') {
       // The server renumbers the target group and may land the default group's row: both reads.
@@ -709,7 +712,7 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
     if (result.kind === 'validation' || result.kind === 'conflict') {
       // [fe-43] both codes read the code table's copy and re-read the groups and the placements.
       banner.value = { kind: 'code', code: result.code }
-      if (result.code === 'INVALID_POSITION' || result.code === 'INVALID_GROUP') await props.reload()
+      if (['INVALID_POSITION', 'INVALID_GROUP', 'TASK_GROUP_CHANGED'].includes(result.code)) await props.reload()
       return
     }
     await applyFailure(result, () => undefined)

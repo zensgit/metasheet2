@@ -449,7 +449,7 @@ paths:
                       enum: ['all', 'any']
                 wholeTaskConfirmed:
                   type: boolean
-                  description: false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check.
+                  description: false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check.
       responses:
         '200':
           description: Task completion state and version. In all mode, done can be false after the caller succeeds while other assignments remain open.
@@ -521,7 +521,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
         '409':
-          description: WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned
+          description: WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change the part of someone else
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }

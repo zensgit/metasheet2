@@ -1229,6 +1229,21 @@ describe('FE-4 editor — request bodies', () => {
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-16","timeZone":"Asia/Shanghai"}'])
   })
 
+  it('says when a save set a reminder already past, until the next save', async () => {
+    const note = 'tasks-edit-reminder-missed'
+    const el = await mountAt('/tasks/t1')
+    expect(shown(el, note)).toBeNull()
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(200, { id: 't1', version: 4, remindAt: '2020-01-01T00:00:00.000Z', reminderMissed: true }))
+    await changeTo(el, 'due-date', '2020-01-01')
+    await save(el)
+    expect(text(el, note)).toBe('修改已保存，但提醒时间已过，不会发送提醒。需要提醒请另设时间。')
+    // The read after the save replaces the detail; the live region is not part of it.
+    expect(shown(el, note)?.closest('[data-testid="tasks-detail"]')).toBeNull()
+    await typeInto(el, 'title', 'New')
+    await save(el)
+    expect(shown(el, note)).toBeNull()
+  })
+
   it('a time control reporting zero seconds is sent in the minutes form', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-time', '10:30:00')

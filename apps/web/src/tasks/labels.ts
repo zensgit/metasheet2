@@ -130,6 +130,7 @@ export const TASKS_ZH = {
   createDueRemindNote: '将按任务设置中的「新任务的缺省提醒」生成提醒',
   createReminderMissed: '任务已创建，但提醒时间已过，不会发送提醒。',
   createReminderSet: '去设置其他提醒时间',
+  editReminderMissed: '修改已保存，但提醒时间已过，不会发送提醒。需要提醒请另设时间。',
   createDueZoneUnavailable: '无法读取浏览器时区：请先不填截止日期创建，再到任务详情中设置',
 
   // context states and the org-guidance block (shared by every task page)
@@ -532,6 +533,7 @@ export const TASKS_ZH = {
   codeIsDefault: '默认分组不能删除',
   codeInvalidGroup: '分组不存在',
   codeInvalidPosition: '位置已变化，请刷新后重试',
+  codeTaskGroupChanged: '这条任务已被移到别的分组，没有调整顺序。已显示最新分组。',
   codeInvalidGroupOrder: '分组顺序无效，请刷新后重试',
   codeGroupOrderConflict: '分组顺序已被他人更改，已载入最新顺序，请核对后再试',
   // PR-3a contract, list members (S6); `INACTIVE_ORG_MEMBER` also answers the task create and the
@@ -661,6 +663,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   createDueRemindNote: 'A reminder is set from "Default reminder for new tasks" in the task settings',
   createReminderMissed: 'Task created, but its reminder time has already passed, so no reminder will be sent.',
   createReminderSet: 'Set another reminder time',
+  editReminderMissed: 'Changes saved, but the reminder time has already passed, so no reminder will be sent. Set another time if you need one.',
   createDueZoneUnavailable: 'The browser time zone could not be read: create the task without a due date, then set it on the task page',
 
   orgMissing: 'Select an organization to view tasks',
@@ -1009,6 +1012,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   codeIsDefault: 'The default group cannot be deleted',
   codeInvalidGroup: 'The group does not exist',
   codeInvalidPosition: 'The position has changed. Please refresh and try again.',
+  codeTaskGroupChanged: 'This task has been moved to another group, so its order was not changed. The latest groups are shown.',
   codeInvalidGroupOrder: 'The group order is invalid. Please refresh and try again.',
   codeGroupOrderConflict: 'The group order changed elsewhere. The latest order is loaded; please review it and try again.',
   codeInvalidMember: 'Invalid user',
@@ -1217,6 +1221,7 @@ export const TASKS_CODE_KEYS = {
   IS_DEFAULT: 'codeIsDefault',
   INVALID_GROUP: 'codeInvalidGroup',
   INVALID_POSITION: 'codeInvalidPosition',
+  TASK_GROUP_CHANGED: 'codeTaskGroupChanged',
   INVALID_GROUP_ORDER: 'codeInvalidGroupOrder',
   GROUP_ORDER_CONFLICT: 'codeGroupOrderConflict',
   INVALID_MEMBER: 'codeInvalidMember',
