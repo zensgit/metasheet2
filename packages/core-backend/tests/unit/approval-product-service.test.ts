@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import crypto from 'crypto'
 import { formulaReferencesRequesterAttribute } from '../../src/services/ApprovalConditionFormula'
+import type { ApprovalProductService as ProductService } from '../../src/services/ApprovalProductService'
+import type { ApprovalGraph } from '../../src/types/approval-product'
+import { failingPgTransaction } from '../utils/pg-rollback'
 
 const pgState = vi.hoisted(() => ({
   client: {
@@ -332,6 +335,95 @@ describe('ApprovalProductService', () => {
     orgRelationsState.resolveApprovalRequesterOrgRelations.mockResolvedValue({})
     roleResolverState.resolveApprovalRequesterRoleIds.mockReset()
     roleResolverState.resolveApprovalRequesterRoleIds.mockResolvedValue([])
+  })
+
+  describe.each([false, true])('pooled transaction cleanup (rollback rejected: %s)', (rejected) => {
+    const actor = { userId: 'requester-1' }
+    const operations: Record<string, (service: ProductService) => Promise<unknown>> = {
+      restoreTemplateVersion: s => s.restoreTemplateVersion('tpl-1', 'ver-1', { expectedLatestVersionId: 'ver-2' }),
+      createTemplate: s => s.createTemplate({
+        key: 'travel', name: 'Travel', formSchema: { fields: [] }, approvalGraph: buildRuntimeGraph() as ApprovalGraph,
+      }),
+      updateTemplate: s => s.updateTemplate('tpl-1', { name: 'Travel' }),
+      publishTemplate: s => s.publishTemplate('tpl-1', { policy: { allowRevoke: true } }),
+      archiveTemplate: s => s.archiveTemplate('tpl-1'),
+      cloneTemplate: s => s.cloneTemplate('tpl-1'),
+      createApproval: s => s.createApproval({ templateId: 'tpl-1', formData: {} }, actor),
+      createCancelRoundInstance: s => s.createCancelRoundInstance('apr-1', actor),
+      adminJump: s => s.adminJump('apr-1', { version: 1, targetNodeKey: 'end', reason: 'test' }, actor),
+      dispatchAction: s => s.dispatchAction('apr-1', { action: 'revoke' }, actor),
+      applyNodeTimeoutEffect: s => s.applyNodeTimeoutEffect('apr-1', 'jump'),
+    }
+
+    function expectCleanup() {
+      expect(pgState.client.query.mock.calls.filter(([sql]) => sql === 'ROLLBACK')).toHaveLength(1)
+      expect(pgState.client.release.mock.calls).toStrictEqual(rejected ? [[true]] : [[]])
+    }
+
+    const rollbackError = new Error('rollback timed out')
+    beforeEach(() => {
+      pgState.client.query.mockImplementation(async (sql: string) => {
+        if (sql === 'ROLLBACK' && rejected) throw rollbackError
+        return { rows: [], rowCount: 0 }
+      })
+    })
+
+    it.each(Object.entries(operations))('%s preserves the statement error', async (_name, run) => {
+      const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+      mockPublishedTemplatePool(buildRuntimeGraph())
+      const tx = failingPgTransaction(rejected)
+      pgState.pool.connect.mockResolvedValueOnce(tx.client)
+      await expect(run(new ApprovalProductService())).rejects.toBe(tx.original)
+      tx.expectCleanup()
+    })
+
+    it('preserves a failed COMMIT', async () => {
+      const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+      const original = new Error('commit failed')
+      pgState.client.query
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [buildInstanceRow({ status: 'approved' })] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockRejectedValueOnce(original)
+      await expect(new ApprovalProductService().applyNodeTimeoutEffect('apr-1', 'jump')).rejects.toBe(original)
+      expect(pgState.client.query.mock.calls[3]).toEqual(['COMMIT'])
+      expectCleanup()
+    })
+
+    it('never retries a stale timeout rollback in the outer catch', async () => {
+      const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+      const result = new ApprovalProductService().applyNodeTimeoutEffect('apr-1', 'jump')
+      if (rejected) await expect(result).rejects.toBe(rollbackError)
+      else await expect(result).resolves.toBe('skipped_stale')
+      expectCleanup()
+    })
+
+    it.each(['bulk', 'departure'])('keeps the %s transfer skip result for a missing instance', async (kind) => {
+      const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+      const service = new ApprovalProductService()
+      pgState.pool.query.mockResolvedValueOnce({ rows: [{ id: 'to', instance_id: 'apr-1' }] })
+      const result = kind === 'bulk'
+        ? await service.bulkReassignApprovals({ fromUserId: 'from', toUserId: 'to', reason: 'test', instanceIds: ['apr-1'] }, actor)
+        : await service.applyApprovalDepartureTransfer('from', { resolvedManagerId: null })
+      expect(result.skipped).toEqual([{ id: 'apr-1', reason: rejected ? 'error' : 'not-found' }])
+      expectCleanup()
+    })
+  })
+
+  it.each(['create', 'dispatch'])('leaves a failed %s handover to the connection owner', async (kind) => {
+    const { ApprovalProductService } = await import('../../src/services/ApprovalProductService')
+    const service = new ApprovalProductService()
+    const original = new Error('read failed')
+    pgState.client.query.mockRejectedValue(original)
+    const handover = { client: pgState.client, commit: vi.fn(), rolloutLock: { kind: 'none' as const } }
+    const actor = { userId: 'requester-1' }
+    const result = kind === 'create'
+      ? service.createCancelRoundInstance('apr-1', actor, { settlementCoordinationHandover: handover })
+      : service.dispatchAction('apr-1', { action: 'revoke' }, actor, handover)
+    await expect(result).rejects.toBe(original)
+    expect(pgState.pool.connect).not.toHaveBeenCalled()
+    expect(pgState.client.query).toHaveBeenCalledTimes(1)
+    expect(pgState.client.release).not.toHaveBeenCalled()
   })
 
   it('blocks revoke when the published runtime policy disables it', async () => {

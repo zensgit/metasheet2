@@ -2,6 +2,7 @@ import type { Pool, PoolClient, QueryResult } from 'pg'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ConnectionPool } from '../../src/integration/db/connection-pool'
+import { ShardedPoolManager } from '../../src/db/sharding/sharded-pool-manager'
 import { assertKeyCustodyCallOutsideTransaction } from '../../src/multitable/recovery-archive-crypto'
 
 const pools: Array<{ connectionPool: ConnectionPool; originalPool: Pool }> = []
@@ -11,6 +12,21 @@ afterEach(async () => {
     connectionPool.stopMetricsCollection()
     await originalPool.end()
   }
+})
+
+describe('ShardedPoolManager transaction cleanup', () => {
+  it.each([false, true])('preserves the commit failure (rollback fails: %s)', async (rollbackFails) => {
+    const original = new Error('commit failed')
+    const client = fakeClient(rollbackFails ? new Error('rollback failed') : undefined, (sql) => {
+      if (sql === 'COMMIT') throw original
+    })
+    const manager = new ShardedPoolManager()
+    vi.spyOn(manager, 'getPoolForTenant').mockReturnValue({ connect: async () => client } as unknown as Pool)
+
+    await expect(manager.transactionForTenant('tenant', async () => 1)).rejects.toBe(original)
+    expect(vi.mocked(client.query).mock.calls.map(([sql]) => sql)).toEqual(['BEGIN', 'COMMIT', 'ROLLBACK'])
+    expect(vi.mocked(client.release).mock.calls).toStrictEqual(rollbackFails ? [[true]] : [[]])
+  })
 })
 
 describe('ConnectionPool transaction depth', () => {

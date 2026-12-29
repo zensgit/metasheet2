@@ -795,8 +795,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "b7974f50f848de1f1296b22f5294f408c003b7adea48b22ab3cbd6d4c4b81b16",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "4f04f146f9a557083552f1d9564c237b2ac6680c40aaf88bc9c8df71c7646765",
+      "review": "The computed require still loads the attendance timezone runtime from the same two paths. The new static pg cleanup import only handles rollback and release."
     },
     {
       "from": "packages/core-backend/src/core/plugin-loader.ts",
