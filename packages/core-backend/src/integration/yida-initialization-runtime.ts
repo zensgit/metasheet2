@@ -72,6 +72,7 @@ export type YidaInitializationRuntimeDependencies = {
   // Y2: INTEGRATION_YIDA_MULTI_TARGET_ENABLED (exact 'true'); absent = OFF. Gates only the two
   // multi-target entries below; status/initialize never read it.
   readMultiTargetEnablement?: () => unknown
+  readSetupDraftsEnablement?: () => unknown
   readFormFieldsEnablement?: () => unknown
   hasVerifiedFormRead?: (operator: YidaInitializationActor, input: YidaInitializationInput, onMissingRequired: (index: number) => void) => boolean
   // Issues #7066 and #7250: exact 'true' gates both use and creation from an initialized target.
@@ -228,8 +229,7 @@ function captureInput(value: unknown): YidaInitializationInput {
   if (Object.hasOwn(attestation, 'organizationId')) id(attestation.organizationId)
   return snapshot({ commandId: command(row.commandId), material, draft, attestation }) as YidaInitializationInput
 }
-function signal(value: unknown): AbortSignal | undefined {
-  const parsed = record(value, ['signal'], [])
+function signal(parsed: Row): AbortSignal | undefined {
   if (parsed.signal === undefined) return undefined
   if (!parsed.signal || typeof parsed.signal !== 'object' || types.isProxy(parsed.signal)
     || Object.getPrototypeOf(parsed.signal) !== AbortSignal.prototype) fail('INPUT')
@@ -340,6 +340,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
   const saveFromInitialized = dependencies.saveFromInitialized
   const importOn = () => { try { return readSaved() === 'true' && typeof saveFromInitialized === 'function' } catch { return false } }
   const readFormFields = dependencies.readFormFieldsEnablement ?? (() => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED)
+  const readSetupDrafts = dependencies.readSetupDraftsEnablement ?? (() => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED)
   const hasVerifiedFormRead = dependencies.hasVerifiedFormRead
   const { readRotationEnablement, hasVerifiedRotationForm } = dependencies
   const credentialRotationEnabled = () => { try { return readRotationEnablement?.() === 'true' } catch { return false } }
@@ -365,7 +366,11 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
       if (mode === 'rotate') requireRotationEnabled()
       const rotation = mode === 'rotate' ? captureRotation(supplied) : undefined
       const suppliedInput = (mode === 'initialize' || mode === 'register') && !savedMode ? captureInput(supplied) : undefined
-      const caller = signal(options), state = active
+      const parsed = record(options, mode === 'initialize' ? ['signal', 'expectedDraftVersion'] : ['signal'], [])
+      const expectedDraftVersion = parsed.expectedDraftVersion
+      if (expectedDraftVersion !== undefined && (typeof expectedDraftVersion !== 'number'
+        || !Number.isInteger(expectedDraftVersion) || expectedDraftVersion < 0 || expectedDraftVersion > 2147483647)) fail('INPUT')
+      const caller = signal(parsed), state = active
       // Y2: the switch is read before any transaction, and again inside it, for the two new entries only.
       if (multiTargetMode && !multiTargetOn()) fail('DISABLED')
       if ((savedMode || verification) && !savedOn()) fail('DISABLED')
@@ -638,6 +643,13 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               return view(commandId, await validate(existing.result, existing.target, producer().inspect))
             }
             if (!input) return view(commandId)
+            // Autosave and discard use this same slot lock, including when the editor saw no draft.
+            if (readSetupDrafts() === 'true') {
+              if (expectedDraftVersion === undefined) fail('DRAFT_CHANGED')
+              const stored = await trx.query(`SELECT version FROM integration_yida_setup_drafts
+                WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 FOR UPDATE`, [tenantId, fixedOwnerId, commandId])
+              if (stored.rows.length > 1 || (stored.rows.length ? stored.rows[0].version : 0) !== expectedDraftVersion) fail('DRAFT_CHANGED')
+            } else if (expectedDraftVersion !== undefined) fail('DRAFT_CHANGED')
             const altered = alteredYidaIdentityIndex((input.draft as Row).config)
             if (altered >= 0) throw new YidaInitializationMappingError('IDENTITY_ALTERED', altered)
             // Only slot 1 has a pre-initialization probe. With field reading enabled, require
@@ -674,6 +686,13 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               VALUES (1,$1,$2,$3,NULL,$4,$5,$6,1) RETURNING *`, [commandId, fixedOwnerId, tenantId, targetRef, draft.operationId, credentialRef])
             if (inserted.rows.length !== 1 || inserted.rowCount !== 1 || Object.entries(result).some(([key, value]) => inserted.rows[0][key] !== value)) fail('UNAVAILABLE')
             await appendYidaConfigAction(trx, identity, { action: 'initialize', targetRef, commandId, resultVersion: 1 })
+            if (expectedDraftVersion !== undefined && expectedDraftVersion > 0) {
+              const removed = await trx.query(`DELETE FROM integration_yida_setup_drafts
+                WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 AND version=$4 RETURNING version`,
+                [tenantId, fixedOwnerId, commandId, expectedDraftVersion])
+              if (removed.rows.length !== 1 || removed.rows[0].version !== expectedDraftVersion) fail('DRAFT_CHANGED')
+              await appendYidaConfigAction(trx, identity, { action: 'discard_setup_draft', resultVersion: expectedDraftVersion })
+            }
             checkpoint(); return view(commandId, initialized)
           }))
           checkpoint()
@@ -732,7 +751,10 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
     status(actor: YidaInitializationActor, options: { signal?: AbortSignal } = {}, forTargets = false) {
       return execute(actor, undefined, options, forTargets === true ? 'targetStatus' : 'status') as Promise<YidaInitializationView>
     },
-    initialize(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'initialize') as Promise<YidaInitializationView> },
+    initialize(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput,
+      options: { signal?: AbortSignal; expectedDraftVersion?: number } = {}) {
+      return execute(actor, input, options, 'initialize') as Promise<YidaInitializationView>
+    },
     createConnectionFromInitialized(actor: YidaInitializationActor, input: YidaCreateConnectionFromInitializedInput, options: { signal?: AbortSignal } = {}) {
       return execute(actor, input, options, 'saveConnection') as Promise<YidaSavedConnectionSummary>
     },

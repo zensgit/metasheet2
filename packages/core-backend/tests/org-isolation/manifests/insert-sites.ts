@@ -453,7 +453,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'integration_yida_send_retry_events | packages/core-backend/src/integration/yida-send-approval-service.ts | createApprovalInternals.recordRetryEvent | 22deee43': 'parent:admission_id',
   'integration_yida_send_revocations | packages/core-backend/src/integration/yida-send-approval-service.ts | createApprovalInternals.revoke | 00a41b79': 'parent:grant_id',
   'integration_yida_setting_operations | packages/core-backend/src/integration/yida-target-settings.ts | createYidaTargetSettings.execute | 5fb04d03': 'column:tenant_id',
-  'integration_yida_setup_drafts | packages/core-backend/src/integration/yida-setup-draft-runtime.ts | createYidaSetupDraftRuntime.write | e7812fce': 'column:tenant_id',
+  'integration_yida_setup_drafts | packages/core-backend/src/integration/yida-setup-draft-runtime.ts | createYidaSetupDraftRuntime.write | 70213548': 'column:tenant_id',
   'integration_yida_target_registrations | packages/core-backend/src/integration/yida-initialization-runtime.ts | createYidaInitializationRuntime.execute | f912fa9c': 'column:tenant_id',
   'integration_yida_target_settings | packages/core-backend/src/integration/yida-target-settings.ts | createYidaTargetSettings.execute | d28eea41': 'column:tenant_id',
   'meta_automation_date_reminder_fires | packages/core-backend/src/multitable/automation-service.ts | AutomationService.evaluateDateReminders | f002035b': 'parent:record_id',

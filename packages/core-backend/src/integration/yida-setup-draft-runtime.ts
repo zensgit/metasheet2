@@ -19,7 +19,7 @@ import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './y
 // authorizes a send or writes to YiDa; the panel re-runs the test, the field read and the preview.
 //
 // The payload is encrypted with the host security service, bound to tenant/owner/command/version. No network. A slot
-// that is already saved and enabled has no draft: the read deletes it. Default OFF: INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED
+// loses its draft on initialization. A read also cleans up leftovers from older builds. Default OFF: INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED
 // (exact 'true'), read before any DB work.
 export type YidaSetupDraftActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 export type YidaSetupDraftMappingRow = Readonly<{
@@ -292,7 +292,7 @@ export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeD
         return Object.freeze({ commandId, version: next, updatedAt: timestamp(row.updated_at) })
       })
     },
-    /** 丢弃草稿 (also called by the panel right after 保存启用 succeeded). Idempotent. */
+    /** 丢弃草稿. Idempotent when there is no longer a draft. */
     async discard(actorInput: unknown, supplied: unknown): Promise<Readonly<{ commandId: string; discarded: true }>> {
       const operator = captureActor(actorInput)
       const input = record(supplied, ['commandId', 'expectedVersion'])

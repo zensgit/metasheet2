@@ -77,12 +77,17 @@ test('RC7: any failed insert rolls the whole page back and the cursor does not m
   assert.equal((await commit(1, [comparable('FINST-1', 'K1')])).run.counts.registered, 1)
 })
 
-test('RC7: a page already committed by another step is STALE and writes nothing', async () => {
-  const { memory, commit } = await harness()
+test('RC7: matching duplicate pages, future pages and late responses to completed runs are STALE', async () => {
+  const { memory, store, run, commit } = await harness()
   await commit(1, [comparable('FINST-1', 'K1'), comparable('FINST-2', 'K2')])
   const before = memory.rows(LEDGER).length
   await assert.rejects(commit(1, [comparable('FINST-1', 'K1')]), { code: 'YIDA_RECONCILE_STORE_STALE' })
+  await assert.rejects(commit(3, [], 5), { code: 'YIDA_RECONCILE_STORE_STALE' })
   assert.equal(memory.rows(LEDGER).length, before)
+  const completed = await commit(2, [comparable('FINST-3', 'K3'), comparable('FINST-4', 'K4')])
+  assert.equal(completed.run.status, 'completed')
+  await assert.rejects(commit(2, [], 3), { code: 'YIDA_RECONCILE_STORE_STALE' })
+  assert.deepEqual(await store.inspect({ runId: run.id }), completed.run)
 })
 
 test('a page, completion or failure can only be written with the current generation of its run', async () => {

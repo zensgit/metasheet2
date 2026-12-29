@@ -30,13 +30,14 @@ type Row = Record<string, unknown>
 //   SOURCE_REQUIRED_EMPTY     a row whose required field is empty, with no other problem than that or an unmapped option.
 // Database, decryption and every other failure keep UNAVAILABLE.
 type ErrorCode = 'INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'EXPIRED' | 'REVOKED' | 'CANCELLED' | 'UNAVAILABLE' | 'LIMIT' | 'IDENTITY_RESERVED'
-  | 'GENERATED_LAYOUT_CONFLICT' | 'APPROVER_MISMATCH' | 'PREVIEW_STALE' | SourceProblem
+  | 'GENERATED_LAYOUT_CONFLICT' | 'APPROVER_MISMATCH' | 'PREVIEW_STALE' | 'REFRESH_REQUIRED' | SourceProblem
+type AdmissionRefusal = 'APPROVER_MISMATCH' | 'REFRESH_REQUIRED'
 type SourceProblem = 'SOURCE_UNBOUND' | 'SOURCE_PROJECT_MISMATCH' | 'SOURCE_KEY_MISMATCH' | 'SOURCE_KEY_FIELD_MISMATCH'
   | 'SOURCE_OPTION_UNMAPPED' | 'SOURCE_REQUIRED_EMPTY'
 const SOURCE_PROBLEMS = new Set<unknown>(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
   'SOURCE_OPTION_UNMAPPED', 'SOURCE_REQUIRED_EMPTY'])
 const CODES = new Set<unknown>(['INPUT', 'NOT_FOUND', 'CONFLICT', 'EXPIRED', 'REVOKED', 'CANCELLED', 'UNAVAILABLE', 'LIMIT', 'IDENTITY_RESERVED',
-  'GENERATED_LAYOUT_CONFLICT', 'APPROVER_MISMATCH', 'PREVIEW_STALE', ...SOURCE_PROBLEMS])
+  'GENERATED_LAYOUT_CONFLICT', 'APPROVER_MISMATCH', 'PREVIEW_STALE', 'REFRESH_REQUIRED', ...SOURCE_PROBLEMS])
 const ownErrors = new WeakMap<object, ErrorCode>()
 const MAX_TTL = 900000
 const MAX_PLAIN = 16 * 1024 * 1024
@@ -287,7 +288,7 @@ export type YidaSendExecutionHandle = Readonly<{
 }>
 
 function createApprovalInternals({ database, security, context, fixedOwnerId: scopedOwnerId, primitives, multiTarget, sheetSource, unboundTestTargetRefs, reauthorizeSourceBinding, checkSetting }: Dependencies,
-  executionPrimitives?: YidaSendExecutionPrimitives, onApproverMismatch?: () => void) {
+  executionPrimitives?: YidaSendExecutionPrimitives, onAdmissionRefusal?: (code: AdmissionRefusal) => void) {
   const multi = multiTarget === true
   const reviewSource = multi && !!checkSetting
   const sheetSourceOnly = !multi && sheetSource === true
@@ -536,6 +537,11 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       admissionId: admission ? id(admission.id) : null, ledgerId: admission ? id(admission.ledger_id) : null,
       canSend: false, externalWriteAttempted: false })
   }
+  function requireCurrentProjection(source: unknown) {
+    if (!source || typeof source !== 'object' || Object.getOwnPropertyDescriptor(source, 'projectionVersion')?.value !== 1) {
+      fail('REFRESH_REQUIRED')
+    }
+  }
   async function selection(trx: Queryable, targetRef: string, operationId: string, rowKey: string, bound: TargetBinding = null, requireManaged = false) {
     await assertOperationTarget(trx, bound, operationId)
     const selected = await primitives.resolveSelectionInTransaction(trx, targeted({ operationId, rowKey }, targetRef, bound))
@@ -556,6 +562,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       if (typeof rowBinding.keyValue !== 'string' || !rowBinding.keyValue) fail('UNAVAILABLE')
     }
     canonical(selected)
+    if (!isBound) requireCurrentProjection(checked.source)
     if (requireManaged && (!checkSetting || !selected.sourceBinding)) fail('CONFLICT')
     // Bound multi-target operations validate their setting inside reauthorize().
     if (checkSetting && !(reviewSource && selected.sourceBinding)
@@ -691,7 +698,14 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
             await reauthorize(trx, selected, reviewed)
           }
         }
-        return Object.freeze({ ...await metadata(trx, old), reused: true })
+        const prior = await metadata(trx, old)
+        if (old.source_record_digest === null && prior.status === 'approved') {
+          // Confirmation recovery uses the sealed selection, even after the material has changed.
+          const plain = await security.decrypt(cipher(old.snapshot_encrypted))
+          if (typeof plain !== 'string' || Buffer.byteLength(plain, 'utf8') > MAX_PLAIN) fail('UNAVAILABLE')
+          requireCurrentProjection(JSON.parse(plain)?.selection?.source)
+        }
+        return Object.freeze({ ...prior, reused: true })
       }
       const selected = await selection(trx, targetRef, operationId, rowKey, bound, reviewed)
       checkPreview(selected.planDigest, selected.rowPayloadDigest, selected.credentialRef, selected.credentialGeneration)
@@ -1004,7 +1018,8 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     const { approval, anchor } = await persistAdmission(input, true).catch(error => {
       // The send port deliberately closes all foreign errors. Only the core
       // can attest to this refusal, after the transaction has rolled back.
-      if (ownErrors.get(error) === 'APPROVER_MISMATCH') onApproverMismatch?.()
+      const code = ownErrors.get(error)
+      if (code === 'APPROVER_MISMATCH' || code === 'REFRESH_REQUIRED') onAdmissionRefusal?.(code)
       throw error
     })
     if (!anchor || approval.reused) return Object.freeze({ approval, permit: null })
@@ -1121,9 +1136,9 @@ export function createYidaSendApprovalService(dependencies: Dependencies) {
   return createApprovalInternals(dependencies).approvals
 }
 
-export function createInternalYidaSendExecutionAuthority(dependencies: YidaSendExecutionDependencies, onApproverMismatch?: () => void) {
+export function createInternalYidaSendExecutionAuthority(dependencies: YidaSendExecutionDependencies, onAdmissionRefusal?: (code: AdmissionRefusal) => void) {
   try {
     if (!dependencies?.primitives || typeof dependencies.primitives.loadExecutionMaterialInTransaction !== 'function') fail('UNAVAILABLE')
-    return createApprovalInternals(dependencies, dependencies.primitives, onApproverMismatch)
+    return createApprovalInternals(dependencies, dependencies.primitives, onAdmissionRefusal)
   } catch (error) { closeError(error) }
 }

@@ -755,6 +755,8 @@ test('raw dates require one profiled row and a bound, mapped non-key day', async
   const day = '2026-09-18', iso = '2026-09-17T16:00:00.000Z'
   const rows = [{ ...row(day), description: day, parentCode: day, extra: day }]
   const profile = { profileVersion: 1, profileDigest: 'a'.repeat(64), rawDates: { description: iso } }
+  const accepted = compileYidaSendDraft({ ...input(rows), sourceBinding: binding(rows, profile) })
+  assert.deepEqual(accepted.source.sourceBinding.rawDates, profile.rawDates)
   const reject = (patch, records = rows, settings) => expectError(compileYidaSendDraft, YidaDraftPlanError,
     { ...input(records, config(), settings), sourceBinding: binding(records, patch) }, 'YIDA_DRAFT_INPUT')
   reject({ rawDates: profile.rawDates })

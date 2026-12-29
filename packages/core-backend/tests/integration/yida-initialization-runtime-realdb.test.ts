@@ -181,6 +181,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     expect(await counts()).toEqual([1, 1, 1, 1, 2, 1, 1, 1, 1])
     expect(commits).toEqual(['COMMIT'])
     expect(sql.filter(text => text.includes('pg_advisory_xact_lock'))).toHaveLength(1)
+    expect(sql.some(text => text.includes('integration_yida_setup_drafts'))).toBe(false)
     expect(sql.some(text => /(?:INSERT|UPDATE|DELETE).*integration_yida_initialization_anchor/u.test(text))).toBe(false)
     expect((await runtime.status(actor)).draft?.reused).toBe(true)
     await rejected(runtime.initialize(actor, input(anchor.commandId)), 'CONFLICT')
@@ -219,6 +220,57 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
       { ...scope, action: 'save_setup_draft', result_version: second.version },
       { ...scope, action: 'save_setup_draft', result_version: fresh.version },
     ])
+  })
+  it('checks the committed version during a delayed autosave reply and removes only the matching draft on commit', async () => {
+    await admin.query(YIDA_SETUP_DRAFTS_UP_SQL)
+    const { commandId } = await provision()
+    const enabled: typeof createYidaInitializationRuntime = deps => createYidaInitializationRuntime({
+      ...deps, readSetupDraftsEnablement: () => 'true',
+    })
+    const { runtime } = await active({}, security, enabled)
+    const db = database(), committed = deferred(), deliver = deferred()
+    const delayed = createYidaSetupDraftRuntime({ security, readEnablement: () => 'true', database: {
+      async transaction<T>(work: (trx: Queryable) => Promise<T>) {
+        const result = await db.transaction(work)
+        committed.resolve()
+        await deliver.promise
+        return result
+      },
+    } })
+    const content = { appType: '', formUuid: '', connectionId: '', mappingRows: [], rowsText: 'synthetic-first',
+      allocationMode: 'original', allocationProjectsText: '', reviewRef: '' }
+    const reply = delayed.write(actor, { commandId, expectedVersion: 0, content })
+    const versions = async () => (await admin.query('SELECT version FROM integration_yida_setup_drafts')).rows
+    try {
+      await Promise.race([committed.promise, reply])
+      await rejected(runtime.initialize(actor, input(commandId)), 'DRAFT_CHANGED')
+      await rejected(runtime.initialize(actor, input(commandId), { expectedDraftVersion: 0 }), 'DRAFT_CHANGED')
+      const drafts = createYidaSetupDraftRuntime({ database: db, security, readEnablement: () => 'true' })
+      const restored = (await drafts.read(actor)).draft!
+      const newer = await drafts.write(actor, { commandId, expectedVersion: restored.version,
+        content: { ...content, rowsText: 'synthetic-newer' } })
+      const stale = { expectedDraftVersion: restored.version }, current = { expectedDraftVersion: newer.version }
+      await rejected(runtime.initialize(actor, input(commandId), stale), 'DRAFT_CHANGED')
+      expect(await versions()).toEqual([{ version: newer.version }])
+      expect(await counts()).toEqual(Array(9).fill(0))
+      const rollback = await active({ afterQuery(text) {
+        if (text.startsWith('DELETE FROM integration_yida_setup_drafts')) throw new Error('synthetic rollback')
+      } }, security, enabled)
+      await rejected(rollback.runtime.initialize(actor, input(commandId), current), 'UNAVAILABLE')
+      expect(await versions()).toEqual([{ version: newer.version }])
+      expect(await counts()).toEqual(Array(9).fill(0))
+      commits.length = 0
+      expect((await runtime.initialize(actor, input(commandId), current)).status).toBe('initialized')
+      expect(commits).toEqual(['COMMIT'])
+      expect(await versions()).toEqual([])
+      expect((await admin.query(`SELECT result_version FROM integration_yida_config_actions
+        WHERE action='discard_setup_draft'`)).rows).toEqual([{ result_version: newer.version }])
+    } finally {
+      deliver.resolve()
+      await reply
+    }
+    expect(await versions()).toEqual([])
+    await noSend()
   })
   it('second actual qualified admin and alternate actual membership tenant cannot read ready or initialize', async () => {
     const anchor = await provision(), { runtime } = await active()

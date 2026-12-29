@@ -667,6 +667,16 @@ describe('StockPreparationYidaOwnerSendPanel explicit owner controls', () => {
     expect(q<HTMLButtonElement>('revoke').disabled).toBe(false)
   })
 
+  it('asks for a new draft when an old approved operation needs a refresh', async () => {
+    await approve()
+    const error = { code: 'YIDA_OWNER_HTTP_REFRESH_REQUIRED', message: '请刷新页面后重试。' }
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error }), { status: 409, headers: { 'Content-Type': 'application/json' } }))
+    await click('submit')
+    expect(q('error').textContent).toContain('刷新页面，重新准备草稿')
+    expect(absent('submit-uncertain')).toBe(true)
+    expect(q<HTMLButtonElement>('submit').disabled).toBe(true)
+  })
+
   it('the frozen notice names the grant id and the durable record; the uncertain hint needs a submission and an error', async () => {
     await save(); await selectRow()
     fetchSpy.mockResolvedValueOnce(error('YIDA_OWNER_RUNTIME_UNAVAILABLE', 503))

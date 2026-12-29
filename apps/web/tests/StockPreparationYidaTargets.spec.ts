@@ -36,9 +36,9 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   }
   const sent = (suffix: string) => fetchSpy.mock.calls.filter(([url, req]) => url.endsWith(suffix) && req.method === 'POST')
     .map(([, req]) => JSON.parse(req.body))
-  async function mount(options = {}) {
+  async function mount(options = {}, pageFields = fields) {
     fetchSpy.mockResolvedValueOnce(ok({ ...initialized, ...options }))
-    app = createApp({ render: () => h(StockPreparationYidaTargets, { sheetId: 'sheet1', fields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
+    app = createApp({ render: () => h(StockPreparationYidaTargets, { sheetId: 'sheet1', fields: pageFields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
       availableRows: availableRows.value, readCell, selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } }) })
     app.mount(root)
     await flush()
@@ -1189,6 +1189,23 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         await refusePair(2, unmapped)
         expect(alert(b2)).toBe(genericOption)
         expect(alert(b1)).toBe(optionText('外购'))
+      })
+
+      it.each([
+        ['2026-09-17T16:00:00Z', '2026-09-18'],
+        ['2026-09-17T16：00Z', '2026-09-17'],
+      ])('uses the grid day for %s and flags only the unmapped text column', async (value, day) => {
+        const config = choices()
+        config.fieldCatalog[1] = { id: 'component1', control: 'select', required: false, options: [day] }
+        readCell = (_id, field) => field === 'column0' ? { name: '类别', value }
+          : field === 'column1' ? { name: '交期', value } : undefined
+        await mount({}, fields.map(field => field.id === 'column1' ? { ...field, type: 'date' as const } : field))
+        fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList([setting(2, { config })])))
+        await click('sp-push-open')
+        await click('sp-push-pick-2')
+        fetchSpy.mockResolvedValueOnce(denied(unmapped, 422))
+        await click('sp-push-preview')
+        expect(alert(b1)).toBe(optionText(value))
       })
 
       it('explains unsafe raw text without displaying the rejected value', async () => {

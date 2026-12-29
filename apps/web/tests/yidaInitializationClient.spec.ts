@@ -438,6 +438,17 @@ describe('saved application connections (issue #7066)', () => {
       await expect(value.readDraft()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
     }
   })
+  it('passes the restored draft version when finalizing a saved connection', async () => {
+    const value = await observed({ setupDraftsEnabled: true })
+    const request = { commandId: ids.command, connectionId, draft: draftInput(),
+      attestation: { kind: 'owner-reviewed-target' as const, reviewRef: 'SYN-REVIEW' } }
+    for (const expectedDraftVersion of [-1, 0.5, 2147483648]) {
+      await expect(value.initialize({ ...request, expectedDraftVersion })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    }
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201))
+    await value.initialize({ ...request, expectedDraftVersion: 7 })
+    expect(JSON.parse(String(fetchSpy.mock.calls[1][1].body))).toEqual({ ...request, expectedDraftVersion: 7 })
+  })
   it('saves 保存启用 with a connection id instead of material', async () => {
     const value = await observed()
     fetchSpy.mockResolvedValueOnce(json(initialized(), 201))

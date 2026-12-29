@@ -276,6 +276,15 @@ describe('YiDa sheet/view source (Y2)', () => {
       expect(JSON.parse((await unchanged.read())!.rowsText)[0][alias]).toBe(iso)
     })
 
+    it('uses the day shown by the grid for full-width times and keeps the original in history', async () => {
+      for (const raw of ['2026-09-17T16：00Z', '2026-09-17T１６:００Z', '2026-09-17 16：00:00+00']) {
+        const { dependencies, read, history, alias, input } = dated(raw)
+        const bulk = await readYidaSheetSourceRows(req, source({ columns: [...input.columns, columns[1]] }), dependencies)
+        for (const result of [bulk, (await read())!]) expect(JSON.parse(result.rowsText)[0][alias]).toBe('2026-09-17')
+        expect(JSON.parse((await history())[0].read!.rowsText)[0][alias]).toBe(raw)
+      }
+    })
+
     it('keeps blank dates empty and rejects invalid dates without echoing cells', async () => {
       for (const raw of [null, undefined, '']) {
         const { read, alias } = dated(raw)
@@ -283,6 +292,16 @@ describe('YiDa sheet/view source (Y2)', () => {
       }
       for (const raw of ['invalid', '\u000b', '2026-02-30', '2026-09-17T16:00:00+99:00', 0.5, 9e15, true, {}]) {
         expect(await code(dated(raw).read())).toBe('YIDA_SHEET_SOURCE_UNSUPPORTED')
+      }
+    })
+
+    it('keeps the literal day option when a timestamp also maps to that day', async () => {
+      const { input, read } = dated(day, [day, iso])
+      for (const exact of [false, true]) {
+        if (exact) input.config.fieldCatalog[0] = { id: 'due', control: 'select', required: false, options: [day, iso] }
+        const { rowsText, binding } = (await read())!
+        const compiled = compileSend({ config: input.config, rowsText, sourceBinding: binding, allocation })
+        expect(compiled.plan.rows[0].payload.due).toBe(exact ? day : 'B')
       }
     })
 
@@ -493,6 +512,10 @@ describe('YiDa sheet/view source (Y2)', () => {
       .toEqual({ authorized: false, code: 'CONFLICT' })
     expect(await authorize(trx, actor, dated, { ...previous, config: { fieldMap: [{ source: 'day', target: 'due' }],
       fieldCatalog: [{ id: 'due', selection: { mode: 'fixed', values: ['holiday'] } }] } })).toEqual({ authorized: true })
+    const matchingDay = await replay(value)
+    value = '2026-09-17T16：00Z'
+    expect(await replay('2026-09-17')).toEqual(matchingDay)
+    expect(await replay('2026-09-18')).toMatchObject({ code: 'CONFLICT' })
     withView = true
     value = 'open'
     type = 'number'

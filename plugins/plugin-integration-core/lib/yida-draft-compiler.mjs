@@ -346,7 +346,12 @@ function compile(input, versions, purpose = 'local') {
   try {
     bounded(input, INPUT_BUDGET)
     const hasBinding = Boolean(input) && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'sourceBinding')
-    exactRecord(input, hasBinding ? ['config', 'rowsText', 'allocation', 'sourceBinding'] : ['config', 'rowsText', 'allocation'])
+    const marked = purpose === 'replay' && !hasBinding && Object.hasOwn(input ?? {}, 'projectionVersion')
+    exactRecord(input, ['config', 'rowsText', 'allocation', ...(hasBinding ? ['sourceBinding'] : marked ? ['projectionVersion'] : [])])
+    if (marked && input.projectionVersion !== 1) fail('INPUT')
+    // Older unbound snapshots cannot distinguish pasted text from unconverted sheet timestamps.
+    // Keep them readable, but never reuse one for a newly prepared operation.
+    const projection = !hasBinding && (purpose === 'store' || marked) ? { projectionVersion: 1 } : {}
     if (typeof input.rowsText !== 'string') fail('INPUT')
     const owned = deepCloneFrozenCanonical(input)
     if (!versions.includes(owned.config?.version)) fail('CONFIG')
@@ -397,10 +402,10 @@ function compile(input, versions, purpose = 'local') {
     // rows' project and key cells are compared only below, in payloads that the refused rows do not have: whether this
     // is their only problem is not known then, and the answer stays PLAN.
     if (problem) fail(binding && presetParts.length ? 'PLAN' : problem)
-    const source = { config, rowsText: owned.rowsText, allocation, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
+    const source = { config, rowsText: owned.rowsText, allocation, ...projection, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
     const { locator, locatorDigest, keyDefinition, keyDefinitionDigest } = targetDefinition(config)
-    // A bound row adds its two digests and its per-row binding (§7.2); an unbound row's spec is byte-identical
-    // to the pre-binding shape, so every stored unbound plan_digest and every v2 golden stays as it was.
+    // A bound row adds its two digests and its per-row binding (§7.2). The unbound projection
+    // version distinguishes operations while preserving the original business keys and payloads.
     const rowSpecs = plan.rows.map(row => {
       const bound = binding ? bindRow(binding, origins[row.index], fieldDependencies) : null
       // 「同码必同身份」: a bound row's material code is minted from its own rowIdOf and projectOf cells, and its creation
@@ -431,14 +436,13 @@ function compile(input, versions, purpose = 'local') {
         ...(bound ?? {}),
       }
     })
-    // R-71 ⑦.3 (B2): only a v3 plan carries the mapping marker, so the digest covers the mapping
-    // version while every v2 digest input (and so every stored v2 plan_digest) stays byte-identical.
+    // R-71 ⑦.3 (B2): only a v3 plan carries the mapping marker.
     // The key definition and row specs stay version-independent: a v3 draft of a v2 layout keeps
     // the slot's key definition and each row's business key digest (the create fence).
     // A bound row's entry also carries its two binding digests, so a re-read of the same records under
     // the same mapping reuses the operation while a changed binding is a new operation.
     const planDigest = hashCanonical({
-      version: 1, kind: 'yida-local-plan', locator, keyDefinition, intent: config.intent,
+      version: 1, kind: 'yida-local-plan', locator, keyDefinition, intent: config.intent, ...projection,
       // The profile revision invalidates operation reuse. It never changes a row's source
       // binding, business identity or payload. The encrypted source retains it for replay.
       ...(Object.hasOwn(owned.sourceBinding ?? {}, 'profileVersion') ? { profileVersion: owned.sourceBinding.profileVersion } : {}),
@@ -467,8 +471,8 @@ export function compileYidaDraft(input) {
 
 // The store also persists initialization examples. An unbound v2 source-only example
 // can seal the target's layout, but never becomes a sendable row.
-export function compileYidaStoredDraft(input) {
-  return compile(input, [2, 3], 'store')
+export function compileYidaStoredDraft(input, { replay = false } = {}) {
+  return compile(input, [2, 3], replay ? 'replay' : 'store')
 }
 
 // The send path requires server bindings for generated fields and source-only identities.

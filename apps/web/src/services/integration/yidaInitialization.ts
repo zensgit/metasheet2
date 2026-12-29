@@ -11,6 +11,7 @@ export interface YidaInitializationMaterial {
 }
 export interface YidaInitializationInput {
   readonly commandId: string
+  readonly expectedDraftVersion?: number
   readonly material: YidaInitializationMaterial
   readonly draft: YidaOwnerDraftInput
   readonly attestation: Readonly<{ kind: 'owner-reviewed-target'; reviewRef: string; organizationId?: string; executionIdentity: string }>
@@ -19,6 +20,7 @@ export interface YidaInitializationInput {
  * four values, the organization and the executor; the browser keeps only the review reference. */
 export interface YidaInitializationConnectionInput {
   readonly commandId: string
+  readonly expectedDraftVersion?: number
   readonly connectionId: string
   readonly draft: YidaOwnerDraftInput
   readonly attestation: Readonly<{ kind: 'owner-reviewed-target'; reviewRef: string }>
@@ -550,16 +552,22 @@ function draftView(value: unknown, expectedCommand: string): YidaSetupDraft | nu
   return Object.freeze({ version: draft.version as number, updatedAt: draft.updatedAt, connectionDropped: draft.connectionDropped,
     content: yidaSetupDraftContent(draft.content) })
 }
+function observedDraft(row: Row) {
+  if (!Object.hasOwn(row, 'expectedDraftVersion')) return {}
+  const version = row.expectedDraftVersion
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0 || version > 2147483647) invalid()
+  return { expectedDraftVersion: version }
+}
 function connectionInput(value: YidaInitializationConnectionInput): YidaInitializationConnectionInput {
   try {
-    const row = object(value, ['commandId', 'connectionId', 'draft', 'attestation'])
+    const row = object(value, ['commandId', 'connectionId', 'draft', 'attestation'], ['expectedDraftVersion'])
     const reviewed = object(row.attestation, ['kind', 'reviewRef'])
     if (reviewed.kind !== 'owner-reviewed-target') invalid()
     const fixedDraft = object(row.draft, ['config', 'rowsText', 'allocation'])
     if (typeof fixedDraft.rowsText !== 'string' || new TextEncoder().encode(fixedDraft.rowsText).length > 128 * 1024) invalid()
     const config = fixedDraft.config as Row | null
     if (!config || config.version !== 2 || config.intent !== 'create') invalid()
-    const text = JSON.stringify({ commandId: uuid(row.commandId), connectionId: uuid(row.connectionId), draft: fixedDraft,
+    const text = JSON.stringify({ commandId: uuid(row.commandId), ...observedDraft(row), connectionId: uuid(row.connectionId), draft: fixedDraft,
       attestation: { kind: 'owner-reviewed-target', reviewRef: canonical(reviewed.reviewRef) } })
     if (new TextEncoder().encode(text).length > maximumBodyBytes) invalid()
     return JSON.parse(text) as YidaInitializationConnectionInput
@@ -567,7 +575,7 @@ function connectionInput(value: YidaInitializationConnectionInput): YidaInitiali
 }
 function input(value: unknown): YidaInitializationInput {
   try {
-    const row = object(value, ['commandId', 'material', 'draft', 'attestation'])
+    const row = object(value, ['commandId', 'material', 'draft', 'attestation'], ['expectedDraftVersion'])
     const material = object(row.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
     for (const key of ['appKey', 'appSecret', 'systemToken']) credential(material[key], 4096)
     // userId keeps its own rule: it must equal executionIdentity, whose canonical() check refuses padding.
@@ -582,7 +590,7 @@ function input(value: unknown): YidaInitializationInput {
     const config = fixedDraft.config as Row | null
     if (!config || config.version !== 2 || config.intent !== 'create') invalid()
     const result = { commandId: uuid(row.commandId), material: { appKey: material.appKey, appSecret: material.appSecret, systemToken: material.systemToken, userId: material.userId },
-      draft: fixedDraft, attestation: { kind: 'owner-reviewed-target', reviewRef: canonical(reviewed.reviewRef),
+      ...observedDraft(row), draft: fixedDraft, attestation: { kind: 'owner-reviewed-target', reviewRef: canonical(reviewed.reviewRef),
         ...(organizationId === undefined ? {} : { organizationId }), executionIdentity: canonical(reviewed.executionIdentity) } }
     const text = JSON.stringify(result)
     if (new TextEncoder().encode(text).length > maximumBodyBytes) invalid()
@@ -678,7 +686,8 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       if (!response.ok) {
         const error = object(envelope.error, ['code'], ['message'])
         if (Object.hasOwn(error, 'message') && (error.message !== '请刷新页面后重试。'
-          || (error.code !== 'YIDA_OWNER_HTTP_REFRESH_REQUIRED' && !(independent && error.code === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED')))) invalid()
+          || (error.code !== 'YIDA_OWNER_HTTP_REFRESH_REQUIRED'
+            && !((independent || (path === endpoint && method === 'POST')) && error.code === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED')))) invalid()
         const statuses = path === rotationEndpoint ? rotationErrorStatuses : path === activityEndpoint ? activityErrorStatuses : errorStatuses
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(statuses, error.code) || !statuses[error.code].includes(response.status)) invalid()
         // A refused automatic form read during save must leave the setting visible for correction.
@@ -689,7 +698,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
           if (!editing) invalidate(code)
           throw new YidaInitializationClientError(code)
         }
-        if (error.code === 'YIDA_INITIALIZATION_IDENTITY_ALTERED' || error.code === 'YIDA_INITIALIZATION_REQUIRED_FIELD') {
+        if (error.code === 'YIDA_INITIALIZATION_IDENTITY_ALTERED') {
           const index = response.headers.get('X-Yida-Field-Index')
           if (index !== null && /^(0|[1-9]\d{0,2})$/u.test(index) && Number(index) < 256) {
             throw new YidaInitializationClientError(error.code, false, Number(index))

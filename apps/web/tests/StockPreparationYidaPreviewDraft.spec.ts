@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App as VueApp } from 'vue'
+import { createApp, h, nextTick, type App as VueApp } from 'vue'
+import { provideWorkbenchDrafts } from '../src/components/integration/stockPreparation/workbenchDrafts'
 import StockPreparationYidaPreviewPanel from '../src/components/integration/stockPreparation/StockPreparationYidaPreviewPanel.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { defaultMappingRows } from '../src/services/integration/yidaSetupMapping'
@@ -63,7 +64,11 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
   async function mount(...replies: Response[]) {
     for (const reply of replies) fetchSpy.mockResolvedValueOnce(reply)
     root = document.createElement('div'); document.body.appendChild(root)
-    app = createApp(StockPreparationYidaPreviewPanel); app.mount(root)
+    app = createApp({ setup() {
+      provideWorkbenchDrafts(zh => zh)
+      return () => h(StockPreparationYidaPreviewPanel)
+    } })
+    app.mount(root)
     await flush(); await flush()
   }
   function q<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -124,6 +129,39 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     }
   })
 
+  it('keeps typed inputs when the delayed draft uses a different connection', async () => {
+    const connection = { connectionId, name: '备料测试应用', appType: 'APP_SYN01', appKeyHint: 'SY***89', executorHint: 'SY***ER', version: 1 }
+    fetchSpy.mockResolvedValueOnce(json(ready({ savedConnectionsEnabled: true }))).mockResolvedValueOnce(json({ connections: [connection] }))
+    const finish = delayNextReply()
+    await mount()
+    await type('appKey', secrets.appKey)
+    finish(json(stored({ connectionId }))); await flush(); await flush()
+    expect(q('draft-status').getAttribute('data-state')).toBe('conflict')
+    expect(q<HTMLInputElement>('appKey').value).toBe(secrets.appKey)
+    expect(q<HTMLSelectElement>('connection-select').value).toBe('')
+  })
+
+  it('keeps a revert dirty when the previous write lost its reply', async () => {
+    await mount(json(ready()), json(stored({ reviewRef: 'A' })))
+    const clean = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(clean()).toBe(true)
+    await type('review', 'B')
+    fetchSpy.mockRejectedValueOnce(new Error('lost reply'))
+    vi.advanceTimersByTime(1600); await flush()
+    expect(q('draft-status').getAttribute('data-state')).toBe('error')
+    await type('review', 'C'); await type('review', 'A')
+    expect(clean()).toBe(false)
+    expect(q('draft-status').textContent).not.toContain('草稿已保存')
+    await autosave(failure('YIDA_SETUP_DRAFT_CONFLICT', 409))
+    expect(body(3)).toMatchObject({ expectedVersion: 3, content: { reviewRef: 'A' } })
+    expect(q('draft-status').getAttribute('data-state')).toBe('conflict')
+    expect(clean()).toBe(false)
+    fetchSpy.mockResolvedValueOnce(json(stored({ reviewRef: 'B' }, { version: 4 })))
+    fetchSpy.mockResolvedValueOnce(json(savedReply(5)))
+    await click('draft-overwrite'); await flush()
+    expect(clean()).toBe(true)
+  })
+
   it('keeps an in-flight edit reverted to the saved value unsynced until the revert is saved', async () => {
     await mount(json(ready()), json(stored({ reviewRef: 'A' })))
     await click('step-open-4')
@@ -180,6 +218,16 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(absent('draft-restored')).toBe(true)
   })
 
+  it('a lost discard reply leaves the unchanged editor unsynced', async () => {
+    await mount(json(ready()), json(stored()))
+    fetchSpy.mockRejectedValueOnce(new Error('lost reply'))
+    await click('draft-discard')
+    expect(q('draft-status').getAttribute('data-state')).toBe('error')
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+    vi.advanceTimersByTime(5000); await flush()
+    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /draft/discard'])
+  })
+
   it('3 · a draft that could not be discarded says so on whichever step shows', async () => {
     await mount(json(ready()), json(stored()))
     await click('step-open-3')
@@ -190,6 +238,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /draft/discard'])
     finish(failure('YIDA_SETUP_DRAFT_UNAVAILABLE', 503)); await flush(); await flush()
     expect(q('connection-error').textContent).toBe('YIDA_SETUP_DRAFT_UNAVAILABLE')
+    expect(q('draft-status').getAttribute('data-state')).toBe('pending')
     expect(q('connection-error').closest('fieldset, [style*="none"]')).toBeNull()
     expect(q<HTMLInputElement>('form-uuid').value).toBe('FORM-SYN-02')
     await autosave(json(savedReply(4)))
@@ -242,7 +291,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(absent('draft-restored')).toBe(false)
   })
 
-  it('3 · 保存启用 succeeding drops the draft; the page shows 已保存启用, not a draft state', async () => {
+  async function previewNewDraft() {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:synthetic'), revokeObjectURL: vi.fn() }))
     await mount(json(ready()), json(draftView(null)))
@@ -257,8 +306,49 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     // Every key field matches its usual YiDa title, so no hand confirmation is asked for (#7092).
     expect(absent('key-check-ack')).toBe(true)
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+  }
+
+  it('blocks finalization during an unresolved autosave conflict', async () => {
+    await previewNewDraft()
+    await autosave(failure('YIDA_SETUP_DRAFT_CONFLICT', 409))
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await click('save-submit')
+    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST /draft'])
+  })
+
+  it('waits for a delayed first autosave reply and finalizes exactly its version', async () => {
+    await previewNewDraft()
+    const finish = delayNextReply()
+    vi.advanceTimersByTime(1600); await flush()
+    expect(body(3).expectedVersion).toBe(0)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+    await click('save-submit')
+    expect(calls()).toHaveLength(4)
+    finish(json(savedReply(1))); await flush(); await flush()
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
     await click('save-submit'); await flush()
+    expect(body(4).expectedDraftVersion).toBe(1)
+    expect(calls().slice(3)).toEqual(['POST /draft', 'POST '])
+    expect(absent('draft-status')).toBe(true)
+  })
+
+  it('a stale finalization asks for a refresh and stops writing', async () => {
+    await previewNewDraft()
+    const error = { code: 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED', message: '请刷新页面后重试。' }
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error }), { status: 409, headers: { 'Content-Type': 'application/json' } }))
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    await click('save-submit'); await flush()
+    expect(q('error-hint').textContent).toContain('刷新')
+    expect(q('draft-status').getAttribute('data-state')).toBe('refresh')
+    vi.advanceTimersByTime(5000); await flush()
+    expect(calls().slice(3)).toEqual(['POST ', 'GET '])
+  })
+
+  it('3 · 保存启用 succeeding drops the draft; the page shows 已保存启用, not a draft state', async () => {
+    await previewNewDraft()
+    fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
+    await click('save-submit'); await flush()
+    expect(body(3).expectedDraftVersion).toBe(0)
     expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST '])
     // The pending autosave was dropped with the draft: nothing is written after the save.
     vi.advanceTimersByTime(5000); await flush()
@@ -297,11 +387,10 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     await click('run')
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }, 201))
-    fetchSpy.mockResolvedValueOnce(json({ commandId: command, discarded: true }))
     await click('save-submit'); await flush()
-    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST ', 'POST /draft/discard'])
-    expect(body(4)).toEqual({ commandId: command, expectedVersion: 3 })
+    expect(calls()).toEqual(['GET ', 'GET /draft', 'POST /connection-test', 'POST '])
     const sent = body(3)
+    expect(sent.expectedDraftVersion).toBe(3)
     expect(sent.attestation).toEqual({ kind: 'owner-reviewed-target', reviewRef: 'SYN-REVIEW', executionIdentity: 'SYN-USER' })
     expect('organizationId' in sent.attestation).toBe(false)
   })
@@ -407,6 +496,19 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(calls().slice(-2)).toEqual(['GET /draft', 'POST /draft'])
     expect(body(fetchSpy.mock.calls.length - 1)).toMatchObject({ expectedVersion: 5, content: { reviewRef: 'SYN-REVIEW-B' } })
     expect(q('draft-status').textContent).toContain('草稿已保存')
+  })
+
+  it.each(['read', 'write'])('a failed overwrite %s keeps the conflict and the restored version', async stage => {
+    await mount(json(ready()), json(stored()))
+    await type('review', 'SYN-LOCAL')
+    await autosave(failure('YIDA_SETUP_DRAFT_CONFLICT', 409))
+    if (stage === 'write') fetchSpy.mockResolvedValueOnce(json(stored({}, { version: 5 })))
+    fetchSpy.mockRejectedValueOnce(new Error('lost reply'))
+    await click('draft-overwrite'); await flush()
+    expect(q('draft-status').getAttribute('data-state')).toBe('conflict')
+    fetchSpy.mockResolvedValueOnce(failure('YIDA_SETUP_DRAFT_CONFLICT', 409))
+    await click('draft-discard')
+    expect(body(fetchSpy.mock.calls.length - 1).expectedVersion).toBe(3)
   })
 
   it('switch off: no draft request, no draft state (the page behaves as before)', async () => {

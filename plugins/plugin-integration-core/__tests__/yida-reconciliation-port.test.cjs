@@ -220,6 +220,48 @@ test('RC9: a resumed run already showing different totals stops before the next 
 })
 
 for (const mode of ['count', 'register']) {
+  test(`RC9: ${mode} stops before a search when a previous build recorded totals 8, 7, 8`, async () => {
+    const pages = [[1, 2], [4, 5], [6, 7], [8, 9]].map(ids => ids.map(n => remote(n)))
+    const h = await harness({ pages })
+    const input = h.input({ mode })
+    const previous = await h.port.step(input)
+    assert.equal(previous.nextPageNumber, 4)
+    const recorded = h.memory.rows('integration_yida_reconciliation_pages')
+    recorded[1].total_count = 7
+    if (mode === 'count') await h.port.abandon({})
+    const resumed = await harness({ memory: h.memory, pages })
+    const result = await resumed.port.step(input)
+    assert.deepEqual([result.status, result.lastErrorCode, result.nextPageNumber], ['failed', 'TOTAL_CHANGED', 4])
+    assert.deepEqual(result.counts, previous.counts)
+    assert.deepEqual(recorded.map(page => page.total_count), [8, 7, 8])
+    assert.equal(resumed.calls.length, 0)
+  })
+
+  test(`RC9: ${mode} stops on a changed total from a concurrent read of an already committed page`, async () => {
+    const requests = []
+    let advanced
+    const h = await harness({ searchResponse: async ({ pageNumber }) => {
+      requests.push(pageNumber)
+      if (requests.length === 2) {
+        advanced = await h.port.step(input)
+        return Response.json({ pageNumber, totalCount: 7, data: [remote(4), remote(5)] })
+      }
+      return Response.json({ pageNumber, totalCount: 8, data: [remote(2 * pageNumber - 1), remote(2 * pageNumber)] })
+    } })
+    const input = h.input({ mode, pagesPerStep: 1 })
+    await h.port.step(input)
+    const result = await h.port.step(input)
+    assert.deepEqual(requests, [1, 2, 2])
+    assert.deepEqual([advanced.status, advanced.nextPageNumber], ['running', 3])
+    assert.deepEqual([result.status, result.lastErrorCode, result.nextPageNumber], ['failed', 'TOTAL_CHANGED', 3])
+    assert.deepEqual([result.totalCountFirst, result.totalCountLast], [8, 7])
+    assert.deepEqual(result.counts, advanced.counts)
+    assert.equal(h.memory.rows('integration_yida_reconciliation_pages').length, 2)
+    assert.equal(h.memory.rows(LEDGER).length, mode === 'register' ? 4 : 0)
+    assert.equal((await h.port.step(input)).lastErrorCode, 'TOTAL_CHANGED')
+    assert.deepEqual(requests, [1, 2, 2])
+  })
+
   test(`RC9: ${mode} stops on a changed middle page even if the total would recover after restart`, async () => {
     const reads = []
     const searchResponse = ({ pageNumber }) => {

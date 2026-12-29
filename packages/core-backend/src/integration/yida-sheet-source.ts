@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import type { Request } from 'express'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
-import { formatDateOnlyValue, isValidDateOnlyInput } from '../multitable/date-time-wall-clock'
+import { formatDateOnlyValue, isValidDateOnlyInput, normalizeDateTimeText } from '../multitable/date-time-wall-clock'
 
 /**
  * YiDa standardization slice Y2: prepare a draft from a multitable sheet or view instead of pasted rowsText.
@@ -154,6 +154,15 @@ function mappingList(value: unknown, key: string): unknown[] {
   return Array.from({ length: items.length }, (_, i) => mappingProperty(items, String(i)))
 }
 
+// Match the grid's formatDateOnlyValue on validated cells. It detects a time before
+// normalizing punctuation, so a full-width clock can keep the day as written.
+function sheetDay(value: unknown, zone: string) {
+  const day = formatDateOnlyValue(value, zone)
+  if (typeof value !== 'string' || (day && /[T\s]\d{1,2}:\d{2}/u.test(value))) return day
+  const parts = normalizeDateTimeText(value).split(/[T ]/u, 2)
+  return parts.length === 2 ? formatDateOnlyValue(parts[0], zone) : day
+}
+
 // A key must still equal the value sent to the form. An old ISO option can also coexist with
 // a day option that sends something else. Never let that second rule silently take over.
 function dateMapping(config: unknown, alias: string, zone: string) {
@@ -168,7 +177,7 @@ function dateMapping(config: unknown, alias: string, zone: string) {
   const legacyDays = new Set<string>()
   for (const input of inputs) {
     if (typeof input !== 'string' || input.length > 128 || !isValidDateOnlyInput(input, zone)) continue
-    const day = formatDateOnlyValue(input, zone)
+    const day = sheetDay(input, zone)
     if (day && day !== input) legacyDays.add(day)
   }
   return { zone, key, legacyDays, fixed: mappingProperty(rule, 'mode') === 'fixed' }
@@ -363,8 +372,8 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
         if (!date) continue
         if (typeof value === 'boolean' || !isValidDateOnlyInput(value, date.zone)) fail('UNSUPPORTED')
         if (typeof value === 'string' && !value.trim()) continue
-        const day = formatDateOnlyValue(value, date.zone) ?? fail('UNSUPPORTED')
-        if (date.legacyDays.has(day) || (day !== value && (date.key || column.fieldId === keyFieldId))) fail('DATE_MAPPING')
+        const day = sheetDay(value, date.zone) ?? fail('UNSUPPORTED')
+        if (day !== value && (date.legacyDays.has(day) || date.key || column.fieldId === keyFieldId)) fail('DATE_MAPPING')
         if (selected && day !== value) rawDates[column.source] = value
         row[column.source] = day
       }
@@ -589,7 +598,7 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
           const sent = mappingProperty(row, alias)
           if (raw == null || (typeof raw === 'string' && !raw.trim())) {
             if (sent != null && (typeof sent !== 'string' || sent.trim())) return refuse('CONFLICT')
-          } else if (!isValidDateOnlyInput(raw, zone) || sent !== formatDateOnlyValue(raw, zone)) return refuse('CONFLICT')
+          } else if (!isValidDateOnlyInput(raw, zone) || sent !== sheetDay(raw, zone)) return refuse('CONFLICT')
         }
       }
       if (!dependencies.loadOperationFilter) return refuse('PROTOCOL')

@@ -243,19 +243,21 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
   const context = { tenantId: 'synthetic-tenant', workspaceId: null as null, ownerId: 'synthetic-owner' }
   const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
   const targetRef = '0f3a7c2e-1b4d-4e5f-8a9b-0c1d2e3f4a5b'
-  function selection(bound: boolean): YidaSendAuthoritySelection {
+  function selection(bound: boolean, legacy = false): YidaSendAuthoritySelection {
     const sourceBinding = bound ? Object.freeze(binding()) as unknown as YidaSendAuthoritySelection['sourceBinding'] : null
     return Object.freeze({
       tenantId: context.tenantId, workspaceId: null, ownerId: context.ownerId, operationId: 'synthetic-operation', rowKey: 'synthetic-row',
       targetRef, targetRevision: 'evidence-1', planRevision: sha('plan'), planDigest: sha('plan'),
       credentialRef: 'synthetic-credential', credentialGeneration: 1, businessKeyDigest: sha('key'), rowPayloadDigest: sha('row'),
       sourceRecordDigest: bound ? sha('source-record') : null, creationIdentityDigest: bound ? sha('identity') : null, sourceBinding,
-      config: { version: 2 }, selectedRow: { lineId: 'LINE-1' }, source: { rowsText: '[]' }, plan: { rows: [] },
+      config: { version: 2 }, selectedRow: { lineId: 'LINE-1' },
+      source: { rowsText: '[]', ...(!bound && !legacy ? { projectionVersion: 1 } : {}) }, plan: { rows: [] },
     })
   }
   function service(options: {
     bound: boolean; reauthorizer?: unknown; omit?: boolean; multiTarget?: boolean
     liveGrant?: boolean; operatorId?: string; sourceChanged?: boolean; closedReason?: string
+    legacy?: boolean; previous?: Data; named?: boolean
   }) {
     const operatorId = options.operatorId ?? context.ownerId
     const statements: string[] = []
@@ -280,7 +282,11 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       if (sql.includes('FROM users')) return { rows: [{ id: operatorId, role: 'user', is_active: true, activation_status: 'activated', permissions: [] }], rowCount: 1 }
       if (sql.includes('FROM user_orgs')) return { rows: [{ user_id: operatorId, org_id: context.tenantId, is_active: true }], rowCount: 1 }
       if (sql.includes('FROM user_namespace_admissions')) return { rows: [{ namespace: 'integration', enabled: true }], rowCount: 1 }
-      if (sql.startsWith('SELECT slot, target_ref')) return { rows: [{ slot: 1, target_ref: targetRef, tenant_id: context.tenantId, workspace_id: null, owner_id: context.ownerId, evidence_version: 1, status: 'manually_confirmed' }], rowCount: 1 }
+      if (sql.startsWith('SELECT slot, target_ref')) return { rows: [{ slot: options.named ? 2 : 1, target_ref: targetRef,
+        draft_target_ref: 'synthetic-draft', tenant_id: context.tenantId, workspace_id: null, owner_id: context.ownerId,
+        evidence_version: 1, status: 'manually_confirmed' }], rowCount: 1 }
+      if (sql.startsWith('SELECT target_ref FROM integration_yida_draft_operations')) return { rows: [{ target_ref: 'synthetic-draft' }], rowCount: 1 }
+      if (sql.startsWith('SELECT target_ref FROM integration_yida_send_approvals')) return { rows: [{ target_ref: targetRef }], rowCount: 1 }
       if (sql.includes('FROM public.integration_yida_setting_operations')) {
         if (!options.bound || params[1] !== context.ownerId) return { rows: [], rowCount: 0 }
         return { rows: [{ sheet_id: 'sheet_bound', record_id: 'rec_bound', version: 1, current_version: 1, enabled: true,
@@ -290,6 +296,9 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       if (sql.includes('FROM public.meta_records')) return { rows: [{ data: { [F.qty]: options.sourceChanged ? 2 : 1 } }], rowCount: 1 }
       if (options.liveGrant && sql.includes('FROM integration_yida_send_approvals a') && params[4] === context.ownerId) {
         return { rows: [{ occupied: 1 }], rowCount: 1 }
+      }
+      if (options.previous && sql.includes('FROM integration_yida_send_approvals g')) {
+        return { rows: [{ ...options.previous, approved_by: operatorId, superseded: false }], rowCount: 1 }
       }
       if (sql.includes('FROM integration_yida_send_') || sql.includes('FROM integration_yida_delivery_ledger')) return { rows: [], rowCount: 0 }
       if (sql.startsWith('WITH instant')) return { rows: [{ approved_at_ms: String(instant), expires_at_ms: String(instant + Number(params[0])) }], rowCount: 1 }
@@ -304,7 +313,7 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
     }
     const primitives: YidaSendAuthorityPrimitives = {
       async resolveSelectionInTransaction() {
-        const value = selection(options.bound)
+        const value = selection(options.bound, options.legacy)
         resolved.push(value)
         return value
       },
@@ -325,19 +334,38 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       context: { actorId: operatorId, tenantId: context.tenantId, workspaceId: null },
       ...(options.operatorId ? { fixedOwnerId: context.ownerId } : {}),
       ...(options.multiTarget !== undefined ? { multiTarget: options.multiTarget, checkSetting: checkYidaSetting } : {}),
+      ...(options.named ? { multiTarget: true, unboundTestTargetRefs: new Set([targetRef]) } : {}),
       primitives, ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}),
     })
     const command = { operationId: 'synthetic-operation', rowKey: 'synthetic-row', confirmationId: 'synthetic-confirmation' }
-    const approve = () => approvals.approve({ ...command, ...(options.operatorId ? {
+    const approve = () => approvals.approve({ ...command, ...(options.named ? { targetRef } : {}), ...(options.operatorId ? {
       previewDigest: sha(['yida-preview-v1', context.tenantId, context.ownerId, operatorId, targetRef, command.operationId,
         command.rowKey, sha('plan'), sha('row'), 'synthetic-credential', 1]),
     } : {}) })
-    return { approve, statements, inserted, reauthorizations, resolved, trx: () => transactionTrx, inspect: () => approvals.inspect({ grantId: 'synthetic-grant' }) }
+    return { approve, admit: approvals.admit, statements, inserted, reauthorizations, resolved, trx: () => transactionTrx, inspect: () => approvals.inspect({ grantId: 'synthetic-grant' }) }
   }
   const codeOf = async (promise: Promise<unknown>) => {
     try { await promise } catch (error) { return (error as { code: string }).code }
     return 'NO_ERROR'
   }
+
+  it.each([false, true])('requires a fresh unbound projection for approval, live replay and admission (named target %s)', async named => {
+    const code = 'YIDA_SEND_APPROVAL_REFRESH_REQUIRED'
+    const legacy = service({ bound: false, named, legacy: true })
+    expect(await codeOf(legacy.approve())).toBe(code)
+    expect(legacy.inserted).toEqual([])
+    const current = service({ bound: false, named })
+    const { grantId } = await current.approve()
+    const grant = current.inserted[0]
+    const stored = JSON.parse(Buffer.from(String(grant.snapshot_encrypted).slice(4), 'base64').toString())
+    delete stored.selection.source.projectionVersion
+    const previous = { ...grant, snapshot_encrypted: 'enc:' + Buffer.from(JSON.stringify(stored)).toString('base64') }
+    const older = service({ bound: false, named, legacy: true, previous })
+    expect(await codeOf(older.approve())).toBe(code)
+    expect(await codeOf(older.admit({ grantId, submissionId: 'synthetic-submission' }))).toBe(code)
+    expect(older.inserted).toEqual([])
+    expect((await service({ bound: false, named, previous: grant }).approve()).reused).toBe(true)
+  })
 
   it('checks the operator on the source sheet but binds the managed operation and envelope to the fixed owner', async () => {
     const operatorId = 'synthetic-operator', fixedOwnerId = context.ownerId

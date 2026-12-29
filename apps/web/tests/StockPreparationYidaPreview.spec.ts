@@ -480,10 +480,28 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q<HTMLButtonElement>('run').disabled).toBe(false)
   })
 
+  it('keeps the first form’s required choice in the older single-row preview', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await mount(); await fillStep1()
+    await testOk(yidaFields.map((field, i) => i === 8 ? { ...field, required: true } : field))
+    await click('run'); await type('review', 'SYN-REVIEW')
+    fetchSpy.mockResolvedValueOnce(json(initialized({ send: true }), 201))
+    await click('save-submit')
+    expect(q('initialized')).toBeTruthy()
+    expect(q<HTMLInputElement>('map-required-8').disabled).toBe(true)
+    await click('map-remove-8')
+    expect(q('map-issues').textContent).toContain('优先级')
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+    await type('form-uuid', 'FORM-SYN-02')
+    expect(root?.querySelector('[data-code="YIDA_INITIALIZATION_REQUIRED_FIELD"]')).toBeNull()
+    await type('form-uuid', 'FORM-SYN-01')
+    expect(q('map-issues').textContent).toContain('优先级')
+  })
+
   it.each([
     ['YIDA_INITIALIZATION_IDENTITY_ALTERED', 400, '4', '材质', '单选'],
-    ['YIDA_INITIALIZATION_REQUIRED_FIELD', 409, '6', '父组件图号', '必填'],
-  ] as const)('explains %s using the local field after the status refresh', async (code, status, index, label, fix) => {
+    ['YIDA_INITIALIZATION_REQUIRED_FIELD', 409, '6', '重新读表', '必填'],
+  ] as const)('explains %s without using an index from another field directory', async (code, status, index, label, fix) => {
     await mount(); await fillStep1(); await testOk(); await click('map-remove-8')
     await click('run'); await type('review', 'SYN-REVIEW')
     const refusal = failure(code, status)
@@ -493,6 +511,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('error').textContent).toBe(code)
     expect(q('error-hint').textContent).toContain(label)
     expect(q('error-hint').textContent).toContain(fix)
+    expect(q('error-hint').textContent).not.toContain('父组件图号')
   })
 
   it('a successful read without mappable fields cannot fall back to manual field IDs', async () => {
