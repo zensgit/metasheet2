@@ -85,6 +85,8 @@ interface OutboxRow {
 export async function dispatchAttendanceResultEventOutboxV1(
   connection: AttendanceW4TransactionClientV1,
   options: AttendanceOutboxDispatchOptionsV1,
+  // The pool owner can track rollback confirmation. Only the owner releases the connection.
+  rollback: () => Promise<unknown> = () => connection.query('ROLLBACK', []),
 ): Promise<AttendanceOutboxDispatchResultV1> {
   if (typeof options?.emit !== 'function') {
     throw new AttendanceW4OutboxDispatchError('W4C2_OUTBOX_SINK_REQUIRED')
@@ -109,8 +111,8 @@ export async function dispatchAttendanceResultEventOutboxV1(
   // building a second one — see its own doc comment (w4c0-identity.ts) for the SAVEPOINT-probe
   // proof and refusal code (`W4C0_CONNECTION_NOT_IDLE`, never a raw SQLSTATE).
   await assertConnectionIsIdleV1(connection)
-  await connection.query('BEGIN', [])
   try {
+    await connection.query('BEGIN', [])
     // Claim due pending rows; SKIP LOCKED partitions the set between
     // concurrent dispatchers (no double-claim, no lock wait).
     const rows = (await connection.query(
@@ -162,7 +164,11 @@ export async function dispatchAttendanceResultEventOutboxV1(
     }
     await connection.query('COMMIT', [])
   } catch (error) {
-    await connection.query('ROLLBACK', []).catch(() => undefined)
+    try {
+      await rollback()
+    } catch {
+      // Preserve the dispatch error. The owner tracks any unconfirmed rollback.
+    }
     throw error
   }
 

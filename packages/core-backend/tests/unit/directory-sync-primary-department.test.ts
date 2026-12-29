@@ -1,9 +1,34 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { runPrimaryDepartmentBackfill } from '../../scripts/backfill-directory-primary-department'
+import { runDirectoryCorpScopePreflight } from '../../scripts/dingtalk-directory-corp-scope-preflight'
+import { failingPgTransaction } from '../utils/pg-rollback'
 import {
   isDirectoryPrimaryDepartmentFromOrderEnabled,
   parseDirectoryDepartmentOrderList,
   resolveDirectoryPrimaryDepartmentId,
 } from '../../src/directory/directory-sync'
+
+describe('directory maintenance transactions', () => {
+  it.each([false, true])('keeps the primary department update error (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    const pool = {
+      query: vi.fn().mockResolvedValue({ rows: [{
+        directory_account_id: 'account', directory_department_id: 'dept',
+        external_department_id: '10', is_primary: false, raw: { dept_id_list: ['10'] },
+      }] }),
+      connect: vi.fn().mockResolvedValue(tx.client),
+    }
+    await expect(runPrimaryDepartmentBackfill(pool, { dryRun: false })).rejects.toBe(tx.original)
+    tx.expectCleanup()
+  })
+
+  it.each([false, true])('keeps the directory preflight error (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    const pool = { connect: vi.fn().mockResolvedValue(tx.client) }
+    await expect(runDirectoryCorpScopePreflight(pool)).rejects.toBe(tx.original)
+    tx.expectCleanup()
+  })
+})
 
 /**
  * DT-HARDEN-07 — the primary department decides approval routing.

@@ -75,6 +75,15 @@ function createRoleBoundDatabase({
       }
       let client
       let finished = false
+      let discard = false
+      async function rollback() {
+        if (finished) return
+        // Never retry a timed-out explicit rollback in the outer catch.
+        finished = true
+        discard = true
+        await client.query('ROLLBACK')
+        discard = false
+      }
       try {
         client = await pool.connect()
         await client.query('BEGIN')
@@ -85,11 +94,7 @@ function createRoleBoundDatabase({
             await client.query('COMMIT')
             finished = true
           },
-          async rollback() {
-            if (finished) return
-            await client.query('ROLLBACK')
-            finished = true
-          },
+          rollback,
         })
         const result = await callback(trx)
         if (!finished) {
@@ -98,19 +103,14 @@ function createRoleBoundDatabase({
         }
         return result
       } catch (error) {
-        if (client && !finished) {
-          try {
-            await client.query('ROLLBACK')
-          } catch {
-            // best-effort rollback before the closed failure leaves this boundary
-          }
-        }
+        if (client && !finished) await rollback().catch(() => undefined)
         if (isTrustedSealedExportError(error)) {
           return Promise.reject(error)
         }
         failSealedExport('SEALED_EXPORT_INTERNAL_ERROR')
       } finally {
-        if (client) client.release()
+        if (discard) client.release(true)
+        else if (client) client.release()
       }
     },
   })

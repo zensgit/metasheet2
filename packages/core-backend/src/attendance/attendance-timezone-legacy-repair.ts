@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import {
   isAttendanceCalendarDateKeyV1, isAttendanceWallTimeHHMMV1,
   parseAttendanceInstantMsV1, resolveAttendanceLocalWallTimeV1,
@@ -66,7 +67,7 @@ export interface AttendanceLegacyRepairEvidenceV1 {
 export interface AttendanceLegacyRepairClientV1 {
   // DB/JSON boundary is validated below before use; PostgreSQL jsonb has no static row shape.
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, any>[] }>
-  release(): void
+  release(destroy?: boolean): void
 }
 export interface AttendanceLegacyRepairPoolV1 { connect(): Promise<AttendanceLegacyRepairClientV1> }
 export interface AttendanceLegacyRepairInputV1 {
@@ -193,6 +194,7 @@ async function runRepair(pool: AttendanceLegacyRepairPoolV1, input: AttendanceLe
   const result = { count: 1 as const, sourceSha256, planSha256, contextFingerprint: frame.fingerprint }
   let client: AttendanceLegacyRepairClientV1
   try { client = await pool.connect() } catch { fail('SOURCE_UNAVAILABLE') }
+  const cleanup = pgClientCleanup(client)
   try {
     await client.query(approval ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     // The reviewed to_jsonb(record) digest must be taken under the same UTC session setting.
@@ -258,10 +260,10 @@ async function runRepair(pool: AttendanceLegacyRepairPoolV1, input: AttendanceLe
     await client.query('COMMIT')
     return { ...result, code: approval ? 'ATTENDANCE_TIMEZONE_LEGACY_REPAIR_APPLIED' : 'ATTENDANCE_TIMEZONE_LEGACY_REPAIR_PREVIEW_READY' }
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined)
+    await cleanup.rollbackAfterError()
     if (error instanceof AttendanceLegacyRepairError) throw error
     fail('SOURCE_UNAVAILABLE')
-  } finally { client.release() }
+  } finally { cleanup.release() }
 }
 
 export function previewAttendanceTimezoneLegacyRepairV1(pool: AttendanceLegacyRepairPoolV1, input: AttendanceLegacyRepairInputV1) {
@@ -365,6 +367,7 @@ export async function inspectAttendanceTimezoneLegacyRepairV1(pool: AttendanceLe
   const started = Date.now()
   let client: AttendanceLegacyRepairClientV1
   try { client = await pool.connect() } catch { fail('SOURCE_UNAVAILABLE') }
+  const cleanup = pgClientCleanup(client)
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     await client.query("SET LOCAL TIME ZONE 'UTC'")
@@ -461,8 +464,8 @@ export async function inspectAttendanceTimezoneLegacyRepairV1(pool: AttendanceLe
         : review ? 'ATTENDANCE_TIMEZONE_LEGACY_REPAIR_PREFLIGHT_REVIEW_REQUIRED'
           : 'ATTENDANCE_TIMEZONE_LEGACY_REPAIR_PREFLIGHT_READY', scanComplete, counts }
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined)
+    await cleanup.rollbackAfterError()
     if (error instanceof AttendanceLegacyRepairError) throw error
     fail('SOURCE_UNAVAILABLE')
-  } finally { client.release() }
+  } finally { cleanup.release() }
 }

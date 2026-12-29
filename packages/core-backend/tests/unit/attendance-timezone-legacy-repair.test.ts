@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
-  applyAttendanceTimezoneLegacyRepairV1, attendanceLegacyRepairRecordFingerprintV1,
-  buildAttendanceLegacyRepairFrameV1, parseAttendanceLegacyRepairEvidenceV1,
+  applyAttendanceTimezoneLegacyRepairV1, AttendanceLegacyRepairError, attendanceLegacyRepairRecordFingerprintV1,
+  buildAttendanceLegacyRepairFrameV1, inspectAttendanceTimezoneLegacyRepairV1, parseAttendanceLegacyRepairEvidenceV1,
   previewAttendanceTimezoneLegacyRepairV1,
 } from '../../src/attendance/attendance-timezone-legacy-repair'
 import type { AttendanceLegacyRepairEvidenceV1 } from '../../src/attendance/attendance-timezone-legacy-repair'
@@ -62,6 +62,25 @@ function database(initialRecord = structuredClone(record)) {
 const input = (e = evidence()) => ({ source: JSON.stringify(e), actorId: 'admin', archiveSourceConfirmed: true as const })
 
 describe('reviewed ordinary legacy timezone repair', () => {
+  describe.each(['preview', 'preflight'])('%s connection cleanup', operation => {
+    it.each([false, true])('preserves the original error and releases once (rollback rejected: %s)', async rejected => {
+      const original = new AttendanceLegacyRepairError('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_ACTOR_FORBIDDEN')
+      const release = vi.fn()
+      const query = vi.fn(async (sql: string) => {
+        if (sql.includes('JOIN user_roles')) throw original
+        if (sql === 'ROLLBACK' && rejected) throw new Error('rollback timeout')
+        return { rows: [] }
+      })
+      const pool = { connect: async () => ({ query, release }) }
+      const result = operation === 'preview'
+        ? previewAttendanceTimezoneLegacyRepairV1(pool, input())
+        : inspectAttendanceTimezoneLegacyRepairV1(pool, { orgId, actorId: 'admin' })
+      await expect(result).rejects.toBe(original)
+      expect(query.mock.calls.filter(([sql]) => sql === 'ROLLBACK')).toHaveLength(1)
+      expect(release.mock.calls).toStrictEqual(rejected ? [[true]] : [[]])
+    })
+  })
+
   it('constructs frozen strict rule and unresolved identity without calculator credentials', () => {
     const frame = buildAttendanceLegacyRepairFrameV1(parseAttendanceLegacyRepairEvidenceV1(input().source))
     const { orgId: _orgId, ...canonicalRule } = evidence().rule

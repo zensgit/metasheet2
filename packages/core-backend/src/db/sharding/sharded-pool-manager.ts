@@ -8,6 +8,7 @@
 
 import type { PoolConfig, QueryResult, QueryResultRow } from 'pg'
 import { Pool } from 'pg'
+import { pgClientCleanup } from '../pg-client-cleanup'
 import { Logger } from '../../core/logger'
 import { coreMetrics } from '../../integration/metrics/metrics'
 import type { ShardInfo, ShardingStrategy, ShardKeyResult } from './types'
@@ -339,6 +340,7 @@ export class ShardedPoolManager {
   ): Promise<T> {
     const pool = this.getPoolForTenant(tenantId)
     const client = await pool.connect()
+    const cleanup = pgClientCleanup(client)
 
     try {
       await client.query('BEGIN')
@@ -347,13 +349,13 @@ export class ShardedPoolManager {
       return result
     } catch (error) {
       try {
-        await client.query('ROLLBACK')
+        await cleanup.rollback()
       } catch (rollbackErr) {
         this.logger.error('ROLLBACK failed', rollbackErr as Error)
       }
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
   }
 

@@ -8,11 +8,11 @@
 import type { Injector } from '@wendellhu/redi'
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import type { PoolClient } from 'pg'
 import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
 import { pool, query, transaction } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { readOnlyAuthorizationJwtAuth } from '../auth/jwt-middleware'
 import { assertInboxAccess, readInboxDecision } from '../services/approval-inbox-decision'
 import { parseInboxDecision } from '../services/inbox-decision-input'
@@ -1212,33 +1212,6 @@ function handleApprovalsError(
 
   logger.error(fallbackMessage, error instanceof Error ? error : undefined)
   res.status(500).json(approvalErrorResponse(fallbackCode, fallbackMessage))
-}
-
-// These routes can roll back and release before entering a separate settlement transaction.
-// As in ConnectionPool.transaction, only a confirmed rollback permits normal reuse.
-function approvalClientCleanup(client: PoolClient) {
-  let state: 'borrowed' | 'rolledBack' | 'discard' | 'released' = 'borrowed'
-
-  async function rollback() {
-    if (state !== 'borrowed') return
-    // A timed-out ROLLBACK may never have left pg's queue. Never retry it in the outer catch.
-    state = 'discard'
-    await client.query('ROLLBACK')
-    state = 'rolledBack'
-  }
-
-  return {
-    rollback,
-    // Keep the original error when rollback itself fails.
-    rollbackAfterError: () => rollback().catch(() => undefined),
-    release() {
-      if (state === 'released') return
-      const discard = state === 'discard'
-      state = 'released'
-      if (discard) client.release(true)
-      else client.release()
-    },
-  }
 }
 
 async function listDirectApprovalAssigneeIds(instanceId: string): Promise<string[]> {
@@ -3831,7 +3804,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // then answers 500 before anything is written, never after the remind has committed.
       const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
-      const cleanup = approvalClientCleanup(client)
+      const cleanup = pgClientCleanup(client)
       try {
         await client.query('BEGIN')
 
@@ -4565,7 +4538,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // while this one holds the instance row lock; a failed read lands in the outer catch (500).
       const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
-      const cleanup = approvalClientCleanup(client)
+      const cleanup = pgClientCleanup(client)
       try {
         await client.query('BEGIN')
 
@@ -4888,7 +4861,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // while this one holds the instance row lock; a failed read lands in the outer catch (500).
       const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
-      const cleanup = approvalClientCleanup(client)
+      const cleanup = pgClientCleanup(client)
       try {
         await client.query('BEGIN')
 

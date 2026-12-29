@@ -54,6 +54,7 @@ import type {
 } from './types/plugin'
 import type { User } from './auth/AuthService'
 import { poolManager } from './integration/db/connection-pool'
+import { pgClientCleanup } from './db/pg-client-cleanup'
 import { reconcileOrphanedBulkJobs } from './services/ai-bulk-job-service'
 import type { AiUsageQueryFn } from './services/ai-usage-ledger'
 // 列映射副驾 (schema-mapping copilot): the ONE governed AI boundary. Injected into
@@ -3735,13 +3736,17 @@ export class MetaSheetServer {
                   batchLimit?: number
                 }) => {
                   const client = await poolManager.get().getInternalPool().connect()
+                  const cleanup = pgClientCleanup({
+                    query: sql => client.query(sql, []),
+                    release: client.release.bind(client),
+                  })
                   try {
                     return await dispatchAttendanceResultEventOutboxV1(client, {
                       emit: options.emit,
                       batchLimit: options.batchLimit,
-                    })
+                    }, cleanup.rollback)
                   } finally {
-                    client.release()
+                    cleanup.release()
                   }
                 },
                 // W4C-2 P1-1 fix (#4612 verdict second gate round; amendment section 1.7 "No

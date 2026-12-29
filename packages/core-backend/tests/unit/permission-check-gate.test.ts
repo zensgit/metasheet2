@@ -1,5 +1,44 @@
-import { describe, expect, it } from 'vitest'
-import { isReadOnlyAuthorizationRequest, isReadOnlyPermissionCheckRequest } from '../../src/auth/jwt-middleware'
+import type { Request, Response } from 'express'
+import { describe, expect, it, vi } from 'vitest'
+import { isReadOnlyAuthorizationRequest, isReadOnlyPermissionCheckRequest, readOnlyAuthorizationJwtAuth } from '../../src/auth/jwt-middleware'
+import { businessCheck } from '../../src/rbac/business-check'
+import { ResourceCheckUnavailable } from '../../src/multitable/context-check'
+import { failingPgTransaction } from '../utils/pg-rollback'
+
+const pool = vi.hoisted(() => ({ connect: vi.fn() }))
+vi.mock('../../src/db/pg', () => ({ pool }))
+vi.mock('../../src/auth/AuthService', () => ({ authService: { verifyToken: async () => ({ id: 'actor' }) } }))
+
+describe('read-only permission-check transaction cleanup', () => {
+  it.each([false, true])('keeps the authentication error response (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    pool.connect.mockResolvedValueOnce(tx.client)
+    const req = { headers: { authorization: 'Bearer test' } } as Request
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Response
+    const next = vi.fn()
+    await readOnlyAuthorizationJwtAuth(req, res, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json).toHaveBeenCalledWith({
+      ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' },
+    })
+    tx.expectCleanup()
+  })
+
+  it.each([false, true])('keeps the unknown resource decision (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails, new ResourceCheckUnavailable())
+    pool.connect.mockResolvedValueOnce(tx.client)
+    const req = {
+      headers: { authorization: 'Bearer test' }, user: { id: 'actor' },
+      body: { subject: { kind: 'self' }, policyId: 'test' },
+    } as Request
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Response
+    await businessCheck(req, res)
+    expect(res.status).not.toHaveBeenCalled()
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ policyId: 'test', result: 'unknown' }))
+    tx.expectCleanup()
+  })
+})
 
 describe('read-only permission-check global gate selection', () => {
   it('matches only the registered POST route', () => {
