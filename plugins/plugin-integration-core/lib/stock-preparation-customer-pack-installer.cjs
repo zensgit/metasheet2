@@ -254,6 +254,20 @@ function classifyExistingField(field, property) {
   return { state: 'NEEDS_STAMP', conflicts: [] }
 }
 
+// An interrupted install leaves the original INSERT stamp. A field-manager save stores even a
+// deliberate clear as options: [] and preserves the provenance from buildOptionPropertyPatch.
+function isPendingSelect(existing, inserted) {
+  if (!existing || existing.type !== 'select') return false
+  const property = existing.property
+  if (!isPlainObject(property) || 'options' in property) return false
+  const stamp = property.stockPreparation
+  if (!isPlainObject(stamp) || 'optionSync' in stamp || 'customerPack' in stamp) return false
+  // A retry can use a newer catalog while the original pack's INSERT stamp stays in place.
+  return Object.entries(inserted).every(([key, value]) => key === 'packVersion'
+    ? Number.isInteger(stamp.packVersion) && stamp.packVersion > 0 && stamp.packVersion <= value
+    : stamp[key] === value)
+}
+
 /**
  * The READ-ONLY half of the pre-scan (rule 4): read the live property of every pack column that
  * already exists and sort the pack's ids into the four buckets. It NEVER throws on a conflict — it
@@ -316,7 +330,7 @@ async function scanExistingExtensionFields({ provisioning, projectId, pack }) {
 /**
  * VALIDATE-ALL-THEN-WRITE pre-scan (rule 4). Runs before the first mutation of
  * the install and reads the live property of every pack column that already
- * exists. Returns the two work lists; throws on the first conflicting set, so a
+ * exists. Returns the work lists; throws on the first conflicting set, so a
  * pack that disagrees with the live sheet never lands half of itself.
  */
 async function classifyExistingExtensionFields({ provisioning, projectId, pack }) {
@@ -335,7 +349,7 @@ async function classifyExistingExtensionFields({ provisioning, projectId, pack }
       },
     )
   }
-  return { needsStamp: scan.needsStamp, alreadyStamped: scan.alreadyStamped }
+  return scan
 }
 
 async function stampExistingExtensionFields({ provisioning, projectId, pack, fieldIds }) {
@@ -385,12 +399,15 @@ function resolveOptionSource(fieldId) {
 // The kernel routes field -> set by `field.optionSource.key`. Routing on the
 // FIELD ID (never on the canonical source key) keeps two pack sets from ever
 // colliding on one key, while the canonical source still reaches the patch body.
-function buildOptionSyncInputs(pack) {
+function buildOptionSyncInputs(pack, pending) {
   const optionFields = []
   const optionSets = {}
   const canonicalSourceByFieldId = new Map()
   for (const set of pack.optionSets) {
-    optionFields.push({ id: set.fieldId, optionSource: { type: 'config_info', key: set.fieldId } })
+    if (pending && !pending.has(set.fieldId)) continue
+    const field = { id: set.fieldId, optionSource: { type: 'config_info', key: set.fieldId } }
+    if (pending && pending.get(set.fieldId)) field.expectedSelectProperty = pending.get(set.fieldId)
+    optionFields.push(field)
     optionSets[set.fieldId] = { options: set.options, actionBindings: set.actionBindings }
     canonicalSourceByFieldId.set(set.fieldId, resolveOptionSource(set.fieldId))
   }
@@ -489,9 +506,53 @@ async function ensureExtensionFields({ provisioning, projectId, pack }) {
   }
 }
 
-async function syncPackOptionSets({ provisioning, projectId, pack }) {
-  if (pack.optionSets.length === 0) return []
-  const { optionFields, optionSets, canonicalSourceByFieldId } = buildOptionSyncInputs(pack)
+// Check both template and extension selects, including a replay with a current ledger row.
+// The host compares the same property again under its field lock before initializing it.
+async function pendingPackOptionFields({ provisioning, projectId, pack, optionMode }) {
+  const pending = new Map()
+  const fieldIds = []
+  for (const { fieldId } of pack.optionSets) {
+    if (resolveOptionSource(fieldId).type === 'contract') {
+      // Contract sets are server-managed. Only the initial install replaces them.
+      if (optionMode === 'initialize') pending.set(fieldId, null)
+    } else fieldIds.push(fieldId)
+  }
+  if (!fieldIds.length) return pending
+  const objectId = pack.targetObjectId
+  let content
+  try {
+    content = await provisioning.readObjectFieldsContent({ projectId, objectId, fieldIds })
+  } catch {
+    // The batch read is optional here. Try the host's individual field read below.
+    content = null
+  }
+  for (const fieldId of fieldIds) {
+    let existing = content && content[fieldId]
+    if ((!existing || !isPlainObject(existing.property)) && typeof provisioning.getObjectField === 'function') {
+      try {
+        existing = await provisioning.getObjectField({ projectId, objectId, fieldId })
+      } catch {
+        existing = null
+      }
+    }
+    if (!existing || existing.type !== 'select' || !isPlainObject(existing.property)) {
+      throw new StockPreparationCustomerPackInstallError(
+        503, 'CUSTOMER_PACK_OPTION_READ_FAILED', 'could not verify the select field; retry the installation',
+        { objectId, packId: pack.packId, field: fieldId },
+      )
+    }
+    const template = STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.find((entry) => entry.id === fieldId)
+    const inserted = template
+      ? { ownership: template.ownership, preserveOnRefresh: template.preserveOnRefresh }
+      : buildExtensionFieldProperty(pack.extensionFields.find((field) => field.id === fieldId), pack).stockPreparation
+    if (isPendingSelect(existing, inserted)) pending.set(fieldId, existing.property)
+  }
+  return pending
+}
+
+async function syncPackOptionSets({ provisioning, projectId, pack, pending }) {
+  const { optionFields, optionSets, canonicalSourceByFieldId } = buildOptionSyncInputs(pack, pending)
+  if (optionFields.length === 0) return []
   const { synced } = await syncFieldOptions({
     provisioning,
     projectId,
@@ -1520,6 +1581,8 @@ async function planCustomerPackInstall({
  *   workspaceId      — ledger scope; required ONLY when a store is supplied (a ledger row that
  *                      cannot be scoped to a tenant is not a row worth writing).
  *   mode             — 'install' (default) | 'reinstall'; recorded as last-attempted-mode audit.
+ *   optionMode       — project sheets initialize untouched selects on first install or repair.
+ *                      Upgrades and direct installs replace.
  *
  * Returns a values-free summary: schema ids and counts, never option values.
  */
@@ -1532,6 +1595,7 @@ async function installCustomerPack({
   tenantId,
   workspaceId,
   mode,
+  optionMode = 'replace',
   // The narrow host port that writes the platform's own `field_permissions`. OPTIONAL:
   // a pack that declares no fieldWritePolicies never touches it, which is why an older
   // host (or any caller that does not pass it) installs exactly as it does today.
@@ -1603,10 +1667,14 @@ async function installCustomerPack({
   })
   const alreadyStampedFields = alreadyStamped.filter((fieldId) => skippedSet.has(fieldId))
 
+  const pending = optionMode === 'replace' ? undefined : await pendingPackOptionFields({
+    provisioning: api, projectId: resolvedProjectId, pack: normalized, optionMode,
+  })
   const syncedOptionFields = await syncPackOptionSets({
     provisioning: api,
     projectId: resolvedProjectId,
     pack: normalized,
+    pending,
   })
   const ensuredViews = await ensureRoleViews({
     provisioning: api,
@@ -1895,6 +1963,7 @@ module.exports = {
   REQUIRED_PROVISIONING_METHODS,
   StockPreparationCustomerPackInstallError,
   installCustomerPack,
+  pendingPackOptionFields,
   planCustomerPackInstall,
   preflightCustomerPackInstallCapabilities,
   __internals: {

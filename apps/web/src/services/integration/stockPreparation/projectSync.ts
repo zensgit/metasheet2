@@ -187,6 +187,7 @@ export type StockPreparationProjectSyncReason =
   | 'WRITE_HELD_NO_PAGE'
   | 'WRITE_NO_PLAN'
   | 'WRITE_PARTIAL'
+  | 'WRITE_ROWS_UNCONFIRMED'
   | 'WRITE_FAILED'
   // Batch-refresh phase 0 step 1 — the write was refused or stopped by the project write lock. Each has
   // its own next step, and none of them may read 「数据没有变化,再点一次」 when that is not what happened:
@@ -1085,6 +1086,7 @@ const STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS: readonly StockPreparationProject
  */
 const STOCK_PREP_WRITE_UNKNOWN_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
   'WRITE_ANSWER_LOST',
+  'WRITE_ROWS_UNCONFIRMED',
   'WRITE_PROJECT_LOCKED',
   'WRITE_LOCK_BUSY',
 ])
@@ -2128,10 +2130,13 @@ export async function runStockPreparationProjectSync(
       record(result(3, 'apply', 'ok', 'WRITE_SUCCEEDED_COUNTS_UNAVAILABLE', detail))
       writeOk = true
     } else if (applyStatus === 'partial') {
-      // Some rows landed and some did not. It IS an import, and it is also unfinished work.
+      // Some writes were confirmed. Other rows still need checking.
       record(result(3, 'apply', 'skip', 'WRITE_PARTIAL', detail))
       writeOk = true
       writePartial = true
+    } else if (applyStatus === 'failed') {
+      // A row can commit before the writer receives an error.
+      record(result(3, 'apply', 'fail', 'WRITE_ROWS_UNCONFIRMED', detail))
     } else {
       // An answer without a status this page knows does not say whether rows were written.
       record(result(3, 'apply', 'fail', applyStatus === STOCK_PREPARATION_UNKNOWN_TOKEN ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED', detail))

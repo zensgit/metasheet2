@@ -2321,6 +2321,18 @@ export function stockPrepAccountRefusalPlain(code: string | null | undefined): S
  * Every other code reads exactly as `stockPrepErrorPlain`.
  */
 export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  LARGE_BOM_APPLY_ALL_FAILED: Object.freeze({
+    zh: '拉取失败，未能确认写入结果。',
+    en: 'Pull failed. The write result could not be confirmed.',
+    zhNext: '请先核对备料表。',
+    enNext: 'Check the stock-preparation sheet first.',
+  }),
+  LARGE_BOM_APPLY_COUNTS_UNREADABLE: Object.freeze({
+    zh: '写入行数有误，无法确认结果。',
+    en: 'Missing or invalid counts. The write result is unclear.',
+    zhNext: '请刷新页面，核对备料表后再决定是否重新拉取。',
+    enNext: 'Refresh and check the sheet before pulling again.',
+  }),
   LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED: Object.freeze({
     zh: '备料表中有之前拉取留下的重复行，行内已填写备料信息。本批没有写入任何数据。',
     en: 'A duplicate row from an earlier pull still has entries in the stock preparation sheet. Nothing was written.',
@@ -2836,7 +2848,7 @@ export const STOCK_PREP_RECOVERY_KIND_PLAIN: Record<string, StockPrepPlainText> 
 export const STOCK_PREP_EXECUTION_STATUS_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
   running: Object.freeze({ zh: '写入中', en: 'Writing' }),
   succeeded: Object.freeze({ zh: '已完成', en: 'Succeeded' }),
-  partial: Object.freeze({ zh: '只写了一部分', en: 'Partly written' }),
+  partial: Object.freeze({ zh: '部分行已确认写入', en: 'Some writes confirmed' }),
   failed: Object.freeze({ zh: '失败', en: 'Failed' }),
   aborted: Object.freeze({ zh: '中途停止', en: 'Stopped part-way' }),
   verified_closed: Object.freeze({ zh: '已核对结束', en: 'Checked and closed' }),
@@ -4237,11 +4249,12 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'Run the plan again. No data was written this time.',
   }),
   WRITE_PARTIAL: Object.freeze({
-    zh: '写进去一部分,还有一部分没写成',
-    en: 'Some rows landed and some did not',
-    zhNext: '已经写进去的不会重复写。再同步一次会把剩下的补上。',
-    enNext: 'What landed will not be written twice. Sync again to pick up the rest.',
+    zh: '部分行已确认写入，其余待核对。',
+    en: 'Some writes were confirmed. Check the remaining rows.',
+    zhNext: '请先核对备料表，再决定是否重新同步。',
+    enNext: 'Check the stock-preparation sheet before deciding whether to sync again.',
   }),
+  WRITE_ROWS_UNCONFIRMED: STOCK_PREP_LARGE_BOM_ERROR_PLAIN.LARGE_BOM_APPLY_ALL_FAILED,
   WRITE_REDUCTION_REVIEW_REQUIRED: Object.freeze({
     zh: '未完成数量尚未核实，暂不能减量。本次拉取未写入，原数量保留。',
     en: 'The unfinished quantity is unverified, so the reduction is on hold. This pull wrote nothing and quantities are unchanged.',
@@ -4626,10 +4639,10 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
    * BATCH_ARCHIVE_NOT_ATTEMPTED, whose sentence says nothing was written.
    */
   BATCH_ARCHIVE_WRITE_INCOMPLETE: Object.freeze({
-    zh: '有的行没写进去,所以这次没有存档',
-    en: 'Some rows could not be written, so this sync was not kept as a batch',
-    zhNext: '存档会把这次读到的整份数据存成一个批次,而表里现在只有其中一部分,存下来会和表对不上。先按第③步的提示把没写进去的行处理好,再同步一次:全部写进去以后,存档会照常留下。',
-    enNext: 'The archive keeps everything this sync read as one batch, and the sheet holds only part of it, so the batch would not match the sheet. Deal with the rows step 3 could not write, then sync again: once everything is written, the archive is kept as usual.',
+    zh: '无法确认是否全部写入，这次没有存档。',
+    en: 'The full write could not be confirmed, so this sync was not archived.',
+    zhNext: '请按第③步的提示核对备料表，再同步一次。',
+    enNext: 'Check the sheet as step 3 says, then sync again.',
   }),
   BATCH_ARCHIVE_WRITE_UNCONFIRMED: Object.freeze({
     zh: '还不知道写入有没有完成,所以这次没有存档',
@@ -4661,6 +4674,7 @@ export const STOCK_PREP_PROTECTED_SPEC_REOPENED: StockPrepPlainEntry = Object.fr
 
 /** Headlines that depend on how the write step ended, where the verdict's own sentence would not be true. */
 const STOCK_PREP_SYNC_WRITE_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  WRITE_ROWS_UNCONFIRMED: STOCK_PREP_SYNC_REASON_PLAIN.WRITE_ROWS_UNCONFIRMED,
   WRITE_KEPT_DUPLICATES_DECLINED: Object.freeze({
     zh: '这次没有写入:您看过「几条都留着」的说明后选择了先不写,表里什么都没有改动。',
     en: 'Nothing was written: you read the “keep them all” note and chose not to, and nothing in the table changed.',
@@ -4710,12 +4724,7 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
    * 「这次没有导入成功,数据没有变化」 — which was simply false, and false in the direction that costs
    * an operator the most: they go looking for data they are told is not there.
    */
-  partial: Object.freeze({
-    zh: '写入了一部分 —— 已经写进去的行现在就在多维表里,还有几行没有写成。',
-    en: 'Partly written — the rows that landed are in the multitable now, and some did not write.',
-    zhNext: '已经写进去的不会重复写。再点一次同步会把剩下的补上;还是补不上的话,下面每一步都写了卡在哪里。',
-    enNext: 'What landed will not be written twice. Sync again to pick up the rest; if it still does not, each step below says where it stopped.',
-  }),
+  partial: STOCK_PREP_SYNC_REASON_PLAIN.WRITE_PARTIAL,
   held: Object.freeze({
     zh: '还差一步:有几行需要您先拿个主意,定完再同步一次就写进去了。',
     en: 'One step to go: a few rows need your decision. Decide them, sync again, and it writes.',

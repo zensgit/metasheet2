@@ -428,6 +428,34 @@ describe('multitable provisioning helper', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
 
+  it('select initialization checks the locked property and preserves a later edit or explicit clear', async () => {
+    const { query, fields } = createQuery()
+    const projectId = 'tenant_7:synthetic'
+    const objectId = 'catalog'
+    const fieldId = 'kind'
+    const expectedSelectProperty = { stockPreparation: { required: false, key: false } }
+    await ensureObject({
+      query, projectId,
+      descriptor: {
+        id: objectId, name: 'Catalog',
+        fields: [{ id: fieldId, name: 'Kind', type: 'select', property: expectedSelectProperty }],
+      },
+    })
+    const propertyPatch = { options: [{ value: 'default' }] }
+    const initialize = () => patchObjectFieldProperty({
+      query, projectId, objectId, fieldId, propertyPatch, expectedSelectProperty,
+    })
+    const field = fields[0]!
+    for (const options of [[{ value: 'custom' }], []]) {
+      field.property = { ...expectedSelectProperty, options }
+      expect((await initialize()).propertyPatchSkipped).toBe(true)
+      expect(field.property).toEqual({ ...expectedSelectProperty, options })
+    }
+    field.property = { stockPreparation: { key: false, required: false } }
+    await initialize()
+    expect(field.property).toEqual({ ...expectedSelectProperty, ...propertyPatch })
+  })
+
   it('FOS-2b-pre: getObjectField reads current field property (incl. options) read-only; null when absent', async () => {
     const { query, fields } = createQuery()
 

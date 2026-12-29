@@ -1184,7 +1184,7 @@ describe('StockPreparationProjectSyncPanel', () => {
   })
 
   // ---- P-06: the partial-write headline tells the truth ------------------------------------
-  it('P-06: a partial write says rows landed, counts what did not, and KEEPS the sheet link', async () => {
+  it('P-06: a partial write counts the rows to check and keeps the sheet link', async () => {
     const double = api({
       apply: vi.fn().mockResolvedValue({
         status: 'partial',
@@ -1198,18 +1198,37 @@ describe('StockPreparationProjectSyncPanel', () => {
     // THE VERDICT AND THE HEADLINE, both pinned. Asserting only the step reason is what let the false
     // headline ship: the step said WRITE_PARTIAL while the sentence above it said nothing changed.
     expect(verdict.getAttribute('data-verdict')).toBe('partial')
-    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent?.trim()).toBe('有些行没有写进去')
-    expect(verdict.textContent).toContain('写入了一部分')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent?.trim()).toBe('写入结果待核对')
+    expect(verdict.textContent).toContain('部分行已确认写入')
     expect(verdict.textContent).not.toContain('数据没有变化')
     expect(verdict.textContent).not.toContain('没有导入成功')
 
-    // ...and HOW MANY are missing, which is what makes it actionable.
     const count = root.querySelector('[data-testid="stock-prep-project-sync-verdict-count"]') as HTMLElement
     expect(count).not.toBeNull()
-    expect(count.textContent).toContain('1')
+    expect(count.textContent).toContain('1 行写入结果待核对')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('已确认新增 2\u00a0行')
+    expect(root.textContent).not.toMatch(/没写进去|没写成|没有写成/)
 
     // The rows ARE in the sheet, so the way to look at them must be on screen.
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-multitable"]')).not.toBeNull()
+  })
+
+  it('asks for a sheet check when the writer reported only failed rows', async () => {
+    const double = api({
+      apply: vi.fn().mockResolvedValue({
+        status: 'failed',
+        apply: { counts: { created: 0, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 2 } },
+      }),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')
+    expect(verdict?.textContent).toContain('未能确认写入结果')
+    expect(verdict?.textContent).toContain('请先核对备料表')
+    expect(verdict?.textContent).toContain('失败 1')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('已确认新增 0\u00a0行')
+    expect(root.textContent).not.toMatch(/数据没有变化|这次没有写入数据/)
+    expect(double.archive).not.toHaveBeenCalled()
   })
 
   it('P-06: a genuinely blocked run keeps the "nothing changed" headline and hides the sheet link', async () => {

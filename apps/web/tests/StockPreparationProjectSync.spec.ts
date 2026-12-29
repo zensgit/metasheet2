@@ -1447,7 +1447,7 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     ['a refusal page (4xx)', 403, '<html></html>', 'WRITE_FAILED'],
     ['this server\'s own failure', 500, '{"ok":false,"error":{"code":"SOME_FAILURE"}}', 'WRITE_FAILED'],
     ['this server\'s own failure without a code', 500, '{"ok":false}', 'WRITE_FAILED'],
-    ['a write that failed', 200, '{"ok":true,"data":{"status":"failed"}}', 'WRITE_FAILED'],
+    ['a write with no confirmed rows', 200, '{"ok":true,"data":{"status":"failed"}}', 'WRITE_ROWS_UNCONFIRMED'],
   ])('through the response parser: %s', async (_name, status, body, reason) => {
     wireFetch.mockReset()
     wireFetch.mockResolvedValue(new Response(body, { status }))
