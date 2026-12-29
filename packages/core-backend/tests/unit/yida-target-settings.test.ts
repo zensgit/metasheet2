@@ -85,12 +85,13 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
   }
   const verifyTargetConnection = vi.fn(async () => ({ connectionVersion: 1, credentialGeneration: generation }))
   const hasVerifiedFormRead = vi.fn(() => true)
+  const resolveSavedConnection = vi.fn(async () => ({ connectionId, appType: target.appType, version: 1,
+    material: { appKey: 'synthetic', appSecret: 'synthetic', systemToken: 'synthetic', userId: 'synthetic' } }))
   const recorded = vi.fn(query)
   const reauthorizeSourceBinding = vi.fn(async () => Object.freeze({ authorized: true }))
   const settings = createYidaTargetSettings({
     enabled: () => true, database: { transaction: work => work({ query: recorded }) }, verifyTargetConnection, hasVerifiedFormRead,
-    resolveSavedConnection: async () => ({ connectionId, appType: target.appType, version: 1,
-      material: { appKey: 'synthetic', appSecret: 'synthetic', systemToken: 'synthetic', userId: 'synthetic' } }),
+    resolveSavedConnection,
     security: { decrypt: async value => value.slice(4) },
     reauthorizeSourceBinding,
   })
@@ -138,7 +139,7 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
     })
     return { status, result, reason: headers['x-yida-setting-reason'] }
   }
-  return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead, recorded, sheet, reauthorizeSourceBinding, acknowledge,
+  return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead, resolveSavedConnection, recorded, sheet, reauthorizeSourceBinding, acknowledge,
     changeStatus(status: string) { data.column = status; recordVersion++ },
     changeCredentials() { generation++ },
     save: (input: unknown) => execute({ kind: 'save', ...scope, expectedVersion: 0, enabled: true, definition: input }) }
@@ -159,7 +160,7 @@ describe('YiDa target settings v2 choice catalogue', () => {
       await f.execute({ kind: 'draft', ...scope, version: 1, recordId: 'record' })
       expect(await f.execute({ kind: 'history', ...scope, version: 1, recordIds: ['record'] }))
         .toMatchObject({ items: [{ ledgerId: 'synthetic-ledger', status: 'prepared' }] })
-      expect(f.verifyTargetConnection).toHaveBeenCalledWith(operator, expect.anything(), expect.anything())
+      expect(f.verifyTargetConnection).not.toHaveBeenCalled()
       expect(f.hasVerifiedFormRead).toHaveBeenCalledWith(operator, expect.anything())
       expect(f.reauthorizeSourceBinding).toHaveBeenCalledWith(expect.anything(), operator, expect.objectContaining({ recordId: 'record' }))
       for (const fn of [fields, records]) {
@@ -214,7 +215,7 @@ describe('YiDa target settings v2 choice catalogue', () => {
     const input = definition(control, extra)
     const saved = await f.save(input)
     expect(saved).toEqual({ ...scope, ...input, version: 1, enabled: true })
-    expect(f.verifyTargetConnection).toHaveBeenCalledWith(actor, { targetRef: scope.targetRef, connectionId, config: input.config }, expect.anything())
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
     expect(f.hasVerifiedFormRead).toHaveBeenCalledWith(actor, expect.objectContaining({ draft: { config: input.config } }))
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [saved] })
     expect(await f.execute({ kind: 'state', ...scope, expectedVersion: 1, enabled: false })).toMatchObject({ config: input.config, version: 2, enabled: false })
@@ -231,27 +232,24 @@ describe('YiDa target settings v2 choice catalogue', () => {
     expect(await fixture().save(input)).toMatchObject({ config: input.config })
   })
 
-  it('rejects an expired form read and a changed connection version without storing the rule', async () => {
+  it('rejects an expired form read but allows target material drift without storing it as a conflict', async () => {
     const f = fixture()
     const input = definition('checkbox', { selection: mapped })
     f.hasVerifiedFormRead.mockReturnValueOnce(false)
     await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_FORM_READ_REQUIRED' })
-    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2, credentialGeneration: 1 })
-    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
-    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+    f.changeCredentials()
+    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONFLICT'))
+    await expect(f.save(input)).resolves.toEqual({ ...scope, ...input, version: 1, enabled: true })
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
   })
 
-  it('rechecks the verified generation on save, even when the saved connection version stays the same', async () => {
+  it('does not require a fresh target generation when the saved connection remains available', async () => {
     const f = fixture(), input = definition('select')
-    f.verifyTargetConnection.mockImplementationOnce(async () => {
-      f.changeCredentials()
-      return { connectionVersion: 1, credentialGeneration: 1 }
-    })
-    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
-    expect(f.hasVerifiedFormRead).not.toHaveBeenCalled()
-    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
-    // A successful verification at generation two works and stores the same definition.
+    f.changeCredentials()
+    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONFLICT'))
     expect(await f.save(input)).toEqual({ ...scope, ...input, version: 1, enabled: true })
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
+    expect(f.hasVerifiedFormRead).toHaveBeenCalled()
   })
 
   it('names the actionable causes of a refused save in a header, behind the unchanged generic conflict', async () => {
@@ -259,21 +257,13 @@ describe('YiDa target settings v2 choice catalogue', () => {
     const input = definition('select')
     const body = (expectedVersion: number) => ({ ...scope, ...input, expectedVersion, enabled: true, confirmRequired: true })
     const conflict = (reason?: string) => ({ status: 409, result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONFLICT' } }, reason })
-    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONFLICT'))
-    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_TARGET_MISMATCH'))
-    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2, credentialGeneration: 1 })
-    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_CONNECTION_CHANGED'))
-    // Nothing stored for a version the page claims to have edited: no more precise cause to give.
-    expect(await f.post('save', body(3))).toEqual(conflict())
-    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
-
     expect(await f.post('save', body(0))).toMatchObject({ status: 200, reason: undefined })
     expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_EXISTS'))
     expect(await f.post('save', body(2))).toEqual(conflict('YIDA_SETTING_CHANGED'))
     expect(await f.post('state', { ...scope, expectedVersion: 2, enabled: false })).toEqual(conflict('YIDA_SETTING_CHANGED'))
     expect(await f.post('draft', { ...scope, version: 2, recordId: 'record' })).toEqual(conflict())
-    // Another failure of the same check keeps its own code and says nothing more.
-    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONNECTION_REVOKED'))
+    // A revoked saved connection remains a local save failure, while target registration drift does not.
+    f.resolveSavedConnection.mockResolvedValueOnce(null)
     expect(await f.post('save', body(1))).toEqual({ status: 409, reason: undefined,
       result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONNECTION_REVOKED' } } })
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toMatchObject({ settings: [{ version: 1 }] })

@@ -86,7 +86,6 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   let multi = false, readable = true, sheetLive = true
   let controls = components, loseReceipt = false, reviewExport = true, ownerSend = true
   let observeSourceLocks: (() => Promise<void>) | undefined
-  let afterTargetVerification: (() => Promise<void>) | undefined
   let beforeReviewLock: (() => Promise<void>) | undefined
   let hiddenAtReview: string | undefined
   const sheetId = 'synthetic-sheet'
@@ -231,11 +230,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     app.use(PREFIX, createIntegrationYidaOwnerRouter(send, initRuntime, probeRuntime, sheet, undefined, savedRuntime, undefined,
       createYidaTargetSettings({ database, security, reauthorizeSourceBinding, enabled: () => multi, resolveSavedConnection: shared.resolveSavedConnection,
-        async verifyTargetConnection(actor, input, options) {
-          const verified = await initRuntime.verifyTargetConnection(actor, input, options)
-          await afterTargetVerification?.()
-          return verified
-        },
+        verifyTargetConnection: (actor, input, options) => initRuntime.verifyTargetConnection(actor, input, options),
         hasVerifiedFormRead: (actor, input) => probeRuntime.hasVerifiedFormRead(actor, input, true) })))
     server = createServer(app)
     await new Promise<void>(resolve => server!.listen({ port: 0, host: '127.0.0.1' }, () => resolve()))
@@ -357,7 +352,6 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   }, 30000)
   afterEach(async () => {
     observeSourceLocks = undefined
-    afterTargetVerification = undefined
     beforeReviewLock = undefined
     hiddenAtReview = undefined
     for (const stop of stops.splice(0)) await stop()
@@ -764,18 +758,17 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     } finally { clock.mockRestore() }
   })
 
-  it('refuses a settings write when only the selected target changes credentials after verification commits', async () => {
+  it('persists a settings write when only the selected target credentials have changed', async () => {
     const { targetRef, save, post, list } = await managedTarget()
-    // The saved connection and field read remain valid. Commit a real change in the gap between transactions.
-    afterTargetVerification = () => changeCredentials(2)
+    // The saved connection and field read remain valid even though the registered target has rotated.
+    await changeCredentials(2)
     const response = await post('save', save)
-    denied(response, 409, 'YIDA_INITIALIZATION_CONFLICT')
-    expect(response.headers['x-yida-setting-reason']).toBe('YIDA_SETTING_CONNECTION_CHANGED')
+    expect(data(response, 200)).toEqual({ ...save, version: 1 })
     const [first, second] = data(await http('GET', '/targets'), 200).targets as Row[]
     expect(first).not.toHaveProperty('credentialGeneration')
     expect(second).toMatchObject({ slot: 2, targetRef, credentialGeneration: 2 })
-    expect(data(await list(), 200)).toEqual({ settings: [] })
-    expect(await counts()).toMatchObject({ integration_yida_target_settings: 0, integration_yida_target_reanchors: 1 })
+    expect(data(await list(), 200)).toEqual({ settings: [{ ...save, version: 1 }] })
+    expect(await counts()).toMatchObject({ integration_yida_target_settings: 1, integration_yida_target_reanchors: 1 })
     expect(delivered).toEqual([])
   })
 
