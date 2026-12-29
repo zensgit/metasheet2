@@ -42,4 +42,15 @@ function withReadableTarget(createWriteSource, provisionedIds = []) {
   }
 }
 
-module.exports = { OPERATOR_ID, sheetReadPort, withSheetReadPort, withReadableTarget }
+async function withElapsedTime(run) {
+  const now = Date.now
+  let time = now()
+  Date.now = () => time
+  try {
+    return await run(ms => { time += ms })
+  } finally {
+    Date.now = now
+  }
+}
+
+module.exports = { OPERATOR_ID, sheetReadPort, withSheetReadPort, withReadableTarget, withElapsedTime }

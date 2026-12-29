@@ -12,7 +12,7 @@ const {
   MULTITABLE_WRITE_PROFILE,
   __internals,
 } = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-multitable-target-adapter.cjs'))
-const { OPERATOR_ID, sheetReadPort, withReadableTarget, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const { OPERATOR_ID, sheetReadPort, withReadableTarget, withSheetReadPort, withElapsedTime } = require('./support/sheet-read-authority-kit.cjs')
 const createMetaSheetMultitableWriteSource = withReadableTarget(createWriteSource)
 const {
   dryRunExternalWrite,
@@ -37,7 +37,11 @@ function createContext({ existing = [], resolveFieldIds } = {}) {
     records: {
       async queryRecords(input) {
         calls.push(['queryRecords', input])
-        return rows.filter((row) => Object.entries(input.filters || {}).every(([field, value]) => row.data[field] === value))
+        return rows.filter((row) => Object.entries(input.filters || {}).every(([field, value]) => {
+          if (!Array.isArray(value)) return row.data[field] === value
+          const stored = Array.isArray(row.data[field]) ? JSON.stringify(row.data[field]) : String(row.data[field])
+          return value.map(String).includes(stored)
+        }))
           .slice(0, input.limit || 1000)
       },
       async createRecord(input) {
@@ -392,6 +396,54 @@ async function testWriteSourceKeepsHiddenColumnsOutOfThePlan() {
   for (const tag of ['blue', 'red']) await assert.rejects(preview(['f_tags'], tag), { status: 403 })
 }
 
+async function testSamePageKeys() {
+  const object = 'approved_materials'
+  const system = createSystem()
+  const target = system.config.objects[object]
+  const outcomes = []
+  for (const [type, keys] of [['number', ['01', 1]], ['multiSelect', [['A'], ['A']]]]) {
+    target.fieldDetails[0].type = type
+    const { context, rows } = createContext()
+    const api = context.api.multitable.records
+    const create = api.createRecord
+    if (type === 'number') {
+      api.createRecord = input => create({ ...input, data: { ...input.data, code: Number(input.data.code) } })
+    }
+    const adapter = withReadableTarget(createMetaSheetMultitableTargetAdapter)({ system, context })
+    const result = await adapter.upsert({ object, records: keys.map(code => ({ code })) })
+    outcomes.push([rows.length, ...result.results.map(row => row.status)])
+  }
+  assert.deepEqual(outcomes, [[1, 'created', 'updated'], [2, 'created', 'created']])
+}
+
+async function testChangedKey(direct) {
+  const object = 'approved_materials'
+  const system = createSystem()
+  const target = system.config.objects[object]
+  const records = [{ code: 'A', name: 'One' }, { code: 'B', name: 'Two' }]
+  const existing = records.map(({ code }) => ({ id: code, sheetId: target.sheetId, version: 1, data: { code } }))
+  const { context, calls, rows } = createContext({ existing })
+  const api = context.api.multitable.records
+  const patch = api.patchRecord
+  api.patchRecord = async input => {
+    const updated = await patch(input)
+    if (input.recordId === 'A') rows[1].data.code = 'C'
+    return updated
+  }
+  if (direct) {
+    const source = createMetaSheetMultitableWriteSource({ system, context })
+    await assert.rejects(source.updateRows('mt', object, records), /target row not found/)
+    assert.deepEqual(calls.map(([op]) => op), ['queryRecords', 'patchRecord', 'queryRecords'])
+  } else {
+    const adapter = withReadableTarget(createMetaSheetMultitableTargetAdapter)({ system, context })
+    const result = await adapter.upsert({ object, records })
+    assert.deepEqual(result.results.map(row => row.status), ['updated', 'created'])
+    assert.deepEqual(rows[2].data, records[1])
+  }
+  assert.deepEqual(rows[0].data, records[0])
+  assert.deepEqual(rows[1].data, { code: 'C' })
+}
+
 async function testMappedTargetRows() {
   const system = createSystem()
   const object = 'approved_materials'
@@ -401,14 +453,24 @@ async function testMappedTargetRows() {
   const row = { code: 'MAT-001', name: 'Bolt' }
   const columns = { readableFieldIds: ['f_code', 'f_name'] }
   const policy = { keyFields: ['code'] }
-  const build = () => {
+  const build = (advance) => {
     const existing = { id: 'rec_1', sheetId: target.sheetId, version: 1, data: { f_code: row.code, f_name: 'Old' } }
     const { calls, context } = createContext({ existing: [existing] })
     let current = columns
+    if (advance) {
+      const api = context.api.multitable.records
+      const patch = api.patchRecord
+      api.patchRecord = async input => {
+        const result = await patch(input)
+        advance(result.version === 2 ? 5000 : 1)
+        current = null
+        return result
+      }
+    }
     const port = sheetReadPort(() => current)
     const input = { system, context: withSheetReadPort(context, port), operatorId: OPERATOR_ID }
     return {
-      calls, existing, set: value => { current = value },
+      calls, existing, port, set: value => { current = value },
       source: createWriteSource({ ...input, targetObject: object, targetFields: ['code', 'name'] }),
       adapter: createMetaSheetMultitableTargetAdapter(input),
     }
@@ -421,10 +483,10 @@ async function testMappedTargetRows() {
   ]) {
     const world = build()
     await world.source.test()
-    await world.source.lookupByKey('mt', object, { code: row.code })
+    await world.source.lookupByKey('mt', object, { code: row.code }, policy)
     world.set(next)
     await assert.rejects(world.source.updateRows('mt', object, [row], policy), { status: 403 })
-    await assert.rejects(world.source.lookupByKey('mt', object, { code: row.code }), { status: 403 })
+    await assert.rejects(world.source.lookupByKey('mt', object, { code: row.code }, policy), { status: 403 })
     assert.deepEqual(world.calls.map(([op]) => op), ['queryRecords'])
     assert.equal(world.existing.version, 1)
   }
@@ -433,15 +495,18 @@ async function testMappedTargetRows() {
   await assert.rejects(direct.source.updateRows('mt', object, [row], { keyFields: ['quantity'] }), { status: 403 })
   assert.deepEqual(direct.calls, [])
 
-  const batch = build()
-  const page = createContext({ existing: [batch.existing] })
-  const source = createWriteSource({
-    system, operatorId: OPERATOR_ID, targetObject: object, targetFields: ['name'],
-    context: withSheetReadPort(page.context, sheetReadPort((_input, call) => call === 1 ? columns : null)),
+  const missing = build()
+  await assert.rejects(missing.source.updateRows('mt', object, [row, { code: 'missing' }], policy), /target row not found/)
+  assert.equal(missing.existing.version, 2)
+  assert.equal(missing.port.calls.length, 1)
+
+  await withElapsedTime(async advance => {
+    const batch = build(advance)
+    await assert.rejects(batch.source.updateRows('mt', object, [row, row, row], policy), { status: 403 })
+    assert.equal(batch.port.calls.length, 2)
+    assert.deepEqual(batch.calls.map(([op]) => op), ['queryRecords', 'patchRecord', 'queryRecords', 'patchRecord'])
+    assert.equal(batch.existing.version, 3)
   })
-  await assert.rejects(source.updateRows('mt', object, [row, row, row], policy), { status: 403 })
-  assert.deepEqual(page.calls.map(([op]) => op), ['queryRecords'])
-  assert.equal(batch.existing.version, 1)
 
   for (const keyFields of [['code'], []]) {
     target.keyFields = keyFields
@@ -450,24 +515,41 @@ async function testMappedTargetRows() {
     await assert.rejects(world.adapter.upsert({ object, records: [row], ...policy }), { status: 403 })
     assert.deepEqual(world.calls, [])
     const records = [row, { ...row, code: 'MAT-002' }, { ...row, code: 'MAT-003' }]
-    const api = createContext({ existing: [world.existing] })
-    const port = sheetReadPort((_input, call) => call === 1 ? columns : null)
-    const adapter = createMetaSheetMultitableTargetAdapter({ system, context: withSheetReadPort(api.context, port), operatorId: OPERATOR_ID })
-    await assert.rejects(adapter.upsert({ object, records, ...policy }), { status: 403 })
-    assert.deepEqual(api.calls.map(([op]) => op), ['queryRecords'])
-    assert.equal(port.calls.length, 2)
-    assert.equal(world.existing.version, 1)
+    await withElapsedTime(async advance => {
+      const page = build(advance)
+      const result = await page.adapter.upsert({ object, records: [row, ...records, {}], ...policy })
+      assert.deepEqual([result.written, result.skipped, result.failed], [2, 0, 3])
+      assert.deepEqual(result.results.map(item => item.index), [0, 1])
+      assert.deepEqual(result.errors.map(item => [item.index, item.code]), [[2, 'FORBIDDEN'], [3, 'FORBIDDEN'], [4, 'FORBIDDEN']])
+      assert.deepEqual(page.calls.map(([op]) => op), ['queryRecords', 'patchRecord', 'queryRecords', 'patchRecord'])
+      assert.equal(page.port.calls.length, 2)
+    })
     const repeated = build()
     const result = await repeated.adapter.upsert({ object, records: [records[1], { ...records[1], name: 'Nut' }], ...policy })
     assert.deepEqual(result.results.map(item => item.status), ['created', 'updated'])
     assert.equal(result.results[0].recordId, result.results[1].recordId)
   }
+  await withElapsedTime(async () => {
+    const page = build()
+    const records = Array.from({ length: 500 }, () => row)
+    const result = await page.adapter.upsert({ object, records, ...policy })
+    assert.equal(result.written, 500)
+    assert.equal(page.calls.filter(([op]) => op === 'queryRecords').length, 500)
+    assert.equal(page.port.calls.length, 1)
+    page.set(null)
+    await assert.rejects(page.adapter.upsert({ object, records: [row], ...policy }), { status: 403 })
+    assert.equal(page.port.calls.length, 2)
+    assert.equal(page.existing.version, 501)
+  })
   const append = createContext()
   await createMetaSheetMultitableTargetAdapter({ system, context: append.context }).upsert({ object, records: [row] })
   assert.deepEqual(append.calls.map(([op]) => op), ['createRecord'])
 }
 
 async function main() {
+  await testSamePageKeys()
+  await testChangedKey(false)
+  await testChangedKey(true)
   await testMappedTargetRows()
   const { context, calls, rows } = createContext({
     existing: [

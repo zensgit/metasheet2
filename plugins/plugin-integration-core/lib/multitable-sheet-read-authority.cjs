@@ -9,6 +9,10 @@ function sheetReadRefusal() {
   return error
 }
 
+function checkColumns({ readable, hidden }, requiredFieldIds) {
+  if (requiredFieldIds.some(field => !readable.has(field) || hidden.has(field))) throw sheetReadRefusal()
+}
+
 async function authorizeSheetRead({ context, operatorId, sheetId, requiredFieldIds = [], purpose }) {
   const authority = context && context.services && context.services.multitableSheetReadAuthority
   if (!authority || typeof authority.authorize !== 'function') throw sheetReadRefusal()
@@ -23,14 +27,34 @@ async function authorizeSheetRead({ context, operatorId, sheetId, requiredFieldI
     throw sheetReadRefusal()
   }
   if (!answer || !Array.isArray(answer.readableFieldIds) || !Array.isArray(answer.hiddenFieldIds)) throw sheetReadRefusal()
-  const readable = new Set(answer.readableFieldIds)
-  const hidden = new Set(answer.hiddenFieldIds)
-  if (requiredFieldIds.some(field => !readable.has(field) || hidden.has(field))) throw sheetReadRefusal()
-  return { readable, hidden }
+  const columns = { readable: new Set(answer.readableFieldIds), hidden: new Set(answer.hiddenFieldIds) }
+  checkColumns(columns, requiredFieldIds)
+  return columns
 }
 
 function authorizeTargetLookup(input) {
   return authorizeSheetRead({ ...input, purpose: 'target-lookup' })
 }
 
-module.exports = { authorizeSheetRead, authorizeTargetLookup, sheetReadRefusal }
+function createTargetLookupCheck(input) {
+  let columns
+  let checkedAt
+  let stopped
+  return async function check(requiredFieldIds) {
+    if (stopped) throw stopped
+    const now = Date.now()
+    if (!columns || now < checkedAt || now - checkedAt > 5000) {
+      try {
+        columns = await authorizeTargetLookup(input)
+        checkedAt = Date.now()
+      } catch (error) {
+        stopped = error
+        throw error
+      }
+    }
+    if (requiredFieldIds) checkColumns(columns, requiredFieldIds)
+    return columns
+  }
+}
+
+module.exports = { authorizeSheetRead, authorizeTargetLookup, createTargetLookupCheck, sheetReadRefusal }

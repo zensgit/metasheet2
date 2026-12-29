@@ -16,7 +16,7 @@ const {
   isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
-const { authorizeTargetLookup } = require('./multitable-sheet-read-authority.cjs')
+const { createTargetLookupCheck } = require('./multitable-sheet-read-authority.cjs')
 const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -379,7 +379,7 @@ function toPhysicalData(logicalData, fieldIdMap) {
 
 async function findRecordByKey(recordsApi, lookup, key) {
   const { sheetId, physicalKeyField } = lookup
-  await authorizeTargetLookup(lookup)
+  await lookup.check()
   const records = await recordsApi.queryRecords({
     sheetId,
     filters: { [physicalKeyField]: key },
@@ -602,8 +602,11 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       const physicalKeyField = fieldIdMap[keyField] || keyField
       const guardField = resend && resend.syncedAtField ? (fieldIdMap[resend.syncedAtField] || resend.syncedAtField) : null
       const lookup = {
-        context, operatorId: input.operatorId, sheetId, physicalKeyField,
-        requiredFieldIds: guardField ? [physicalKeyField, guardField] : [physicalKeyField],
+        sheetId, physicalKeyField,
+        check: createTargetLookupCheck({
+          context, operatorId: input.operatorId, sheetId,
+          requiredFieldIds: guardField ? [physicalKeyField, guardField] : [physicalKeyField],
+        }),
       }
       // T-77: `input.rowReport` (a plain object the caller owns) is filled row by row AS the rows are written, so the
       // caller knows which rows landed and which were left conflicted even when a later row throws. The result object

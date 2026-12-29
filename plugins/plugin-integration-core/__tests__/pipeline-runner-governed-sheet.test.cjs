@@ -24,7 +24,7 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
-const { OPERATOR_ID, sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const { OPERATOR_ID, sheetReadPort, withSheetReadPort, withElapsedTime } = require('./support/sheet-read-authority-kit.cjs')
 const userRun = { runAs: 'user', operatorId: OPERATOR_ID }
 
 const LIB = path.join(__dirname, '..', 'lib')
@@ -121,7 +121,7 @@ const SOURCE_RECORDS = [
   { code: 'rgs-02', revision: 'r1', qty: '4', name: 'CELLVALUE_NUT', updatedAt: '2026-10-26T02:00:00.000Z' },
 ]
 
-function harness({ targetAnswer = () => NOT_GOVERNED, feedbackAnswer = () => NOT_GOVERNED, erpFeedback = null, targetProbeOverride = null, port = sheetReadPort({ readableFieldIds: ['FNumber'] }) } = {}) {
+function harness({ targetAnswer = () => NOT_GOVERNED, feedbackAnswer = () => NOT_GOVERNED, erpFeedback = null, targetProbeOverride = null, port = sheetReadPort({ readableFieldIds: ['FNumber'] }), rows = SOURCE_RECORDS } = {}) {
   const db = createMockDb()
   const host = recordingContext()
   host.context = withSheetReadPort(host.context, port)
@@ -151,7 +151,7 @@ function harness({ targetAnswer = () => NOT_GOVERNED, feedbackAnswer = () => NOT
       async testConnection() { return { ok: true } },
       async listObjects() { return [] },
       async getSchema() { return { fields: [] } },
-      async read() { return createReadResult({ records: SOURCE_RECORDS.slice() }) },
+      async read() { return createReadResult({ records: rows.slice() }) },
       async upsert() { throw new Error('source upsert') },
     }))
     .registerAdapter('metasheet:multitable', (input) => {
@@ -281,18 +281,37 @@ test('R-04 target not governed, ERP feedback object governed: the run succeeds a
   assert.equal(writesOf(strict.host.calls).filter(([, sheetId]) => sheetId !== TARGET_SHEET).length, 0)
 })
 
-test('second lookup interrupts the page', async () => {
-  const port = sheetReadPort((_input, call) => call === 1 ? { readableFieldIds: ['FNumber'] } : null)
+test('page stops before the first row', async () => {
+  const port = sheetReadPort(null)
   const h = harness({ port, erpFeedback: { objectId: FEEDBACK_OBJECT, keyField: 'FNumber' } })
   await assert.rejects(h.runner.runPipeline({ ...userRun, tenantId: TENANT, pipelineId: 'pipe_rgs' }), { name: 'PipelineRunnerError' })
   const [run] = h.db.tables.get('integration_runs')
   assert.equal(run.status, 'failed')
   assert.equal(run.rows_written, 0)
-  assert.deepEqual(h.host.calls, [['queryRecords', TARGET_SHEET]])
+  assert.deepEqual(h.host.calls, [])
   assert.deepEqual(h.feedbackProbe.calls, [])
   assert.deepEqual(h.db.tables.get('integration_watermarks'), [])
   assert.deepEqual(h.db.tables.get('integration_dead_letters'), [])
 })
+
+test('interrupted page keeps its first row and itemizes the rest', () => withElapsedTime(async advance => {
+  const rows = [...SOURCE_RECORDS, { ...SOURCE_RECORDS[1], code: 'rgs-03' }]
+  const port = sheetReadPort((_input, call) => call === 1 ? { readableFieldIds: ['FNumber'] } : null)
+  const h = harness({ port, rows })
+  const api = h.host.context.api.multitable.records
+  const create = api.createRecord
+  api.createRecord = input => {
+    advance(5001)
+    return create(input)
+  }
+  const { run, metrics } = await h.runner.runPipeline({ ...userRun, tenantId: TENANT, pipelineId: 'pipe_rgs' })
+  assert.deepEqual([run.status, metrics.rowsWritten, metrics.rowsFailed], ['partial', 1, 2])
+  assert.deepEqual(h.host.calls, [['queryRecords', TARGET_SHEET], ['createRecord', TARGET_SHEET]])
+  assert.equal(port.calls.length, 2)
+  assert.deepEqual(h.db.tables.get('integration_watermarks'), [])
+  const letters = h.db.tables.get('integration_dead_letters')
+  assert.deepEqual(letters.map(row => [row.source_payload.code, row.error_code]), [['rgs-02', 'FORBIDDEN'], ['rgs-03', 'FORBIDDEN']])
+}))
 
 for (const mode of ['manual', 'schedule', 'automation', 'replay']) {
   test(`existing target row, ${mode}`, async () => {

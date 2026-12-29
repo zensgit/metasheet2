@@ -18643,7 +18643,7 @@ function requireStockPreparationAudit() {
         if (!source || !source.kind) throw sheetReadRefusal()
         if (source.kind === 'metasheet:staging') {
           await checkStoredStagingRow({ config: source.config, context, operatorId: replayInput.operatorId, pipeline, record: letter.sourcePayload })
-        } else if (letter.sourcePayload?._metaSheetId) throw sheetReadRefusal()
+        }
       }
       const replayed = await runner.replayDeadLetter(replayInput)
       return sendOk(res, { ...replayed, deadLetter: redactDeadLetter(replayed.deadLetter) }, 202)

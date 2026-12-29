@@ -554,8 +554,24 @@ test('successive material updates on one row', async () => {
     if (writer.upsert) assert.equal((await writer.upsert({ object: 'main', records: rows })).written, 2)
     else assert.equal((await writer.updateRows('mt', 'main', rows)).rowCount, 2)
     assert.deepEqual(callsNamed(world.calls, 'patchRecord').map(call => call.expectedVersion), [3, 4])
+    assert.deepEqual(world.calls.map(([op]) => op), ['queryRecords', 'patchRecord', 'queryRecords', 'patchRecord'])
     assert.equal(world.store[0].data[PHYS.material], 'M-2')
   }
+})
+
+test('three material updates with a conflict on the second', async () => {
+  const world = createRecords({
+    rows: [seededRow()],
+    between(row, attempt) { if (attempt === 2) raceWriteback(row) },
+  })
+  const writer = createMetaSheetMultitableTargetAdapter({ system: aliasSystem(), context: contextOf(world.records), governedSheetProbe: probeOf() })
+  const records = ['M-1', 'M-2', 'M-3'].map(material => ({ idempotencyKey: 'idem-1', material }))
+  const result = await writer.upsert({ object: 'main', records })
+  assert.deepEqual([result.written, result.failed], [2, 1])
+  assert.deepEqual(result.errors.map(({ index, code }) => [index, code]), [[1, 'METASHEET_MULTITABLE_VERSION_CONFLICT']])
+  assert.deepEqual(callsNamed(world.calls, 'patchRecord').map(call => call.expectedVersion), [3, 4, 5])
+  assert.equal(world.store[0].data[PHYS.material], 'M-3')
+  assert.equal(world.store[0].data[PHYS[MACHINE]], RACED_DATE)
 })
 
 test('material update with a mapped confirmation date', async () => {

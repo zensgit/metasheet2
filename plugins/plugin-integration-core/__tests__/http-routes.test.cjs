@@ -50,7 +50,7 @@ const STOCK_PREPARATION_RESOLVED_FIELD_ID_MAP = Object.fromEntries(
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field) => [field.id, `fld_${field.id}`]),
 )
 
-const { sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const { sheetReadPort, withSheetReadPort, withElapsedTime } = require('./support/sheet-read-authority-kit.cjs')
 
 const READ_USER = {
   id: 'user_read',
@@ -4650,13 +4650,17 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
     context: withSheetReadPort({ api: { multitable: { records: recordsApi } } }, contextOptions ? contextOptions.sheetReadAuthority : port),
   }))
   const sourcePayload = { ...rows[0].data, _metaSheetId: 'sheet_src', _metaRecordId: rows[0].id, _metaRecordVersion: 1 }
+  const letters = []
   const { services, calls } = createMockServices({
     externalSystemRegistry: {
       async getExternalSystemForAdapter(input) { return systems[input.id] },
       async getExternalSystem(input) { return publicTargetView(systems[input.id]) },
       async getExternalSystemAdapterConfig(input) { return systems[input.id] },
     },
-    deadLetterStore: { async getDeadLetter() { return { pipelineId: pipeline.id, status: 'open', sourcePayload } } },
+    deadLetterStore: {
+      async getDeadLetter() { return { pipelineId: pipeline.id, status: 'open', sourcePayload } },
+      async createDeadLetter(input) { letters.push(input); return input },
+    },
     adapterRegistry: { createAdapter(system, deps) { adapterDeps.push(deps); return registry.createAdapter(system, deps) } },
     pipelineRegistry: { async getPipeline() { return { ...pipeline } } },
   })
@@ -4670,7 +4674,7 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
     tokens: () => Array.from(storage.map.keys()).filter((key) => key.startsWith('integration:c6-write-dry-run-token:')),
     dryRun: (body) => send('dry-run', body),
     apply: (token) => send('apply', { confirm: { dryRunToken: token } }),
-    sourcePayload,
+    sourcePayload, source: systems.source_rs, letters,
     replays: () => findCalls(calls, 'replayDeadLetter'),
     replay: () => invoke(routes, 'POST', '/api/integration/dead-letters/:id/replay', {
       user: WRITE_USER, params: { id: 'dl_1' }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1' },
@@ -4685,7 +4689,27 @@ function assertSheetReadRefused(res, name) {
   assert.equal(/sheet_(src|tgt)|MAT-|Bolt/.test(JSON.stringify(res.body)), false, `${name}: the answer names neither the sheet nor its content`)
 }
 
+function threeUpdates(onQuery) {
+  const world = sheetReadWorld({ onQuery })
+  world.rows[1].data.code = 'MAT-1'
+  for (const code of ['MAT-2', 'MAT-3']) {
+    world.rows.push({ sheetId: 'sheet_src', id: `source_${code}`, data: { c: code, n: 'Bolt' } })
+    world.rows.push({ sheetId: 'sheet_tgt', id: `target_${code}`, data: { code, name: 'Nut' } })
+  }
+  return world
+}
+
 const externalWriteReadCases = {
+  async 'HTTP row with a sheet reference'() {
+    const world = sheetReadWorld()
+    world.source.kind = 'http'
+    world.source.config = {}
+    delete world.sourcePayload._metaRecordId
+    delete world.sourcePayload._metaRecordVersion
+    assertOkResponse(await world.replay(), 202)
+    assert.equal(world.replays().length, 1)
+    assert.deepEqual(world.recordCalls, [])
+  },
   async 'stored row and current source'() {
     const world = sheetReadWorld()
     world.allowed.user_write = ['sheet_tgt']
@@ -4708,27 +4732,46 @@ const externalWriteReadCases = {
     assert.equal(world.replays().length, 1)
     assert.deepEqual(world.recordCalls, [])
   },
-  async 'interrupted apply with a third row'() {
+  async 'several updates in one apply'() {
+    const world = threeUpdates()
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 3)
+    assert.deepEqual(world.port.calls.map(call => call.sheetId), ['sheet_tgt', 'sheet_src', 'sheet_tgt'])
+    world.port.calls.length = 0
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assert.equal(applied.body.data.counts.written, 3)
+    assert.deepEqual(world.port.calls.map(call => call.sheetId), ['sheet_tgt', 'sheet_src', 'sheet_tgt', 'sheet_tgt'])
+  },
+  'slow comparison with three rows': () => withElapsedTime(async advance => {
+    let queries = 0
+    const world = threeUpdates(sheetId => {
+      if (sheetId === 'sheet_tgt') advance(++queries === 1 ? 5001 : 5000)
+    })
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 3)
+    assert.deepEqual(world.port.calls.map(call => call.sheetId), ['sheet_tgt', 'sheet_src', 'sheet_tgt', 'sheet_tgt'])
+  }),
+  'interrupted apply with a third row': () => withElapsedTime(async advance => {
     let applying = false
     let queries = 0
-    const world = sheetReadWorld({ onQuery(sheetId, allowed) {
-      if (applying && sheetId === 'sheet_tgt' && ++queries === 4) allowed.user_write = ['sheet_src']
-    } })
-    world.rows[1].data.code = 'MAT-1'
-    for (const code of ['MAT-2', 'MAT-3']) {
-      world.rows.push({ sheetId: 'sheet_src', id: `source_${code}`, data: { c: code, n: 'Bolt' } })
-      world.rows.push({ sheetId: 'sheet_tgt', id: `target_${code}`, data: { code, name: 'Nut' } })
-    }
+    const world = threeUpdates((sheetId, allowed) => {
+      if (applying && sheetId === 'sheet_tgt' && ++queries === 4) {
+        advance(5001)
+        allowed.user_write = ['sheet_src']
+      }
+    })
     const dry = await world.dryRun()
     assert.equal(dry.body.data.counts.update, 3)
     applying = true
     const applied = await world.apply(dry.body.data.dryRunToken)
     assertOkResponse(applied, 200)
     assert.equal(applied.body.data.counts.written, 1)
-    assert.equal(applied.body.data.counts.failed, 1)
+    assert.equal(applied.body.data.counts.failed, 2)
+    assert.deepEqual(world.letters.map(row => row.errorCode), ['FORBIDDEN', 'FORBIDDEN'])
+    assert.equal(new Set(world.letters.map(row => row.idempotencyKey)).size, 2)
     assert.equal(queries, 4)
     assert.equal(world.recordCalls.filter(([op]) => op === 'patchRecord').length, 1)
-  },
+  }),
   async 'quantity in the source mapping and transform'() {
     for (const phase of ['dry-run', 'apply']) {
       for (const mapping of [

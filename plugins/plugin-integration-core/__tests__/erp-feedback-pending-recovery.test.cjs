@@ -64,7 +64,7 @@ const { createDeadLetterStore } = require(path.join(LIB, 'dead-letter.cjs'))
 const { createWatermarkStore } = require(path.join(LIB, 'watermark.cjs'))
 const { createRunLogger } = require(path.join(LIB, 'run-log.cjs'))
 const { createErpFeedbackWriter, FEEDBACK_FENCED_ATTEMPTS } = require(path.join(LIB, 'erp-feedback.cjs'))
-const { OPERATOR_ID, sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const { OPERATOR_ID, sheetReadPort, withSheetReadPort, withElapsedTime } = require('./support/sheet-read-authority-kit.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 const { GOVERNED_SHEET_WRITE_CODES, StockPreparationGovernedSheetWriteError } = require(path.join(LIB, 'stock-preparation-governed-sheet-probe.cjs'))
 const ownBase = require(path.join(LIB, 'stock-preparation-own-base.cjs'))
@@ -362,8 +362,13 @@ test('feedback retry and pending timestamp', async () => {
     const dep = createDeployment({ keys: ['M-1'], failOnError })
     const { authorize } = dep.sheet.port
     dep.sheet.raceByKey['M-1'] = 1
-    dep.sheet.hooks.onPatch = () => { dep.sheet.port.authorize = async () => null }
-    const first = await dep.run(dep.boot())
+    const first = await withElapsedTime(async advance => {
+      dep.sheet.hooks.onPatch = () => {
+        advance(5001)
+        dep.sheet.port.authorize = async () => null
+      }
+      return dep.run(dep.boot())
+    })
     assert.equal(dep.sheet.patches.length, 1)
     assert.equal(statusOf(dep, 'M-1'), null)
     assert.deepEqual(dep.sheet.port.calls, [{ userId: OPERATOR_ID, sheetId: SHEET, purpose: 'target-lookup' }])
@@ -388,6 +393,16 @@ test('feedback retry and pending timestamp', async () => {
 })
 
 // ── scenarios ────────────────────────────────────────────────────────────────────────────────────────────────────
+test('feedback across rows, retries and pages', () => withElapsedTime(async advance => {
+  const dep = createDeployment({ keys: ['M-1', 'M-2', 'M-3'], pageSize: 2 })
+  dep.sheet.raceByKey['M-1'] = 1
+  dep.sheet.hooks.onPatch = () => { if (dep.sheet.patches.length === 1) advance(5000) }
+  await dep.run(dep.boot())
+  assert.equal(dep.sheet.patches.length, 4)
+  assert.equal(dep.sheet.port.calls.length, 2)
+  assert.equal(dep.pending().length, 0)
+}))
+
 test('P-01 one conflict, then the re-read succeeds: the feedback is written in the same run and nothing is registered', async () => {
   const dep = createDeployment({ keys: ['M-1'] })
   dep.sheet.raceByKey['M-1'] = 1
@@ -863,10 +878,12 @@ test('P-21 a re-send isolates a failing row: the other registrations of the same
   const out = await dep.run(dep.boot())
   assert.equal(out.run.status, 'succeeded')
   assert.deepEqual(out.run.details.erpFeedbackPending, { resent: 2, stillPending: 1, reasons: ['ERP_FEEDBACK_WRITE_FAILED'] })
+  assert.equal(dep.sheet.port.calls.length, 1)
   assert.deepEqual(dep.pending('open').map((row) => row.idempotency_key), ['M-2'])
   assert.deepEqual([statusOf(dep, 'M-1'), statusOf(dep, 'M-2'), statusOf(dep, 'M-3')], ['synced', null, 'synced'])
   const again = await dep.run(dep.boot())
   assert.deepEqual(again.run.details.erpFeedbackPending, { resent: 1 })
+  assert.equal(dep.sheet.port.calls.length, 2)
   assert.equal(dep.sheet.patches.filter((patch) => patch.recordId === 'rec_1').length, 1, 'a landed registration is not re-sent again')
 })
 
