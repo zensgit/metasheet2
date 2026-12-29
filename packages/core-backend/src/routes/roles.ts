@@ -18,7 +18,7 @@ import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MES
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 import { invalidateUserPerms } from '../rbac/service'
-import { deriveDelegatedAdminNamespace } from '../rbac/namespace-admission'
+import { deriveDelegatedAdminNamespace, roleIdMatchesNamespace } from '../rbac/namespace-admission'
 import {
   auditDelegatedAdminScopeCleanup,
   isAdminLevelPermissionCode,
@@ -28,7 +28,7 @@ import {
 } from '../rbac/role-assignment'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 // The reserved display-name table lives with the S8 check it also feeds (one source, #6348 fix round 1).
-import { reservedRoleDisplayNameOwner, STOCK_PREP_CUSTOM_ROLE_ID_PATTERN } from '../services/stock-preparation-members'
+import { reservedRoleDisplayNameOwner, STOCK_PREP_MEMBERS_NAMESPACE } from '../services/stock-preparation-members'
 import { parsePagination } from '../util/response'
 import { Logger } from '../core/logger'
 
@@ -332,8 +332,6 @@ function readExpectedUpdatedAt(body: unknown): number | null {
  * move the token (`ON CONFLICT (id) DO UPDATE SET name, updated_at = now()`, :111-118), and
  * it confines itself to `${pluginId}:${appId}:${roleSlug}` ids (:78) that this editor never
  * edits. The FEATURE is unchanged — only the example was wrong.
- *
- * Required when editing a stock-prep custom role's permissions.
  */
 function readExpectedPermissionSet(body: unknown, required: boolean): string[] | null {
   const raw = (body as { expectedPermissions?: unknown } | null)?.expectedPermissions
@@ -717,7 +715,7 @@ export function rolesRouter(): Router {
       // `name` is not necessarily the stored one, so echoing it back would be a guess.
       return res.json({ ok: true, data: stored ?? { id } })
     }
-    const existing = STOCK_PREP_CUSTOM_ROLE_ID_PATTERN.test(id) ? roles.get(id) : undefined
+    const existing = roleIdMatchesNamespace(id, STOCK_PREP_MEMBERS_NAMESPACE) ? roles.get(id) : undefined
     roles.set(id, existing
       ? { ...existing, permissions: [...new Set([...existing.permissions, ...perms])].sort() }
       : { id, name, permissions: perms })
@@ -746,7 +744,7 @@ export function rolesRouter(): Router {
    */
   r.put('/api/roles/:id', rbacGuard('roles', 'write'), async (req: Request, res: Response) => {
     const id = req.params.id
-    const stockPrepRole = STOCK_PREP_CUSTOM_ROLE_ID_PATTERN.test(id)
+    const stockPrepRole = roleIdMatchesNamespace(id, STOCK_PREP_MEMBERS_NAMESPACE)
     const actorId = req.user?.id?.toString()
     let desired: string[] | null
     let expectedUpdatedAt: number | null

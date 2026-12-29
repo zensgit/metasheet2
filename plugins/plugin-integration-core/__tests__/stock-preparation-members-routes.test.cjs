@@ -109,7 +109,7 @@ function makeProvisioning({ grantResult = () => ({ granted: [ROLE], alreadyGrant
  * The host port, faked in the REAL port's order: the caller is decided first (a configured refusal
  * throws before anything else), then the targets are resolved, then each target's grant runs.
  */
-function makeMembersPort({ refuse = null, throwError = null } = {}) {
+function makeMembersPort({ refuse = null, throwError = null, beforeGrant = null } = {}) {
   const calls = []
   const refuseNow = () => {
     if (throwError) throw throwError
@@ -127,6 +127,7 @@ function makeMembersPort({ refuse = null, throwError = null } = {}) {
       const targets = await input.resolveTargets()
       const sheets = []
       for (const target of targets) {
+        beforeGrant?.()
         const outcome = await target.grant()
         // The real port audits each landed grant right after `grant()` returns (host audit).
         calls.push(['hostAudit', target.sheetId])
@@ -243,12 +244,16 @@ async function call(routes, method, routePath, req = {}) {
 
 const errorCode = (res) => res.body && res.body.error && res.body.error.code
 
+function selectedProjects(...projectNos) {
+  return { projectNos, expectedTargetIds: Object.fromEntries(projectNos.map(no => [no, `seed-${TENANT}-${no}`])) }
+}
+
 /** One well-formed request per route. */
 const REQUESTS = Object.freeze([
   ['GET', READ_PATH, () => ({ query: {} })],
   ['POST', CREATE_PATH, () => ({ body: { name: '采购只读', permissionCodes: [STOCK_PREP_READ] } })],
   ['PATCH', UPDATE_PATH, () => ({ params: { roleId: ROLE }, body: { name: '改名' } })],
-  ['POST', TARGETS_PATH, () => ({ params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })],
+  ['POST', TARGETS_PATH, () => ({ params: { roleId: ROLE }, body: selectedProjects(PROJECT) })],
 ])
 
 async function main() {
@@ -322,7 +327,7 @@ async function main() {
       assert.equal(updated.statusCode, 200)
       // Only the keys the request carried are forwarded — an absent name is not "rename to undefined".
       assert.deepEqual(h.port.calls[2], ['updateCustomRole', { actorId: user.id, roleId: ROLE, ...update }])
-      const granted = await call(h.routes, 'POST', TARGETS_PATH, { user, params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })
+      const granted = await call(h.routes, 'POST', TARGETS_PATH, { user, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
       assert.equal(granted.statusCode, 200, `MR-03: ${user.id} adds a project sheet, got ${JSON.stringify(granted.body)}`)
       assert.deepEqual(h.port.calls[3], ['grantCustomRoleProjectSheets', { actorId: user.id, roleId: ROLE }])
       const patch = { permissionCodes: [STOCK_PREP_READ], expectedPermissionCodes: [] }
@@ -395,7 +400,7 @@ async function main() {
     const h = mount()
     h.seed(TENANT, PROJECT)
     h.db.calls.length = 0
-    const res = await call(h.routes, 'POST', TARGETS_PATH, { user: PLATFORM_ADMIN, params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })
+    const res = await call(h.routes, 'POST', TARGETS_PATH, { user: PLATFORM_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
     assert.equal(res.statusCode, 404, 'MR-06a: project sheets off ⇒ 404')
     assert.equal(errorCode(res), 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
     assert.equal(h.ioCount(), 0, 'MR-06a: …with zero IO')
@@ -409,12 +414,64 @@ async function main() {
       assert.equal(errorCode(res), 'STOCK_PREP_MEMBERS_REQUEST_INVALID')
       assert.equal(h.ioCount(), 0)
     }
+    {
+      const h = mount()
+      h.seed(TENANT, PROJECT)
+      h.seed(TENANT, PROJECT_2)
+      const params = { roleId: ROLE }
+      const user = WORKBENCH_ADMIN
+      const choices = await call(h.routes, 'GET', '/api/integration/stock-preparation/project-targets', { user })
+      assert.equal(choices.statusCode, 200)
+      assert.deepEqual(choices.body.data.items.map(item => item.targetId), h.db.rows.map(row => row.id))
+      const stale = selectedProjects(PROJECT, PROJECT_2)
+      h.db.rows[1].id = 'pt-rebuilt'
+      for (const body of [{ projectNos: [PROJECT] }, { ...stale, expectedTargetIds: {} }, stale]) {
+        const res = await call(h.routes, 'POST', TARGETS_PATH, { user, params, body })
+        assert.equal(res.statusCode, 409)
+        assert.match(res.body.error.message, /refresh/i)
+      }
+      assert.deepEqual(h.provisioning.calls, [])
+      assert.deepEqual(h.auditAppends, [])
+    }
+    {
+      const port = makeMembersPort({ beforeGrant() { h.db.rows[0].id = 'pt-rebuilt' } })
+      const h = mount({ port })
+      h.seed(TENANT, PROJECT)
+      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
+      assert.equal(res.statusCode, 409)
+      assert.equal(errorCode(res), 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
+      assert.match(res.body.error.message, /refresh/i)
+      assert.deepEqual(h.provisioning.calls, [])
+      assert.deepEqual(h.auditAppends, [])
+    }
+    {
+      let locked = false
+      const h = mount({ provisioning: makeProvisioning({ async grantResult() {
+        await Promise.resolve()
+        assert.equal(locked, true)
+        return { granted: [ROLE], alreadyGranted: [] }
+      } }) })
+      h.seed(TENANT, PROJECT)
+      const transaction = h.db.transaction
+      h.db.transaction = fn => transaction(async trx => {
+        const read = trx.selectOneForUpdate
+        trx.selectOneForUpdate = async (...args) => {
+          const row = await read(...args)
+          locked = true
+          return row
+        }
+        try { return await fn(trx) } finally { locked = false }
+      })
+      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
+      assert.equal(res.statusCode, 200)
+      assert.equal(locked, false)
+    }
     // (c) the happy path: the caller's own tenant, active rows, the G1 port, the audit row.
     {
       const h = mount({ provisioning: makeProvisioning({ grantResult: (input) => (input.sheetId.includes(deriveProjectSheetObjectId(TENANT, PROJECT_2).replace(/[^A-Za-z0-9_]/g, '_')) ? { granted: [], alreadyGranted: [ROLE] } : { granted: [ROLE], alreadyGranted: [] }) }) })
       const a = h.seed(TENANT, PROJECT)
       const b = h.seed(TENANT, PROJECT_2)
-      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: { projectNos: [PROJECT, PROJECT_2, PROJECT] } })
+      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT, PROJECT_2, PROJECT) })
       assert.equal(res.statusCode, 200, `MR-06c: ${JSON.stringify(res.body)}`)
       assert.deepEqual(res.body.data, { roleId: ROLE, sheets: [{ sheetId: a.sheetId, granted: true }, { sheetId: b.sheetId, granted: false }] })
       assert.deepEqual(h.provisioning.calls, [
@@ -433,7 +490,7 @@ async function main() {
       h.seed(TENANT, PROJECT)
       h.seed(OTHER_TENANT, FOREIGN_PROJECT)
       h.seed(TENANT, ARCHIVED_PROJECT, 'archived')
-      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: PLATFORM_ADMIN, params: { roleId: ROLE }, body: { projectNos: [PROJECT, projectNo] } })
+      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: PLATFORM_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT, projectNo) })
       assert.equal(res.statusCode, 409, `MR-06d: ${projectNo}`)
       assert.equal(errorCode(res), code)
       assert.deepEqual(h.provisioning.calls, [], `MR-06d: ${projectNo} — the whole call grants nothing, the valid sheet included`)
@@ -449,7 +506,7 @@ async function main() {
         user: { ...PLATFORM_ADMIN, tenantId: OTHER_TENANT },
         authenticatedTenantId: TENANT,
         params: { roleId: ROLE },
-        body: { projectNos: [FOREIGN_PROJECT] },
+        body: selectedProjects(FOREIGN_PROJECT),
       })
       assert.equal(res.statusCode, 403, `MR-06e: ${JSON.stringify(res.body)}`)
       assert.deepEqual(h.provisioning.calls, [])
@@ -460,7 +517,7 @@ async function main() {
       delete provisioning.grantSheetRoleWrite
       const h = mount({ provisioning })
       h.seed(TENANT, PROJECT)
-      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: PLATFORM_ADMIN, params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })
+      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: PLATFORM_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
       assert.equal(res.statusCode, 501)
       assert.equal(errorCode(res), 'STOCK_PREP_MEMBERS_GRANT_PORT_UNAVAILABLE')
       assert.deepEqual(h.auditAppends, [])
@@ -477,7 +534,7 @@ async function main() {
       const h = mount({ directory: { async verifyTenantMembership(input) { directoryCalls.push(input); return { member: false } } } })
       h.seed(TENANT, PROJECT)
       h.db.calls.length = 0
-      const res = await call(h.routes, 'POST', TARGETS_PATH, { user, params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })
+      const res = await call(h.routes, 'POST', TARGETS_PATH, { user, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
       assert.equal(res.statusCode, 403, `MR-06g: ${user.id} ${JSON.stringify(res.body)}`)
       assert.equal(errorCode(res), 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED')
       assert.deepEqual(directoryCalls, [{ userId: user.id, tenantId: TENANT }], 'MR-06g: the host directory was asked for exactly this principal and tenant')
@@ -505,7 +562,7 @@ async function main() {
     const h = mount({ auditAppendThrows: Object.assign(new Error('audit store unavailable: s5bf-secret-host'), { code: 'ECONNRESET' }) })
     const a = h.seed(TENANT, PROJECT)
     const b = h.seed(TENANT, PROJECT_2)
-    const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: { projectNos: [PROJECT, PROJECT_2] } })
+    const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT, PROJECT_2) })
     assert.equal(res.statusCode, 200, `MR-09: a failed plugin audit append does not fail a landed grant, got ${JSON.stringify(res.body)}`)
     assert.deepEqual(res.body.data, { roleId: ROLE, sheets: [{ sheetId: a.sheetId, granted: true }, { sheetId: b.sheetId, granted: true }] })
     assert.equal(h.provisioning.calls.length, 2, 'MR-09: both G1 grants ran')
@@ -542,7 +599,7 @@ async function main() {
     }
     // …and an untyped failure INSIDE the target resolution (a registry read) is wrapped the same way.
     const h = mount({ storeThrows: Object.assign(new Error(`relation lookup failed for ${SECRET}`), { code: 'XX000' }) })
-    const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })
+    const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
     assert.equal(res.statusCode, 500)
     assert.equal(errorCode(res), 'STOCK_PREP_MEMBERS_INTERNAL')
     assert.ok(!JSON.stringify(res.body).includes(SECRET), 'MR-10: a registry failure is values-free too')

@@ -1169,6 +1169,7 @@ const {
 // this is a HANDLE and not free text: the same string reaches a record filter, an append-only audit
 // row, a durable cursor row and a DingTalk markdown body.
 const { withProjectDeleteActivity } = require('./stock-preparation-project-delete-activity.cjs')
+const { sharedHandoffTargetId } = require('./stock-preparation-project-delete.cjs')
 const { fenceProjectWriters } = require('./stock-preparation-project-delete-writers.cjs')
 const { isValidStockPrepProjectNo } = require('./stock-preparation-common.cjs')
 const { createProjectDeleteHandlers, isProjectDeleteEnabled } = require('./stock-preparation-project-delete-routes.cjs')
@@ -3509,6 +3510,7 @@ const VALID_STOCK_PREPARATION_HANDOFF_ADVANCE_BODY_KEYS = new Set([
   'workspaceId',
   'projectNo',
   'fromStepKey',
+  'expectedTargetId',
 ])
 
 // 项目备料页: the board's query allowlist. `projectNo` is deliberately NOT here — it is a PATH
@@ -7839,6 +7841,19 @@ function requireStockPreparationAudit() {
   // the first. Duck-typed to
   //   { sendToDestinations({ destinationIds, title, body, initiatedBy }) => Promise<{ delivered, failed }> }.
   const stockPreparationHandoffNotifier = (services && services.stockPreparationHandoffNotifier) || null
+  const handoffNotifierWired = () => typeof stockPreparationHandoffNotifier?.sendToDestinations === 'function'
+
+  async function handoffTargetId(tenantId, projectNo) {
+    if (stockPreparationProjectSheetsEnabled(process.env)) {
+      const row = await requireStockPreparationProjectTargets().get({ tenantId, projectNo })
+      return row?.targetId || null
+    }
+    if (!context.api?.database?.transaction) {
+      if (projectWriterActivityRequired()) throw projectRegistryUnavailable()
+      return 'shared'
+    }
+    return sharedHandoffTargetId(context.api.database, { tenantId, projectNo, boundTarget: tableActions.getDeploymentTarget() })
+  }
 
   // 通知下一步: the deploy-time chain, parsed ONCE and memoized.
   //
@@ -15532,6 +15547,7 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargets()
       await recountChangedProjectSheetsBestEffort(scope.tenantId)
       const rows = await store.list({ tenantId: scope.tenantId })
+      const includeTargetId = stockPrepMembersPageEnabled(process.env) && hasPermission(user, STOCK_PREP_ADMIN)
       // S3: the overview's handles for the home page. Fix round 1 (R8b): a handle is issued ONLY for a
       // sheet the host reports as the STAMPED overview — never for whatever sits at the derived id — so the
       // home can never open somebody's writable sheet as "the overview". `status` says why there is none:
@@ -15556,6 +15572,7 @@ function requireStockPreparationAudit() {
         overview,
         items: rows.map((row) => ({
           projectNo: row.projectNo,
+          ...(includeTargetId ? { targetId: row.targetId } : {}),
           status: row.status,
           sheetId: row.sheetId,
           objectId: row.objectId,
@@ -16123,6 +16140,15 @@ function requireStockPreparationAudit() {
           if (error instanceof StockPrepMembersRequestError) throw new HttpRouteError(400, error.code, error.message, error.details)
           throw error
         }
+        const { expectedTargetIds } = body
+        if (!isPlainObject(expectedTargetIds) || Object.keys(expectedTargetIds).length !== projectNos.length
+          || projectNos.some(projectNo => !Object.hasOwn(expectedTargetIds, projectNo)
+            || typeof expectedTargetIds[projectNo] !== 'string' || !expectedTargetIds[projectNo].trim())) {
+          throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', '请刷新后重新选择项目表。 Refresh and select the project sheets again.', { field: 'expectedTargetIds' })
+        }
+        function projectChanged() {
+          return new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', '项目已变，请刷新后重新选择项目表。 The project changed. Refresh and select the project sheets again.', { field: 'expectedTargetIds' })
+        }
         const roleId = firstString(requestParams(req).roleId)
         const members = requireStockPreparationMembers()
         const actor = user.id
@@ -16138,6 +16164,7 @@ function requireStockPreparationAudit() {
             })
             const tenantId = scope.tenantId
             const store = requireStockPreparationProjectTargets()
+            if (typeof store.withActiveRowLocked !== 'function') throw projectRegistryUnavailable()
             const audit = requireStockPreparationAudit()
             await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_GRANT_AUDIT_ACTION, '088', tenantId)
             const provisioning = context && context.api && context.api.multitable && context.api.multitable.provisioning
@@ -16155,18 +16182,24 @@ function requireStockPreparationAudit() {
               if (row.status !== 'active') {
                 throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ARCHIVED', 'a named project\'s stock-preparation sheet is archived; restore it first', { field: 'projectNos' })
               }
+              if (row.targetId !== expectedTargetIds[projectNo]) throw projectChanged()
               rows.push({ projectNo, row })
             }
             return rows.map(({ projectNo, row }) => ({
               sheetId: row.sheetId,
               grant: async () => {
-                const outcome = await grantProjectSheetRoles({
-                  provisioning,
-                  projectId: targetProjectId,
-                  sheetId: row.sheetId,
-                  objectId: row.objectId,
-                  roleIds: [roleId],
-                  actorId: actor,
+                const outcome = await store.withActiveRowLocked({ tenantId, projectNo }, async (locked) => {
+                  if (locked.targetId !== expectedTargetIds[projectNo] || locked.sheetId !== row.sheetId || locked.objectId !== row.objectId) {
+                    throw projectChanged()
+                  }
+                  return grantProjectSheetRoles({
+                    provisioning,
+                    projectId: targetProjectId,
+                    sheetId: row.sheetId,
+                    objectId: row.objectId,
+                    roleIds: [roleId],
+                    actorId: actor,
+                  })
                 })
                 if (!outcome.attempted) {
                   throw new HttpRouteError(501, 'STOCK_PREP_MEMBERS_GRANT_PORT_UNAVAILABLE', 'the host does not expose the project-sheet grant port here')
@@ -16933,6 +16966,7 @@ function requireStockPreparationAudit() {
         return sendOk(res, {
           configured: false,
           projectNo,
+          expectedTargetId: null,
           steps: [],
           stepCount: 0,
           stepIndex: null,
@@ -16956,6 +16990,8 @@ function requireStockPreparationAudit() {
       // see the store and migration 084. `workspaceId` stays in the query allowlist for shape
       // compatibility with the rest of this family (the workbench spreads one scope object into every
       // call) and is deliberately NOT read here.
+      // Read the registration first. A cursor from before a deletion must never carry its successor's id.
+      const expectedTargetId = await handoffTargetId(tenantId, projectNo)
       const persisted = await store.get({ tenantId, projectNo })
       // No row == never handed off == the chain is at step 0. Absence and zero are the same state.
       const stepIndex = persisted ? persisted.stepIndex : 0
@@ -16964,10 +17000,10 @@ function requireStockPreparationAudit() {
       const notified = persisted ? persisted.notifiedStepIndex : null
       const notificationsConfigured = chainHasDestinationForHop(chain, false) || chainHasDestinationForHop(chain, true)
 
-      // J1(a) — IS THE TAIL HOP STILL RESENDABLE, BY THIS CALLER? Four conditions, each load-bearing:
+      // J1(a) — IS THE TAIL HOP STILL RESENDABLE, BY THIS CALLER?
       //   * there IS a tail hop (`stepIndex >= 1`) — at step 0 nothing has been handed off yet;
       //   * the highest claim is absent or below the tail, even if several consecutive claims failed;
-      //   * the chain actually sends something for that hop — otherwise there is nothing to resend;
+      //   * the chain has a destination for that hop and this deployment can send to it;
       //   * and the caller is its configured handler, because `planStockPreparationHandoffAdvance`
       //     checks the roster of the step being REPLAYED. Inviting anybody else to click would be
       //     inviting them into a 403.
@@ -16976,19 +17012,19 @@ function requireStockPreparationAudit() {
       const resendableStepKey = (
         tailStepIndex >= 0
         && tailUnclaimed
+        && handoffNotifierWired()
         && chainHasDestinationForHop(chain, tailStepIndex === chain.steps.length - 1)
         && isHandlerOfStep(chain, tailStepIndex, scope.actorId)
       )
         ? chain.steps[tailStepIndex].key
         : null
 
-      // J1(b) — WHICH HOPS ARE GONE FOR GOOD. Read from the trail, not inferred from the cursor: the
-      // advance route writes one `notification_lost` row per hop at the moment it becomes
-      // irreversible, and that row is the ONLY representation of an interior gap that exists.
-      //
-      // Fail-soft on purpose: this is a display hint on a values-free read, so a missing or unhappy
-      // audit store costs the banner, never the turn signal. Bounded, and scoped to this project.
-      let lostStepKeys = []
+      // Before a later claim commits, the cursor itself shows the skipped steps. After
+      // that claim their only record is the audit written in the same transaction.
+      const lostStepKeys = new Set()
+      for (let lost = (notified ?? -1) + 1; lost < tailStepIndex && lost < chain.steps.length; lost += 1) {
+        if (chainHasDestinationForHop(chain, lost === chain.steps.length - 1)) lostStepKeys.add(chain.steps[lost].key)
+      }
       const auditForLost = (services && services.stockPreparationAuditStore) || null
       if (notificationsConfigured && auditForLost && typeof auditForLost.list === 'function') {
         try {
@@ -16999,25 +17035,22 @@ function requireStockPreparationAudit() {
             sinceLastProjectDelete: true,
             limit: STOCK_PREPARATION_HANDOFF_LOST_LOOKBACK,
           })
-          const seen = new Set()
           for (const entry of (trail && trail.entries) || []) {
             if (!entry || entry.mode !== 'notification_lost') continue
             const lost = entry.detail && Number(entry.detail.lostStepIndex)
             if (!Number.isInteger(lost) || lost < 0 || lost >= chain.steps.length) continue
-            if (seen.has(lost)) continue
-            seen.add(lost)
-            lostStepKeys.push(chain.steps[lost].key)
+            lostStepKeys.add(chain.steps[lost].key)
           }
         } catch (error) {
           if (routeLogger && typeof routeLogger.warn === 'function') {
             routeLogger.warn('[plugin-integration-core] stock-prep handoff: could not read the lost-notification trail; the turn signal is unaffected')
           }
-          lostStepKeys = []
         }
       }
       return sendOk(res, {
         configured: true,
         projectNo,
+        expectedTargetId,
         steps: projectHandoffSteps(chain),
         stepCount: chain.steps.length,
         stepIndex,
@@ -17030,23 +17063,8 @@ function requireStockPreparationAudit() {
         // notice was LOST from a turn-state-only deployment, whose `notifiedStepIndex` is null
         // forever and correctly so.
         notificationsConfigured,
-        // J1 — THE TWO STATES, CARRIED SEPARATELY, BECAUSE THE COLUMN CANNOT TELL THEM APART.
-        //
-        // `notified_step_index` is a monotonic MAX. From it alone exactly one thing is derivable:
-        // whether the TAIL hop (the one just completed, `stepIndex - 1`) has been claimed. An
-        // INTERIOR unclaimed hop — one below the max — is not representable at all, because a later
-        // claim raises the max straight past it.
-        //
-        // G6 read that column and got both answers backwards. Its predicate fired on the tail hop,
-        // which is precisely the hop RC1 makes RECOVERABLE by the same handler's next click, and told
-        // the operator it could never be resent — copy that discourages the one action that fixes it.
-        // And it stayed silent for the superseded hop, which really is gone. So:
-        //
-        //   resendableStepKey — the tail hop, unclaimed, and YOU are its handler: press again.
-        //   lostStepKeys      — read back from the `notification_lost` audit rows the advance route
-        //                       writes, because that trail is the only place an interior gap exists.
         resendableStepKey,
-        lostStepKeys,
+        lostStepKeys: [...lostStepKeys],
       })
     },
 
@@ -17197,6 +17215,12 @@ function requireStockPreparationAudit() {
       const fromStepIndex = plan.fromStepIndex
       const terminal = fromStepIndex === chain.steps.length - 1
 
+      // fenceProjectWriters holds the activity lock through the advance, claim and send.
+      if (typeof input.expectedTargetId !== 'string' || !input.expectedTargetId.trim()
+        || input.expectedTargetId !== await handoffTargetId(tenantId, projectNo)) {
+        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', '请刷新页面，重新打开项目后再确认。 Reload the page and reopen the project before confirming.', { field: 'expectedTargetId' })
+      }
+
       // THE PROJECT MUST EXIST BEFORE ANYTHING IS WRITTEN. A well-shaped handle for a project nobody
       // has is still not a project, and starting a handoff chain on a typo would put a permanent row
       // in the audit trail, a permanent row in the cursor table, and a DingTalk ping about a project
@@ -17305,15 +17329,8 @@ function requireStockPreparationAudit() {
       // `notify` nor `terminal` declared) — a typo can no longer land here — but the guard stays,
       // because the cost of being wrong is an unnotifiable step and the cost of the guard is a
       // boolean.
-      // J3 — AND THE SEAM COUNTS AS A DESTINATION. This asked the CHAIN CONFIG only, so on a
-      // deployment whose host wired no notifier — which the seam's own contract calls optional — the
-      // claim CAS fired, the dispatcher answered without attempting anything, and the hop became
-      // permanently unnotifiable with no trace: `applied.changed` is true, so the lost-row loop below
-      // (which only covers hops BEFORE this one) never saw it either. A claim may only be spent on a
-      // hop something could actually have been sent for.
-      const notifierWired = Boolean(
-        stockPreparationHandoffNotifier && typeof stockPreparationHandoffNotifier.sendToDestinations === 'function',
-      )
+      // A host without the optional notifier leaves the latest claim for a later deployment.
+      const notifierWired = handoffNotifierWired()
       const hopHasDestination = notifierWired && chainHasDestinationForHop(chain, terminal)
       if (!notifierWired && chainHasDestinationForHop(chain, terminal) && routeLogger && typeof routeLogger.warn === 'function') {
         routeLogger.warn(
@@ -17365,42 +17382,29 @@ function requireStockPreparationAudit() {
         },
       })
 
-      // G6 — A HOP WHOSE NOTICE CAN NEVER BE SENT LEAVES A RECORD.
-      //
-      // RC1's recovery is real but NARROW, and the prose used to state it without scope: it needs the
-      // SAME handler, before the chain moves on. When a co-handler advances first, their claim moves
-      // `notified_step_index` past the owed hop, the claim is monotonic, and that ping can never be
-      // sent by anyone. Nothing recorded it, so 「谁该被通知却没被通知」 was unanswerable afterwards.
-      //
-      // Detected here because this is the moment it becomes irreversible: this advance is about to
-      // claim `fromStepIndex`, so every hop strictly between the last claimed one and this one is now
-      // permanently unnotifiable. Values-free: a step key from the closed vocabulary plus integers.
-      if (applied.changed && hopHasDestination) {
-        const lastClaimed = applied.handoff.notifiedStepIndex
-        const firstUnclaimed = lastClaimed === null ? 0 : lastClaimed + 1
-        for (let lost = firstUnclaimed; lost < fromStepIndex; lost += 1) {
-          if (!chainHasDestinationForHop(chain, lost === chain.steps.length - 1)) continue
-          await audit.append({
+      // STEP 7 — The winning claim records skipped notices under the cursor lock, even on replay.
+      const claim = hopHasDestination
+        ? await store.claimNotification({
             tenantId,
-            projectId: projectNo,
-            action: 'handoff_advance',
-            subjectId: chain.steps[lost].key,
-            mode: 'notification_lost',
-            actor,
-            detail: {
-              operation: 'handoff_notification_lost',
-              lostStepIndex: lost,
-              stepCount: chain.steps.length,
+            projectNo,
+            stepIndex: fromStepIndex,
+            async recordLostWithin(trx, lost) {
+              if (!chainHasDestinationForHop(chain, lost === chain.steps.length - 1)) return
+              await audit.appendWithin(trx, {
+                tenantId,
+                projectId: projectNo,
+                action: 'handoff_advance',
+                subjectId: chain.steps[lost].key,
+                mode: 'notification_lost',
+                actor,
+                detail: {
+                  operation: 'handoff_notification_lost',
+                  lostStepIndex: lost,
+                  stepCount: chain.steps.length,
+                },
+              })
             },
           })
-        }
-      }
-
-      // STEP 7 — THE CLAIM, its own compare-and-set. `claimed: false` means somebody already has it
-      // (an earlier click, or a concurrent writer who is sending right now), which is a 'skipped',
-      // never an error: the turn really did move.
-      const claim = hopHasDestination
-        ? await store.claimNotification({ tenantId, projectNo, stepIndex: fromStepIndex })
         : { claimed: false }
 
       // 'skipped' and 'not_configured' are DIFFERENT ANSWERS and the workbench renders them in

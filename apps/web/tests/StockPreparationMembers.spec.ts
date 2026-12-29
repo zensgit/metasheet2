@@ -142,9 +142,9 @@ function answer(members: () => Response, extra: (url: string, init?: RequestInit
     if (target === MEMBERS_URL) return members()
     if (target.includes('/stock-preparation/project-targets')) {
       return ok({ count: 2, limit: 200, items: [
-        { projectNo: 'PRJ-SYN-A', status: 'active', sheetId: SHEET_A },
-        { projectNo: 'PRJ-SYN-B', status: 'active', sheetId: SHEET_B },
-        { projectNo: 'PRJ-SYN-C', status: 'archived', sheetId: 'sheet_syn_c' },
+        { projectNo: 'PRJ-SYN-A', targetId: 'pt-a', status: 'active', sheetId: SHEET_A },
+        { projectNo: 'PRJ-SYN-B', targetId: 'pt-b', status: 'active', sheetId: SHEET_B },
+        { projectNo: 'PRJ-SYN-C', targetId: 'pt-c', status: 'archived', sheetId: 'sheet_syn_c' },
       ] })
     }
     if (target.includes('/stock-preparation/preflight')) return ok({ ready: false, blockerCount: 1, blockers: [], posture: {} })
@@ -223,14 +223,14 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
     await updateStockPrepCustomRole(CUSTOM, { permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes: ['stock-prep:read'] })
     await updateStockPrepCustomRole(CUSTOM, { permissionCodes: ['stock-prep:read'], expectedPermissionCodes: [] })
     await updateStockPrepCustomRole(CUSTOM, { name: '改名' })
-    await addStockPrepCustomRoleProjectTargets(CUSTOM, ['PRJ-SYN-A'])
+    await addStockPrepCustomRoleProjectTargets(CUSTOM, [{ projectNo: 'PRJ-SYN-A', targetId: 'pt-a' }])
     const calls = h.apiFetch.mock.calls.map(([url, init]) => [url, (init as RequestInit).method, JSON.parse(String((init as RequestInit).body))])
     expect(calls).toEqual([
       [`${MEMBERS_URL}/custom-roles`, 'POST', { name: '采购只读', permissionCodes: ['stock-prep:read'] }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes: ['stock-prep:read'] }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { permissionCodes: ['stock-prep:read'], expectedPermissionCodes: [] }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { name: '改名' }],
-      [`${MEMBERS_URL}/custom-roles/${CUSTOM}/project-targets`, 'POST', { projectNos: ['PRJ-SYN-A'] }],
+      [`${MEMBERS_URL}/custom-roles/${CUSTOM}/project-targets`, 'POST', { projectNos: ['PRJ-SYN-A'], expectedTargetIds: { 'PRJ-SYN-A': 'pt-a' } }],
     ])
   })
 
@@ -360,6 +360,36 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
   })
 
   // ── SMW-PAGE ──────────────────────────────────────────────────────────────────────────────────
+
+  it('keeps the appointment result through failed refresh attempts', async () => {
+    let ready = false
+    answer(() => ready ? ok(membersPayload()) : refused(503, 'STOCK_PREP_MEMBERS_BUSY'), (url) => {
+      if (url.includes('/role-delegation/users?')) return ok({ items: [{ id: 'u_floor', name: '甲' }] })
+      if (url.endsWith('/roles/assign')) return ok({})
+      if (url.endsWith('/admission')) return refused(503, 'UNAVAILABLE')
+      return null
+    })
+    const initial = membersPayload({ builtInRoles: [role('stock-prep_frontline')], audit: { available: true, entries: [] } })
+    const root = await mountPage({ kind: 'ready', view: clampStockPrepMembersView(initial)! })
+    const form = root.querySelector('[data-testid="stock-prep-members-appoint-form-stock-prep_frontline"]')!
+    form.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-search"]')!.click()
+    await flush()
+    form.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-appoint"]')!.click()
+    await flush()
+    const reload = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reload"]')!
+    const result = () => root.querySelector('[data-testid="stock-prep-members-notice"]')?.textContent
+    expect(result()).toContain('已任命，但插件使用还没开通')
+    expect(root.querySelector('[data-testid="stock-prep-members-error"]')?.textContent).toContain('重新读取失败')
+    reload().click()
+    await flush()
+    expect(result()).toContain('已任命，但插件使用还没开通')
+    ready = true
+    reload().click()
+    await flush()
+    expect(result()).toBeUndefined()
+    expect(membersCalls().filter(url => url.endsWith('/roles/assign'))).toHaveLength(1)
+    expect(membersCalls().filter(url => url.endsWith('/admission'))).toHaveLength(1)
+  })
 
   it('SMW-PAGE: the built-in floor role is labelled "Operator" in English (owner 2026-10-12, R-39)', async () => {
     h.locale = 'en-US'
@@ -611,7 +641,7 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       expect(changedNotice(root)).toBeNull()
     })
 
-    it('rechecks pending project grants after a 409 and never applies a tick to a replacement sheet', async () => {
+    it('rechecks pending project selections against the latest registrations after a 409', async () => {
       const { root, server } = await open(['read'])
       const table = (suffix: string) => root.querySelector<HTMLInputElement>(
         `[data-testid="stock-prep-members-custom-role-table-${CUSTOM}-PRJ-SYN-${suffix}"]`,
@@ -638,8 +668,8 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       await flush()
       expect(membersCalls()).toEqual([ROLE_URL, MEMBERS_URL])
       finish(ok({ items: [
-        { projectNo: 'PRJ-SYN-A', status: 'active', sheetId: SHEET_A },
-        { projectNo: 'PRJ-SYN-B', status: 'active', sheetId: 'sheet_syn_rebuilt' },
+        { projectNo: 'PRJ-SYN-A', targetId: 'pt-a', status: 'active', sheetId: SHEET_A },
+        { projectNo: 'PRJ-SYN-B', targetId: 'pt-rebuilt', status: 'active', sheetId: SHEET_B },
       ] }))
       await flush()
       expect(table('A').checked).toBe(true)
@@ -649,7 +679,9 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       add()!.click()
       await flush()
       const grants = h.apiFetch.mock.calls.filter(([url]) => url === `${ROLE_URL}/project-targets`)
-      expect(grants.map(([, init]) => JSON.parse(String((init as RequestInit).body)))).toEqual([{ projectNos: ['PRJ-SYN-A'] }])
+      expect(grants.map(([, init]) => JSON.parse(String((init as RequestInit).body)))).toEqual([
+        { projectNos: ['PRJ-SYN-A'], expectedTargetIds: { 'PRJ-SYN-A': 'pt-a' } },
+      ])
       expect(table('A').checked).toBe(false)
     })
 

@@ -129,6 +129,7 @@ import { handoffProgress, type HandoffRowFilter } from '../stockPrepHandoffProgr
 const props = defineProps<{
   sheetId: string; initialBatchId: string; client: MultitableApiClient; isZh: boolean
   selectedIds: string[]; labels: Record<string, string>
+  displayedRecords?: readonly { id: string; version: number }[]
   fillPage?: StockPrepFillPage | null
 }>()
 const emit = defineEmits<{ 'open-record': [id: string]; changed: [] }>()
@@ -302,6 +303,12 @@ function startCreate() {
 function editRow(row: HandoffRow, action: RowHandoffAction) {
   if (locked.value || !checkSession()) return
   editor.value = { id: row.recordId, action }; createRows.value = null; error.value = ''
+  if (action === 'withdraw' || action === 'void' || row.recordVersion == null) return
+  // The batch can refresh independently of the grid, including for unselected rows.
+  const displayed = props.displayedRecords ?? props.fillPage?.rows
+  if (displayed && displayed.find(record => record.id === row.recordId)?.version !== row.recordVersion) {
+    void reloadMaterial()
+  }
 }
 function clearScope(keepPending = false) {
   ++epoch

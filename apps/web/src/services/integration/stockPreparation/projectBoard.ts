@@ -122,6 +122,7 @@ export interface StockPreparationProjectBoard {
 export interface StockPreparationHandoffCursor {
   configured: boolean
   projectNo: string | null
+  expectedTargetId: string | null
   currentStepKey: string | null
   stepIndex: number | null
   stepCount: number

@@ -519,7 +519,7 @@ function mountHandoff({ withGovernance = true, afterReadRefreshState = null } = 
       const handler = routes.get(`POST ${ADVANCE_PATH}`)
       assert.ok(handler, 'the advance route is registered')
       const res = createResponse()
-      await handler({ user, authenticatedTenantId: user.tenantId, body: { projectNo: H_PROJECT, fromStepKey }, query: {}, params: {} }, res)
+      await handler({ user, authenticatedTenantId: user.tenantId, body: { projectNo: H_PROJECT, fromStepKey, expectedTargetId: 'shared' }, query: {}, params: {} }, res)
       return res
     },
     decisionVersion() {

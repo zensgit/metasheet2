@@ -4,7 +4,8 @@
       <legend>{{ row.displayName || row.recordId }} · {{ actionNames[action] }}</legend>
       <p v-if="needsRefresh" role="alert">{{ t('请刷新页面后重新核对物料。', 'Refresh the page and review the material again.') }}</p>
       <template v-else-if="review !== undefined">
-        <p role="alert">{{ t('物料已变化，本次未提交。草稿已保留，请核对最新内容后再提交。', 'The material changed. Your draft was kept. Review the latest details before submitting again.') }}</p>
+        <p v-if="!submitted || reviewed" role="alert">{{ t('提交前请核对最新物料。', 'Review the latest material before submitting.') }}</p>
+        <p v-else role="alert">{{ t('物料已变化，本次未提交。草稿已保留，请核对最新内容后再提交。', 'The material changed. Your draft was kept. Review the latest details before submitting again.') }}</p>
         <template v-if="review">
           <dl>
             <div v-for="field in review.fields" :key="field.id">
@@ -69,6 +70,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; 'reload-material': []; submit: [update: Omit<HandoffUpdate, 'operationId'>] }>()
 const openedRecordVersion = props.row.recordVersion
+const submitted = ref(false)
 const needsMaterial = props.action === 'save' || props.action === 'correct' || props.action === 'skip'
 const needsRefresh = needsMaterial && (openedRecordVersion == null || !Number.isSafeInteger(openedRecordVersion) || openedRecordVersion < 0)
 const reviewed = ref(false)
@@ -120,6 +122,7 @@ function submit() {
     update.recordVersion = version
   }
   if (Object.keys(changes.value).length) update.data = { ...changes.value }
+  submitted.value = true
   emit('submit', update)
 }
 </script>

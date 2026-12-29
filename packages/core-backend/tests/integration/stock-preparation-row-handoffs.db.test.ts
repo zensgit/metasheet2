@@ -12,6 +12,7 @@ import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notificatio
 import { usePinnedServer } from '../utils/pinned-server'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { poolManager } from '../../src/integration/db/connection-pool'
+import { RecordWriteService } from '../../src/multitable/record-write-service'
 import {
   ensureView, getObjectFieldId, getObjectViewId, type MultitableProvisioningViewDescriptor,
 } from '../../src/multitable/provisioning'
@@ -782,6 +783,52 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         })
       ).body.data.status,
     ).toBe('completed')
+  })
+  it('saves and corrects a single choice on a material handed from A to B', async () => {
+    const recordId = sheet + '-choice'
+    await q('INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)', [
+      recordId, sheet, JSON.stringify({ [fields.active]: true, [fields.idempotencyKey]: MANUAL_ROW_KEY_V1_PREFIX + recordId }), a,
+    ])
+    const patch = RecordWriteService.prototype.patchRecords
+    const fieldLocks: string[] = []
+    const probe = vi.spyOn(RecordWriteService.prototype, 'patchRecords').mockImplementation(function (this: RecordWriteService, input) {
+      return patch.call(this, {
+        ...input,
+        async preWriteGuard(tx) {
+          await input.preWriteGuard!(tx)
+          // A separate connection tries the field update lock after validation, before commit.
+          await expect(q('SELECT id FROM meta_fields WHERE id=$1 FOR NO KEY UPDATE NOWAIT', [fields.material]))
+            .rejects.toMatchObject({ code: '55P03' })
+          fieldLocks.push(fields.material)
+        },
+      })
+    })
+    try {
+      await q("UPDATE meta_fields SET type='select',property=$2::jsonb WHERE id=$1", [
+        fields.material, JSON.stringify({ options: [{ value: 'ready' }, { value: 'waiting' }] }),
+      ])
+      await q(`INSERT INTO spreadsheet_permissions(sheet_id,user_id,subject_type,subject_id,perm_code)
+        VALUES($1,$2,'user',$2,'spreadsheet:write-own')`, [sheet, b])
+      await q(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)
+        VALUES($1,$2,'user',$3,'write')`, [sheet, recordId, b])
+      const batch = (await post(path, a, { operationId: randomUUID(), recordIds: [recordId] }).expect(200)).body.data
+      const saved = await mutate(batch.id, recordId, b, 1, 'save', { data: { [fields.material]: 'ready' } }).expect(200)
+      expect(row(saved.body.data, recordId)).toMatchObject({ recordVersion: 2, version: 2 })
+      const corrected = await mutate(batch.id, recordId, b, 2, 'correct', {
+        targetStepKey: 'process', reason: '复核', recordVersion: 2, data: { [fields.material]: 'waiting' },
+      }).expect(200)
+      expect(row(corrected.body.data, recordId).audit.at(-1).changes).toMatchObject([
+        { fieldId: fields.material, before: 'ready', after: 'waiting' },
+      ])
+      expect((await q('SELECT version,data->>$2 AS value FROM meta_records WHERE id=$1', [recordId, fields.material])).rows)
+        .toEqual([{ version: 3, value: 'waiting' }])
+      expect(fieldLocks).toEqual([fields.material, fields.material])
+    } finally {
+      probe.mockRestore()
+      await q("UPDATE meta_fields SET type='string',property='{}' WHERE id=$1", [fields.material])
+      await q('DELETE FROM spreadsheet_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, b])
+      await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2', [sheet, recordId])
+    }
   })
   it('serializes save against withdrawal, preserves the winner and allows a fresh handoff after a withdrawal', async () => {
     const [first, second] = [records[1], records[3]]

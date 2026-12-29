@@ -52,7 +52,7 @@ const path = require('node:path')
 const LIB = path.join(__dirname, '..', 'lib')
 const projectSheet = require(path.join(__dirname, 'support', 'stock-preparation-project-sheet-harness.cjs'))
 const { AUDIT_TABLE, createStockPreparationAuditStore } = require('../lib/stock-preparation-audit-store.cjs')
-const { createStockPreparationHandoffStore } = require('../lib/stock-preparation-handoff-store.cjs')
+const { createStockPreparationHandoffStore, HANDOFF_TABLE } = require('../lib/stock-preparation-handoff-store.cjs')
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 const {
   STOCK_PREP_ADMIN,
@@ -503,6 +503,65 @@ test('a deletion cannot fall between reading an export and recording its time', 
   } finally { h.restore() }
 })
 
+test('a pending resend stays with its original registration when the same project sheet is rebuilt', async () => {
+  const db = projectSheet.makeMemoryDb()
+  const store = createStockPreparationHandoffStore({ db })
+  let locked = false
+  let sent = 0
+  const h = mount({
+    writerActivity: { withConnection: fn => fn({
+      async query(sql) {
+        locked = sql.includes('pg_try_advisory_lock_shared')
+        return [locked ? { locked: true } : { released: true }]
+      },
+    }) },
+    configExtras: { stockPreparationHandoff: {
+      tenantId: TENANT,
+      steps: [{ key: 'prep_entry', handlerUserIds: [FLOOR.id] }, { key: 'final_review', handlerUserIds: [PULLER.id] }],
+      notify: { groupDestinationId: 'group' },
+      terminal: { groupDestinationIds: ['warehouse', 'purchasing'] },
+    } },
+    serviceExtras: {
+      stockPreparationHandoffStore: store,
+      stockPreparationHandoffNotifier: { async sendToDestinations() { sent++; return { delivered: 1, failed: 0 } } },
+    },
+  })
+  try {
+    const query = { projectNo: PROJECT }
+    const status = async () => (await projectSheet.call(h.routes, 'GET', HANDOFF_PATH, { user: FLOOR, query })).body.data
+    const press = (fromStepKey, expectedTargetId) => projectSheet.call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, {
+      user: FLOOR, body: { ...query, fromStepKey, ...(expectedTargetId && { expectedTargetId }) },
+    })
+    const { sheetId, objectId } = h.seedRegistryRow()
+    await store.advance({ tenantId: TENANT, ...query, expectedStepIndex: 0, toStepIndex: 1, actor: FLOOR.id })
+    const owed = await status()
+    assert.equal(owed.resendableStepKey, 'prep_entry')
+    assert.equal(owed.expectedTargetId, h.registryRows()[0].id)
+    db.rowsOf(HANDOFF_TABLE).splice(0)
+    h.registryRows()[0].id = 'replacement'
+    const key = h.provisioning.getFieldId(h.staging, objectId, 'projectNo')
+    await h.records.createRecord({ sheetId, data: { [key]: PROJECT } })
+    const current = await status()
+    assert.equal(current.expectedTargetId, 'replacement')
+    const get = h.projectTargetStore.get
+    h.projectTargetStore.get = input => {
+      assert.ok(locked)
+      return get(input)
+    }
+    for (const id of [undefined, owed.expectedTargetId]) {
+      const stale = await press(owed.resendableStepKey, id)
+      assert.equal(stale.statusCode, 409)
+      assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+    }
+    assert.deepEqual(db.rowsOf(HANDOFF_TABLE), [])
+    assert.equal(sent, 0)
+    assert.equal(h.auditAppends.length, 0)
+    assert.equal((await press(current.currentStepKey, current.expectedTargetId)).body.data.changed, true)
+    assert.equal(sent, 1)
+    assert.equal(locked, false)
+  } finally { h.restore() }
+})
+
 test('a rebuilt sheet starts without prior exports or lost hops, then keeps its own history across archive and restore', async () => {
   const db = projectSheet.makeMemoryDb()
   const h = mount({
@@ -664,7 +723,7 @@ test('A-08 the §6 route table on one archived project: every write row refuses 
       ['conflict-policies save', () => projectSheet.call(h.routes, 'PUT', POLICIES_PATH, { user: PLATFORM_ADMIN, params: { actionId: ACTION_ID }, body: {}, query: { tenantId: TENANT, projectNo: PROJECT } })],
       ['conflict-policies delete', () => projectSheet.call(h.routes, 'DELETE', POLICIES_PATH, { user: PLATFORM_ADMIN, params: { actionId: ACTION_ID }, body: {}, query: { tenantId: TENANT, projectNo: PROJECT } })],
       ['carry confirm', () => projectSheet.call(h.routes, 'POST', CARRY_PATH, { user: PLATFORM_ADMIN, body: { decision: { idempotencyKey: JSON.stringify({ projectNo: PROJECT }) } } })],
-      ['handoff advance', () => projectSheet.call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: { projectNo: PROJECT, fromStepKey: 'prep_entry' } })],
+      ['handoff advance', () => projectSheet.call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: { projectNo: PROJECT, fromStepKey: 'prep_entry', expectedTargetId: confirm(h, PROJECT).expectedTargetId } })],
       // 人工补充行 B4 (ADR §4): the switch SET — 「已归档时 POST 回 409」 — with a well-formed, confirmed body.
       ['manual-rows switch', () => projectSheet.call(h.routes, 'POST', MANUAL_ROWS_PATH, { user: WORKBENCH_ADMIN, params: { projectNo: PROJECT }, body: { confirmProjectNo: PROJECT, policy: 'disabled' } })],
     ]

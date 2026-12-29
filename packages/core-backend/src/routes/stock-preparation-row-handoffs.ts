@@ -19,6 +19,7 @@ import {
 } from '../multitable/permission-service'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
+import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import {
   canWithdrawUnreleasedHandoff,
   enqueueHandoffFlow,
@@ -26,7 +27,7 @@ import {
   reconcileHandoffFlows,
   type HandoffFlowContext,
 } from '../multitable/stock-preparation-handoff-flow'
-import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
+import { deriveRecordPermissions, isFieldWriteForbidden, type RecordPermissionScope } from '../multitable/permission-derivation'
 import { hasPermission, resolveRequestAccess } from '../multitable/access'
 import { DEFAULT_OBJECT_VIEW_LOGICAL_ID, getObjectFieldId, getObjectViewId } from '../multitable/provisioning'
 import {
@@ -361,6 +362,7 @@ async function inspectRecords(q: QueryFn, s: Scope, ids: string[], lock: boolean
           row,
           readable,
           writable,
+          grant: grants.get(id),
           available: !!row && row.data[s.ids.active] !== false,
           approval: row?.approval ?? false,
         },
@@ -756,6 +758,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       const op = operation(body.operationId, s.actor, mode, s.tenant, s.sheet, id, req.params.recordId, body)
       let batchId = id
       let flowId: string | undefined
+      const recordPermissionScopes = new Map<string, RecordPermissionScope>()
       const transaction = async (tx: QueryFn) => {
         // The permanent project-delete host holds this same registered sheet FOR UPDATE. A handoff
         // that waits behind deletion must resolve the registry again before touching its old ledger.
@@ -836,6 +839,16 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         }
         const item = items.find((i) => i.record_id === req.params.recordId) ?? missing()
         const input = body as RowInput
+        if (input.data) {
+          await acquireRecordLinkRowAuthLockOnQuery(tx, s.sheet, item.record_id)
+          const fieldIds = Object.keys(input.data)
+          // Keep options stable through commit. Lock fields in order before locking the material.
+          const locked = await tx(
+            'SELECT id FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE',
+            [s.sheet, fieldIds],
+          )
+          if (locked.rows.length !== fieldIds.length) denied()
+        }
         const r = (await inspectRecords(tx, authorized, [item.record_id], true)).get(item.record_id)!
         if (!r.row || !r.writable) denied()
         if (r.approval) conflict('该物料已进入审批，请按审批流程处理')
@@ -874,6 +887,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         }
         let prior: Record<string, unknown> | null = null
         if (input.data) {
+          if (r.grant) recordPermissionScopes.set(item.record_id, r.grant)
           const ctx = await deps.context(
             req,
             tx,
@@ -915,6 +929,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             capabilities: s.auth.capabilities,
             sheetScope: s.auth.sheetScope,
             access: s.auth.access,
+            recordPermissionScopes,
             preWriteGuard: transaction,
             changesByRecord: new Map([
               [

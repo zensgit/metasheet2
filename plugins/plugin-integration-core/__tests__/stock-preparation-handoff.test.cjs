@@ -377,6 +377,10 @@ function mount({
       auditAppends.push(entry)
       return { ok: true }
     },
+    async appendWithin(trx, entry) {
+      assert.equal(trx, db)
+      return this.append(entry)
+    },
     // F2 — WITHOUT THIS THE RC2 WITNESSES MEASURED NOTHING. `requireStockPreparationAuditVocabulary`
     // returns at its first line when the store has no `supportsAction`, so a fake that omits it makes
     // "zero audit calls before the refusal" true BY CONSTRUCTION rather than by the route's ordering.
@@ -443,7 +447,7 @@ async function call(routes, method, routePath, req = {}) {
 }
 
 function advance(routes, user, body) {
-  return call(routes, 'POST', ADVANCE_PATH, { user, body: { tenantId: TENANT_ID, projectNo: PROJECT, ...body } })
+  return call(routes, 'POST', ADVANCE_PATH, { user, body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: 'shared', ...body } })
 }
 
 function status(routes, user, query = {}) {
@@ -488,6 +492,7 @@ async function g1AbsentConfigLeavesEveryObservableSurfaceUntouched() {
     data: {
       configured: false,
       projectNo: PROJECT,
+      expectedTargetId: null,
       steps: [],
       stepCount: 0,
       stepIndex: null,
@@ -740,7 +745,7 @@ async function g4AuditFailureStopsTheNotification() {
   httpRoutes.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
   const res = await call(routes, 'POST', ADVANCE_PATH, {
     user: OPERATOR_ZHANG,
-    body: { tenantId: TENANT_ID, projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
   })
   assert.equal(res.statusCode, 422)
   assert.equal(notifier.calls.length, 0, 'an unaudited handoff never notifies')
@@ -878,7 +883,7 @@ async function g5NoNotifierInjectedStillMovesTheTurn() {
   httpRoutes.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
   const res = await call(routes, 'POST', ADVANCE_PATH, {
     user: OPERATOR_ZHANG,
-    body: { tenantId: TENANT_ID, projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
   })
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.data.notifyOutcome, 'no_destination')
@@ -1109,7 +1114,7 @@ async function routeIsTenantScoped() {
   const theirs = mount({ config: theirsConfig })
   const own = await call(theirs.routes, 'POST', ADVANCE_PATH, {
     user: intruder,
-    body: { projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
   })
   assert.equal(own.statusCode, 200)
   assert.equal(theirs.db.rows.length, 1)
@@ -2338,7 +2343,7 @@ async function rc7ATenantBoundChainRefusesEveryOtherTenant() {
   const zhangThere = { id: ZHANG, tenantId: OTHER_TENANT, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] }
   const ok = await call(owner.routes, 'POST', ADVANCE_PATH, {
     user: zhangThere,
-    body: { projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
   })
   assert.equal(ok.statusCode, 200)
   assert.equal(ok.body.data.notifyOutcome, 'sent')
@@ -2465,7 +2470,7 @@ async function f1TheDualOrgHeaderReproCannotAnnounceAcrossTenants() {
   const acme = await call(routes, 'POST', ADVANCE_PATH, {
     user: { id: ZHANG, tenantId: ACME, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] },
     authenticatedTenantId: undefined,
-    body: { projectNo: 'ACME-2026-01', fromStepKey: 'prep_entry' },
+    body: { projectNo: 'ACME-2026-01', expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
   })
   assert.equal(acme.statusCode, 200)
   assert.equal(acme.body.data.notifyOutcome, 'sent')
@@ -2829,7 +2834,7 @@ async function g7AForeignTenantGetsTheSameAnswerAsAnUnconfiguredDeployment() {
   const zhangThere = { id: ZHANG, tenantId: OTHER_TENANT, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] }
   const ok = await call(owner.routes, 'POST', ADVANCE_PATH, {
     user: zhangThere,
-    body: { projectNo: PROJECT, fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
   })
   assert.equal(ok.statusCode, 200)
 }
@@ -3336,6 +3341,10 @@ async function driveASupersededLostHop() {
       return { ok: true }
     },
     async supportsAction() { return { supported: true, reason: 'check_constraint_accepts' } },
+    async appendWithin(trx, entry) {
+      assert.equal(trx, db)
+      return this.append(entry)
+    },
     // The status read reads the trail back for the lost hops — the append-only rows ARE the record.
     async list({ projectId }) {
       return {
@@ -3405,6 +3414,72 @@ function interruptNotificationClaims(db) {
     return update(table, patch, where)
   }
   return () => { db.updateRow = update }
+}
+
+async function consecutiveAuditInterruptions() {
+  const { routes, db, services, notifier, auditAppends } = mount()
+  const audit = services.stockPreparationAuditStore
+  const append = audit.append
+  audit.append = async () => { throw new Error('audit interrupted') }
+  assert.equal((await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })).statusCode, 500)
+  assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 500)
+  assert.equal(db.rows[0].step_index, 2)
+  audit.append = append
+  const owed = (await status(routes, OPERATOR_LI)).body.data
+  assert.deepEqual(owed.lostStepKeys, ['prep_entry'])
+  assert.equal(owed.resendableStepKey, 'process')
+
+  // A failed insert rolls back the claim it was meant to accompany.
+  const transaction = db.transaction
+  db.transaction = async fn => {
+    const before = { ...db.rows[0] }
+    try { return await transaction(fn) } catch (error) {
+      db.rows[0] = before
+      throw error
+    }
+  }
+  const appendWithin = audit.appendWithin
+  audit.appendWithin = async trx => {
+    assert.equal(trx, db)
+    assert.equal(db.rows[0].notified_step_index, 1)
+    throw new Error('lost notice insert interrupted')
+  }
+  const replay = () => advance(routes, OPERATOR_LI, { fromStepKey: 'process' })
+  assert.equal((await replay()).statusCode, 500)
+  assert.equal(db.rows[0].notified_step_index, null)
+  assert.equal(notifier.calls.length, 0)
+  audit.appendWithin = appendWithin
+  assert.equal((await replay()).body.data.resumed, true)
+  assert.equal((await replay()).body.data.notifyOutcome, 'skipped')
+  assert.deepEqual((await status(routes, OPERATOR_LI)).body.data.lostStepKeys, ['prep_entry'])
+  assert.deepEqual(auditAppends.filter(e => e.mode === 'notification_lost').map(e => e.subjectId), ['prep_entry'])
+  assert.equal(notifier.calls.length, 1)
+}
+
+async function delayedClaimCannotAnnounceASupersededHop() {
+  const { routes, services, notifier, auditAppends } = mount()
+  const store = services.stockPreparationHandoffStore
+  const claim = store.claimNotification
+  let delayed
+  store.claimNotification = async input => {
+    if (input.stepIndex === 0) {
+      delayed = () => claim(input)
+      throw new Error('paused')
+    }
+    return claim(input)
+  }
+  assert.equal((await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })).statusCode, 500)
+  const audit = services.stockPreparationAuditStore
+  const append = audit.append
+  let late
+  audit.append = async entry => {
+    if (entry.mode === 'advanced') late = await delayed()
+    return append(entry)
+  }
+  assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 200)
+  assert.equal(late.claimed, false)
+  assert.deepEqual(auditAppends.filter(e => e.mode === 'notification_lost').map(e => e.subjectId), ['prep_entry'])
+  assert.equal(notifier.calls.length, 1)
 }
 
 async function j1ConsecutiveClaimFailuresLeaveOnlyTheTailResendable() {
@@ -3635,6 +3710,7 @@ async function j3AnAbsentNotifierLeavesTheHopClaimableForALaterDeployment() {
   const db = makeMemoryDb()
   const { routes, auditAppends } = mount({ db, notifier: null })
   const res = await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
+  assert.equal((await status(routes, OPERATOR_ZHANG)).body.data.resendableStepKey, null)
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.data.changed, true, 'the turn still moves — turn state and notification are separate concerns')
   assert.equal(res.body.data.notifyOutcome, 'no_destination')
@@ -3644,11 +3720,22 @@ async function j3AnAbsentNotifierLeavesTheHopClaimableForALaterDeployment() {
   // THE POINT OF LEAVING IT UNCLAIMED: a deployment that wires the seam tomorrow can still announce it.
   const wired = makeNotifierSpy()
   const later = mount({ db, notifier: wired })
+  assert.equal((await status(later.routes, OPERATOR_ZHANG)).body.data.resendableStepKey, 'prep_entry')
   const resent = await advance(later.routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
   assert.equal(resent.body.data.notifyOutcome, 'sent', 'J3: yesterday\u2019s hop is still announceable today')
   assert.equal(resent.body.data.resumed, true)
   assert.equal(wired.calls.length, 1)
   assert.equal(db.rows[0].notified_step_index, 0)
+
+  const config = chainConfig()
+  config[HANDOFF_CONFIG_KEY].steps[1].handlerUserIds.push(ZHANG)
+  const unwired = mount({ config, notifier: null })
+  for (const step of ['prep_entry', 'process']) {
+    const current = (await status(unwired.routes, OPERATOR_ZHANG)).body.data
+    assert.equal(current.resendableStepKey ?? current.currentStepKey, step)
+    assert.equal((await advance(unwired.routes, OPERATOR_ZHANG, { fromStepKey: step })).body.data.changed, true)
+  }
+  assert.equal(unwired.db.rows[0].notified_step_index, null)
 }
 
 // --- J4: both routes refuse in the same order --------------------------------------------------
@@ -3685,6 +3772,7 @@ async function j5TheInertStatusPayloadCarriesEveryDeclaredKey() {
   const INERT = Object.freeze({
     configured: false,
     projectNo: PROJECT,
+    expectedTargetId: null,
     steps: [],
     stepCount: 0,
     stepIndex: null,
@@ -3836,6 +3924,8 @@ async function main() {
     // --- round 3: the closing recheck ------------------------------------------------------------
     ['J1 the resendable hop invites the click and the lost one does not', j1TheResendableHopInvitesTheClickAndTheLostOneDoesNot],
     ['J1 consecutive claim failures leave only the tail resendable', j1ConsecutiveClaimFailuresLeaveOnlyTheTailResendable],
+    ['replay records skipped steps after two interrupted audit writes', consecutiveAuditInterruptions],
+    ['a delayed claim cannot announce a superseded step', delayedClaimCannotAnnounceASupersededHop],
     ['J1 co-handler resends name the finisher and audit the caller', j1CoHandlerResendsNameTheFinisherAndAuditTheCaller],
     ['J1 concurrent co-handlers send once even when the finisher is unknown', j1ConcurrentCoHandlersSendOnceEvenWhenTheFinisherIsUnknown],
     ['J1 pressing again in the resendable state actually sends it', j1PressingAgainInTheResendableStateActuallySendsIt],

@@ -131,6 +131,7 @@ function handoffStatus(overrides: Record<string, unknown> = {}): Record<string, 
   return {
     configured: true,
     projectNo: PROJECT_NO,
+    expectedTargetId: 'syn-registration',
     steps: [
       { key: 'prep_entry', order: 0, handlerCount: 1 },
       { key: 'process', order: 1, handlerCount: 2 },
@@ -589,7 +590,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
   // The request the advance actually sends
   // ---------------------------------------------------------------------------
 
-  it('H-11: the advance POSTs exactly the four allowlisted body keys (the server REFUSES extras, 400)', async () => {
+  it('H-11: the advance POSTs the registration from the cursor with the step', async () => {
     asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
     serve({
       handoff: [() => json({ ok: true, data: handoffStatus() })],
@@ -604,7 +605,8 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     const options = call![1] as { method?: string; body?: string }
     expect(options.method).toBe('POST')
     const body = JSON.parse(String(options.body)) as Record<string, unknown>
-    expect(Object.keys(body).sort()).toEqual(['fromStepKey', 'projectNo', 'tenantId', 'workspaceId'])
+    expect(Object.keys(body).sort()).toEqual(['expectedTargetId', 'fromStepKey', 'projectNo', 'tenantId', 'workspaceId'])
+    expect(body.expectedTargetId).toBe('syn-registration')
     expect(body.projectNo).toBe(PROJECT_NO)
     expect(body.fromStepKey).toBe('prep_entry')
 
@@ -817,6 +819,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
           notifiedStepIndex: null,
           notificationsConfigured: true,
           resendableStepKey: 'prep_entry',
+          expectedTargetId: 'syn-resend',
         }),
       })],
       advance: () => json({
@@ -836,7 +839,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(button, 'the invitation is only honest if the control it names is rendered').not.toBeNull()
     button!.click()
     await flush()
-    expect(lastAdvanceBody()?.fromStepKey).toBe('prep_entry')
+    expect(lastAdvanceBody()).toMatchObject({ fromStepKey: 'prep_entry', expectedTargetId: 'syn-resend' })
     expect(noticeLine()?.textContent ?? '').toContain('之前没发出去的通知')
   })
 

@@ -407,7 +407,7 @@ function invokeHandler(
   }))
 }
 
-const CATALOG = ['stock-prep:read', 'stock-prep:write', 'stock-prep:*', 'roles:read', 'roles:write', 'admin:users', '*:*']
+const CATALOG = ['stock-prep:read', 'stock-prep:write', 'stock-prep:pull', 'stock-prep:*', 'roles:read', 'roles:write', 'admin:users', '*:*']
 
 function seed(overrides: Partial<{
   permissions: string[]
@@ -873,22 +873,24 @@ describe('PUT /api/roles/:id — permission set persistence', () => {
     expect(db.permissionsOf('role-1')).toEqual(['roles:read', 'stock-prep:read', 'stock-prep:write'])
   })
 
-  it.each(['database', 'memory'])('checks the stock-prep custom role form (%s)', async (store) => {
+  it.each(['database', 'memory'].flatMap(store =>
+    ['stock-prep_c_1a2b3c4d', 'stock-prep_frontline', 'stock-prep_team'].map(id => ({ store, id })),
+  ))('checks the stock-prep form for $id ($store)', async ({ store, id }) => {
     pgMocks.memoryOnly = store === 'memory'
     wire(seed())
-    const id = 'stock-prep_c_1a2b3c4d'
     const name = '采购'
     const original = ['stock-prep:read']
     await postRole({ id, name, permissions: original }, mockResponse())
-    await postRole({ id, name, permissions: [] }, mockResponse())
-    for (const patch of [{}, { expectedPermissions: null }, { expectedPermissions: [] }, { expectedPermissions: [...original, null] }]) {
+    const current = [...original, 'stock-prep:pull']
+    await postRole({ id, name, permissions: ['stock-prep:pull'] }, mockResponse())
+    for (const patch of [{}, { permissions: [] }, { expectedPermissions: null }, { expectedPermissions: [] }, { expectedPermissions: original }, { expectedPermissions: [...current, null] }]) {
       const res = mockResponse()
-      await putRole({ ...patch, name: '仓库', permissions: [], expectedUpdatedAt: SEEDED_UPDATED_AT }, res, id)
+      await putRole({ name: '仓库', permissions: original, expectedUpdatedAt: SEEDED_UPDATED_AT, ...patch }, res, id)
       expect(res.statusCode).toBe(409)
       expect(res.body).toMatchObject({ error: { code: 'ROLE_MODIFIED', message: expect.stringMatching(/refresh|reload/i) } })
     }
     const saved = mockResponse()
-    await putRole({ expectedPermissions: original, permissions: [] }, saved, id)
+    await putRole({ expectedPermissions: current, permissions: [] }, saved, id)
     expect(saved.statusCode).toBe(200)
     expect(saved.body).toMatchObject({ data: { id, name, permissions: [] } })
     const renamed = mockResponse()

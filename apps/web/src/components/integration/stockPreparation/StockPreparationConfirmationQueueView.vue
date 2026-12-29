@@ -1315,6 +1315,7 @@ onMounted(() => {
 const HANDOFF_INERT: StockPreparationHandoffStatus = Object.freeze({
   configured: false,
   projectNo: '',
+  expectedTargetId: null,
   steps: [],
   stepCount: 0,
   stepIndex: null,
@@ -1623,15 +1624,17 @@ async function advanceHandoff(): Promise<void> {
   // max past the owed hop, losing it for good. So the resend wins when both are possible — which is
   // also what the invitation on screen promises the click will do. The shared helper is the same one
   // 项目备料页 presses with.
-  const fromStepKey = stockPreparationHandoffFromStepKey(handoff.value)
+  const cursor = handoff.value
+  const fromStepKey = stockPreparationHandoffFromStepKey(cursor)
   if (!projectNo.value || !fromStepKey) return
   handoffAdvance.value = null
   const requested = projectNo.value.trim()
   await run(async () => {
     const result = await advanceStockPreparationHandoff({
       ...props.scope,
-      projectNo: projectNo.value,
+      projectNo: requested,
       fromStepKey,
+      expectedTargetId: cursor.expectedTargetId,
     })
     if (requested === projectNo.value.trim()) handoffAdvance.value = result
     await loadHandoff()

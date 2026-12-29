@@ -298,10 +298,18 @@ export async function updateStockPrepCustomRole(roleId: string, patch: StockPrep
   await readPayload(await apiFetch(`${BASE}/custom-roles/${encodeURIComponent(roleId)}`, jsonBody('PATCH', body)), route)
 }
 
-/** Add project sheets (by project number) to a custom role. Add-only — there is no remove call. */
-export async function addStockPrepCustomRoleProjectTargets(roleId: string, projectNos: string[]): Promise<void> {
+export interface StockPrepProjectSheetChoice {
+  projectNo: string
+  targetId: string
+  sheetId: string
+  status: string
+}
+
+export async function addStockPrepCustomRoleProjectTargets(roleId: string, choices: Pick<StockPrepProjectSheetChoice, 'projectNo' | 'targetId'>[]): Promise<void> {
   const route = 'POST …/members/custom-roles/:roleId/project-targets'
-  await readPayload(await apiFetch(`${BASE}/custom-roles/${encodeURIComponent(roleId)}/project-targets`, jsonBody('POST', { projectNos })), route)
+  const projectNos = choices.map(choice => choice.projectNo)
+  const expectedTargetIds = Object.fromEntries(choices.map(choice => [choice.projectNo, choice.targetId]))
+  await readPayload(await apiFetch(`${BASE}/custom-roles/${encodeURIComponent(roleId)}/project-targets`, jsonBody('POST', { projectNos, expectedTargetIds })), route)
 }
 
 /** The users this admin may appoint (the delegation route scopes the list for a delegated admin). */
@@ -354,18 +362,19 @@ export async function setStockPrepMemberAdmission(userId: string, enabled: boole
 }
 
 /** The tenant's project sheets (S1 list, OPERATE), for the editor's tick list. Null when unavailable. */
-export async function readStockPrepProjectSheetChoices(scope: IntegrationScope): Promise<Array<{ projectNo: string; sheetId: string; status: string }> | null> {
+export async function readStockPrepProjectSheetChoices(scope: IntegrationScope): Promise<StockPrepProjectSheetChoice[] | null> {
   const query = buildQueryString({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   try {
     const data = await readPayload(await apiFetch(`/api/integration/stock-preparation/project-targets${query ? `?${query}` : ''}`), 'GET …/project-targets')
     if (!isRecord(data) || !Array.isArray(data.items)) return null
-    const out: Array<{ projectNo: string; sheetId: string; status: string }> = []
+    const out: StockPrepProjectSheetChoice[] = []
     for (const item of data.items.slice(0, 500)) {
       if (!isRecord(item)) continue
       const projectNo = str(item.projectNo, 128)
+      const targetId = handleList([item.targetId])[0]
       const sheetId = handleList([item.sheetId])[0]
       const status = item.status === 'active' || item.status === 'archived' ? item.status : null
-      if (projectNo && sheetId && status) out.push({ projectNo, sheetId, status })
+      if (projectNo && targetId && sheetId && status) out.push({ projectNo, targetId, sheetId, status })
     }
     return out
   } catch {
@@ -391,6 +400,8 @@ export const STOCK_PREP_MEMBERS_ERROR_PLAIN: Readonly<Record<string, { zh: strin
   STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE: { zh: '这个角色里有您管理范围以外的成员，它的权限和项目表只能由平台管理员改。', en: 'This role has members outside your delegated scope; only a platform administrator can change what it grants.' },
   STOCK_PREP_CUSTOM_ROLE_LIMIT: { zh: '自定义角色已经到上限（100 个）。', en: 'The custom role limit (100) has been reached.' },
   STOCK_PREPARATION_PROJECT_ABSENT: { zh: '有项目还没有备料表。', en: 'A project has no stock-prep sheet yet.' },
+  STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED: { zh: '请刷新后重新选择项目表。', en: 'Refresh and select the project sheets again.' },
+  STOCK_PREPARATION_PROJECT_TARGET_REPLACED: { zh: '项目已变，请刷新后重新选择项目表。', en: 'The project changed. Refresh and select the project sheets again.' },
   STOCK_PREPARATION_PROJECT_ARCHIVED: { zh: '有项目的备料表已归档，请先恢复。', en: 'A project\'s sheet is archived; restore it first.' },
   STOCK_PREPARATION_PROJECT_SHEETS_DISABLED: { zh: '本部署没有开启「一个项目一张备料表」，暂时不能按项目表授权。', en: 'Per-project sheets are off on this deployment, so project sheets cannot be granted yet.' },
   RECOVERY_AUTHORITY_BUSY: { zh: '权限正在恢复中，请稍后重试。', en: 'Permissions are being restored; retry shortly.' },

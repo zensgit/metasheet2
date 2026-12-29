@@ -436,6 +436,7 @@
             :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
             :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
             :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh" :fill-page="stockPrepFillPage"
+            :displayed-records="gridTableRef?.displayedRecords ?? []"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
           />
         </template>

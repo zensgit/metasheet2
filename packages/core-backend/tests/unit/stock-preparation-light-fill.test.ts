@@ -231,6 +231,8 @@ describe('single choice in light fill and sequential handoffs', () => {
     const path = '/sheets/sheet/stock-prep-handoffs/' + batchId
     const query = ports.query.getMockImplementation()!
     ports.query.mockImplementation(async (sql, params) => {
+      if (sql.includes('SAVEPOINT record_link_row_auth_perms') || sql.includes('FROM record_permissions')) return { rows: [] }
+      if (sql.includes('FROM meta_fields')) return { rows: ctx.fields.filter(f => (params![1] as string[]).includes(f.id)) }
       if (sql.includes('FROM meta_records r')) return query(sql, params)
       if (sql.includes('FROM meta_sheets')) return { rows: [{ deleted_at: null }] }
       if (sql.includes('FROM stock_prep_row_handoffs')) return { rows: [{
@@ -256,7 +258,7 @@ describe('single choice in light fill and sequential handoffs', () => {
       operationId: '34567891-1234-4000-8000-123456789012', action: 'correct', expectedVersion: 1,
       targetStepKey: 'process', reason: '复核', recordVersion, data: { [id]: 'waiting' },
     })
-    return { ctx, config, guard, request, detail, save, correct, patchRecords }
+    return { ctx, config, guard, request, detail, save, correct, patchRecords, call, path }
   }
 
   it('offers the same configured choice for fill, handling and correction without promoting retired values', async () => {
@@ -299,6 +301,24 @@ describe('single choice in light fill and sequential handoffs', () => {
       await input.preWriteGuard!(ports.query)
     })
     expect((await save('ready')).status).toBe(422)
+  })
+
+  it.each(['save', 'correct'])('locks all changed fields in order before the material for %s', async action => {
+    const { call, config, path } = selection()
+    config.steps[1].editableFieldKeys!.push('notes')
+    const save = action === 'save'
+    const response = await call('POST', path + '/rows/' + (save ? 'first' : 'second'), {
+      operationId: '12345678-1234-4000-8000-123456789099', action, expectedVersion: 1,
+      ...(save ? { recordVersion: 5 } : { recordVersion: 4, targetStepKey: 'process', reason: '复核' }),
+      data: { [id]: 'waiting', [col('notes')]: 'Checked' },
+    })
+    expect(response.status).toBe(200)
+    const calls = ports.query.mock.calls
+    const fields = calls.findIndex(([sql]) => /FROM meta_fields .*ORDER BY id FOR SHARE/.test(sql))
+    const record = calls.findIndex(([sql]) => sql.includes('FOR UPDATE OF r'))
+    expect(fields).toBeGreaterThanOrEqual(0)
+    expect(fields).toBeLessThan(record)
+    expect(calls[fields][1]).toEqual(['sheet', [id, col('notes')]])
   })
 
   it.each(['no options', 'read-only', 'system', 'hidden', 'no permission', 'masked'])('omits %s choices but keeps other fields usable', async scenario => {

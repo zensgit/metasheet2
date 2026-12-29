@@ -596,6 +596,7 @@ describe('MultitableWorkbench #1672 / #1673', () => {
     }
     beforeEach(() => {
       routeTo(first)
+      gridMock.displayedRecords.value = [{ id: 'rec_1', version: 1 }]
       workbenchMock.client.listStockPrepHandoffs = vi.fn().mockResolvedValue({ available: true, canCreate: false, batches: [] })
       workbenchMock.client.getStockPrepHandoff = vi.fn(async (sheet: string, id: string) => detail(sheet, id))
     })
@@ -613,6 +614,45 @@ describe('MultitableWorkbench #1672 / #1673', () => {
       editor()!.dispatchEvent(new Event('input'))
       await nextTick()
     }
+    it.each(['save', 'correct', 'skip'])('requires review before %s when the batch is newer than the displayed row', async action => {
+      const batch = detail('sheet_1', first)
+      const row = { ...batch.rows[0], recordVersion: 8 }
+      const current = { ...batch, rows: [action === 'correct' ? {
+        ...row, canHandle: false, canCorrect: true, correctableSteps: [{ stepKey: 'process', editableFields: [] }],
+        steps: [{ stepKey: 'process', status: 'saved', result: 'Done' }],
+      } : row] }
+      gridMock.rows.value = [{ id: 'rec_1', version: 7, data: { qty: 10 } }]
+      gridMock.displayedRecords.value = [{ id: 'rec_1', version: 7 }]
+      const client = workbenchMock.client
+      client.getStockPrepHandoff.mockResolvedValueOnce(current)
+      client.getRecord = vi.fn().mockResolvedValue({
+        sheet: { id: 'sheet_1' }, record: { id: 'rec_1', version: 9, data: { qty: 20 } },
+        fields: [{ id: 'qty', type: 'number', name: 'Quantity' }],
+      })
+      client.updateStockPrepHandoffRow = vi.fn().mockResolvedValue(current)
+      await mountLinked()
+      const buttons = drawer()!.querySelectorAll<HTMLButtonElement>('.handoffs__row > button')
+      buttons[action === 'skip' ? 2 : 1].click()
+      await flushUi()
+      const form = drawer()!.querySelector('form')!
+      for (const input of form.querySelectorAll('textarea')) {
+        input.value = 'Checked'
+        input.dispatchEvent(new Event('input'))
+      }
+      await nextTick()
+      expect(client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_1' })
+      expect(form.textContent).toMatch(/Quantity\s*20/)
+      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+      expect(submit.disabled).toBe(true)
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      expect(client.updateStockPrepHandoffRow).not.toHaveBeenCalled()
+      form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+      await nextTick()
+      submit.click()
+      await flushUi()
+      expect(client.updateStockPrepHandoffRow).toHaveBeenCalledWith('sheet_1', first, 'rec_1',
+        expect.objectContaining({ action, recordVersion: 9, expectedVersion: 1 }))
+    })
     it.each(['entry approval', 'sequential notification'])('opens the %s in preference to fill progress on a readable grid', async entry => {
       workbenchMock.capabilities.value.stockPreparationRowHandoffs = true
       workbenchMock.client.readStockPrepFillProgress = vi.fn()

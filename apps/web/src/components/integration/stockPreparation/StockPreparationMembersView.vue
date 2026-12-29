@@ -36,7 +36,7 @@
           @click="run()"
         >{{ bi('重新读取权限', 'Reload permissions') }}</button>
       </p>
-      <p v-if="notice" class="sp-members__ok" data-testid="stock-prep-members-notice" role="status">{{ bi(notice.zh, notice.en) }}</p>
+      <p v-if="notice" :class="notice.incomplete ? 'sp-members__warn' : 'sp-members__ok'" data-testid="stock-prep-members-notice" role="status">{{ bi(notice.zh, notice.en) }}</p>
       <p v-if="sheetReadFailed && view.customRoles.some(role => tableTicks[role.id]?.length)" role="alert">
         {{ bi('暂时无法核对勾选的项目表，已保留勾选。', 'Selected project sheets could not be verified. Your selections have been kept.') }}
         <button type="button" :disabled="busy" @click="loadSheetChoices()">{{ bi('重新读取项目表', 'Reload project sheets') }}</button>
@@ -160,7 +160,7 @@
           {{ sheetsLabel(role) }}
         </p>
         <div v-if="sheetChoices && role.editable" class="sp-members__tables">
-          <label v-for="choice in addableChoices(role)" :key="choice.projectNo" class="sp-members__check">
+          <label v-for="choice in addableChoices(role)" :key="choice.targetId" class="sp-members__check">
             <input
               v-model="tableTicks[role.id]"
               type="checkbox"
@@ -262,6 +262,7 @@ import {
   type StockPrepMembersAuditEntry,
   type StockPrepMembersReadOutcome,
   type StockPrepMembersRole,
+  type StockPrepProjectSheetChoice as SheetChoice,
 } from '../../../services/integration/stockPreparation/members'
 
 const props = defineProps<{
@@ -281,8 +282,8 @@ const outcome = ref<StockPrepMembersReadOutcome | null>(props.initialOutcome)
 const view = computed(() => (outcome.value && outcome.value.kind === 'ready' ? outcome.value.view : null))
 const busy = ref(false)
 const failure = ref<{ zh: string; en: string; code: string | null; canReload: boolean } | null>(null)
-const notice = ref<{ zh: string; en: string } | null>(null)
-type SheetChoice = { projectNo: string; sheetId: string; status: string }
+type ActionNotice = { zh: string; en: string; incomplete?: boolean }
+const notice = ref<ActionNotice | null>(null)
 const sheetChoices = ref<SheetChoice[] | null>(null)
 const sheetReadFailed = ref(false)
 let sheetReadId = 0
@@ -359,12 +360,11 @@ async function loadSheetChoices(): Promise<void> {
     return
   }
   sheetChoices.value = choices
-  // A project number may have been registered again with a different sheet.
   for (const role of view.value.customRoles) {
     const pending = tableTicks[role.id]
     if (!pending?.length) continue
     tableTicks[role.id] = addableChoices(role).filter(choice => pending.some(
-      tick => tick.projectNo === choice.projectNo && tick.sheetId === choice.sheetId,
+      tick => tick.projectNo === choice.projectNo && tick.sheetId === choice.sheetId && tick.targetId === choice.targetId,
     ))
   }
 }
@@ -377,24 +377,25 @@ async function reload(): Promise<void> {
 }
 
 // With no write, just re-read. A conflict must never cause an automatic second PATCH.
-async function run(action?: () => Promise<{ zh: string; en: string } | void>): Promise<void> {
+async function run(action?: () => Promise<ActionNotice | void>): Promise<void> {
   if (busy.value) return
   busy.value = true
   failure.value = null
-  notice.value = null
+  if (action) notice.value = null
   let saved = false
   try {
     const done = await action?.()
     saved = !!action
     if (done) notice.value = done
     await reload()
+    if (!action) notice.value = null
   } catch (error) {
     const message = stockPrepMembersErrorPlain(error)
     if (saved) {
-      notice.value = null
+      if (!notice.value?.incomplete) notice.value = null
       failure.value = {
-        zh: '已保存，但重新读取失败。请重新读取权限，无需再次提交。',
-        en: 'Saved, but the refresh failed. Reload permissions without submitting again.',
+        zh: notice.value ? '重新读取失败，请重试。无需再次任命。' : '已保存，但重新读取失败。请重新读取权限，无需再次提交。',
+        en: notice.value ? 'Refresh failed. Retry without appointing again.' : 'Saved, but the refresh failed. Reload permissions without submitting again.',
         code: message.code,
         canReload: true,
       }
@@ -402,6 +403,8 @@ async function run(action?: () => Promise<{ zh: string; en: string } | void>): P
     }
     const canReload = !action || message.code === 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT'
       || message.code === 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'
+      || message.code === 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED'
+      || message.code === 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED'
     failure.value = { ...message, canReload }
   } finally {
     busy.value = false
@@ -413,7 +416,7 @@ function appoint(roleId: string, userId: string): void {
     const result = await appointStockPrepMember(userId, roleId)
     return result.admitted
       ? { zh: '已任命，并已开通插件使用。', en: 'Appointed, with plugin access turned on.' }
-      : { zh: '已任命，但插件使用还没开通，请在成员一行点「开通插件使用」。', en: 'Appointed, but plugin access is not on yet; use 「turn on plugin access」 on the member row.' }
+      : { incomplete: true, zh: '已任命，但插件使用还没开通，请在成员一行点「开通插件使用」。', en: 'Appointed. Select “Turn on plugin access” on the member row to finish.' }
   })
 }
 
@@ -501,10 +504,10 @@ function lockedNotice(): string {
 
 function addTables(roleId: string): void {
   if (!sheetChoices.value) return
-  const projectNos = (tableTicks[roleId] ?? []).map(choice => choice.projectNo)
-  if (projectNos.length === 0) return
+  const choices = tableTicks[roleId]
+  if (!choices?.length) return
   void run(async () => {
-    await addStockPrepCustomRoleProjectTargets(roleId, projectNos)
+    await addStockPrepCustomRoleProjectTargets(roleId, choices)
     tableTicks[roleId] = []
     return { zh: '项目表已加给这个角色。', en: 'Project sheets added to this role.' }
   })

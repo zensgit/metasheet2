@@ -342,6 +342,15 @@ async function isProjectDeleted(database, scope) {
   return withDeletionMarker(database, scope, async (tx, deletion) => (await sharedStatus(tx, scope, deletion)).status === 'deleted')
 }
 
+// Shared projects have no registration row. Each recreation names the deletion it superseded.
+async function sharedHandoffTargetId(database, scope) {
+  const id = await withDeletionMarker(database, scope, async (tx, deletion) => {
+    const state = await sharedStatus(tx, scope, deletion)
+    return state.status === 'ready' ? state.deletionId : null
+  })
+  return id === false ? 'shared' : id
+}
+
 // The activity lock covers one request. A job that checkpoints its source read can be resumed by
 // a later request, so it must also prove that no deletion committed since it began. A recreated
 // project is a new incarnation and does not make the older read valid again.
@@ -379,4 +388,4 @@ async function withDeletionMarker(database, { tenantId, projectNo }, whenPresent
   } catch (error) { throw mapError(error) }
 }
 
-module.exports = { createStockPreparationProjectDelete, isProjectDeleted, wasProjectDeletedSince }
+module.exports = { createStockPreparationProjectDelete, isProjectDeleted, sharedHandoffTargetId, wasProjectDeletedSince }

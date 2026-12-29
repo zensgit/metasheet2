@@ -473,6 +473,7 @@ export interface StockPreparationHandoffStep {
 export interface StockPreparationHandoffStatus {
   configured: boolean
   projectNo: string
+  expectedTargetId: string | null
   steps: StockPreparationHandoffStep[]
   stepCount: number
   /** 0-based index of the CURRENT step; null when `configured` is false. */
@@ -496,9 +497,8 @@ export interface StockPreparationHandoffStatus {
    */
   resendableStepKey: string | null
   /**
-   * Step keys whose group notice can never be sent again — a later hop's claim moved the monotonic
-   * max past them. Read back from the append-only trail, because an interior gap has no other
-   * representation.
+   * Earlier unclaimed steps superseded by a later advance. The server combines the current
+   * cursor with the losses recorded when a later notice was claimed.
    */
   lostStepKeys: string[]
   /**
@@ -670,18 +670,22 @@ export function stockPreparationHandoffMayPress(
 
 /**
  * Move the turn on one step and let the next person know. The body allowlist is CLOSED server-side —
- * an unexpected key is REFUSED 400, not ignored — so this builds exactly the four permitted keys and
+ * an unexpected key is REFUSED 400, not ignored — so this builds only the permitted keys and
  * omits the scope ones when they are empty rather than sending a null the allowlist has to tolerate.
  * `fromStepKey` is what makes a double-press idempotent instead of a double-advance: the server
  * compares it to the step it actually holds and answers 409 when someone else moved first.
  * POST /api/integration/stock-preparation/handoff/advance
  */
 export async function advanceStockPreparationHandoff(
-  scope: IntegrationScope & { projectNo: string; fromStepKey: string },
+  scope: IntegrationScope & { projectNo: string; fromStepKey: string; expectedTargetId: string | null },
 ): Promise<StockPreparationHandoffAdvanceResult> {
+  if (!scope.expectedTargetId) {
+    throw new StockPreparationConfirmApiError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', 'expectedTargetId')
+  }
   const body: Record<string, unknown> = {
     projectNo: scope.projectNo,
     fromStepKey: scope.fromStepKey,
+    expectedTargetId: scope.expectedTargetId,
   }
   if (typeof scope.tenantId === 'string' && scope.tenantId.length > 0) body.tenantId = scope.tenantId
   if (typeof scope.workspaceId === 'string' && scope.workspaceId.length > 0) body.workspaceId = scope.workspaceId
