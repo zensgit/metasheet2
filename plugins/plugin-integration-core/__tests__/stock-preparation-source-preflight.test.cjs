@@ -1381,7 +1381,6 @@ function mountRoute({ catalog, action = tableActionConfig(), systems, adapterOve
   const routes = new Map()
   const reader = catalog ? createReader(catalog) : null
   const loaded = []
-  const adapterDeps = []
   const storedSystem = (input) => {
     const system = (systems || { [SYSTEM_ID]: boundSystem(SYSTEM_ID) })[input.id]
     if (!system) {
@@ -1411,8 +1410,7 @@ function mountRoute({ catalog, action = tableActionConfig(), systems, adapterOve
   }
   const adapterRegistry = {
     listAdapterKinds() { return ['data-source:sql-readonly'] },
-    createAdapter(_system, deps) {
-      adapterDeps.push(deps)
+    createAdapter() {
       if (adapterOverride) return adapterOverride
       return { read: (request) => reader.readObject(request) }
     },
@@ -1454,7 +1452,7 @@ function mountRoute({ catalog, action = tableActionConfig(), systems, adapterOve
     // which stays a no-op so every other case is unaffected.
     logger: logger === undefined ? { info() {}, warn() {}, error() {} } : logger,
   })
-  return { routes, reader, loaded, adapterDeps }
+  return { routes, reader, loaded }
 }
 
 /** Captures every `warn(message, payload)` call, for R-08 (values-free refusal logging). */
@@ -1544,13 +1542,6 @@ async function routeDefaultsToTheConfiguredSourceAndAcceptsAnOverride() {
   assert.equal(overridden.statusCode, 200)
   assert.equal(loaded[loaded.length - 1].id, 'other_system')
   assert.equal(overridden.body.data.externalSystemId, 'other_system')
-}
-
-async function theSourceIsReadForTheRequester() {
-  const { routes, adapterDeps } = mountRoute({ catalog: orderModuleSource() })
-  const res = await callRoute(routes, { user: INTEGRATION_READER })
-  assert.equal(res.statusCode, 200)
-  assert.deepEqual(adapterDeps, [{ principal: INTEGRATION_READER.id, operatorId: INTEGRATION_READER.id }])
 }
 
 async function noSourceAtAllIsAClearRefusal() {
@@ -2354,7 +2345,6 @@ async function main() {
   console.log('  ✓ R-01 the route is registered at the module`s path and gated on the integration read tier')
   await routeDefaultsToTheConfiguredSourceAndAcceptsAnOverride()
   console.log('  ✓ R-02 the configured source is the default, and an explicit id overrides it')
-  await theSourceIsReadForTheRequester()
   await noSourceAtAllIsAClearRefusal()
   await anUnreadableKindIsRefused()
   console.log('  ✓ R-03 nothing to check, and nothing readable, are both clear refusals')

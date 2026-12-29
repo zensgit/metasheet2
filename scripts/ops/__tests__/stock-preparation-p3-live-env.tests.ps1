@@ -193,7 +193,7 @@ function Get-ScheduledTask($TaskName) {
 function Get-CimInstance($ClassName, $Filter) {
   @{ CommandLine = 'node "pm2\bin\pm2-runtime"'; ProcessId = 41 }
   $parent = if ($caseName -eq 'wrongParent') { 42 } else { 41 }
-  @{ CommandLine = 'node backend'; ProcessId = 4242; ParentProcessId = $parent }
+  @{ CommandLine = 'node backend'; ProcessId = $fixturePid; ParentProcessId = $parent }
   if ($caseName -eq 'stray') { @{ CommandLine = 'node pm2\lib\Daemon.js'; ProcessId = 43 } }
 }
 function Get-OwnerIsCurrent($proc, $me) {
@@ -209,12 +209,19 @@ foreach ($dir in @('pids', 'logs', 'modules')) {
   New-Item -ItemType Directory -Force -Path (Join-Path $runtimeHome $dir) | Out-Null
 }
 [IO.File]::WriteAllText((Join-Path $runtimeHome 'module_conf.json'), '{}', $utf8)
-[IO.File]::WriteAllText((Join-Path $runtimeHome 'pids\metasheet-backend-0.pid'), '4242', $utf8)
-foreach ($caseName in @('ok','implicit','missingTask','multipleTasks','wrongParent','wrongOwner','missingPipe','stray','wrongApp')) {
-  $jlist = '[' + (App 'metasheet-backend' @('TASKS_ENABLED', 'true') @()) + ']'
-  if ($caseName -eq 'wrongApp') { $jlist = $jlist.Replace('4242', '4243') }
+[IO.File]::WriteAllText((Join-Path $runtimeHome 'pids\metasheet-backend-0.pid'), [string]$dummy.Id, $utf8)
+foreach ($caseName in @('ok','implicit','missingTask','multipleTasks','wrongParent','wrongOwner','missingPipe','stray','wrongApp','wrongRoot')) {
+  $entry = 'packages\core-backend\dist\src\index.js'
+  $execPath = Join-Path (Join-Path $base $caseName) $entry
+  New-Item -ItemType Directory -Path (Split-Path -Parent $execPath) -Force | Out-Null
+  [IO.File]::WriteAllText($execPath, '// fixture')
+  if ($caseName -eq 'wrongRoot') { $execPath = Join-Path (Join-Path $base 'ok') $entry }
+  $reportedPid = if ($caseName -eq 'wrongApp') { $dummy.Id + 1 } else { $dummy.Id }
+  $jlist = '[{"name":"metasheet-backend","pid":' + $reportedPid +
+    ',"pm2_env":{"PATH":"fixture","status":"online","TASKS_ENABLED":"true","pm_exec_path":' + (J $execPath) + '}}]'
   $root = New-Root $caseName $jlist $false $null $null 0 $false $true
   $setup = '$caseName = "' + $caseName + '"' + [Environment]::NewLine + '$env:USERPROFILE = $PSScriptRoot'
+  $setup += [Environment]::NewLine + '$fixturePid = ' + $dummy.Id
   $probe = $runtimeSource.Replace('$keyList = @()', ($setup + [Environment]::NewLine + $runtimeMocks + [Environment]::NewLine + '$keyList = @()'))
   [IO.File]::WriteAllText($runtimeProbe, $probe, $utf8bom)
   $chosen = if ($caseName -eq 'implicit') { '' } else { $runtimeHome }
@@ -223,8 +230,10 @@ foreach ($caseName in @('ok','implicit','missingTask','multipleTasks','wrongPare
     Check $caseName $out @((L 'TASKS_ENABLED' 'literal-true' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'on'),
       'LIVEENV_RESULT keys=1 status=complete') @()
     if ($lastExit -ne 0 -or -not (Invoked $root)) { $fail++; '  FAIL runtime jlist' }
-  } elseif ($caseName -eq 'wrongApp') {
-    Check $caseName $out @('LIVEENV_RESULT keys=1 status=incomplete reason=backend_target_unconfirmed') @()
+  } elseif ($caseName -in @('wrongApp','wrongRoot')) {
+    Check $caseName $out @('LIVEENV_RESULT keys=1 status=incomplete reason=backend_target_unconfirmed',
+      (L 'TASKS_ENABLED' 'unknown' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'unknown')) @()
+    if ($lastExit -ne 2 -or -not (Invoked $root)) { $fail++; '  FAIL runtime target' }
   } else {
     Check $caseName $out @('LIVEENV_RESULT keys=1 status=incomplete reason=no_daemon') @()
     if ((Invoked $root) -or $lastExit -ne 2) { $fail++; '  FAIL runtime guard' }

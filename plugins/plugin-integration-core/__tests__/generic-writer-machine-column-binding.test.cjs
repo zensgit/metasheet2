@@ -40,9 +40,7 @@ const ownBase = require(path.join(LIB, 'stock-preparation-own-base.cjs'))
 const { buildProjectTargetBinding } = require(path.join(LIB, 'stock-preparation-project-targets.cjs'))
 const { resolveTargetFieldIds } = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 
-const { withReadableTarget } = require('./support/sheet-read-authority-kit.cjs')
-const { createMetaSheetMultitableTargetAdapter, MULTITABLE_WRITE_PROFILE } = adapterLib
-const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
+const { createMetaSheetMultitableTargetAdapter, createMetaSheetMultitableWriteSource, MULTITABLE_WRITE_PROFILE } = adapterLib
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])
@@ -660,8 +658,7 @@ function c6RemarkInput({ records, sourceRows, tokenStore = memoryTokenStore(), p
     ],
   }
   input.targetSystem = { ...input.targetSystem, config: { ...input.targetSystem.config, keyFields, writableFields: [REMARK, MACHINE].filter((field) => !keyFields.includes(field)) } }
-  const createRemarkSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource, Object.values(MAIN_PHYS))
-  input.dataSourceWrites = createRemarkSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
+  input.dataSourceWrites = createMetaSheetMultitableWriteSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
   return input
 }
 

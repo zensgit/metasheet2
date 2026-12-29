@@ -290,13 +290,14 @@ async function resolveOwnBoundSheet(provisioning, stagingProjectId, boundTarget)
   // The port answers a yes/no about the project we ASK about, so it never hands back another
   // tenant's project id — an id-returning form could not be made safe here, because plugin project
   // namespaces are per-PLUGIN and every stock-prep tenant shares one.
-  if (typeof provisioning.isSheetOwnedByProject === 'function') {
-    let owned = false
+  if (provisioning.isSheetOwnedByProject !== undefined) {
+    let owned
     try {
-      owned = await provisioning.isSheetOwnedByProject(boundSheetId, stagingProjectId) === true
+      owned = await provisioning.isSheetOwnedByProject(boundSheetId, stagingProjectId)
     } catch {
-      owned = false
+      return null
     }
+    if (typeof owned !== 'boolean') return null
     // A "no" is not a refusal — an unclaimed sheet answers the same way — so it falls through to the
     // second proof rather than ending the resolution.
     if (owned) {

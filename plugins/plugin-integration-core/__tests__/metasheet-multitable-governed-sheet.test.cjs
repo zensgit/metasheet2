@@ -45,13 +45,12 @@ const refreshKit = require(path.join(__dirname, 'support', 'stock-preparation-re
 const {
   createMetaSheetMultitableTargetAdapter,
   createMetaSheetMultitableTargetAdapterFactory,
+  createMetaSheetMultitableWriteSource,
   MULTITABLE_WRITE_PROFILE,
   MultitableSystemSheetWriteError,
   StockPreparationGovernedSheetWriteError,
   GOVERNED_SHEET_WRITE_CODES: CODES,
 } = adapterLib
-const { withReadableTarget } = require('./support/sheet-read-authority-kit.cjs')
-const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource, ['fld_code', 'fld_name', 'fld_quantity'])
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])

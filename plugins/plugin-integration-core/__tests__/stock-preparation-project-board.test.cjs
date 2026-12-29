@@ -513,6 +513,7 @@ function mount({
     hostCallCount: () => hostCalls,
     queryCallCount: () => queryCalls,
     queryLog,
+    provisioning,
   }
 }
 
@@ -1204,6 +1205,15 @@ async function theBoundSheetsTenantModelHoldsFromBothSides() {
 async function tenancyIsProvedFromTheSheetNotTheBindingShape() {
   const CANONICAL_SHEET = ownSheetIdFor(STAGING_A, MAIN_OBJECT_ID)
 
+  for (const lookup of [async () => { throw new Error('lookup failed') }, async () => null, async () => 'false']) {
+    const { routes, provisioning, queryLog } = mount({ mainTableRows: [{ projectNo: PROJECT_A_NO }] })
+    provisioning.isSheetOwnedByProject = lookup
+    const res = await callBoard(routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.data.fillTarget, null)
+    assert.equal(queryLog.some(q => q.sheetId === CANONICAL_SHEET), false)
+  }
+
   // 1. THE 222 WINDOW SHAPE: the action is rebound to a SANDBOX objectId, the sheetId is the one
   //    the deployment already had. The hash test fails; the registry says the sheet is ours.
   {
@@ -1266,8 +1276,8 @@ async function tenancyIsProvedFromTheSheetNotTheBindingShape() {
 
   // 5. …and with the registry silent, the ORDINARY canonical binding still works, because the hash
   //    proof still holds. A host too old for the port loses nothing it had.
-  {
-    const res = await callBoard(mount({ sheetOwners: null }).routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
+  for (const sheetOwners of [null, {}]) {
+    const res = await callBoard(mount({ sheetOwners }).routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
     assert.equal(res.statusCode, 200)
     assert.ok(res.body.data.fillTarget, 'B-12: the deterministic proof still stands on a host without the port')
     assert.equal(res.body.data.pullTargetReady, true)

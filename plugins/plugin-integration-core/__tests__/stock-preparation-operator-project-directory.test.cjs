@@ -515,6 +515,7 @@ function mount({
     auditProbes,
     hostCallCount: () => hostCalls,
     queryLog,
+    provisioning,
     recordsA,
     recordsB,
     mainSheetId: MAIN_SHEET,
@@ -1952,6 +1953,18 @@ async function main() {
     // VALUES-FREE: the handle is ids, and adding it must not have put a customer number on the
     // surface by another route.
     assert.equal(JSON.stringify(target).includes(PROJECT_A3_NO), false)
+  })
+
+  await run('a failed or malformed registry reply leaves the pull target unavailable', async () => {
+    for (const lookup of [async () => { throw new Error('lookup failed') }, async () => undefined, async () => 0]) {
+      const { routes, provisioning, queryLog } = mount({ mainTableRows: [{ projectNo: PROJECT_A3_NO }] })
+      provisioning.isSheetOwnedByProject = lookup
+      const res = await call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })
+      assert.equal(res.statusCode, 200)
+      assert.equal(res.body.data.fillTarget, null)
+      assert.equal(res.body.data.pullTargetReady, false)
+      assert.equal(queryLog.some(q => q.sheetId === MAIN_SHEET_A), false)
+    }
   })
 
   await run('N7-b nothing bound -> NO handle: a link into the dark is worse than an absent button', async () => {

@@ -264,8 +264,7 @@ async function collectRouteSnapshots() {
   return out
 }
 
-// Captured by running `collectRouteSnapshots` on the pre-1b-i base (origin/main a8ab73bee). One reviewed change since:
-// the runner input of the two pipeline success cases names the requester (`operatorId`). Every answer is unchanged.
+// Captured by running `collectRouteSnapshots` on the pre-1b-i base (origin/main a8ab73bee), unchanged.
 const EXPECTED_ROUTE_SNAPSHOTS = require('./fixtures/governed-entry-route-snapshots.json')
 
 // ── G-08 fixtures (the pull-batch lane) ───────────────────────────────────────────────────────────

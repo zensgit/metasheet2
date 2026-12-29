@@ -565,7 +565,7 @@ try {
             if ($hits.Count -ne 1 -or $namespaceCollision) { $resultLine = 'app_count' }
             elseif (-not ($hits[0].ContainsKey('pm2_env') -and $hits[0]['pm2_env'] -is [System.Collections.IDictionary])) { $resultLine = 'parse_failed' }
             elseif ($runtimeAppPid -gt 0 -and ([string]$hits[0]['pid'] -cne [string]$runtimeAppPid -or
-                $hits[0]['pm2_env']['status'] -cne 'online')) { $resultLine = 'backend_target_unconfirmed' }
+                (Get-BackendGeneration $hits[0] ([DateTimeOffset]::MinValue)) -ne 'fresh')) { $resultLine = 'backend_target_unconfirmed' }
             else {
               # canary: every Windows process has PATH. If neither bag carries it, the env is not where this
               # script looks (a pm2 version with another shape): answer incomplete, never "absent".

@@ -1188,6 +1188,22 @@ async function nonDerivedBindingIsPostureNeverABlocker() {
  * said in as many words that nothing refuses it — while every carry click returned 409.
  */
 async function carryBindingReportsWhatTheWallWillDo() {
+  for (const reply of [null, 0, 'false']) {
+    const { harness, env } = greenDeploymentWithAction(tableActionConfig())
+    harness.context.api.multitable.provisioning.isSheetOwnedByProject = async () => reply
+    const res = await preflight(harness, { env })
+    assert.equal(res.body.data.checks.carryTargetBinding.ownershipState, null)
+  }
+
+  {
+    const { harness, env } = greenDeploymentWithAction(tableActionConfig(), [])
+    const { provisioning } = harness.context.api.multitable
+    const derive = provisioning.getObjectSheetId
+    provisioning.getObjectSheetId = (...args) => [derive(...args)]
+    const res = await preflight(harness, { env })
+    assert.equal(res.body.data.checks.carryTargetBinding.sheetIdDerivedFromObjectId, null)
+    assert.notEqual(res.body.data.checks.carryTargetBinding.ownershipState, 'unregistered_but_derived')
+  }
   // A NON-asserting lookup: blockerByCode() asserts presence, which is wrong for the cases whose
   // whole point is that no blocker was raised.
   const findBlocker = (body, code) => (body.data.blockers || []).find((entry) => entry.code === code)
