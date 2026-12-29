@@ -1,94 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Update Phase 5 thresholds file using SLO suggestions JSON.
-# Dry-run by default; use --apply to write changes.
-# Usage:
-#   scripts/phase5-update-thresholds.sh <suggestions.json> <thresholds.json> [--apply] [--backup]
-# Behavior:
-#   - Reads existing thresholds file.
-#   - For each latency or percentage metric suggestion present, proposes new threshold based on multiplier logic.
-#   - Outputs markdown diff summary to stdout.
+# phase5-update-thresholds.sh <suggestions.json> <thresholds.json> [--dry-run|--patch|--apply [--backup]]
+# --patch is the same preview with empty stdout when there are no changes.
+suggestions=${1:?Missing suggestions}
+target=${2:?Missing thresholds}
+mode=${3:---dry-run}
+case "$mode" in
+  --dry-run|--patch) [[ $# -le 3 ]] || exit 2 ;;
+  --apply) [[ $# -eq 3 || ( $# -eq 4 && "$4" == --backup ) ]] || exit 2 ;;
+  *) echo 'Unknown threshold update mode' >&2; exit 2 ;;
+esac
+[[ -f "$target" && ! -L "$target" && -f "$suggestions" ]] || { echo 'Invalid threshold inputs' >&2; exit 2; }
 
-SUGGESTIONS="${1:-}"; TARGET="${2:-}"; MODE="${3:-dry}"; BACKUP="${4:-}";
-[[ -f "$SUGGESTIONS" ]] || { echo "Suggestions file not found: $SUGGESTIONS" >&2; exit 2; }
-[[ -f "$TARGET" ]] || { echo "Thresholds file not found: $TARGET" >&2; exit 2; }
+# Validate the complete batch before replacing anything. The producer has already
+# included headroom. Only existing P95 latency ceilings can be tightened.
+candidate=$(mktemp "$target.tmp.XXXXXXXX")
+trap 'rm -f -- "$candidate"' EXIT
+cp -p -- "$target" "$candidate"
+jq -es --slurpfile reports "$suggestions" '
+  def positive: type == "number" and isfinite and . > 0;
+  if length != 1 or (.[0].thresholds | type) != "array"
+    or ($reports | length) != 1 or ($reports[0].suggestions | type) != "array"
+  then error("Invalid threshold or suggestion document") else .[0] end
+  | $reports[0].suggestions as $changes
+  | if ($changes | unique_by(.metric) | length) != ($changes | length)
+    then error("Duplicate metric") else . end
+  | reduce $changes[] as $change (.;
+      [.thresholds[] | select(.metric == $change.metric)] as $targets
+      | $targets[0] as $old
+      | if ($targets | length) == 1 and $old.kind == "latency" and $old.type == "upper_bound"
+          and ($old.metric | endswith("_p95")) and ($old.threshold | positive)
+          and $old.threshold == $change.current_threshold
+          and ($change.sample_count | positive and . >= 5 and floor == .)
+          and ($change.suggested_threshold | positive and . < $old.threshold)
+        then (.thresholds[] | select(.metric == $change.metric).threshold) = $change.suggested_threshold
+        else error("Unsupported, stale or non-tightening suggestion") end)
+' "$target" > "$candidate"
 
-have_jq=1; command -v jq >/dev/null 2>&1 || have_jq=0
-if [[ $have_jq -eq 0 ]]; then echo "jq required" >&2; exit 2; fi
-
-echo "# Phase 5 Threshold Update (Mode: ${MODE})"
-echo "Suggestions: $SUGGESTIONS"
-echo "Current thresholds: $TARGET"
-
-# Load suggestions keys (expected schema produced by scripts/phase5-slo-tighten-suggestions.sh)
-plugin_p95=$(jq -r '.plugin_reload.p95_suggest // empty' "$SUGGESTIONS")
-plugin_p99=$(jq -r '.plugin_reload.p99_suggest // empty' "$SUGGESTIONS")
-snap_create_p95=$(jq -r '.snapshot_create.p95_suggest // empty' "$SUGGESTIONS")
-snap_create_p99=$(jq -r '.snapshot_create.p99_suggest // empty' "$SUGGESTIONS")
-snap_restore_p95=$(jq -r '.snapshot_restore.p95_suggest // empty' "$SUGGESTIONS")
-snap_restore_p99=$(jq -r '.snapshot_restore.p99_suggest // empty' "$SUGGESTIONS")
-http_success=$(jq -r '.http_success.rate_suggest // empty' "$SUGGESTIONS")
-cache_hit=$(jq -r '.cache_hit.rate_suggest // empty' "$SUGGESTIONS")
-
-multiplier_latency=${MULTIPLIER_LATENCY:-1.15}
-floor_success=${FLOOR_SUCCESS_RATE:-98.0}
-floor_cache=${FLOOR_CACHE_HIT_RATE:-80.0}
-
-tmpfile=$(mktemp)
-cp "$TARGET" "$tmpfile"
-
-update_latency() {
-  local metric_key="$1" new_source="$2"
-  local jq_path=".thresholds[] | select(.metric==\"${metric_key}\").threshold"
-  if [[ -n "$new_source" && "$new_source" != "null" ]]; then
-    local proposed
-    proposed=$(awk -v v="$new_source" -v m="$multiplier_latency" 'BEGIN{printf("%.4f", v*m)}')
-    local current
-    current=$(jq -r "$jq_path" "$tmpfile" 2>/dev/null || echo '')
-    if [[ -n "$current" && "$current" != "null" ]]; then
-      echo "- ${metric_key}: baseline=${new_source}s → proposed=${proposed}s (current=${current}s)"
-      if [[ "$MODE" == "--apply" ]]; then
-        jq "(.thresholds[] | select(.metric==\"${metric_key}\").threshold) |= ${proposed}" "$tmpfile" > "$tmpfile.new" && mv "$tmpfile.new" "$tmpfile"
-      fi
-    fi
-  fi
-}
-
-update_rate_floor() {
-  local metric_key="$1" new_rate="$2" floor="$3"
-  local jq_path=".thresholds[] | select(.metric==\"${metric_key}\").threshold"
-  if [[ -n "$new_rate" && "$new_rate" != "null" ]]; then
-    local proposed
-    # For success/hit rates we propose min(floor, new_rate*0.995) to tighten modestly
-    proposed=$(awk -v v="$new_rate" -v f="$floor" 'BEGIN{t=v*0.995; if(t<f) t=f; printf("%.2f", t)}')
-    local current
-    current=$(jq -r "$jq_path" "$tmpfile" 2>/dev/null || echo '')
-    if [[ -n "$current" && "$current" != "null" ]]; then
-      echo "- ${metric_key}: observed=${new_rate}% → proposed floor=${proposed}% (current=${current}%)"
-      if [[ "$MODE" == "--apply" ]]; then
-        jq "(.thresholds[] | select(.metric==\"${metric_key}\").threshold) |= ${proposed}" "$tmpfile" > "$tmpfile.new" && mv "$tmpfile.new" "$tmpfile"
-      fi
-    fi
-  fi
-}
-
-echo "## Proposed Changes"
-update_latency plugin_reload_latency_p95 "$plugin_p95"
-update_latency plugin_reload_latency_p99 "$plugin_p99"
-update_latency snapshot_create_latency_p95 "$snap_create_p95"
-update_latency snapshot_create_latency_p99 "$snap_create_p99"
-update_latency snapshot_restore_latency_p95 "$snap_restore_p95"
-update_latency snapshot_restore_latency_p99 "$snap_restore_p99"
-update_rate_floor http_success_rate "$http_success" "$floor_success"
-update_rate_floor cache_hit_rate "$cache_hit" "$floor_cache"
-
-if [[ "$MODE" == "--apply" ]]; then
-  if [[ -n "$BACKUP" ]]; then cp "$TARGET" "$TARGET.bak"; fi
-  mv "$tmpfile" "$TARGET"
-  echo "\n[apply] Threshold file updated: $TARGET"
-else
-  rm -f "$tmpfile"
-  echo "\n[dry-run] No changes written. Use --apply to persist."
+if jq -e --slurpfile original "$target" '. == $original[0]' "$candidate" >/dev/null; then
+  if [[ "$mode" != --patch ]]; then echo 'No threshold changes.'; fi
+  exit 0
 fi
 
+# Use stable patch labels, even when previewing a copy outside the checkout.
+diff -u --label "a/$target" --label "b/$target" "$target" "$candidate" || [[ $? == 1 ]]
+if [[ "$mode" == --apply ]]; then
+  if [[ ${4:-} == --backup ]]; then cp -p -- "$target" "$target.bak"; fi
+  mv -- "$candidate" "$target"
+fi

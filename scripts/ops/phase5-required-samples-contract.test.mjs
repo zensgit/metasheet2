@@ -176,7 +176,8 @@ test('retains indented zero samples as exported', async () => {
 
 test('reports missing cache samples separately from measured zero and preserves legacy baselines', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'phase5-reports-'));
-  const current = path.join(dir, 'phase5-current.json');
+  const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+  const current = path.join(dir, `phase5-${day}.json`);
   const base = path.join(dir, 'base.json');
   const weekly = path.join(dir, 'trend.md');
   const run = (script, ...args) => execFileResult('bash', ['scripts/phase5-' + script + '.sh', ...args], {

@@ -16,7 +16,20 @@ if [[ ! -d "$SRC_DIR" ]]; then
   exit 1
 fi
 
-FILES=( $(ls -1t "$SRC_DIR"/phase5-*.json 2>/dev/null | head -n "$LIMIT") )
+[[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid report limit' >&2; exit 2; }
+# Git checkouts do not retain report mtimes. Dated names sort chronologically.
+export LC_ALL=C
+today=$(date -u +%Y%m%d)
+names=("$SRC_DIR"/phase5-????????.json)
+FILES=()
+for ((i=${#names[@]} - 1; i >= 0 && ${#FILES[@]} < LIMIT; --i)); do
+  file=${names[i]}
+  [[ -f "$file" && ! -L "$file" && ${file##*/} =~ ^phase5-([0-9]{8})\.json$ ]] || continue
+  day=${BASH_REMATCH[1]}
+  [[ "$day" > "$today" ]] && continue
+  [[ $(date -u -d "$day" +%Y%m%d 2>/dev/null) == "$day" ]] || continue
+  FILES+=("$file")
+done
 if [[ ${#FILES[@]} -eq 0 ]]; then
   echo "No phase5 JSON files in $SRC_DIR" >&2
   exit 1
@@ -32,7 +45,10 @@ TMP=$(mktemp)
   echo "|------|--------|--------|----|--------|-------------|---------------|-----------|------------|----------|-------------|-------------|----------------|-----------|"
   for f in "${FILES[@]}"; do
     date_str=$(jq -r '.generated_at // .timestamp // empty' "$f")
-    [[ -z "$date_str" ]] && date_str=$(date -r "$f" '+%Y-%m-%d %H:%M')
+    if [[ -z "$date_str" ]]; then
+      day=${f##*/phase5-}
+      date_str=$(date -u -d "${day%.json}" +%F)
+    fi
     pass=$(jq -r '.summary.passed' "$f")
     fail=$(jq -r '.summary.failed' "$f")
     na=$(jq -r '.summary.na' "$f")

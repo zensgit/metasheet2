@@ -14,6 +14,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  maintenance-contract:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify offline Phase 5 maintenance contracts
+        run: node --test scripts/ops/phase5-maintenance-contract.test.mjs scripts/ops/phase5-suggestions-contract.test.mjs
+
   pr-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 15

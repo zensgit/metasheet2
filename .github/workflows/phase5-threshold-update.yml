@@ -6,9 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       apply:
-        description: 'Apply changes (default dry-run)'
+        description: 'Prepare a draft PR with the proposed changes'
         required: false
         type: boolean
+        default: false
 
 jobs:
   update-thresholds:
@@ -20,57 +21,38 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18'
-
-      - name: Install dependencies
+      - name: Preview current proposals
+        id: plan
+        shell: bash
         run: |
-          corepack enable
-          pnpm install --frozen-lockfile
-
-      - name: Ensure suggestions exist
-        id: sugg
-        run: |
-          if [ ! -f claudedocs/PHASE5_SLO_SUGGESTIONS.json ]; then
-            echo "missing=true" >> $GITHUB_OUTPUT
-            echo "Suggestions file not found; generating from nightly (best effort)" | tee /tmp/update-thresholds.txt
-            mkdir -p claudedocs
-            bash scripts/phase5-slo-tighten-suggestions.sh results/nightly claudedocs/PHASE5_SLO_SUGGESTIONS.json 30 || true
-          else
-            echo "missing=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Dry-run threshold update
-        if: ${{ github.event.inputs.apply != true }}
-        run: |
-          bash scripts/phase5-update-thresholds.sh claudedocs/PHASE5_SLO_SUGGESTIONS.json scripts/phase5-thresholds.json > /tmp/update-thresholds.txt || true
+          mkdir -p results/nightly
+          bash scripts/phase5-slo-tighten-suggestions.sh results/nightly "$RUNNER_TEMP/suggestions.json" 30
+          bash scripts/phase5-update-thresholds.sh "$RUNNER_TEMP/suggestions.json" scripts/phase5-thresholds.json --dry-run > "$RUNNER_TEMP/update-thresholds.txt"
+          echo "changes=$(jq '.suggestions | length > 0' "$RUNNER_TEMP/suggestions.json")" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u '+%Y%m%d')" >> "$GITHUB_OUTPUT"
 
       - name: Upload dry-run diff
-        if: ${{ github.event.inputs.apply != true }}
         uses: actions/upload-artifact@v4
         with:
           name: phase5-threshold-update-diff
-          path: /tmp/update-thresholds.txt
+          path: ${{ runner.temp }}/update-thresholds.txt
+          if-no-files-found: error
 
-      - name: Apply threshold update (requires approval)
-        if: ${{ github.event.inputs.apply == true }}
+      - name: Apply proposals to the checkout
+        if: github.event_name == 'workflow_dispatch' && inputs.apply == true && steps.plan.outputs.changes == 'true'
+        shell: bash
         run: |
-          bash scripts/phase5-update-thresholds.sh claudedocs/PHASE5_SLO_SUGGESTIONS.json scripts/phase5-thresholds.json --apply --backup > /tmp/update-thresholds.txt || true
-          git config user.name "github-actions"
-          git config user.email "github-actions@github.com"
-          git add scripts/phase5-thresholds.json scripts/phase5-thresholds.json.bak || true
-          git commit -m "chore(phase5): apply threshold updates from suggestions" || true
+          bash scripts/phase5-update-thresholds.sh "$RUNNER_TEMP/suggestions.json" scripts/phase5-thresholds.json --apply
 
       - name: Create PR for applied changes
-        if: ${{ github.event.inputs.apply == true }}
+        if: github.event_name == 'workflow_dispatch' && inputs.apply == true && steps.plan.outputs.changes == 'true'
         uses: peter-evans/create-pull-request@v5
         with:
           commit-message: "chore(phase5): apply threshold updates"
           title: "Phase 5 Threshold Updates"
           body: |
-            Automated updates to Phase 5 thresholds based on SLO suggestions.
-            See artifact /tmp/update-thresholds.txt for proposed changes.
-          branch: chore/phase5-threshold-update-$(date -u '+%Y%m%d')
-
+            Proposed P95 latency limits from the most recent 30 UTC days.
+            Review the phase5-threshold-update-diff artifact before merging.
+          branch: chore/phase5-threshold-update-${{ steps.plan.outputs.date }}
+          draft: true
+          add-paths: scripts/phase5-thresholds.json
