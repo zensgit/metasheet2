@@ -463,35 +463,10 @@ function addMatchedByPathDiffs({
   }
 }
 
-// A changed PLM id can mean a reissue. Only two distinct parts present in BOTH
-// complete batches disprove a move, including occurrences already paired by path.
-function distinctReviewParts({ previousLines, currentLines }) {
-  const { pathTokensOf } = require('./stock-preparation-continuation-pairing.cjs')
-  const partOf = line => {
-    const path = snapshotPathKey(line)
-    if (!path || (path[0] !== '[' && path[0] !== '{')) return null
-    let key
-    try { key = JSON.parse(path) } catch { return null }
-    const tokens = pathTokensOf({ path: isPlainObject(key) ? key.path : key })
-    const part = tokens?.at(-1)
-    return part && part.trim() === part ? part : null
-  }
-  let before, after
-  return (previousLine, currentLine) => {
-    const from = partOf(previousLine)
-    const to = partOf(currentLine)
-    if (!from || !to || from === to) return false
-    before ??= new Set(previousLines.map(partOf))
-    after ??= new Set(currentLines.map(partOf))
-    return after.has(from) && before.has(to)
-  }
-}
-
 function addMovedIdentityDiffs({
   diffs,
   makeMatchedDiff,
   ambiguousMoveKeys,
-  distinctParts,
   unmatchedPrevious,
   unmatchedCurrent,
   consumedPrevious,
@@ -505,7 +480,7 @@ function addMovedIdentityDiffs({
   const currentSingles = singletons(currentByIdentity.keyed)
   for (const [key, previousLine] of previousSingles.entries()) {
     const currentLine = currentSingles.get(key)
-    if (!currentLine || distinctParts?.(previousLine, currentLine)) continue
+    if (!currentLine) continue
     consumedPrevious.add(previousLine)
     consumedCurrent.add(currentLine)
     const changeTypes = compareMatchedRows(previousLine, currentLine)
@@ -572,16 +547,11 @@ function planBomSnapshotDiff(input = {}) {
 }
 
 function planBomSnapshotDiffForReview(input = {}, { compareSpecs = true } = {}) {
-  return buildSnapshotDiff(input, { reviewTarget: 'admin', compareSpecs })
+  return buildSnapshotDiff(input, { forReview: true, compareSpecs })
 }
 
-// The project page's compatibility counts still hold a possible move as one row.
-function planProjectSnapshotDiffForReview(input = {}) {
-  return buildSnapshotDiff(input, { reviewTarget: 'project', compareSpecs: true })
-}
-
-function buildSnapshotDiff(input, { reviewTarget, compareSpecs = false } = {}) {
-  const makeMatchedDiff = reviewTarget ? pair => makeReviewDiff(pair, compareSpecs) : makeDiff
+function buildSnapshotDiff(input, { forReview = false, compareSpecs = false } = {}) {
+  const makeMatchedDiff = forReview ? pair => makeReviewDiff(pair, compareSpecs) : makeDiff
   const normalized = normalizeInput(input)
   const previousPathGroups = groupBy(normalized.previousLines, snapshotPathKey)
   const currentPathGroups = groupBy(normalized.currentLines, snapshotPathKey)
@@ -640,7 +610,7 @@ function buildSnapshotDiff(input, { reviewTarget, compareSpecs = false } = {}) {
   addMatchedByPathDiffs({
     diffs,
     makeMatchedDiff,
-    forReview: Boolean(reviewTarget),
+    forReview,
     previousByPath: previousSingles,
     currentByPath: currentSingles,
     consumedPrevious,
@@ -653,7 +623,6 @@ function buildSnapshotDiff(input, { reviewTarget, compareSpecs = false } = {}) {
     diffs,
     makeMatchedDiff,
     ambiguousMoveKeys,
-    distinctParts: reviewTarget === 'admin' ? distinctReviewParts(normalized) : undefined,
     unmatchedPrevious: normalized.previousLines.filter((row) => !consumedPrevious.has(row)),
     unmatchedCurrent: normalized.currentLines.filter((row) => !consumedCurrent.has(row)),
     consumedPrevious,
@@ -701,7 +670,6 @@ module.exports = {
   StockPreparationSnapshotDiffError,
   planBomSnapshotDiff,
   planBomSnapshotDiffForReview,
-  planProjectSnapshotDiffForReview,
   summarizeSnapshotDiffForEvidence,
   __internals: {
     compareMatchedRows,

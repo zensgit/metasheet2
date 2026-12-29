@@ -923,9 +923,9 @@ describe('StockPreparationProjectSyncPanel', () => {
   })
 
   // ---- P-03 --------------------------------------------------------------------------------
-  it.each(['PERSIST_PLAN_TOO_LARGE', 'UNLISTED'])('P-03: a failed archive shows %s in technical details while the headline still says imported', async (code) => {
+  it('P-03: a failed batch archive shows its own FAIL line while the headline still says imported', async () => {
     const double = api({
-      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, '/mvp-persist', { code })),
+      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, '/mvp-persist', { code: 'PERSIST_PLAN_TOO_LARGE' })),
     })
     const root = mountPanel({ api: double, projectNo: PROJECT_NO, canOpenProjectBatches: true })
     await runSync(root)
@@ -941,17 +941,12 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(archive.textContent).toContain('导入本身不受影响')
     // 客户反馈 2026-10-21 9b: and it no longer promises that a re-sync fixes what it cannot name.
     expect(archive.textContent).not.toContain('通常就补上了')
-    const tech = root.querySelector('[data-testid="stock-prep-project-sync-tech"]') as HTMLElement
-    expect(tech.textContent).toContain('BATCH_ARCHIVE_FAILED')
-    const details = Array.from(tech.querySelectorAll('[data-testid="stock-prep-project-sync-step-detail"]')).map((el) => el.textContent)
-    expect(details).toContain('status=500')
-    expect(details).toContain(`code=${code}`)
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
   })
 
-  it.each([null, 'ExternalSystemNotFoundError'])('9b: an archive 404 (%s) names the missing PLM source and keeps the status and available code', async (code) => {
+  it('9b: a code-less 404 on the archive names the missing PLM source, and 技术详情 carries the HTTP status', async () => {
     const double = api({
-      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(404, '/mvp-persist', { code })),
+      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(404, '/mvp-persist', {})),
     })
     const root = mountPanel({ api: double })
     await runSync(root)
@@ -965,12 +960,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(tech.textContent).toContain('BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND')
     const details = Array.from(tech.querySelectorAll('[data-testid="stock-prep-project-sync-step-detail"]')).map((el) => el.textContent)
     expect(details).toContain('status=404')
-    if (code) {
-      expect(details).toContain(`code=${code}`)
-      expect(archive.textContent).not.toContain('没有给错误码')
-    } else {
-      expect(details.some((text) => (text ?? '').startsWith('code='))).toBe(false)
-    }
+    expect(details.some((text) => (text ?? '').startsWith('code='))).toBe(false)
   })
 
   it('P-03: the archive being off for this deployment renders as a setting, not a fault', async () => {

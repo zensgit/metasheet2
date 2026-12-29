@@ -208,15 +208,13 @@ function parseOffsetCursor(cursor) {
   return numeric
 }
 
-/** For an operator who may read the sheet: more rights would not help, the source's configuration has to change. */
 function namedColumnRefusal() {
-  const error = new AdapterValidationError("permission denied: this source's configuration names a column that no pipeline may read; remove it from the source's fields and field id map or, if the column is hidden, show it again")
+  const error = new AdapterValidationError('Sheet unavailable. Check the source fields and field ID map for hidden columns.')
   error.status = 403
   error.code = 'FORBIDDEN'
   return error
 }
 
-/** The columns of a stored row that the operator may read. */
 function readableData(data, columns) {
   return Object.fromEntries(Object.entries(isPlainObject(data) ? data : {}).filter(([field]) => columns.readable.has(field)))
 }
@@ -304,13 +302,9 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
       const objectConfig = getObjectConfig(request.object)
       const recordsApi = getRecordsApi(context)
       const offset = parseOffsetCursor(request.cursor)
-      // Asked for every page: a right removed during a run ends the run at the next page.
-      const columns = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
-      // Decided on the column list, before the rows: a row does not tell that it lacks a hidden column. And before
-      // the filter: with a filter on that column too, it is still the configuration that has to change.
       const { aliases, named } = await fieldNamesForObject(objectConfig)
+      const columns = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
       if ([...named].some((field) => columns.hidden.has(field))) throw namedColumnRefusal()
-      // Filtering on a column tells what it holds.
       if (Object.keys(request.filters).some((field) => !columns.readable.has(field))) throw sheetReadRefusal()
       const rows = await recordsApi.queryRecords({
         sheetId: objectConfig.sheetId,

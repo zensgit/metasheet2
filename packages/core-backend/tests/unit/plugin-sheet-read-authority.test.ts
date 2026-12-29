@@ -1,7 +1,3 @@
-/**
- * The host's sheet read authority: which plugin gets it, who composes it, and what it answers when a read fails.
- * Its verdicts over real sheets, grants and accounts are in tests/integration/plugin-sheet-read-authority-realdb.test.ts.
- */
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 
@@ -27,7 +23,7 @@ function sourceFiles(dir: string): string[] {
   })
 }
 
-describe('host capability: services.multitableSheetReadAuthority', () => {
+describe('integration plugin sheet service', () => {
   afterEach(() => { vi.restoreAllMocks() })
 
   it('is offered to plugin-integration-core only', () => {

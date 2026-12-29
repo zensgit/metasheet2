@@ -1,4 +1,4 @@
-﻿# 03-live-env-check.ps1 (v2, package 3) - values-free check of switch keys in the LIVE backend process
+# 03-live-env-check.ps1 (v2, package 3) - values-free check of switch keys in the LIVE backend process
 # environment (pm2) and in both app.env files. Windows PowerShell 5.1, read-only.
 #
 # RUN (in the window that step 2 checked, right after 02-pm2-owner-check.ps1 answered owned=true):
@@ -45,8 +45,8 @@
 #             docker\app.env's value: the backend can move to another database with every file read
 #             unchanged. LIVEENV_DBURL_PROCESS compares the pm2 env value with docker\app.env's, in
 #             memory only, the same way.
-#   process   requires an owned daemon or, without pm2.pid, a verified MetaSheet-PM2 runtime
-#             and its backend child. Otherwise NO pm2 command runs (a pm2 command with no
+#   process   only when <PM2_HOME>\pm2.pid names a live node.exe owned by the current account (the same
+#             rule as 02-pm2-owner-check.ps1); otherwise NO pm2 command runs (a pm2 command with no
 #             daemon starts a new, empty one). pm2 is the install root's node_modules\.bin\pm2.cmd when
 #             present, else pm2.cmd on PATH (the start script's choice, :228-237), searched after adding the
 #             nodejs / npm / Windows folders the start script adds first (:112-177, called at :354). `pm2 jlist` output is
@@ -372,52 +372,6 @@ function Read-PidFile([string]$path) {
   return 0
 }
 
-function Test-P3RpcPipe {
-  foreach ($pipe in [IO.Directory]::GetFiles('\\.\pipe\', 'rpc.sock')) {
-    if ($pipe.EndsWith('\rpc.sock', [StringComparison]::OrdinalIgnoreCase)) { return $true }
-  }
-  return $false
-}
-
-# PM2 on Windows shares one RPC pipe. Require a single runtime and verify its app again in jlist.
-function Get-P3RuntimeAppPid([string]$HomePath, [string]$AppName, [string]$Me) {
-  try {
-    foreach ($dir in @('pids', 'logs', 'modules')) {
-      if (-not (Test-Path -LiteralPath (Join-Path $HomePath $dir) -PathType Container)) { return 0 }
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $HomePath 'module_conf.json') -PathType Leaf)) { return 0 }
-    $pattern = '^' + [regex]::Escape($AppName) + '-\d+\.pid$'
-    $files = @(Get-ChildItem -LiteralPath (Join-Path $HomePath 'pids') -File | Where-Object { $_.Name -match $pattern })
-    if ($files.Count -ne 1) { return 0 }
-    $appPid = Read-PidFile $files[0].FullName
-    if ($appPid -le 0) { return 0 }
-    $tasks = @(Get-ScheduledTask -TaskName 'MetaSheet-PM2' -ErrorAction Stop)
-    if ($tasks.Count -ne 1 -or [string]$tasks[0].State -notin @('Running', 'Ready')) { return 0 }
-    $account = [string]$tasks[0].Principal.UserId
-    if ($account -ine $Me) {
-      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-      if ($account -ne $sid.Value -and
-          ([Security.Principal.NTAccount]::new($account)).Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { return 0 }
-    }
-    $nodes = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop)
-    $runtime = $null
-    $app = $null
-    foreach ($node in $nodes) {
-      $line = [string]$node.CommandLine
-      if ([string]::IsNullOrWhiteSpace($line) -or $line -match 'pm2[\\/]lib[\\/]Daemon\.js') { return 0 }
-      if ($line -match '(?:^|[\\/"\s])(?:pm2-runtime(?:\.js)?|binaries[\\/]Runtime(?:4Docker)?\.js)(?=["\s]|$)') {
-        if ($null -ne $runtime) { return 0 }
-        $runtime = $node
-      }
-      if ($node.ProcessId -eq $appPid) { $app = $node }
-    }
-    if ($null -eq $runtime -or $null -eq $app -or $app.ParentProcessId -ne $runtime.ProcessId -or
-        (Get-OwnerIsCurrent $runtime $Me) -ne 'true' -or (Get-OwnerIsCurrent $app $Me) -ne 'true' -or
-        -not (Test-P3RpcPipe)) { return 0 }
-    return $appPid
-  } catch { return 0 }
-}
-
 function Out-Bool([bool]$b) { if ($b) { return 'true' } return 'false' }
 
 function Convert-EnvValue([object]$v) {
@@ -453,7 +407,7 @@ try {
   $dbRel = Get-DbUrlRelation $rootMap $dockerMap
   'LIVEENV_DBURL relation=' + $dbRel
 
-  # ---- confirm the PM2 process before running jlist ----
+  # ---- daemon guard (no pm2 command unless this account's daemon is alive) ----
   $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
   $homeSet = -not [string]::IsNullOrWhiteSpace($env:PM2_HOME)
   if ($homeSet) { $pm2Home = $env:PM2_HOME } else {
@@ -466,27 +420,12 @@ try {
   }
   $daemonAlive = $false
   $daemonOwner = 'false'
-  $runtimeAppPid = 0
   $pidPath = Join-Path $pm2Home 'pm2.pid'
   if (Test-Path -LiteralPath $pidPath -PathType Leaf) {
     $dproc = Get-ProcessById (Read-PidFile $pidPath)
     if ($null -ne $dproc -and [string]$dproc.Name -ieq 'node.exe') {
       $daemonAlive = $true
       $daemonOwner = Get-OwnerIsCurrent $dproc $me
-    }
-  } else {
-    if (-not $homeSet -and -not (Test-Path -LiteralPath (Join-Path $pm2Home 'dump.pm2'))) {
-      $runtimeHome = Join-Path $profileRoot '.pm2-runtime'
-      $defaultPids = Join-Path $pm2Home 'pids'
-      $appPattern = '^' + [regex]::Escape($AppName) + '-\d+\.pid$'
-      if ((Test-Path -LiteralPath $runtimeHome -PathType Container) -and
-          -not ((Test-Path -LiteralPath $defaultPids -PathType Container) -and
-            (Get-ChildItem -LiteralPath $defaultPids -File | Where-Object { $_.Name -match $appPattern }))) {
-        $pm2Home = $runtimeHome
-      }
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $pm2Home 'pm2.pid'))) {
-      $runtimeAppPid = Get-P3RuntimeAppPid $pm2Home $AppName $me
     }
   }
 
@@ -498,9 +437,9 @@ try {
   $appMatches = '-'
   $pm2Env = $null
 
-  if (-not $daemonAlive -and $runtimeAppPid -le 0) { $resultLine = 'no_daemon' }
+  if (-not $daemonAlive) { $resultLine = 'no_daemon' }
   elseif ($daemonOwner -eq 'unknown') { $resultLine = 'owner_unreadable' }
-  elseif ($daemonAlive -and $daemonOwner -ne 'true') { $resultLine = 'daemon_not_owned' }
+  elseif ($daemonOwner -ne 'true') { $resultLine = 'daemon_not_owned' }
   elseif ($null -eq $pm2Path) { $resultLine = 'pm2_not_found' }
   elseif ($PSBoundParameters.ContainsKey('ExpectedPm2Command') -and
       (Get-Item -LiteralPath $pm2Path).FullName -ine (Get-Item -LiteralPath $ExpectedPm2Command).FullName) {
@@ -517,7 +456,6 @@ try {
       $psi.Arguments = '/d /s /c ""' + $pm2Path + '" jlist"'
       $psi.UseShellExecute = $false
       $psi.EnvironmentVariables['PATH'] = $pm2.ToolPath
-      if ($runtimeAppPid -gt 0) { $psi.EnvironmentVariables['PM2_HOME'] = $pm2Home }
       $psi.CreateNoWindow = $true
       $psi.RedirectStandardOutput = $true
       $psi.RedirectStandardError = $true
@@ -564,8 +502,6 @@ try {
             $appMatches = [string]$hits.Count
             if ($hits.Count -ne 1 -or $namespaceCollision) { $resultLine = 'app_count' }
             elseif (-not ($hits[0].ContainsKey('pm2_env') -and $hits[0]['pm2_env'] -is [System.Collections.IDictionary])) { $resultLine = 'parse_failed' }
-            elseif ($runtimeAppPid -gt 0 -and ([string]$hits[0]['pid'] -cne [string]$runtimeAppPid -or
-                $hits[0]['pm2_env']['status'] -cne 'online')) { $resultLine = 'backend_target_unconfirmed' }
             else {
               # canary: every Windows process has PATH. If neither bag carries it, the env is not where this
               # script looks (a pm2 version with another shape): answer incomplete, never "absent".

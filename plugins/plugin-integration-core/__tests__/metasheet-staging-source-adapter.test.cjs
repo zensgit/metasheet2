@@ -230,7 +230,6 @@ async function main() {
   console.log('✓ metasheet-staging-source-adapter: read-only multitable source tests passed')
 }
 
-// ── Reading a sheet needs the operator's own right to read all of it ─────────────────────────────
 
 const ROWS = [
   { id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001', fld_name: 'Bolt' } },
@@ -255,7 +254,7 @@ async function refusal(promise) {
   assert.ok(error instanceof AdapterValidationError, String(error))
   assert.equal(error.status, 403)
   assert.equal(error.code, 'FORBIDDEN')
-  assert.match(error.message, /permission denied/)
+  assert.match(error.message, /^Sheet unavailable/)
   for (const named of ['sheet_materials', 'standard_materials', 'fld_']) {
     assert.equal(JSON.stringify([error.message, error.details]).includes(named), false, `the refusal names ${named}`)
   }
@@ -263,14 +262,14 @@ async function refusal(promise) {
 }
 
 const readTests = {
-  async 'a host without the read authority: refused, no row query'() {
+  async 'missing host service: refused, no row query'() {
     for (const port of [null, {}]) {
       const world = readWorld({ port })
       await refusal(world.read())
       assert.deepEqual(world.calls, [])
     }
   },
-  async 'no operator: refused, the authority is not asked and no row is queried'() {
+  async 'missing operator stops before row query'() {
     for (const operator of [undefined, null, '', '   ', 42]) {
       const world = readWorld({ operatorId: operator })
       await refusal(world.read())
@@ -278,12 +277,12 @@ const readTests = {
       assert.deepEqual(world.calls, [])
     }
   },
-  async 'the authority answers no: refused, no row query'() {
+  async 'empty host result: refused, no row query'() {
     const world = readWorld({ port: sheetReadPort(null) })
     await refusal(world.read())
     assert.deepEqual(world.calls, [])
   },
-  async 'the authority fails, or answers something else than a field list: the same refusal'() {
+  async 'host call fails, or answers something else than a field list: the same refusal'() {
     const denied = await refusal(readWorld({ port: sheetReadPort(null) }).read())
     for (const answer of [() => { throw new Error('host text') }, true, {}, { readableFieldIds: 'fld_code' }, { ...READABLE, hiddenFieldIds: undefined }]) {
       const world = readWorld({ port: sheetReadPort(answer) })
@@ -300,14 +299,24 @@ const readTests = {
     assert.deepEqual(world.calls, [['queryRecords', { sheetId: 'sheet_materials', filters: { fld_code: 'MAT-001' }, limit: 10, offset: 0 }]])
     assert.equal(page.records[0].code, 'MAT-001')
   },
-  async 'asked again for every page: a right removed after page 1 refuses page 2 before its query'() {
+  async 'field resolution finishes before the first page'() {
+    let current = READABLE
+    const { context, calls } = createContext({
+      port: sheetReadPort(() => current),
+      provisioning: { async resolveFieldIds() { current = null; return FIELD_ID_MAP } },
+    })
+    const adapter = createMetaSheetStagingSourceAdapter({ system: createSystem({ projectId: 'project' }), context, operatorId })
+    await refusal(adapter.read({ object: 'standard_materials' }))
+    assert.deepEqual(calls, [])
+  },
+  async 'change between pages stops the second query'() {
     const world = readWorld({ port: sheetReadPort((_input, call) => (call === 1 ? READABLE : null)) })
     const first = await world.read({ limit: 1 })
     assert.equal(first.records.length, 1)
     await refusal(world.read({ limit: 1, cursor: first.nextCursor }))
     assert.equal(world.calls.length, 1, 'page 2 was not queried')
   },
-  async 'a filter on a field outside the readable set: refused before the row query'() {
+  async 'filter on a missing physical field'() {
     for (const field of ['fld_hidden', 'code']) {
       const world = readWorld()
       await refusal(world.read({ filters: { [field]: 'x' } }))
@@ -334,14 +343,14 @@ const readTests = {
     await refusal(adapter.read({ object: 'standard_materials', limit: 10 }))
     assert.deepEqual(calls, [])
   },
-  async 'a hidden column the config names: the refusal says that and what to do, but not to an operator who may not read the sheet'() {
+  async 'source configuration and generic error messages'() {
     const answer = { readableFieldIds: ['fld_code'], hiddenFieldIds: ['fld_name'] }
     for (const request of [{}, { filters: { fld_name: 'x' } }]) {
       const named = await refusal(readWorld({ port: sheetReadPort(answer) }).read(request))
-      assert.match(named.message, /configuration names a column .*remove it from the source's fields and field id map .* show it again/)
+      assert.match(named.message, /Check the source fields and field ID map/)
     }
     const denied = await refusal(readWorld({ port: sheetReadPort(null) }).read())
-    assert.match(denied.message, /needs read access to all of it$/)
+    assert.match(denied.message, /Refresh and try again/)
   },
   async 'a hidden column the config does not name: left out, the read goes on'() {
     const rows = [{ id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001', fld_other: 'not for this reader' } }]

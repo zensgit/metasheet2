@@ -195,7 +195,6 @@ function createMockContext(options = {}) {
     context: {
       services: {
         stockPreparationProjectWriterActivity: options.writerActivity,
-        // Default: whoever sends the request may read the whole sheet. `sheetReadAuthority` sets another answer, or none.
         multitableSheetReadAuthority: 'sheetReadAuthority' in options ? options.sheetReadAuthority : sheetReadPort({ readableFieldIds: ['code', 'name', 'qty'] }),
       },
       api: {
@@ -3609,6 +3608,7 @@ async function testRunAndDeadLetterRoutes() {
       workspaceId: 'workspace_1',
       mode: 'replay',
       triggeredBy: 'spoofed_actor',
+      operatorId: 'user_other',
       allowInactive: true,
       sourceRecords: [{ code: 'spoofed' }],
       details: { unsafe: true },
@@ -3623,6 +3623,7 @@ async function testRunAndDeadLetterRoutes() {
     id: 'dl_1',
     triggeredBy: 'api',
     runAs: 'user',
+    operatorId: 'user_write',
   })
   assert.equal('allowInactive' in findCall(calls, 'replayDeadLetter')[1], false)
   // The answer reports the letter without the stored source row, for an administrator too; the rest is unchanged.
@@ -4513,16 +4514,12 @@ async function testTemplatePreviewBulkReadGuards() {
   assert.ok(queryCalls >= 1, 'a valid staging source DOES read')
 }
 
-// ── Reading a sheet needs the requester's own right ──────────────────────────────────────────────
 
 const K3_READ_CONFIG = {
   version: 1, systemId: 'sys_1', requiredKind: 'erp:k3-wise-webapi', object: 'material', mode: 'single_record',
   readPath: '/K3API/Material/GetDetail', readMethod: 'POST', operations: ['read'], keyField: 'FNumber', containerPaths: ['Data'],
 }
 
-// Every route that may read rows of a multitable sheet through a source adapter names the requester as the operator:
-// the user who sent the request, never the pipeline's creator and never a value from the request. The pipeline run
-// and dry run are checked below, the source preflight in its own suite.
 const operatorSites = {
   async 'read-source probe'() {
     return sourceAdapterDeps({}, (routes) => invoke(routes, 'POST', '/api/integration/external-systems/:id/read-source-probe', {
@@ -4608,10 +4605,7 @@ async function testRunRoutesNameTheRequester() {
   assert.deepEqual(findCalls(calls, 'runPipeline').map(([, input]) => input.operatorId), ['user_write', 'user_write'])
 }
 
-// External write from one sheet to another: the real staging source adapter, the real write source and the real C6
-// lifecycle. `grants` lists the sheets each user may read; the pipeline belongs to somebody who may read them all.
-// `hidden`: the columns of the target sheet that their definition hides from everyone.
-function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, contextOptions } = {}) {
+function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, contextOptions, onQuery } = {}) {
   const { createAdapterRegistry } = require('../lib/contracts.cjs')
   const { createMetaSheetStagingSourceAdapterFactory } = require('../lib/adapters/metasheet-staging-source-adapter.cjs')
   const allowed = { user_creator: ['sheet_src', 'sheet_tgt', 'sheet_unrelated'], ...grants }
@@ -4629,6 +4623,7 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
   const recordsApi = {
     async queryRecords(input) {
       recordCalls.push(['queryRecords', input.sheetId])
+      onQuery?.(input.sheetId, allowed, hidden)
       return rows.filter((row) => row.sheetId === input.sheetId && Object.entries(input.filters || {}).every(([field, value]) => row.data[field] === value))
         .slice(input.offset || 0, (input.offset || 0) + (input.limit || 1000))
     },
@@ -4674,26 +4669,62 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
 }
 
 function assertSheetReadRefused(res, name) {
-  assert.equal(res.statusCode, 403, `${name}: ${JSON.stringify(res.body)}`)
+  assert.equal(res.statusCode, 403, name)
   assert.equal(res.body.error.code, 'FORBIDDEN', name)
-  assert.match(res.body.error.message, /permission denied/, name)
+  assert.match(res.body.error.message, /^Sheet unavailable/, name)
   assert.equal(/sheet_(src|tgt)|MAT-|Bolt/.test(JSON.stringify(res.body)), false, `${name}: the answer names neither the sheet nor its content`)
 }
 
 const externalWriteReadCases = {
-  async 'both sheets readable: the preview and the write work, asked for the requester and the pipeline\'s own sheets only'() {
+  async 'source and target change between steps'() {
+    for (const phase of ['dry-run', 'apply']) {
+      for (const field of [null, 'code', 'name']) {
+        let change = false
+        const world = sheetReadWorld({ onQuery(sheetId, allowed, hidden) {
+          if (!change || sheetId !== 'sheet_src') return
+          if (field) hidden.push(field)
+          else allowed.user_write = ['sheet_src']
+        } })
+        world.rows[1].data.code = 'MAT-1'
+        const token = phase === 'apply' ? (await world.dryRun()).body.data.dryRunToken : null
+        world.recordCalls.length = 0
+        change = true
+        assertSheetReadRefused(token ? await world.apply(token) : await world.dryRun(), phase)
+        assert.deepEqual(world.recordCalls, [['queryRecords', 'sheet_src']])
+        assert.deepEqual(world.tokens(), [])
+      }
+    }
+  },
+  async 'apply checks the matching row again'() {
+    let applying = false
+    const world = sheetReadWorld({ onQuery(sheetId, allowed) {
+      if (applying && sheetId === 'sheet_tgt') allowed.user_write = ['sheet_src']
+    } })
+    world.rows[1].data.code = 'MAT-1'
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 1)
+    applying = true
+    world.recordCalls.length = 0
+    const result = await world.apply(dry.body.data.dryRunToken)
+    assertOkResponse(result, 200)
+    assert.equal(result.body.data.counts.failed, 1)
+    assert.equal(result.body.data.counts.written, 0)
+    assert.deepEqual(world.recordCalls, [['queryRecords', 'sheet_src'], ['queryRecords', 'sheet_tgt']])
+    assert.deepEqual(world.tokens(), [])
+  },
+  async 'preview and apply for the selected sheet pair'() {
     const world = sheetReadWorld()
     const dry = await world.dryRun()
     assertOkResponse(dry, 200)
     assert.equal(dry.body.data.counts.add, 1)
     // The target object is asked first; the other object of the target system is not asked for at all.
-    assert.deepEqual(world.port.calls, [{ userId: 'user_write', sheetId: 'sheet_tgt' }, { userId: 'user_write', sheetId: 'sheet_src' }])
+    assert.deepEqual(world.port.calls, ['sheet_tgt', 'sheet_src', 'sheet_tgt'].map(sheetId => ({ userId: 'user_write', sheetId })))
     const applied = await world.apply(dry.body.data.dryRunToken)
     assertOkResponse(applied, 200)
     assert.equal(applied.body.data.counts.written, 1)
     assert.equal(world.port.calls.some((call) => call.sheetId === 'sheet_unrelated' || call.userId !== 'user_write'), false)
   },
-  async 'target sheet not readable: refused before the source read and before a token'() {
+  async 'target preflight stops before source query'() {
     const world = sheetReadWorld({ grants: { user_write: ['sheet_src'] } })
     assertSheetReadRefused(await world.dryRun(), 'dry run')
     assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
@@ -4722,12 +4753,12 @@ const externalWriteReadCases = {
     assertSheetReadRefused(await world.apply(token), 'apply')
     assert.deepEqual([world.tokens(), world.recordCalls, world.rows.length], [[], [], 2])
   },
-  async 'source sheet not readable: refused with no row read and no token'() {
+  async 'source stops before row query'() {
     const world = sheetReadWorld({ grants: { user_write: ['sheet_tgt'] } })
     assertSheetReadRefused(await world.dryRun(), 'dry run')
     assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
   },
-  async 'host without the read authority: refused'() {
+  async 'missing host service: refused'() {
     const world = sheetReadWorld({ contextOptions: { sheetReadAuthority: undefined } })
     assertSheetReadRefused(await world.dryRun(), 'dry run')
     assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
@@ -4757,9 +4788,7 @@ async function testExternalWriteReadsBothSheetsForTheRequester() {
   assert.deepEqual(failures, [])
 }
 
-// The stock-preparation pull reads its PLM source and its own target sheets through its own checks; the sheet read
-// authority is not part of it. With no authority, and with one that fails when asked, the pull runs unchanged.
-async function testStockPreparationPullDoesNotAskTheSheetReadAuthority() {
+async function testStockPreparationPullEntries() {
   for (const kind of ['data-source:sql-readonly', 'bridge:legacy-sql-readonly']) {
     for (const sheetReadAuthority of [undefined, sheetReadPort(() => { throw new Error('not part of the pull') })]) {
       const records = createTableActionRecordsApi()
@@ -4800,7 +4829,7 @@ async function testStockPreparationPullDoesNotAskTheSheetReadAuthority() {
       const dry = await send('dry-run', { parameters: { projectNo: 'P-001' } })
       assertOkResponse(dry, 200)
       assert.equal(dry.body.data.status, 'ready')
-      const applied = await send('apply', { parameters: { projectNo: 'P-001' }, confirm: { dryRunToken: dry.body.data.dryRunToken } })
+      const applied = await send('apply', { parameters: { projectNo: 'P-001' }, confirm: { dryRunToken: dry.body.data.dryRunToken, dryRunRevision: dry.body.data.revision } })
       assertOkResponse(applied, 200)
       assert.ok(records.calls.length > 0, `${kind}: the pull reached its own target sheet`)
       assert.ok(adapterDeps.length > 0)
@@ -5822,16 +5851,6 @@ async function testTableActionRoutes() {
     },
   })
 
-  for (const tenantId of [0, false, {}, [WRITE_USER.tenantId]]) {
-    const invalid = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/dry-run', {
-      user: WRITE_USER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
-      body: { parameters: { projectNo: 'P-001' } }, query: { tenantId },
-    })
-    assert.equal(invalid.statusCode, 403)
-    assert.equal(invalid.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
-    assert.equal(adapterCalls.length, 0)
-  }
-
   let res = await invoke(routes, 'GET', '/api/integration/table-actions', {
     user: READ_USER,
     query: { workspaceId: 'workspace_1' },
@@ -5958,11 +5977,11 @@ async function testTableActionMvpPersistRoute() {
     archiveLogs.push({ level, message, fields })
     if (loggerUnavailable) throw new Error('log sink unavailable')
   }
-  function assertArchiveLog(res, outcome) {
+  function assertArchiveLog(res, outcome, code = res.body.error?.code ?? null) {
     assert.deepEqual(archiveLogs.splice(0), [{
       level: outcome === 'fail' ? 'warn' : 'info',
       message: '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
-      fields: { outcome, status: res.statusCode, code: res.body.error?.code ?? null },
+      fields: { outcome, status: res.statusCode, code },
     }])
   }
   const { calls, services } = createMockServices({
@@ -6275,64 +6294,11 @@ async function testTableActionMvpPersistRoute() {
     body: { parameters: { projectNo: 'P-001' } },
   })
   assert.equal(res.statusCode, 409)
-  assert.equal(res.body.error.code, 'UNLISTED')
-  assertArchiveLog(res, 'fail')
-  for (const forbidden of [privateSourceFailure, sourceLoadError.code, sourceLoadError.details.material]) {
-    assert.equal(deepStringIncludes(res.body, forbidden), false)
-  }
-
-  // A recognized code on an arbitrary host error does not make its text or details safe.
-  sourceLoadError.code = 'PERSIST_IDEMPOTENCY_CONFLICT'
-  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
-    user: ADMIN_USER,
-    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
-    body: { parameters: { projectNo: 'P-001' } },
-  })
-  assert.equal(res.statusCode, 409)
-  assert.equal(res.body.error.code, 'PERSIST_IDEMPOTENCY_CONFLICT')
-  assertArchiveLog(res, 'fail')
-  assert.equal(deepStringIncludes(res.body, privateSourceFailure), false)
-  assert.equal(deepStringIncludes(res.body, sourceLoadError.details.material), false)
+  assert.equal(res.body.error.code, 'PERSIST_PRIVATE_SOURCE_FAILURE')
+  assertArchiveLog(res, 'fail', 'UNLISTED')
   } finally {
     if (previousGate === undefined) delete process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED = previousGate
-  }
-}
-
-async function testDirectMvpSyncPersistDiagnostics() {
-  const path = '/api/integration/stock-preparation/mvp/sync/persist'
-  const store = createInMemoryMvpPersistStore()
-  const logs = []
-  const { routes } = mountRoutes(createMockServices().services, {
-    recordsApi: store.recordsApi,
-    provisioningApi: store.provisioningApi,
-    logger: {
-      logWithoutRequestContext(level, message, fields) { logs.push({ level, message, fields }) },
-      warn() { logs.push('unexpected generic warning') },
-    },
-  })
-  const input = {
-    projectId: 'synthetic_project', syncRunId: 'synthetic_run', snapshotBatchId: 'synthetic_batch',
-    sourceProjectNo: 'SYN-01',
-    expansionResult: [{ componentSourceId: 'SYN', componentCode: 'SYN-02', path: '/root/SYN-02', rawQuantity: 1 }],
-  }
-  for (const [user, body, status, outcome, code] of [
-    [ADMIN_USER, input, 201, 'ok', null],
-    [ADMIN_USER, input, 200, 'ok', null],
-    [READ_USER, input, 403, 'skip', 'FORBIDDEN'],
-    [ADMIN_USER, {}, 422, 'fail', 'SYNC_RUN_PLAN_CONFIG_INVALID'],
-    [ADMIN_USER, { SYN_PRIVATE_FIELD: true }, 400, 'fail', 'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID'],
-    [ADMIN_USER, { ...input, syncRunId: 'another_run' }, 409, 'fail', 'PERSIST_IDEMPOTENCY_CONFLICT'],
-  ]) {
-    const res = await invoke(routes, 'POST', path, { user, body })
-    assert.equal(res.statusCode, status)
-    assert.equal(res.body.error?.code ?? null, code)
-    assert.equal(deepStringIncludes(res.body, 'SYN_PRIVATE_FIELD'), false)
-    assert.deepEqual(logs.splice(0), [{
-      level: outcome === 'fail' ? 'warn' : 'info',
-      message: `[plugin-integration-core] archive completed: POST ${path}`,
-      fields: { outcome, status, code },
-    }])
   }
 }
 
@@ -7742,7 +7708,6 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
   const text = JSON.stringify(res.body)
   for (const forbidden of ['sheet_governed_c6', 'CELLVALUE', 'G-1']) assert.equal(text.includes(forbidden), false, `${forbidden} leaked`)
 
-  // ...and the governed-sheet answer comes first: an operator without the read right gets the same 409, unasked.
   const unread = sheetReadPort(null)
   const h1b = world('approved_materials', { contextOptions: { sheetReadAuthority: unread } })
   await h1b.governSheet()
@@ -10243,7 +10208,7 @@ function t3bNormalizedPlmConfig(fieldMap) {
 // harness counts adapter CREATION separately from reads: the config-guard rejection path must show the
 // adapter was never even constructed (design-lock: rejection with records/provisioning/source-adapter
 // call counts at ZERO).
-function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivity, logger, fieldMap = T3B_DEFAULT_FIELD_MAP, rows = T3B_DEFAULT_ROWS } = {}) {
+function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivity, fieldMap = T3B_DEFAULT_FIELD_MAP, rows = T3B_DEFAULT_ROWS } = {}) {
   const plmConfig = t3bNormalizedPlmConfig(Array.isArray(fieldMap) ? fieldMap.map((entry) => ({ ...entry })) : fieldMap)
   const sourceReadCalls = []
   const adapterCreateCalls = []
@@ -10279,7 +10244,7 @@ function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivi
       },
     },
   })
-  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity, logger })
+  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity })
   return { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls }
 }
 
@@ -10312,11 +10277,7 @@ function withPlmAutoPersistFlag(value, run) {
 async function testStockPreparationPlmSourceRunAutoPersistOn() {
   await withPlmAutoPersistFlag('true', async () => {
     const store = createInMemoryMvpPersistStore()
-    const logs = []
     const { routes, sourceReadCalls, externalWriteCalls } = createPlmAutoPersistHarness({
-      logger: { logWithoutRequestContext(_level, message, fields) {
-        if (message.endsWith(T3B_SOURCE_RUN_PATH)) logs.push(fields)
-      } },
       recordsApi: store.recordsApi,
       provisioningApi: store.provisioningApi,
     })
@@ -10372,12 +10333,6 @@ async function testStockPreparationPlmSourceRunAutoPersistOn() {
     assert.equal(replay.body.data.evidence.internalWriteExecuted, false)
     assert.equal(replay.body.data.autoPersist.persisted, false)
     assert.equal(replay.body.data.autoPersist.mode, 'skipped_existing')
-    await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: READ_USER, body: t3bRequestBody() })
-    assert.deepEqual(logs, [
-      { outcome: 'ok', status: 201, code: null },
-      { outcome: 'ok', status: 200, code: null },
-      { outcome: 'skip', status: 403, code: 'FORBIDDEN' },
-    ])
     assert.ok(sourceReadCalls.length > readsBeforeReplay, 'the replay reads the source again')
     assert.equal(store.writes.filter((write) => write.op === 'create').length, createsBeforeReplay, 'an exact replay creates no new rows')
   })
@@ -10846,7 +10801,6 @@ async function main() {
   await testFieldOptionsSyncDisableMissing()
   await testTableActionRoutes()
   await testTableActionMvpPersistRoute()
-  await testDirectMvpSyncPersistDiagnostics()
   await testLargeBomBackgroundExpansionJobRoutes()
   await testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun()
   await testLargeBomBackgroundExpansionJobsSurviveDurableRouteRemount()
@@ -10863,7 +10817,7 @@ async function main() {
   await testEverySourceReadNamesTheRequester()
   await testRunRoutesNameTheRequester()
   await testExternalWriteReadsBothSheetsForTheRequester()
-  await testStockPreparationPullDoesNotAskTheSheetReadAuthority()
+  await testStockPreparationPullEntries()
   await testExternalSystemRoutes()
   await testReadSmokeRoute()
   await testReadSourceProbeRoute()

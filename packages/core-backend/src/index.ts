@@ -4048,8 +4048,6 @@ export class MetaSheetServer {
         integrationRunEvents: manifest.name === 'plugin-integration-core'
           ? { publish: (summary: unknown, route: unknown) => publishIntegrationRunFinished(summary, route, 'plugin') }
           : undefined,
-        // The plugin records API has no user; this answers whether a user may read a whole sheet, for
-        // plugin-integration-core ONLY.
         multitableSheetReadAuthority: manifest.name === 'plugin-integration-core'
           ? createPluginSheetReadAuthority((sql, params) => poolManager.get().query(sql, params) as ReturnType<QueryFn>)
           : undefined,

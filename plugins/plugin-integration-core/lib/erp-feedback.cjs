@@ -16,6 +16,7 @@ const {
   isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
+const { authorizeSheetRead } = require('./multitable-sheet-read-authority.cjs')
 const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -376,7 +377,9 @@ function toPhysicalData(logicalData, fieldIdMap) {
   return physical
 }
 
-async function findRecordByKey(recordsApi, sheetId, physicalKeyField, key) {
+async function findRecordByKey(recordsApi, lookup, key) {
+  const { sheetId, physicalKeyField } = lookup
+  await authorizeSheetRead(lookup)
   const records = await recordsApi.queryRecords({
     sheetId,
     filters: { [physicalKeyField]: key },
@@ -416,7 +419,8 @@ function isStockPreparationMachineColumnTarget(objectId, answer) {
  * T-77: a re-send also answers 'superseded' when the row, as read (first read or a re-read), already carries a NEWER
  * feedback than the one being re-sent (`isSuperseded(row)`, see resendSupersededBy).
  */
-async function patchFeedbackRowFenced({ recordsApi, sheetId, physicalKeyField, key, existing, changes, isSuperseded = null }) {
+async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, changes, isSuperseded = null }) {
+  const { sheetId } = lookup
   let current = existing
   for (let attempt = 1; ; attempt += 1) {
     if (isSuperseded && isSuperseded(current)) return 'superseded'
@@ -429,7 +433,7 @@ async function patchFeedbackRowFenced({ recordsApi, sheetId, physicalKeyField, k
       if (!isHostVersionConflict(error)) throw error
       if (attempt >= FEEDBACK_FENCED_ATTEMPTS) return 'conflicted'
     }
-    current = await findRecordByKey(recordsApi, sheetId, physicalKeyField, key)
+    current = await findRecordByKey(recordsApi, lookup, key)
     if (!current || !current.id) return 'conflicted'
   }
 }
@@ -591,6 +595,11 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       const supersededKeys = []
       const writtenKeys = []
       const physicalKeyField = fieldIdMap[keyField] || keyField
+      const guardField = resend && resend.syncedAtField ? (fieldIdMap[resend.syncedAtField] || resend.syncedAtField) : null
+      const lookup = {
+        context, operatorId: input.operatorId, sheetId, physicalKeyField,
+        requiredFieldIds: guardField ? [physicalKeyField, guardField] : [physicalKeyField],
+      }
       // T-77: `input.rowReport` (a plain object the caller owns) is filled row by row AS the rows are written, so the
       // caller knows which rows landed and which were left conflicted even when a later row throws. The result object
       // itself is unchanged for every caller (E-03), except in re-send mode.
@@ -608,18 +617,17 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
         if (!key) continue
         try {
           const physicalChanges = toPhysicalData(update.fields || {}, fieldIdMap)
-          const existing = await findRecordByKey(recordsApi, sheetId, physicalKeyField, key)
+          const existing = await findRecordByKey(recordsApi, lookup, key)
           if (resend && !(existing && existing.id)) {
             goneKeys.push(key)
             continue
           }
-          const guardField = resend && resend.syncedAtField ? (fieldIdMap[resend.syncedAtField] || resend.syncedAtField) : null
           const guardValue = guardField && update.fields ? update.fields[resend.syncedAtField] : undefined
           const isSuperseded = guardField ? (row) => resendSupersededBy(row, guardField, guardValue) : null
           if (existing && existing.id && machineKeys) {
             const changes = omitMachineColumns(physicalChanges, machineKeys).data
             if (Object.keys(changes).length === 0) continue
-            const outcome = await patchFeedbackRowFenced({ recordsApi, sheetId, physicalKeyField, key, existing, changes, isSuperseded })
+            const outcome = await patchFeedbackRowFenced({ recordsApi, lookup, key, existing, changes, isSuperseded })
             if (outcome === 'patched') {
               patched += 1
               writtenKeys.push(key)
@@ -757,6 +765,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         input.rowReport.target = { projectId: String(projectId), objectId: String(objectId), keyField: String(keyField) }
       }
       const result = await resolvedWriter.updateRecords({
+        operatorId: input.operatorId,
         tenantId: input.tenantId,
         workspaceId: input.workspaceId,
         runId: input.runId,
@@ -929,6 +938,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
     }
     try {
       const result = await resolvedWriter.updateRecords({
+        operatorId: input.operatorId,
         tenantId: input.tenantId,
         workspaceId: input.workspaceId,
         runId: input.runId,

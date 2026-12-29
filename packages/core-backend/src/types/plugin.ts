@@ -1502,7 +1502,6 @@ export interface PluginFieldTypesService {
   }): void
 }
 
-/** Answers whether a user may read a WHOLE sheet; `null` is the only refusal and never says why. */
 export interface PluginSheetReadAuthority {
   authorize(input: { userId: string; sheetId: string }): Promise<{ readableFieldIds: string[]; hiddenFieldIds: string[] } | null>
 }

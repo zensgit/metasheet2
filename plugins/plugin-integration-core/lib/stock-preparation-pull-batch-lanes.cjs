@@ -320,29 +320,18 @@ function withHostWrite(writeFence, fn) {
   return writeFence && typeof writeFence.withHostWrite === 'function' ? writeFence.withHostWrite(fn) : fn()
 }
 
-function logFinish(logger, level, message, fields) {
+function logWarn(logger, message, fields) {
   try {
-    if (typeof logger?.logWithoutRequestContext === 'function') logger.logWithoutRequestContext(level, message, fields)
-    else logger?.[level]?.(message, fields)
+    if (logger && typeof logger.warn === 'function') logger.warn(message, fields)
   } catch {
     // logging never decides an outcome
   }
 }
 
-function finishErrorCode(error) {
-  try {
-    const code = error?.code
-    if (Object.values(PULL_BATCH_ERROR_CODES).includes(code)) return code
-  } catch {
-    // A host error need not have a readable code.
-  }
-  return 'unknown'
-}
-
 /**
- * Even a no-create run must finish: it may close an earlier open batch with the same digest (§3.6).
+ * finish() best effort (design §3.6): never the answer, never thrown. Values-free log on a refusal or a failure.
  */
-async function finishBestEffort({ lane, scope, executionRef, writerStatus, createdRowCount, unallocated, sourceDigest, writeFence, logger }) {
+async function finishBestEffort({ lane, scope, executionRef, writerStatus, createdRowCount, sourceDigest, writeFence, logger }) {
   try {
     const outcome = await withHostWrite(writeFence, () => lane.store.finish({
       ...scope,
@@ -352,15 +341,12 @@ async function finishBestEffort({ lane, scope, executionRef, writerStatus, creat
       sourceDigest,
       holderWithin: lane.holderWithin || undefined,
     }))
-    const result = outcome?.outcome
-    if (result === 'no_link' && outcome.reason === 'no_creates' && writerStatus === 'succeeded' && createdRowCount === 0 && unallocated) {
-      logFinish(logger, 'info', 'stock-preparation pull-batch finish: no new materials', { outcome: result, reason: 'no_creates' })
-    } else if (['holder_refused', 'already_finished', 'no_link'].includes(result)) {
-      logFinish(logger, 'warn', 'stock-preparation pull-batch finish was a no-op', { outcome: result })
+    if (outcome && ['holder_refused', 'already_finished', 'no_link'].includes(outcome.outcome)) {
+      logWarn(logger, 'stock-preparation pull-batch finish was a no-op', { outcome: outcome.outcome })
     }
     return outcome || null
   } catch (error) {
-    logFinish(logger, 'warn', 'stock-preparation pull-batch finish failed', { code: finishErrorCode(error) })
+    logWarn(logger, 'stock-preparation pull-batch finish failed', { code: error && typeof error.code === 'string' ? error.code : 'unknown' })
     return null
   }
 }
@@ -429,7 +415,6 @@ async function prepareSmallApplyPullBatch({ lane, dryRun, action, parameters, ru
         executionRef,
         writerStatus: writerStatusOf(applyResult),
         createdRowCount: summary && Number.isSafeInteger(summary.stampedRowCount) ? summary.stampedRowCount : 0,
-        unallocated: summary?.allocated === false && summary.stampedRowCount === 0,
         sourceDigest,
         writeFence,
         logger,
@@ -605,9 +590,7 @@ async function largeChunkPullBatchGate({ lane, probe, job, projectNo, writeFence
   return Object.freeze({
     stamp,
     finish({ writerStatus, createdRowCount } = {}) {
-      // A successful create in this chunk increments the job total. Earlier chunks may already hold a link.
-      const unallocated = job.pullBatchRun?.allocated !== true
-      return finishBestEffort({ lane, scope, executionRef, writerStatus, createdRowCount, unallocated, sourceDigest: stored.sourceDigest, writeFence, logger })
+      return finishBestEffort({ lane, scope, executionRef, writerStatus, createdRowCount, sourceDigest: stored.sourceDigest, writeFence, logger })
     },
   })
 }

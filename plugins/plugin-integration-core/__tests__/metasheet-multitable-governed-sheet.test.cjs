@@ -43,7 +43,6 @@ const ownBase = require(path.join(LIB, 'stock-preparation-own-base.cjs'))
 const refreshKit = require(path.join(__dirname, 'support', 'stock-preparation-refresh-store-kit.cjs'))
 
 const {
-  createMetaSheetMultitableTargetAdapter,
   createMetaSheetMultitableTargetAdapterFactory,
   MULTITABLE_WRITE_PROFILE,
   MultitableSystemSheetWriteError,
@@ -51,7 +50,9 @@ const {
   GOVERNED_SHEET_WRITE_CODES: CODES,
 } = adapterLib
 const { withReadableTarget } = require('./support/sheet-read-authority-kit.cjs')
-const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource, ['fld_code', 'fld_name', 'fld_quantity'])
+const provisionedIds = ['fld_code', 'fld_name', 'fld_quantity']
+const createMetaSheetMultitableTargetAdapter = withReadableTarget(adapterLib.createMetaSheetMultitableTargetAdapter, provisionedIds)
+const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource, provisionedIds)
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])

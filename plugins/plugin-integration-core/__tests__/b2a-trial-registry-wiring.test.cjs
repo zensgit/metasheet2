@@ -2587,7 +2587,7 @@ function assertCommunicationSheetRefusal(error, label) {
   assert.equal(error.message, 'pipeline run failed', label)
   assert.equal(error.failureStage, 'read', label)
   assert.equal(error.errorClass, 'AdapterValidationError', label)
-  assert.equal(error.details.cause, 'permission denied: reading this sheet needs read access to all of it', label)
+  assert.equal(error.details.cause, 'Sheet unavailable. Refresh and try again.', label)
   assert.equal(error.details.run.status, 'failed', label)
   assert.equal(error.details.run.rowsRead, 0, label)
   assert.equal(error.code, undefined, `${label}: the adapter's code is not exposed on the wrapper`)

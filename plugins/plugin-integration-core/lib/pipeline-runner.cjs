@@ -465,6 +465,7 @@ function createPipelineRunner(deps = {}) {
     // service, so in-process callers cannot self-promote into the tenantless
     // legacy owner path.
     const connectionRunAs = input.runAs === 'user' ? 'user' : 'service'
+    const operatorId = connectionRunAs === 'user' ? input.operatorId : undefined
     const sourceSystem = await loadExternalSystemForAdapter({
       tenantId,
       workspaceId,
@@ -554,6 +555,7 @@ function createPipelineRunner(deps = {}) {
       pipeline,
       sourceSystem,
       targetSystem,
+      operatorId,
       // C2a: thread the pipeline owner (createdBy) as the SOURCE read principal. Source adapters that
       // read a per-owner-scoped backend (the data-source:sql-readonly bridge) authorize reads with it;
       // adapters that don't need it (staging/k3/http) ignore the extra dep. A null createdBy stays
@@ -574,19 +576,20 @@ function createPipelineRunner(deps = {}) {
       //
       // DORMANT IS BYTE-IDENTICAL: `null` omits the key ENTIRELY — not `undefined`, no key at all —
       // so every adapter factory sees exactly the `deps` object it saw before this dep existed.
-      //
-      // `operatorId` is who asked for this run, and only a run made for a user has one. A source that reads an
-      // ordinary sheet needs that user's own right to read it; `principal` stays the pipeline's creator.
       sourceAdapter: adapterRegistry.createAdapter(sourceSystem, {
         role: 'source',
         principal: pipeline.createdBy,
         ...(b2aAuthorization ? { b2aAuthorization } : {}),
-        ...(input.runAs === 'user' && input.operatorId ? { operatorId: input.operatorId } : {}),
+        ...(operatorId ? { operatorId } : {}),
       }),
       // C6: write-gated data-source targets use the same owner-scoped boundary. Existing targets
       // ignore this dep; the C6 target requires it and fails closed instead of inventing a service
       // identity for legacy/null createdBy pipelines.
-      targetAdapter: adapterRegistry.createAdapter(targetSystem, { role: 'target', principal: pipeline.createdBy }),
+      targetAdapter: adapterRegistry.createAdapter(targetSystem, {
+        role: 'target',
+        principal: pipeline.createdBy,
+        ...(targetSystem.kind === 'metasheet:multitable' && operatorId ? { operatorId } : {}),
+      }),
     }
   }
 
@@ -790,6 +793,7 @@ function createPipelineRunner(deps = {}) {
     const rows = { target: null, writtenKeys: [], pendingUpdates: [], unreadableKeys: [] }
     try {
       const feedback = await erpFeedbackWriter.writeBack({
+        operatorId: context.operatorId,
         tenantId: context.tenantId,
         workspaceId: context.workspaceId,
         runId: run.id,
@@ -1042,6 +1046,7 @@ function createPipelineRunner(deps = {}) {
         try {
           wrote = true
           result = await erpFeedbackWriter.writePending({
+            operatorId: context.operatorId,
             tenantId: context.tenantId,
             workspaceId: context.workspaceId,
             runId: getRun().id,
@@ -1799,6 +1804,7 @@ function createPipelineRunner(deps = {}) {
       mode: 'replay',
       triggeredBy: input.triggeredBy || 'replay',
       runAs: input.runAs === 'user' ? 'user' : 'service',
+      ...(input.runAs === 'user' && input.operatorId ? { operatorId: input.operatorId } : {}),
       allowInactive: input.allowInactive,
       sourceRecords: [deadLetter.sourcePayload],
       // Carry the route's already-asserted run marker through, so an HTTP-initiated replay CONTINUES

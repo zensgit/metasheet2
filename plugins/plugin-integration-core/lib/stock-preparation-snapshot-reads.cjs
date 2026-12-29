@@ -29,9 +29,7 @@ const {
   STOCK_PREPARATION_MVP_TABLE_TEMPLATES,
   STOCK_PREPARATION_MVP_REQUIRED_OBJECT_IDS,
 } = require('./stock-preparation-templates.cjs')
-const {
-  planBomSnapshotDiffForReview, planProjectSnapshotDiffForReview, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES,
-} = require('./stock-preparation-snapshot-diff.cjs')
+const { planBomSnapshotDiffForReview, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES } = require('./stock-preparation-snapshot-diff.cjs')
 const { optionalString, isPlainObject } = require('./stock-preparation-common.cjs')
 const { toDecimal, multiplyDecimals, decimalText, isRounding } = require('./stock-preparation-quantity.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
@@ -663,29 +661,19 @@ async function listSnapshotDiffRows({
     api, prov, stagingProjectId, batchSheet, lineSheet, currentSnapshotBatchId, businessProjectId, requestedBase,
   })
 
-  const pair = {
+  const plan = planBomSnapshotDiffForReview({
     previousSnapshotBatchId: baseSnapshotBatchId || NO_PREDECESSOR_SENTINEL,
     currentSnapshotBatchId,
     previousLines,
     currentLines,
-  }
-  const plan = planBomSnapshotDiffForReview(pair, { compareSpecs })
+  }, { compareSpecs })
 
   const heldRowCount = plan.diffs.filter((diff) => diff.reviewStatus === REVIEW_STATUSES.HELD).length
   let rows = plan.diffs
   if (reviewStatusFilter) rows = rows.filter((diff) => diff.reviewStatus === reviewStatusFilter)
   if (diffTypeFilter) rows = rows.filter((diff) => diff.diffType === diffTypeFilter)
   if (rows.length > MAX_DIFF_ROWS) {
-    const details = { maxRows: MAX_DIFF_ROWS }
-    // Only a comparison that used to fit can be recovered in full by reading each
-    // type separately. A split adds one row and cannot make any one type exceed the old total.
-    const { byDiffType } = plan.evidence.result
-    if (!reviewStatusFilter && !diffTypeFilter
-      && rows.length - Math.min(byDiffType.added || 0, byDiffType.removed || 0) <= MAX_DIFF_ROWS
-      && planProjectSnapshotDiffForReview(pair).diffs.length <= MAX_DIFF_ROWS) {
-      Object.assign(details, { byDiffType, heldRowCount })
-    }
-    throw new StockPreparationTargetProvisioningError(422, 'SNAPSHOT_READS_ROWS_TOO_LARGE', 'snapshot diff row read exceeded the row bound', details)
+    throw new StockPreparationTargetProvisioningError(422, 'SNAPSHOT_READS_ROWS_TOO_LARGE', 'snapshot diff row read exceeded the row bound', { maxRows: MAX_DIFF_ROWS })
   }
 
   return {
@@ -1427,7 +1415,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
         }
       }
     }
-    const plan = planProjectSnapshotDiffForReview({
+    const plan = planBomSnapshotDiffForReview({
       previousSnapshotBatchId: base.snapshotBatchId, currentSnapshotBatchId: batch.snapshotBatchId,
       previousLines: [...base.lines.values()], currentLines: [...batch.lines.values()],
     })

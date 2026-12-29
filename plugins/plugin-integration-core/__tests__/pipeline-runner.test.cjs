@@ -415,8 +415,6 @@ function createDataSourceWriteGatedTargetHarness({ createdBy = 'owner-7' } = {})
   return { db, facadeCalls, runner }
 }
 
-// A run reads its source sheet with the right of the user who asked for the run. Real staging adapter, real adapter
-// registry; the read authority is a stand-in for the host's.
 function createStagingRunHarness({ port, rows = [{ code: 'M-1' }, { code: 'M-2' }, { code: 'M-3' }] } = {}) {
   const db = createMockDb()
   const queries = []
@@ -474,13 +472,13 @@ function createStagingRunHarness({ port, rows = [{ code: 'M-1' }, { code: 'M-2' 
 async function assertRunRefused(harness, input, name) {
   const outcome = await harness.run(input).then(() => null, (error) => error)
   assert.ok(outcome, `${name}: expected the run to be refused`)
-  assert.match(outcome.details.cause, /permission denied/, name)
+  assert.match(outcome.details.cause, /^Sheet unavailable/, name)
   const runs = harness.db.tables.get('integration_runs')
   assert.equal(runs.length, 1, name)
   assert.equal(runs[0].status, 'failed', `${name}: the run row is closed as failed`)
 }
 
-async function testRunReadsWithTheRequestersRight() {
+async function testStagingRunOperator() {
   const allow = () => sheetReadPort({ readableFieldIds: ['code'] })
 
   const asked = createStagingRunHarness({ port: allow() })
@@ -503,11 +501,11 @@ async function testRunReadsWithTheRequestersRight() {
   }
 
   const creatorOnly = createStagingRunHarness({ port: sheetReadPort(({ userId }) => (userId === 'u_creator' ? { readableFieldIds: ['code'] } : null)) })
-  await assertRunRefused(creatorOnly, { runAs: 'user', operatorId: 'u_requester' }, 'the creator may read, the requester may not')
+  await assertRunRefused(creatorOnly, { runAs: 'user', operatorId: 'u_requester' }, 'distinct creator and operator')
   assert.deepEqual([creatorOnly.queries, creatorOnly.written], [[], []])
 
   const removed = createStagingRunHarness({ port: sheetReadPort((_input, call) => (call === 1 ? { readableFieldIds: ['code'] } : null)) })
-  await assertRunRefused(removed, { runAs: 'user', operatorId: 'u_requester' }, 'the right is removed after page 1')
+  await assertRunRefused(removed, { runAs: 'user', operatorId: 'u_requester' }, 'change after page 1')
   assert.equal(removed.queries.length, 1, 'page 2 was not queried')
   assert.deepEqual(removed.written.map((row) => row.FNumber), ['M-1', 'M-2'], 'the rows of page 1 stay written')
 }
@@ -2259,7 +2257,7 @@ async function main() {
     assert.equal(inactiveThrown.details.status, 'inactive', 'details preserve inactive status')
   }
 
-  await testRunReadsWithTheRequestersRight()
+  await testStagingRunOperator()
 
   console.log('✓ pipeline-runner: cleanse/idempotency/incremental E2E tests passed')
   console.log('✓ pipeline-runner: DF-N2-2b provenance write tests passed (14-20)')

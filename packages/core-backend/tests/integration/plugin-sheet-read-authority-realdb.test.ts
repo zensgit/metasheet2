@@ -1,12 +1,3 @@
-/**
- * Reading a sheet through the integration plugin needs the operator's own right to read the whole sheet (real DB).
- *
- * Everything is real but the registries, the watermark and dead-letter stores and the token storage: the plugin
- * context the host builds for plugin-integration-core, the staging source adapter over it, and for the end-to-end
- * cases the pipeline runner, the multitable target adapter and the plugin's registered routes. Where one change
- * decides (a grant, the row switch, a formula column, a hidden target column), the same sheet is also read without
- * it. Runs only with DATABASE_URL.
- */
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
@@ -64,7 +55,6 @@ const hideField = (sheetId: string, fieldId: string, userId: string) => q(
 
 type SheetOptions = Parameters<typeof createSheet>[2]
 
-/** One sheet with two columns and two rows, and one operator; `granted` gives the operator a read grant on it. */
 async function world(label: string, { operator = NO_CODES, granted = true, sheet = {} }: { operator?: OwnerOptions; granted?: boolean; sheet?: SheetOptions } = {}) {
   const n = `${label}_${seq++}`
   const w = { n, baseId: id(`base_${n}`), sheetId: id(`sheet_${n}`), code: id(`fcode_${n}`), name: id(`fname_${n}`), operatorId: id(`op_${n}`) }
@@ -97,12 +87,12 @@ async function read(w: World, { operatorId = w.operatorId, sheetId = w.sheetId, 
 }
 
 function expectRefused(outcome: Outcome): void {
-  expect(outcome).toMatchObject({ refused: { status: 403, code: 'FORBIDDEN', message: expect.stringContaining('permission denied') } })
+  expect(outcome).toMatchObject({ refused: { status: 403, code: 'FORBIDDEN', message: expect.stringContaining('Sheet unavailable') } })
 }
 
 const codes = (outcome: Outcome) => ('rows' in outcome ? outcome.rows.map((row) => row.code).sort() : outcome)
 
-describeIfDatabase('sheet read authority of the integration plugin (real DB)', () => {
+describeIfDatabase('integration plugin sheet reads (real DB)', () => {
   beforeAll(() => {
     const server = new MetaSheetServer({ port: 0, host: '127.0.0.1', pluginDirs: [] })
     const loaded: LoadedPlugin = {
@@ -120,14 +110,14 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
   })
 
   describe('allowed', () => {
-    test('a member with a read grant on the sheet reads every row and column', async () => {
+    test('two rows with physical and logical field names', async () => {
       const w = await world('granted')
       const outcome = await read(w)
       expect(codes(outcome)).toEqual(['MAT-1', 'MAT-2'])
       expect((outcome as { rows: Row[] }).rows[0]).toMatchObject({ name: expect.any(String), [w.code]: expect.any(String) })
     })
 
-    test('an administrator without a grant and without an organisation row, also on a sheet with row restrictions', async () => {
+    test('administrator with no organisation row', async () => {
       const plain = await world('admin', { operator: ADMIN, granted: false })
       expect((await q('SELECT count(*)::int AS n FROM user_orgs WHERE user_id = $1', [plain.operatorId])).rows[0]).toEqual({ n: 0 })
       expect(codes(await read(plain))).toEqual(['MAT-1', 'MAT-2'])
@@ -137,14 +127,14 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
   })
 
   describe('refused', () => {
-    test('a member without a grant; the grant alone makes the difference', async () => {
+    test('same sheet before and after a membership change', async () => {
       const w = await world('nogrant', { granted: false })
       expectRefused(await read(w))
       await grant(w.sheetId, w.operatorId)
       expect(codes(await read(w))).toEqual(['MAT-1', 'MAT-2'])
     })
 
-    test('one column hidden by a field permission, for a member and for an administrator', async () => {
+    test('single-column configuration for two accounts', async () => {
       for (const operator of [NO_CODES, ADMIN]) {
         const w = await world('hidden', { operator })
         await hideField(w.sheetId, w.name, w.operatorId)
@@ -154,14 +144,14 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
       }
     })
 
-    test('a member on a sheet with row restrictions', async () => {
+    test('changing the row setting', async () => {
       const w = await world('rowswitch', { sheet: { rowLevelDeny: true } })
       expectRefused(await read(w))
       await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [w.sheetId])
       expect(codes(await read(w))).toEqual(['MAT-1', 'MAT-2'])
     })
 
-    test('a member when the row restriction switch cannot be read', async () => {
+    test('row setting read failure', async () => {
       const w = await world('rowerror')
       const pool = poolManager.get()
       const real = pool.query.bind(pool) as (sql: string, params?: unknown[]) => Promise<unknown>
@@ -177,7 +167,7 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
       expect(failed).toBeGreaterThan(0)
     })
 
-    test('the People sheet, for a member with a grant and for an administrator', async () => {
+    test('People sheet', async () => {
       for (const operator of [NO_CODES, ADMIN]) {
         expectRefused(await read(await world('people', { operator, sheet: { systemKind: 'people_directory' } })))
       }
@@ -193,7 +183,7 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
       expectRefused(await read(await world('unknown'), { operatorId: id('nobody') }))
     })
 
-    test('a formula column over a sheet the member may not read', async () => {
+    test('cross-sheet formula', async () => {
       const w = await world('taint')
       const foreign = await world('taintforeign', { granted: false })
       const link = id(`flink_${w.n}`)
@@ -207,7 +197,7 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
       expectRefused(await read(w))
     })
 
-    test('a missing, a deleted and an unreadable sheet give the same answer', async () => {
+    test('uniform sheet errors', async () => {
       const unreadable = await world('unreadable', { granted: false })
       const deleted = await world('deleted')
       await q('UPDATE meta_sheets SET deleted_at = now() WHERE id = $1', [deleted.sheetId])
@@ -333,12 +323,12 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
       return { w, target, tokens, runs, send, targetRows }
     }
 
-    test('without a grant both are refused, the run is closed as failed and nothing is written; with a grant both work', async () => {
+    test('preview, matching target row and new row', async () => {
       const p = await pipelineWorld('e2e')
       for (const action of ['dry-run', 'run'] as const) {
         const res = await p.send(action)
         expect({ action, status: res.statusCode, cause: res.body?.error?.details?.cause })
-          .toEqual({ action, status: 422, cause: expect.stringContaining('permission denied') })
+          .toEqual({ action, status: 422, cause: expect.stringContaining('Sheet unavailable') })
         expect(p.runs.at(-1)).toMatchObject({ status: 'failed', rowsRead: 0 })
       }
       expect(await p.targetRows()).toEqual([])
@@ -347,8 +337,17 @@ describeIfDatabase('sheet read authority of the integration plugin (real DB)', (
       const dry = await p.send('dry-run')
       expect({ status: dry.statusCode, read: dry.body?.data?.metrics?.rowsRead }).toEqual({ status: 200, read: 2 })
       expect(await p.targetRows()).toEqual([])
+      const rowId = id(`existing_${p.w.n}`)
+      await createRecord(rowId, p.target.sheetId, { [p.target.code]: 'MAT-1', [p.target.name]: 'Original' })
+      const existing = async () => (await q('SELECT data FROM meta_records WHERE id = $1', [rowId])).rows[0]
+      expect((await p.send('run')).statusCode).toBe(422)
+      expect(p.runs.at(-1)).toMatchObject({ status: 'failed', rowsRead: 2, rowsWritten: 0 })
+      expect(await p.targetRows()).toEqual(['MAT-1'])
+      expect(await existing()).toMatchObject({ data: { [p.target.name]: 'Original' } })
+      await grant(p.target.sheetId, p.w.operatorId)
       const live = await p.send('run')
       expect({ status: live.statusCode, written: live.body?.data?.metrics?.rowsWritten }).toEqual({ status: 202, written: 2 })
+      expect(await existing()).toMatchObject({ data: { [p.target.name]: 'Bolt' } })
       expect(await p.targetRows()).toEqual(['MAT-1', 'MAT-2'])
     })
 

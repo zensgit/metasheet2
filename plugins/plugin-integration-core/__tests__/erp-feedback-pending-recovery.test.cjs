@@ -64,6 +64,7 @@ const { createDeadLetterStore } = require(path.join(LIB, 'dead-letter.cjs'))
 const { createWatermarkStore } = require(path.join(LIB, 'watermark.cjs'))
 const { createRunLogger } = require(path.join(LIB, 'run-log.cjs'))
 const { createErpFeedbackWriter, FEEDBACK_FENCED_ATTEMPTS } = require(path.join(LIB, 'erp-feedback.cjs'))
+const { OPERATOR_ID, sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 const { GOVERNED_SHEET_WRITE_CODES, StockPreparationGovernedSheetWriteError } = require(path.join(LIB, 'stock-preparation-governed-sheet-probe.cjs'))
 const ownBase = require(path.join(LIB, 'stock-preparation-own-base.cjs'))
@@ -245,6 +246,9 @@ const refusingProbe = Object.freeze({
 function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTimestamps = false, unsortedList = false, trimCode = true, pageSize = null }) {
   const db = createMockDb({ dateTimestamps, unsortedList })
   const sheet = createStagingSheet(keys)
+  sheet.port = sheetReadPort(({ userId }) => userId === OPERATOR_ID
+    ? { readableFieldIds: ['FNumber', 'FName', 'lastSyncedAt', 'myAt'].map(phys) } : null)
+  sheet.context = withSheetReadPort(sheet.context, sheet.port)
   const source = keys.map((key, index) => ({ code: key, revision: 'r1', qty: '2', name: `Part ${key}`, updatedAt: `2026-12-04T0${index}:00:00.000Z` }))
   const upserts = []
   const sourceReads = []
@@ -330,7 +334,7 @@ function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTim
   const letters = (where = {}) => db.rows('integration_dead_letters').filter((row) => Object.entries(where).every(([key, value]) => row[key] === value))
   const pending = (status) => letters({ error_code: ERP_FEEDBACK_PENDING_ERROR_CODE, ...(status ? { status } : {}) })
   const watermark = () => (db.rows('integration_watermarks')[0] || {}).watermark_value
-  const run = (runner, extra = {}, governed) => runner.runPipeline({ tenantId: TENANT, pipelineId: 'pipe_t77', mode: 'incremental', triggeredBy: 'schedule', ...extra }, governed)
+  const run = (runner, extra = {}, governed) => runner.runPipeline({ tenantId: TENANT, pipelineId: 'pipe_t77', mode: 'incremental', triggeredBy: 'schedule', runAs: 'user', operatorId: OPERATOR_ID, ...extra }, governed)
   // A registration written straight through the store (as an earlier run would have), with an explicit created_at.
   // `fields` override a full default feedback set (the six columns of the default field map), as the runner stores it.
   // Stored the way the runner stores one (all fields in the clear here — the sanitizer leaves these values alone);
@@ -352,6 +356,21 @@ function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTim
 
 const fieldOf = (dep, key, field) => (dep.sheet.rowOf(key) || {})[phys(field)] ?? null
 const statusOf = (dep, key) => fieldOf(dep, key, 'erpSyncStatus')
+
+test('feedback retry and pending timestamp', async () => {
+  const dep = createDeployment({ keys: ['M-1'] })
+  dep.sheet.raceByKey['M-1'] = 1
+  dep.sheet.hooks.onPatch = () => { dep.sheet.port.authorize = async () => null }
+  await dep.run(dep.boot())
+  assert.equal(dep.sheet.patches.length, 1)
+  assert.equal(statusOf(dep, 'M-1'), null)
+  assert.deepEqual(dep.sheet.port.calls, [{ userId: OPERATOR_ID, sheetId: SHEET }])
+  await dep.register('M-1')
+  dep.sheet.port.authorize = async () => ({ readableFieldIds: [phys('FNumber')], hiddenFieldIds: [phys('lastSyncedAt')] })
+  await dep.run(dep.boot())
+  assert.equal(dep.sheet.patches.length, 1)
+  assert.equal(dep.pending('open').length, 1)
+})
 
 // ── scenarios ────────────────────────────────────────────────────────────────────────────────────────────────────
 test('P-01 one conflict, then the re-read succeeds: the feedback is written in the same run and nothing is registered', async () => {

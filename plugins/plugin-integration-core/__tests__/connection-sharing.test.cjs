@@ -94,7 +94,6 @@ function mount() {
     connectionResolver: createConnectionResolver({ facade }),
   })
   const sqlAdapter = createDataSourceSqlReadonlySourceAdapterFactory({ context: { api: { dataSources: facade } } })
-  // The real sheet source: `sheetReaders` may read the whole sheet, nobody else.
   const adapterDeps = []
   const sheetReaders = []
   const sheetQueries = []
@@ -482,7 +481,7 @@ const tests = [
     ])
   }],
 
-  ['A sheet of this installation cannot be shared, and an automation reads none, also with a grant row for it', async () => {
+  ['local sheet in a configured connection', async () => {
     const m = mount()
     const grantId = await m.open()
     m.overSheet()
@@ -499,7 +498,7 @@ const tests = [
     assert.deepEqual([m.loads, m.adapterDeps, m.sheetPort.calls, m.sheetQueries], [[], [], [], []])
   }],
 
-  ['Behind the admission the sheet source still asks for the person of the call, never for the owner', async () => {
+  ['configured sheet source operator', async () => {
     const m = mount()
     m.overSheet()
     m.sheetReaders.push(owner.id)

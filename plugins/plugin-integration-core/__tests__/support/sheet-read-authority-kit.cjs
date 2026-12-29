@@ -1,8 +1,5 @@
 'use strict'
 
-// Stand-ins for the host's sheet read authority (`context.services.multitableSheetReadAuthority`). Suites whose
-// subject is not the read check use them with an operator who may read the whole sheet.
-
 const OPERATOR_ID = 'u_operator'
 
 /**
@@ -25,7 +22,6 @@ function withSheetReadPort(context, port) {
   return { ...context, services: { ...(context && context.services), multitableSheetReadAuthority: port } }
 }
 
-/** Wraps `createMetaSheetMultitableWriteSource`: an operator who may read the first configured object's sheet. */
 function withReadableTarget(createWriteSource, provisionedIds = []) {
   return (input) => {
     const targetObject = Object.keys(input.system.config.objects)[0]

@@ -11,7 +11,6 @@ const path = require('node:path')
 const stagingAdapterLib = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-staging-source-adapter.cjs'))
 const { OPERATOR_ID, sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 
-// This suite is about paging and index building: its operator may read every column of the mapping sheet.
 const MAPPING_COLUMNS = ['sourceCode', 'fNumber', 'fName', 'enabled']
 const createMetaSheetStagingSourceAdapter = ({ system, context }) => stagingAdapterLib.createMetaSheetStagingSourceAdapter({
   system,

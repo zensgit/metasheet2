@@ -508,7 +508,6 @@ test('BEHAVIOURAL: a bare read yields LOGICAL keys only when projectId + objectI
       return Object.fromEntries(fieldIds.filter((f) => PHYSICAL[f]).map((f) => [f, PHYSICAL[f]]))
     } },
   } },
-  // The rehearsal operator may read both seeded columns.
   services: { multitableSheetReadAuthority: {
     async authorize() { return { readableFieldIds: Object.values(PHYSICAL), hiddenFieldIds: [] } },
   } } }

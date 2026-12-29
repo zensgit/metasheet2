@@ -71,8 +71,8 @@ const { createDb } = require(path.join(PLUGIN_LIB, 'db.cjs')) as any
 const adapterLib = require(path.join(PLUGIN_LIB, 'adapters/metasheet-multitable-target-adapter.cjs')) as any
 const { dryRunExternalWrite, applyExternalWrite } = require(path.join(PLUGIN_LIB, 'external-write-dry-run.cjs')) as any
 const { createMultitableFeedbackWriter, createErpFeedbackWriter } = require(path.join(PLUGIN_LIB, 'erp-feedback.cjs')) as any
-// These cases are about governed sheets: the write source runs for an operator who may read the target sheet.
-const { withReadableTarget } = require(path.join(REPO_ROOT, 'plugins/plugin-integration-core/__tests__/support/sheet-read-authority-kit.cjs')) as any
+const { OPERATOR_ID, sheetReadPort, withSheetReadPort, withReadableTarget } = require(path.join(REPO_ROOT, 'plugins/plugin-integration-core/__tests__/support/sheet-read-authority-kit.cjs'))
+const createTargetAdapter = withReadableTarget(adapterLib.createMetaSheetMultitableTargetAdapter)
 const createWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
 const probeLib = require(path.join(PLUGIN_LIB, 'stock-preparation-governed-sheet-probe.cjs')) as any
 const continuationStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-continuation-store.cjs')) as any
@@ -244,7 +244,8 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       return {
         fixture, tenantId, projectNo, projectId, objectId, sheetId, pluginContext, multitable, registry, store, probe, system, scope,
         record: (suffix: string) => ({ idempotencyKey: `s6-generic-${label}-${suffix}-${TOKEN}`, projectNo, componentSourceId: `X-S6-${suffix}`, material: 'M-GENERIC', active: true }),
-        adapter: (governedSheetProbe: any = probe, sys: any = system) => adapterLib.createMetaSheetMultitableTargetAdapter({ system: sys, context: { api: { multitable } }, governedSheetProbe }),
+        adapter: (governedSheetProbe: any = probe, sys: any = system) => createTargetAdapter({ system: sys, context: { api: { multitable } }, governedSheetProbe }),
+        feedbackContext: (context = { api: { multitable } }) => withSheetReadPort(context, sheetReadPort({ readableFieldIds: Object.values(fields) })),
         seedHold: () => store.reconcileHolds({ ...scope, decisionVersionObserved: 0, holds: [fixture.hold], computation: { lane: 'small_preview', suspended: true, generationToken: 'g_s6', sourceContentDigest: 'src_s6' } }),
         pilotExit: () => q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at = NULL, pilot_enabled_by = NULL, pilot_readiness_version = NULL WHERE tenant_id = $1 AND project_no = $2', [registeredTenant, projectNo]),
       }
@@ -331,16 +332,16 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       // Every feedback field mapped onto a column the stock-prep sheet HAS, so the write would land (the default
       // ERP field names do not exist on a project sheet — a refusal must not be confused with a schema miss).
       const fieldMap = { status: 'material', externalId: 'material', billNo: 'material', responseCode: 'material', responseMessage: 'material', syncedAt: 'material' }
-      const writeBack = (st: any) => createErpFeedbackWriter({ context: { api: { multitable: st.multitable } }, clock: () => '2026-10-26T00:00:00.000Z', governedSheetProbe: st.probe }).writeBack({
-        tenantId: st.tenantId, runId: `run_s6_04_${TOKEN}`, workspaceId: null,
+      const writeBack = (st: any) => createErpFeedbackWriter({ context: st.feedbackContext(), clock: () => '2026-10-26T00:00:00.000Z', governedSheetProbe: st.probe }).writeBack({
+        operatorId: OPERATOR_ID, tenantId: st.tenantId, runId: `run_s6_04_${TOKEN}`, workspaceId: null,
         pipeline: { id: 'pipe_s6_04', projectId: st.projectId, options: { erpFeedback: { objectId: st.objectId, keyField: 'idempotencyKey', fieldMap } } },
         cleanRecords: [{ sourceRecord: {}, targetRecord: { idempotencyKey: st.record('fb').idempotencyKey } }],
         writeResult: { results: [{ key: st.record('fb').idempotencyKey, externalId: 'ext_s6' }] },
       })
       const refused = await writeBack(governed)
       const control = await writeBack(plain)
-      const writer = createMultitableFeedbackWriter({ context: { api: { multitable: plain.multitable } }, governedSheetProbe: plain.probe })
-      const direct = await writer.updateRecords({ tenantId: plain.tenantId, projectId: plain.projectId, objectId: plain.objectId, keyField: 'idempotencyKey', updates: [{ key: plain.record('fb2').idempotencyKey, fields: { material: 'M-FEEDBACK' } }] })
+      const writer = createMultitableFeedbackWriter({ context: plain.feedbackContext(), governedSheetProbe: plain.probe })
+      const direct = await writer.updateRecords({ operatorId: OPERATOR_ID, tenantId: plain.tenantId, projectId: plain.projectId, objectId: plain.objectId, keyField: 'idempotencyKey', updates: [{ key: plain.record('fb2').idempotencyKey, fields: { material: 'M-FEEDBACK' } }] })
       const observed = {
         refused: `${refused.ok}:${refused.reason}:${refused.code}`,
         governedUnchanged: JSON.stringify(await sheetState(governed.sheetId)) === JSON.stringify(main0),
@@ -554,7 +555,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         // (a) the race: a write-back commits between the writer's read and its update. Since #6932 the host's patch
         // locks the row and merges only `changes`, so the raced date would stand even without the fence (the twin
         // below shows it); on the registered sheet the fence turns the writer's stale read into a retryable conflict.
-        const raced = await adapterLib.createMetaSheetMultitableTargetAdapter({ system: sys, context: racing(s, ids, rec.idempotencyKey), governedSheetProbe: s.probe })
+        const raced = await createTargetAdapter({ system: sys, context: racing(s, ids, rec.idempotencyKey), governedSheetProbe: s.probe })
           .upsert({ object: 'main', records: [{ ...rec, material: 'M-D2-RACE' }] })
         const afterRace = await rowOf(s, ids, rec.idempotencyKey)
         await writeback(s, ids, row0!.id, SEEDED)
@@ -580,10 +581,10 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       const fbKey = registered.record('d2').idempotencyKey
       const fbRow = await rowOf(registered, ids, fbKey)
       await writeback(registered, ids, fbRow!.id, SEEDED)
-      const feedbackInput = { tenantId: registered.tenantId, projectId: registered.projectId, objectId: registered.objectId, keyField: 'idempotencyKey', updates: [{ key: fbKey, fields: { [MACHINE]: null, material: 'M-D2-FB' } }] }
-      const feedback = await createMultitableFeedbackWriter({ context: { api: { multitable: registered.multitable } }, governedSheetProbe: registered.probe }).updateRecords(feedbackInput)
+      const feedbackInput = { operatorId: OPERATOR_ID, tenantId: registered.tenantId, projectId: registered.projectId, objectId: registered.objectId, keyField: 'idempotencyKey', updates: [{ key: fbKey, fields: { [MACHINE]: null, material: 'M-D2-FB' } }] }
+      const feedback = await createMultitableFeedbackWriter({ context: registered.feedbackContext(), governedSheetProbe: registered.probe }).updateRecords(feedbackInput)
       const afterFeedback = await rowOf(registered, ids, fbKey)
-      const fbRaced = await createMultitableFeedbackWriter({ context: racing(registered, ids, fbKey), governedSheetProbe: registered.probe })
+      const fbRaced = await createMultitableFeedbackWriter({ context: registered.feedbackContext(racing(registered, ids, fbKey)), governedSheetProbe: registered.probe })
         .updateRecords({ ...feedbackInput, updates: [{ key: fbKey, fields: { material: 'M-D2-FB-RACE' } }] })
       const afterFbRace = await rowOf(registered, ids, fbKey)
       observed.feedback = {
@@ -658,7 +659,7 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       const rawSys = (s: any) => ({ ...s.system, config: { objects: { main: { sheetId: s.sheetId, keyFields: ['idempotencyKey'], mode: 'upsert', fieldIdMap: mainOf(s).fieldIdMap } } } })
       // The stock-prep NAMESPACE object key (the sheet's own objectId), NO projectId, raw id or alias.
       const nsSys = (s: any, ids: Record<string, string>) => ({ ...s.system, config: { objects: { [s.objectId]: { sheetId: s.sheetId, keyFields: ['idempotencyKey'], mode: 'upsert', fieldIdMap: { ...mainOf(s).fieldIdMap, confirmDate: ids[MACHINE] } } } } })
-      const upsertWith = (s: any, sys: any, object: string, records: any[], probe: any = s.probe) => adapterLib.createMetaSheetMultitableTargetAdapter({ system: sys, context: { api: { multitable: s.multitable } }, governedSheetProbe: probe }).upsert({ object, records })
+      const upsertWith = (s: any, sys: any, object: string, records: any[], probe: any = s.probe) => s.adapter(probe, sys).upsert({ object, records })
 
       const observed: Record<string, unknown> = {}
       const ids = await ids10(reg)
@@ -686,8 +687,8 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       await createWriteSource({ system: aliasSys(reg, ids), context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe })
         .insertRows('mt', 'main', [{ ...reg.record('d2r2-new-c6'), confirmDate: '2026-12-03' }], { keyFields: ['idempotencyKey'] })
       const fbNewKey = reg.record('d2r2-new-fb').idempotencyKey
-      await createMultitableFeedbackWriter({ context: { api: { multitable: reg.multitable } }, governedSheetProbe: reg.probe })
-        .updateRecords({ tenantId: reg.tenantId, projectId: reg.projectId, objectId: reg.objectId, keyField: 'idempotencyKey', updates: [{ key: fbNewKey, fields: { [MACHINE]: '2026-12-04', material: 'M-FB-NEW' } }] })
+      await createMultitableFeedbackWriter({ context: reg.feedbackContext(), governedSheetProbe: reg.probe })
+        .updateRecords({ operatorId: OPERATOR_ID, tenantId: reg.tenantId, projectId: reg.projectId, objectId: reg.objectId, keyField: 'idempotencyKey', updates: [{ key: fbNewKey, fields: { [MACHINE]: '2026-12-04', material: 'M-FB-NEW' } }] })
       // The created row's date (null = no value), or 'absent' when no row was created.
       const dateOf = async (key: string) => { const row = await rowBy(reg, ids, key); return row ? row.date : 'absent' }
       observed.creates = {
@@ -737,8 +738,8 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
         await stamp(reg, ids, row0.id, `2026-11-${String(10 + attempts).padStart(2, '0')}`)
         return reg.multitable.records.patchRecord(input)
       }
-      const fbStorm = await createMultitableFeedbackWriter({ context: { api: { multitable: { provisioning: reg.multitable.provisioning, records: stormy } } }, governedSheetProbe: reg.probe })
-        .updateRecords({ tenantId: reg.tenantId, projectId: reg.projectId, objectId: reg.objectId, keyField: 'idempotencyKey', updates: [{ key: rec.idempotencyKey, fields: { material: 'M-FB-STORM' } }] })
+      const fbStorm = await createMultitableFeedbackWriter({ context: reg.feedbackContext({ api: { multitable: { provisioning: reg.multitable.provisioning, records: stormy } } }), governedSheetProbe: reg.probe })
+        .updateRecords({ operatorId: OPERATOR_ID, tenantId: reg.tenantId, projectId: reg.projectId, objectId: reg.objectId, keyField: 'idempotencyKey', updates: [{ key: rec.idempotencyKey, fields: { material: 'M-FB-STORM' } }] })
       const stormAfter = (await rowBy(reg, ids, rec.idempotencyKey))!
       observed.erpStorm = { result: `${fbStorm.ok}:${fbStorm.patched}:${fbStorm.conflicted}:${fbStorm.reason}:${fbStorm.retryable}`, attempts, materialKept: stormAfter.material !== 'M-FB-STORM' }
 
@@ -835,8 +836,8 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       const c6 = await settle(createWriteSource({ system: withMachine, context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
         .updateRows('mt', 'main', [{ ...rec, material: 'M-PORT-C6', confirmDate: null }], { keyFields: ['idempotencyKey'] }))
       legs.c6 = { ok: c6.ok, date: await dateNow(), material: await materialNow() }
-      const first = await createMultitableFeedbackWriter({ context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe })
-        .updateRecords({ tenantId: s.tenantId, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey', updates: [{ key: rec.idempotencyKey, fields: { [MACHINE]: null, material: 'M-PORT-FB' } }] })
+      const first = await createMultitableFeedbackWriter({ context: s.feedbackContext(), governedSheetProbe: s.probe })
+        .updateRecords({ operatorId: OPERATOR_ID, tenantId: s.tenantId, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey', updates: [{ key: rec.idempotencyKey, fields: { [MACHINE]: null, material: 'M-PORT-FB' } }] })
       legs.feedback = { ok: first.ok, date: await dateNow(), material: await materialNow() }
       // T-77: a registered update re-sent FEEDBACK ONLY (what the runner's drain calls) — stripped and fenced like a first
       // send. The field map routes the feedback roles to `material` (a column this sheet has) and, adversarially, its
@@ -844,8 +845,8 @@ export function defineStockPreparationGenericWriterGovernanceRealDbCases(): void
       // removed by the D2 strip. (A re-send writes the field map's whole feedback set; every column must exist.)
       const fieldMap = { status: 'material', externalId: 'material', billNo: 'material', responseCode: 'material', responseMessage: 'material', syncedAt: MACHINE }
       const pipeline = { id: `pipe_s11_${TOKEN}`, projectId: s.projectId, options: { erpFeedback: { objectId: s.objectId, keyField: 'idempotencyKey', fieldMap } } }
-      const resent = await createErpFeedbackWriter({ context: { api: { multitable: s.multitable } }, governedSheetProbe: s.probe }).writePending({
-        tenantId: s.tenantId, pipeline, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey',
+      const resent = await createErpFeedbackWriter({ context: s.feedbackContext(), governedSheetProbe: s.probe }).writePending({
+        operatorId: OPERATOR_ID, tenantId: s.tenantId, pipeline, projectId: s.projectId, objectId: s.objectId, keyField: 'idempotencyKey',
         updates: [{ key: rec.idempotencyKey, fields: { [MACHINE]: '1999-01-01', material: 'M-PORT-RESENT' } }],
       })
       legs.pendingResend = { ok: resent.ok, writtenKeys: resent.writtenKeys.length, date: await dateNow(), material: await materialNow() }
