@@ -3533,6 +3533,78 @@ describe('FE-4 lists section', () => {
     await handlesMissingLocalMinute(recovery, server, held)
   })
 
+  it.each([
+    ['a moved reminder with an edited title', 'moved', '0930', true, 'original', 'original'],
+    ['a cleared reminder without a title edit', 'cleared', '09:30', false, 'original', 'original'],
+    ['Escape', 'moved', 'escape', true, 'moved', 'none'],
+    ['an unchanged server reminder', 'original', '09:30', true, 'original', 'none'],
+    ['a different minute', 'moved', '09:31', false, 'other', 'other'],
+  ] as const)('handles %s after a list reload with an incomplete time', async (_label, server, typed, editTitle, show, send) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 11, 0, 0))
+      const instant = {
+        original: new Date(2026, 11, 21, 9, 30, 47, 123).toISOString(),
+        moved: new Date(2026, 11, 22, 15, 45, 8, 9).toISOString(),
+        other: new Date(2026, 11, 21, 9, 31, 0, 0).toISOString(),
+      }
+      const originalDate = localParts(instant.original).date
+      const awayDate = localParts(instant.moved).date
+      const expectedReminder = instant[show]
+      const serverRemindAt = server === 'cleared' ? null : instant[server]
+      const patch: { expectedVersion: number; title?: string; remindAt?: string } = { expectedVersion: 4 }
+      if (editTitle) patch.title = 'Mine'
+      if (send !== 'none') patch.remindAt = instant[send]
+      const replies = [instant.original, serverRemindAt, expectedReminder]
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          title: reads > 2 && editTitle ? 'Mine' : 'Plan',
+          remindAt: replies[reads - 1],
+          listIds: reads === 1 ? ['tl_a'] : ['tl_a', 'tl_b'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, instant.original)
+      if (editTitle) await typeInto(el, 'title', 'Mine')
+      await typeInto(el, 'remind-at-time', '09:3')
+      await typeInto(el, 'remind-at-input', awayDate)
+      expect(control(el, 'remind-at-input').value).toBe(awayDate)
+      await typeInto(el, 'remind-at-input', originalDate)
+      expect(control(el, 'remind-at-time').value).toBe('09:3')
+      expect(control(el, 'remind-at-input').value).toBe(originalDate)
+      await pick(el, 'tl_b')
+      await click(el, 'tasks-detail-lists-add-submit')
+      expect(detailReads()).toBe(2)
+      expect(patchBodies()).toEqual([])
+      expect(control(el, 'remind-at-time').value).toBe('09:3')
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (typed === 'escape') {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'remind-at-time').dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+      } else {
+        const field = control(el, 'remind-at-time')
+        await typeInto(el, 'remind-at-time', typed)
+        field.dispatchEvent(new Event('change', { bubbles: true }))
+        field.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+        await flush()
+      }
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      expectReminder(el, expectedReminder)
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([patch])
+      expect(detailReads()).toBe(3)
+      expectReminder(el, expectedReminder)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['no reminder', 'escape'] as const)('keeps a directly invalidated reminder through a list refresh that clears it: %s restores saving', async (recovery) => {
     let reads = 0
     h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : {

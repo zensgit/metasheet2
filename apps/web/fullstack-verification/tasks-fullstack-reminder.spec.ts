@@ -74,14 +74,23 @@ for (const scenario of [
     name: 'same-task reload after an undone incomplete time and a moved reminder',
     partial: '今', completed: '今天', key: 'Enter', serverReminder: '2028-03-14T09:30:12.345Z', fromGap: true, incompleteTimeEscape: true,
   },
+  {
+    name: 'same-task reload after an incomplete time and a cleared reminder',
+    partial: '09:3', completed: '09:30', key: 'Tab', serverReminder: null, minute: true, editTitle: false, changeDay: true,
+  },
+  {
+    name: 'same-task reload after an incomplete time and a moved reminder',
+    partial: '09:3', completed: '0930', key: 'Tab', serverReminder: '2026-12-21T18:45:47.123Z', minute: true, editTitle: true, changeDay: false,
+  },
 ] as const) {
   test(`${scenario.name} keeps an invalid draft and restores the original instant`, async ({ page }, info) => {
     const fromGap = 'fromGap' in scenario
     const crossEditTime = 'crossEditTime' in scenario
-    const draftDay = crossEditTime ? '2028-03-12' : scenario.partial
+    const minute = 'minute' in scenario
     const { now, original, originalDay, originalTime } = fromGap
       ? { now: '2028-03-11T09:10:00.000Z', original: '2028-03-11T10:30:12.345Z', originalDay: '2028-03-11', originalTime: '02:30' }
       : { now: NOW, original: ORIGINAL_REMINDER, originalDay: '2026-12-20', originalTime: '09:30' }
+    const draftDay = crossEditTime ? '2028-03-12' : minute ? originalDay : scenario.partial
     const task = await createReminderTask(info, original)
     const list = await apiAs<{ id: string }>('member_a', 'POST', '/api/task-lists', {
       name: titleFor(info, 'reminder list'),
@@ -94,10 +103,22 @@ for (const scenario of [
     const time = page.getByTestId('tasks-detail-editor-remind-at-time')
     const save = page.getByTestId('tasks-detail-editor-submit')
     const gap = page.getByTestId('tasks-detail-editor-remind-at-gap')
-    const nextTitle = titleFor(info, 'edited')
-    await title.fill(nextTitle)
+    const editTitle = !minute || scenario.editTitle
+    const nextTitle = editTitle ? titleFor(info, 'edited') : task.title
+    if (editTitle) await title.fill(nextTitle)
     await expect(date).toHaveValue(originalDay)
     await expect(time).toHaveValue(originalTime)
+    if (minute) {
+      await time.fill(scenario.partial)
+      if (scenario.changeDay) {
+        await date.fill('2026-12-21')
+        await page.keyboard.press('Tab')
+        await expect(date).toHaveValue('2026-12-21')
+        await expect(time).toHaveValue(scenario.partial)
+        await date.fill(originalDay)
+        await page.keyboard.press('Tab')
+      }
+    }
     if ('incompleteTimeEscape' in scenario) {
       await time.fill('02:')
       await date.fill('2028-03-13')
@@ -124,12 +145,13 @@ for (const scenario of [
       await expect(gap).toBeVisible()
       await expect(save).toBeDisabled()
     }
-    if (!crossEditTime) {
+    if (!crossEditTime && !minute) {
       await date.fill(scenario.partial)
       await date.press('Tab')
     }
     await expect(date).toHaveValue(draftDay)
-    await expect(date).toHaveAttribute('aria-invalid', 'true')
+    await expect(minute ? time : date).toHaveAttribute('aria-invalid', 'true')
+    if (minute) await expect(time).toHaveValue(scenario.partial)
     await expect(save).toBeDisabled()
 
     const before = await apiAs<TaskSnapshot>('member_a', 'GET', task.apiPath)
@@ -154,10 +176,12 @@ for (const scenario of [
     expect(reloadResponse.status()).toBe(200)
     const current = await reloadResponse.json() as TaskSnapshot
     expect(current).toMatchObject({ remindAt: scenario.serverReminder })
+    if (minute) expect(current.version).toBe(before.version + 1)
 
     await expect(title).toHaveValue(nextTitle)
     await expect(date).toHaveValue(draftDay)
-    await expect(date).toHaveAttribute('aria-invalid', 'true')
+    await expect(minute ? time : date).toHaveAttribute('aria-invalid', 'true')
+    if (minute) await expect(time).toHaveValue(scenario.partial)
     await expect(save).toBeDisabled()
     if (fromGap) await expect(gap).toBeVisible()
     if (crossEditTime) await expect(time).toHaveValue(originalTime)
@@ -169,7 +193,7 @@ for (const scenario of [
       await page.locator('[data-testid="tasks-detail-editor-reminder"] [data-ms-date-button]').click()
       await page.locator(`[data-ms-calendar] [data-date="${originalDay}"]`).click()
     } else {
-      await date.fill(scenario.completed)
+      await (minute ? time : date).fill(scenario.completed)
       await page.keyboard.press(scenario.key)
     }
     await expect(gap).toHaveCount(0)
@@ -183,13 +207,18 @@ for (const scenario of [
     ])
     expect(saveResponse.status()).toBe(200)
     expect(savedReadResponse.status()).toBe(200)
-    const expectedPatch = {
-      expectedVersion: current.version, title: nextTitle, remindAt: original,
-    }
+    const expectedPatch = editTitle
+      ? { expectedVersion: current.version, title: nextTitle, remindAt: original }
+      : { expectedVersion: current.version, remindAt: original }
     expect(saveResponse.request().postDataJSON()).toEqual(expectedPatch)
     expect(patches).toEqual([expectedPatch])
     expect(dayBeforeSave).toBe(originalDay)
     expect(timeBeforeSave).toBe(originalTime)
+    if (minute) {
+      const saved = { id: task.id, remindAt: original, version: current.version + 1 }
+      expect(await saveResponse.json()).toEqual(saved)
+      expect(await savedReadResponse.json()).toMatchObject({ ...saved, title: nextTitle })
+    }
 
     expect(await apiAs('member_a', 'GET', task.apiPath)).toMatchObject({
       title: nextTitle, remindAt: original, version: current.version + 1,
