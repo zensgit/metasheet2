@@ -1502,6 +1502,11 @@ export interface PluginFieldTypesService {
   }): void
 }
 
+/** Answers whether a user may read a WHOLE sheet; `null` is the only refusal and never says why. */
+export interface PluginSheetReadAuthority {
+  authorize(input: { userId: string; sheetId: string }): Promise<{ readableFieldIds: string[]; hiddenFieldIds: string[] } | null>
+}
+
 export interface PluginServices {
   cache: CacheService        // Cache service instance
   queue: QueueService        // Queue service instance
@@ -1553,6 +1558,8 @@ export interface PluginServices {
   integrationRunEvents?: {
     publish(summary: unknown, route: unknown): Promise<import('../core/integration-run-events').IntegrationRunPublishResult>
   }
+  /** multitable/plugin-sheet-read-authority.ts. Exposed to plugin-integration-core ONLY. */
+  multitableSheetReadAuthority?: PluginSheetReadAuthority
   /**
    * S7-1..S7-4 — host→plugin, narrow, org-scoped resolver PORT for the attendance dynamic
    * approval-assignee kinds (直属上级 `direct_manager` / 部门主管 `dept_head` / 多级上级

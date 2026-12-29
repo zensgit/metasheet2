@@ -8,7 +8,16 @@
 const assert = require('node:assert/strict')
 const path = require('node:path')
 
-const { createMetaSheetStagingSourceAdapter } = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-staging-source-adapter.cjs'))
+const stagingAdapterLib = require(path.join(__dirname, '..', 'lib', 'adapters', 'metasheet-staging-source-adapter.cjs'))
+const { OPERATOR_ID, sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+
+// This suite is about paging and index building: its operator may read every column of the mapping sheet.
+const MAPPING_COLUMNS = ['sourceCode', 'fNumber', 'fName', 'enabled']
+const createMetaSheetStagingSourceAdapter = ({ system, context }) => stagingAdapterLib.createMetaSheetStagingSourceAdapter({
+  system,
+  operatorId: OPERATOR_ID,
+  context: withSheetReadPort(context, sheetReadPort({ readableFieldIds: MAPPING_COLUMNS })),
+})
 const { buildReferenceMappingIndexes, bulkReadRows } = require(path.join(__dirname, '..', 'lib', 'reference-mapping-source.cjs'))
 const { resolveReference, OUTCOME } = require(path.join(__dirname, '..', 'lib', 'reference-mapping-resolver.cjs'))
 const { K3_REFERENCE_MAPPING_TEMPLATES } = require(path.join(__dirname, '..', 'lib', 'reference-mapping-templates.cjs'))
