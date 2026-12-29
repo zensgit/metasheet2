@@ -22,7 +22,9 @@ import {
   filesWithRoutes, nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan,
 } from '../org-isolation/entry-points/scan-static'
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
-import { OPEN_WRITE_CASES, READ_CASES, REALTIME_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
+import {
+  CLOSED_SURFACE_CASES, OPEN_WRITE_CASES, READ_CASES, REALTIME_CASES, SAMPLE_PLUGIN_CASES, SEALED_WRITE_CASES,
+} from '../org-isolation/manifests/matrix-expectations'
 import { FAMILY_ORG, ORG_OVERRIDES } from '../org-isolation/manifests/org-overrides'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
 import { TRANSPORT_CLEANUP } from '../org-isolation/manifests/transport-cleanup'
@@ -227,6 +229,39 @@ describe('HTTP: the running server and the manifest name the same entries', () =
   it('no row outlives its entry', () => {
     const dead = difference(httpRows().map(row => row.key), runtimeHttpKeys(runtime))
     expect(dead, 'rows whose entry the server no longer has: delete or rename them').toEqual([])
+  })
+
+  it('strict mode closes exactly the declared surfaces on every mount and DELETE twin', async () => {
+    const { CLOSED_SURFACE_MOUNTS, CLOSED_SURFACE_PLUGINS, isClosedSurface } = await import('../../src/org/strict-mode-surface-gate')
+    const declared = httpRows().filter(row => row.owner === 'MO-H13' && row.target === 'close')
+    const covered = httpRows().filter(row => isClosedSurface(row.path!))
+    expect(covered.map(row => row.key).sort()).toEqual(declared.map(row => row.key).sort())
+    expect(Object.keys(CLOSED_SURFACE_CASES).sort()).toEqual(declared.map(row => row.key).sort())
+    expect(declared.every(row => row.status === 'sealed')).toBe(true)
+    const mounts = new Set(covered.map(row => CLOSED_SURFACE_MOUNTS.find(mount => row.path === mount || row.path!.startsWith(mount + '/'))))
+    expect([...mounts].sort()).toEqual([...CLOSED_SURFACE_MOUNTS].sort())
+    // Express takes any case, a trailing slash and a second slash behind a mount, so the gate has to know them all.
+    const spellings = declared.flatMap(({ path }) => [path!.toUpperCase() + '/',
+      ...[...path!.matchAll(/\//g)].map(({ index }) => path!.slice(0, index) + '/' + path!.slice(index))])
+    expect(spellings.filter(path => !isClosedSurface(path))).toEqual([])
+
+    // A router mounted under a fresh prefix must still be classified, even if its rows were added to another family.
+    const files = new Set([
+      'views', 'kanban', 'spreadsheets', 'spreadsheet-permissions', 'snapshots', 'snapshot-labels',
+      'workflow', 'workflow-designer', 'plm-workbench', 'plm-embed', 'plm-embed-discussion',
+      'plm-embed-discussion-read', 'federation', 'change-management',
+    ].map(file => 'packages/core-backend/src/routes/' + file + '.ts'))
+    expect([...CLOSED_SURFACE_PLUGINS].sort()).toEqual(['plugin-audit-logger', 'plugin-view-gantt'])
+    const fromClosedRouter = runtime.routes.filter(route => files.has(route.site)
+      || CLOSED_SURFACE_PLUGINS.some(name => route.site.startsWith('plugins/' + name + '/'))
+      || (route.site.endsWith('/routes/admin-routes.ts') && route.path.startsWith('/api/admin/snapshots')))
+    expect(fromClosedRouter.map(route => route.method + ' ' + route.path).sort())
+      .toEqual(declared.filter(row => row.kind === 'route').map(row => row.key).sort())
+  })
+
+  it('every sample registration belongs to a plugin checked for readiness', () => {
+    const registered = entryRows().filter(row => row.target === 'readiness')
+    expect(registered.map(row => row.key).sort()).toEqual(Object.values(SAMPLE_PLUGIN_CASES).flat().sort())
   })
 
   it('every non-route layer of the router stack is named, with its count', () => {
@@ -440,7 +475,21 @@ describe('object-level cases: what is proven, and what is still owed', () => {
    */
   it('the data rows without an object case are exactly the listed ones', () => {
     const realtime = Object.values(REALTIME_CASES).flatMap(group => [...group.rows])
-    const proven = new Set([...Object.keys(cases), ...CROSSINGS.map(crossing => crossing.row), ...realtime])
+    const proven = new Set([
+      ...Object.keys(cases), ...CROSSINGS.map(crossing => crossing.row), ...realtime,
+      ...Object.keys(CLOSED_SURFACE_CASES),
+      // Both lookups use the verified claim (platform-apps-router.test.ts).
+      'GET /api/platform/apps', 'GET /api/platform/apps/:appId',
+      // Startup and both timer paths require the workflow engine (multi-org-fence-consumers.guard.test.ts).
+      'start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()',
+      'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)',
+      'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)',
+      // No closed PLM route reaches the adapter (strict-mode-closed-surfaces.db.test.ts); approvals, data sources and the
+      // integration plugin still do, each through rows of its own.
+      'port src/data-adapters/PLMAdapter.ts PLMAdapter.connect this.setTokenProvider({ getToken: async () => this.getYuantusToken(), onAuthError: () => this.inval...)',
+      // Sample plugin activation blocks readiness, including its non-HTTP registrations (strict-mode-readiness.test.ts).
+      ...Object.values(SAMPLE_PLUGIN_CASES).flat(),
+    ])
     const owed = entryRows()
       .filter(row => (row.status === 'gap' || row.status === 'sealed') && row.owner !== 'AOI' && !proven.has(row.key))
       .map(row => row.key)

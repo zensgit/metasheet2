@@ -9,7 +9,7 @@
  *           sealed   isolated today, or its owning slice has merged
  *           platform manages objects that belong to no organization; a non-platform caller is refused
  *           empty    carries no organization's data; registered only
- *   target  what strict mode does with it: isolate, close (404 SURFACE_DISABLED_IN_MULTI_ORG), platform, empty
+ *   target  what strict mode does with it: isolate, close (404 SURFACE_DISABLED_IN_MULTI_ORG), readiness (active plugin blocks rollout), platform, empty
  *   owner   the slice that seals the row; `AOI` = the attendance isolation ADR; `—` = isolated already, no slice
  *   auth    how a caller gets in: session, api-token, public-form, signed-ticket, none, server (no caller), app-stream
  *           (an outside platform sends it down a long connection this server opened with the application's credential)
@@ -29,7 +29,7 @@
  *                                            cron in a process of its own, one tenant a run; the server never loads it
  */
 export type EntryStatus = 'gap' | 'sealed' | 'platform' | 'empty'
-export type EntryTarget = 'isolate' | 'close' | 'platform' | 'empty'
+export type EntryTarget = 'isolate' | 'close' | 'readiness' | 'platform' | 'empty'
 export type EntryAuth = 'session' | 'api-token' | 'public-form' | 'signed-ticket' | 'none' | 'server' | 'app-stream'
 export type EntryOrg = 'session' | 'token-row' | 'form-sheet' | 'ticket' | 'object' | 'platform' | 'none'
 
@@ -72,13 +72,13 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-24': { title: '文件', target: 'isolate', status: 'gap', owner: 'MO-H12', auth: 'session', org: 'session' },
   'MX-25': { title: '数据源', target: 'isolate', status: 'sealed', owner: 'MO-H14', auth: 'session', org: 'session' },
   'MX-26': { title: '宜搭 owner 发送栈', target: 'isolate', status: 'sealed', owner: '—', auth: 'session', org: 'session' },
-  'MX-27': { title: '平台应用', target: 'isolate', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-27': { title: '平台应用', target: 'isolate', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
   'MX-28': { title: 'e-learning', target: 'isolate', status: 'sealed', owner: '—', auth: 'session', org: 'session' },
-  'MX-29': { title: '旧视图与看板', target: 'close', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
-  'MX-30': { title: '旧电子表格', target: 'close', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
-  'MX-31': { title: '快照与标签', target: 'close', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
-  'MX-32': { title: '工作流与设计器', target: 'close', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
-  'MX-33': { title: 'PLM 与联邦', target: 'close', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-29': { title: '旧视图与看板', target: 'close', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-30': { title: '旧电子表格', target: 'close', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-31': { title: '快照与标签', target: 'close', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-32': { title: '工作流与设计器', target: 'close', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-33': { title: 'PLM 与联邦', target: 'close', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
   'MX-34': { title: '平台级管理面', target: 'platform', status: 'platform', owner: 'MO-H13', auth: 'session', org: 'platform' },
   'MX-35': { title: '不含组织数据的端点', target: 'empty', status: 'empty', owner: 'MO-S2a', auth: 'none', org: 'none' },
   'MX-37': { title: '审批决定事务', target: 'isolate', status: 'gap', owner: 'MO-H6b', auth: 'session', org: 'session' },
@@ -87,8 +87,8 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-40': { title: 'integration-core（含备料）', target: 'isolate', status: 'gap', owner: 'MO-H10', auth: 'session', org: 'session' },
   'MX-41': { title: '考勤插件', target: 'isolate', status: 'gap', owner: 'AOI', auth: 'session', org: 'session' },
   'MX-42': { title: '售后插件', target: 'isolate', status: 'gap', owner: 'MO-H10', auth: 'session', org: 'session' },
-  'MX-43': { title: '甘特、审计日志插件', target: 'close', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
-  'MX-44': { title: '样例与测试插件', target: 'close', status: 'gap', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-43': { title: '甘特、审计日志插件', target: 'close', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
+  'MX-44': { title: '样例与测试插件', target: 'readiness', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
   'MX-50': { title: 'socket.io 连接与按用户房间', target: 'isolate', status: 'sealed', owner: 'MO-H3r', auth: 'session', org: 'session' },
   'MX-51': { title: '表房间与评论房间', target: 'isolate', status: 'sealed', owner: 'MO-H3r', auth: 'session', org: 'session' },
   'MX-52': { title: '服务端按用户推送', target: 'isolate', status: 'gap', owner: 'MO-H16', auth: 'server', org: 'object' },
@@ -1385,6 +1385,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/admin/dlq/:id/retry',
     'POST /api/admin/dlq/cleanup',
     'POST /api/admin/dlq/retry-all',
+    'POST /api/admin/health/check',
     'GET /api/admin/health/detailed',
     'GET /api/admin/health/subsystem/:name',
     'GET /api/admin/health/summary',
@@ -1425,15 +1426,15 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/admin/shards',
     'GET /api/admin/shards/:name',
     'GET /api/admin/slo/status',
-    ['DELETE /api/admin/snapshots/:id', { target: 'close', status: 'gap' }],
-    ['OVERRIDE DELETE /api/admin/snapshots/:id', { target: 'close', status: 'gap', aliasOf: 'DELETE /api/admin/snapshots/:id' }],
-    ['POST /api/admin/snapshots/:id/restore', { target: 'close', status: 'gap' }],
-    ['POST /api/admin/snapshots/cleanup', { target: 'close', status: 'gap' }],
+    ['DELETE /api/admin/snapshots/:id', { target: 'close', status: 'sealed' }],
+    ['OVERRIDE DELETE /api/admin/snapshots/:id', { target: 'close', status: 'sealed', aliasOf: 'DELETE /api/admin/snapshots/:id' }],
+    ['POST /api/admin/snapshots/:id/restore', { target: 'close', status: 'sealed' }],
+    ['POST /api/admin/snapshots/cleanup', { target: 'close', status: 'sealed' }],
     'GET /api/admin/yjs/status',
-    'POST /api/changes',
-    'POST /api/changes/:id/approve',
-    ['POST /api/changes/:id/deploy', { target: 'close', status: 'gap' }],
-    ['POST /api/changes/:id/rollback', { target: 'close', status: 'gap' }],
+    ['POST /api/changes', { target: 'close', status: 'sealed' }],
+    ['POST /api/changes/:id/approve', { target: 'close', status: 'sealed' }],
+    ['POST /api/changes/:id/deploy', { target: 'close', status: 'sealed' }],
+    ['POST /api/changes/:id/rollback', { target: 'close', status: 'sealed' }],
     'GET /api/events',
     'POST /api/events/emit',
     'POST /api/events/replay',
@@ -1442,12 +1443,11 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'DELETE /api/events/subscribe/:subscriptionId',
     ['OVERRIDE DELETE /api/events/subscribe/:subscriptionId', { aliasOf: 'DELETE /api/events/subscribe/:subscriptionId' }],
     'GET /api/events/types',
-    'POST /api/schemas/:viewId/snapshot',
-    'GET /api/schemas/diff',
+    ['POST /api/schemas/:viewId/snapshot', { target: 'close', status: 'sealed' }],
+    ['GET /api/schemas/diff', { target: 'close', status: 'sealed' }],
   ],
   // MX-35 不含组织数据的端点
   'MX-35': [
-    ['POST /api/admin/health/check', { auth: 'session' }],
     ['GET /api/after-sales/health', { auth: 'session' }],
     'GET /api/cache-test/metrics',
     'POST /api/cache-test/simulate',
@@ -2541,6 +2541,7 @@ export const MIDDLEWARE_LAYERS: Readonly<Record<string, number>> = {
   '/ expressInit src/index.ts': 1,
   '/ jsonParser src/index.ts': 1,
   '/ methodOverrideMiddleware src/index.ts': 1,
+  '/ strictModeSurfaceGate src/index.ts': 1,
   '/ query src/index.ts': 1,
   '/ requestMetricsMiddleware src/index.ts': 1,
   '/ urlencodedParser src/index.ts': 1,

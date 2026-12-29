@@ -81,7 +81,6 @@ const BY_PREFIX: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/api\/tasks\/:id/, 'task'],
   [/^\/api\/task-lists\/:id/, 'taskList'],
   [/^\/api\/data-sources\/:id/, 'dataSource'],
-  [/^\/api\/spreadsheets\/:id/, 'spreadsheet'],
   [/^\/api\/multitable\/webhooks\/:id/, 'webhook'],
   [/^\/api\/multitable\/dingtalk-groups\/:id/, 'dingtalkGroup'],
   [/^\/api\/multitable\/(?:api-)?tokens\/:id/, 'apiToken'],
@@ -252,8 +251,6 @@ export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
     state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'), shows: 'filed-by-someone-else',
   },
   { row: 'PATCH /api/approval-templates/:id', body: renamed, state: rowsOf('approval_templates', 'id', 'approvalTemplate'), shows: RENAMED },
-  { row: 'PUT /api/spreadsheets/:id', body: renamed, state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: RENAMED },
-  { row: 'DELETE /api/spreadsheets/:id', state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: null },
 ]
 
 /** A write to one row's URL: the override twin travels as POST with the override header. */

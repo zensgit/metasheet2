@@ -22,8 +22,8 @@
  *      an unknown identifier, a parameter, package or local middleware — a middleware next to the router fails too;
  *      extend the guard when one is needed — or a module elsewhere);
  *   2. a path-less mount, or one at '/' or '/api', reaches a module outside src/routes/ — or is an inline closure —
- *      with a string literal landing under /api/admin once appended to the mount path (a src/routes/ module with one
- *      puts the mount in scope; a closure is also followed into the src/routes/ modules it names; the arguments of a
+ *      with a string literal landing under /api/admin once appended to the mount path (a src/routes/ module with one, or
+ *      one of OUTSIDE_ROUTES, puts the mount in scope; a closure is also followed into the src/routes/ modules it names; the arguments of a
  *      handler call are traced too, so `withAudit(adminRouter())` reaches the router; a module outside src/routes/ is
  *      followed one import hop into the src/routes/ modules it composes); a handler there that cannot be traced at
  *      all is listed in `untraced`, which must stay empty;
@@ -64,6 +64,9 @@ const ADMIN_LITERAL = /^\/api\/admin(?=\/|$)/i
 /** Routers whose 5xx branches an existing values-free scanner covers — each one backed by check (d). */
 const SCANNED: readonly string[] = ['admin-routes.ts', 'admin-users.ts', 'admin-role-members.ts', 'admin-notification-verifications.ts', 'admin-commercial-license.ts', 'org-profile.ts']
 
+/** Modules of src/ outside src/routes/ that are classified like one inside it; listed below by their path from src/routes/. */
+const OUTSIDE_ROUTES: readonly string[] = ['org/strict-mode-surface-gate.ts']
+
 /** `echo` is what the scanner must find in the file today (h): 'none' = zero offenders, 'known' = at least one (a recorded gap). */
 interface AllowlistEntry { reason: string; since: string; followUp: string; echo: 'none' | 'known' }
 const SINCE = '2026-10-09'
@@ -83,6 +86,7 @@ const ALLOWLIST: Readonly<Record<string, AllowlistEntry>> = {
   'admin-realtime-diagnostics.ts': { since: '2026-11-21', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} One read-only display route; it has no 5xx branch of its own and answers reason codes, counters and timestamps only; the scanner finds no echo (h).` },
   'admin-orgs.ts': { since: '2026-12-19', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} MO-A2b organization routes: refusals of the database are answered by their constraint name with fixed sentences (org-registry.ts), anything else with the one fixed 500 ORG_REGISTRY_FAILED sentence, the log line carrying the error class and SQLSTATE only; tests/unit/admin-orgs-routes.test.ts pins that no driver text reaches a body. The scanner finds no echo (h).` },
   'multi-org-fence-middleware.ts': { since: '2026-12-19', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} MO-A2b path-less middleware: while the process is fenced by the multi-organization latch it answers every API path but health, session and platform-organization paths with one fixed 503 sentence (MULTI_ORG_LATCHED) and echoes nothing; it names /api/admin paths only as the exempt prefixes. The scanner finds no echo (h).` },
+  '../org/strict-mode-surface-gate.ts': { since: '2026-12-26', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Path-less middleware: in strict multi-organization mode it answers every closed surface, /api/admin/snapshots among them, with one fixed 404 sentence (SURFACE_DISABLED_IN_MULTI_ORG); it has no 5xx branch and echoes nothing. The scanner finds no echo (h).` },
   'admin-home-org.ts': { since: '2026-12-23', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} MO-A3a home organization commands. Its 5xx branches are sendHomeOrgFailure's two: the literal SINGLE_HOME_RULE_MISSING sentence and a 500 with the route's literal fallbackMessage, the text going to the log; 4xx carry fixed sentences chosen by constraint name; the scanner finds no echo (h).` },
   'canary-routes.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} 6 fixed-status 5xx branches with literal bodies; the scanner finds no echo (h).` },
   'permissions.ts': { since: SINCE, echo: 'known', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Mounted path-less; the scanner treats the dynamic 404/409 status of AccessGraphUserUnavailableError as a possible 5xx. Pin that sole site and its status choices separately.` },
@@ -99,7 +103,7 @@ const EXPECTED_IN_SCOPE: readonly string[] = [
   '/api/admin/realtime -> admin-realtime-diagnostics.ts',
   '/api/admin/license -> admin-commercial-license.ts',
   '/api/admin/directory -> admin-notification-verifications.ts',
-  'root -> multi-org-fence-middleware.ts', '/api/admin/orgs -> admin-orgs.ts',
+  'root -> multi-org-fence-middleware.ts', '/api/admin/orgs -> admin-orgs.ts', 'root -> ../org/strict-mode-surface-gate.ts',
 ]
 
 /** Where index.ts hands `this.app` to something else (g): the HTTP server, metrics, and the API gateway (which mounts its own router at '/api'). */
@@ -120,7 +124,8 @@ type Relation = 'admin' | 'ancestor' | 'maybe' | 'none'
 type ReadSrcFile = (srcRelative: string) => string | undefined
 
 const ROUTE_VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'options', 'head'])
-const routesFileOf = (t: Trace): string | undefined => (t.kind === 'module' && t.src.startsWith('routes/') ? t.src.slice('routes/'.length) : undefined)
+const routesFileOf = (t: Trace): string | undefined =>
+  (t.kind === 'module' && (t.src.startsWith('routes/') || OUTSIDE_ROUTES.includes(t.src)) ? path.posix.relative('routes', t.src) : undefined)
 const trimSlash = (p: string): string => p.replace(/\/+$/, '')
 /**
  * Segment-wise, case-insensitive. A parameter, wildcard or pattern character in the first two segments may match

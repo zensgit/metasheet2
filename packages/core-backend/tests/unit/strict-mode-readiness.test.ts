@@ -2,6 +2,7 @@
  * MO-S1 readiness, the switches section: each switch is answered by the parser the running code uses, the manifest's
  * activation rule agrees with that parser for every value tried, and the report carries no value.
  */
+import { SAMPLE_PLUGIN_CASES } from '../org-isolation/manifests/matrix-expectations'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The operator manifest is plain JavaScript outside this package.
 import { countListEntries, GLOBAL_HISTORY_FLAG_BY_KEY, isActivatedIn } from '../../../../scripts/ops/global-history-flag-manifest.mjs'
@@ -83,6 +84,16 @@ describe('MO-S1 readiness: switches', () => {
     const report = await readStrictModeReadiness(reads())
     expect(report.switches.filter(entry => !entry.met)).toEqual([])
     expect(report.ready).toBe(true)
+  })
+
+  it.each(Object.keys(SAMPLE_PLUGIN_CASES))('an active %s blocks strict mode', async name => {
+    satisfy()
+    const normal = ['plugin-attendance', 'plugin-integration-core']
+    expect(await readStrictModeReadiness(reads(), true, normal)).toMatchObject({ ready: true, pluginsToDisable: [] })
+    const report = await readStrictModeReadiness(reads(), true, [...normal, name])
+    expect(report.ready).toBe(false)
+    expect(report.activePlugins).toEqual([...normal, name].sort())
+    expect(report.pluginsToDisable).toEqual([name])
   })
 
   const parsers: Array<[string, () => boolean]> = [

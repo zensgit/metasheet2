@@ -204,6 +204,7 @@ describe('MO-A2b fenced consumers (X.8 E1 closed list)', () => {
     const index = readFileSync(INDEX, 'utf8')
     expect(index.match(/\bstartWorkflowEngine\(\)/g)).toHaveLength(1)
     const { body, branch } = startOnceBody()
+    expect(body).toContain('if (!this.multiOrgFence.isStrict()) startWorkflowEngine()')
     expect(body.indexOf('startWorkflowEngine()')).toBeGreaterThan(body.indexOf('\n    }\n', branch))
   })
 })

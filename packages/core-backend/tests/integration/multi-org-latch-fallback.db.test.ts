@@ -18,8 +18,8 @@
  * - what a fenced replica does, recorded rather than listed: every statement it sends through the pg driver and every
  *   connection it opens, from its first line on (tests/integration/fixtures/statement-recorder.cjs), with the BPMN
  *   runtime and its timer poller on and every timer of a second or more run 60 times sooner. Only the latch read may
- *   appear. The control is the same replica, same recorder and settings, made strict: its recording shows the BPMN
- *   engine's reads, its minute health check and the other consumers.
+ *   appear. The control is the same replica, same recorder and settings, made strict: its recording shows the retry of
+ *   webhook deliveries coming up again and again, and the other consumers. Strict mode keeps the BPMN engine closed.
  * - the production latch reader (no reader passed): a replica whose configured database cannot be reached starts fenced;
  *   one with no database configured at all does not.
  */
@@ -345,12 +345,11 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
     // The fenced replica: the latch read, once, and nothing else; no connection but the database's.
     expect(statements(fencedRecording)).toEqual(LATCH_READ)
     expect(foreignConnects(fencedRecording)).toEqual([])
-    // The control (strict, same recorder and settings): the BPMN engine read its definitions and instances, its minute
-    // health check ran within the run, and other consumers sent their own statements.
+    // The control (strict, same recorder and settings): a consumer that wakes every minute came up more than once within
+    // the run, and other consumers sent their own statements. The BPMN engine is closed in strict mode (MO-H13).
     const seen = statements(controlRecording)
     expect(seen.slice(0, 2)).toEqual(LATCH_READ)
-    expect(seen.some(text => text.startsWith('select * from "bpmn_process_definitions"')), 'control: BPMN definitions load').toBe(true)
-    expect(seen.some(text => text.startsWith('select "id" from "bpmn_process_instances"')), 'control: BPMN health check').toBe(true)
+    expect(seen.filter(text => text.startsWith('select * from "multitable_webhook_deliveries"')).length, 'control: webhook retries').toBeGreaterThan(1)
     expect(new Set(seen.filter(text => !LATCH_READ.includes(text))).size, 'control: distinct statements of its consumers').toBeGreaterThan(20)
     for (const file of Object.values(files)) rmSync(file, { force: true })
   }, 300_000)

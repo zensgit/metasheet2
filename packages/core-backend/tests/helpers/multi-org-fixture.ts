@@ -358,7 +358,6 @@ async function createObjects(call: MultiOrgFixture['call'], db: Pool, set: {
 
   await make('task', '/api/tasks', { title: tag('task') }, d => d.id)
   await make('taskList', '/api/task-lists', { name: tag('task-list') }, d => d.id ?? d.data?.id)
-  await make('spreadsheet', '/api/spreadsheets', { name: tag('spreadsheet') }, d => d.data.spreadsheet.id)
   await make('dataSource', '/api/data-sources', {
     id: `ds-${marker}-${randomUUID()}`, name: tag('data-source'), type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: tag('db') },
   }, d => d.data?.id ?? d.id)

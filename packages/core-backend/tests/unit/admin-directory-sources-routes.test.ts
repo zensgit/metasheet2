@@ -2,7 +2,7 @@
  * MO-A1a read-only directory-source routes: who may call them, and what the success responses may contain.
  * - no session: 401 and no database read;
  * - an organization-level administrator (not a platform administrator): 403 and no database read;
- * - a platform administrator: 200, and the readiness report carries counts only (exact key sets asserted).
+ * - a platform administrator: 200, and the readiness report carries counts and active plugin names (exact key sets asserted).
  * MO-A2a adds the registry and isolation sections to the readiness report: counts and modes only, no organization id;
  * null on a database the MO-A2a migration has not reached. MO-S1 adds the strict-mode switches section (its content
  * is pinned by strict-mode-readiness.test.ts).
@@ -39,7 +39,13 @@ async function call(
   path: '/sources' | '/sources/readiness', user: Record<string, unknown> | undefined, params: Record<string, string> = {},
   observe: (res: Stub) => void = () => undefined,
 ): Promise<Stub> {
-  const layer = (adminDirectoryRouter() as unknown as { stack: Layer[] }).stack.find(l => l.route?.path === path && l.route.methods.get)
+  const pluginStatus = new Map([
+    ['plugin-attendance', { status: 'active' }],
+    ['plugin-test-b', { status: 'failed', error: 'private failure' }],
+    ['hello-world', { status: 'inactive' }],
+    ['sample-basic', { status: 'active' }],
+  ])
+  const layer = (adminDirectoryRouter({ pluginStatus }) as unknown as { stack: Layer[] }).stack.find(l => l.route?.path === path && l.route.methods.get)
   if (!layer?.route) throw new Error(`GET ${path} is not registered`)
   const res: Stub = {
     statusCode: 200, body: undefined, destroyed: false, writableEnded: false, closers: [],
@@ -122,7 +128,7 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     })
   }
 
-  it('/sources/readiness: a platform administrator gets counts only — no actor, no timestamps', async () => {
+  it('/sources/readiness: a platform administrator gets counts and active plugin names, no actor or timestamps', async () => {
     const { statements } = fakeSnapshot()
     const res = await call('/sources/readiness', PLATFORM_ADMIN)
     expect(res.statusCode).toBe(200)
@@ -131,7 +137,9 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(Object.keys(data).sort()).toEqual(['blockers', 'hardRules', 'home', 'isolation', 'mode', 'neverSyncedSources',
       'organizationsWithSeveralEnterprises', 'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
     expect(data.hardRules).toBeNull()
-    expect(Object.keys(data.strictMode as object).sort()).toEqual(['loginSource', 'platformAdministratorsWithoutOrganization', 'ready', 'switches'])
+    expect(data.strictMode).toMatchObject({ activePlugins: ['plugin-attendance', 'sample-basic'], pluginsToDisable: ['sample-basic'], ready: false })
+    expect(Object.keys(data.strictMode as object).sort())
+      .toEqual(['activePlugins', 'loginSource', 'platformAdministratorsWithoutOrganization', 'pluginsToDisable', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
       'enterpriseInSeveralOrganizations', 'severalSyncConnections'])
     expect(Object.keys(data.sources as object).sort()).toEqual(['bound', 'total', 'unbound'])

@@ -1116,8 +1116,8 @@ describe('the real app assembly (index.ts) registers this route behind the globa
  */
 describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', () => {
   const SCOPE = new Set(['setupMiddleware', 'constructor'])
-  const FROZEN_SAFE_COUNT = 69
-  const FROZEN_SAFE_HASH = '39834f7f1d2ad8932ae02cd381a7ac699a38f297232ccd8df8ffda89b96e54b7'
+  const FROZEN_SAFE_COUNT = 70
+  const FROZEN_SAFE_HASH = 'f64ce5ed53f926e272a47186eed3145c291d74ba92f16e2be2d510105094e095'
   // Frozen census as a LITERAL (owner + gate P2): deriving it live from the
   // same source it partitions makes UNKNOWN-empty vacuous (a novel this-use is
   // auto-added to SAFE). With the literal, a novel this-use lands in UNKNOWN.
@@ -1185,6 +1185,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ArrowFunction>Block>TryStatement>Block>ExpressionStatement>CallExpression>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.pluginLoader//#0",
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ArrowFunction>Block>TryStatement>Block>TryStatement>Block>ExpressionStatement>BinaryExpression>CallExpression>PropertyAccessExpression>ParenthesizedExpression>AsExpression>AsExpression>PropertyAccessExpression//.pluginLoader//#0",
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>PropertyAccessExpression>PropertyAccessExpression//.recoveryArchiveApplication//#0",
+      "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression//.pluginStatus//#0",
       "setupMiddleware//Block>IfStatement>Block>IfStatement>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#0",
       "setupMiddleware//Block>IfStatement>Block>IfStatement>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#1",
       // MO-A2b: the multi-organization fence (constructor field and its stop-on-latch callback; the setupMiddleware mount).
