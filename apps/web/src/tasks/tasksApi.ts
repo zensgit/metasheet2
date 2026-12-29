@@ -18,6 +18,7 @@
  */
 import { apiFetch } from '../utils/api'
 import { todoSessionGuard } from '../todo/session'
+import { isCompletionInstant } from './tasksListQuery'
 
 export type TaskStatus = 'open' | 'done'
 export type CompletionMode = 'all' | 'any'
@@ -51,6 +52,7 @@ export interface TaskListItem {
   time_zone?: string | null
   subtask_progress?: SubtaskProgress
   readonly assignee_progress?: AssigneeProgress
+  assignees?: Array<TaskAssignee & { name: string | null }>
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -1922,11 +1924,23 @@ function isTaskListItem(value: unknown): value is TaskListItem {
  *  in offset mode, fewer items than total signals an incomplete read. */
 export async function listTaskListItems(id: string, options: ReadAllOptions & { cursor?: string } = {}): Promise<CollectionResult<TaskListItem>> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
-  return collectPages(
+  const result = await collectPages(
     (offset, cursor) => readCollection(`${listPath(id, '/items')}?${taskPageQuery(cursor === undefined ? { offset } : { cursor })}`, isTaskListItem, true),
     (item) => item.id,
     { ...options, withCursor: true },
   )
+  if (result.kind !== 'ok') return result
+  // An incomplete roster must not look like an unassigned task.
+  result.items = result.items.map(item => {
+    const people = item.assignees
+    if (people === undefined || (Array.isArray(people) && people.every(person =>
+      isTaskAssignee(person) && isPeopleId(person.userId) && isNullableString(person.name)
+      && (person.completedAt === null || isCompletionInstant(person.completedAt)),
+    ))) return item
+    const { assignees: _invalid, ...row } = item
+    return row
+  })
+  return result
 }
 
 export type TaskListItemResult = { kind: 'ok'; listId: string; taskId: string } | WriteFailure

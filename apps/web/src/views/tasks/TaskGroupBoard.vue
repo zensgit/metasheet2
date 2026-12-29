@@ -167,7 +167,7 @@
             data-testid="tasks-group-drag-handle"
             role="img"
             :aria-label="t.groupsDragHandle"
-            :draggable="movesEnabled ? 'true' : 'false'"
+            :draggable="dragEnabled ? 'true' : 'false'"
             @dragstart="onDragStart(taskId, $event)"
             @dragend="onDragEnd"
           ></span>
@@ -415,6 +415,7 @@ const props = defineProps<{
   /** G2-core: the host filtered the rows by status, so a placement whose task is not a row is a
    *  hidden entry of the server's index space (design task-g2-core-design-20261011.md §4.1). */
   rowsFiltered?: boolean
+  dragDisabled?: boolean
   /** The rows are also narrowed by the list page's title search, so the line about hidden entries
    *  names the search rather than the status filter. */
   rowsSearched?: boolean
@@ -580,6 +581,8 @@ const movesAllowed = computed(
   () => props.canManage && model.value !== null && model.value.consistent && !props.truncated,
 )
 const movesEnabled = computed(() => movesAllowed.value && !props.pending)
+const dragEnabled = computed(() => movesEnabled.value && !props.dragDisabled)
+watch(dragEnabled, enabled => { if (!enabled) dragTaskId.value = null })
 const reorderOffNotice = computed(() => props.canManage && model.value !== null && !props.pending && !movesAllowed.value)
 const groupOrderAllowed = computed(
   () => movesAllowed.value && boardGroups.value.length > 1 && boardGroups.value.every((group) => group.id !== null),
@@ -862,7 +865,7 @@ function onPickGroup(taskId: string, currentKey: string, event: Event): void {
 // [fe-36] the handle starts a drag; a row takes a drop before it, or after it on its lower half;
 // a group's free space and the unsorted tail take a drop at the end of the group's order.
 function onDragStart(taskId: string, event: DragEvent): void {
-  if (!movesEnabled.value) {
+  if (!dragEnabled.value) {
     event.preventDefault()
     return
   }

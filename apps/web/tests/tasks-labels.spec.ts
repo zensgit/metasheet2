@@ -519,6 +519,7 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   commentDeleteNamed: ['u2'],
   subtaskProgress: [2, 5],
   assigneeProgress: [2, 3],
+  listAssignees: [['Alex', 'Kim', 'Sam'], 4],
   assigneeProgressLabel: [2, 3],
   childToggleNamed: ['Part', false, 2],
   badgeUnavailable: ['X'],

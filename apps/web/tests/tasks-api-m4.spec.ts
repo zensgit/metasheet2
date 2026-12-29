@@ -1453,6 +1453,17 @@ describe('member writes', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('listTaskListItems', () => {
+  it('keeps valid and empty assignees but drops the whole optional field on a malformed entry', async () => {
+    const person = { userId: 'u1', name: null, completedAt: ISO }
+    const valid = [{ ...itemBody, id: 'a', assignees: [person] }, { ...itemBody, id: 'b', assignees: [] }]
+    const invalid = [null, {}, [null], [{ ...person, userId: '' }], [person, { ...person, name: 1 }],
+      [{ userId: 'u2', completedAt: null }], [{ ...person, completedAt: 1 }], [{ ...person, completedAt: 'bad' }]]
+    const rows = invalid.map((_, i) => ({ ...itemBody, id: 'bad-' + i }))
+    const items = [...valid, ...rows.map((row, i) => ({ ...row, assignees: invalid[i] }))]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: items.length }))
+    await expect(listTaskListItems('tlst_1')).resolves.toStrictEqual({ kind: 'ok', items: [...valid, ...rows], total: items.length })
+  })
+
   it('shares the nullable deadline projection with the personal list', async () => {
     const dated = { ...itemBody, due_date: '2026-12-02', due_time: null, time_zone: 'Pacific/Kiritimati' }
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [dated], total: 1 }))

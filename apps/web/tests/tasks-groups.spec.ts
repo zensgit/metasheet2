@@ -3184,6 +3184,33 @@ describe('/task-lists/:id — filtered board', () => {
     listPlacements.tl_1 = ['t1', 't2', 't3'].map((id, index) => at('tg_x', id, index))
   })
 
+  it('keeps hidden placements and disables dragging while filtering by assignee', async () => {
+    const person = { userId: 'u1', name: 'Alex', completedAt: null }
+    listRows.tl_1 = [row('t1', { assignees: [person] }), row('t2', { assignees: [] }), row('t3', { assignees: [person] })]
+    const el = await mountAt('/task-lists/tl_1')
+    const select = must(el, 'tasks-list-detail-assignee') as HTMLSelectElement
+    select.value = 'u1'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    expect(layout(el)[1]).toEqual(['tg_x', ['t1', 't3'], []])
+    expect(handles(el)).toEqual(['false', 'false'])
+    expect(moveState(el, 't1').down).toBe(true)
+    await drag(el, 't3', { row: 't1' })
+    expect(writes()).toEqual([])
+  })
+
+  it('blocks drag sorting under the overdue filter and restores it on clear', async () => {
+    const old = { due_date: '2000-01-01', due_time: null, time_zone: 'UTC' }
+    listRows.tl_1 = [row('t1', old), row('t2'), row('t3', old)]
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, 'tasks-list-summary-overdue')
+    expect(handles(el)).toEqual(['false', 'false'])
+    await drag(el, 't3', { row: 't1' })
+    expect(writes()).toEqual([])
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(handles(el)).toEqual(['true', 'true', 'true'])
+  })
+
   it.each(['status', 'title'])('counts hidden placed and unsorted rows and moves past a hidden position under a %s filter', async (filter) => {
     const el = await mountAt('/task-lists/tl_1')
     const before = calls().length
