@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -213,6 +214,29 @@ test('rejects an extension shadowing a base field or duplicating another extensi
   }
 })
 
+test('direct bindings reject duplicate, malformed and reserved extension ids', () => {
+  for (const extensionFieldIds of [
+    ['ext_one', 'ext_one'], ['notes'], ['ext_notes'], ['ext_firstPullBatch'], ['ext_bad id'], [42], 'ext_one',
+  ]) {
+    assert.throws(
+      () => deriveTargetBinding({ projectId: KNOWN.projectId, objectId: KNOWN.objectId, extensionFieldIds }),
+      (error) => error instanceof DeriveTargetBindingError && error.code === 'INPUT_INVALID',
+    )
+  }
+})
+
+test('catalog binding rejects a mismatched key or an invalid sibling before returning a map', () => {
+  for (const [packs, packId] of [
+    [{ other: SANDBOX_PACK }, 'other'],
+    [{ 'derive-probe': SANDBOX_PACK, other: {} }, 'derive-probe'],
+  ]) {
+    assert.throws(
+      () => extensionFieldIdsFromPack(JSON.stringify(packs), { packId }),
+      (error) => error instanceof DeriveTargetBindingError && error.code === 'PACK_INVALID',
+    )
+  }
+})
+
 test('refuses a pack that installs onto a different object', () => {
   // The disjoint-sets failure in miniature: binding ids for one object while the
   // pack creates columns on another would produce a map addressing nothing.
@@ -259,6 +283,9 @@ test('parses flags and rejects malformed ones', () => {
   assert.throws(() => parseArgs(['--tenant-id']), (e) => e.code === 'INPUT_INVALID')
   assert.throws(() => parseArgs(['--tenant-id', '--object-id']), (e) => e.code === 'INPUT_INVALID')
   assert.throws(() => parseArgs(['loose']), (e) => e.code === 'INPUT_INVALID')
+  for (const args of [['--pak', 'missing'], ['--pack-id', 'missing'], ['--pack', ''], ['--object-id', 'a', '--object-id', 'b']]) {
+    assert.throws(() => parseArgs(args), (e) => e.code === 'INPUT_INVALID')
+  }
 })
 
 test('emits a clean JSON target block on stdout', () => {
@@ -276,7 +303,7 @@ test('emits a clean JSON target block on stdout', () => {
 
 test('--action-fragment emits both halves an action config needs', (t) => {
   const packFile = path.join(
-    fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMPDIR || '.', 'derive-pack-')),
+    fs.mkdtempSync(path.join(tmpdir(), 'derive-pack-')),
     'packs.json',
   )
   fs.writeFileSync(packFile, JSON.stringify({ 'derive-probe': SANDBOX_PACK }), 'utf8')
@@ -307,6 +334,21 @@ test('--compact emits single-line JSON for an env var', () => {
   const parsed = JSON.parse(stdout)
   assert.equal(parsed.sheetId, KNOWN.sheetId)
   assertFieldMap(parsed.fieldIdMap)
+})
+
+test('CLI diagnostics contain only counts or codes, even for invalid inputs and missing files', () => {
+  const args = ['--tenant-id', KNOWN.tenantId, '--object-id', KNOWN.objectId]
+  const run = (...extra) => spawnSync(process.execPath, [SCRIPT, ...args, ...extra], { encoding: 'utf8' })
+  const success = run()
+  assert.equal(success.status, 0)
+  assert.equal(success.stderr, '[derive-target-binding] template=35 ext=0 bound=35\n')
+  assert.equal(JSON.parse(success.stdout).objectId, KNOWN.objectId)
+  for (const [flag, code] of [['--typo', 'INPUT_INVALID'], ['--pack', 'PACK_FILE_UNREADABLE']]) {
+    const result = run(flag, path.join(HERE, 'missing-pack-sentinel.json'))
+    assert.equal(result.status, 2)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, '[derive-target-binding] ' + code + '\n')
+  }
 })
 
 test('reads no database and no network', () => {

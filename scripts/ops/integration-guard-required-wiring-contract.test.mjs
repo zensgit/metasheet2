@@ -2374,7 +2374,7 @@ test('the pinned Bridge Agent step runs all three contract files as whole-file n
 
 // Binding is a standalone Node suite. Run it before classification so a tools-only PR
 // cannot skip it, and check its actual upstream inputs against the main push filter.
-const BINDING_RUN_EXACT = "set -euo pipefail\nnode --test scripts/ops/stock-preparation-derive-target-binding.test.mjs | awk '\n  { print }\n  ($1 == \"#\" || $1 == \"ℹ\") && $2 ~ /^(tests|pass|fail|cancelled|skipped|todo)$/ {\n    if (NF != 3 || $3 !~ /^[0-9]+$/ || ++seen[$2] != 1) invalid = 1\n    count[$2] = $3\n  }\n  END {\n    if (invalid || length(seen) != 6 || count[\"tests\"] < 17 || count[\"pass\"] != count[\"tests\"] ||\n        count[\"fail\"] || count[\"cancelled\"] || count[\"skipped\"] || count[\"todo\"]) {\n      print \"target binding: expected at least 17 passing tests and no skips or todos\" > \"/dev/stderr\"\n      exit 1\n    }\n  }\n'\n"
+const BINDING_RUN_EXACT = "set -euo pipefail\nnode --test scripts/ops/stock-preparation-derive-target-binding.test.mjs | awk '\n  { print }\n  ($1 == \"#\" || $1 == \"ℹ\") && $2 ~ /^(tests|pass|fail|cancelled|skipped|todo)$/ {\n    if (NF != 3 || $3 !~ /^[0-9]+$/ || ++seen[$2] != 1) invalid = 1\n    count[$2] = $3\n  }\n  END {\n    if (invalid || length(seen) != 6 || count[\"tests\"] < 20 || count[\"pass\"] != count[\"tests\"] ||\n        count[\"fail\"] || count[\"cancelled\"] || count[\"skipped\"] || count[\"todo\"]) {\n      print \"target binding: expected at least 20 passing tests and no skips or todos\" > \"/dev/stderr\"\n      exit 1\n    }\n  }\n'\n"
 
 test('target binding runs unconditionally before diff resolution and covers all binding inputs on main', () => {
   const job = requireJob()
@@ -2392,6 +2392,10 @@ test('target binding runs unconditionally before diff resolution and covers all 
     'scripts/ops/stock-preparation-derive-target-binding.mjs',
     'scripts/ops/stock-preparation-derive-target-binding.test.mjs',
     'packages/core-backend/src/multitable/provisioning.ts',
+    'plugins/plugin-integration-core/lib/stock-preparation-target-provisioning.cjs',
+    'plugins/plugin-integration-core/lib/stock-preparation-customer-pack-catalog.cjs',
+    'plugins/plugin-integration-core/lib/stock-preparation-customer-pack.cjs',
+    'plugins/plugin-integration-core/lib/stock-preparation-extension-namespace.cjs',
     'plugins/plugin-integration-core/lib/stock-preparation-templates.cjs',
     'plugins/plugin-integration-core/app.manifest.json',
   ]) {
@@ -2402,19 +2406,19 @@ test('target binding runs unconditionally before diff resolution and covers all 
 test('target binding fails on a failing child, missing summary, collapsed run, skip or todo', () => {
   for (const summary of [FLOOR_TAP_SUMMARY, FLOOR_SPEC_SUMMARY]) {
     const run = (stdout, exitCode = 0) => runPinnedFloorBlock({ stdout, exitCode, block: BINDING_RUN_EXACT })
-    assert.equal(run(summary(17)).status, 0)
-    assert.equal(run(summary(18)).status, 0)
-    assert.notEqual(run(summary(17), 1).status, 0)
+    assert.equal(run(summary(20)).status, 0)
+    assert.equal(run(summary(21)).status, 0)
+    assert.notEqual(run(summary(20), 1).status, 0)
     for (const bad of [
-      '', summary(0), summary(1), summary(16),
-      summary(17).replace('tests 17', 'tests unknown'),
-      summary(17).replace('pass 17', 'pass 16'),
-      summary(17).replace('skipped 0', 'skipped 1'),
-      summary(17).replace('todo 0', 'todo 1'),
-      summary(17).replace('fail 0', 'fail 1'),
-      summary(17).replace('cancelled 0', 'cancelled 1'),
-      summary(18).replace('pass 18', 'pass 17').replace('skipped 0', 'skipped 1'),
-      summary(18).replace('pass 18', 'pass 17').replace('todo 0', 'todo 1'),
+      '', summary(0), summary(1), summary(19),
+      summary(20).replace('tests 20', 'tests unknown'),
+      summary(20).replace('pass 20', 'pass 19'),
+      summary(20).replace('skipped 0', 'skipped 1'),
+      summary(20).replace('todo 0', 'todo 1'),
+      summary(20).replace('fail 0', 'fail 1'),
+      summary(20).replace('cancelled 0', 'cancelled 1'),
+      summary(21).replace('pass 21', 'pass 20').replace('skipped 0', 'skipped 1'),
+      summary(21).replace('pass 21', 'pass 20').replace('todo 0', 'todo 1'),
     ]) {
       assert.notEqual(run(bad).status, 0, `accepted an incomplete binding run: ${bad}`)
     }

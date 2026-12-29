@@ -657,9 +657,9 @@ jobs:
               count[$2] = $3
             }
             END {
-              if (invalid || length(seen) != 6 || count["tests"] < 17 || count["pass"] != count["tests"] ||
+              if (invalid || length(seen) != 6 || count["tests"] < 20 || count["pass"] != count["tests"] ||
                   count["fail"] || count["cancelled"] || count["skipped"] || count["todo"]) {
-                print "target binding: expected at least 17 passing tests and no skips or todos" > "/dev/stderr"
+                print "target binding: expected at least 20 passing tests and no skips or todos" > "/dev/stderr"
                 exit 1
               }
             }
