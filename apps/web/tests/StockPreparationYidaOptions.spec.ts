@@ -38,6 +38,21 @@ describe('宜搭字段选项配置与本地试算', () => {
   }
   const result = () => root.querySelector('[role="status"]')?.textContent
 
+  it('offers raw first and hides the list, mapping and trial when selected', async () => {
+    const row = mount('checkbox', false, { formOptions: ['合成选项'], selection: { mode: 'map', entries: [{ from: 'X', values: ['已核对'] }] } })
+    expect(input('mode-stage').querySelector('option')?.textContent).toBe('原样写入')
+    expect(input('mode-stage').value).toBe('map')
+    await type('mode-stage', 'raw')
+    expect(row.selection).toEqual({ mode: 'raw' })
+    expect(root.querySelectorAll('p')).toHaveLength(1)
+    expect(root.querySelector('p')?.textContent).toBe('直接写入「项目号」的内容，不检查是否在宜搭选项中。')
+    expect(root.querySelector('textarea, input, button, details')).toBeNull()
+    expect(root.textContent).not.toContain('合成选项')
+    await type('mode-stage', 'original')
+    expect(input('options-stage').value).toBe('待核对\n已核对')
+    expect(row.selection).toBeUndefined()
+  })
+
   it('matches the original value, shows unmatched input, and leaves a blank sample unevaluated', async () => {
     const row = mount()
     expect(input('mode-stage').value).toBe('original')
@@ -48,6 +63,7 @@ describe('宜搭字段选项配置与本地试算', () => {
     expect(result()).toBe('匹配结果：待核对')
     await type('sample-stage', '项目号')
     expect(result()).toContain('阻断推送')
+    expect(result()).toContain('可改用「原样写入」')
     await type('sample-stage', ' ')
     expect(result()).toBeUndefined()
     expect(row.selection).toBeUndefined()

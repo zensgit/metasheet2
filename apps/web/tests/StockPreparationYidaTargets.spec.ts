@@ -562,8 +562,12 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     const form = catalog(slot).fields
     form[0].componentName = 'SelectField'
     await readForm(slot, form)
-    await type('sp-choice-options-component0', 'SYN-P1\nSYN-P2')
+    expect(q('sp-choice-mode-component0').value).toBe(identity ? 'original' : 'raw')
+    await type('sp-choice-mode-component0', 'raw')
+    expect(q('sp-choice-component0').textContent?.includes('项目号用于查找宜搭已有记录')).toBe(identity)
+    expect(q('sp-target-preview-example').disabled).toBe(identity)
     await type('sp-choice-mode-component0', 'map')
+    await type('sp-choice-options-component0', 'SYN-P1\nSYN-P2')
     await type('sp-choice-from-component0-0', 'SYN-P1')
     await type('sp-choice-value-component0-0', 'SYN-P2')
     await type('sp-choice-sample-component0', 'SYN-P1')
@@ -1099,7 +1103,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     })
 
     it.each([
-      ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。看不出是哪一列时，请先刷新页面。'],
+      ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', '来源值没有对应的宜搭选项，请补充对应关系或修改备料表中的值。除查重用的项目号外，也可在目标设置中改用「原样写入」。已选原样写入时，请检查长度和特殊字符。看不出是哪一列时，请先刷新页面。'],
       ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', '有必填的字段在备料表中是空的，请填写后重新预览。看不出是哪一列时，请先刷新页面，并检查当前视图里隐藏的列。'],
     ])('names the row to correct after %s, not an unfinished operation; every other refusal still hides the name', async (code, text) => {
       selectedIds.value = ['record1', 'record2']
@@ -1124,8 +1128,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       const empty = 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY'
       const unmapped = 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED'
       const genericEmpty = '有必填的字段在备料表中是空的，请填写后重新预览。看不出是哪一列时，请先刷新页面，并检查当前视图里隐藏的列。'
-      const genericOption = '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。看不出是哪一列时，请先刷新页面。'
-      const optionText = (value: string) => `从当前页面的数据看，「类别」的值「${value}」没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。如果这一行刚更新过，请先刷新页面。`
+      const genericOption = '来源值没有对应的宜搭选项，请补充对应关系或修改备料表中的值。除查重用的项目号外，也可在目标设置中改用「原样写入」。已选原样写入时，请检查长度和特殊字符。看不出是哪一列时，请先刷新页面。'
+      const optionText = (value: string) => `从当前页面的数据看，「类别」的值「${value}」没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。除查重用的项目号外，也可改用「原样写入」。如果这一行刚更新过，请先刷新页面。`
       const alert = (item: typeof a1) => item.card().querySelector('[role="alert"]')?.textContent
       function choices() {
         const { config } = setting(2)
@@ -1187,6 +1191,20 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         expect(alert(b1)).toBe(optionText('外购'))
       })
 
+      it('explains unsafe raw text without displaying the rejected value', async () => {
+        const { config } = setting(2)
+        config.fieldCatalog[0] = { id: 'component0', control: 'select', required: false, selection: { mode: 'raw' } }
+        availableRows.value = visibleRows
+        readCell = (_id, field) => field === 'column0' ? { name: '类别', value: 'SYN-PADDED ' } : undefined
+        await open([1, 2], [2], {}, { 2: { config } })
+        await click('sp-target-pick-2')
+        fetchSpy.mockResolvedValueOnce(denied(unmapped, 422))
+        await click('sp-target-preview')
+        expect(alert(b1)).toContain('「类别」的值无法原样写入')
+        expect(alert(b1)).toContain('首尾有空格')
+        expect(alert(b1)).not.toContain('SYN-PADDED')
+      })
+
       it('counts only readable columns with an exact option mismatch and shows at most three', async () => {
         const { config } = setting(2)
         config.fieldCatalog = config.fieldCatalog.map(({ id }) => ({ id, control: 'radio' as const, required: false, options: ['甲'] }))
@@ -1199,7 +1217,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         await click('sp-push-pick-2')
         fetchSpy.mockResolvedValueOnce(denied(unmapped, 422))
         await click('sp-push-preview')
-        expect(alert(b1)).toBe('从当前页面的数据看，「图号」的值「甲 」（首尾有空格）、「名称」的值「甲 」（首尾有空格）、「规格」的值「甲 」（首尾有空格）等 4 列没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。如果这一行刚更新过，请先刷新页面。')
+        expect(alert(b1)).toBe('从当前页面的数据看，「图号」的值「甲 」（首尾有空格）、「名称」的值「甲 」（首尾有空格）、「规格」的值「甲 」（首尾有空格）等 4 列没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。除查重用的项目号外，也可改用「原样写入」。如果这一行刚更新过，请先刷新页面。')
       })
 
       it('cuts a value at 40 characters and withdraws it if the cell becomes hidden', async () => {

@@ -25,11 +25,13 @@ const CONTEXT = { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'syn
 const LEDGER = 'integration_yida_delivery_ledger'
 const sha = (text) => crypto.createHash('sha256').update(text).digest('hex')
 
-async function keyDefinition() {
+async function registration(rawTarget) {
   const { createYidaTransformExample } = await plannerPromise
   const { compileYidaSendDraft } = await compilerPromise
-  return compileYidaSendDraft({ config: { ...V2.rules, target: LOCATOR }, rowsText: createYidaTransformExample().text,
-    allocation: { ...V2.allocation, projects: ['DEMO-P1', 'DEMO-P2'] } }).keyDefinition
+  const config = { ...structuredClone(V2.rules), target: LOCATOR }
+  if (rawTarget) Object.assign(config.fieldCatalog.find(field => field.id === rawTarget), { control: 'select', selection: { mode: 'raw' } })
+  return compileYidaSendDraft({ config, rowsText: createYidaTransformExample().text,
+    allocation: { ...V2.allocation, projects: ['DEMO-P1', 'DEMO-P2'] } })
 }
 const remote = (index, project = 'DEMO-P1') => ({ formInstanceId: `FINST-${index}`, formUuid: LOCATOR.formUuid,
   formData: { project, drawingNo: `DRW-${index}`, partName: 'Synthetic part', materialGrade: 'Q235', versionNo: 'A' } })
@@ -37,7 +39,8 @@ const remote = (index, project = 'DEMO-P1') => ({ formInstanceId: `FINST-${index
 async function harness(options = {}) {
   const { createYidaReconciliationPortForTests } = await portPromise
   const memory = createMemoryDb()
-  const definition = await keyDefinition()
+  const compiled = await registration(options.rawTarget)
+  const definition = compiled.keyDefinition
   const calls = []
   const violations = []
   const sleeps = []
@@ -66,7 +69,7 @@ async function harness(options = {}) {
       const [trx] = args
       // The real reader locks the slot row; the double does the same statement so the log shows where it happens.
       await trx.selectOneForUpdate('integration_yida_approved_target', { slot: 1 })
-      return { target, envelope: { locator: LOCATOR, keyDefinition: definition, attestation: { executionIdentity: 'synthetic-user' } },
+      return { target, checked: { compiled }, envelope: { locator: LOCATOR, keyDefinition: definition, attestation: { executionIdentity: 'synthetic-user' } },
         reanchor: { executionIdentity: 'synthetic-user' } }
     },
     async readExecutionMaterial() {
@@ -141,6 +144,14 @@ test('RC8: execution identity or key layout mismatch is CONFLICT before any netw
   await assert.rejects(off.port.step(off.input()), { code: 'YIDA_RECONCILE_DISABLED' })
   assert.equal(off.memory.transactions.length, 0)
   assert.equal(off.calls.length, 0)
+})
+
+test('a raw key can participate in local comparison but cannot be the remote project filter', async () => {
+  const h = await harness({ rawTarget: 'materialGrade' })
+  await assert.rejects(h.port.step(h.input({ projectKeyTarget: 'materialGrade' })), { code: 'YIDA_RECONCILE_CONFLICT' })
+  assert.equal(h.calls.length, 0)
+  assert.equal(h.memory.rows('integration_yida_reconciliation_runs').length, 0)
+  assert.equal((await h.port.step(h.input())).counts.registered, 2)
 })
 
 test('RC8: decision R4 — with project sheets ON the project must be registered and active', async () => {

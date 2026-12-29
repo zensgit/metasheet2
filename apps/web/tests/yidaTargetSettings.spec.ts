@@ -173,6 +173,37 @@ describe('#7251 sheet mappings', () => {
     expect(rows[1]).toMatchObject({ target: 'component1', fieldId: fields[1].id })
   })
 
+  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('defaults a new %s to raw even without a list', componentName => {
+    const form = catalog(2)
+    form.fields[0].componentName = componentName
+    const rows = targetMappingRows(form, [], false)
+    expect(autoMatchYidaRows(rows, fields, false)).toBe(5)
+    expect(rows[0].selection).toEqual({ mode: 'raw' })
+    const { config } = buildTargetMapping(form, rows, fields, false)
+    expect(config.fieldCatalog[0]).toEqual({ id: 'component0', control: rows[0].control, required: false, selection: { mode: 'raw' } })
+    const sample = JSON.parse(registrationRows(config, id(1)))
+    const value = '合成甲,合成乙'
+    sample[0][rows[0].source] = value
+    const payload = buildYidaStaticPlan({ config, rows: sample }).rows[0].payload
+    expect(payload?.component0).toEqual(['MultiSelectField', 'CheckboxField'].includes(componentName) ? [value] : value)
+    const again = catalog(2)
+    Object.assign(again.fields[0], { componentName, options: ['合成丙'] })
+    expect(changedYidaFields(form, again, rows)).toEqual([])
+    const restored = targetMappingRows(again, fields, false, setting(2, { config }))
+    expect(buildTargetMapping(again, restored, fields, false).config).toEqual(config)
+    const refreshed = targetMappingRows(again, fields, false, undefined, rows)
+    expect(refreshed[0]).toMatchObject({ selection: { mode: 'raw' }, optionsText: '合成丙' })
+    refreshed[0].optionsText = '合成手填'
+    const next = catalog(2)
+    Object.assign(next.fields[0], { componentName, options: ['合成丁'] })
+    expect(targetMappingRows(next, fields, false, undefined, refreshed)[0].optionsText).toBe('合成手填')
+    expect(droppedYidaRows(rows, rows.slice(1))).toEqual([rows[0].label])
+    delete rows[0].selection
+    expect(changedYidaFields(form, again, rows)).toEqual(['「项目号」选项已变'])
+    again.fields[0].componentName = 'TextField'
+    expect(changedYidaFields(form, again, restored)).toEqual(['「项目号」类型已变'])
+  })
+
   it('fills a new choice field from the form, and never replaces a saved or typed list', () => {
     const read = (options?: string[]) => {
       const form = catalog(2)
@@ -181,9 +212,13 @@ describe('#7251 sheet mappings', () => {
     }
     const fresh = targetMappingRows(read(['甲', '乙']), fields, false)
     expect(fresh[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '乙'] })
+    delete fresh[0].selection
     const saved = setting(2, buildTargetMapping(read(['甲', '乙']), fresh, fields, false))
     expect(saved.config.fieldCatalog[0]).toEqual({ id: 'component0', control: 'select', required: false, options: ['甲', '乙'] })
-    expect(targetMappingRows(read(['甲', '丙']), fields, false, saved)[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '丙'] })
+    const restored = targetMappingRows(read(['甲', '丙']), fields, false, saved)
+    expect(restored[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '丙'] })
+    expect(restored[0].selection).toBeUndefined()
+    expect(buildTargetMapping(read(['甲', '丙']), restored, fields, false).config).toEqual(saved.config)
     fresh[0].optionsText = '甲\n丁'
     expect(targetMappingRows(read(['甲', '丙']), fields, false, undefined, fresh)[0]).toMatchObject({ optionsText: '甲\n丁', formOptions: ['甲', '丙'] })
     // The next read could not tell: the text stays, and no earlier list is compared with it.
@@ -223,9 +258,10 @@ describe('#7251 sheet mappings', () => {
     rows[0].fieldId = fields[0].id
     rows[0].source = inferYidaSource(rows[0], fields)
     expect(rows[0].source).toBe('projectNo')
-    rows[0].optionsText = 'SYN-01\n设备乙'
     const multi = ['MultiSelectField', 'CheckboxField'].includes(componentName)
     const reason = '「设备编号」身份字段必须原样发送，不能改成其他选项，也不能用多选。'
+    expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(multi ? reason : '项目号用于查找宜搭已有记录')
+    rows[0].optionsText = 'SYN-01\n设备乙'
     const same = { mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['SYN-01'] }] }
     for (const selection of [{ mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['设备乙'] }] },
       { mode: 'map' as const, entries: [...same.entries, { from: 'SYN-02', values: ['设备乙'] }] },
@@ -258,6 +294,28 @@ describe('#7251 sheet mappings', () => {
     delete rows[0].selection
     expect(buildTargetMapping(form, rows, fields, true).config.fieldCatalog[0]).toEqual({ id: 'component0', control: data.config.fieldCatalog[0].control,
       required: data.config.fieldCatalog[0].required, options: ['SYN-01', '设备乙'] })
+  })
+
+  it('starts the project number of the product form with option matching, never with a rule it would refuse', () => {
+    const form = catalog(1)
+    Object.assign(form.fields[0], { componentName: 'SelectField', options: ['SYN-01'] })
+    const rows = targetMappingRows(form, fields, true)
+    expect(rows[0]).toMatchObject({ source: 'projectNo', optionsText: 'SYN-01' })
+    expect(rows[0].selection).toBeUndefined()
+    expect(buildTargetMapping(form, rows, fields, true).config.fieldCatalog[0]).toMatchObject({ options: ['SYN-01'] })
+    const managed = targetMappingRows(Object.assign(form, { formUuid: 'FORM-2' }), fields, false)
+    expect(managed[0].selection).toEqual({ mode: 'raw' })
+  })
+
+  it('allows a raw scalar on a non-query identity field but never a list', () => {
+    const form = catalog(1)
+    form.fields[1].componentName = 'SelectField'
+    const rows = targetMappingRows(form, fields, true)
+    const { config } = buildTargetMapping(form, rows, fields, true)
+    expect(config.fieldCatalog[1].selection).toEqual({ mode: 'raw' })
+    expect(config.businessKey).toContain('componentCode')
+    form.fields[1].componentName = 'MultiSelectField'
+    expect(() => buildTargetMapping(form, targetMappingRows(form, fields, true), fields, true)).toThrow('不能用多选')
   })
 
   it('a managed target has no identity field of its own: the same columns take a changed option, a fixed one or a list', () => {

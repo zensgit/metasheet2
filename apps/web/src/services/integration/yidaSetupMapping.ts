@@ -1,4 +1,4 @@
-import type { YidaProtocolCatalogEntry, YidaProtocolConfig, YidaStaticFieldMapEntry } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
+import type { YidaProtocolCatalogEntry, YidaProtocolConfig, YidaSelection, YidaStaticFieldMapEntry } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import type { YidaFormFieldDefinition } from './yidaInitialization'
 
 /**
@@ -60,6 +60,7 @@ export interface YidaSetupMappingRow {
   control: YidaSetupControl
   /** Choice fields use one exact option per line. */
   optionsText: string
+  selection?: YidaSelection
   /** First-time setup only: the text the page itself filled in, and the field it came from. Any other text was typed or restored. */
   filled?: Readonly<{ target: string; text: string }>
   /** The YiDa field is required on the form (unknown from the definition API; the operator confirms it). */
@@ -68,6 +69,22 @@ export interface YidaSetupMappingRow {
 export function blankMappingRow(source = ''): YidaSetupMappingRow {
   const field = stockPrepYidaSourceField(source)
   return { source, target: '', control: field?.type === 'number' ? 'number' : 'text', optionsText: '', yidaRequired: field?.required ?? false }
+}
+/** Preserve the chosen mode when refreshing a choice or moving between choice controls. */
+export function setYidaSetupControl(row: YidaSetupMappingRow, control: YidaSetupControl): void {
+  if (control === 'text' || control === 'number') delete row.selection
+  else if (row.control === 'text' || row.control === 'number') row.selection = { mode: 'raw' }
+  row.control = control
+  dropRawForProject(row)
+}
+/** The project number has to match an option, so writing as is must not be what it starts with. */
+export function dropRawForProject(row: YidaSetupMappingRow): void {
+  if (row.source === 'projectNo' && row.selection?.mode === 'raw') delete row.selection
+}
+export function rawYidaChoiceIssue(row: YidaSetupMappingRow, identity: boolean): string {
+  if (!identity) return ''
+  if (row.control === 'multiSelect' || row.control === 'checkbox') return '身份字段必须原样发送，不能改成其他选项，也不能用多选。'
+  return row.source === 'projectNo' ? '项目号用于查找宜搭已有记录，不能原样写入选项字段，请改用「按原值匹配」。' : ''
 }
 /** One row per stock-prep field, each auto-matched to the YiDa field whose label equals one of its aliases. */
 export function defaultMappingRows(fields: readonly YidaFormFieldDefinition[]): YidaSetupMappingRow[] {
@@ -80,7 +97,7 @@ export function defaultMappingRows(fields: readonly YidaFormFieldDefinition[]): 
     if (matches.length === 1) {
       const control = yidaControlOf(matches[0].componentName)
       if (control && (control === 'number') === (source.type === 'number')) {
-        row.target = matches[0].fieldId; row.control = control; taken.add(matches[0].fieldId)
+        row.target = matches[0].fieldId; setYidaSetupControl(row, control); taken.add(matches[0].fieldId)
       }
     }
     return row
@@ -120,12 +137,19 @@ export function buildYidaSetupConfig(input: { appType: string; formUuid: string;
     }
     const required = source.required || row.yidaRequired
     if (row.control === 'select' || row.control === 'radio' || row.control === 'multiSelect' || row.control === 'checkbox') {
-      const options = row.optionsText.split(/\r?\n/u).map((option) => option.trim()).filter((option) => option.length > 0)
-      if (options.length === 0 || new Set(options).size !== options.length) {
-        issues.push({ row: index, message: `「${source.label}」是选项字段：请逐行填写宜搭里的选项（不能为空或重复）。` })
-        return
+      const field = { id: target, control: row.control, required: row.yidaRequired }
+      if (row.selection?.mode === 'raw') {
+        const issue = rawYidaChoiceIssue(row, source.identity)
+        if (issue) { issues.push({ row: index, message: `「${source.label}」${issue}` }); return }
+        fieldCatalog.push({ ...field, selection: row.selection })
+      } else {
+        const options = row.optionsText.split(/\r?\n/u).map((option) => option.trim()).filter((option) => option.length > 0)
+        if (options.length === 0 || new Set(options).size !== options.length) {
+          issues.push({ row: index, message: `「${source.label}」是选项字段：请逐行填写宜搭里的选项（不能为空或重复）。` })
+          return
+        }
+        fieldCatalog.push({ ...field, options, ...(row.selection ? { selection: row.selection } : {}) })
       }
-      fieldCatalog.push({ id: target, control: row.control, required: row.yidaRequired, options })
     } else {
       fieldCatalog.push({ id: target, control: row.control, required: row.yidaRequired })
     }

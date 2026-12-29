@@ -466,6 +466,18 @@ test('#7251: saving checks the approved locator, key rules, organization and all
   eight.fieldMap.pop()
   eight.fieldMap[1].source = eight.businessKey[1] = 'newSourceCode'
   assert.equal(await verify({ ...original, config: eight }), true)
+  // Written as is, a key must be one that is known not to be the project number, whatever it is called.
+  Object.assign(eight.fieldCatalog[1], { control: 'select', selection: { mode: 'raw' } })
+  assert.equal(await verify({ ...original, config: eight }), 'INPUT')
+  eight.fieldMap[1].source = eight.businessKey[1] = 'componentCode'
+  assert.equal(await verify({ ...original, config: eight }), true)
+  // The same key digest with swapped sources still targets the registered project search field.
+  delete eight.fieldCatalog[1].selection
+  eight.fieldCatalog[1].control = 'text'
+  eight.fieldMap[0].source = eight.businessKey[0] = 'componentCode'
+  eight.fieldMap[1].source = eight.businessKey[1] = 'projectNo'
+  Object.assign(eight.fieldCatalog[0], { control: 'radio', selection: { mode: 'raw' } })
+  assert.equal(await verify({ ...original, config: eight }), 'KEY_MISMATCH')
   const renamed = structuredClone(source.config)
   renamed.fieldMap[0].target = renamed.fieldCatalog[0].id = 'column1'
   assert.equal(await verify({ ...source, config: renamed }), true)

@@ -16,6 +16,7 @@ const scope = { targetRef: '00000000-0000-4000-8000-000000000001', sheetId: 'she
 const connectionId = '00000000-0000-4000-8000-000000000002'
 const target = { appType: 'APP_SYN', formUuid: 'FORM-SYN' }
 const options = ['甲', '乙']
+const raw = { mode: 'raw' }
 const fixed = { mode: 'fixed', values: ['甲'] }
 const mapped = { mode: 'map', entries: [{ from: '备料', values: ['乙', '甲'] }] }
 function definition(control: string, extra: Row = {}) {
@@ -184,14 +185,14 @@ describe('YiDa target settings v2 choice catalogue', () => {
     } finally { vi.restoreAllMocks(); vi.unstubAllEnvs() }
   })
 
-  it('compares an acknowledged owner snapshot and recognizes the owner’s review receipt for another operator', async () => {
+  it.each([{}, { selection: raw }])('compares acknowledged source values and review receipts for %j', async extra => {
     const operator = { ...actor, actorId: 'synthetic-operator' }
     const f = fixture('string', 2, undefined, operator)
     vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
     try {
       const record = { ...scope, version: 1, recordId: 'record' }
       const history = () => f.execute({ kind: 'history', ...scope, version: 1, recordIds: ['record'] })
-      await f.save(definition('select'))
+      await f.save(definition('select', extra))
       await f.execute({ kind: 'draft', ...record })
       f.acknowledge()
       f.changeStatus('齐套')
@@ -211,9 +212,11 @@ describe('YiDa target settings v2 choice catalogue', () => {
   it.each([
     ['select', {}], ['radio', { selection: fixed }], ['multiSelect', { selection: mapped }],
     ['checkbox', { selection: { mode: 'fixed', values: options } }], ['multiSelect', {}],
-  ] as const)('retains %s through save, list, state and selected-row draft', async (control, extra) => {
+    ['select', { selection: raw }], ['multiSelect', { selection: raw }],
+  ] as const)('retains %s %j through save, list, state and selected-row draft', async (control, extra) => {
     const f = fixture()
     const input = definition(control, extra)
+    if (input.config.fieldCatalog[0].selection === raw) delete input.config.fieldCatalog[0].options
     const saved = await f.save(input)
     expect(saved).toEqual({ ...scope, ...input, version: 1, enabled: true })
     expect(f.verifyTargetConnection).toHaveBeenCalledWith(actor, { targetRef: scope.targetRef, connectionId, config: input.config }, expect.anything())
@@ -224,6 +227,20 @@ describe('YiDa target settings v2 choice catalogue', () => {
     await f.execute({ kind: 'draft', ...scope, version: 3, recordId: 'record' })
     expect(f.prepare).toHaveBeenCalledWith(expect.objectContaining({ config: input.config,
       rowsText: JSON.stringify([{ status: '备料', idempotencyKey: 'synthetic-key' }]) }))
+  })
+
+  it('drops option snapshots from raw settings and requires options for every other mode', async () => {
+    for (const snapshot of [[], options]) {
+      const input = definition('checkbox', { selection: raw, options: snapshot })
+      const saved = await fixture().save(input)
+      delete input.config.fieldCatalog[0].options
+      expect(saved).toEqual({ ...scope, ...input, version: 1, enabled: true })
+    }
+    for (const extra of [{}, { selection: fixed }, { selection: mapped }]) {
+      const input = definition('multiSelect', extra)
+      delete input.config.fieldCatalog[0].options
+      await expect(fixture().save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+    }
   })
 
   it('retains the inclusive bounds of 64 options, values and entries', async () => {
@@ -354,7 +371,8 @@ describe('YiDa target settings v2 choice catalogue', () => {
     const f = fixture()
     const inherited = Object.assign(Object.create({ values: ['甲'] }), { mode: 'fixed' })
     const getter = Object.defineProperty({ mode: 'fixed' }, 'values', { enumerable: true, get() { throw new Error('Never read') } })
-    const invalid: unknown[] = [null, {}, { mode: 'raw' }, { ...fixed, entries: [] }, { ...mapped, values: [] },
+    const invalid: unknown[] = [null, {}, { mode: 'other' }, { ...raw, values: [] }, { ...raw, entries: [] },
+      { ...fixed, entries: [] }, { ...mapped, values: [] },
       inherited, getter, { ...fixed, [Symbol('extra')]: true }, new Proxy(fixed, {}),
       { ...fixed, extra: true }, { mode: 'map', entries: [] }, { mode: 'map', entries: [...mapped.entries, ...mapped.entries] },
       { mode: 'map', entries: Array.from({ length: 65 }, (_, i) => ({ from: String(i), values: ['甲'] })) },
@@ -369,7 +387,8 @@ describe('YiDa target settings v2 choice catalogue', () => {
     delete textControl.config.fieldCatalog[0].options
     for (const input of [...invalid.map(selection => definition('multiSelect', { selection })), textControl,
       definition('select', { selection: mapped }), definition('radio', { selection: { ...fixed, values: options } }),
-      definition('checkbox', { options: ['甲', '甲'] }), definition('multiSelect', { options: [] }), unbound, wrongType]) {
+      definition('checkbox', { options: ['甲', '甲'] }), definition('multiSelect', { options: [] }),
+      definition('select', { selection: raw, options: ['甲', '甲'] }), unbound, wrongType]) {
       await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
     }
     expect(f.verifyTargetConnection).not.toHaveBeenCalled()
@@ -388,10 +407,22 @@ describe('YiDa target settings v2 choice catalogue', () => {
     }
     expect(f.verifyTargetConnection).not.toHaveBeenCalled()
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
-    for (const [control, extra] of [['text', { options: undefined }], ['select', {}], ['radio', { selection: same }]] as const) {
+    for (const [control, extra] of [['text', { options: undefined }], ['select', {}], ['radio', { selection: same }],
+      ['radio', { options: undefined, selection: raw }]] as const) {
       const input = JSON.parse(JSON.stringify(product(control, extra)))
       expect(await fixture('string', 1).save(input)).toMatchObject({ config: input.config, version: 1 })
     }
+  })
+
+  it('rejects raw multi-choice identity fields and raw project searches on slot 1 only', async () => {
+    const f = fixture('string', 1)
+    await expect(f.save(product('checkbox', { selection: raw }))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+    const input = product('select')
+    Object.assign(input.config.fieldCatalog[0], { control: 'select', selection: raw })
+    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
+    input.config.businessKey = ['idempotencyKey']
+    expect(await fixture().save(input)).toMatchObject({ config: input.config, version: 1 })
   })
 
   it('the rule is for saving only: a stored slot-1 setting of that kind still lists and toggles, and a managed target is not restricted', async () => {

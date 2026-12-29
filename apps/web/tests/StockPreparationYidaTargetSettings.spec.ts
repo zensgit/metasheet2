@@ -461,6 +461,20 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
         expect(controller.signal.aborted).toBe(true)
       } finally { vi.useRealTimers() }
     })
+    it('sends nothing more when the page is closed during the cooldown wait', async () => {
+      await edit()
+      vi.useFakeTimers()
+      try {
+        reply(stale(), refuse('YIDA_CONNECTION_TEST_THROTTLED', 429))
+        await click('sp-target-save')
+        expect(find('sp-target-rereading')).not.toBeNull()
+        const count = calls().length
+        app!.unmount(); app = undefined
+        await vi.advanceTimersByTimeAsync(10000)
+        await flush()
+        expect(calls()).toHaveLength(count)
+      } finally { vi.useRealTimers() }
+    })
     it('does not loop if the form is still throttled after one wait', async () => {
       const controller = await edit()
       vi.useFakeTimers()
@@ -562,6 +576,24 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
       expect(saves()[2]).not.toHaveProperty('reread')
       expect(reads()).toHaveLength(2)
       expect(controller.enabledEntries.value[0].setting.version).toBe(3)
+    })
+    it('retries a raw mapping unchanged when only the form options change', async () => {
+      const form = (options: string[]) => catalog(2).fields.map((field, i) => i ? field : { ...field, componentName: 'SelectField', options })
+      const controller = await edit(form(['合成甲']))
+      await type('sp-choice-mode-component0', 'raw')
+      await type('sp-target-column-component0', 'column5')
+      expect(q('sp-choice-mode-component0').value).toBe('raw')
+      await type('sp-target-column-component0', '')
+      await click('sp-target-auto-match')
+      expect(q('sp-choice-mode-component0').value).toBe('raw')
+      await click('sp-target-confirm')
+      reply(stale(), formRead(2, form(['合成乙'])))
+      fetchSpy.mockImplementationOnce(async (_url, req) => ok(setting(2, { version: 2, config: JSON.parse(req.body).config })))
+      await click('sp-target-save')
+      const [original] = saves()
+      expect(original.config.fieldCatalog[0]).toEqual({ id: 'component0', control: 'select', required: false, selection: { mode: 'raw' } })
+      expect(saves()).toEqual([original, { ...original, reread: 'retry' }])
+      expect(controller.enabledEntries.value[0].setting.version).toBe(2)
     })
     it('keeps the typed choices and names changed options and new requirements', async () => {
       const form = catalog(2).fields.map((field, i) => i ? field : { ...field, componentName: 'SelectField', options: ['甲', '乙'] })

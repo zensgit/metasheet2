@@ -668,7 +668,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
           fieldMap?: Array<{ target?: unknown; type?: unknown }>
-          fieldCatalog?: Array<{ id?: unknown; control?: unknown; required?: unknown; options?: unknown }>
+          fieldCatalog?: Array<{ id?: unknown; control?: unknown; required?: unknown; options?: unknown; selection?: { mode?: unknown } }>
         } }).config
         if (forSettings) {
           // Replacing a named connection invalidates its read even when its bytes did not
@@ -684,9 +684,9 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           for (const id of verified.requiredIds) {
             if (!config.fieldCatalog.some(field => field?.id === id && field.required === true)) return false
           }
-          // A manual list is still needed for controls with no readable option list.
-          // Where the form did return one, a removed value must not reach a push.
+          // Raw values do not depend on the option list. The control must still match below.
           for (const field of config.fieldCatalog) {
+            if (field.selection?.mode === 'raw') continue
             const options = typeof field.id === 'string' && verified.optionsByFieldId.get(field.id)
             if (options && (!Array.isArray(field.options) || !field.options.every(value => options.includes(value)))) return false
           }

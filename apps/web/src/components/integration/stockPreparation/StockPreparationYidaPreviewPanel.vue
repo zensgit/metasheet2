@@ -135,12 +135,23 @@
         <label v-if="!manualTargets">宜搭字段<select :value="row.target" :data-testid="`sp-yida-map-target-${index}`" @change="targetChanged(row, $event)"><option value="">请选择</option><option v-for="field in targetOptions(index)" :key="field.fieldId" :value="field.fieldId">{{ field.label || field.fieldId }} · {{ componentLabel(field.componentName) }} · {{ field.fieldId }}</option></select></label>
         <template v-else>
           <label>宜搭组件 ID<input v-model="row.target" :data-testid="`sp-yida-map-target-${index}`" autocomplete="off" @input="fillOptions(row)"></label>
-          <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
+          <label>控件<select :value="row.control" :data-testid="`sp-yida-map-control-${index}`" @change="setYidaSetupControl(row, ($event.target as HTMLSelectElement).value as YidaSetupControl)"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
         </template>
-        <label v-if="isYidaChoice(row.control)">选项（一行一项，与宜搭里完全一致）
-          <textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false" @input="row.filled = undefined"></textarea>
-        </label>
-        <p v-if="optionsNote(row)" class="sp-yida-setup__note" :data-testid="`sp-yida-map-options-note-${index}`">{{ optionsNote(row) }}</p>
+        <template v-if="isYidaChoice(row.control)">
+          <label>取值方式
+            <select :value="row.selection?.mode ?? 'original'" :data-testid="`sp-yida-map-mode-${index}`" @change="modeChanged(row, $event)">
+              <option value="raw">原样写入</option>
+              <option value="original">按原值匹配</option>
+            </select>
+          </label>
+          <p v-if="row.selection?.mode === 'raw'" class="sp-yida-setup__note">直接写入「{{ stockPrepYidaSourceField(row.source)?.label || '备料列' }}」的内容，不检查是否在宜搭选项中。</p>
+          <template v-else>
+            <label>选项（一行一项，与宜搭里完全一致）
+              <textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false" @input="row.filled = undefined"></textarea>
+            </label>
+            <p v-if="optionsNote(row)" class="sp-yida-setup__note" :data-testid="`sp-yida-map-options-note-${index}`">{{ optionsNote(row) }}</p>
+          </template>
+        </template>
         <label><input v-model="row.yidaRequired" type="checkbox" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
         <button type="button" :data-testid="`sp-yida-map-remove-${index}`" @click="mappingRows.splice(index, 1)">移除</button>
         <div v-if="checkFor(index)" class="sp-yida-setup__map-check" :data-level="checkFor(index)!.level" :data-testid="`sp-yida-map-check-${index}`">
@@ -245,8 +256,8 @@ import { createYidaInitializationClient, YidaInitializationClientError, yidaCred
   type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
   type YidaSavedConnection, type YidaSetupDraftContent } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
-import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
-  stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
+import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, dropRawForProject, mappableYidaFields, setYidaSetupControl, STOCK_PREP_YIDA_SOURCE_FIELDS,
+  stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupControl, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
 import { isYidaChoice, yidaOptionDifference } from '../../../services/integration/yidaTargetSettings'
 import { checkYidaMappings, yidaMappingFlagText, type YidaMappingCheck, type YidaMappingCheckFlag } from '../../../services/integration/yidaMappingCheck'
 
@@ -568,7 +579,7 @@ watch(
     }
     if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
       // Component IDs and their settings belong to the previous form, including manually chosen IDs.
-      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source), { filled: undefined })
+      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source), { filled: undefined, selection: undefined })
     }
   },
   { flush: 'sync' },
@@ -581,6 +592,7 @@ function formOptionsOf(row: YidaSetupMappingRow): readonly string[] | undefined 
 // Fills an empty list from the form. Only text this page filled in itself is replaced, or cleared when the row moves
 // to another field; typed or restored text stays, also when it equals the form's list.
 function fillOptions(row: YidaSetupMappingRow): void {
+  if (row.selection?.mode === 'raw') return
   const text = formOptionsOf(row)?.join('\n')
   if (row.optionsText !== row.filled?.text) row.filled = undefined
   else if (text || row.target !== row.filled.target) row.optionsText = ''
@@ -588,6 +600,10 @@ function fillOptions(row: YidaSetupMappingRow): void {
     row.filled = text ? { target: row.target, text } : undefined
     if (text) row.optionsText = text
   }
+}
+function modeChanged(row: YidaSetupMappingRow, event: Event): void {
+  if ((event.target as HTMLSelectElement).value === 'raw') row.selection = { mode: 'raw' }
+  else { delete row.selection; fillOptions(row) }
 }
 function optionsNote(row: YidaSetupMappingRow): string {
   const options = formOptionsOf(row)
@@ -605,11 +621,11 @@ function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
     if (row.target && !ids.has(row.target)) row.target = ''
     if (!row.target) {
       const match = defaults.find(candidate => candidate.source === row.source && candidate.target && !mappingRows.some(other => other.target === candidate.target))
-      if (match) { row.target = match.target; row.control = match.control }
+      if (match) { row.target = match.target; setYidaSetupControl(row, match.control) }
     } else {
       const field = fields.find(candidate => candidate.fieldId === row.target)
       const control = field ? yidaControlOf(field.componentName) : null
-      if (control) row.control = control
+      if (control) setYidaSetupControl(row, control)
     }
     fillOptions(row)
   }
@@ -629,13 +645,15 @@ function targetOptions(index: number) {
 function sourceChanged(row: YidaSetupMappingRow): void {
   const field = stockPrepYidaSourceField(row.source)
   if (field) row.yidaRequired = row.yidaRequired || field.required
-  if (manualTargets.value && field) row.control = field.type === 'number' ? 'number' : row.control === 'number' ? 'text' : row.control
+  if (manualTargets.value && field) setYidaSetupControl(row, field.type === 'number' ? 'number' : row.control === 'number' ? 'text' : row.control)
+  dropRawForProject(row)
+  fillOptions(row)
 }
 function targetChanged(row: YidaSetupMappingRow, event: Event): void {
   row.target = (event.target as HTMLSelectElement).value
   const field = yidaFields.value.find(candidate => candidate.fieldId === row.target)
   const control = field ? yidaControlOf(field.componentName) : null
-  if (control) row.control = control
+  if (control) setYidaSetupControl(row, control)
   fillOptions(row)
 }
 const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows }))
@@ -674,6 +692,11 @@ function rowIssueReason(issue: YidaStaticRowIssue): string {
   const labels: Record<string, string> = {
     KEY_MISSING: '业务键缺失', FIELD_REQUIRED: '必填字段缺失', FIELD_TYPE: '字段类型不符', DUPLICATE_LOCAL_KEY: '本地业务键重复',
     FIELD_OPTION_INVALID: '选项不在宜搭选项里', FIELD_NUMBER_INVALID: '数字无效',
+  }
+  if (issue.code === 'FIELD_OPTION_INVALID') {
+    const row = mappingRows.find(item => item.source === issue.fields?.[0]?.source)
+    if (row?.selection?.mode === 'raw') labels.FIELD_OPTION_INVALID = '原样写入限 128 个字符，首尾不能有空格，不能含控制字符'
+    else if (row?.source !== 'projectNo') labels.FIELD_OPTION_INVALID += '，可改用「原样写入」'
   }
   const fields = (issue.fields ?? []).map(field => stockPrepYidaSourceField(field.source ?? '')?.label ?? field.source ?? field.target)
   return [labels[issue.code] ?? issue.code, ...fields].join('：')
@@ -927,6 +950,7 @@ function draftContent(): YidaSetupDraftContent {
     connectionId: usingConnection.value && selectedConnection.value ? selectedConnection.value.connectionId : '',
     // Drafts cannot distinguish an automatic list from a manual edit. Refill untouched lists on the next read.
     mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control,
+      ...(row.selection?.mode === 'raw' ? { selection: row.selection } : {}),
       optionsText: row.optionsText === row.filled?.text ? '' : row.optionsText,
       yidaRequired: row.yidaRequired })),
     rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
@@ -1004,6 +1028,7 @@ function applyDraft(content: YidaSetupDraftContent): void {
   allocationProjectsText.value = content.allocationProjectsText
   // Last: a change of application or form above blanks the mapping rows of the previous form.
   const restored = content.mappingRows.map(row => ({ ...blankMappingRow(row.source), target: row.target,
+    ...(row.selection ? { selection: row.selection } : {}),
     control: row.control as YidaSetupMappingRow['control'], optionsText: row.optionsText, yidaRequired: row.yidaRequired }))
   mappingRows.splice(0, mappingRows.length, ...restored)
 }
