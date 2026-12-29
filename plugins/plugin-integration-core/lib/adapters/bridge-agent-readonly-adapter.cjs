@@ -425,7 +425,14 @@ function createBridgeAgentReadonlyAdapter({ system, fetchImpl = globalThis.fetch
       method: 'POST',
       body,
     })
-    const records = isPlainObject(data) && Array.isArray(data.records) ? data.records : []
+    if (!isPlainObject(data) || !Array.isArray(data.records)) {
+      // The agent always sends an array, also for an empty table. Anything else is not "no rows".
+      throw new BridgeAgentReadonlyAdapterError('Bridge Agent reply holds no record list', {
+        code: 'BRIDGE_AGENT_REQUEST_FAILED',
+        status: 200,
+      })
+    }
+    const records = data.records
     // APPLIED-LIMIT VERIFICATION (completeness safety). The bound a downstream feeder judges
     // "was this page full?" against MUST be the limit the AGENT actually applied, not the one
     // we locally computed and requested. The BA-M1 agent echoes its applied limit in data.limit
