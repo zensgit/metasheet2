@@ -1645,6 +1645,10 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.tasks-list-page__summary {
+  margin-bottom: 8px;
+}
+
 .tasks-list-page__summary button[aria-pressed="true"] {
   font-weight: bold;
   text-decoration: underline;

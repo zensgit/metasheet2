@@ -17,9 +17,11 @@ import { fail, loadAssignees, loadTask, withOrgStructure, type Db } from './task
 /** One nudge per task in this time, whoever it reached. */
 const NUDGE_INTERVAL = '1 hour'
 
-/** Whether a nudge could be delivered in this org now: the switches, then the org's integration. */
-export async function canNudgeInOrg(db: Db, orgId: string): Promise<boolean> {
-  return (await resolveTaskDeliveryChannelsForOrg(db, orgId, resolveTaskDeliveryChannelNames())).length > 0
+/** Whether a nudge could reach one of `userIds` now: the switches (no query while they are off), the
+ *  org's integration, then someone still in the org. The hourly limit is left to the request. */
+export async function canNudgeAny(db: Db, orgId: string, userIds: string[]): Promise<boolean> {
+  const channels = await resolveTaskDeliveryChannelsForOrg(db, orgId, resolveTaskDeliveryChannelNames())
+  return channels.length > 0 && (await findActiveOrgMembers(db, orgId, userIds)).size > 0
 }
 
 /**

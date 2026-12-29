@@ -64,7 +64,7 @@ import { fingerprintTaskCreate, isCreateKey, isPrintableId, isStorableText, reso
 import { taskCountsSignal } from './task-counts-realtime'
 import { subtaskProgressSql, visibleSubtasksSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskId } from './task-ids-runtime'
-import { canNudgeInOrg } from './task-nudge'
+import { canNudgeAny } from './task-nudge'
 import { enqueueTaskEventNotifications, type WrittenTaskEvent } from './task-notification-producer'
 import { assertActiveOrgMembers } from './task-org-members'
 import { assertTaskAccess } from './task-member-access'
@@ -794,9 +794,9 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
     [input.taskId, input.orgId],
   )
   const sourceRow = sourceResult.rows[0]
-  const canNudge = String(row.created_by) === input.actorId && row.status === 'open'
-    && assignees.some((entry) => entry.completedAt === null && entry.userId !== input.actorId)
-    && await canNudgeInOrg(plainDb, input.orgId)
+  const waiting = assignees.filter((entry) => entry.completedAt === null && entry.userId !== input.actorId).map((entry) => entry.userId)
+  const canNudge = String(row.created_by) === input.actorId && row.status === 'open' && waiting.length > 0
+    && await canNudgeAny(plainDb, input.orgId, waiting)
   return {
     id: String(row.id),
     title: String(row.title),
@@ -821,7 +821,7 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
     canDelete: can(roles, 'delete'),
     canComment: can(roles, 'comment'),
     canLeave: can(roles, 'leave'),
-    // Absent unless the button would work: most environments send no work notifications.
+    // Absent where nobody could be reached: most environments send no work notifications.
     ...(canNudge ? { canNudge: true as const } : {}),
     version: Number(row.version),
     parentId: row.parent_id === null || row.parent_id === undefined ? null : String(row.parent_id),

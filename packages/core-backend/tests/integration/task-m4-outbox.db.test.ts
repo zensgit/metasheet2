@@ -691,6 +691,11 @@ describe('nudge: the creator reminds the unfinished assignees', () => {
     expect(await nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId })).toEqual({ id: f.taskId, notified: 1 })
     expect((await outboxOf(f.taskId)).map((row) => [row.recipient_user_id, row.recipient_role, row.payload.event])).toEqual([[f.b, 'assignee', 'nudged']])
     expect(await events()).toBe(before)
+    // Only the person who left the org is unfinished now.
+    await completeTask({ orgId: f.orgId, actorId: f.b, taskId: f.taskId })
+    await completeTask({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId })
+    expect(await canNudge(f, f.creator)).toBeUndefined()
+    await expect(nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId })).rejects.toMatchObject({ status: 409, code: 'NUDGE_NOBODY' })
   })
 
   it('once an hour per task, two requests at once included; the row an hour old no longer counts, nor does one of another event', async () => {
