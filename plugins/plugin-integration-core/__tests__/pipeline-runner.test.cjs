@@ -1981,7 +1981,7 @@ async function main() {
     const many = Array.from({ length: 502 }, (_, i) => ({
       code: `cap-${i}`, revision: 'r1', qty: '1', name: `N${i}`, updatedAt: '2026-04-24T01:00:00.000Z',
     }))
-    const harness = createRunnerHarness({ sourceRecords: many })
+    const harness = createRunnerHarness({ sourceRecords: many, pipelineOverrides: { options: { batchSize: 1000 } } })
     const res = await harness.runner.runPipeline({ tenantId: 'tenant_1', pipelineId: 'pipe_1', mode: 'full', triggeredBy: 'manual' })
     assert.equal(res.run.status, 'succeeded')
     const events = res.run.provenanceEvents
