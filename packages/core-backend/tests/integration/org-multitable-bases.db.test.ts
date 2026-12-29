@@ -4,6 +4,9 @@ import { CompiledQuery, Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261229230000_org_multitable_bases'
+import {
+  basesOfOrg, sheetsOfBase, sheetsOfBases, sheetsOfOrg, type ListPosition, type ListStatement,
+} from '../../src/multitable/readable-batches'
 import { readOrganizationReadiness } from '../../src/org/readiness'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
@@ -262,8 +265,9 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
     expect(await q('SELECT table_name FROM org_scoped_tables')).toEqual([])
     expect(await q(`SELECT column_name FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'meta_bases' AND column_name IN ('org_id', 'is_org_default')`)).toEqual([])
-    expect(await q(`SELECT to_regclass('meta_bases_one_org_default') AS idx, to_regprocedure('mo.mo_sheet_base_guard()') AS guard`))
-      .toEqual([{ idx: null, guard: null }])
+    expect(await q(`SELECT to_regprocedure('mo.mo_sheet_base_guard()') AS guard, (SELECT count(*)::int FROM pg_indexes
+      WHERE indexname IN ('meta_bases_one_org_default', 'meta_bases_listed', 'meta_sheets_listed', 'meta_sheets_base_listed')) AS indexes`))
+      .toEqual([{ guard: null, indexes: 0 }])
     await migration.up(db)
     expect(await snapshot()).toEqual(before)
   }))
@@ -302,6 +306,8 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
       q => q(`UPDATE meta_bases SET created_by = 'b' WHERE id = 'homed'`)],
     ['a default base other than the legacy one', /default base cannot be derived again/,
       q => q(`UPDATE meta_bases SET is_org_default = true WHERE id = 'homed'`)],
+    ['a mark on a base deleted since', /default base cannot be derived again/,
+      q => q(`UPDATE meta_bases SET is_org_default = true, deleted_at = now() WHERE id = 'homed'`)],
   ])('refuses down where up would not write the rows again: %s', async (_name, message, change) => {
     await scenario(async (db, q) => {
       await addOrg(q)
@@ -315,6 +321,86 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
       await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(message) })
     })()
   })
+
+  it('goes back and comes again only where a deleted default base would come back as it was', scenario(async (db, q) => {
+    const legacy = () => q(`SELECT org_id, is_org_default, deleted_at IS NOT NULL AS deleted FROM meta_bases WHERE id = 'base_legacy'`)
+    const mark = (at: string) => q(`UPDATE meta_bases SET deleted_at = ${at} WHERE id = 'base_legacy'`)
+    const refusesDown = async () => {
+      await q('SAVEPOINT asked')
+      await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/default base cannot be derived again/) })
+      await q('ROLLBACK TO SAVEPOINT asked')
+    }
+    const roundTrip = async () => { await migration.down(db); await migration.up(db) }
+    await migration.up(db)
+    const live = [{ org_id: 'default', is_org_default: true, deleted: false }]
+    expect(await legacy()).toEqual(live)
+    // Deleted with its mark: up leaves deleted bases unmarked, so going back would cost it the mark it comes back with.
+    await mark('now()')
+    await refusesDown()
+    await mark('NULL')
+    expect(await legacy()).toEqual(live)
+    await roundTrip()
+    expect(await legacy()).toEqual(live)
+
+    // Deleted before the backfill it never had a mark: the same rows with and without the way back, deleted and restored.
+    await migration.down(db)
+    await mark('now()')
+    await migration.up(db)
+    const unmarked = [{ org_id: 'default', is_org_default: false, deleted: true }]
+    expect(await legacy()).toEqual(unmarked)
+    await roundTrip()
+    expect(await legacy()).toEqual(unmarked)
+    await mark('NULL')
+    expect(await legacy()).toEqual([{ ...unmarked[0], deleted: false }])
+    // Now up would mark it. That is no way back either, until the verdicts have been applied again.
+    await refusesDown()
+    await migration.applyBaseVerdicts(db)
+    expect(await legacy()).toEqual(live)
+    await roundTrip()
+    expect(await legacy()).toEqual(live)
+  }))
+
+  it('finds the next batch of every strict list by an index, without sorting or looking at the rows before', scenario(async (db, q) => {
+    await addOrg(q)
+    await migration.up(db)
+    // Only the rows matter here: no triggers, no checks of keys. One sheet in ten is in the same base.
+    await q('SET LOCAL session_replication_role = replica')
+    await q(`INSERT INTO meta_bases (id, name, org_id, created_at)
+      SELECT 'b' || n, 'Base', CASE WHEN n % 10 = 0 THEN 'default' ELSE 'branch' END, now() - n * interval '1 second' FROM generate_series(1, 20000) n`)
+    await q(`INSERT INTO meta_sheets (id, name, base_id, created_at)
+      SELECT 's' || n, 'Sheet', 'b' || CASE WHEN n % 10 = 0 THEN 1 ELSE 2 + n % 19999 END, now() - n * interval '1 millisecond' FROM generate_series(1, 60000) n`)
+    await q('SET LOCAL session_replication_role = origin')
+    await q('ANALYZE meta_bases')
+    await q('ANALYZE meta_sheets')
+    const at = async (table: string, where: string, offset: number) => (await q(`SELECT id, created_at::text AS "listedAt" FROM ${table}
+      WHERE ${where} ORDER BY created_at, id OFFSET ${offset} LIMIT 1`))[0] as unknown as ListPosition
+    interface Plan { 'Node Type': string; 'Index Name'?: string; 'Relation Name'?: string; 'Actual Rows': number; 'Actual Loops': number; 'Rows Removed by Filter'?: number; Plans?: Plan[] }
+    const plan = async ({ sql: statement, params }: ListStatement) => {
+      const nodes: Plan[] = []
+      const visit = (node: Plan): void => { nodes.push(node); node.Plans?.forEach(visit) }
+      const [row] = await q('EXPLAIN (ANALYZE, FORMAT JSON) ' + statement, params)
+      visit((row!['QUERY PLAN'] as Array<{ Plan: Plan }>)[0]!.Plan)
+      const scan = nodes.find(node => node['Index Name']?.endsWith('_listed'))
+      return {
+        index: scan?.['Index Name'], sorts: nodes.filter(node => node['Node Type'].includes('Sort')).length,
+        looked: scan ? (scan['Actual Rows'] + (scan['Rows Removed by Filter'] ?? 0)) * scan['Actual Loops'] : Infinity,
+      }
+    }
+    const hidden = '^nothing-like-this$'
+    const bases = await plan(basesOfOrg('branch', hidden, await at('meta_bases', `org_id = 'branch'`, 9000), 200))
+    expect(bases).toEqual({ index: 'meta_bases_listed', sorts: 0, looked: 200 })
+    // About nine sheets in ten are of this organization: a few of the other are passed on the way.
+    const sheets = await plan(sheetsOfOrg('branch', hidden, await at('meta_sheets', 'true', 30_000), 200))
+    expect(sheets).toMatchObject({ index: 'meta_sheets_listed', sorts: 0 })
+    expect(sheets.looked).toBeLessThan(600)
+    const ofBase = await plan(sheetsOfBase('b1', null, await at('meta_sheets', `base_id = 'b1'`, 3000), 200))
+    expect(ofBase).toEqual({ index: 'meta_sheets_base_listed', sorts: 0, looked: 200 })
+    // The one sort is of the rows of the batch itself.
+    const reached = await at('meta_sheets', `base_id = 'b1'`, 3000)
+    const ofBases = await plan(sheetsOfBases([{ baseId: 'b1', ...reached }, { baseId: 'b2', listedAt: '-infinity', id: '' }], 100))
+    expect(ofBases).toMatchObject({ index: 'meta_sheets_base_listed', sorts: 1 })
+    expect(ofBases.looked).toBeLessThanOrEqual(200)
+  }), 120_000)
 
   it('takes a deleted base for nobody\'s default', scenario(async (db, q) => {
     await q(`UPDATE meta_bases SET deleted_at = now() WHERE id = 'base_legacy'`)

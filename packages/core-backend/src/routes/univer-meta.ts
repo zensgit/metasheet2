@@ -346,7 +346,9 @@ import {
   type SheetLiveness,
 } from '../multitable/sheet-liveness'
 import { isSheetOutsideFence, sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
-import { LISTED_AFTER, LISTED_AT_COLUMN, LISTED_ORDER, firstReadable, positionParams } from '../multitable/readable-batches'
+import {
+  SHEET_LIST_COLUMNS, basesOfOrg, firstReadable, sheetsOfBase, sheetsOfOrg, walkSheetsOfBases, type ListStatement,
+} from '../multitable/readable-batches'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions, fieldVisibilityTriggerWouldFire } from '../multitable/authz-version-protocol'
 import {
   isTombstoneCaptureEnabled,
@@ -10382,57 +10384,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const orgId = fenceOrgOf(access)
       const counts = req.query.includeRecordCounts === 'true'
       const list = async (query: QueryFn) => {
-        const readableSheetRows: Array<{ id: string; denyEnabled: boolean; base_id: string | null }> = []
-        // Of these bases, the ones with a sheet the caller may read; its sheets are kept for the counts.
-        const withReadableSheets = async <T extends { id: string }>(baseRows: T[]): Promise<T[]> => {
-          const visibleSheetRows = filterVisibleSheetRows((
-            await query(
-              `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
-               (to_jsonb(meta_sheets) ->> 'row_level_read_permissions_enabled')::boolean AS row_level_read_permissions_enabled
-             FROM meta_sheets WHERE deleted_at IS NULL AND base_id = ANY($1::text[])`,
-              [baseRows.map((row) => row.id)],
-            )
-          ).rows as any[])
-          const readable = await filterReadableSheetRowsForAccess(
-            query,
-            visibleSheetRows.map((row: any) => ({
-              id: String(row.id),
-              denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
-              base_id: typeof row.base_id === 'string' ? row.base_id : null,
-            })),
-            access,
-          )
-          for (const row of readable) readableSheetRows.push(row)
-          const readableBaseIds = new Set(
-            readable
-              .map((row) => row.base_id)
-              .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
-          )
-          return baseRows.filter((row) => readableBaseIds.has(String(row.id)))
-        }
-        const page: any[] = orgId === undefined
-          ? await withReadableSheets((await query(
-            `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
-             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name
-           FROM meta_bases
-           WHERE deleted_at IS NULL AND id !~ $1
-           ORDER BY created_at ASC
-           LIMIT 200`,
-            [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
-          )).rows as any[])
-          : await firstReadable(200, async (after) => (await query(
-            `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
-             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name, ${LISTED_AT_COLUMN}
-           FROM meta_bases
-           WHERE deleted_at IS NULL AND id !~ $1 AND org_id = $2 AND ${LISTED_AFTER('$3', '$4')}
-           ${LISTED_ORDER}`,
-            [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, orgId, ...positionParams(after)],
-          )).rows as any[], withReadableSheets)
+        const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(
+          query,
+          filterVisibleSheetRows(rows).map((row: any) => ({
+            id: String(row.id),
+            denyEnabled: row.row_level_read_permissions_enabled === true || row.base_id === APPROVAL_PROJECTION_BASE_ID,
+            base_id: typeof row.base_id === 'string' ? row.base_id : null,
+          })),
+          access,
+        )
         const totals = new Map<string, number>()
-        if (counts && readableSheetRows.length) {
-          const pageIds = new Set(page.map((row: any) => String(row.id)))
-          const pageSheets = orgId === undefined ? readableSheetRows
-            : readableSheetRows.filter(sheet => sheet.base_id && pageIds.has(sheet.base_id))
+        const countRecords = async (pageSheets: Array<{ id: string; denyEnabled: boolean; base_id: string | null }>) => {
+          if (pageSheets.length === 0) return
           const denied = new Set<string>()
           for (const sheet of pageSheets) {
             if (!access.isAdminRole && sheet.denyEnabled) {
@@ -10447,6 +10410,51 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           const perSheet = new Map(records.rows.map((row: any) => [String(row.sheet_id), Number(row.total)]))
           for (const sheet of pageSheets) {
             if (sheet.base_id) totals.set(sheet.base_id, (totals.get(sheet.base_id) ?? 0) + (perSheet.get(sheet.id) ?? 0))
+          }
+        }
+        let page: any[]
+        if (orgId === undefined) {
+          const result = await query(
+            `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
+             (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name
+           FROM meta_bases
+           WHERE deleted_at IS NULL AND id !~ $1
+           ORDER BY created_at ASC
+           LIMIT 200`,
+            [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
+          )
+          const readableSheetRows = await readableOf((
+            await query(
+              `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
+               (to_jsonb(meta_sheets) ->> 'row_level_read_permissions_enabled')::boolean AS row_level_read_permissions_enabled
+             FROM meta_sheets WHERE deleted_at IS NULL AND base_id = ANY($1::text[])`,
+              [result.rows.map((row: any) => row.id)],
+            )
+          ).rows as any[])
+          const readableBaseIds = new Set(readableSheetRows.map((row) => row.base_id))
+          page = result.rows.filter((row: any) => readableBaseIds.has(String(row.id)))
+          if (counts) await countRecords(readableSheetRows)
+        } else {
+          const run = async ({ sql, params }: ListStatement) => (await query(sql, params)).rows as any[]
+          const sheets = walkSheetsOfBases(run)
+          const looked: Awaited<ReturnType<typeof readableOf>> = []
+          // A base is listed for one sheet the caller may read, so the rest of its sheets is looked at for the counts only.
+          page = await firstReadable(200, (after, size) => run(basesOfOrg(orgId, ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, after, size)), async (rows) => {
+            const ids = rows.map((row: any) => String(row.id))
+            const found = new Set<string | null>()
+            for (let open = ids; open.length > 0; open = sheets.unfinished(ids).filter(id => !found.has(id))) {
+              for (const sheet of await readableOf(await sheets.next(open))) {
+                found.add(sheet.base_id)
+                if (counts) looked.push(sheet)
+              }
+            }
+            return rows.filter((row: any) => found.has(String(row.id)))
+          })
+          if (counts) {
+            const ids = page.map((row: any) => String(row.id))
+            const onPage = new Set<string | null>(ids)
+            await countRecords(looked.filter(sheet => onPage.has(sheet.base_id)))
+            while (sheets.unfinished(ids).length > 0) await countRecords(await readableOf(await sheets.next(ids)))
           }
         }
         return page
@@ -10889,14 +10897,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
          LIMIT 50`,
           [baseId, requestedSheetIds],
         )) as any).rows ?? [])
-        : await firstReadable(50, async (after) => (await pool.query(
-          `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind, ${LISTED_AT_COLUMN}
-         FROM meta_sheets
-         WHERE base_id = $1 AND deleted_at IS NULL
-           AND ($2::text[] IS NULL OR id = ANY($2::text[])) AND ${LISTED_AFTER('$3', '$4')}
-         ${LISTED_ORDER}`,
-          [baseId, requestedSheetIds, ...positionParams(after)],
-        )).rows as any[], readableOf)
+        : await firstReadable(50, async (after, size) => {
+          const { sql, params } = sheetsOfBase(baseId, requestedSheetIds, after, size)
+          return (await pool.query(sql, params)).rows as any[]
+        }, readableOf)
       if (readableSheetRows.length === 0) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
       }
@@ -11914,23 +11918,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(401).json({ error: 'Authentication required' })
       }
       const orgId = fenceOrgOf(access)
-      const columns = `id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
-                (to_jsonb(meta_sheets) ->> 'copied_from_kind') AS copied_from_kind,
-                (to_jsonb(meta_sheets) ->> 'copied_at') AS copied_at`
       const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(pool.query.bind(pool), filterVisibleSheetRows(rows), access)
       const readableSheetRows = orgId === undefined
         ? await readableOf(((await pool.query(
-          `SELECT ${columns}
+          `SELECT ${SHEET_LIST_COLUMNS}
            FROM meta_sheets WHERE deleted_at IS NULL AND id !~ $1 ORDER BY created_at ASC LIMIT 200`,
           [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
         )) as any).rows ?? [])
-        : await firstReadable(200, async (after) => (await pool.query(
-          `SELECT ${columns}, ${LISTED_AT_COLUMN}
-           FROM meta_sheets WHERE deleted_at IS NULL AND id !~ $1 AND base_id IN (SELECT id FROM meta_bases WHERE org_id = $2)
-             AND ${LISTED_AFTER('$3', '$4')}
-           ${LISTED_ORDER}`,
-          [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, orgId, ...positionParams(after)],
-        )).rows as any[], readableOf)
+        : await firstReadable(200, async (after, size) => {
+          const { sql, params } = sheetsOfOrg(orgId, ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, after, size)
+          return (await pool.query(sql, params)).rows as any[]
+        }, readableOf)
       const sheets = readableSheetRows.map((r: any) => ({
         id: String(r.id),
         baseId: typeof r.base_id === 'string' ? r.base_id : null,

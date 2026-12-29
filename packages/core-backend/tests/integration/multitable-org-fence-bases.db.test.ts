@@ -968,6 +968,45 @@ suite('Multitable bases in strict mode', () => {
     }
   })
 
+  it('lists a base for one readable sheet and counts the records of all of them, a batch of sheets at a time', async () => {
+    const visible = [1, 350, 1500]
+    await fx.db.query(`INSERT INTO meta_bases (id, name, org_id, created_at) VALUES
+      ('counted', 'Counted', $1, '2000-01-01'), ('counted-hidden', 'Hidden', $1, '2000-01-02')`, [fx.orgs.b])
+    await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, created_at, system_kind)
+      SELECT 'counted-' || lpad(n::text, 4, '0'), 'counted', 'Counted', '2000-01-01'::timestamptz + n * interval '1 microsecond',
+        CASE WHEN n = ANY($1::int[]) THEN NULL ELSE 'people_directory' END FROM generate_series(1, 1500) n`, [visible])
+    await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, system_kind) VALUES ('counted-other', 'counted-hidden', 'Hidden', 'people_directory')`)
+    await fx.db.query(`INSERT INTO meta_records (id, sheet_id, version, data)
+      SELECT 'counted-' || s || '-' || n, 'counted-' || lpad(s::text, 4, '0'), 1, '{}'::jsonb FROM unnest($1::int[]) s, generate_series(1, 2) n`, [visible])
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const asked = vi.spyOn(poolManager.get(), 'query')
+    try {
+      const listed = async (actor: ActorKey, query = '') => {
+        const reply = await call(actor, 'GET', '/bases' + query)
+        expect(reply.status, reply.text).toBe(200)
+        return (reply.data.data.bases as Array<{ id: string; recordCount?: number }>).filter(row => row.id.startsWith('counted'))
+      }
+      for (const actor of outsiders) {
+        expect((await listed(actor, '?includeRecordCounts=true')).map(({ id, recordCount }) => ({ id, recordCount })))
+          .toEqual([{ id: 'counted', recordCount: 6 }])
+        asked.mockClear()
+        expect((await listed(actor)).map(row => row.id)).toEqual(['counted'])
+        const statements = asked.mock.calls.filter(([sql]) => typeof sql === 'string' && /FROM meta_sheets\s+WHERE/.test(sql) && sql.includes('row_level_read_permissions_enabled'))
+        expect(statements.length).toBeGreaterThan(0)
+        for (const [sql, params] of statements) {
+          expect(sql).toContain('CROSS JOIN LATERAL')
+          const [bases, , , each] = params as [string[], string[], string[], number]
+          expect(bases.length * each).toBeLessThanOrEqual(3200)
+        }
+      }
+    } finally {
+      asked.mockRestore()
+      await fx.db.query(`DELETE FROM meta_records WHERE id LIKE 'counted-%'`)
+      await fx.db.query(`DELETE FROM meta_sheets WHERE id LIKE 'counted-%'`)
+      await fx.db.query(`DELETE FROM meta_bases WHERE id LIKE 'counted%'`)
+    }
+  })
+
   it('filters system sheets before limiting template capture to fifty sheets', async () => {
     const baseId = fx.objects.b.ids.base!
     await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, created_at, system_kind)

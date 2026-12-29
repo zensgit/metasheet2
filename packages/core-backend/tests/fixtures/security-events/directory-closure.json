@@ -6865,7 +6865,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "05e67d9374266b9453680cec5da1d066a73d0d555a14fd12e3704500716a3a1b",
+      "sha256": "ebee1e84e76de360b23dac417f65285c7ef877d1b8ebc71ee5e791358ed39ef7",
       "coverage": "pending_other_source"
     },
     {

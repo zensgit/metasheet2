@@ -25,7 +25,7 @@
  * assigned. Extraction uses the locked field rows, not a later field query.
  */
 import type { Request } from 'express'
-import { fenceOrgOf, isBaseInsideFence, isSheetInsideFence } from '../org/object-org'
+import { fenceOrgOf, isSheetInsideFence } from '../org/object-org'
 import { deriveCapabilities, type MultitableCapabilities, type ResolvedRequestAccess } from './access'
 import { BatchPushError } from './batch-push'
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery } from '../services/approval-record-link-txn-auth'

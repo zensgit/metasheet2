@@ -140,7 +140,7 @@ const shortcuts: Inventory = {
     hasFullTableReadAccess: [behind('resolveSheetCapabilities / resolveRecoverySheetAuthority')],
     loadManualRowParentReadScope: [snapshot],
     loadViewRecordSelection: [readable],
-    'GET /bases → list': [listing],
+    'GET /bases → countRecords': [listing],
     'GET /context': [snapshot, base],
     'GET /sheets/:sheetId/point-in-time': [readable],
     'GET /sheets/:sheetId/records/:recordId/history': [readable],
