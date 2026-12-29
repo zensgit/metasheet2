@@ -900,14 +900,16 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
       }
       const keys = ['sheetId', 'targetRef', 'expectedVersion', 'enabled']
       const body = kind === 'state' ? record(req.body, keys) : record(req.body,
-        [...keys, 'name', 'config', 'columns', 'connectionId', 'confirmRequired'], ['viewId'])
+        [...keys, 'name', 'config', 'columns', 'connectionId', 'confirmRequired'], ['viewId', 'reread'])
       if (typeof body.enabled !== 'boolean') fail()
       const scope = { sheetId: literalId(body.sheetId), targetRef: id(body.targetRef), enabled: body.enabled,
         expectedVersion: integer(body.expectedVersion, kind === 'state' ? 1 : 0, 2147483646) }
       if (kind === 'state') return perform({ kind, ...scope })
       if (body.confirmRequired !== true) fail()
+      const reread = Object.hasOwn(body, 'reread') ? body.reread ?? fail() : undefined
+      if (reread !== undefined && reread !== 'retry' && reread !== 'failed' && reread !== 'changed') fail()
       if (!savedConnectionsEnabled() || !connectionTestEnabled() || !formFieldsReadEnabled()) fail('YIDA_CONNECTION_TEST_DISABLED')
-      return perform({ kind, ...scope, definition: { name: connectionName(body.name), config: body.config,
+      return perform({ kind, ...scope, reread, definition: { name: connectionName(body.name), config: body.config,
         columns: body.columns, connectionId: id(body.connectionId),
         ...(Object.hasOwn(body, 'viewId') ? { viewId: literalId(body.viewId) } : {}) } })
     }))

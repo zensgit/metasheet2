@@ -4,6 +4,7 @@ import type { Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import { YidaInitializationError } from '../../src/integration/yida-initialization-bootstrap'
+import type { VerifiedConnection } from '../../src/integration/yida-initialization-runtime'
 import { createIntegrationYidaOwnerRouter, type YidaConnectionTestHttpPort, type YidaInitializationHttpPort,
   type YidaOwnerHttpPort, type YidaSavedConnectionHttpPort } from '../../src/routes/integration-yida-owner'
 import { createYidaTargetSettings } from '../../src/integration/yida-target-settings'
@@ -64,9 +65,10 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
       expect(params).toEqual([scope.targetRef, slot, actor.tenantId, actor.actorId])
       rows = [{ generation }]
     }
-    else if (sql.includes('FROM public.integration_yida_target_settings')) rows = stored ? [structuredClone(stored)] : []
+    else if (sql.includes('FROM public.integration_yida_target_settings')) rows = stored ? [{ closed_reason: null, ...structuredClone(stored) }] : []
     else if (/^(INSERT INTO|UPDATE) public.integration_yida_target_settings/u.test(sql)) {
       stored = { target_ref: params[3], version: Number(stored?.version ?? 0) + 1, enabled: params[4],
+        closed_reason: params.at(-1),
         definition: params[5] === null ? stored?.definition : JSON.parse(String(params[5])) }
       rows = [structuredClone(stored)]
     } else if (sql.includes('INSERT INTO public.integration_yida_setting_operations')) {
@@ -78,12 +80,12 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
     } else if (sql.includes('FROM public.integration_yida_material_reviews')) {
       if (receipt?.every((value, i) => value === params[i])) rows = [{ created_at: new Date(0) }]
     } else if (sql.includes('FROM public.integration_yida_setting_operations')) {
-      rows = [{ ...operation, current_version: stored?.version, enabled: stored?.enabled, view_id: null }]
+      rows = [{ ...operation, current_version: stored?.version, enabled: stored?.enabled, closed_reason: stored?.closed_reason, view_id: null }]
     } else if (sql.includes('FROM public.meta_records')) rows = [{ data, version: recordVersion }]
     else if (!sql.includes('SAVEPOINT yida_history')) throw new Error('Unexpected synthetic query')
     return { rows, rowCount: rows.length }
   }
-  const verifyTargetConnection = vi.fn(async () => ({ connectionVersion: 1, credentialGeneration: generation }))
+  const verifyTargetConnection = vi.fn(async (): Promise<VerifiedConnection> => ({ connectionVersion: 1, credentialGeneration: generation }))
   const hasVerifiedFormRead = vi.fn(() => true)
   const recorded = vi.fn(query)
   const reauthorizeSourceBinding = vi.fn(async () => Object.freeze({ authorized: true }))
@@ -231,7 +233,7 @@ describe('YiDa target settings v2 choice catalogue', () => {
     expect(await fixture().save(input)).toMatchObject({ config: input.config })
   })
 
-  it('rejects an expired form read and a changed connection version without storing the rule', async () => {
+  it('asks for a fresh read before writing, then stores closed if the proof is lost again', async () => {
     const f = fixture()
     const input = definition('checkbox', { selection: mapped })
     f.hasVerifiedFormRead.mockReturnValueOnce(false)
@@ -239,6 +241,57 @@ describe('YiDa target settings v2 choice catalogue', () => {
     f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2, credentialGeneration: 1 })
     await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+    f.hasVerifiedFormRead.mockReturnValueOnce(false)
+    const body = { ...scope, ...input, expectedVersion: 0, enabled: true, confirmRequired: true, reread: 'retry' }
+    expect(await f.post('save', body)).toMatchObject({ status: 200, result: { data: {
+      ...input, version: 1, enabled: false, closedReason: 'FORM_READ_REQUIRED',
+    } } })
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2, credentialGeneration: 1 })
+    expect(await f.post('save', { ...body, expectedVersion: 1 })).toMatchObject({ status: 200, result: { data: {
+      version: 2, enabled: false, closedReason: 'CONNECTION_CHANGED',
+    } } })
+    expect(f.recorded.mock.calls.filter(([sql]) => sql.includes('integration_yida_config_actions'))).toHaveLength(2)
+  })
+
+  it.each(['failed', 'changed'] as const)('never treats a %s re-read as approval even if another valid proof exists', async reread => {
+    const f = fixture()
+    const body = { ...scope, ...definition('select'), expectedVersion: 0, enabled: true, confirmRequired: true }
+    for (const extra of [{ reread: true }, { reread: 'ok' }, { reread: null }, { closedReason: 'KEY_MISMATCH' }, { notice: 'CREDENTIAL_MISMATCH' }]) {
+      expect(await f.post('save', { ...body, ...extra })).toMatchObject({ status: 400 })
+    }
+    expect(await f.post('save', { ...body, reread })).toMatchObject({ status: 200, result: { data: {
+      version: 1, enabled: false, closedReason: 'FORM_READ_REQUIRED',
+    } } })
+    expect(f.hasVerifiedFormRead).not.toHaveBeenCalled()
+  })
+
+  it.each(['KEY_MISMATCH', 'ORGANIZATION_MISMATCH'] as const)('stores %s until the next checked save, with no switch or draft bypass', async difference => {
+    const f = fixture('string', 1)
+    const input = product('select')
+    await f.save(input)
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 1, credentialGeneration: 1, difference })
+    const update = { kind: 'save' as const, ...scope, expectedVersion: 1, enabled: true, definition: { ...input, name: '已修改' } }
+    const saved = await f.execute(update)
+    expect(saved).toEqual({ ...scope, ...update.definition, version: 2, enabled: false, closedReason: difference })
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [saved] })
+    for (const action of [{ kind: 'state' as const, ...scope, expectedVersion: 2, enabled: true },
+      { kind: 'draft' as const, ...scope, version: 2, recordId: 'record' }, update]) {
+      await expect(f.execute(action)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
+    }
+    expect(f.prepare).not.toHaveBeenCalled()
+    expect(await f.execute({ kind: 'state', ...scope, expectedVersion: 2, enabled: false })).toMatchObject({ closedReason: difference })
+    expect(await f.execute({ ...update, expectedVersion: 3 })).toEqual({ ...scope, ...update.definition, enabled: true, version: 4 })
+  })
+
+  it.each([true, false])('keeps enabled=%s on a credential-only difference and returns only a one-time notice', async enabled => {
+    const f = fixture()
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 1, credentialGeneration: 1, difference: 'CREDENTIAL_MISMATCH' })
+    const input = definition('select')
+    const saved = await f.execute({ kind: 'save', ...scope, expectedVersion: 0, enabled, definition: input })
+    const expected = { ...scope, ...input, version: 1, enabled }
+    expect(saved).toEqual({ ...expected, notice: 'CREDENTIAL_MISMATCH' })
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [expected] })
+    expect(f.hasVerifiedFormRead).toHaveBeenCalledWith(actor, expect.objectContaining({ connectionId, connectionVersion: 1 }))
   })
 
   it('rechecks the verified generation on save, even when the saved connection version stays the same', async () => {
@@ -272,11 +325,15 @@ describe('YiDa target settings v2 choice catalogue', () => {
     expect(await f.post('save', body(2))).toEqual(conflict('YIDA_SETTING_CHANGED'))
     expect(await f.post('state', { ...scope, expectedVersion: 2, enabled: false })).toEqual(conflict('YIDA_SETTING_CHANGED'))
     expect(await f.post('draft', { ...scope, version: 2, recordId: 'record' })).toEqual(conflict())
-    // Another failure of the same check keeps its own code and says nothing more.
+    // The operator can still store a complete mapping when its connection is no longer available.
     f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONNECTION_REVOKED'))
-    expect(await f.post('save', body(1))).toEqual({ status: 409, reason: undefined,
-      result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONNECTION_REVOKED' } } })
-    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toMatchObject({ settings: [{ version: 1 }] })
+    expect(await f.post('save', body(1))).toMatchObject({ status: 200, reason: undefined,
+      result: { ok: true, data: { version: 2, enabled: false, closedReason: 'CONNECTION_REVOKED' } } })
+    for (const code of ['DENIED', 'APP_MISMATCH', 'INPUT', 'CANCELLED', 'UNAVAILABLE']) {
+      f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError(code))
+      expect((await f.post('save', { ...body(2), reread: 'failed' })).status).not.toBe(200)
+    }
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toMatchObject({ settings: [{ version: 2 }] })
   })
 
   it('lists the columns this account can read only for a page that asks for them', async () => {

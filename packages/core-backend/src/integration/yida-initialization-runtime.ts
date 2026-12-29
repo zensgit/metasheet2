@@ -25,7 +25,10 @@ export type YidaInitializationInput = Readonly<{ commandId: string; material: un
 export type YidaInitializationConnectionInput = Readonly<{ commandId: string; connectionId: string; draft: unknown; attestation: unknown }>
 export type YidaCreateConnectionFromInitializedInput = Readonly<{ commandId: string; name: string; confirm: true }>
 export type YidaVerifyTargetConnectionInput = Readonly<{ targetRef: string; connectionId: string; config: unknown }>
-type VerifiedConnection = Readonly<{ connectionVersion: number; credentialGeneration: number }>
+type TargetDifference = 'KEY_MISMATCH' | 'ORGANIZATION_MISMATCH' | 'CREDENTIAL_MISMATCH'
+export type VerifiedConnection = Readonly<{
+  connectionVersion: number; credentialGeneration: number; difference?: TargetDifference
+}>
 type Row = Record<string, unknown>
 export type YidaInitializationDraft = Readonly<{
   targetRef: string; operationId: string; status: 'unverified'; identityKind: 'local-unverified';
@@ -45,7 +48,7 @@ export type YidaInitializationProducer = Readonly<Partial<YidaRotationProducer> 
   readInitializedConnectionInTransaction?(trx: Queryable): Promise<unknown>
   verifyTargetConnectionInTransaction?(trx: Queryable, input: Readonly<{
     targetRef: string; config: unknown; material: YidaSavedConnectionMaterial; organizationId?: string
-  }>): Promise<boolean>
+  }>): Promise<boolean | TargetDifference | 'INPUT' | 'APP_MISMATCH' | 'TARGET_UNAVAILABLE'>
   // Y2 (multi-target switch ON only): additional targets of the anchor owner.
   registerTargetInTransaction?(trx: Queryable, input: YidaInitializationInput): Promise<unknown>
   listTargetsInTransaction?(trx: Queryable): Promise<unknown>
@@ -509,7 +512,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               }
               if (verification) {
                 const selected = await generationFor(selectedSlot, verification.targetRef)
-                if (!selected) fail('UNAVAILABLE')
+                if (!selected) fail('TARGET_UNAVAILABLE')
                 if (!multiTargetOn() || !savedOn()) fail('DISABLED')
                 if (!sealed.verify) fail('UNAVAILABLE')
                 const saved = await checked(() => resolveSaved!(trx, tenantId, verification.connectionId))
@@ -523,11 +526,14 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                 if (!multiTargetOn() || !savedOn()) fail('DISABLED')
                 const matches = await checked(() => sealed.verify!(trx, proposal))
                 if (!multiTargetOn() || !savedOn()) fail('DISABLED')
-                if (matches === false) fail('CONFLICT')
-                if (matches !== true) fail('UNAVAILABLE')
+                if (matches === 'INPUT' || matches === 'APP_MISMATCH' || matches === 'TARGET_UNAVAILABLE') fail(matches)
+                if (matches === false) fail('CONFLICT') // Older verifier with no classification.
+                if (matches !== true && matches !== 'KEY_MISMATCH' && matches !== 'ORGANIZATION_MISMATCH'
+                  && matches !== 'CREDENTIAL_MISMATCH') fail('UNAVAILABLE')
                 // Save re-reads this exact version under its own lock. Neither a
                 // material value nor a reusable verification permit leaves the host.
-                return Object.freeze({ connectionVersion: version, credentialGeneration: selected.credentialGeneration })
+                return Object.freeze({ connectionVersion: version, credentialGeneration: selected.credentialGeneration,
+                  ...(matches === true ? {} : { difference: matches }) })
               }
               if (!sealed.register || !sealed.list) fail('UNAVAILABLE')
               let registered: YidaTargetsView['registered'] = null

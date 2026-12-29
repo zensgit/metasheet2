@@ -455,7 +455,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'integration_yida_setting_operations | packages/core-backend/src/integration/yida-target-settings.ts | createYidaTargetSettings.execute | 5fb04d03': 'column:tenant_id',
   'integration_yida_setup_drafts | packages/core-backend/src/integration/yida-setup-draft-runtime.ts | createYidaSetupDraftRuntime.write | e7812fce': 'column:tenant_id',
   'integration_yida_target_registrations | packages/core-backend/src/integration/yida-initialization-runtime.ts | createYidaInitializationRuntime.execute | f912fa9c': 'column:tenant_id',
-  'integration_yida_target_settings | packages/core-backend/src/integration/yida-target-settings.ts | createYidaTargetSettings.execute | 1b3b717f': 'column:tenant_id',
+  'integration_yida_target_settings | packages/core-backend/src/integration/yida-target-settings.ts | createYidaTargetSettings.execute | d28eea41': 'column:tenant_id',
   'meta_automation_date_reminder_fires | packages/core-backend/src/multitable/automation-service.ts | AutomationService.evaluateDateReminders | f002035b': 'parent:record_id',
   'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | 78e7610d': 'pending-column:MO-H16',
   'meta_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureSystemBase | 9f1c8197': 'pending-column:MO-H1',

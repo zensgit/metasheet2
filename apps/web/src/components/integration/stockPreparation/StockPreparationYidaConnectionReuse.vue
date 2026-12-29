@@ -79,10 +79,12 @@
         :disabled="!!pending" @click="confirmingRevoke = true">撤销此连接</button>
       <section v-else-if="!adding" class="yida-reuse__new yida-reuse__danger" aria-label="撤销连接" data-testid="sp-yida-reuse-revoke-panel">
         <strong>撤销连接「{{ selected.name }}」？</strong>
-        <p>服务器会删除这条连接保存的凭据，不能恢复。同一组织内的人员都不能再用它读取表单或保存推送配置。</p>
+        <p>服务器会删除这条连接保存的凭据，不能恢复。同一组织内的人员都不能再用它读取表单。</p>
         <p>已登记的表单另存有凭据，撤销后仍可继续发送。怀疑泄露时，立即并行处理两件事，哪项能先做就先做，不等另一项。关闭本地发送开关并重启后端，同时请客户管理员在钉钉或宜搭撤销或重置泄露的密钥。随后逐张更换表单凭据并完成对账。</p>
         <p>由第一张表单创建的连接，撤销后不能再从第一张表单创建，只能重新填写凭据新增。</p>
-        <p v-if="fields">当前读取的表单字段和未保存的字段对应也会清空。</p>
+        <p v-if="fields && forTarget && preset">已填好的配置仍可保存，暂不启用。换用其他连接重新读表后，可恢复仍适用的对应和选项。</p>
+        <p v-else-if="fields && forTarget">登记新表单需要可用的连接。换用其他连接重新读表后，可恢复仍适用的对应和选项。</p>
+        <p v-else-if="fields">当前读取的表单字段和未保存的字段对应也会清空。</p>
         <div class="yida-reuse__row">
           <button type="button" data-testid="sp-yida-reuse-revoke-confirm" :disabled="!mayRevoke" @click="revoke">
             {{ pending === 'revoke' ? '正在撤销…' : '确认撤销' }}
@@ -121,6 +123,7 @@ import { useLocale } from '../../../composables/useLocale'
 import { validYidaConnectionName, YidaInitializationClientError, type YidaInitializationMaterial, type createYidaInitializationClient,
   type YidaFormFieldDefinition, type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import { defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, yidaComponentLabel, yidaControlOf } from '../../../services/integration/yidaSetupMapping'
+import type { YidaTargetCatalog as Catalog } from '../../../services/integration/yidaTargetSettings'
 import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = defineProps<{
@@ -130,7 +133,6 @@ const props = defineProps<{
   forTarget?: boolean
   preset?: { appType: string; formUuid: string; connectionId?: string }
 }>()
-type Catalog = Readonly<{ connectionId: string; appType: string; formUuid: string; fields: readonly YidaFormFieldDefinition[] }>
 const emit = defineEmits<{ 'catalog-change': [catalog: Catalog | null] }>()
 const { locale } = useLocale()
 const enabled = computed(() => props.state.status === 'initialized' && props.state.savedConnectionsEnabled)
@@ -159,7 +161,7 @@ const dirty = computed(() => Boolean(name.value || materialEntered.value || newN
   || (!props.preset && (formUuid.value || newApp.value || newForm.value))
   || (props.forTarget && selectedId.value !== initialConnection.value)))
 // The project target editor already has a leave prompt of its own.
-defineExpose({ dirty })
+defineExpose({ dirty, rereadForSave, revoking: computed(() => pending.value === 'revoke') })
 useWorkbenchDraft(() => !props.forTarget && dirty.value)
 const savingCandidate = ref(false)
 const credentialFields = [
@@ -265,7 +267,12 @@ function resetSelection() {
 watch(name, () => { confirmed.value = false }, { flush: 'sync' })
 watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; confirmingRevoke.value = false; notice.value = '' }, { flush: 'sync' })
 watch([() => props.preset?.appType, () => props.preset?.formUuid, () => props.preset?.connectionId, () => props.forTarget, () => props.locked], cancelNew, { flush: 'sync' })
-watch([selectedId, formUuid], () => { clearCatalog(); error.value = '' }, { flush: 'sync' })
+watch([selectedId, formUuid], () => {
+  // Removing the revoked option clears the picker. The editor still has the
+  // completed mapping for this registration until a different connection is chosen.
+  if (!(pending.value === 'revoke' && !selectedId.value && props.forTarget && props.preset)) clearCatalog()
+  error.value = ''
+}, { flush: 'sync' })
 watch(() => props.state, () => {
   clearNew()
   controller?.abort()
@@ -279,7 +286,7 @@ onMounted(reload)
 
 async function perform<T>(kind: NonNullable<typeof pending.value>, request: (signal: AbortSignal) => Promise<T>, apply: (value: T) => void) {
   if (!available.value) return
-  clearCatalog()
+  if (kind !== 'revoke' || !props.forTarget || !props.preset) clearCatalog()
   const current = new AbortController()
   controller = current
   pending.value = kind; error.value = ''; notice.value = ''
@@ -353,14 +360,41 @@ async function revoke() {
   })
   confirmingRevoke.value = false
 }
+function testSavedForm(target: Omit<Catalog, 'fields'>, signal: AbortSignal) {
+  return props.sessionClient().testConnection({
+    commandId: props.state.commandId, mode: 'saved', connectionId: target.connectionId,
+    form: { appType: target.appType, formUuid: target.formUuid },
+  }, signal)
+}
+
+// The editor locks this picker during save. Keep its catalog intact until the save is acknowledged.
+// THROTTLED means the server started no exchange. Wait out its five-second cooldown once.
+async function rereadForSave(target: Catalog, signal: AbortSignal): Promise<Catalog | null> {
+  if (signal.aborted || pending.value || !props.forTarget || !canRead.value || selectedId.value !== target.connectionId
+    || selected.value?.appType !== target.appType || formUuid.value !== target.formUuid) return null
+  const result = await testSavedForm(target, signal).catch(async (reason: unknown) => {
+    if (!(reason instanceof YidaInitializationClientError) || reason.code !== 'YIDA_CONNECTION_TEST_THROTTLED') throw reason
+    if (signal.aborted) return null
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(finish, 5000)
+      function finish() {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', finish)
+        resolve()
+      }
+      signal.addEventListener('abort', finish, { once: true })
+    })
+    return signal.aborted ? null : testSavedForm(target, signal)
+  })
+  return !signal.aborted && result?.outcome === 'ok' && result.formRead?.outcome === 'ok'
+    ? { ...target, fields: result.formRead.fields } : null
+}
+
 async function readForm() {
   const connection = selected.value
   if (!connection || !mayRead.value) return
   const target = { connectionId: connection.connectionId, appType: connection.appType, formUuid: formUuid.value }
-  await perform('read', signal => props.sessionClient().testConnection({
-    commandId: props.state.commandId, mode: 'saved', connectionId: target.connectionId,
-    form: { appType: target.appType, formUuid: target.formUuid },
-  }, signal), result => {
+  await perform('read', signal => testSavedForm(target, signal), result => {
     if (result.outcome !== 'ok' || result.formRead?.outcome !== 'ok') {
       error.value = '未能读取字段，请确认连接可用、表单属于当前应用且执行人有读取权限。'
       return

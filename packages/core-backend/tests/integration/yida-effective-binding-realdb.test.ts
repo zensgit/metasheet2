@@ -214,7 +214,7 @@ realdb('YiDa effective binding with live ACL and native stores', () => {
       expect(await read(selector)).toEqual({ ...target, credentialGeneration: generation })
       expect((await runtime.targets(actor)).targets.map(item => item.credentialGeneration)).toEqual([undefined, generation])
       expect(await matches(request.material)).toBe(true)
-      for (const prior of old) expect(await matches(prior)).toBe(false)
+      for (const prior of old) expect(await matches(prior)).toBe('CREDENTIAL_MISMATCH')
       old.push(request.material)
     }
     expect(await read({ kind: 'first' })).toEqual(first)

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createYidaOwnerClient } from '../src/services/integration/yidaOwner'
-import { autoMatchYidaRows, buildTargetMapping, droppedYidaRows, inferYidaSource, registrationRows, sourceColumnType,
+import { autoMatchYidaRows, buildTargetMapping, changedYidaFields, droppedYidaRows, inferYidaSource, registrationRows, sourceColumnType,
   targetMappingRows, yidaSettingReason } from '../src/services/integration/yidaTargetSettings'
 import { buildYidaStaticPlan, parseYidaStaticRows } from '../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { catalog, connection, draft, fields, id, list, observation, ok, preview, setting, settingsList, submitted, token } from './fixtures/yidaTargetSettings'
@@ -144,6 +144,33 @@ describe('#7251 sheet mappings', () => {
     // A saved mapping made for the old type does not come back either.
     expect(targetMappingRows(again, fields, false, setting(2), draft)[4]).toMatchObject({ target: 'component3', fieldId: '' })
     expect(targetMappingRows(form, fields, false, undefined, []).filter(row => row.fieldId)).toHaveLength(5)
+  })
+
+  it('ignores optional unmapped changes and ordering but reports a newly required or renamed mapping', () => {
+    const before = catalog(2), after = catalog(2)
+    Object.assign(before.fields[0], { componentName: 'SelectField', options: ['甲', '乙'] })
+    Object.assign(after.fields[0], { componentName: 'SelectField', options: ['乙', '甲'] })
+    const draft = targetMappingRows(before, fields, false)
+    draft[4].fieldId = ''
+    after.fields.pop()
+    const newlyAdded = { fieldId: 'new', label: '备注', componentName: 'TextField', parentId: null }
+    after.fields.push(newlyAdded)
+    after.fields.reverse()
+    expect(changedYidaFields(before, after, draft)).toEqual([])
+    Object.assign(newlyAdded, { required: true })
+    after.fields[1].label = '新规格'
+    const names = changedYidaFields(before, after, draft).join('')
+    expect(names).toContain('备注')
+    expect(names).toContain('新规格')
+  })
+
+  it('does not restore an incompatible mapping when reopening a setting saved after field changes', () => {
+    const changed = catalog(2)
+    changed.fields[0].componentName = 'NumberField'
+    const saved = setting(2, { enabled: false, closedReason: 'FORM_READ_REQUIRED' })
+    const rows = targetMappingRows(changed, fields, false, saved)
+    expect(rows[0]).toMatchObject({ target: 'component0', control: 'number', fieldId: '' })
+    expect(rows[1]).toMatchObject({ target: 'component1', fieldId: fields[1].id })
   })
 
   it('fills a new choice field from the form, and never replaces a saved or typed list', () => {
@@ -391,9 +418,38 @@ describe('#7251 owner settings client', () => {
     expect(JSON.parse(fetchSpy.mock.calls[1][1].body)).toEqual({ sheetId: 'sheet1', withColumns: true })
     expect(JSON.parse(fetchSpy.mock.calls[2][1].body)).toEqual(query)
   })
+  it('accepts a disabled save only with a known reason, and the credential notice only in a save receipt', async () => {
+    const initial = setting(2)
+    const { version: _version, ...definition } = initial
+    const body = { ...definition, expectedVersion: 0, confirmRequired: true as const }
+    const closed = { ...initial, enabled: false, closedReason: 'FORM_READ_REQUIRED' }
+    const warning = { ...initial, notice: 'CREDENTIAL_MISMATCH' }
+    fetchSpy.mockResolvedValueOnce(ok(closed)).mockResolvedValueOnce(ok(settingsList([closed]))).mockResolvedValueOnce(ok(warning))
+    expect(await client.saveSetting({ ...body, reread: 'failed' })).toEqual(closed)
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toEqual({ ...body, reread: 'failed' })
+    expect((await client.listSettings('sheet1')).settings).toEqual([closed])
+    expect(await client.saveSetting(body)).toEqual(warning)
+    for (const receipt of [{ ...initial, enabled: false }, { ...closed, enabled: true }, { ...closed, closedReason: 'unknown' },
+      { ...initial, notice: 'unknown' }, { ...closed, notice: 'CREDENTIAL_MISMATCH' }, { ...closed, version: 2 }]) {
+      fetchSpy.mockResolvedValueOnce(ok(receipt))
+      await expect(client.saveSetting(body)).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    for (const entry of [warning, { ...closed, enabled: true }, { ...closed, closedReason: 'unknown' }]) {
+      fetchSpy.mockResolvedValueOnce(ok(settingsList([entry])))
+      await expect(client.listSettings('sheet1')).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    for (const reread of ['failed', 'changed'] as const) {
+      fetchSpy.mockResolvedValueOnce(ok(initial))
+      await expect(client.saveSetting({ ...body, reread })).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    fetchSpy.mockResolvedValueOnce(ok({ ...closed, version: 2 }))
+    await expect(client.setSettingState({ sheetId: initial.sheetId, targetRef: initial.targetRef, expectedVersion: 1, enabled: true }))
+      .rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+  })
   it('refuses stale, mixed or unconfirmed settings and malformed draft matches', async () => {
     const { version: _version, ...base } = setting(2)
-    for (const extra of [{ confirmRequired: false }, { material: {} }, { columns: [] }]) {
+    for (const extra of [{ confirmRequired: false }, { material: {} }, { columns: [] }, { reread: 'unknown' },
+      { closedReason: 'KEY_MISMATCH' }, { notice: 'CREDENTIAL_MISMATCH' }]) {
       expect(() => client.saveSetting({ ...base, expectedVersion: 0, confirmRequired: true, ...extra } as never)).toThrow('YIDA_OWNER_INPUT_INVALID')
     }
     expect(fetchSpy).not.toHaveBeenCalled()

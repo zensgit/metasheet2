@@ -93,6 +93,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'packages/core-backend/src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation.ts',
   'packages/core-backend/src/db/migrations/zzzz20261228090000_add_yida_owner_permission.ts',
   'packages/core-backend/src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions.ts',
+  'packages/core-backend/src/db/migrations/zzzz20261229100000_add_integration_yida_target_setting_closed_reason.ts',
   'packages/core-backend/src/db/migrations/zzzz20261106110300_add_integration_yida_source_binding.ts',
   'packages/core-backend/src/db/migrations/zzzz20261106110700_add_integration_yida_delivery_reconciled_existing.ts',
   'packages/core-backend/src/db/migrations/zzzz20261108120000_create_integration_yida_generated_layout.ts',

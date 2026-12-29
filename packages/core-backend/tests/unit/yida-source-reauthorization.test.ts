@@ -255,7 +255,7 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
   }
   function service(options: {
     bound: boolean; reauthorizer?: unknown; omit?: boolean; multiTarget?: boolean
-    liveGrant?: boolean; operatorId?: string; sourceChanged?: boolean
+    liveGrant?: boolean; operatorId?: string; sourceChanged?: boolean; closedReason?: string
   }) {
     const operatorId = options.operatorId ?? context.ownerId
     const statements: string[] = []
@@ -284,7 +284,7 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       if (sql.includes('FROM public.integration_yida_setting_operations')) {
         if (!options.bound || params[1] !== context.ownerId) return { rows: [], rowCount: 0 }
         return { rows: [{ sheet_id: 'sheet_bound', record_id: 'rec_bound', version: 1, current_version: 1, enabled: true,
-          view_id: null, source_digest: selectedSourceDigest({ [F.qty]: 1 }, null) }], rowCount: 1 }
+          closed_reason: options.closedReason ?? null, view_id: null, source_digest: selectedSourceDigest({ [F.qty]: 1 }, null) }], rowCount: 1 }
       }
       if (sql.includes('FROM public.integration_yida_target_settings')) return { rows: [], rowCount: 0 }
       if (sql.includes('FROM public.meta_records')) return { rows: [{ data: { [F.qty]: options.sourceChanged ? 2 : 1 } }], rowCount: 1 }
@@ -350,6 +350,14 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       const envelope = JSON.parse(Buffer.from(String(s.inserted[0].snapshot_encrypted).slice(4), 'base64').toString())
       expect(envelope).toMatchObject({ actorId: fixedOwnerId, ownerId: fixedOwnerId, selection: { ownerId: fixedOwnerId } })
     } finally { vi.unstubAllEnvs() }
+  })
+
+  it('blocks even a matching version marked enabled if a closed reason exists', async () => {
+    for (const closedReason of ['KEY_MISMATCH', 'unknown']) {
+      const s = service({ bound: true, multiTarget: true, closedReason, reauthorizer: Object.freeze({ authorized: true }) })
+      expect(await codeOf(s.approve())).toBe('YIDA_SEND_APPROVAL_CONFLICT')
+      expect(s.inserted).toEqual([])
+    }
   })
 
   it('finds the fixed owner’s changed source and existing reservation even for a different operator', async () => {

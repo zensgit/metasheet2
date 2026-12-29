@@ -335,7 +335,11 @@ const writableComponents = new Map<string, string>([
   ['TextField', 'text'], ['TextareaField', 'text'], ['NumberField', 'number'],
   ['SelectField', 'select'], ['RadioField', 'radio'], ['MultiSelectField', 'multiSelect'], ['CheckboxField', 'checkbox'],
 ])
-type VerifiedFormRead = { at: number; requiredIds: readonly string[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string>; settingsOnly: boolean; connectionId?: string }
+type VerifiedFormRead = {
+  at: number; requiredIds: readonly string[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string>
+  optionsByFieldId: ReadonlyMap<string, readonly string[]>
+  settingsOnly: boolean; connectionId?: string; connectionVersion?: number
+}
 type VerifiedConnection = { fingerprint: string; at: number; addCommandId?: string }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
   verifiedFormRead?: VerifiedFormRead; verifiedConnection?: VerifiedConnection; draining?: Promise<void> }
@@ -489,20 +493,20 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               if (resolved === null) fail('CONNECTION_REVOKED')
               if (resolved.connectionId !== input.connectionId) fail('UNAVAILABLE')
               if (resolved.appType !== input.form.appType) fail('APP_MISMATCH')
-              checkpoint(); return { commandId: anchored, material: resolved.material }
+              checkpoint(); return { commandId: anchored, material: resolved.material, version: resolved.version }
             }
             if (adding) {
               const first = await checked(() => requireInitializedSlot(trx, identity, anchored))
               // Only a new form relies on the first binding. A registered form authenticates its own.
               if (binding !== 'verified' && !await checked(() => readYidaCredentialGeneration(trx, identity, first, verifyBinding))) fail('CONFLICT')
-              checkpoint(); return { commandId: anchored, material: undefined }
+              checkpoint(); return { commandId: anchored, material: undefined, version: undefined }
             }
             // A plain candidate verifies a pair BEFORE it is sealed; once the slot holds an
             // initialization or an approved target, the pasted pair can no longer become generation 1.
             const results = await trx.query('SELECT slot FROM integration_yida_initializations WHERE slot=1')
             const targets = await trx.query('SELECT slot FROM integration_yida_approved_target WHERE slot=1')
             if (results.rows.length !== 0 || targets.rows.length !== 0) fail('CONFLICT')
-            checkpoint(); return { commandId: anchored, material: undefined }
+            checkpoint(); return { commandId: anchored, material: undefined, version: undefined }
           }))
           const commandId = authorized.commandId
           // The exchanged pair and the form read, from the request (candidate) or the saved connection (saved).
@@ -577,19 +581,21 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           }
           if (formTarget && formRead?.outcome === 'ok') {
             const controlsByFieldId = new Map<string, string>()
+            const optionsByFieldId = new Map<string, readonly string[]>()
             for (const field of formRead.fields) {
               const control = writableComponents.get(field.componentName)
               if (field.parentId === null && control !== undefined) controlsByFieldId.set(field.fieldId, control)
+              if (field.options) optionsByFieldId.set(field.fieldId, field.options)
             }
             mappableFieldCount = controlsByFieldId.size
             if (formFieldsEnabled()) {
               // Bind the controls to the material resolved for this form, including saved connections.
               state.verifiedFormRead = {
                 settingsOnly: adding,
-                ...(input.mode === 'saved' ? { connectionId: input.connectionId } : {}),
+                ...(input.mode === 'saved' ? { connectionId: input.connectionId, connectionVersion: authorized.version } : {}),
                 requiredIds: formRead.fields.filter(f => f.required && f.parentId === null).map(f => f.fieldId),
                 at: Date.now(), fingerprint: formReadFingerprint(operator, { commandId, material: credentials }, formTarget),
-                controlsByFieldId,
+                controlsByFieldId, optionsByFieldId,
               }
               // Only a newly tested candidate may be saved or replace a named connection.
               if (input.mode === 'candidate') state.verifiedConnection = { at: Date.now(),
@@ -652,7 +658,9 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
     },
     // Host-only check against an already captured initialization input. Nothing from the
     // browser claims that its fields were read, and sealing performs no additional probe.
-    hasVerifiedFormRead(operator: YidaConnectionTestActor, input: YidaInitializationInput, forSettings = false): boolean {
+    hasVerifiedFormRead(operator: YidaConnectionTestActor, input: YidaInitializationInput & {
+      connectionId?: string; connectionVersion?: number
+    }, forSettings = false): boolean {
       const verified = active?.verifiedFormRead
       if (!verified || terminal || active?.closed || (verified.settingsOnly && !forSettings)) return false
       try {
@@ -660,15 +668,27 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
           fieldMap?: Array<{ target?: unknown; type?: unknown }>
-          fieldCatalog?: Array<{ id?: unknown; control?: unknown; required?: unknown }>
+          fieldCatalog?: Array<{ id?: unknown; control?: unknown; required?: unknown; options?: unknown }>
         } }).config
         if (forSettings) {
+          // Replacing a named connection invalidates its read even when its bytes did not
+          // change. An add-connection probe precedes the insert and covers version one only.
+          if (verified.connectionId && (input.connectionId !== verified.connectionId
+            || input.connectionVersion !== verified.connectionVersion)) return false
+          if (verified.settingsOnly && input.connectionVersion !== undefined && input.connectionVersion !== 1) return false
           // A settings save needs the full current text/number catalogue, including unmapped components.
           // Absence of a required flag still needs an explicit review. A known required field cannot be dropped.
           const age = Date.now() - verified.at
-          if (readEnablement() !== 'true' || !formFieldsEnabled() || !savedEnabled() || age < 0 || age > 15 * 60 * 1000 || !Array.isArray(config?.fieldCatalog)) return false
+          if (readEnablement() !== 'true' || !formFieldsEnabled() || !savedEnabled() || age < 0
+            || age > YIDA_CONNECTION_TEST_SAVE_WINDOW_MS || !Array.isArray(config?.fieldCatalog)) return false
           for (const id of verified.requiredIds) {
             if (!config.fieldCatalog.some(field => field?.id === id && field.required === true)) return false
+          }
+          // A manual list is still needed for controls with no readable option list.
+          // Where the form did return one, a removed value must not reach a push.
+          for (const field of config.fieldCatalog) {
+            const options = typeof field.id === 'string' && verified.optionsByFieldId.get(field.id)
+            if (options && (!Array.isArray(field.options) || !field.options.every(value => options.includes(value)))) return false
           }
           for (const [key, control] of verified.controlsByFieldId) {
             if ((control === 'text' || control === 'number') && !config.fieldCatalog.some(field => field?.id === key)) return false
