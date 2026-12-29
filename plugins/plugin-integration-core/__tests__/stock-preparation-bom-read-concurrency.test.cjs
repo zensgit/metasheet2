@@ -308,10 +308,24 @@ const FIXTURES = [
     abort: 'read_failed',
   },
   {
-    name: 'broken cursor (armed full-batch check)',
+    name: 'unproven full detail page in the second branch',
+    tables: wideTree,
+    source: { truncateWhen: (input) => input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-R.2' },
+    abort: 'read_page_incomplete',
+  },
+  {
+    name: 'broken cursor on a full page (armed full-batch check)',
     tables: wideTree,
     input: { pageLimit: 2, requireCompleteBatch: true },
     source: { brokenCursorWhen: (input) => input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-R.2' },
+    abort: 'read_page_incomplete',
+    multiPage: true,
+  },
+  {
+    name: 'broken cursor on a short page (armed full-batch check)',
+    tables: wideTree,
+    input: { pageLimit: 2, requireCompleteBatch: true },
+    source: { shortPage: true, brokenCursorWhen: (input) => input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-R.2' },
     abort: 'read_cursor_broken',
     multiPage: true,
   },
@@ -571,14 +585,17 @@ function answer(tables, input, behaviour = {}) {
   const records = matches.slice(offset, offset + limit).map(clone)
   const consumed = offset + records.length
   const done = consumed >= matches.length
+  if (behaviour.truncateWhen?.(input)) {
+    return { records: records.slice(0, 2), done: true, nextCursor: null, metadata: { limit: 2 } }
+  }
   if (!done && behaviour.brokenCursorWhen && behaviour.brokenCursorWhen(input)) {
-    return { records, done: false, nextCursor: null, metadata: { source: 'data-source:sql-readonly', filtersApplied: true } }
+    return { records: behaviour.shortPage ? records.slice(0, 1) : records, done: false, nextCursor: null, metadata: { source: 'data-source:sql-readonly', filtersApplied: true } }
   }
   return {
     records,
     nextCursor: done ? null : String(consumed),
     done,
-    metadata: { source: 'data-source:sql-readonly', filtersApplied: !declaresUnfiltered, filterFields: Object.keys(input.filters).sort() },
+    metadata: { source: 'data-source:sql-readonly', hasMore: !done, filtersApplied: !declaresUnfiltered, filterFields: Object.keys(input.filters).sort() },
   }
 }
 
@@ -794,6 +811,39 @@ async function testByteIdenticalAtEveryConcurrencyAndSchedule() {
     assert.deepEqual(serialSource.calls, baselineSource.calls, `${fixture.name}: readConcurrency 1 issues the pre-R67 read sequence`)
   }
   console.log(`  (a)/(f) ${FIXTURES.length + SQL_FIXTURES.length} fixtures x ${CONCURRENCIES.length} concurrencies x 3 schedules = ${compared} byte-identical runs`)
+}
+
+async function testReadAheadKeepsSiblingsWithDistinctSpecifications() {
+  const tables = emptyTables()
+  addRoot(tables, 'P', '2')
+  addPart(tables, 'P')
+  addHead(tables, 'P', 'BOM-P')
+  for (const [id, spec] of [['A', 'M10'], ['B', 'M8']]) {
+    addPart(tables, id, { IdentityNo: 'STD', IdentityName: 'Bolt', Specification: spec })
+    addDetail(tables, 'BOM-P', id, '3')
+  }
+  addDetail(tables, 'BOM-P', 'B', '3') // Only this repeat should collapse.
+  addHead(tables, 'B', 'BOM-B')
+  addPart(tables, 'C')
+  addDetail(tables, 'BOM-B', 'C', '4')
+
+  const plan = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  const readPlan = { ...plan, part: { ...plan.part, specField: 'Specification' } }
+  const source = virtualSource(tables)
+  const result = await source.drive(expandPlmProjectBom({
+    projectNo: PROJECT, sourceAdapter: source.adapter, readPlan, readConcurrency: 4,
+  }))
+  assert.equal(result.rows.length, 4, 'distinct specifications keep both siblings and the descendant')
+  assert.ok(result.rows[1].spec === 'M10' && result.rows[2].spec === 'M8')
+  assert.equal(result.rows[3].totalQuantity, 24)
+  assert.equal(result.summary.duplicateSiblingsCollapsed, 1)
+  assert.equal(result.readPhase.queriesNotConsumed, 0)
+  const serial = await expandPlmProjectBom({ projectNo: PROJECT, sourceAdapter: instantSource(tables).adapter, readPlan })
+  assert.deepEqual(fingerprints(result, PROJECT), fingerprints(serial, PROJECT))
+  // A walk-only fix would still read the second head, but only after the first one answered.
+  const heads = source.calls.filter((call) => call.object === plan.bomHead.object && ['A', 'B'].includes(call.filters.part_id))
+  assert.equal(heads.length, 2)
+  assert.equal(heads[0].round, heads[1].round, 'both sibling heads are read ahead together')
 }
 
 // ── (b) wall time under per-read latency ────────────────────────────────────────────────────────
@@ -1344,6 +1394,7 @@ async function testADeclaredUnfilteredAnswerIsFilteredLocally() {
 async function main() {
   await testTheKnobIsClamped()
   await testByteIdenticalAtEveryConcurrencyAndSchedule()
+  await testReadAheadKeepsSiblingsWithDistinctSpecifications()
   await testConcurrencyFourHalvesTheWallTime()
   await testNoMoreThanConcurrencyReadsInFlight()
   await testAFailingSiblingReadAbortsTheSameWayAndWritesNothing()

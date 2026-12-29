@@ -1924,6 +1924,30 @@ async function moduleDeclaredSpecColumnNeverCollapsesTwoDifferentStandardParts()
   assert.equal(packed.collapsedRowCount, 2, 'R22 正控:合并条数含被吞掉的子树')
 }
 
+// 同一串 名称及规格 不代表另列的 规格 也相同。第二件带子件,被并掉就会少打两行。
+async function modulePackedNameKeepsDistinctSpecifications() {
+  const spec = physicalFieldId(STAGING, MAIN_OBJECT_ID, 'componentSpec')
+  const fallback = physicalFieldId(STAGING, MAIN_OBJECT_ID, 'ext_spec')
+  for (const native of [true, false]) {
+    const rows = declaredSpecColumnRows({ packNameAndSpec: '螺栓' })
+    rows[1].data[spec] = 'M8'
+    rows[2].data[spec] = native ? 'M10' : ''
+    rows[2].data[fallback] = native ? 'M8' : 'M10'
+    const recordsApi = makeStrictRecordsApi({
+      stagingProjectId: STAGING,
+      objectIdBySheetId: { [SANDBOX_SHEET]: MAIN_OBJECT_ID },
+      rowsBySheet: { [SANDBOX_SHEET]: rows },
+    })
+    const result = await exportStockPreparationPrepLines({
+      recordsApi, target: targetFor(SANDBOX_SHEET), projectNo: PROJECT_DECLARED_SPEC, permission: 'admin',
+    })
+    assert.equal(result.collapsedRowCount, 0)
+    assert.deepEqual(result.rows.map(row => [row[columnIndex('componentCode')], row[columnIndex('componentSpec')]]), [
+      ['J100-00', null], ['GB/T5783', 'M8'], ['GB/T5783', 'M10'], ['WASHER-9', '碳钢'],
+    ])
+  }
+}
+
 // ---------------------------------------------------------------------------
 // R23 — 树节点的身份是**行路径**,不是部件 id(终审 r1 blocker 1)。
 //
@@ -2438,6 +2462,7 @@ async function main() {
   await moduleDepthIsTheLastColumnAndNothingMoved()
   await moduleSameDrawingDifferentSpecIsNotCollapsed()
   await moduleDeclaredSpecColumnNeverCollapsesTwoDifferentStandardParts()
+  await modulePackedNameKeepsDistinctSpecifications()
 
   await moduleSharedSubassemblyPrintsUnderEveryParentRow()
   await moduleDedupeScopeIsTheParentRowNotTheParentPart()

@@ -51,6 +51,7 @@ import {
   StockPreparationProjectSyncCallError,
   clampErrorCode,
   clampToken,
+  incompletePageErrorCode,
   identityChangesOf,
   keptDuplicatesOf,
   plannedCountsOf,
@@ -346,9 +347,10 @@ export async function runStockPreparationLargeBomPull(
 
   const finalExpansionStatus = clampToken(job.status, STOCK_PREPARATION_LARGE_BOM_EXPANSION_STATUSES)
   if (finalExpansionStatus !== 'completed' || job.authoritative !== true) {
-    const errorType = Array.isArray(job.evidence?.errorTypes) ? job.evidence!.errorTypes![0] : undefined
+    const errorTypes = Array.isArray(job.evidence?.errorTypes) ? job.evidence.errorTypes : []
+    const errorType = errorTypes[0]
     return fail(new StockPreparationProjectSyncCallError(0, 'large-bom/expansion-jobs/:jobId/run', {
-      code: clampErrorCode(typeof errorType === 'string' ? errorType.toUpperCase() : undefined),
+      code: incompletePageErrorCode(errorTypes) ?? clampErrorCode(typeof errorType === 'string' ? errorType.toUpperCase() : undefined),
     }))
   }
   emit({ percent: largeBomExpansionPercent(job.progress, job.budgets), readAt: new Date().toISOString() })

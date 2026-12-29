@@ -144,6 +144,7 @@ function createAdapter(catalog, { honourFilters = true, unfilteredObjects = [] }
         done: true,
         metadata: {
           source: 'bridge:legacy-sql-readonly',
+          limit: input.limit,
           filtersApplied: applied,
           filterFields: Object.keys(input.filters || {}).sort(),
         },
@@ -863,6 +864,71 @@ async function folderSiblingDedupeKeepsTheOtherCandidate() {
   }
 }
 
+async function indexedSiblingsKeepTheirSpecificationsAndDecimalTotals() {
+  const catalog = nestedFolderCatalog()
+  const bolt = catalog.DN_PDM_PartLibraryInfo[1]
+  Object.assign(bolt, { IdentityName: 'Bolt M8', Specification: ' ' })
+  catalog.DN_PDM_PartLibraryInfo.push({ ...bolt, OBJ_ID: 'D', Specification: 'M10' })
+  const [child, leaf] = catalog.DN_PDM_BomDetailsInfo
+  child.Bom_ExAttr1 = '0.10'
+  leaf.Bom_ExAttr1 = 3
+  // B is discovered before Z. Missing its edge in the index would emit it again as a root.
+  catalog.DN_PDM_BomDetailsInfo.unshift({ ...child, part_id: 'D' })
+  catalog.DN_PDM_BomDetailsInfo.push({ ...child, Bom_ExAttr1: 0.1 }, { ...child, Bom_ExAttr1: null })
+  const readPlan = subtreePlan({ part: { ...PLM_STOCK_PREPARATION_BOM_READ_PLAN.part, specField: 'Specification' } })
+  for (const readConcurrency of [1, 4]) {
+    const { result } = await expand(catalog, { readPlan, readConcurrency })
+    assert.deepEqual(result.errors, [])
+    assert.deepEqual(result.rowErrors.map(({ type }) => type), ['invalid_quantity'])
+    assert.equal(result.summary.duplicateSiblingsCollapsed, 1)
+    assert.equal(result.summary.subtree.rootsExpanded, 1)
+    assert.deepEqual(result.rows.map(row => [row.componentSourceId, row.spec, row.totalQuantity]), [
+      ['Z', undefined, 1], ['D', 'M10', 0.1], ['B', 'M8', 0.1], ['C', undefined, 0.3],
+    ])
+  }
+
+  const { input, preview, confirm, records } = folderPull(catalog)
+  input.action.source.readPlan = readPlan
+  await confirm(await preview(input), { acceptManualConfirmHold: true })
+  const { exportStockPreparationPrepLines } = require('../lib/stock-preparation-prep-line-export.cjs')
+  const printed = await exportStockPreparationPrepLines({
+    recordsApi: records.recordsApi, target: input.action.target, projectNo: PROJECT_NO, permission: 'admin',
+  })
+  assert.equal(printed.collapsedRowCount, 0)
+  assert.deepEqual(printed.rows.map(row => row[printed.headers.indexOf('总数量')]).sort((a, b) => a - b), [0.1, 0.1, 0.3, 1])
+}
+
+async function onlyCompleteFolderAnswersAreKept() {
+  for (const readConcurrency of [1, 4]) {
+    const { input, preview, confirm, records } = folderPull(nestedFolderCatalog())
+    input.action.readConcurrency = readConcurrency
+    const read = input.sourceAdapter.read
+    let proven = true
+    let reads = 0
+    input.sourceAdapter.read = async request => {
+      const page = await read(request)
+      // C is read ahead while indexing B, then reused on the real Z -> B -> C path.
+      if (request.filters.OBJ_ID === 'C') {
+        reads += 1
+        page.metadata.limit = 1
+        if (proven) page.metadata.hasMore = false
+      }
+      return page
+    }
+    const ready = await preview(input)
+    assert.equal(ready.status, 'ready')
+    assert.equal(reads, 1)
+    proven = false
+    await assert.rejects(confirm(ready), { code: 'STOCK_PREP_READ_PAGE_INCOMPLETE', details: { partial: false } })
+    const failed = await preview(input)
+    assert.deepEqual(failed.evidence.expansion.errorTypes, ['read_page_incomplete'])
+    assert.equal(failed.canApply, false)
+    assert.equal(failed.dryRunToken, null)
+    assert.equal(reads, 3)
+    assert.equal(records.writes().length, 0)
+  }
+}
+
 async function folderHeadsWithoutPartsAreSkipped() {
   const unknown = nestedFolderCatalog()
   unknown.DN_PDM_BomHeadInfo.unshift({ bom_id: 'NO-PART', path_id: 'NODE-ROOT', bom_able: true })
@@ -1571,6 +1637,8 @@ async function main() {
   await skippedFolderRootsRequireAnEmittedRow()
   await missingCandidateKeepsFirstParentPath()
   await folderSiblingDedupeKeepsTheOtherCandidate()
+  await indexedSiblingsKeepTheirSpecificationsAndDecimalTotals()
+  await onlyCompleteFolderAnswersAreKept()
   await folderHeadsWithoutPartsAreSkipped()
   await shuffledFolderRootsKeepEverySharedPath()
   await folderCandidatesCannotHideACycle()

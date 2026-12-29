@@ -65,6 +65,8 @@ function createAdapter(data) {
         done: offset + records.length >= matches.length,
         metadata: {
           source: 'bridge:legacy-sql-readonly',
+          limit,
+          hasMore: offset + records.length < matches.length,
           filtersApplied: true,
           filterFields: Object.keys(input.filters || {}).sort(),
         },
@@ -88,6 +90,54 @@ function baseData(overrides = {}) {
     DN_PDM_BomDetailsInfo: [{ bom_pid: 'BOM-A', part_id: 'PART-B', Bom_ExAttr1: '3', sort_id: 1 }],
     ...overrides,
   }
+}
+
+async function testFullPageNeedsContinuationOrProof() {
+  const data = baseData()
+  const adapter = createAdapter(data).adapter
+  const detail = data.DN_PDM_BomDetailsInfo[0]
+  async function expand(page, options = {}) {
+    return expandPlmProjectBom({
+      projectNo: 'P-001',
+      sourceAdapter: {
+        async read(input) {
+          if (input.object !== 'DN_PDM_BomDetailsInfo') return adapter.read(input)
+          return page(input)
+        },
+      },
+      ...options,
+    })
+  }
+  // A source can lower the bound. Count the entire answer before local filtering.
+  const full = {
+    records: [detail, { ...detail, bom_pid: 'OTHER' }],
+    metadata: { source: 'data-source:sql-readonly', limit: 2, filtersApplied: false },
+  }
+  for (const fields of [
+    {}, { done: true }, { done: false }, { nextCursor: '  ' },
+    { done: true, metadata: { ...full.metadata, hasMore: 'false' } },
+    { done: true, metadata: { ...full.metadata, hasMore: true } },
+    { done: true, metadata: { ...full.metadata, limit: 1, hasMore: false } },
+  ]) {
+    const result = await expand(() => ({ ...full, ...fields }))
+    assert.equal(result.status, 'failed')
+    assert.deepEqual(result.errors, [{ type: 'read_page_incomplete', object: 'DN_PDM_BomDetailsInfo', page: 0 }])
+    assert.equal(summarizeBomExpansionForEvidence(result).largeBom, false)
+  }
+  const noEcho = await expand(() => ({ records: [detail, detail], done: true }), { pageLimit: 2 })
+  assert.equal(noEcho.errors[0]?.type, 'read_page_incomplete')
+  const repeated = await expand(() => ({ ...full, nextCursor: '2', done: false }))
+  assert.deepEqual(repeated.errors, [{ type: 'read_page_incomplete', object: 'DN_PDM_BomDetailsInfo', page: 1 }])
+  // A short page can still claim more. Repeating its cursor must not turn the read into a complete one.
+  const looping = await expand(() => ({ ...full, records: [detail], nextCursor: 'more', done: false }))
+  assert.notEqual(looping.status, 'expanded')
+  assert.equal(looping.errors.length, 1)
+  assert.equal(looping.errors[0].type, 'read_page_limit_exceeded')
+  const paged = await expand(({ cursor }) => cursor
+    ? { records: [], done: true, metadata: { limit: 2 } }
+    : { ...full, nextCursor: '2', done: false })
+  assert.equal(paged.status, 'expanded')
+  assert.equal(paged.rows.length, 2)
 }
 
 async function testSuccessfulExpansion() {
@@ -1790,6 +1840,66 @@ async function testSameDrawingDifferentStandardPartsSurvive() {
   assert.equal('duplicateSiblingsCollapsed' in result.summary, false)
 }
 
+async function testSiblingDedupeUsesTheEmittedSpecOnlyWhenDeclared() {
+  const data = baseData()
+  const part = data.DN_PDM_PartLibraryInfo[1]
+  part.IdentityName = 'Bolt M8'
+  const details = data.DN_PDM_BomDetailsInfo
+  details.push({ ...details[0] })
+  const expand = (readPlan) => expandPlmProjectBom({
+    sourceAdapter: createAdapter(data).adapter, projectNo: 'P-001', readPlan,
+  })
+  const legacy = await expand()
+  assert.equal(legacy.summary.duplicateSiblingsCollapsed, 1)
+  const bytes = JSON.stringify(legacy)
+
+  const plan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  plan.part.specField = 'Specification'
+  part.Specification = 'M8'
+  assert.ok(JSON.stringify(await expand(plan)) === bytes, 'a true repeat keeps the same rows and summary')
+
+  const other = { ...part, OBJ_ID: 'PART-D', Specification: ' ' }
+  data.DN_PDM_PartLibraryInfo.push(other)
+  details[1].part_id = other.OBJ_ID
+  assert.ok(JSON.stringify(await expand(plan)) === bytes, 'a blank column falls back to the same name-derived spec')
+  other.Specification = 'M10'
+  const distinct = await expand(plan)
+  assert.equal(distinct.rows.length, 3, 'a declared spec overrides the name suffix for deduplication too')
+  assert.ok(distinct.rows[1].spec === 'M8' && distinct.rows[2].spec === 'M10')
+  assert.equal('duplicateSiblingsCollapsed' in distinct.summary, false)
+
+  // Without a spec column the old key trims the whole name, even if splitting first would differ.
+  other.IdentityName = ' Bolt M8'
+  assert.ok(JSON.stringify(await expand()) === bytes, 'undeclared columns leave the old result byte-identical')
+}
+
+// A changing source can answer two lookups of the same part differently. Keep both observations
+// under the original idempotency key so the planner holds the conflict for review.
+async function testChangedSpecOnTheSamePartIsHeld() {
+  const plan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  plan.part.specField = 'Specification'
+  const data = baseData()
+  data.DN_PDM_BomDetailsInfo.push({ ...data.DN_PDM_BomDetailsInfo[0] })
+  const { adapter } = createAdapter(data)
+  const specs = ['M8', 'M10']
+  const sourceAdapter = {
+    async read(input) {
+      const result = await adapter.read(input)
+      if (input.object === plan.part.object && input.filters.OBJ_ID === 'PART-B') {
+        result.records[0].Specification = specs.shift()
+      }
+      return result
+    },
+  }
+  const expansion = await expandPlmProjectBom({ sourceAdapter, projectNo: 'P-001', readPlan: plan })
+  assert.equal(expansion.rows.length, 3)
+  assert.ok(expansion.rows[1].idempotencyKey === expansion.rows[2].idempotencyKey)
+  const conflicts = planStockPreparationConflicts({ expandedRows: expansion.rows, existingRows: [] })
+  assert.equal(conflicts.counts.add, 1, 'only the root can be added')
+  assert.equal(conflicts.counts.manual_confirm, 1)
+  assert.ok(conflicts.decisions.some((decision) => decision.conflictSummary?.type === 'duplicate_expanded_key'))
+}
+
 // ③ 同父同键但用量不同的两条明细:不合并,仍然两行 —— 这是对老系统的有意偏离,理由写在
 //    siblingDedupeKey 的注释里:合并会把 duplicate_expanded_key 的 fail-closed 挂起消掉。
 async function testSiblingsThatDisagreeOnQuantityAreNotCollapsed() {
@@ -2220,6 +2330,7 @@ async function main() {
   await testSpecAndCreateTimeAreDeclaredNotGuessed()
   await testDeclaredNativeSpecColumnReachesTheMainTableRow()
   await testSuccessfulExpansion()
+  await testFullPageNeedsContinuationOrProof()
   await testReadFailureDiagnosticsAreValuesFree()
   await testNoHit()
   await testSourceRowsResolveCaseVariantFieldKeys()
@@ -2229,6 +2340,8 @@ async function main() {
   await testScaleLimitsRemainDiagnosableAndValuesFree()
   await testTwoActiveBomHeadsCollapseOneChild()
   await testSameDrawingDifferentStandardPartsSurvive()
+  await testChangedSpecOnTheSamePartIsHeld()
+  await testSiblingDedupeUsesTheEmittedSpecOnlyWhenDeclared()
   await testSiblingsThatDisagreeOnQuantityAreNotCollapsed()
   await testRootSelectionKeepsHighestMainDrawingAndSheetMetal()
   await testRootSelectionDropsDashDescendantsWhenNoMainDrawing()

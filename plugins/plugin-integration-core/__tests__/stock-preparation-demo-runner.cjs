@@ -340,7 +340,7 @@ function createAdapter(state) {
         records,
         nextCursor: consumed < matches.length ? String(consumed) : null,
         done: consumed >= matches.length,
-        metadata: { source: 'data-source:sql-readonly', filtersApplied: true, filterFields: Object.keys(input.filters).sort() },
+        metadata: { source: 'data-source:sql-readonly', hasMore: consumed < matches.length, filtersApplied: true, filterFields: Object.keys(input.filters).sort() },
       }
     },
   }

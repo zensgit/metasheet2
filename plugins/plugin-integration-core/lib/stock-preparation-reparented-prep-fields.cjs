@@ -72,11 +72,15 @@ function hasCanonicalPosition(row, path) {
     && row.idempotencyKey === keyForPath(row.projectNo, path)
 }
 
+function componentKey(row) {
+  return JSON.stringify([row.projectNo, row.componentSourceId])
+}
+
 function byComponent(rows) {
   const groups = new Map()
   for (const row of rows) {
     if (isBlank(row.projectNo) || isBlank(row.componentSourceId)) continue
-    const key = JSON.stringify([row.projectNo, row.componentSourceId])
+    const key = componentKey(row)
     const group = groups.get(key) || []
     group.push({ row, path: pathOf(row) })
     groups.set(key, group)
@@ -88,6 +92,41 @@ function isNestedPosition(oldPath, newPath) {
   if (!oldPath || !newPath || newPath.length <= oldPath.length) return false
   const offset = newPath.length - oldPath.length
   return oldPath.every((token, index) => token === newPath[offset + index])
+}
+
+// Keep only the positions, never the entries, during the sheet scan. As in the
+// planner's retirement sweep, only an explicit false means already inactive.
+function preparedPositionIndex() {
+  const prepared = new Map()
+  return {
+    observe(row) {
+      if (row.active === false || isBlank(row.projectNo) || isBlank(row.componentSourceId)
+        || !PREP_FIELD_IDS.some(field => !isBlank(row[field]))) return
+      const key = componentKey(row)
+      const group = prepared.get(key) || []
+      group.push({ key: row.idempotencyKey, path: pathOf(row) })
+      prepared.set(key, group)
+    },
+    // A descendant can keep its immediate parent while the whole path moves.
+    // A rename prevents a carry, but retiring the filled row would still lose its entries.
+    hasMove(expandedRows, inactiveKeys) {
+      if (!prepared.size) return false
+      return expandedRows.some(row => {
+        const sources = prepared.get(componentKey(row))
+        if (!sources) return false
+        const path = pathOf(row)
+        return sources.some(source => inactiveKeys.has(source.key) && isNestedPosition(source.path, path))
+      })
+    },
+  }
+}
+
+function hasReparentedPrepFields(existingRows, expandedRows, inactiveKeys) {
+  const prepared = preparedPositionIndex()
+  for (const row of existingRows) {
+    if (inactiveKeys.has(row.idempotencyKey)) prepared.observe(row)
+  }
+  return prepared.hasMove(expandedRows, inactiveKeys)
 }
 
 function sameQuantity(oldRow, newRow, oldParent, newParent) {
@@ -103,15 +142,16 @@ function sameQuantity(oldRow, newRow, oldParent, newParent) {
     && quantityProduct(newParent.totalQuantity, newRow.rawQuantity) === newRow.totalQuantity
 }
 
-function sameBomContent(oldRow, newRow, oldParent, newParent) {
+function sameBomContent(oldRow, newRow, oldParent, newParent, nameUnchanged) {
   return !isBlank(oldRow.componentCode) && oldRow.componentCode === newRow.componentCode
+    && nameUnchanged(oldRow, newRow)
     && !isBlank(oldRow.sourceVersion) && oldRow.sourceVersion === newRow.sourceVersion
     && ((isBlank(oldRow.material) && isBlank(newRow.material)) || oldRow.material === newRow.material)
     && sameQuantity(oldRow, newRow, oldParent, newParent)
 }
 
 // A changed ancestor also invalidates a descendant's match.
-function unchangedBomPath({ source, target, existingByKey, expandedByKey }) {
+function unchangedBomPath({ source, target, existingByKey, expandedByKey, nameUnchanged }) {
   const prefixLength = target.path.length - source.path.length
   let oldParent, newParent
   for (let depth = 1; depth <= source.path.length; depth += 1) {
@@ -121,7 +161,7 @@ function unchangedBomPath({ source, target, existingByKey, expandedByKey }) {
     const next = expandedByKey.get(keyForPath(target.row.projectNo, newPath))
     if (previous?.length !== 1 || next?.length !== 1
       || !hasCanonicalPosition(previous[0], oldPath) || !hasCanonicalPosition(next[0], newPath)
-      || !sameBomContent(previous[0], next[0], oldParent, newParent)) return false
+      || !sameBomContent(previous[0], next[0], oldParent, newParent, nameUnchanged)) return false
     oldParent = previous[0]
     newParent = next[0]
   }
@@ -160,7 +200,7 @@ function protectRemovedBranches({ oldChildren, expandedByKey, protectedKeys }) {
 }
 
 // Compare the whole subtree before carrying fields on an assembly.
-function compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByKey }) {
+function compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByKey, nameUnchanged }) {
   const newChildren = childrenByParent(expandedRows)
   const compared = new Map()
 
@@ -189,7 +229,7 @@ function compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByK
         continue
       }
       const descendantsMatch = unchanged(child, { row: next[0], path })
-      if (!sameBomContent(child.row, next[0], source.row, target.row) || !descendantsMatch) ok = false
+      if (!sameBomContent(child.row, next[0], source.row, target.row, nameUnchanged) || !descendantsMatch) ok = false
     }
     const same = ok && matched === children.length
     compared.set(cacheKey, same)
@@ -201,7 +241,7 @@ function compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByK
 
 // Only a disappearing live position whose entire path moves under a new ancestor can donate.
 // Uniqueness is measured before duplicate resolution, in both directions.
-function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, expandedByKey, resolvedByKey, canCarryFrom }) {
+function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, expandedByKey, resolvedByKey, canCarryFrom, nameUnchanged }) {
   const oldByComponent = byComponent(existingRows.filter((row) => row.active === true))
   const newByComponent = byComponent(expandedRows)
   const sources = new Map()
@@ -210,7 +250,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
   const protectedKeys = new Set()
   const oldChildren = childrenByParent(existingRows)
   const protectRemoved = protectRemovedBranches({ oldChildren, expandedByKey, protectedKeys })
-  const unchangedSubtree = compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByKey })
+  const unchangedSubtree = compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByKey, nameUnchanged })
   const reparentedGroups = []
 
   for (const [identity, incoming] of newByComponent) {
@@ -243,7 +283,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
       || oldRoot?.length !== 1 || expandedByKey.has(oldRootKey)
       || resolvedByKey.get(newKey)?.length !== 1 || !canCarryFrom(source.row)
       || protectedKeys.has(oldKey)
-      || !unchangedBomPath({ source, target, existingByKey, expandedByKey })
+      || !unchangedBomPath({ source, target, existingByKey, expandedByKey, nameUnchanged })
       || !unchangedSubtree(source, target)
       || Object.entries(prepValues(source.row)).some(([field, value]) => !validPrepValue(field, value))
       || occupied) {
@@ -262,4 +302,4 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
   return { sources, successors, holds, protectedKeys }
 }
 
-module.exports = { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues, planReparentedPrepFields }
+module.exports = { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues, preparedPositionIndex, hasReparentedPrepFields, planReparentedPrepFields }

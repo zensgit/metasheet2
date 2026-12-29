@@ -61,6 +61,8 @@ import { readPrivatePage } from './privateRead'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import {
   clampErrorCode,
+  isIncompletePageRefusal,
+  STOCK_PREP_READ_PAGE_INCOMPLETE_CODE,
   type StockPreparationProjectSyncHooks,
   type StockPreparationProjectSyncReport,
   type StockPreparationWriteAnswer,
@@ -98,6 +100,7 @@ export const STOCK_PREP_PROJECT_TARGET_ERROR_CODES: readonly string[] = Object.f
   'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND',
   'STOCK_PREPARATION_PLM_PROJECT_EMPTY',
   'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE',
+  STOCK_PREP_READ_PAGE_INCOMPLETE_CODE,
   'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED',
   'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED',
   'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW',
@@ -717,10 +720,12 @@ async function readEnvelope<T>(
   const status = typeof response?.status === 'number' ? response.status : 0
   const envelope = isRecord(payload) ? (payload as unknown as IntegrationApiEnvelope<unknown>) : null
   if (!response?.ok || envelope?.ok === false) {
+    const code = clampErrorCode(envelope?.error?.code)
+    const details = envelope?.error?.details
     throw new StockPreparationProjectTargetCallError(status, route, {
-      code: clampErrorCode(envelope?.error?.code),
-      field: refusalFieldOf(envelope?.error?.details),
-      failing: refusalFailingOf(envelope?.error?.details),
+      code: status === 409 && isRecord(details) && isIncompletePageRefusal(code, details.reason) ? STOCK_PREP_READ_PAGE_INCOMPLETE_CODE : code,
+      field: refusalFieldOf(details),
+      failing: refusalFailingOf(details),
     })
   }
   const clamped = envelope && envelope.ok === true ? clamp(envelope.data) : null

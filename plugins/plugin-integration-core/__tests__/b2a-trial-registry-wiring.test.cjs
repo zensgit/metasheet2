@@ -213,7 +213,7 @@ function createRecordingSourceAdapter(data = sourceData(), options = {}) {
         const rows = Array.isArray(data[input.object]) ? data[input.object] : []
         const matches = rows.filter((row) =>
           Object.entries(input.filters || {}).every(([field, expected]) => row[field] === expected))
-        return { records: matches.map(clone), nextCursor: null, done: true }
+        return { records: matches.map(clone), nextCursor: null, done: true, metadata: { limit: input.limit } }
       },
     },
   }
@@ -1377,15 +1377,21 @@ async function E3_02_brokenCursorRefusesAndNoPlanIsProduced() {
   }, records, 'E3-02 broken cursor')
   assert.equal(res.body.error.details.fullBatch, false, 'the refusal states the property it failed')
 
-  // DORMANT: byte-identically the old behaviour, truncation included. The guard is armed-only, and
-  // this leg is what proves it rather than asserting it.
+  // A short page without a cursor still has the armed-only broken-cursor check.
   const dormantSource = createRecordingSourceAdapter(sourceData(), { onRead: brokenCursor })
   const dormant = await routeDryRun(mount({ source: dormantSource }).routes)
   assert.equal(dormant.statusCode, 200, 'a dormant deployment keeps the loop it had')
   assert.equal(dormant.body.data.evidence.expansion.errorTypes.includes('read_cursor_broken'), false)
 
-  // AND THE ORDINARY TERMINATION IS UNTOUCHED WHEN ARMED: `done: true` with no cursor is a complete
-  // batch, and `done` absent is the common fixture shape. Neither may be read as a broken cursor.
+  const fullPage = await routeDryRun(mount({
+    registrations: [registration()], records, action: { pageLimit: 1 },
+    source: createRecordingSourceAdapter(),
+  }).routes)
+  assertIncompleteBatchRefusal(fullPage, {
+    code: C6_FULL_BATCH_INCOMPLETE, reason: 'source_read_page_incomplete', causeClass: 'read_page_incomplete',
+  }, records, 'E3-02 unproven full page')
+
+  // A short page with no done flag still terminates normally.
   const ordinary = await routeDryRun(mount({
     registrations: [registration()],
     source: createRecordingSourceAdapter(sourceData(), {

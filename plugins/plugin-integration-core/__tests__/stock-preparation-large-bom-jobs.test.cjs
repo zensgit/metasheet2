@@ -931,6 +931,28 @@ async function testBackgroundWorkerScalesPastTheInteractiveScaleBudget() {
   assertValuesFree(publicJob)
 }
 
+async function testBackgroundWorkerRefusesAnUnprovenFullPage() {
+  const source = createSourceAdapter(plmData())
+  const read = source.adapter.read
+  source.adapter.read = async (input) => {
+    const page = await read(input)
+    if (input.object === 'DN_PDM_BomDetailsInfo') page.metadata.limit = 1
+    return page
+  }
+  const failed = await runBackgroundJobUnderActionCaps({
+    action: { actionId: 'plm.stock-preparation.pull-bom.v1', source: { kind: 'data-source:sql-readonly' } },
+    jobId: 'job-full-page',
+    source,
+  })
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.authoritative, false)
+  assert.equal(failed.artifact, undefined)
+  const job = publicBackgroundExpansionJob(failed)
+  assert.deepEqual(job.evidence.errorTypes, ['read_page_incomplete'])
+  assert.deepEqual(job.evidence.scaleErrorTypes, [])
+  assertValuesFree(job)
+}
+
 async function testBackgroundWorkerFailsNonAuthoritativeOnScaleBudget() {
   const source = createSourceAdapter(plmData())
   // Explicit background cap of 1 — the ONLY way to fail on rows now.
@@ -3103,6 +3125,7 @@ async function main() {
   testBackgroundCapConfigBlockParsing()
   await testBackgroundWorkerScalesPastTheInteractiveScaleBudget()
   await testBackgroundWorkerHonoursTheActionsRootSelectionRules()
+  await testBackgroundWorkerRefusesAnUnprovenFullPage()
   await testBackgroundWorkerFailsNonAuthoritativeOnScaleBudget()
   await testBackgroundBudgetsAreRecordedBeforeTheSourceRead()
   await testBackgroundWorkerStoresFailedJobWhenErrorTokenIsUnsafe()

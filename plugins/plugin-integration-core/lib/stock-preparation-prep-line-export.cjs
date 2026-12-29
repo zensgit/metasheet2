@@ -626,12 +626,15 @@ function nameAndSpecDisplayKey(row) {
 function displayDedupeKey(row) {
   const nameAndSpec = nameAndSpecDisplayKey(row)
   if (!nameAndSpec.provable) return null
+  // 名称及规格 全串相同,独立的 规格 列仍可能不同。按打印列取值,和展开层一样保留非空规格原文。
+  const spec = columnSourceValue(row, COMPONENT_SPEC_ORDER_COLUMN)
   return JSON.stringify([
     orderText(columnSourceValue(row, PARENT_CODE_ORDER_COLUMN)),
     orderText(columnSourceValue(row, COMPONENT_CODE_ORDER_COLUMN)),
     nameAndSpec.text,
     orderText(row.material),
     orderText(row.rawQuantity),
+    isBlankCell(spec) ? null : String(spec),
   ])
 }
 

@@ -532,7 +532,7 @@ function Invoke-BridgeRequest {
       body = [ordered]@{
         ok = $true
         service = 'metasheet-legacy-sql-readonly-bridge'
-        version = '0.1.0'
+        version = '0.2.0'
         bindHost = $Config.listen.host
         databaseReachable = $databaseReachable
         databaseError = $databaseError
@@ -592,20 +592,23 @@ function Invoke-BridgeRequest {
       $filters = $body.filters
     }
     try {
-      $querySpec = New-ObjectQuerySql -ObjectConfig $objectConfig -Limit $limit -Filters $filters
+      # Probe one extra row so a full final page can be distinguished from a capped read.
+      $querySpec = New-ObjectQuerySql -ObjectConfig $objectConfig -Limit ($limit + 1) -Filters $filters
     } catch {
       return [ordered]@{ status = 400; body = [ordered]@{ error = [ordered]@{ code = 'INVALID_FILTERS'; message = 'Filters must be allowlisted primitive equality filters.' } } }
     }
-    $rows = Invoke-BridgeSqlQuery -Config $Config -Sql $querySpec.Sql -Parameters $querySpec.Parameters
+    $rows = @(Invoke-BridgeSqlQuery -Config $Config -Sql $querySpec.Sql -Parameters $querySpec.Parameters)
+    $hasMore = $rows.Count -gt $limit
     return [ordered]@{
       status = 200
       body = [ordered]@{
         object = $objectId
-        records = @($rows)
+        records = @($rows | Select-Object -First $limit)
         limit = $limit
         filtersApplied = $null -ne $filters -and @($filters.PSObject.Properties).Count -gt 0
         nextCursor = $null
-        done = $true
+        hasMore = $hasMore
+        done = -not $hasMore
       }
     }
   }
