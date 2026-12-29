@@ -324,6 +324,33 @@ const overviewRows = (h) => h.rows.filter((row) => row.sheetId === overviewSheet
 const logical = (row, key) => row.data[phys(OVERVIEW_OBJECT, key)]
 const hostWrites = (h) => h.provisioning.calls.filter((c) => ['ensureObject', 'ensureView', 'ensureMissingObjectFields', 'patchObjectFieldProperty', 'grantSheetRoleWrite', 'grantOverviewRoleRead'].includes(c[0]))
 
+async function seedProjectWithPendingDecision(h) {
+  const { OBJECT_ID, STATUSES } = require(path.join(LIB, 'stock-preparation-confirmation-decisions.cjs'))
+  projectSheet.seedObject(h.provisioning, STAGING, OBJECT_ID, ['status'])
+  assert.equal((await createTarget(h)).statusCode, 201)
+  seedProjectRows(h, PROJECT, { total: 1, active: 1 })
+  const sheetId = h.provisioning.sheetIdOf(STAGING, OBJECT_ID)
+  for (const [id, projectNo, status] of [
+    ['pending', PROJECT, STATUSES.PENDING],
+    ['confirmed', PROJECT, STATUSES.CONFIRMED],
+    ['other', PROJECT_B, STATUSES.PENDING],
+  ]) {
+    h.rows.push({ id, sheetId, data: { [phys(OBJECT_ID, 'projectNo')]: projectNo, [phys(OBJECT_ID, 'status')]: status } })
+  }
+  return sheetId
+}
+
+async function assertPendingMatchesDirectory(h) {
+  const res = await directory(h)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.data.ledgerReady, true)
+  const project = res.body.data.projects.find((item) => item.projectNo === PROJECT)
+  assert.equal(project.pendingDecisionCount, 1)
+  const row = overviewRows(h).find((item) => logical(item, 'projectNo') === PROJECT)
+  assert.equal(logical(row, 'pendingDecisionCount'), project.pendingDecisionCount)
+  assert.equal(logical(row, 'postureKey'), 'pending_decision')
+}
+
 function registryRow(h, projectNo = PROJECT) {
   return h.registryRows().find((row) => row.project_no === projectNo)
 }
@@ -864,6 +891,46 @@ test('O-10 the projection end to end: one row per registry row, deep link, postu
   } finally { h.restore() }
 })
 
+test('O-10b a full refresh counts pending decisions like the directory and blocks ready', async () => {
+  const h = mount()
+  try {
+    await seedProjectWithPendingDecision(h)
+    const res = await refresh(h)
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.data.fresh, true)
+    await assertPendingMatchesDirectory(h)
+    assert.equal(res.body.data.ledgerReady, true)
+  } finally { h.restore() }
+})
+
+test('O-10c ledger errors keep the previous count and stay values-free on a refresh and an event', async () => {
+  const logger = capturingLogger()
+  const h = mount({ logger })
+  try {
+    const ledgerId = await seedProjectWithPendingDecision(h)
+    assert.equal((await refresh(h)).statusCode, 200)
+    const query = h.records.queryRecords
+    passCooldown()
+    const marker = 'synthetic ledger failure'
+    for (const error of [
+      new TypeError(marker),
+      Object.assign(new Error(marker), { status: 503, code: 'SYNTHETIC_LEDGER_ERROR' }),
+    ]) {
+      h.records.queryRecords = async (input) => {
+        if (input.sheetId === ledgerId) throw error
+        return query(input)
+      }
+      const res = await refresh(h)
+      assert.equal(res.statusCode, 500)
+      assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_ROUTE_FAILED')
+      assert.equal((await patchFields(h, FLOOR, { note: NOTE })).statusCode, 200)
+      assert.deepEqual(logger.warnings.at(-1).meta, { code: 'UNKNOWN' })
+      assert.ok(!JSON.stringify([res.body, logger.warnings]).includes(marker))
+      assert.equal(logical(overviewRows(h)[0], 'pendingDecisionCount'), 1)
+    }
+  } finally { h.restore() }
+})
+
 // ── O-11 ───────────────────────────────────────────────────────────────────────────────────────────
 test('O-11 last_pull_*: a dry-run stamps previewed, a typed failure stamps refused + code, a stamp failure never fails the pull, switch off stamps nothing; (R10) a code without code shape is UNKNOWN + one values-free warn', async () => {
   const logger = capturingLogger()
@@ -1169,6 +1236,15 @@ test('O-15c (R5) the confirmation confirm updates its project\'s row (pending co
     if (previous === undefined) delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = previous
   }
+})
+
+test('O-15d a project field change picks up pending decisions without a full refresh', async () => {
+  const h = mount()
+  try {
+    await seedProjectWithPendingDecision(h)
+    assert.equal((await patchFields(h, FLOOR, { note: NOTE })).statusCode, 200)
+    await assertPendingMatchesDirectory(h)
+  } finally { h.restore() }
 })
 
 // ── O-16 ───────────────────────────────────────────────────────────────────────────────────────────
