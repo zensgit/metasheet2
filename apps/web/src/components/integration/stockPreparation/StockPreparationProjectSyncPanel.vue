@@ -24,7 +24,7 @@
           :disabled="busy || Boolean(targetPrompt)"
           :placeholder="bi('例如 P2026-001', 'e.g. P2026-001')"
           :aria-label="bi('要同步的项目号', 'The project number to sync')"
-          @keyup.enter="onRun"
+          @keyup.enter="onRun()"
         />
       </label>
       <!-- G1 每屏一个主操作位: when the workspace's 「下一步」 bar is on screen it owns the one
@@ -38,7 +38,7 @@
         data-testid="stock-prep-project-sync-run"
         :data-primary-cta="runEmphasis === 'primary' ? 'stock-prep-project-sync-run' : undefined"
         :disabled="!canSubmit"
-        @click="onRun"
+        @click="onRun()"
       >
         {{ targetPrompt ? bi('等待确认', 'Awaiting confirmation') : checkingSource ? bi('正在查询 PLM…', 'Checking PLM…') : busy ? bi(...runningLabel) : bi(...runLabel) }}
       </button>
@@ -1353,6 +1353,7 @@ const targetNoticeText = computed<StockPrepPlainEntry>(() => {
   if (!notice) return { zh: '', en: '' }
   if (notice.kind === 'cancelled') return targetPlain(`cancelled_${notice.stage}`)
   if (notice.kind === 'shared_recreation_unavailable') return targetPlain('shared_recreation_unavailable')
+  if (notice.kind === 'restored_target_unverified') return targetPlain('restored_target_unverified')
   if (notice.kind === 'contact_puller') return targetPlain('contact_puller_create')
   if (notice.kind === 'archived') {
     const status = targetPlain('status_archived')
@@ -1729,7 +1730,9 @@ async function onRestoreAndRepull(): Promise<void> {
   busy.value = true
   let outcome: StockPrepProjectLifecycleOutcome
   try {
-    outcome = await changeStockPreparationProjectTargetLifecycle({ targetApi: resolveTargetApi(), canPull: canRun.value }, 'restore', target, restoreTyped.value, prompt.targetId)
+    outcome = await changeStockPreparationProjectTargetLifecycle({
+      targetApi: resolveTargetApi(), canPull: canRun.value, isCurrent: () => runGuard.isCurrent(ticket),
+    }, 'restore', target, restoreTyped.value, prompt.targetId)
   } finally {
     busy.value = false
   }
@@ -1744,8 +1747,12 @@ async function onRestoreAndRepull(): Promise<void> {
   }
   closeRestorePrompt()
   if (runMatchesSeededProject.value) emit('project-target-changed', outcome.state)
+  if (!prompt.targetId || outcome.state?.status !== 'active' || outcome.state.targetId !== prompt.targetId) {
+    targetNotice.value = { kind: 'restored_target_unverified' }
+    return
+  }
   projectNo.value = target
-  await onRun()
+  await onRun(prompt.targetId)
 }
 
 const afterRowsText = computed<string>(() => {
@@ -1761,7 +1768,7 @@ function retryRun(): void {
   void onRun()
 }
 
-async function onRun() {
+async function onRun(restoredTargetId?: string) {
   if (!canSubmit.value) return
   const target = projectNo.value.trim()
   submittedProjectNo.value = target
@@ -1775,6 +1782,7 @@ async function onRun() {
   try {
     const api = props.api ?? createStockPreparationProjectSyncApi(props.scope)
     outcome = await runStockPreparationProjectPull({
+      restoredTargetId,
       targetApi: resolveTargetApi(),
       canPull: canRun.value,
       isCurrent: () => canRun.value && runGuard.isCurrent(ticket),

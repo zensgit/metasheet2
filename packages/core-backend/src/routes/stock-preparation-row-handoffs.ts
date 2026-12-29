@@ -125,22 +125,25 @@ const fillSelection = z.object({
   recordIds: z.array(z.string().trim().min(1).max(255).refine((id) => !id.includes('\0'))).min(1).max(200),
 }).strict()
 
-async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'fill' = 'handoff') {
+async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'fill' = 'handoff', mode: 'read' | 'write' = 'read') {
   const sheet = req.params.sheetId
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
   if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
   if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
-  const project = await governedScope(sheet, q, auth, auth.access.userId)
+  const project = await governedScope(sheet, q, auth, auth.access.userId, mode)
   if (purpose === 'handoff' && project && !project.canReadHandoffs) denied()
   return project
 }
 
-async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>, actor: string) {
+async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>, actor: string, mode: 'read' | 'write' = 'read') {
   if (!stockPrepProjectSheetsEnabledForManualRows()) return null
   const host = await readManualRowsHostRegistry(q, sheet)
   if (!isManualRowsProjectSheetHost(host)) return null
-  const target = await readManualRowsProjectTarget(q, sheet)
+  const target = await readManualRowsProjectTarget(q, sheet, mode)
+  if (mode === 'write' && target.kind === 'unreadable' && target.sqlState === '55P03') {
+    conflict('项目状态正在变更，请刷新后再操作')
+  }
   if (
     target.kind !== 'present' ||
     target.row.objectId !== host.row.objectId ||
@@ -700,7 +703,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         // The permanent project-delete host holds this same registered sheet FOR UPDATE. A handoff
         // that waits behind deletion must resolve the registry again before touching its old ledger.
         await assertSheetLiveForUpdate(tx, s.sheet)
-        const authorized = await scope(req, tx)
+        const authorized = await scope(req, tx, 'handoff', 'write')
         if (!authorized?.operate || authorized.tenant !== s.tenant || authorized.project !== s.project)
           denied()
         await checkOperation(tx, op)

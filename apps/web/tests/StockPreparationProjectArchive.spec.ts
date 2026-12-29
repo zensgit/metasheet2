@@ -625,6 +625,27 @@ describe('PA-PANEL — 「恢复并重新拉取」 in the pull panel', () => {
     expect(log).toEqual(['target.get', 'target.restore'])
   })
 
+  it.each([
+    ['after restore', [targetState({ targetId: 'pt-2' })], false],
+    ['at the next probe', [targetState(), targetState({ status: 'absent', targetId: null, may: { create: true, archive: false, restore: false } })], false],
+    ['when project sheets become unavailable', [targetState(), new StockPreparationProjectTargetCallError(404, 'GET', { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' })], false],
+    ['while confirming the pull', [targetState(), targetState(), targetState({ targetId: 'pt-2' })], true],
+  ] as const)('stops the follow-on pull if the restored registration changes %s', async (_when, states, confirmPull) => {
+    const log: string[] = []
+    const api = targetDouble(log, [ARCHIVED(), ...states])
+    const root = mount(StockPreparationProjectSyncPanel as Component, { scope: SCOPE, api: syncDouble(log), targetApi: api })
+    await nextTick()
+    await typeAndRun(root)
+    await press(root, 'stock-prep-project-sync-restore')
+    await type(root, 'stock-prep-project-sync-restore-input', PROJECT)
+    await press(root, 'stock-prep-project-sync-restore-confirm')
+    if (confirmPull) await press(root, 'stock-prep-project-sync-target-prompt-confirm')
+    expect(api.restore).toHaveBeenCalledWith(PROJECT, PROJECT, TARGET_ID)
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.textContent).toContain('请重新打开项目')
+    expect(log).not.toContain('target.create')
+    expect(log).not.toContain('dryRun')
+  })
+
   it('「恢复并重新拉取」 needs canRun: a puller who loses the pull right with the archived notice on screen loses the button', async () => {
     const log: string[] = []
     const root = mount(StockPreparationProjectSyncPanel as Component, { scope: SCOPE, api: syncDouble(log), targetApi: targetDouble(log, [ARCHIVED()]) })

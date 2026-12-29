@@ -340,8 +340,11 @@ test('A-11 a confirmation cannot follow a project number onto a new registration
       const before = { ...h.registryRows()[0] }
       assert.equal(before.status, prior.status)
       const auditCount = h.auditAppends.length
+      const key = h.projectWriteLock.scopeKeyFor(fresh.sheetId)
+      const observation = await h.projectWriteLock.observeGeneration(key)
       const refused = await run(h, PULLER, PROJECT, confirmed(prior))
       assert.equal(refused.statusCode, 409)
+      assert.deepEqual(await h.projectWriteLock.observeGeneration(key), observation, 'a stale prompt must not invalidate the replacement’s plans')
       assert.equal(fresh.targetId, h.registryRows()[0].id)
       assert.notEqual(fresh.targetId, prior.targetId)
       assert.equal(refused.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
@@ -367,6 +370,7 @@ test('A-12 old pages and malformed registration handles cannot confirm by projec
         assert.equal(res.statusCode, 409)
         assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
         assert.match(res.body.error.message, /reload/i)
+        assert.match(res.body.error.message, /刷新页面.*重新打开项目/)
       }
       assert.deepEqual(h.db.calls, [])
       assert.deepEqual(h.auditAppends, [])

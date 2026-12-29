@@ -1094,6 +1094,8 @@ export type StockPrepProjectPullOutcome =
   /** The operator said no before anything was created or pulled. */
   | { kind: 'cancelled'; stage: 'repull' | 'recreate_shared' }
   | { kind: 'shared_recreation_unavailable'; code: string | null }
+  /** The restore succeeded but the same registration could not be verified for the follow-on pull. */
+  | { kind: 'restored_target_unverified' }
   /** No sheet yet, and this caller cannot create one. */
   | { kind: 'contact_puller' }
   /** Archived: no pull (nor decisions / handoff) until a puller restores it — the grid itself stays fillable (S4: 「恢复并重新拉取」 when `mayRestore`). */
@@ -1107,6 +1109,8 @@ export type StockPrepProjectPullOutcome =
   | { kind: 'probe_failed'; status: number; code: string | null }
 
 export interface StockPrepProjectPullDeps {
+  /** Only "Restore and pull again" is bound to the preceding restore. */
+  restoredTargetId?: string
   /** Null → this page has no target client: the old run, unchanged. */
   targetApi: StockPreparationProjectTargetApi | null
   /** The existing four-step run, with the S2 hook threaded in. */
@@ -1156,9 +1160,12 @@ export async function runStockPreparationProjectPull(
     after: null,
   })
   const api = deps.targetApi
-  if (!api) return legacy()
+  if (!api) return deps.restoredTargetId ? { kind: 'restored_target_unverified' } : legacy()
 
   const probe = await probeStockPreparationProjectTarget(api, projectNo)
+  if (deps.restoredTargetId && (probe.kind !== 'state' || probe.state.status !== 'active' || probe.state.targetId !== deps.restoredTargetId)) {
+    return { kind: 'restored_target_unverified' }
+  }
   // Switch off → the old flow unless the deletion fence actually refuses this project's preview.
   if (probe.kind === 'disabled') {
     if (!deps.canPull) return { kind: 'contact_puller' }
@@ -1245,6 +1252,12 @@ export async function runStockPreparationProjectPull(
     rowCountBounded: state.rowCountBounded,
   })
   if (go !== true) return { kind: 'cancelled', stage: 'repull' }
+  if (deps.restoredTargetId) {
+    const current = await rereadCounts(api, projectNo, deps.isCurrent)
+    if (current?.status !== 'active' || current.targetId !== deps.restoredTargetId || deps.isCurrent?.() === false) {
+      return { kind: 'restored_target_unverified' }
+    }
+  }
   const report = await deps.runSync({ projectSheet: true })
   return { kind: 'synced', mode: 'existing', createdSheet: false, report, after: await rereadCounts(api, projectNo) }
 }

@@ -925,6 +925,18 @@ function createConfirmationDecisionReconcileLease({ db, ttlMs, now } = {}) {
   }
 }
 
+function decisionRecordVersion(record) {
+  // An undefined expectedVersion disables the host's version check.
+  if (!Number.isSafeInteger(record.version) || record.version < 1) {
+    throw new StockPreparationConfirmationDecisionError(500, 'CONFIRMATION_DECISION_RECORDS_API_INVALID', 'queryRecords must return a valid record version')
+  }
+  return record.version
+}
+
+function isDecisionVersionConflict(error) {
+  return error && (error.code === 'VERSION_CONFLICT' || error.name === 'MultitableRecordVersionConflictError')
+}
+
 function requireReconcileLease(reconcileLease) {
   // renew is REQUIRED, not optional: without mid-run renewal the write loop
   // has no way to notice a lost lease, which is exactly the duplicate-active
@@ -984,6 +996,15 @@ async function reconcileConfirmationDecisions({ recordsApi, provisioning, target
       byStableKey.set(key, rows)
     }
     const counts = { created: 0, existing: 0, superseded: 0, reopened: 0, orphanSuperseded: 0, pending: 0, confirmed: 0 }
+    // A human may have confirmed the row since the scan, including a pending
+    // orphan that must now stay confirmed. Retry from a fresh scan.
+    const onReconcilePatchFailure = (error) => {
+      if (!isDecisionVersionConflict(error)) throw error
+      throw new StockPreparationConfirmationDecisionError(
+        409, 'CONFIRMATION_DECISION_RECONCILE_BUSY', 'a decision changed during reconciliation; refresh and try again',
+        { partial: counts.created + counts.superseded + counts.reopened + counts.orphanSuperseded > 0, counts: { ...counts } },
+      )
+    }
     // Bounded-abort write fencing (the ceiling available here — see the
     // CONCURRENCY header note): re-assert lease ownership via the CAS renew
     // immediately before EVERY ledger write (cadence 1). A renew that reports
@@ -1040,8 +1061,9 @@ async function reconcileConfirmationDecisions({ recordsApi, provisioning, target
         await assertLeaseBeforeWrite()
         await scoped.patchRecord({
           recordId: old.id,
+          expectedVersion: decisionRecordVersion(old),
           changes: { status: STATUSES.SUPERSEDED, supersededAt: openedAt },
-        })
+        }).catch(onReconcilePatchFailure)
         counts.superseded += 1
       }
       if (exact) {
@@ -1061,6 +1083,7 @@ async function reconcileConfirmationDecisions({ recordsApi, provisioning, target
         await assertLeaseBeforeWrite()
         await scoped.patchRecord({
           recordId: exact.id,
+          expectedVersion: decisionRecordVersion(exact),
           changes: {
             status: STATUSES.PENDING,
             supersededAt: null,
@@ -1071,7 +1094,7 @@ async function reconcileConfirmationDecisions({ recordsApi, provisioning, target
             confirmedBy: null,
             confirmedAt: null,
           },
-        })
+        }).catch(onReconcilePatchFailure)
         counts.reopened += 1
         counts.pending += 1
         continue
@@ -1117,8 +1140,9 @@ async function reconcileConfirmationDecisions({ recordsApi, provisioning, target
       await assertLeaseBeforeWrite()
       await scoped.patchRecord({
         recordId: record.id,
+        expectedVersion: decisionRecordVersion(record),
         changes: { status: STATUSES.SUPERSEDED, supersededAt: openedAt },
-      })
+      }).catch(onReconcilePatchFailure)
       counts.orphanSuperseded += 1
     }
     return {
@@ -1327,6 +1351,11 @@ function decisionNotPendingError() {
   )
 }
 
+function onConfirmationPatchFailure(error) {
+  if (isDecisionVersionConflict(error)) throw decisionNotPendingError()
+  throw error
+}
+
 // `assertProjectWritable` (S4, ADR §6, register R-38) is an OPTIONAL hook the route passes only while
 // the project-sheets switch is on: called with the located row's own project cell (trimmed, or null)
 // after the row is found and BEFORE any check of its state or any patch, so a refusal from it leaves
@@ -1418,18 +1447,8 @@ async function confirmConfirmationDecision({ recordsApi, provisioning, targetPro
   if (normalizedNotes) changes.notes = normalizedNotes
   if (valueEntry.resolvedValue) changes.resolvedValue = valueEntry.resolvedValue
   if (valueEntry.resolvedAuxValue) changes.resolvedAuxValue = valueEntry.resolvedAuxValue
-  // An undefined expectedVersion disables the host's version check.
-  if (!Number.isSafeInteger(record.version) || record.version < 1) {
-    throw new StockPreparationConfirmationDecisionError(500, 'CONFIRMATION_DECISION_RECORDS_API_INVALID', 'queryRecords must return a valid record version')
-  }
-  try {
-    await scoped.patchRecord({ recordId: record.id, expectedVersion: record.version, changes })
-  } catch (error) {
-    if (error && (error.code === 'VERSION_CONFLICT' || error.name === 'MultitableRecordVersionConflictError')) {
-      throw decisionNotPendingError()
-    }
-    throw error
-  }
+  await scoped.patchRecord({ recordId: record.id, expectedVersion: decisionRecordVersion(record), changes })
+    .catch(onConfirmationPatchFailure)
   return {
     ok: true,
     mode: 'confirmation_decision_confirmed',
@@ -1572,7 +1591,7 @@ async function assertCarryConfirmDecisionBinding({ recordsApi, provisioning, tar
       'only a pending decision can be confirmed',
     )
   }
-  return { ok: true, decisionId: id }
+  return { ok: true, decisionId: id, recordId: record.id, version: decisionRecordVersion(record) }
 }
 
 async function findExactlyOneDecisionRow(scoped, decisionId) {
@@ -1590,7 +1609,7 @@ async function findExactlyOneDecisionRow(scoped, decisionId) {
   return matches[0]
 }
 
-async function confirmCarryConfirmationDecision({ recordsApi, provisioning, targetProjectId, permission, decisionId, inputFingerprint, decision, confirmedBy, now } = {}) {
+async function confirmCarryConfirmationDecision({ recordsApi, provisioning, targetProjectId, permission, decisionId, inputFingerprint, decision, confirmedBy, now, preflight } = {}) {
   assertAdminPermission(permission)
   const id = requiredString(decisionId, 'decisionId')
   const fingerprint = requiredString(inputFingerprint, 'inputFingerprint')
@@ -1619,16 +1638,20 @@ async function confirmCarryConfirmationDecision({ recordsApi, provisioning, targ
     )
   }
   assertCallerFingerprintIsCurrent(record, fingerprint)
+  // A supersede and reopen during the carry can restore the same fingerprint.
+  const expectedVersion = decisionRecordVersion(record)
+  if (preflight && (preflight.recordId !== record.id || preflight.version !== expectedVersion)) throw decisionNotPendingError()
   const confirmedAt = normalizeIsoTime(undefined, 'confirmedAt', typeof now === 'function' ? now : () => new Date())
   await scoped.patchRecord({
     recordId: record.id,
+    expectedVersion,
     changes: {
       status: STATUSES.CONFIRMED,
       resolutionAction: CARRY_RESOLUTION_ACTION,
       confirmedBy: actor,
       confirmedAt,
     },
-  })
+  }).catch(onConfirmationPatchFailure)
   return {
     ok: true,
     mode: 'carry_decision_confirmed',

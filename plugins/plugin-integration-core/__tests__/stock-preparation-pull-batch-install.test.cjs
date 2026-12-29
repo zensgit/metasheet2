@@ -269,7 +269,10 @@ function createWorld({ records = [], bandPresent = false, bandOrders = [-2, -1],
         note('lease.release')
       }
     } : undefined,
-    holderWithinFor: () => async () => { note('holder.assert') },
+    holderWithinFor: () => async (_trx, options) => {
+      assert.equal(options?.nowait === true, state.registryLocked === true)
+      note('holder.assert')
+    },
     bumpAfterRelease: async () => { note('bump'); assert.equal(state.leaseHeld, false, 'the bump runs after the release') },
     withRegistryLock: async (fn) => {
       note('registry.lock')

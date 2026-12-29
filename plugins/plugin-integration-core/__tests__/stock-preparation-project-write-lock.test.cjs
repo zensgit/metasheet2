@@ -1169,6 +1169,16 @@ test('L20e 55P03 on the abandoned clear (the stalled holder\'s fenced write is i
   delete db.faults.updateRow
 })
 
+test('L20e a decision never queues behind a pinned, expired lease', async () => {
+  const env = setup()
+  await env.lock.acquire(env.scope, { purpose: 'project_lifecycle', runId: 'expired' })
+  env.clock.advance(TTL + GRACE)
+  const before = env.row()
+  env.db.faults.selectOneForUpdate = ({ options }) => options.nowait === true ? lockNotAvailable() : null
+  await assert.rejects(() => bumpWithin(env), rejectsWith(PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, 409))
+  assert.deepEqual(env.row(), before)
+})
+
 test('L20f a CAS that matches nothing is re-read ONCE on the handle: a holder that took the sheet meanwhile is named (WRITE_LOCKED), anything else is contention — never a second CAS', async () => {
   // (1) free-row CAS lost to an acquire that landed between the read and the CAS -> WRITE_LOCKED, the holder named.
   const env = setup()

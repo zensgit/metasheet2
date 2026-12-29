@@ -3081,7 +3081,7 @@ function stockPreparationProjectTargetLifecycleRequest(req) {
   const { projectNo, body } = stockPreparationProjectConfirmation(req, VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS)
   const { expectedTargetId } = body
   if (typeof expectedTargetId !== 'string' || !expectedTargetId.trim()) {
-    throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', 'reload the page and reopen the project before confirming', { field: 'expectedTargetId' })
+    throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', '请刷新页面，重新打开项目后再确认。 Reload the page and reopen the project before confirming.', { field: 'expectedTargetId' })
   }
   return { projectNo, expectedTargetId }
 }
@@ -5961,6 +5961,7 @@ function requireStockPreparationAudit() {
     const writeScope = sheetWriteScopeKey(action.target.sheetId)
     let answer = null
     await lock.withProjectWriteLease(writeScope, { purpose: 'recovery_verify', runId: recoveryRunId, tenantId: scope.tenantId }, async (projectWriteGuard) => {
+      await assertProjectWritableInLease(action, scope.tenantId)
       let sourceAdapter
       let b2aSourceObjects
       if (!runbook) {
@@ -6631,12 +6632,16 @@ function requireStockPreparationAudit() {
 
   // Use only the verified tenant's registry to choose the lease. The transaction pins its
   // holder and checks the binding again, so a takeover while waiting cannot change the status.
-  async function withProjectLifecycleLease(store, tenantId, projectNo, transition) {
+  async function withProjectLifecycleLease(store, tenantId, projectNo, expectedTargetId, transition) {
     const lock = requireStockPreparationProjectWriteLock()
     if (typeof lock.assertHolderWithin !== 'function') {
       throw new HttpRouteError(501, PROJECT_WRITE_ERROR_CODES.UNAVAILABLE, 'the project status cannot change without an in-transaction holder check')
     }
     const target = await registeredWriteTarget(store, tenantId, projectNo)
+    // Taking a lease advances the fencing epoch even on refusal. Leave a replacement's plans alone.
+    if (target.targetId !== expectedTargetId) {
+      throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', 'the project was recreated. Reopen it before confirming', { field: 'expectedTargetId' })
+    }
     const scopeKey = sheetWriteScopeKey(target.sheetId)
     const purpose = 'project_lifecycle'
     return lock.withProjectWriteLease(scopeKey, { purpose, tenantId, runId: b2aRunId(purpose) }, async (guard) => {
@@ -8171,7 +8176,7 @@ function requireStockPreparationAudit() {
   function pullBatchHolderWithinFor(guard) {
     const lock = stockPreparationProjectWriteLock
     if (!guard || typeof guard.hostWriteFence !== 'function' || !lock || typeof lock.assertHolderWithin !== 'function') return null
-    return (trx) => lock.assertHolderWithin(trx, guard.scopeKey, { leaseId: guard.hostWriteFence().leaseId, fencingEpoch: guard.fencingEpoch, reason: 'pull_batch' })
+    return (trx, { nowait } = {}) => lock.assertHolderWithin(trx, guard.scopeKey, { leaseId: guard.hostWriteFence().leaseId, fencingEpoch: guard.fencingEpoch, reason: 'pull_batch', nowait })
   }
   // The status read's server-held inputs (the ADMIN status route, readiness v3, the board stanza): host reads, the band
   // for the reader strip, and the ledger only while the switch is on (off => no ledger read, no rows read).
@@ -13752,6 +13757,7 @@ function requireStockPreparationAudit() {
       // the ledger close and the audit below run unleased (they write the ledger sheet, not this one).
       const projectWriteLock = requireStockPreparationProjectWriteLock()
       const carryWriteScope = sheetWriteScopeKey(carryAction.target.sheetId)
+      let ledgerPreflight
       let result
       await projectWriteLock.withProjectWriteLease(carryWriteScope, { purpose: 'carry_confirm', runId: b2aRunId('stock-preparation-carry-confirm'), tenantId }, async (projectWriteGuard) => {
         await assertProjectWritableInLease(carryAction, tenantId)
@@ -13772,7 +13778,7 @@ function requireStockPreparationAudit() {
         // ONE approved pair, nothing may be written. Refusing only at the ledger close would leave the
         // carried row written with no approval record — the same defect wearing a different mask.
         if (decisionId) {
-          await assertCarryConfirmDecisionBinding({
+          ledgerPreflight = await assertCarryConfirmDecisionBinding({
             recordsApi: getMultitableRecordsApi(),
             provisioning: getMultitableProvisioning(),
             targetProjectId,
@@ -13835,6 +13841,7 @@ function requireStockPreparationAudit() {
         } else {
           try {
             ledger = await confirmCarryConfirmationDecision({
+              preflight: ledgerPreflight,
               recordsApi: getMultitableRecordsApi(),
               provisioning: getMultitableProvisioning(),
               targetProjectId,
@@ -14412,7 +14419,7 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargetLifecycle()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_ARCHIVE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const archived = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
+      const archived = await withProjectLifecycleLease(store, tenantId, projectNo, expectedTargetId, (fence) =>
         store.archive({ tenantId, projectNo, expectedTargetId, actorId: actor, fence }))
       await audit.append({
         tenantId,
@@ -14446,7 +14453,7 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargetLifecycle()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_RESTORE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const restored = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
+      const restored = await withProjectLifecycleLease(store, tenantId, projectNo, expectedTargetId, (fence) =>
         store.restore({ tenantId, projectNo, expectedTargetId, actorId: actor, fence }))
       await audit.append({
         tenantId,
@@ -15037,6 +15044,7 @@ function requireStockPreparationAudit() {
         const provisioning = getMultitableProvisioning()
         await projectWriteLock.bumpGeneration(writeScope, { reason: 'pilot_enable', tenantId })
         const outcome = await projectWriteLock.withProjectWriteLease(writeScope, { purpose: 'pilot_enable', runId: `pilot-enable:${crypto.randomUUID()}`, tenantId }, async () => {
+          await assertProjectWritableInLease(action, tenantId)
           // F-3, closed under the lease: readiness scanned the job store BEFORE the bump, so a checkpoint chunk
           // that ran in between (it runs inside this same sheet lease, and persists its status before release)
           // would be missed. Asked again HERE — no chunk can run while this lease is held, and an approval made

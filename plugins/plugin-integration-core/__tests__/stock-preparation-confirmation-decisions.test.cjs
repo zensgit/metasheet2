@@ -1071,6 +1071,39 @@ async function testConfirmAcrossReconcile() {
   assert.equal(env.records.patchCalls.at(-1).expectedVersion, 3)
 }
 
+async function testReconcileCannotOverwriteANewerDecision() {
+  for (const step of ['supersede', 'orphan', 'reopen']) {
+    const env = ledgerEnv()
+    const holds = [duplicateHold('KEY-A')]
+    const refresh = (decisions, sourceRevision = 'rev-1', reconcileLease = env.lease) =>
+      reconcileConfirmationDecisions(scopedCall(env, { projectNo: 'P-001', plan: planOf(decisions), sourceRevision, reconcileLease }))
+    await refresh(holds)
+    if (step === 'reopen') await refresh([])
+    const { decisionId, inputFingerprint } = ledgerRows(env.records)[0].data
+    const lease = {
+      ...env.lease,
+      async renew(input) {
+        const renewed = await env.lease.renew(input)
+        // Simulate a takeover reopening the row while the previous write is in flight.
+        if (step === 'reopen') await refresh(holds, 'rev-1', createConfirmationDecisionReconcileLease({ db: makeFakeLeaseDb() }))
+        await confirmConfirmationDecision(scopedCall(env, {
+          decisionId, inputFingerprint, confirmedBy: 'A', resolutionAction: RESOLUTION_ACTIONS.MANUAL_HOLD,
+        }))
+        return renewed
+      },
+    }
+    await assert.rejects(refresh(step === 'orphan' ? [] : holds, step === 'supersede' ? 'rev-2' : 'rev-1', lease),
+      error => error.status === 409 && error.code === 'CONFIRMATION_DECISION_RECONCILE_BUSY' && error.details.partial === false)
+    assert.equal(env.records.patchCalls.at(-1).expectedVersion, step === 'reopen' ? 2 : 1)
+    const [row] = ledgerRows(env.records)
+    assert.equal(row.data.status, STATUSES.CONFIRMED)
+    assert.equal(row.data.confirmedBy, 'A')
+    const replay = await refresh(step === 'orphan' ? [] : holds, step === 'supersede' ? 'rev-2' : 'rev-1')
+    assert.equal(replay.counts.superseded, step === 'supersede' ? 1 : 0)
+    assert.equal(replay.counts.orphanSuperseded, 0)
+  }
+}
+
 async function testConfirmRequiresAUsableRecordVersion() {
   const decision = { decisionId: 'decision', inputFingerprint: 'fingerprint' }
   const row = seedLedgerRow({ ...decision, status: STATUSES.PENDING, conflictType: FIRST_CUT_CONFLICT_TYPE }, 'row')
@@ -1978,6 +2011,7 @@ async function main() {
     testConfirmRefusesUnregisteredMalformedAndStale,
     testConcurrentConfirmsKeepOneSubmission,
     testConfirmAcrossReconcile,
+    testReconcileCannotOverwriteANewerDecision,
     testConfirmRequiresAUsableRecordVersion,
     testReadbackDowngradesOnlyConfirmedMatchingKeepMultipleRows,
     testQueueEndpointEmitsNoCellValues,

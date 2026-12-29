@@ -5111,6 +5111,12 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   archive_action: Object.freeze({ zh: '归档项目', en: 'Archive project' }),
   restore_action: Object.freeze({ zh: '恢复这张表', en: 'Restore this sheet' }),
   restore_and_repull_action: Object.freeze({ zh: '恢复并重新拉取', en: 'Restore and pull again' }),
+  restored_target_unverified: Object.freeze({
+    zh: '恢复已完成，但无法确认当前备料表仍是刚恢复的那张表，未重新拉取。',
+    en: 'The restore completed. We could not verify that this is still the same sheet, so the pull did not start.',
+    zhNext: '请重新打开项目，核对备料表后再拉取。',
+    enNext: 'Reopen the project and check the sheet before pulling again.',
+  }),
   confirm_type_project_no: Object.freeze({
     zh: '请输入项目号确认:',
     en: 'Type the project number to confirm:',

@@ -819,11 +819,11 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       if (fence) await fence.holderWithin(trx)
       const key = { tenant_id: tenantId, project_no: projectNo }
       const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+      if (current && (!optionalString(input.expectedTargetId) || current.id !== input.expectedTargetId)) {
+        throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', 'the project was recreated. Reopen it before confirming', { field: 'expectedTargetId' })
+      }
       if (!current || (fence && (current.sheet_id !== fence.sheetId || current.object_id !== fence.objectId))) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
-      }
-      if (!optionalString(input.expectedTargetId) || current.id !== input.expectedTargetId) {
-        throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', 'the project was recreated. Reopen it before confirming', { field: 'expectedTargetId' })
       }
       if (current.status !== from) {
         throw new StockPreparationProjectTargetStoreError(409, conflictCode, conflictMessage, { field: 'projectNo' })

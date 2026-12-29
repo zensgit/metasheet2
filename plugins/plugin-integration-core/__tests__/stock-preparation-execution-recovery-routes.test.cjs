@@ -409,6 +409,31 @@ test('recovery verifies and closes with the requested workspace while governed b
   } finally { st.h.restore() }
 })
 
+test('an archive after recovery resolved the sheet leaves the execution open until restore', async () => {
+  const st = await partialWorld()
+  try {
+    const executionId = st.executions()[0].id
+    const { report } = dataOf(await recover(st, executionId, { mode: 'verify' }))
+    const close = () => recover(st, executionId, { mode: 'close', verifyDigest: report.verifyDigest })
+    const reads = st.source.reads
+    const generation = st.lockRow().generation
+    const registry = st.h.projectTargetStore
+    const get = registry.get
+    registry.get = async (input) => {
+      registry.get = get
+      const snapshot = await get(input)
+      Object.assign(st.h.registryRows()[0], { status: 'archived', archived_at: new Date() })
+      return snapshot
+    }
+    expectRefusal(await close(), { status: 409, code: 'STOCK_PREPARATION_PROJECT_ARCHIVED' })
+    assert.equal(st.source.reads, reads)
+    assert.equal(st.executions()[0].status, 'partial')
+    assert.deepEqual([st.lockRow().lease_id, st.lockRow().generation], [null, generation])
+    Object.assign(st.h.registryRows()[0], { status: 'active', archived_at: null })
+    assert.equal(dataOf(await close()).closed, true)
+  } finally { st.h.restore() }
+})
+
 test('RR-03 recover through the routes: 404 / NOT_UNFINISHED before any lease; verify (report + audited page, no bump); close under the recovery_verify lease, released, THEN bumped recovery_closed; the retry writes only the missing rows', async () => {
   const st = await partialWorld()
   try {

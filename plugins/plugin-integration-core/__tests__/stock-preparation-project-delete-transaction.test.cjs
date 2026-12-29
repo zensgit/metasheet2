@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { createStockPreparationAuditStore } = require('../lib/stock-preparation-audit-store.cjs')
+const { sheetWriteScopeKey } = require('../lib/stock-preparation-project-write-lock.cjs')
 const { lockProjectActivity, withProjectDeleteActivity } = require('../lib/stock-preparation-project-delete-activity.cjs')
 
 // The Pg acceptance fixture runs the real collectors. These tests isolate the transaction and
@@ -48,6 +49,18 @@ function fixture() {
         if (sql.startsWith('SELECT pg_try')) return [{ locked: !h.locked }]
         if (sql.startsWith('SELECT count(*) = 3 AS ready')) return [{ ready: !h.partialRollout }]
         if (sql.startsWith('SELECT id FROM meta_bases')) return []
+        if (sql.startsWith('SELECT scope_key FROM integration_stock_prep_project_write_lock')) {
+          assert.deepEqual(params, [[sheetWriteScopeKey('scoped-sheet')]])
+          assert.match(sql, /ORDER BY scope_key FOR UPDATE NOWAIT$/)
+          if (h.busyRow === 'lease') throw Object.assign(new Error('busy'), { code: '55P03' })
+          return []
+        }
+        if (sql.startsWith('SELECT id FROM integration_stock_prep_project_target')) {
+          assert.deepEqual(params, ['T', 'P'])
+          assert.match(sql, /WHERE tenant_id = \$1 AND project_no = \$2 FOR UPDATE NOWAIT$/)
+          if (h.busyRow === 'registration') throw Object.assign(new Error('busy'), { code: '55P03' })
+          return []
+        }
         if (sql.startsWith('SELECT public.stock_prep_project_delete_fence')) {
           assert.ok(params[0].every(k => ['stage:T:integration-core', 'registry-target:["T","P"]', 'sheet:scoped-sheet'].includes(k)))
           if (h.sqlBusy) throw Object.assign(new Error('SQL values must be hidden'), { code: '55P03' })
@@ -147,6 +160,24 @@ test('enforces DB expiry, live role, and both lock refusals before writes', asyn
   await reject(h.service.confirm(confirmation(p)), codes.challenge)
   assert.deepEqual(h.data.audit, [])
   assert.equal(h.data.sheets, 'one')
+})
+
+test('delete pins lease and registration before sheet locks and can retry a busy row', async () => {
+  const h = fixture()
+  const preview = await h.service.preview(scope)
+  const before = structuredClone(h.data)
+  for (const row of ['lease', 'registration']) {
+    h.busyRow = row
+    await reject(h.service.confirm(confirmation(preview)), codes.busy)
+    assert.equal(h.prepared, undefined)
+    assert.deepEqual(h.data, before)
+  }
+  h.busyRow = null
+  h.events.length = 0
+  await h.service.confirm(confirmation(preview))
+  const lease = h.events.findIndex(sql => sql.startsWith('SELECT scope_key FROM'))
+  const registration = h.events.findIndex(sql => sql.startsWith('SELECT id FROM integration_stock_prep_project_target'))
+  assert.ok(lease >= 0 && lease < registration && registration < h.events.indexOf('take sheet versions'))
 })
 
 test('confirmation releases the initial authority locks and rechecks live authority between sheet and record work', async () => {

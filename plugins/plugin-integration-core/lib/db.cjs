@@ -607,14 +607,14 @@ function createDb({ database, logger } = {}) {
     return rows[0] || null
   }
 
-  async function selectOneForUpdate(table, where) {
+  async function selectOneForUpdate(table, where, { nowait = false } = {}) {
     const tableIdent = quoteIdent(assertTable(table))
     if (!where || typeof where !== 'object' || Array.isArray(where)) {
       throw new Error('selectOneForUpdate: where clause is required')
     }
     const whereClause = buildWhereClause(where, 1)
     const result = await database.query(
-      `SELECT * FROM ${tableIdent}${whereClause.sql} LIMIT 1 FOR UPDATE`,
+      `SELECT * FROM ${tableIdent}${whereClause.sql} LIMIT 1 FOR UPDATE${nowait === true ? ' NOWAIT' : ''}`,
       whereClause.params,
     )
     const rows = Array.isArray(result)

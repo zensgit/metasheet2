@@ -91,7 +91,8 @@ async function world({ lines, handoff }, run) {
     mark: (at = new Date(0)) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: UNFINISHED[0], code: UNFINISHED[1], at }),
     stored: ({ applyJobId }) => [...h.context.storage.values()].find((job) => job.jobId === applyJobId),
     apply: ({ dryRunToken }) => call('POST', '/api/integration/table-actions/:actionId/apply', { body: { parameters: { projectNo: PROJECT }, confirm: { dryRunToken } } }),
-    archive: () => call('POST', '/api/integration/stock-preparation/projects/:projectNo/target/archive', { user: COLLEAGUE, body: { confirmProjectNo: PROJECT } }),
+    archive: () => call('POST', '/api/integration/stock-preparation/projects/:projectNo/target/archive', { user: COLLEAGUE, body: { confirmProjectNo: PROJECT, expectedTargetId: w.row().id } }),
+    restore: () => call('POST', '/api/integration/stock-preparation/projects/:projectNo/target/restore', { user: COLLEAGUE, body: { confirmProjectNo: PROJECT, expectedTargetId: w.row().id } }),
     async dryRun(user) { return ok(await call('POST', '/api/integration/table-actions/:actionId/dry-run', { user, body: { parameters: { projectNo: PROJECT } } })) },
     async plan(user) {
       const { jobId } = ok(await call('POST', JOBS_PATH, { user, body: { parameters: { projectNo: PROJECT } } }), 202)
@@ -810,6 +811,7 @@ test('LP-27 archive during the apply source re-read is busy before the first row
     assert.equal(w.creates(), 2)
     assert.equal((await w.archive()).statusCode, 200)
     assert.equal((await w.apply(preview)).body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.deepEqual(w.lastPull(), ['applied', null])
     assert.equal(w.creates(), 2)
   })
 })
@@ -826,10 +828,19 @@ test('LP-28 archive is busy during a chunk, succeeds between chunks and stops th
     assert.equal(busy.statusCode, 409)
     assert.equal(busy.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
     assert.equal(first.body.data.status, 'paused')
+    const markedAt = w.row().last_pull_at
     assert.equal((await w.archive()).statusCode, 200)
     assert.equal((await w.batch(job, PULLER)).body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
     assert.equal(w.creates(), 100)
     assert.equal(w.stored(job).checkpoint.completedChunks, 1)
+    assert.deepEqual(w.lastPull(), UNFINISHED)
+    assert.equal(w.row().last_pull_at, markedAt)
+    assert.equal((await w.restore()).statusCode, 200)
+    assert.deepEqual(w.lastPull(), UNFINISHED)
+    assert.equal((await w.finish(job, PULLER)).status, 'succeeded')
+    assert.equal(w.creates(), 101)
+    assert.deepEqual(w.lastPull(), ['applied', null])
+    assert.equal((await w.shown()).overview, 'ready')
   })
 })
 
@@ -851,6 +862,12 @@ for (const large of [false, true]) {
       assert.equal(result.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
       assert.equal(w.creates(), 0)
       if (large) assert.equal(w.stored(plan).checkpoint.completedChunks, 0)
+      assert.deepEqual(w.lastPull(), ['previewed', null])
+      assert.equal((await w.restore()).statusCode, 200)
+      const retry = large ? await w.batch(plan, PULLER) : await w.apply(plan)
+      assert.equal(retry.statusCode, 200, JSON.stringify(retry.body))
+      assert.equal(w.creates(), 2)
+      assert.deepEqual(w.lastPull(), ['applied', null])
     })
   })
 }

@@ -59,6 +59,7 @@
 import type { FieldValidationError } from './field-validation'
 import { humanWriteLockKindOfProperty, stripHumanWriteLockKey } from './human-write-lock'
 import { fieldsCarryExactStockPreparationStanza, resolvePlmKeyFieldIds } from './plm-row-delete-guard'
+import { PluginWriteFenceError, PLUGIN_WRITE_FENCE_CODES } from './plugin-write-fence'
 import { getObjectFieldId } from './provisioning'
 import { normalizeProperty } from './record-duplicate-guard'
 import { isStockPreparationOverviewSheetIdCandidate } from './stock-preparation-overview-contract'
@@ -187,6 +188,24 @@ export function isManualRowsProjectSheetHost(read: ManualRowsHostRegistryRead): 
   return read.kind === 'present'
     && read.row.pluginName === STOCK_PREPARATION_PROJECT_SHEET_PLUGIN
     && isStockPreparationProjectSheetObjectId(read.row.objectId)
+}
+
+/** Configured plugin writers can outlive their preflight. Pin the current status through this record write. */
+export async function assertUnleasedPluginProjectWritable(query: ManualRowsQueryFn, sheetId: string): Promise<void> {
+  if (!isStockPreparationOverviewSheetIdCandidate(sheetId)) return
+  const host = await readManualRowsHostRegistry(query, sheetId)
+  if (host.kind === 'unreadable') throw new PluginWriteFenceError(503, PLUGIN_WRITE_FENCE_CODES.UNAVAILABLE, 'the sheet registration could not be checked')
+  if (!isManualRowsProjectSheetHost(host)) return
+  const target = await readManualRowsProjectTarget(query, sheetId, 'write')
+  if (target.kind === 'unreadable' && target.sqlState === '55P03') {
+    throw new PluginWriteFenceError(409, PLUGIN_WRITE_FENCE_CODES.REJECTED, 'the project registration is busy, retry the write')
+  }
+  if (target.kind === 'unreadable' || (target.kind === 'absent' && target.cause === 'table_missing')) {
+    throw new PluginWriteFenceError(503, PLUGIN_WRITE_FENCE_CODES.UNAVAILABLE, 'the project registration could not be checked')
+  }
+  if (target.kind === 'present' && target.row.status !== 'active') {
+    throw new PluginWriteFenceError(409, 'STOCK_PREPARATION_PROJECT_ARCHIVED', 'restore the project before writing to its sheet')
+  }
 }
 
 // ── the derived column ids ───────────────────────────────────────────────────────────────────────────

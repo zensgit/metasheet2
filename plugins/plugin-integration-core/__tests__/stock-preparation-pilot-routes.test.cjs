@@ -755,6 +755,28 @@ test('P-09 archived: GET answers the state with readiness null; POST is 409 ARCH
   } finally { h.restore() }
 })
 
+test('an archive during pilot readiness stops the export closure and pilot mark', async () => {
+  const h = mountReady()
+  try {
+    const read = h.provisioning.getSheetGridExportClosure
+    h.provisioning.getSheetGridExportClosure = async (input) => {
+      h.provisioning.getSheetGridExportClosure = read
+      const answer = await read(input)
+      const archived = await projectSheet.call(h.routes, 'POST', '/api/integration/stock-preparation/projects/:projectNo/target/archive', {
+        user: PULLER, params: { projectNo: PROJECT }, body: { ...confirm(), expectedTargetId: h.registryRows()[0].id },
+      })
+      assert.equal(archived.statusCode, 200, JSON.stringify(archived.body))
+      return answer
+    }
+    const res = await enablePilot(h, WORKBENCH_ADMIN)
+    assert.equal(res.statusCode, 409, JSON.stringify(res.body))
+    assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.equal(h.provisioning.gridExportClosureCalls.length, 0)
+    assert.equal(h.registryRows()[0].pilot_enabled_at, undefined)
+    assert.equal((await h.projectWriteLock.readState(swlLockLib.sheetWriteScopeKey(h.sheetId))).leaseHeld, false)
+  } finally { h.restore() }
+})
+
 test('P-10 a writer between readiness and the bump: 409 WRITE_LOCKED, nothing stamped / marked / audited; a live lease seen by readiness fails write_lock_free', async () => {
   const h = mountReady()
   try {

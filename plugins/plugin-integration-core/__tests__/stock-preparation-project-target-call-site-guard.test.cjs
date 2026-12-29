@@ -350,7 +350,7 @@ check('C-10 (S4) archive / restore: PULL gate → switch → pure confirmation �
     assert.ok(confirmAt > switchAt, `${handler}: the confirmation is checked after the switch`)
     assert.ok(confirmAt < firstAwait && confirmAt < scopeAt, `${handler}: the confirmation is checked before ANY IO and before the scope`)
     assert.ok(scopeAt !== -1 && scopeAt < transitionAt, `${handler}: the tenant comes from the host-vouched scope, before the transition`)
-    assert.match(body, /await withProjectLifecycleLease\(store, tenantId, projectNo, \(fence\) =>\s*store\.(archive|restore)\(\{ tenantId, projectNo, expectedTargetId, actorId: actor, fence \}\)\)/, `${handler}: the confirmed registration, the verified scope and its server-held lease can drive the transition`)
+    assert.match(body, /await withProjectLifecycleLease\(store, tenantId, projectNo, expectedTargetId, \(fence\) =>\s*store\.(archive|restore)\(\{ tenantId, projectNo, expectedTargetId, actorId: actor, fence \}\)\)/, `${handler}: the confirmed registration, the verified scope and its server-held lease can drive the transition`)
     assert.ok(transitionAt !== -1 && appendAt > transitionAt, `${handler}: the audit row follows the transition`)
     assert.equal((body.match(/audit\.append\(/g) || []).length, 1, `${handler}: exactly ONE audit row`)
     assert.ok(body.includes(`action: ${spec.action},`), `${handler}: audited under the 088 action`)

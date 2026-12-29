@@ -407,6 +407,9 @@ test('S4 checks the confirmed registration on the locked row before considering 
     db.calls.length = 0
     await expectStoreError(store[transition]({ ...scope, expectedTargetId }), 409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
     assert.deepEqual(db.calls.map(([method]) => method), ['transaction', 'trx.advisoryXactLock', 'trx.selectOneForUpdate'])
+    const fence = { sheetId: 'sheet_s4_previous', objectId: scope.objectId, async holderWithin() {} }
+    await expectStoreError(store[transition]({ ...scope, expectedTargetId, fence }), 409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
+    assert.ok(!db.calls.some(([method]) => method === 'trx.updateRow'))
     assert.equal(db.rows[0].status, 'active')
   }
 })
