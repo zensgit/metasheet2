@@ -1204,6 +1204,20 @@ async function applyCarryViaConfirm(input = {}) {
     ...(machineKeptExistingFields.length > 0 ? { machineCode: 'CONFIRM_CARRY_MACHINE_KEPT_EXISTING' } : {}),
   }
 
+  // A derived parent change binds the displayed records as well as their keys.
+  // Finish all K2 checks before recording either answer. Only the server supplies
+  // this hook, and a declined transfer ends here without a sheet patch.
+  if (input.parentChange) {
+    const { binding, fields, recordAnswer, answer } = input.parentChange
+    if (sourceRecord.id !== binding.sourceId || sourceRecord.version !== binding.sourceVersion
+      || targetRecord.id !== binding.targetId || targetRecord.version !== binding.targetVersion
+      || fields.length !== Object.keys(changes).length || !fields.every(field => Object.hasOwn(changes, field))) {
+      throw new StockPreparationConfirmWriteError(409, 'PARENT_CHANGE_STALE', 'read the current rows again')
+    }
+    await recordAnswer()
+    if (answer === 'leave') return { persisted: false, mode: 'left_blank' }
+  }
+
   // Step 5 stamps — module-side, NEVER decision/body-sourced (the allowlist above refused those).
   const carriedAt = new Date().toISOString()
   const evidenceBase = {

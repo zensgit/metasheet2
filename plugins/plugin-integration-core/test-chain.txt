@@ -199,6 +199,8 @@ node __tests__/stock-preparation-pull-batch-install-routes.test.cjs
 node __tests__/stock-preparation-carry-plan-wiring.test.cjs
 node __tests__/stock-preparation-carry-ledger.test.cjs
 node __tests__/stock-preparation-carry-confirm.test.cjs
+node __tests__/stock-preparation-parent-changes.test.cjs
+node __tests__/stock-preparation-parent-change-routes.test.cjs
 node __tests__/stock-preparation-carry-hardening.test.cjs
 node __tests__/stock-preparation-carry-target-binding.test.cjs
 node __tests__/stock-preparation-suggestion-operators.test.cjs
