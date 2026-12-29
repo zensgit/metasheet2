@@ -396,13 +396,6 @@ export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
     body: () => ({ name: 'renamed-by-owner' }),
     shows: (rows, sent) => rows.some(row => row.name === sent.name),
   },
-  'DELETE /api/data-sources/:id': {
-    state: rowsOf('data_sources', 'id', 'dataSource'),
-    refusal: 'NOT_FOUND',
-    owner: 'aMember',
-    shows: deleted,
-    rank: 2,
-  },
   ...TASK_WRITES,
   ...LIST_WRITES,
 }

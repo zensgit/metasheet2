@@ -20,6 +20,14 @@ const member = (userId: string) => ({
   source: { active: true },
 })
 
+/** The robot of a group. Its messages end here from the moment this is called; every other request goes on as before. */
+export const ROBOT = 'https://oapi.dingtalk.com/robot/send?access_token=s2a'
+export function answerForRobot(): () => void {
+  const network = globalThis.fetch
+  globalThis.fetch = async (input, init) => String(input).startsWith(ROBOT) ? Response.json({ errcode: 0, errmsg: 'ok' }) : network(input, init)
+  return () => { globalThis.fetch = network }
+}
+
 /** Replaces the client's network calls; everything else of the module stays real. `rejected` is DingTalk's refusal. */
 export const fakeDingTalkClient = (rejected: () => Error) => ({
   exchangeCodeForUserAccessToken: async (code: string) => {

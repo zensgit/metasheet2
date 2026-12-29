@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type OrgObjects, type Reply } from '../helpers/multi-org-fixture'
+import { CONNECTION_READS, CONNECTION_WRITES, disconnectSources } from '../org-isolation/entry-points/connection-cases'
 import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { MULTITABLE_READS, openMultitable, type Multitable, type MultitableRead } from '../org-isolation/entry-points/multitable-objects'
@@ -29,7 +30,7 @@ import {
   saysWithoutIds, writeRequest, type Leak, type Naming,
 } from '../org-isolation/entry-points/probes'
 import { RECOVERY_READS, RECOVERY_WRITES } from '../org-isolation/entry-points/recovery-cases'
-import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
+import { entryRows, httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { SEALED_WRITES as FIRST_WRITES, type SealedWrite } from '../org-isolation/entry-points/sealed-writes'
 import { gone, snapshot } from '../org-isolation/entry-points/state'
 import { TABLE_TOOL_WRITES } from '../org-isolation/entry-points/table-tool-writes'
@@ -88,7 +89,7 @@ if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-entry-points
 const suite = baseUrl ? describe : describe.skip
 
 const rows = httpRows()
-const byKey = new Map(rows.map(row => [row.key, row]))
+const byKey = new Map(entryRows().map(row => [row.key, row]))
 const rowOf = (key: string): EntryRow => {
   const row = byKey.get(key)
   if (!row) throw new Error(`no manifest row: ${key}`)
@@ -129,10 +130,12 @@ const COMMIT = 'POST /api/admin/authorization-operations'
 const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
 const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
 
-const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = { ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES }
+const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
+  ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES,
+}
 const WRITE_LEAKS = ['b', 'injected', 'admin', 'moved'] as const
 const leaksOf = ({ leaks }: SealedWrite) => WRITE_LEAKS.filter(leak => !leaks || leaks.includes(leak === 'injected' ? 'b' : leak))
-const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS }
+const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS, ...CONNECTION_READS }
 const readOf = (row: EntryRow): MultitableRead | undefined => READS[row.aliasOf ?? row.key]
 
 const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
@@ -210,7 +213,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   }, 600_000)
 
   afterAll(async () => {
-    await fx?.close()
+    if (fx) await disconnectSources().finally(() => fx.close())
     await multitable?.close()
     for (const [key, value] of Object.entries(envBefore)) {
       if (value === undefined) delete process.env[key]

@@ -9,7 +9,7 @@ import { createDataSourcePluginFacade } from '../../src/data-adapters/data-sourc
 import { EventBus } from '../../src/integration/events/event-bus'
 import { AutomationExecutor } from '../../src/multitable/automation-executor'
 import { getCustomTemplate, listCustomTemplates, softDeleteCustomTemplate } from '../../src/multitable/custom-template-store'
-import { listAutomationDingTalkGroupDeliveries, loadDingTalkGroupVisibility } from '../../src/multitable/dingtalk-group-delivery-service'
+import { listAutomationDingTalkGroupDeliveries } from '../../src/multitable/dingtalk-group-delivery-service'
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
 import { sendStockPreparationHandoffNotificationToDestinations } from '../../src/multitable/stock-preparation-handoff-notifier'
 import { buildTemplateInstallScopeDigest, runDeduplicatedTemplateInstall } from '../../src/multitable/template-install-dedupe'
@@ -100,9 +100,9 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       VALUES ('unscoped', 'unscoped', '{}', $1)`, [aAdmin])
     await query(`INSERT INTO meta_multitable_template_installs (scope_digest, tenant_id, actor_id, template_id, base_id, response)
       VALUES ('installed', $1, $2, 'template', $3, '{}')`, [a, aMember, fx.objects.b.ids.base])
-    await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, sheet_id, org_id, webhook_saved_org_id)
-      VALUES ('private', 'private', 'fake', $1, null, null, $4), ('sheet', 'sheet', 'fake', $2, $3, null, null),
-             ('org', 'org', 'fake', $2, null, $5, null)`, [aMember, bMember, fx.objects.a.ids.sheet, b, a])
+    await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, sheet_id, org_id)
+      VALUES ('private', 'private', 'fake', $1, null, null), ('sheet', 'sheet', 'fake', $2, $3, null),
+             ('org', 'org', 'fake', $2, null, $4)`, [aMember, bMember, fx.objects.a.ids.sheet, a])
     before = await destinationRights()
     await apply()
     mode.strict = true
@@ -226,10 +226,8 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     mode.strict = false
     try { expect(await destinationRights()).toEqual(before) } finally { mode.strict = true }
     expect(await destinationRights()).toEqual(before)
-    expect((await query('SELECT id, owner_org_id, webhook_saved_org_id FROM dingtalk_group_destinations ORDER BY id')).rows)
-      .toEqual(['org', 'private', 'sheet'].map(id => ({
-        id, owner_org_id: fx.orgs.a, webhook_saved_org_id: id === 'private' ? fx.orgs.b : null,
-      })))
+    expect((await query('SELECT id, owner_org_id FROM dingtalk_group_destinations ORDER BY id')).rows)
+      .toEqual(['org', 'private', 'sheet'].map(id => ({ id, owner_org_id: fx.orgs.a })))
     await expect(query("UPDATE dingtalk_group_destinations SET org_id = $1 WHERE id = 'sheet'", [fx.orgs.a]))
       .rejects.toMatchObject({ constraint: 'dingtalk_group_destinations_scope_exclusive' })
   })
@@ -284,18 +282,16 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     await query(`INSERT INTO dingtalk_group_deliveries (id, destination_id, source_type, subject, content, success, automation_rule_id)
       SELECT 'history-' || id, id, 'automation', 'subject', 'content', true, $1
         FROM dingtalk_group_destinations WHERE id IN ('org', 'sheet')`, [rule])
-    const seen = async (org?: string) => ({
-      names: Object.fromEntries(await loadDingTalkGroupVisibility(query, ['org', 'sheet'], fx.users.aAdmin, org)),
-      sent: (await listAutomationDingTalkGroupDeliveries(query, rule, fx.users.aAdmin, 50, org)).map(row => row.destinationId).sort(),
-    })
-    expect(await seen(a)).toEqual({ names: { org: true, sheet: true }, sent: ['org', 'sheet'] })
-    for (const other of [b, undefined]) expect(await seen(other)).toEqual({ names: {}, sent: [] })
+    const seen = async (org?: string) =>
+      (await listAutomationDingTalkGroupDeliveries(query, rule, 50, org)).map(row => row.destinationId).sort()
+    expect(await seen(a)).toEqual(['org', 'sheet'])
+    for (const other of [b, undefined]) expect(await seen(other)).toEqual([])
     for (const [id, scope, own, foreign, rest] of [
       ['sheet', 'sheet_id', fx.objects.a.ids.sheet, fx.objects.b.ids.sheet, 'org'], ['org', 'org_id', a, b, 'sheet'],
     ] as const) {
       await query(`UPDATE dingtalk_group_destinations SET ${scope} = $1 WHERE id = $2`, [foreign, id])
       try {
-        expect(await seen(a)).toEqual({ names: { [rest]: true }, sent: [rest] })
+        expect(await seen(a)).toEqual([rest])
         expect(await groups.getDestinationById(id, a)).toBeUndefined()
       } finally {
         await query(`UPDATE dingtalk_group_destinations SET ${scope} = $1 WHERE id = $2`, [own, id])

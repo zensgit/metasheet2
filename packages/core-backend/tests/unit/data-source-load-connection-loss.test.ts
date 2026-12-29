@@ -38,7 +38,7 @@ describe('DataSourceManager.loadFromDatabase', () => {
     const connect = vi.spyOn(manager, 'connectDataSource').mockRejectedValue({ code: 'ECONNREFUSED' })
     await expect(manager.loadFromDatabase()).resolves.toBeUndefined()
     expect(manager.assertLoadFailedAccess('1', { platformAdmin: true }).reason).toBe('credentials_unreadable')
-    expect(connect).toHaveBeenCalledWith('2')
+    expect(connect).toHaveBeenCalledWith('2', undefined)
     expect(manager.getDataSource('2')).toBeDefined()
     expect(manager.getDataSource('3')).toBeDefined()
   })

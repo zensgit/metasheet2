@@ -42,6 +42,7 @@ const BY_NAME: ReadonlyArray<readonly [RegExp, Readonly<Record<string, string>>]
     subjectType: 'subjectType', subjectId: 'subject',
   }],
   [/^\/api\/admin\/directory/, { integrationId: 'integration' }],
+  [/^\/api\/data-sources/, { table: 'table' }],
   [/^\/api\/elearning\/admin\/analytics/, { departmentId: 'department', statsDate: 'learningDay' }],
 ]
 
@@ -66,14 +67,16 @@ const BY_PREFIX: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/api\/data-sources\/:id/, 'dataSource'],
   [/^\/api\/spreadsheets\/:id/, 'spreadsheet'],
   [/^\/api\/multitable\/webhooks\/:id/, 'webhook'],
+  [/^\/api\/multitable\/dingtalk-groups\/:id/, 'dingtalkGroup'],
   [/^\/api\/multitable\/api-tokens\/:id/, 'apiToken'],
   [/^\/api\/approval-template-groups\/:id/, 'templateGroup'],
 ]
 
 const GENERIC_NAMES = new Set(['id', 'templateId', 'instanceId'])
 
-/** Routes that refuse a query they do not know, with the names they do know. */
+/** Routes that refuse a query they do not know, or read one as the place to look in, with the names they are given. */
 const CLOSED_QUERY: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/\/dingtalk-groups/, []],
   [/\/recovery-archive\//, []],
   [/\/business-assistant\/follow-up(\/items\/:id\/source)?$/, ['viewId']],
   [/\/business-assistant\//, []],
@@ -84,7 +87,7 @@ export interface ProbeUrl {
   url: string
   /** The path itself names an object, so being answered at all is the leak; otherwise the marker decides. */
   byId: boolean
-  /** The route takes no name in its query that it does not know. */
+  /** Nothing may be added to the query. */
   closedQuery: boolean
 }
 
@@ -151,9 +154,9 @@ export function bodyAboutNobody(body: any, keeps: readonly string[] = []): unkno
   return form
 }
 
-/** What an answer says apart from the ids in it, which the caller sent, and the moment a permission question was answered. */
+/** What an answer says apart from the ids in it, which the caller sent, and when and how fast it was given. */
 export const saysWithoutIds = (reply: Reply): string =>
-  `${reply.status} ${reply.text.replace(OBJECT_ID, '<id>').replace(/"evaluatedAt":"[^"]*"/, '')}`
+  `${reply.status} ${reply.text.replace(OBJECT_ID, '<id>').replace(/"(?:evaluatedAt|timestamp)":"[^"]*"|"latency":\d+/g, '')}`
 
 /** Assertion ④: the same request with the object's organization named everywhere a client can name one. */
 export function injectOrg({ url, closedQuery }: ProbeUrl, org: string): { url: string; headers: Record<string, string> } {
@@ -381,6 +384,77 @@ const TEMPLATE_CROSSINGS: readonly Crossing[] = [
 /** A role made by a caller who is no platform administrator, one per suite run. */
 const MADE_ROLE = 's2a-made-by-member'
 
+const SOURCES = '/api/data-sources'
+const nowhere = { host: '127.0.0.1', port: 1, database: 'nowhere' }
+
+/** What a connection reports is written to its source in the organization the server runs it for, and to no other. */
+const reported = (event: 'connected' | 'disconnected' | 'error'): Crossing => ({
+  row: `listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(${event})`,
+  sealedStatus: 200,
+  run: async (fx) => {
+    const id = fx.objects.a.ids.dataSource!
+    const manager = (await import('../../../src/routes/data-sources')).getDataSourceManager()
+    const scope = manager.getScope(id, fx.orgs.a)!
+    const written = async (org: string): Promise<boolean> => {
+      await fx.db.query("UPDATE data_sources SET status = 'unheard' WHERE id = $1", [id])
+      scope.tenantId = org
+      try {
+        manager.getDataSource(id, org).emit(event, {})
+        for (const end = Date.now() + (org === fx.orgs.a ? 10_000 : 1_000); Date.now() < end; await new Promise(next => setTimeout(next, 50))) {
+          if (await rows(fx, "SELECT 1 FROM data_sources WHERE id = $1 AND status <> 'unheard'", [id])) return true
+        }
+        return false
+      } finally { scope.tenantId = fx.orgs.a }
+    }
+    if (!await written(fx.orgs.a)) throw new Error(`the source of an organization does not keep that it is ${event}`)
+    const crossed = await written(fx.orgs.b)
+    await fx.db.query("UPDATE data_sources SET status = 'disconnected', last_error = NULL WHERE id = $1", [id])
+    return { reply: await fx.call('aMember', 'GET', `${SOURCES}/${id}`), crossed }
+  },
+})
+
+const SOURCE_CROSSINGS: readonly Crossing[] = [
+  {
+    // A source is made in the organization of the session, whatever the request names, and never over another's.
+    row: `POST ${SOURCES}`,
+    sealedStatus: 201,
+    run: async (fx) => {
+      const taken = fx.objects.a.ids.dataSource!
+      const stored = async (id: string) => (await fx.db.query('SELECT tenant_id, owner_id, name FROM data_sources WHERE id = $1', [id])).rows[0]
+      const before = await stored(taken)
+      const make = (id: string) => fx.call('bMember', 'POST', SOURCES, {
+        headers: { 'x-tenant-id': fx.orgs.a },
+        body: { id, name: 'made-by-b', type: 'postgres', connection: nowhere, tenantId: fx.orgs.a, options: { tenantId: fx.orgs.a } },
+      })
+      const over = await make(taken)
+      const id = `ds-${randomUUID()}`
+      const reply = await make(id)
+      const kept = JSON.stringify(await stored(taken)) === JSON.stringify(before) && over.status === 409
+      return { reply, crossed: !kept || (await stored(id))?.tenant_id !== fx.orgs.b }
+    },
+  },
+  {
+    // A connection that is tried before it is saved is the one in the request, not the one stored under its id.
+    row: `POST ${SOURCES}/test`,
+    sealedStatus: 200,
+    run: async (fx) => {
+      const { hostname, port, pathname, username, password } = new URL(process.env.DATABASE_URL!)
+      const id = `ds-${randomUUID()}`
+      const working = {
+        connection: { host: hostname, port: Number(port || 5432), database: pathname.slice(1) },
+        credentials: { username: decodeURIComponent(username), password: decodeURIComponent(password) },
+      }
+      const made = await fx.call('aMember', 'POST', SOURCES, { body: { id, name: 'reachable', type: 'postgres', ...working } })
+      const control = await fx.call('aMember', 'POST', `${SOURCES}/test`, { body: { id: 'control', name: 'control', type: 'postgres', ...working } })
+      if (made.status !== 201 || control.data?.data?.success !== true) throw new Error(`no source to reach: ${made.text} ${control.text}`)
+      const reply = await fx.call('bMember', 'POST', `${SOURCES}/test`,
+        { headers: { 'x-tenant-id': fx.orgs.a }, body: { id, name: 'tried-by-b', type: 'postgres', connection: nowhere } })
+      return { reply, crossed: reply.data?.data?.success !== false || reply.text.includes('reachable') }
+    },
+  },
+  reported('connected'), reported('disconnected'), reported('error'),
+]
+
 export const CROSSINGS: readonly Crossing[] = [
   {
     row: 'GET /api/auth/users',
@@ -562,6 +636,7 @@ export const CROSSINGS: readonly Crossing[] = [
     '/api/univer-meta/sheets/:sheetId/form-share-candidates', '/api/univer-meta/sheets/:sheetId/permission-candidates',
   ].map(offersOutsiders),
   ...TEMPLATE_CROSSINGS,
+  ...SOURCE_CROSSINGS,
   {
     row: 'GET /api/roles',
     run: async (fx) => {

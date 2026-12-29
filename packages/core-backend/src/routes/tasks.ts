@@ -8,7 +8,6 @@
 import { Router } from 'express'
 import { query } from '../db/pg'
 import { authenticate } from '../middleware/auth'
-import { isSheetInsideFence } from '../org/object-org'
 import { rbacGuard } from '../rbac/rbac'
 import { validateViewerTimeZoneHeader } from '../tasks/task-dates'
 import { parseTaskSourceInput } from '../tasks/task-source-links'
@@ -270,9 +269,6 @@ export function tasksRouter(): Router | null {
       if (dispatch.ok === false) fail(422, dispatch.reason.toUpperCase())
       const source = dispatch.source
       if (source) {
-        if (!await isSheetInsideFence(sourceQuery, source.sheetId, { authenticatedTenantId: org })) {
-          throw sourceNotReadable()
-        }
         // The record routes' own read gate, for this caller, before anything is written. A missing
         // record and an unreadable one are the same 422.
         const gate = await requireRecordReadable(req, sourceQuery, source.sheetId, source.recordId)

@@ -84,7 +84,7 @@ the repair runs against a database on either side, and rejects a half-applied on
 
 ## Member-group organization addition (`member-group-org-addition.json`)
 
-Migration `zzzz20261226150000_org_member_groups` adds to the fenced `platform_member_groups`: the column `org_id`, its
+Migration `zzzz20261229231000_org_member_groups` adds to the fenced `platform_member_groups`: the column `org_id`, its
 foreign key `pmg_org_fk` to `orgs`, the index `idx_platform_member_groups_org_name`, three triggers and the three
 `public` trigger functions they call. The deployment-wide name index stays and belongs to the original profile.
 

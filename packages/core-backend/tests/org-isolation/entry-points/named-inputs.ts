@@ -20,6 +20,10 @@ const errors: Readonly<Record<string, SchemaErrors>> = {
   },
   'POST /api/permissions/v2/business-check': { body: 'Invalid request' },
 
+  'PUT /api/data-sources/:id/credentials': body,
+  // A group belongs to a sheet or to an organization, never to both.
+  'POST /api/multitable/dingtalk-groups': { bodyOrgId: 'VALIDATION_ERROR' },
+
   'PATCH /api/multitable/bases/:baseId': { body: 'INVALID_NAME' },
   'PATCH /api/multitable/sheets/:sheetId': { body: 'INVALID_NAME' },
   'POST /api/multitable/fields/:fieldId/retype-execute': body,

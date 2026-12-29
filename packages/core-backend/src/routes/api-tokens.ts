@@ -5,6 +5,7 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
+import { isSheetInsideFence } from '../org/object-org'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -187,10 +188,16 @@ async function requireSheetOutboundDestinationAccess(
   }
   let canManageAutomation: boolean
   let canRead: boolean
+  let inside: boolean
   try {
-    const { capabilities } = isMultiOrgStrict()
-      ? await resolveSheetCapabilitiesForUser(query, sheetId, userId, sessionOrgIdOf(req))
-      : await resolveSheetCapabilitiesForUser(query, sheetId, userId)
+    const org = { authenticatedTenantId: sessionOrgIdOf(req) }
+    const [{ capabilities }, insideFence] = await Promise.all([
+      isMultiOrgStrict()
+        ? resolveSheetCapabilitiesForUser(query, sheetId, userId, org.authenticatedTenantId)
+        : resolveSheetCapabilitiesForUser(query, sheetId, userId),
+      isSheetInsideFence(query, sheetId, org),
+    ])
+    inside = insideFence
     canManageAutomation = capabilities.canManageAutomation
     canRead = capabilities.canRead
   } catch (err) {
@@ -205,7 +212,9 @@ async function requireSheetOutboundDestinationAccess(
     return false
   }
   if (!canManageAutomation) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
+    // Strict mode: outside the organization fence there is no such sheet, so no authority over it to refuse.
+    if (!inside) sendSheetNotLive(res, 'absent')
+    else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
     return false
   }
   if (options.requireRead && !canRead) {
@@ -220,7 +229,7 @@ async function requireSheetOutboundDestinationAccess(
   // history read — the reads follow the #5779 precedent (rule-scoped reads on a deleted sheet 404).
   let liveness: SheetLiveness
   try {
-    liveness = await loadSheetLiveness(query, sheetId)
+    liveness = await loadSheetLiveness(query, sheetId, { authenticatedTenantId: sessionOrgIdOf(req) })
   } catch (err) {
     // FAIL CLOSED for every caller (send, write AND read): an unknown sheet state never reaches the
     // service. Values-free: no sheet id, no raw driver message in the response or the log.

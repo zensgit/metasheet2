@@ -54,7 +54,7 @@ suite('member groups belong to one organization', () => {
     request(server.url()).post(root + path).auth(tokens.get(actor)!, { type: 'bearer' }).send(body)
 
   beforeAll(async () => {
-    scratch = await createMigratedScratchDatabase(baseUrl!, 'membergroups')
+    scratch = await createMigratedScratchDatabase(baseUrl!, 'membergroups', { authorizationOperations: true })
     vi.stubEnv('DATABASE_URL', scratch.url)
     vi.stubEnv('RBAC_TOKEN_TRUST', 'false')
     vi.stubEnv('RBAC_BYPASS', 'false')
@@ -159,6 +159,12 @@ suite('member groups belong to one organization', () => {
         expect(await state()).toEqual({ ...settled, projected: 'other', drift: 1 })
         await sql.raw(groups.APPLY_MEMBER_GROUP_VERDICTS).execute(trx)
         expect(await state()).toEqual({ ...settled, projected: 'default' })
+        // Back again while the evidence still says the same; not once a group has an organization nothing else records.
+        await sql`SAVEPOINT derivable`.execute(trx)
+        await groups.down(trx)
+        await sql`ROLLBACK TO derivable`.execute(trx)
+        await sql`UPDATE platform_member_groups SET org_id = 'other' WHERE name = 'child-only'`.execute(trx)
+        await expect(groups.down(trx)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/cannot be derived again/) })
         await sql`ROLLBACK TO seeded`.execute(trx)
       })
     })

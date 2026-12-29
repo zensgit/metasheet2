@@ -257,7 +257,6 @@ const omissions: Inventory = {
   },
   'routes/api-tokens.ts': {
     'requireSheetOutboundDestinationAccess → resolveSheetCapabilitiesForUser': [compatibility('resolveSheetCapabilitiesForUser')],
-    'requireSheetOutboundDestinationAccess → loadSheetLiveness': [user],
     'GET /api/multitable/dingtalk-groups → listDestinations (conditional)': [destination],
     'POST /api/multitable/dingtalk-groups → createDestination (conditional)': [destination],
     'PATCH /api/multitable/dingtalk-groups/:id → updateDestination (conditional)': [destination],

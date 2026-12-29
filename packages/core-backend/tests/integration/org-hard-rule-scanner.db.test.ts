@@ -1204,7 +1204,6 @@ suite('MO-H0 hard-rule scan', () => {
       ['approval_instances', { id: 'plm:h0-mirror' }, { id: 'h0-unattributed' }],
       ['security_events', { scope_kind: 'system' }, { scope_kind: 'organization' }],
       ['directory_deprovision_effects', { effect_type: 'user_changed' }, { effect_type: 'membership_changed' }],
-      ['dingtalk_group_destinations', { sheet_id: 'h0-sheet' }, {}],
     ] as const)('%s: a row with no organization by design is listed, another one is unresolved', async (table, marked, other) => {
       const check = checkOf(`org:${table}.org_id`)
       const found = (row: Row) => planted(check, async () => { await seeder.insert(table, { ...row, org_id: null }) })

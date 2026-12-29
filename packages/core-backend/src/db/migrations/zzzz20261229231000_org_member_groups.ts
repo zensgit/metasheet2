@@ -7,8 +7,7 @@ import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts
  * The three trigger functions live in public because the authorization operation fence pins their bodies.
  */
 
-/** Run again after dispositions: evidence is read anew, and groups that were assigned before are corrected. */
-export const APPLY_MEMBER_GROUP_VERDICTS = [
+const READ_EVIDENCE = [
   `DELETE FROM org_backfill_evidence WHERE noted_by = 'migration:member-groups'`,
   // A projection's creator may just be the administrator who started the sync. An orphan marker still
   // identifies a projection. Compare the id as text so an arbitrary description cannot abort the backfill.
@@ -26,6 +25,11 @@ export const APPLY_MEMBER_GROUP_VERDICTS = [
   `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
    SELECT DISTINCT 'platform_member_groups', m.group_id::text, h.org_id, 'member_home', 'child', 'migration:member-groups'
      FROM platform_member_group_members m JOIN user_home_org h ON h.user_id = m.user_id`,
+].join(';\n')
+
+/** Run again after dispositions: evidence is read anew, and groups that were assigned before are corrected. */
+export const APPLY_MEMBER_GROUP_VERDICTS = [
+  READ_EVIDENCE,
   `UPDATE platform_member_groups g SET org_id = v.org_id
      FROM org_backfill_verdict v WHERE v.table_name = 'platform_member_groups' AND v.row_id = g.id::text
       AND v.verdict = 'assigned' AND g.org_id IS DISTINCT FROM v.org_id`,
@@ -124,6 +128,18 @@ BEGIN
   IF EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name = 'platform_member_groups'
               AND (level = 'disposition' OR noted_by <> 'migration:member-groups')) THEN
     RAISE EXCEPTION 'member groups down refused: ownership decisions exist' USING ERRCODE = '55000';
+  END IF;
+END $$`,
+  // Down drops the column, so what it says has to be what up would write again, judged on the evidence of now.
+  'LOCK TABLE platform_member_groups IN ACCESS EXCLUSIVE MODE',
+  READ_EVIDENCE,
+  `DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM platform_member_groups g
+               LEFT JOIN org_backfill_verdict v ON v.table_name = 'platform_member_groups' AND v.row_id = g.id::text
+                AND v.verdict = 'assigned'
+              WHERE g.org_id IS NOT NULL AND v.org_id IS DISTINCT FROM g.org_id) THEN
+    RAISE EXCEPTION 'member groups down refused: ownership cannot be derived again' USING ERRCODE = '55000';
   END IF;
 END $$`,
   `DELETE FROM org_scoped_tables WHERE table_name = 'platform_member_groups'`,

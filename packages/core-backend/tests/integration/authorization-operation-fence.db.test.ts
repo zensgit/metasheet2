@@ -478,7 +478,7 @@ describe.skipIf(!scratchBase)('member group organization fence', () => {
   let scratch: Awaited<ReturnType<typeof createMigratedScratchDatabase>>
   let pool: Pool
   beforeAll(async () => {
-    scratch = await createMigratedScratchDatabase(scratchBase!, 'pmgfence')
+    scratch = await createMigratedScratchDatabase(scratchBase!, 'pmgfence', { authorizationOperations: true })
     pool = new Pool({ connectionString: scratch.url })
     await pool.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC')
   }, 300_000)

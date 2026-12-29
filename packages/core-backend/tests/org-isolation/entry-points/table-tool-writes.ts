@@ -14,10 +14,10 @@ import { M, changed, fresh, ownSheet, withAliases, write, type Own } from './mul
 import { column, creatorOf, idOf, type Row, type SealedWrite } from './sealed-writes'
 import { rowsOf } from './state'
 
-type Seat = NonNullable<SealedWrite['seat']>
+export type Seat = NonNullable<SealedWrite['seat']>
 
 /** A batch is its sender's and a draft its author's alone: for the refused request the caller takes that place. */
-const inPlaceOf = (table: string, person: string, kind: string, key = 'id'): Seat => async (fx, actor, _set, _body, { ids }) => {
+export const inPlaceOf = (table: string, person: string, kind: string, key = 'id'): Seat => async (fx, actor, _set, _body, { ids }) => {
   const before = await column(fx, `SELECT ${person} FROM ${table} WHERE ${key} = $1`, [ids[kind]])
   const give = (user: unknown) => fx.db.query(`UPDATE ${table} SET ${person} = $2 WHERE ${key} = $1`, [ids[kind], user])
   await give(fx.users[actor])
