@@ -188,6 +188,17 @@
                 >{{ t.replaceAssignee }}</button>
               </li>
             </ul>
+            <div v-if="detailResult.task.canNudge || nudgeNotice" class="tasks-view__member-pick">
+              <button
+                v-if="detailResult.task.canNudge"
+                type="button"
+                data-testid="tasks-detail-nudge"
+                :disabled="detailActionPending"
+                @keydown.enter="ignoreHeldKey"
+                @click="$event.detail < 2 && onNudge()"
+              >{{ t.nudge }}</button>
+              <span role="status" data-testid="tasks-detail-nudge-notice">{{ nudgeNotice }}</span>
+            </div>
 
             <!-- Package 1b: people are picked by name; the user-id form stays as the secondary entry,
                  folded until it is asked for. -->
@@ -1290,6 +1301,7 @@ import {
   getTaskPeople,
   isAssigneeProgress,
   leaveTask,
+  nudgeTask,
   listAllTaskLists,
   listComments,
   listTasks,
@@ -1668,6 +1680,7 @@ const createdHidden = ref<{ id: string; viewLists: boolean; byStatus: boolean; b
 const missedReminderId = ref<string | null>(null)
 /** The last save on this detail page set a reminder that was already past. */
 const savedReminderMissed = ref(false)
+const nudgeNotice = ref('')
 const createdHiddenText = computed(() => {
   const hidden = createdHidden.value
   if (!hidden) return ''
@@ -3961,6 +3974,29 @@ async function onRemoveFollower(userId: string): Promise<void> {
   }
 }
 
+async function onNudge(): Promise<void> {
+  const id = currentActionTask()
+  if (!id || detailActionPending.value) return
+  nudgeNotice.value = ''
+  actionErrorKind.value = null
+  const token = ++detailActionToken
+  detailActionPending.value = true
+  try {
+    const result = await nudgeTask(id)
+    if (!detailActionHolds(token)) return
+    if (result.kind === 'ok') {
+      nudgeNotice.value = fmt.value.nudged(result.notified)
+      return
+    }
+    const onCode = (code: string): void => { nudgeNotice.value = codeMessage(code, t.value) }
+    applyDetailFailure(result, onCode, onCode)
+    // Someone finished meanwhile: show who.
+    if (result.kind === 'conflict' && (result.code === 'TASK_NOT_OPEN' || result.code === 'NUDGE_NOBODY')) await loadDetail(id)
+  } finally {
+    if (token === detailActionToken) detailActionPending.value = false
+  }
+}
+
 async function onLeave(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
@@ -4925,6 +4961,7 @@ function resetPageState(): void {
   createdHidden.value = null
   missedReminderId.value = null
   savedReminderMissed.value = false
+  nudgeNotice.value = ''
   // Text still waiting on the debounce is taken as typed: no read now (the viewer left the list), and
   // the list this route edge or the way back loads reads under what the box shows.
   clearSearchTimer()

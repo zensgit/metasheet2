@@ -1098,6 +1098,27 @@ describe('send-time checks (design §4.6, §7.4)', () => {
     expect(channel.calls.some((c) => c.deliveryId === lostAdded || c.deliveryId === lostCreated)).toBe(false)
   })
 
+  it('a nudge is sent only while the task is open and the part of its recipient unfinished', async () => {
+    const f = await taskFixture('nudge')
+    const extra = `usrX_nudge_${f.stamp}`
+    await members(f.orgId, extra)
+    await addAssignee({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId, body: { userId: extra } })
+    const base = await databaseNow()
+    const seed = (userId: string) => seedEventRow(f, userId, { event: 'nudged', role: 'assignee', actorId: f.creator, nextAttemptAt: ago(base, MINUTE) })
+    const [late, due] = [await seed(extra), await seed(f.assignee)]
+    await completeTask({ orgId: f.orgId, actorId: extra, taskId: f.taskId })
+    const { worker, channel } = makeWorker('nudge', steppedClock(base))
+    await worker.runBatch()
+    expect(await rowOf(late)).toMatchObject({ status: 'skipped', last_error: 'reminder_stale' })
+    expect(await rowOf(due)).toMatchObject({ status: 'sent' })
+    expect(channel.calls.find((c) => c.phase === 'send' && c.deliveryId === due)?.content).toContain('创建人提醒你完成任务「')
+    // The task is finished by the time the next one goes out.
+    const after = await seed(f.assignee)
+    await completeTask({ orgId: f.orgId, actorId: f.assignee, taskId: f.taskId })
+    await worker.runBatch()
+    expect(await rowOf(after)).toMatchObject({ status: 'skipped', last_error: 'reminder_stale' })
+  })
+
   it('after a soft delete the deleted event’s rows are sent (any-state read, ASSUMPTION(task-m4): [own-3b-17]); an earlier event’s unsent row ⇒ task_missing', async () => {
     const f = await taskFixture('del')
     await seedOrgDingTalkIntegration(f.orgId)

@@ -134,6 +134,11 @@ export const TASKS_ZH = {
   createDueRemindNote: '将按任务设置中的「新任务的缺省提醒」生成提醒',
   createReminderMissed: '任务已创建，但提醒时间已过，不会发送提醒。',
   createReminderSet: '去设置其他提醒时间',
+  nudge: '提醒未完成的人',
+  codeTaskNotOpen: '任务已完成，不用再提醒',
+  codeNudgeNobody: '没有其他人未完成',
+  codeNudgeUnavailable: '钉钉任务通知没有开启，没有发送',
+  codeNudgeTooSoon: '一小时内已经提醒过，请晚点再试',
   editReminderMissed: '修改已保存，但提醒时间已过，不会发送提醒。需要提醒请另设时间。',
   createDueZoneUnavailable: '无法读取浏览器时区：请先不填截止日期创建，再到任务详情中设置',
 
@@ -671,6 +676,11 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   createDueRemindNote: 'A reminder is set from "Default reminder for new tasks" in the task settings',
   createReminderMissed: 'Task created, but its reminder time has already passed, so no reminder will be sent.',
   createReminderSet: 'Set another reminder time',
+  nudge: 'Remind those not done',
+  codeTaskNotOpen: 'The task is done, so there is nobody to remind',
+  codeNudgeNobody: 'Nobody else is unfinished',
+  codeNudgeUnavailable: 'DingTalk task notifications are off, so nothing was sent',
+  codeNudgeTooSoon: 'A reminder went out within the last hour. Please try later.',
   editReminderMissed: 'Changes saved, but the reminder time has already passed, so no reminder will be sent. Set another time if you need one.',
   createDueZoneUnavailable: 'The browser time zone could not be read: create the task without a due date, then set it on the task page',
 
@@ -1056,6 +1066,7 @@ export const TASKS_FMT_ZH = {
     `${done ? '重启' : '完成'}子任务「${title}」${position === undefined ? '' : `（第 ${position} 项）`}`,
   /** `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
+  nudged: (count: number): string => `正在通过钉钉提醒 ${count} 人`,
   /** Accessible name of the assignee remove button using the displayed person label. */
   assigneeRemoveNamed: (name: string): string => `移除负责人「${name}」`,
   assigneeReplaceNamed: (name: string): string => `换人，原负责人「${name}」`,
@@ -1136,6 +1147,7 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   childToggleNamed: (title, done, position) =>
     `${done ? 'Reopen' : 'Complete'} subtask "${title}"${position === undefined ? '' : ` (item ${position})`}`,
   completedAt: (when) => `Completed at ${when}`,
+  nudged: (count) => `Reminding ${count} ${count === 1 ? 'person' : 'people'} through DingTalk`,
   /** Accessible name of the assignee remove button using the displayed person label. */
   assigneeRemoveNamed: (name) => `Remove assignee "${name}"`,
   assigneeReplaceNamed: (name) => `Replace assignee "${name}"`,
@@ -1230,6 +1242,10 @@ export const TASKS_CODE_KEYS = {
   INVALID_GROUP: 'codeInvalidGroup',
   INVALID_POSITION: 'codeInvalidPosition',
   TASK_GROUP_CHANGED: 'codeTaskGroupChanged',
+  TASK_NOT_OPEN: 'codeTaskNotOpen',
+  NUDGE_NOBODY: 'codeNudgeNobody',
+  NUDGE_UNAVAILABLE: 'codeNudgeUnavailable',
+  NUDGE_TOO_SOON: 'codeNudgeTooSoon',
   INVALID_GROUP_ORDER: 'codeInvalidGroupOrder',
   GROUP_ORDER_CONFLICT: 'codeGroupOrderConflict',
   INVALID_MEMBER: 'codeInvalidMember',

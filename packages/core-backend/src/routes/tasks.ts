@@ -41,6 +41,7 @@ import {
   switchCompletionMode,
   updateComment,
 } from '../services/task-structure'
+import { nudgeTask } from '../services/task-nudge'
 import { createTaskInList } from '../services/task-list-records'
 import { isVersionConflict, patchTask } from '../services/task-patch'
 import { listTaskEvents } from '../services/task-events'
@@ -368,6 +369,19 @@ export function tasksRouter(): Router | null {
         orgId: org, actorId: actorId(req), taskId: req.params.id, scope, wholeTaskConfirmed: req.body?.wholeTaskConfirmed,
       })
       res.json(result)
+    } catch (err) {
+      sendError(res, err)
+    }
+  })
+
+  router.post('/api/tasks/:id/nudge', authenticate, rbacGuard('tasks', 'write'), async (req, res) => {
+    try {
+      const org = orgId(req)
+      if (!org) {
+        res.status(422).json({ error: { code: 'ORG_MISSING' } })
+        return
+      }
+      res.json(await nudgeTask({ orgId: org, actorId: actorId(req), taskId: req.params.id }))
     } catch (err) {
       sendError(res, err)
     }

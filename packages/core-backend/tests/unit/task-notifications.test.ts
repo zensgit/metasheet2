@@ -35,7 +35,7 @@ function baseInput(overrides: Partial<ResolveNotificationRecipientsInput> = {}):
 describe('task-notifications', () => {
   describe('TASK_NOTIFIABLE_EVENTS', () => {
     it('is the D13 closed set plus the two package 2 events, which come first (attachment_added deferred to P2)', () => {
-      expect(TASK_NOTIFIABLE_EVENTS).toEqual(['created', 'assignee_added', 'completed', 'completed_by_any', 'reopened', 'deleted', 'commented'])
+      expect(TASK_NOTIFIABLE_EVENTS).toEqual(['created', 'assignee_added', 'completed', 'completed_by_any', 'reopened', 'deleted', 'commented', 'nudged'])
     })
 
     it('created and assignee_added are notifiable (package 2)', () => {
@@ -164,6 +164,12 @@ describe('task-notifications', () => {
         { userId: 'a1', recipientRole: 'assignee' },
         { userId: 'creator', recipientRole: 'creator' },
       ])
+    })
+
+    it('a nudge goes to the assignees it is given and nobody else, never to its sender', () => {
+      expect(resolveNotificationRecipients(baseInput({
+        event: 'nudged', actorId: 'a1', creatorId: 'a1', assigneeIds: ['a2', 'a1'], followerIds: ['f'], listMemberIds: ['l'],
+      }))).toEqual([{ userId: 'a2', recipientRole: 'assignee' }])
     })
 
     it('every notifiable event is accepted without throwing', () => {

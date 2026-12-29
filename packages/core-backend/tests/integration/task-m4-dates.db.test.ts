@@ -165,6 +165,9 @@ afterAll(async () => {
 // POST /api/tasks with dates (design §5.2, §10.6).
 // ---------------------------------------------------------------------------------------------
 
+/** The daylight-saving cases use past dates, so their reminder time has gone by. */
+const missed = (remindAt: string | null) => remindAt !== null && Date.parse(remindAt) < Date.now() ? { reminderMissed: true } : {}
+
 describe('POST /api/tasks dates', () => {
   it('m4dates|post|an all-day task is due at the local 23:59:59.999 and the body is { id, version: 1 }', async () => {
     const stamp = stampOf()
@@ -493,7 +496,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
     const response = await f.server.patch(`/api/tasks/${f.id}`).set(auth(f.me.bearer)).send({ expectedVersion: 1, ...changes })
     expect(response.status).toBe(200)
     expect((await taskRow(f.id)).remind_at).toBe(expected)
-    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: expected, ...missed(expected) })
     expect((await events(f.id)).map((e) => [e.type, e.actor])).toEqual([
       ['created', f.me.userId], ['due_changed', f.me.userId], ['remind_changed', f.me.userId],
     ])
@@ -665,7 +668,7 @@ describe('PATCH /api/tasks/:id dates and reminder', () => {
       expectedVersion: 1, dueDate, dueTime, timeZone: 'America/New_York', remindAt,
     })
     expect(response.status).toBe(200)
-    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: storedReminder })
+    expect(response.body).toEqual({ id: f.id, version: 2, remindAt: storedReminder, ...missed(storedReminder) })
     const saved = await taskRow(f.id)
     expect([saved.due_at, saved.remind_at, saved.version]).toEqual([dueAt, storedReminder, 2])
     expect((await events(f.id)).map((event) => event.type).sort()).toEqual(['created', 'due_changed', 'remind_changed'])

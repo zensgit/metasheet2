@@ -961,6 +961,51 @@ paths:
                 oneOf:
                   - { $ref: '#/components/schemas/TaskError' }
                   - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/nudge:
+    post:
+      summary: Remind the unfinished assignees of a task
+      operationId: nudgeTask
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Queued work notifications
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskNudge' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: TASK_NOT_OPEN when the task is done, NUDGE_NOBODY when nobody else is unfinished, NUDGE_UNAVAILABLE when work notifications are off, NUDGE_TOO_SOON within an hour of the last reminder
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
   /api/tasks/{id}/comments:
     get:
       summary: List comments on a task

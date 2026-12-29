@@ -44,6 +44,7 @@ const h_ = vi.hoisted(() => ({
   myListsReply: vi.fn(),
   /** `PATCH /api/tasks/:id` (id, serialized body) -> the response, or a promise of it. */
   patchReply: vi.fn(),
+  nudgeReply: vi.fn(),
   /** `POST /api/task-lists/:id/items` (list id, serialized body) -> the response. */
   addItemReply: vi.fn(),
   /** `DELETE /api/task-lists/:id/items/:taskId` (list id, task id) -> the response. */
@@ -237,6 +238,7 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
   if (method === 'POST' && (match = /^\/api\/tasks\/([^/]+)\/complete$/.exec(pathname))) {
     return h_.completeReply(decodeURIComponent(match[1]))
   }
+  if (method === 'POST' && pathname === '/api/tasks/t1/nudge') return h_.nudgeReply()
   if (method === 'POST' && (match = /^\/api\/tasks\/([^/]+)\/followers$/.exec(pathname))) {
     return h_.followerReply(decodeURIComponent(match[1]), init?.body)
   }
@@ -1204,6 +1206,42 @@ describe('FE-4 editor — an untouched draft sends nothing', () => {
     expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
     await typeInto(el, 'title', 'Plan')
     expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+  })
+})
+
+describe('reminding the unfinished assignees', () => {
+  const button = 'tasks-detail-nudge'
+  const notice = 'tasks-detail-nudge-notice'
+
+  it('is not offered without the word of the server', async () => {
+    expect(shown(await mountAt('/tasks/t1'), button)).toBeNull()
+  })
+
+  it('sends one request at a time and says how many people it reaches', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ canNudge: true })))
+    const el = await mountAt('/tasks/t1')
+    const reads = requests('GET', '/api/tasks/t1').length
+    const answer = deferred<Response>()
+    h_.nudgeReply.mockReset().mockReturnValueOnce(answer.promise)
+    await click(el, button)
+    await click(el, button)
+    expect(requests('POST', '/api/tasks/t1/nudge')).toHaveLength(1)
+    answer.resolve(jsonResponse(200, { id: 't1', notified: 2 }))
+    await flush()
+    expect(text(el, notice)).toBe('正在通过钉钉提醒 2 人')
+    expect(requests('GET', '/api/tasks/t1')).toHaveLength(reads)
+    h_.nudgeReply.mockReturnValueOnce(jsonResponse(409, { error: { code: 'NUDGE_TOO_SOON' } }))
+    await click(el, button)
+    expect(text(el, notice)).toBe('一小时内已经提醒过，请晚点再试')
+  })
+
+  it('reads the task again when everybody has finished meanwhile, and keeps the reason on screen', async () => {
+    h_.detailReply.mockImplementationOnce(() => jsonResponse(200, detailBody({ canNudge: true })))
+    const el = await mountAt('/tasks/t1')
+    h_.nudgeReply.mockReset().mockReturnValueOnce(jsonResponse(409, { error: { code: 'TASK_NOT_OPEN' } }))
+    await click(el, button)
+    expect(shown(el, button)).toBeNull()
+    expect(text(el, notice)).toBe('任务已完成，不用再提醒')
   })
 })
 

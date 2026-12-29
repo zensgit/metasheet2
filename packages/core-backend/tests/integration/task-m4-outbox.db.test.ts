@@ -6,7 +6,8 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
 import { setTaskListArchived } from '../../src/services/task-list-records'
 import { enqueueTaskEventNotifications } from '../../src/services/task-notification-producer'
-import { completeTask, createTask, reopenTask, withOrgStructure } from '../../src/services/task-records'
+import { completeTask, createTask, getTask, reopenTask, withOrgStructure } from '../../src/services/task-records'
+import { nudgeTask } from '../../src/services/task-nudge'
 import {
   addAssignee,
   addComment,
@@ -27,6 +28,7 @@ import {
   seedTaskActor,
 } from '../helpers/task-m4-fixtures'
 import { rawRequest, startTasksListener, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3b S2 (design task-m4-pr3b-backend-design-20261001.md §5, §11.2, §11.3; candidate rows
@@ -668,6 +670,100 @@ describe('M4-b: each touchpoint', () => {
     const reply = await rawRequest(listener.port, 'POST', `/api/tasks/${task.id}/complete`, actor.bearer, {})
     expect(reply.status).toBe(200)
     expect((await recipientsOf(task.id)).map(([user, role]) => [user, role]).sort()).toEqual([[creator, 'creator'], [follower, 'follower']].sort())
+  })
+})
+
+describe('nudge: the creator reminds the unfinished assignees', () => {
+  const canNudge = async (f: { orgId: string; taskId: string }, actorId: string) =>
+    (await getTask({ orgId: f.orgId, actorId, taskId: f.taskId }) as { canNudge?: true }).canNudge
+
+  it('writes one row per unfinished, active assignee other than the creator, and no event; the detail offers it to the creator only', async () => {
+    const f = await fixture('nudge')
+    const gone = `usrG_nudge_${stampOf()}`
+    await members(f.orgId, gone)
+    await poolManager.get().query('INSERT INTO task_assignees (task_id, user_id) VALUES ($1, $2), ($1, $3)', [f.taskId, gone, f.creator])
+    await poolManager.get().query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [gone])
+    await completeTask({ orgId: f.orgId, actorId: f.a, taskId: f.taskId })
+    expect(await canNudge(f, f.creator)).toBe(true)
+    for (const other of [f.a, f.b, f.follower]) expect(await canNudge(f, other), other).toBeUndefined()
+    const events = async () => Number((await poolManager.get().query('SELECT count(*) AS n FROM task_events WHERE task_id = $1', [f.taskId])).rows[0].n)
+    const before = await events()
+    expect(await nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId })).toEqual({ id: f.taskId, notified: 1 })
+    expect((await outboxOf(f.taskId)).map((row) => [row.recipient_user_id, row.recipient_role, row.payload.event])).toEqual([[f.b, 'assignee', 'nudged']])
+    expect(await events()).toBe(before)
+  })
+
+  it('once an hour per task, two requests at once included; the row an hour old no longer counts, nor does one of another event', async () => {
+    const f = await fixture('nudgelimit')
+    const send = () => nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId })
+    const soon = { status: 409, code: 'NUDGE_TOO_SOON' }
+    const settled = await Promise.allSettled([send(), send()])
+    expect(settled.map((entry) => entry.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect((settled.find((entry) => entry.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject(soon)
+    const age = (minutes: number) => poolManager.get().query(
+      `UPDATE task_notification_deliveries SET created_at = clock_timestamp() - make_interval(mins => $2) WHERE source_id = $1`, [f.taskId, minutes])
+    await age(59)
+    await expect(send()).rejects.toMatchObject(soon)
+    await age(61)
+    await enqueueTaskEventNotifications(poolManager.get(), {
+      orgId: f.orgId, taskId: f.taskId, createdBy: f.creator, events: [{ id: 'tev_other', type: 'commented', actorId: f.a, occurredAt: null }],
+    })
+    await expect(send()).resolves.toMatchObject({ notified: 2 })
+    // A task of the same creator has its own hour.
+    const second = await createTask({ orgId: f.orgId, creatorId: f.creator, title: '另一条', assignees: [f.a], completionMode: 'all' })
+    await expect(nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: second.id })).resolves.toMatchObject({ notified: 1 })
+  })
+
+  it('refusals write nothing: not the creator, another org, done, nobody left, switches off, no integration', async () => {
+    const f = await fixture('nudgeno')
+    const missing = { status: 404, code: 'NOT_FOUND' }
+    for (const actorId of [f.a, f.follower]) {
+      await expect(nudgeTask({ orgId: f.orgId, actorId, taskId: f.taskId })).rejects.toMatchObject(missing)
+    }
+    await expect(nudgeTask({ orgId: `${f.orgId}x`, actorId: f.creator, taskId: f.taskId })).rejects.toMatchObject(missing)
+    setSwitches({ ...ALL_ON, TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED: 'false' })
+    expect(await canNudge(f, f.creator)).toBeUndefined()
+    await expect(nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId })).rejects.toMatchObject({ status: 409, code: 'NUDGE_UNAVAILABLE' })
+    for (const integration of ['none', 'inactive'] as const) {
+      setSwitches(ALL_ON)
+      const without = await fixture(`nudge${integration}`, { integration })
+      expect(await canNudge(without, without.creator)).toBeUndefined()
+      await expect(nudgeTask({ orgId: without.orgId, actorId: without.creator, taskId: without.taskId })).rejects.toMatchObject({ code: 'NUDGE_UNAVAILABLE' })
+    }
+    const own = await createTask({ orgId: f.orgId, creatorId: f.creator, title: '自己的', assignees: [f.creator], completionMode: 'all' })
+    expect(await canNudge({ orgId: f.orgId, taskId: own.id }, f.creator)).toBeUndefined()
+    await expect(nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: own.id })).rejects.toMatchObject({ status: 409, code: 'NUDGE_NOBODY' })
+    expect(await outboxOf(f.taskId)).toEqual([])
+    setSwitches({})
+    for (const actorId of [f.a, f.b]) await completeTask({ orgId: f.orgId, actorId, taskId: f.taskId })
+    setSwitches(ALL_ON)
+    expect(await canNudge(f, f.creator)).toBeUndefined()
+    await expect(nudgeTask({ orgId: f.orgId, actorId: f.creator, taskId: f.taskId })).rejects.toMatchObject({ status: 409, code: 'TASK_NOT_OPEN' })
+    expect(await outboxOf(f.taskId)).toEqual([])
+  })
+
+  it('through the router: tasks:write is required, and the body is the documented one', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('nudgehttp', stamp)
+    const [creator, reader] = await Promise.all([['nw', ['tasks:read', 'tasks:write']], ['nr', ['tasks:read']]].map(([label, codes]) =>
+      seedTaskActor({ label: label as string, stamp, orgId, codes: codes as string[], admission: true })))
+    for (const who of [creator, reader]) { seededUsers.push(who.userId); seededRoles.push(who.roleId) }
+    const assignee = `usrA_nudgehttp_${stamp}`
+    await members(orgId, assignee)
+    const task = await createTask({ orgId, creatorId: creator.userId, title: '备料复核', assignees: [assignee], completionMode: 'all' })
+    await seedOrgDingTalkIntegration(orgId)
+    if (!listener) throw new Error('tasks listener not started')
+    const path = `/api/tasks/${task.id}/nudge`
+    expect((await rawRequest(listener.port, 'POST', path, reader.bearer, {})).status).toBe(403)
+    const sent = await rawRequest(listener.port, 'POST', path, creator.bearer, {})
+    expect(sent.status).toBe(200)
+    assertTaskResponse('POST', '/api/tasks/{id}/nudge', sent.status, sent.body)
+    const again = await rawRequest(listener.port, 'POST', path, creator.bearer, {})
+    expect(again.status).toBe(409)
+    assertTaskResponse('POST', '/api/tasks/{id}/nudge', again.status, again.body)
+    const detail = await rawRequest(listener.port, 'GET', `/api/tasks/${task.id}`, creator.bearer)
+    expect(detail.body).toMatchObject({ canNudge: true })
+    assertTaskResponse('GET', '/api/tasks/{id}', detail.status, detail.body)
   })
 })
 

@@ -509,6 +509,7 @@ describe('labels — key parity between the ZH and EN tables', () => {
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   replaceCreateDraft: ['Task One'],
   completedAt: ['2026-10-01 17:30'],
+  nudged: [2],
   membersRoleKept: [1],
   assigneeRemoveNamed: ['u2'],
   assigneeReplaceNamed: ['u2'],

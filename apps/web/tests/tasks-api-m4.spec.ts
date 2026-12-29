@@ -60,6 +60,7 @@ import {
   patchTaskSettings,
   placeTaskInListGroup,
   placeTaskInUserGroup,
+  nudgeTask,
   removeTaskFromList,
   removeTaskListMember,
   renameTaskList,
@@ -1678,6 +1679,18 @@ describe('list-scope groups', () => {
     expect(sentBody()).toStrictEqual({ groupId: 'tgrp_2', position: 0, expectedGroupId: 'tgrp_2' })
     await placeTaskInUserGroup('tsk_1', null, 0, null)
     expect(sentBody()).toStrictEqual({ groupId: null, position: 0, expectedGroupId: null })
+  })
+
+  it('nudgeTask posts no body, reads how many people it reached, and keeps the refusal code', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 'tsk_1', notified: 2 }))
+    await expect(nudgeTask('tsk_1')).resolves.toEqual({ kind: 'ok', notified: 2 })
+    expect(lastCall()[0]).toBe('/api/tasks/tsk_1/nudge')
+    expect(lastCall()[1]).toEqual({ method: 'POST' })
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 'tsk_1' }))
+    await expect(nudgeTask('tsk_1')).resolves.toEqual({ kind: 'error', status: 200 })
+    h.apiFetch.mockResolvedValue(jsonResponse(409, { error: { code: 'NUDGE_TOO_SOON' } }))
+    await expect(nudgeTask('tsk_1')).resolves.toMatchObject({ kind: 'conflict', code: 'NUDGE_TOO_SOON' })
+    await expect(nudgeTask('..')).resolves.toEqual({ kind: 'not_found' })
   })
 
   it.each(['INVALID_GROUP', 'INVALID_POSITION'])('placeTaskInListGroup resolves validation %s', async (code) => {

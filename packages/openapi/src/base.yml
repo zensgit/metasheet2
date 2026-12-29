@@ -11036,6 +11036,11 @@ components:
         canDelete: { type: boolean }
         canComment: { type: boolean }
         canLeave: { type: boolean }
+        canNudge:
+          type: boolean
+          enum: [true]
+          readOnly: true
+          description: Present when the caller can remind the unfinished assignees of this task, and work notifications are on.
         version: { type: integer }
         parentId: { type: string, nullable: true }
         depth: { type: integer }
@@ -11057,6 +11062,13 @@ components:
             recordId: { type: string }
             viewId: { type: string, nullable: true }
             baseId: { type: string, nullable: true }
+    TaskNudge:
+      type: object
+      additionalProperties: false
+      required: [id, notified]
+      properties:
+        id: { type: string }
+        notified: { type: integer, minimum: 1, description: How many people a work notification was queued for. }
     TaskActivityEvent:
       type: object
       additionalProperties: false

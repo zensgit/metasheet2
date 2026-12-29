@@ -110,6 +110,9 @@ export interface TaskDetail {
   /** Optional: whether the viewer may leave (stop following) this task, when the backend provides
    *  it. When present it is the only input for showing the Leave control. */
   canLeave?: boolean
+  /** Present, `true`, when the viewer created the task, someone else has not finished, and work
+   *  notifications can be sent. */
+  canNudge?: boolean
   /** Optional row-level abilities (backend contract §3.2). When present, `false` hides the
    *  matching controls; when absent (an older body) the controls stay visible and the server's
    *  own check remains the only gate. `canEdit` covers completion mode, parent and the M4 editor
@@ -494,7 +497,7 @@ function parseTaskDetail(value: unknown): TaskDetail | null {
     if (typeof record.canLeave !== 'boolean') return null
     detail.canLeave = record.canLeave
   }
-  for (const flag of ['canEdit', 'canDelete', 'canComment', 'canManageMembers'] as const) {
+  for (const flag of ['canEdit', 'canDelete', 'canComment', 'canManageMembers', 'canNudge'] as const) {
     if (record[flag] === undefined) continue
     if (typeof record[flag] !== 'boolean') return null
     detail[flag] = record[flag]
@@ -1068,6 +1071,16 @@ export async function leaveTask(id: string): Promise<FollowersResult> {
     return { kind: 'error', status: 0 }
   }
   return followersCall(response)
+}
+
+/** `POST /api/tasks/:id/nudge`, for the creator. Codes (409): `TASK_NOT_OPEN` `NUDGE_NOBODY`
+ *  `NUDGE_UNAVAILABLE` `NUDGE_TOO_SOON`. */
+export async function nudgeTask(id: string): Promise<{ kind: 'ok'; notified: number } | WriteFailure> {
+  if (!isPathSafeSegment(id)) return { kind: 'not_found' }
+  const sent = await sendWrite(`/api/tasks/${encodeURIComponent(id)}/nudge`, 'POST')
+  if (!sent.ok) return sent.failure
+  const notified = (sent.body as { notified?: unknown } | null)?.notified
+  return isPositiveInteger(notified) ? { kind: 'ok', notified } : { kind: 'error', status: sent.status }
 }
 
 // ---- 3.6 comments -------------------------------------------------------------------------
