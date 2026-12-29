@@ -125,13 +125,21 @@ watch(() => props.remindAt, (value) => {
   lastEmitted = null
 }, { immediate: true })
 
-// The picker only reconfirms a held draft that resolves to the accepted date. Publish drops that
+// The picker only reconfirms a held draft that resolves to the accepted part. Publish drops that
 // pinned instant, while a reload may already have moved or cleared the draft underneath.
-function onDateReconfirm(date: string): void {
-  if (!timePart.value) return
-  const next = compose(date, timePart.value)
+function reconfirm(date: string, time: string): void {
+  if (!date || !time) return
+  const next = compose(date, time)
   if (next === null) return
   emit('update:remindAt', next)
+}
+
+function onDateReconfirm(date: string): void {
+  reconfirm(date, timePart.value)
+}
+
+function onTimeReconfirm(time: string): void {
+  reconfirm(datePart.value, time)
 }
 
 const dateAttrs = computed(() => ({
@@ -144,6 +152,7 @@ const dateAttrs = computed(() => ({
 }))
 
 const timeAttrs = computed(() => ({
+  onReconfirm: onTimeReconfirm,
   id: 'tasks-detail-editor-remind-at-time',
   'data-testid': 'tasks-detail-editor-remind-at-time',
   'aria-invalid': markedInvalid.value,
