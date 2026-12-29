@@ -2057,6 +2057,7 @@ exec npx vitest run \
   multitable-automation-interval-minutes \
   multitable-automation-manager \
   multitable-automation-manager-roundtrip \
+  multitable-automation-merge-rows.spec.ts \
   multitable-automation-rule-editor \
   multitable-automation-steps-preview.spec.ts \
   multitable-automation-trigger-time \

@@ -17,7 +17,7 @@
 // that locates the control the reason is about, for scroll-to-reason navigation. A reason is only
 // given an anchor when a real, always-rendered element exists for it — no invented anchors.
 
-import { automationActionTypeLabel } from './utils/meta-automation-labels'
+import { automationActionTypeLabel, automationLabel } from './utils/meta-automation-labels'
 import type { AutomationActionType, AutomationRule } from './types'
 
 export interface SaveBlockReason {
@@ -36,6 +36,7 @@ export interface SaveBlockGroupMessageSnapshot {
 }
 
 export interface SaveBlockPersonMessageSnapshot {
+  merged?: boolean
   userIdCount: number
   memberGroupIdCount: number
   recipientFieldPathCount: number
@@ -59,6 +60,7 @@ export interface SaveBlockEmailSnapshot {
  */
 export interface SaveBlockNotificationSnapshot {
   userIdCount: number
+  needsMessageOnOptOut?: boolean
 }
 
 export interface SaveBlockDeleteRecordSnapshot {
@@ -399,21 +401,22 @@ export function computeSaveBlockReasons(input: SaveBlockReasonsInput): SaveBlock
           anchor: `${scope} [data-field="dingtalkPersonUserIds"]`,
         })
       }
-      if (!m.titleTemplate.trim()) {
+      // Merged sends generate the body, use their own view and can fall back to the rule name.
+      if (!m.merged && !m.titleTemplate.trim()) {
         reasons.push({
           key: `action-${action.index}-title`,
           message: zh ? `「${label}」标题模板为空，请填写标题。` : `"${label}" is missing a title template.`,
           anchor: `${scope} [data-field="dingtalkPersonTitleTemplate"]`,
         })
       }
-      if (!m.bodyTemplate.trim()) {
+      if (!m.merged && !m.bodyTemplate.trim()) {
         reasons.push({
           key: `action-${action.index}-body`,
           message: zh ? `「${label}」正文模板为空，请填写正文。` : `"${label}" is missing a body template.`,
           anchor: `${scope} [data-field="dingtalkPersonBodyTemplate"]`,
         })
       }
-      if (m.publicFormBlockingErrorCount > 0) {
+      if (!m.merged && m.publicFormBlockingErrorCount > 0) {
         reasons.push({
           key: `action-${action.index}-publicFormLink`,
           message: zh
@@ -422,7 +425,7 @@ export function computeSaveBlockReasons(input: SaveBlockReasonsInput): SaveBlock
           anchor: `${scope} [data-field="dingtalkPersonPublicFormViewId"]`,
         })
       }
-      if (m.internalViewBlockingErrorCount > 0) {
+      if (!m.merged && m.internalViewBlockingErrorCount > 0) {
         reasons.push({
           key: `action-${action.index}-internalViewLink`,
           message: zh
@@ -465,6 +468,13 @@ export function computeSaveBlockReasons(input: SaveBlockReasonsInput): SaveBlock
           ? `「${label}」未设置通知接收人，请搜索并选择至少一个用户。`
           : `"${label}" has no recipients — search and select at least one user.`,
         anchor: `${scope} [data-field="notificationRecipientSearch"]`,
+      })
+    }
+    if (action.notification?.needsMessageOnOptOut) {
+      reasons.push({
+        key: `action-${action.index}-message`,
+        message: automationLabel('mergeRows.needMessage', zh),
+        anchor: `${scope} [data-field="notificationMessage"]`,
       })
     }
 

@@ -600,6 +600,16 @@
               </el-select>
             </div>
 
+            <MetaAutomationMergeRowsConfig
+              v-if="isMergeMessage(action.type) && (canMergeRows(draft.triggerType) || action.mergeRows)"
+              v-model="action.mergeRows"
+              :is-zh="isZh"
+              :rule-name="draft.name"
+              :initial-title="mergeTitle(action.config)"
+              :views="mergeViews"
+              :errors="mergeErrors[idx]"
+            />
+
             <!-- send_notification config -->
             <div v-if="action.type === 'send_notification'" class="meta-rule-editor__action-config">
               <!--
@@ -662,8 +672,10 @@
                 data-field="notificationUserIds"
                 @blur="void resolveNotificationRecipientIds(parseUserIdsText(action.config.userId))"
               />
-              <label class="meta-rule-editor__label">{{ automationLabel('actionConfig.message', isZh) }}</label>
-              <el-input v-model="action.config.message" type="textarea" :placeholder="automationLabel('actionConfig.notificationMessagePlaceholder', isZh)" :rows="3" data-field="notificationMessage" />
+              <template v-if="!action.mergeRows">
+                <label class="meta-rule-editor__label">{{ automationLabel('actionConfig.message', isZh) }}</label>
+                <el-input v-model="action.config.message" type="textarea" :placeholder="automationLabel('actionConfig.notificationMessagePlaceholder', isZh)" :rows="3" data-field="notificationMessage" />
+              </template>
             </div>
 
             <!-- write_approval_form_values (FWB create/update from approval) config -->
@@ -1137,7 +1149,7 @@
 
             <!-- send_dingtalk_person_message config -->
             <div v-if="action.type === 'send_dingtalk_person_message'" class="meta-rule-editor__action-config">
-              <div class="meta-rule-editor__preset-row">
+              <div v-if="!action.mergeRows" class="meta-rule-editor__preset-row">
                 <span class="meta-rule-editor__preset-label">{{ automationLabel('dingtalk.preset', isZh) }}</span>
                 <el-button size="small" class="meta-rule-editor__btn" data-field="personPresetForm" @click="applyPersonPreset(action, 'form_request')">{{ automationDingTalkPresetLabel('form_request', isZh) }}</el-button>
                 <el-button size="small" class="meta-rule-editor__btn" data-field="personPresetInternal" @click="applyPersonPreset(action, 'internal_process')">{{ automationDingTalkPresetLabel('internal_process', isZh) }}</el-button>
@@ -1329,6 +1341,8 @@
               <div class="meta-rule-editor__hint">
                 {{ automationLabel('dingtalk.recordMemberGroupFieldPathHint', isZh) }}
               </div>
+            </div>
+            <div v-if="action.type === 'send_dingtalk_person_message' && !action.mergeRows" class="meta-rule-editor__action-config">
               <label class="meta-rule-editor__label">{{ automationLabel('dingtalk.titleTemplate', isZh) }}</label>
               <el-input
                 v-model="action.config.titleTemplate"
@@ -1916,6 +1930,9 @@
     <template #footer>
       <div class="meta-rule-editor__footer">
         <div class="meta-rule-editor__test-run-feedback">
+          <div v-if="hasMergedDraft && !props.testRunState?.simulatedMerge" class="meta-rule-editor__merge-note" data-field="mergeRowsTestRunHint">
+            {{ automationLabel('mergeRows.simulated', isZh) }}
+          </div>
           <div v-if="savedRuleHasDingTalkActions" class="meta-rule-editor__hint meta-rule-editor__hint--warning" data-field="dingtalkTestRunWarning">
             {{ automationLabel('testRun.warning', isZh) }}
           </div>
@@ -2110,6 +2127,11 @@ import { automationTargetSheetOptions, type AutomationTargetSheetOption } from '
 import { fieldTypeLabel } from '../utils/meta-core-labels'
 import { isFieldReadOnlyForPeople } from '../utils/field-permissions'
 import MetaAutomationReadStepConfig from './MetaAutomationReadStepConfig.vue'
+import MetaAutomationMergeRowsConfig from './MetaAutomationMergeRowsConfig.vue'
+import {
+  applyMergeRows, canMergeRows, isMergeMessage, mergeGridViews, mergeRowsErrors, mergeTitle, storedMergeRows,
+  type MergeRowsDraft,
+} from '../automationMergeRows'
 import {
   CALL_CONNECTION_ACTION_TYPE,
   CALL_CONNECTION_SUSPENDING_TYPES,
@@ -2131,6 +2153,7 @@ import {
   rewriteCallConnectionRowColumn,
   rewriteCallConnectionStepKey,
   rowReferenceColumn,
+  usesStepOutput,
   usesStepOutputs,
   namesAStep,
   stepConditionField,
@@ -2278,6 +2301,7 @@ interface DraftAction {
   draftId: string
   type: AutomationActionType
   config: DraftActionConfig
+  mergeRows?: MergeRowsDraft
   persisted?: boolean
   // #5739 泛化: the RAW persisted config of this action as loaded (deep-cloned), for EVERY action type.
   // buildPayload rebuilds each action's config from THIS snapshot and overlays only the keys the UI owns
@@ -2317,6 +2341,7 @@ const props = defineProps<{
   testRunState?: {
     status: 'running' | 'success' | 'failed' | 'skipped' | 'warning'
     message: string
+    simulatedMerge?: boolean
   }
   visible: boolean
   fields: AutomationRuleEditorField[]
@@ -3268,6 +3293,7 @@ const formViews = computed(() => (props.views ?? []).filter((view) =>
   view.type === 'form' && (!view.sheetId || view.sheetId === props.sheetId),
 ))
 const internalViews = computed(() => (props.views ?? []).filter((view) => !view.sheetId || view.sheetId === props.sheetId))
+const mergeViews = computed(() => mergeGridViews(props.views ?? [], props.sheetId))
 const groupDestinationCandidateFields = computed(() => props.fields)
 const recipientCandidateFields = computed(() => props.fields.filter((field) => field.type === 'user'))
 const memberGroupRecipientCandidateFields = computed(() => props.fields.filter(isDingTalkMemberGroupRecipientField))
@@ -3371,7 +3397,9 @@ function draftFingerprint(): string {
 const testRunBlockedBySavedRuleDirty = computed(() => !!props.rule?.id && isDraftDirty.value)
 function dingTalkTestRunConfirmMessage(): string {
   const separator = isZh.value ? '' : ' '
-  return `${automationLabel('testRun.warning', isZh.value)}${separator}${automationLabel('testRun.confirmSuffix', isZh.value)}`
+  const messages = [automationLabel('testRun.warning', isZh.value)]
+  if (hasMergedDraft.value) messages.push(automationLabel('mergeRows.simulated', isZh.value))
+  return [...messages, automationLabel('testRun.confirmSuffix', isZh.value)].join(separator)
 }
 
 type ConditionOperatorOption = { value: ConditionOperator; label: string }
@@ -3656,7 +3684,10 @@ function createDraftAction(
   originalConfig: Record<string, unknown> | null = null,
 ): DraftAction {
   draftActionIdSequence += 1
-  return { draftId: `draft-action-${draftActionIdSequence}`, type, config, persisted, originalConfig }
+  return {
+    draftId: `draft-action-${draftActionIdSequence}`, type, config, persisted, originalConfig,
+    mergeRows: isMergeMessage(type) ? storedMergeRows(config) : undefined,
+  }
 }
 
 function draftConfigFromAction(type: AutomationActionType, config: Record<string, unknown>): DraftActionConfig {
@@ -3712,7 +3743,7 @@ function draftConfigFromAction(type: AutomationActionType, config: Record<string
         : typeof config.userId === 'string'
           ? config.userId
           : '',
-      message: typeof config.message === 'string' ? config.message : '',
+      message: typeof config.message === 'string' ? config.message : config.mergeRows ? mergeTitle(config) : '',
     }
   }
   if (type === 'start_approval') {
@@ -3866,19 +3897,29 @@ function draftFromRule(rule: AutomationRule): Draft {
 /**
  * 1d: a template seed → a NEW rule's draft. Built by draftFromRule (no id, so every "saved rule" branch — legacy
  * UTC, keep-stored-secret, test run — stays off), then each action is marked as authored-now rather than loaded:
- * `persisted: false` (expanded, like a fresh row) and no raw-config snapshot, so the saved config is exactly what
- * the Form builds for a row the author added and filled by hand.
+ * `persisted: false` (expanded, like a fresh row). A copied merged action keeps its raw shape, including
+ * extensions and omitted defaults. Other templates use the same canonical config as a hand-built row.
  */
 function draftFromTemplateSeed(seed: AutomationRuleTemplateSeed): Draft {
   const seeded = draftFromRule({ ...seed, id: '', sheetId: props.sheetId, enabled: false })
   for (const action of seeded.actions) {
     action.persisted = false
-    action.originalConfig = null
+    if (!action.mergeRows) action.originalConfig = null
   }
   return seeded
 }
 
 const draft = ref<Draft>(emptyDraft())
+const hasMergedDraft = computed(() => draft.value.actions.some(action => !!action.mergeRows))
+const mergeErrors = computed(() => draft.value.actions.map(action => {
+  const errors = mergeRowsErrors(action.mergeRows, draft.value.triggerType, mergeViews.value, isZh.value)
+  // The worker also checks an old DingTalk internal link. Reselecting the batch view retires it.
+  if (action.mergeRows?.keepStoredView && action.type === 'send_dingtalk_person_message'
+    && internalViewLinkBlockingErrors(action.config.internalViewId).length) {
+    errors.mergeRowsViewId = automationLabel('mergeRows.missingView', isZh.value)
+  }
+  return errors
+}))
 const conditionBranchHintKey = computed<AutomationLabelKey>(() => {
   const readable = isCallConnectionSelectable({
     switchOn: branchStepsEnabled.value && callConnectionEnabled.value,
@@ -4474,6 +4515,7 @@ const saveBlockActionSnapshots = computed<SaveBlockActionSnapshot[]>(() => {
       const recipientFieldPaths = parseRecipientFieldPathsText(action.config.recipientFieldPath)
       const memberGroupRecipientFieldPaths = parseRecipientFieldPathsText(action.config.memberGroupRecipientFieldPath)
       snapshot.personMessage = {
+        merged: !!action.mergeRows,
         userIdCount: userIds.length,
         memberGroupIdCount: memberGroupIds.length,
         recipientFieldPathCount: recipientFieldPaths.length,
@@ -4493,7 +4535,10 @@ const saveBlockActionSnapshots = computed<SaveBlockActionSnapshot[]>(() => {
       }
     }
     if (action.type === 'send_notification') {
-      snapshot.notification = { userIdCount: parseUserIdsText(action.config.userId).length }
+      snapshot.notification = {
+        userIdCount: parseUserIdsText(action.config.userId).length,
+        needsMessageOnOptOut: !!action.originalConfig?.mergeRows && !action.mergeRows && !action.config.message?.trim(),
+      }
     }
     if (action.type === 'delete_record') {
       snapshot.deleteRecord = { acknowledged: isDeleteRecordAcknowledged(action) }
@@ -4537,6 +4582,7 @@ function countAuthoredFieldPairs(pairs: unknown): number {
 // uses above, so the summary and the save-block reasons can never silently disagree about counts.
 function buildActionSummarySnapshot(action: DraftAction): ActionSummarySnapshot {
   const snapshot: ActionSummarySnapshot = { type: action.type }
+  if (action.mergeRows) snapshot.mergedTitle = action.mergeRows.title
   if (action.type === 'update_record') {
     const pairs = (action.config.fieldUpdates as FieldPair[] | undefined) ?? []
     snapshot.updateRecord = {
@@ -5463,7 +5509,7 @@ const branchNotificationSaveBlockReasons = computed<SaveBlockReason[]>(() => {
 // here is the exact condition the old canSave silently checked (kept in the same order).
 const saveBlockReasons = computed<SaveBlockReason[]>(() => {
   const secret = typeof draft.value.triggerConfig.secret === 'string' ? draft.value.triggerConfig.secret.trim() : ''
-  return computeSaveBlockReasons({
+  const reasons = computeSaveBlockReasons({
     isZh: isZh.value,
     name: draft.value.name,
     actionsCount: draft.value.actions.length,
@@ -5493,6 +5539,22 @@ const saveBlockReasons = computed<SaveBlockReason[]>(() => {
   }).concat(branchNotificationSaveBlockReasons.value).concat(dateFieldSaveBlockReasons.value).concat(runIntegrationJobSaveBlockReasons.value).concat(callConnectionSaveBlockReasons.value).concat(transformRecordsSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
     ? [{ key: 'integrationRunFinished', message: integrationRunFinishedBlockReason.value, anchor: '[data-field="integrationRunFinishedBlockReason"]' }]
     : [])
+  if (!hasMergedDraft.value) return reasons
+  mergeErrors.value.forEach((errors, index) => {
+    for (const [field, message] of Object.entries(errors)) {
+      if (!message) continue
+      reasons.push({ key: `action-${index}-${field}`, message, anchor: `[data-action-index="${index}"] [data-field="${field}"]` })
+    }
+  })
+  // Only the saved representation matters. Hidden per-row templates may refer to steps.
+  if (!reasons.length) {
+    const steps = buildPayload().actions ?? []
+    const index = steps.findIndex(({ config }) => (config.mergeRows && Object.hasOwn(config, 'stepKey')) || usesStepOutput(config))
+    if (index >= 0) reasons.push({
+      key: 'mergeRowsStep', message: automationLabel('mergeRows.stepError', isZh.value), anchor: `[data-action-index="${index}"]`,
+    })
+  }
+  return reasons
 })
 
 const canSave = computed(() => saveBlockReasons.value.length === 0)
@@ -6416,6 +6478,7 @@ function defaultConfigForActionType(type: AutomationActionType): DraftActionConf
 function onDraftActionTypeChange(action: DraftAction) {
   advanceFwbConfirmationGeneration(action.draftId)
   action.config = defaultConfigForActionType(action.type)
+  action.mergeRows = undefined
   action.persisted = false
   // #5739 泛化: the raw-config snapshot belongs to the type it was LOADED as. Switching the type must drop
   // it, or buildPayload's preserve-unmodelled-keys spread would carry the old type's keys (an update_record
@@ -6873,6 +6936,33 @@ function buildActionConfigFromOriginal(
   return config
 }
 
+function buildMessageActionConfig(action: DraftAction, modelled: Record<string, unknown>): Record<string, unknown> {
+  const original = action.originalConfig
+  // Rebuilding untouched controls would add empty text fields, trim stored text and normalize
+  // recipient paths. Only the old quick form's userId mirror still needs migration (#5739).
+  const legacyRecipient = action.type === 'send_notification' && original && Object.hasOwn(original, 'userId')
+    && (!original.mergeRows || !Array.isArray(original.userIds))
+  if (original && !legacyRecipient) {
+    const loaded = draftConfigFromAction(action.type, original)
+    const controls = action.type === 'send_notification'
+      ? ['userId', 'message']
+      : ['userIdsText', 'memberGroupIdsText', 'recipientFieldPath', 'memberGroupRecipientFieldPath',
+        'titleTemplate', 'bodyTemplate', 'publicFormViewId', 'internalViewId']
+    if (controls.every(key => action.config[key] === loaded[key]) && (!original.mergeRows || action.mergeRows)) {
+      return applyMergeRows(action.type, cloneRawActionConfig(original), action.mergeRows)
+    }
+  }
+  const config = buildActionConfigFromOriginal(action, modelled)
+  if (action.mergeRows) {
+    // Hidden controls may have normalized or synthesized text while editing recipients.
+    for (const key of ['titleTemplate', 'title', 'message', 'body', 'bodyTemplate', 'content']) {
+      if (original && Object.hasOwn(original, key)) config[key] = original[key]
+      else delete config[key]
+    }
+  }
+  return applyMergeRows(action.type, config, action.mergeRows)
+}
+
 function buildPayload(): Partial<AutomationRule> {
   const d = draft.value
   const triggerConfig = { ...d.triggerConfig }
@@ -7072,7 +7162,7 @@ function buildPayload(): Partial<AutomationRule> {
     if (action.type === 'send_notification') {
       return {
         type: action.type,
-        config: buildActionConfigFromOriginal(action, {
+        config: buildMessageActionConfig(action, {
           userIds: parseUserIdsText(action.config.userId),
           message: typeof action.config.message === 'string' ? action.config.message.trim() : '',
         }),
@@ -7119,7 +7209,7 @@ function buildPayload(): Partial<AutomationRule> {
         .map((path) => `record.${path}`)
       return {
         type: action.type,
-        config: buildActionConfigFromOriginal(action, {
+        config: buildMessageActionConfig(action, {
           // `userIds` is required in SendDingTalkPersonMessageConfig, so a newly authored action still
           // emits it even when empty; a PERSISTED config that legitimately never carried it (recipients
           // come from a record field path) must not GROW the key on an untouched save.
@@ -7317,6 +7407,7 @@ async function onTestRun(): Promise<void> {
 .meta-rule-editor__mode-btn + .meta-rule-editor__mode-btn { border-left: 1px solid var(--ms-border); }
 .meta-rule-editor__mode-btn--active { background: var(--ms-color-primary); color: var(--ms-bg-card); }
 .meta-rule-editor__hint { font-weight: 400; color: var(--ms-text-3); font-size: 12px; }
+.meta-rule-editor__merge-note { font-size: 14px; color: var(--ms-text-2); }
 
 .meta-rule-editor__access-summary {
   border-radius: 8px;
@@ -7365,7 +7456,7 @@ async function onTestRun(): Promise<void> {
 }
 
 .meta-rule-editor__test-run-status {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -7464,7 +7555,7 @@ async function onTestRun(): Promise<void> {
    above), it just needs its title text styled as a muted one-line summary, not a section title. */
 .meta-rule-editor__action-summary {
   color: var(--ms-text-2);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .meta-rule-editor__preset-row {
@@ -7605,7 +7696,7 @@ async function onTestRun(): Promise<void> {
   background: none;
   border: none;
   padding: 2px 0;
-  font-size: 12px;
+  font-size: 14px;
   color: inherit;
   cursor: pointer;
   text-decoration: underline;

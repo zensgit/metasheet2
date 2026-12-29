@@ -773,12 +773,15 @@ describe('manager: 从模板新建', () => {
     const userIds = q(container, '[data-field="branchNotificationUserIds"] input, input[data-field="branchNotificationUserIds"]') as HTMLInputElement
     expect(userIds.value).toBe('')
     expect(branchMessageInput(container).value).toBe(automationLabel('recipe.scheduledReadNotifyMessage', false))
+    expect(q(container, '[data-field="mergeRows"]')).toBeNull()
   }, TIMEOUT_MS)
 
   it('到期提醒 opens with no switch on (GET only) and save stays blocked with no recipient', async () => {
     const container = await openTemplate('date-reminder', [])
     expect(epSelectValue(selectOf(container, 'triggerType'))).toBe('schedule.date_field')
     expect(epSelectValue(selectOf(container, 'dateFieldId'))).toBe('')
+    const merge = q(container, '[data-field="mergeRows"] input, input[data-field="mergeRows"]') as HTMLInputElement
+    expect(merge.checked).toBe(false)
     const userIds = q(container, '[data-field="notificationUserIds"] textarea, textarea[data-field="notificationUserIds"], [data-field="notificationUserIds"] input, input[data-field="notificationUserIds"]') as HTMLInputElement
     expect(userIds.value).toBe('')
     expect((q(container, '[data-field="notificationMessage"] textarea, textarea[data-field="notificationMessage"]') as HTMLTextAreaElement).value)
@@ -933,6 +936,44 @@ async function save(c: HTMLElement, saved: ReturnType<typeof vi.fn>) {
 }
 
 describe('template → save ≡ the same rule built by hand in the Form', () => {
+  it('keeps both merged actions in a new draft copied from a seed, without editing the source', async () => {
+    const seed = buildAutomationTemplateSeed(ruleTemplate('date-reminder'), false)
+    seed.triggerConfig.dateFieldId = 'due'
+    Object.assign(seed.actions[0].config, {
+      userIds: ['user_1'],
+      mergeRows: { viewId: 'grid_2', quietSeconds: 7, maxWaitSeconds: 45 },
+      extension: { keep: true },
+    })
+    seed.actions.push({
+      type: 'send_dingtalk_person_message',
+      config: { userIds: ['user_2'], titleTemplate: 'Due today', mergeRows: { viewId: 'grid_1' } },
+    })
+    const source = JSON.stringify(seed)
+    const saved = vi.fn()
+    const { container } = mountEditor({
+      seedRule: seed,
+      fields: [...fields, { id: 'due', name: 'Due date', type: 'date' }],
+      views: [
+        { id: 'grid_1', sheetId: 'sheet_1', name: 'All rows', type: 'grid' },
+        { id: 'grid_2', sheetId: 'sheet_1', name: 'Due today', type: 'grid' },
+      ],
+      onSave: saved,
+    })
+    await flushPromises()
+    const view = selectOf(container, 'mergeRowsViewId')
+    expect(epSelectValue(view)).toBe('grid_2')
+    epSetSelect(view, 'grid_1')
+    await flushPromises()
+    const payload = await save(container, saved)
+    expect(JSON.stringify(seed)).toBe(source)
+    const expected = {
+      ...seed.actions[0].config,
+      mergeRows: { viewId: 'grid_1', quietSeconds: 7, maxWaitSeconds: 45 },
+    }
+    expect(payload.actionConfig).toEqual(expected)
+    expect(payload.actions).toEqual([{ type: 'send_notification', config: expected }, seed.actions[1]])
+  }, TIMEOUT_MS)
+
   it('template A (run-action switch on): same name and project filled in → identical payload', async () => {
     flags.integrationAutomationRunAction = true
     const seed = buildAutomationTemplateSeed(AUTOMATION_RULE_TEMPLATES[0], false)
