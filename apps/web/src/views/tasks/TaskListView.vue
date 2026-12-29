@@ -276,12 +276,17 @@
               :identity-holds="actorNames.identityHolds"
               :pending="pending || retryingItems"
               :run-write="runListTaskCreation"
+              @reminder-missed="missedReminderId = $event"
               @add-failed="showCreateRetryBanner"
               @reload-list="retryItems"
               @retry-cancelled="clearCreateRetryBanner"
               @org-missing="orgMissing = true"
             />
           </div>
+          <p v-if="missedReminderId" class="tasks-list-page__message" data-testid="list-create-reminder-missed" role="status">
+            {{ t.createReminderMissed }}
+            <router-link :to="`/tasks/${encodeURIComponent(missedReminderId)}`">{{ t.createReminderSet }}</router-link>
+          </p>
           <p v-if="hiddenCreatedId" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
             {{ t.listCreatedHidden }}
           </p>
@@ -624,6 +629,7 @@ const eventsMoreFailed = ref(false)
 /** The list whose items have been read at least once. */
 const itemsReadFor = ref<string | null>(null)
 const createForm = ref<InstanceType<typeof TaskListCreateForm> | null>(null)
+const missedReminderId = ref<string | null>(null)
 // List actor names from the paged activity, keyed by event id. A row that omits actorName stays on
 // the directory lookup below. Dropped on a route edge and when another account or org is seen.
 const scopedActorNames = shallowRef<ReadonlyMap<string, string | null>>(new Map())
@@ -1416,6 +1422,7 @@ async function reloadListQuietly(): Promise<void> {
 
 /** Everything that belongs to the list that was showing. */
 function resetPage(): void {
+  missedReminderId.value = null
   hostInteractions += 1
   filtersPanel.expanded = false
   resetFilters()

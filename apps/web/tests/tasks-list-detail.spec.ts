@@ -82,6 +82,7 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import TaskListView from '../src/views/tasks/TaskListView.vue'
+import * as tasksApi from '../src/tasks/tasksApi'
 import { onListsChanged } from '../src/tasks/tasksListsBus'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
@@ -3640,6 +3641,197 @@ describe('creating a task in the current list', () => {
     await click(el, 'task-people-picker-confirm')
     expect(document.activeElement).toBe(must(el, picker))
   }
+
+  describe('optional due date and time', () => {
+    const options = 'list-create-options-toggle'
+    const date = 'list-create-due-date'
+    const time = 'list-create-due-time'
+    const missed = 'list-create-reminder-missed'
+    const due = { dueDate: '2031-03-04', timeZone: 'Pacific/Chatham' }
+    const listed = { id: 'fresh-task', version: 1, listed: true }
+
+    beforeEach(() => {
+      vi.spyOn(tasksApi, 'resolveViewerTimeZone').mockReturnValue(due.timeZone)
+    })
+    afterEach(() => { vi.restoreAllMocks() })
+
+    async function setDue(el: HTMLElement): Promise<void> {
+      await click(el, options)
+      await typeInto(el, date, due.dueDate)
+      await typeInto(el, time, '16:00:00')
+    }
+
+    it('sends the picked people, deadline and viewer zone together, then resets both panels', async () => {
+      h_.createReply.mockResolvedValueOnce(jsonResponse(200, { ...listed, reminderMissed: true }))
+      const el = await mountAt('/task-lists/tl_1')
+      expect(must(el, options).getAttribute('aria-expanded')).toBe('false')
+      expect(shown(el, date)).toBeNull()
+      expect(shown(el, time)).toBeNull()
+      await pick(el, 'u2')
+      await setDue(el)
+      expect(text(el, 'list-create-due-note')).toBe(TASKS_ZH.createDueRemindNote)
+      await click(el, options)
+      await start(el)
+      expect(writeBodies()).toEqual([['/api/tasks', {
+        title: 'Plan', listId: 'tl_1', assignees: ['u1', 'u2'], ...due, dueTime: '16:00', createKey: expect.stringMatching(CREATE_KEY),
+      }]])
+      expect(text(el, missed)).toContain(TASKS_ZH.createReminderMissed)
+      const link = must(el, missed).querySelector('a')!
+      expect(link.textContent).toBe(TASKS_ZH.createReminderSet)
+      expect(link.getAttribute('href')).toBe('/tasks/fresh-task')
+      expect(must(el, options).getAttribute('aria-expanded')).toBe('false')
+      expect(shown(el, chip)).toBeNull()
+      await click(el, options)
+      for (const id of [date, time]) expect((must(el, id) as HTMLInputElement).value).toBe('')
+      await start(el)
+      expect(writeBodies().slice(1)).toEqual([createWrite, addWrite])
+      expect(shown(el, missed)).toBeNull()
+    })
+
+    it('rejects a time alone and invalid edits even when folded, then sends an all-day date', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, options)
+      await typeInto(el, time, '16:00')
+      await start(el)
+      expect(writes()).toEqual([])
+      expect(text(el, 'list-create-due-error')).toBe(TASKS_ZH.codeInvalidDate)
+      await typeInto(el, date, due.dueDate)
+      expect(shown(el, 'list-create-due-error')).toBeNull()
+      for (const [id, invalid, valid] of [[date, '2031-02-30', due.dueDate], [time, '16:', '']]) {
+        await typeInto(el, id, invalid)
+        expect(disabled(el, 'list-create-submit')).toBe(true)
+        await click(el, options)
+        await click(el, 'list-create-submit')
+        expect(writes()).toEqual([])
+        expect(must(el, options).getAttribute('aria-expanded')).toBe('true')
+        expect((must(el, id) as HTMLInputElement).value).toBe(invalid)
+        await typeInto(el, id, valid)
+      }
+      await click(el, 'list-create-submit')
+      expect(writeBodies()[0][1]).toEqual({ title: 'Plan', listId: 'tl_1', ...due, createKey: expect.stringMatching(CREATE_KEY) })
+    })
+
+    it('requires a usable zone only with a date and clears the time when the date is removed', async () => {
+      vi.mocked(tasksApi.resolveViewerTimeZone).mockReturnValue('')
+      const el = await mountAt('/task-lists/tl_1')
+      await setDue(el)
+      await start(el)
+      expect(writes()).toEqual([])
+      expect(text(el, 'list-create-due-error')).toBe(TASKS_ZH.createDueZoneUnavailable)
+      await typeInto(el, date, '')
+      expect((must(el, time) as HTMLInputElement).value).toBe('')
+      await click(el, 'list-create-submit')
+      expect(writeBodies()).toEqual([createWrite, addWrite])
+    })
+
+    it('rechecks the zone on retry and reveals the server date error without the stale zone warning', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await setDue(el)
+      vi.mocked(tasksApi.resolveViewerTimeZone).mockReturnValueOnce('')
+      await start(el)
+      expect(text(el, 'list-create-due-error')).toBe(TASKS_ZH.createDueZoneUnavailable)
+      await click(el, options)
+      h_.createReply.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_DATE' } }))
+      await click(el, 'list-create-submit')
+      expect(shown(el, 'list-create-due-error')).toBeNull()
+      expect(text(el, 'list-create-message')).toBe(TASKS_ZH.codeInvalidDate)
+      expect(must(el, options).getAttribute('aria-expanded')).toBe('true')
+      expect((must(el, time) as HTMLInputElement).value).toBe('16:00')
+    })
+
+    it('keys retries by date and time and keeps a missed reminder through an add-only retry', async () => {
+      h_.createReply.mockResolvedValueOnce(jsonResponse(503, {})).mockResolvedValueOnce(jsonResponse(503, {}))
+        .mockResolvedValueOnce(jsonResponse(503, {}))
+        .mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task', version: 1, reminderMissed: true }))
+      h_.addItemReply.mockResolvedValueOnce(jsonResponse(503, {}))
+      const el = await mountAt('/task-lists/tl_1')
+      await setDue(el)
+      await start(el)
+      for (const [day, hour] of [['2031-03-05', '16:00'], [due.dueDate, '17:00'], [due.dueDate, '16:00']]) {
+        await typeInto(el, date, day)
+        await typeInto(el, time, hour)
+        await click(el, 'list-create-submit')
+      }
+      const [first, day, hour, retry] = writeBodies()
+      expect(new Set([first, day, hour].map(([, body]) => body.createKey)).size).toBe(3)
+      expect(retry).toEqual(first)
+      expectRetryOffer(el)
+      expect(disabled(el, date)).toBe(true)
+      expect(disabled(el, time)).toBe(true)
+      expect(text(el, missed)).toContain(TASKS_ZH.createReminderMissed)
+      await click(el, 'list-create-submit')
+      expect(writeBodies()).toEqual([first, day, hour, retry, addWrite, addWrite])
+      expect(text(el, missed)).toContain(TASKS_ZH.createReminderMissed)
+      await click(el, options)
+      expect((must(el, date) as HTMLInputElement).value).toBe('')
+    })
+
+    it('removes an open calendar and its listeners on page exit', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, options)
+      const onWindow = vi.spyOn(window, 'addEventListener')
+      const offWindow = vi.spyOn(window, 'removeEventListener')
+      const onDocument = vi.spyOn(document, 'addEventListener')
+      const offDocument = vi.spyOn(document, 'removeEventListener')
+      vi.useFakeTimers()
+      try {
+        await click(el, date)
+        expect(el.querySelector('[data-ms-date-popup]')).toBeTruthy()
+        await go('/tasks')
+        expect(el.querySelector('[data-ms-date-popup]')).toBeNull()
+        for (const name of ['scroll', 'resize']) {
+          const call = onWindow.mock.calls.find(([event]) => event === name)!
+          expect(offWindow).toHaveBeenCalledWith(...call)
+        }
+        expect(offDocument).toHaveBeenCalledWith(...onDocument.mock.calls.find(([event]) => event === 'pointerdown')!)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each(['list', 'account', 'org', 'exit'])('discards a late reminder and protects the new draft on %s change', async (change) => {
+      const signIn = (sub: string, tenantId: string) =>
+        localStorage.setItem('auth_token', 'h.' + btoa(JSON.stringify({ sub, tenantId, exp: 4102444800 })) + '.s')
+      const previous = localStorage.getItem('auth_token')
+      try {
+        signIn('viewer', 'org1')
+        const late = deferred<Response>()
+        const adding = change === 'org' || change === 'exit'
+        if (adding) {
+          h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'old', version: 1, reminderMissed: true }))
+          h_.addItemReply.mockReturnValueOnce(late.promise)
+        } else h_.createReply.mockReturnValueOnce(late.promise)
+        const el = await mountAt('/task-lists/tl_1')
+        await setDue(el)
+        await start(el)
+        if (adding) expect(text(el, missed)).toContain(TASKS_ZH.createReminderMissed)
+        expect(disabled(el, date)).toBe(true)
+        expect(disabled(el, time)).toBe(true)
+        if (change === 'list' || change === 'exit') await go(change === 'list' ? '/task-lists/tl_2' : '/tasks')
+        else {
+          signIn(change === 'account' ? 'other' : 'viewer', change === 'org' ? 'org2' : 'org1')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+          await flush()
+        }
+        if (change !== 'exit') {
+          await click(el, options)
+          expect((must(el, date) as HTMLInputElement).value).toBe('')
+          await typeInto(el, date, '2031-05-06')
+        }
+        const reads = itemReads()
+        late.resolve(jsonResponse(200, adding ? { listId: 'tl_1', taskId: 'old' } : { id: 'old', version: 1, reminderMissed: true }))
+        await flush()
+        expect(itemReads()).toBe(reads)
+        expect(writes()).toHaveLength(adding ? 2 : 1)
+        expect(shown(el, missed)).toBeNull()
+        if (change !== 'exit') expect((must(el, date) as HTMLInputElement).value).toBe('2031-05-06')
+      } finally {
+        if (previous === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', previous)
+      }
+    })
+  })
 
   it('picks names, disambiguates duplicates and restores focus on cancel and confirm', async () => {
     const el = await mountAt('/task-lists/tl_1')
