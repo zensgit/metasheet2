@@ -369,6 +369,17 @@ suite('自动化合并多行 · PostgreSQL', () => {
     }
   })
 
+  it('deletes nothing on an ordinary scan and looks for expired data only once in a while', async () => {
+    const seen: string[] = []
+    const idle = new AutomationBatchWorker({
+      ...deps, queryFn: (sql: string, params?: unknown[]) => { seen.push(sql.trim()); return deps.queryFn(sql, params) },
+    })
+    await idle.scan()
+    await idle.scan()
+    expect(seen.filter(sql => /\bDELETE FROM meta_automation_batch_rows\b|^DELETE\b/.test(sql))).toEqual([])
+    expect(seen.filter(sql => /^SELECT\s+EXISTS/.test(sql))).toHaveLength(1)
+  })
+
   it('retries an unavailable roster and uses the current rule and recipients', async () => {
     await add(1)
     await due()
