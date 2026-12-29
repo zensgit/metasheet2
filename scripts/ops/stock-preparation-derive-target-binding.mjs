@@ -59,15 +59,11 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const REPO_ROOT = path.resolve(HERE, '..', '..')
-const PLUGIN_LIB = path.join(REPO_ROOT, 'plugins', 'plugin-integration-core', 'lib')
-
 const require = createRequire(import.meta.url)
 
-const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs'))
-const { CANONICAL_KEY_FIELD } = require(path.join(PLUGIN_LIB, 'stock-preparation-target-provisioning.cjs'))
-const { normalizeCustomerPack } = require(path.join(PLUGIN_LIB, 'stock-preparation-customer-pack.cjs'))
+const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require('../../plugins/plugin-integration-core/lib/stock-preparation-templates.cjs')
+const { CANONICAL_KEY_FIELD } = require('../../plugins/plugin-integration-core/lib/stock-preparation-target-provisioning.cjs')
+const { normalizeCustomerPack } = require('../../plugins/plugin-integration-core/lib/stock-preparation-customer-pack.cjs')
 
 export class DeriveTargetBindingError extends Error {
   constructor(code, message, details = {}) {
