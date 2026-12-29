@@ -45,8 +45,9 @@ async function key(element: HTMLInputElement, value: string): Promise<void> {
 function mountTime(initial = '', props: Record<string, unknown> = {}) {
   const value = ref(initial)
   const updates: string[] = []
+  const reconfirms: string[] = []
   const invalid: boolean[] = []
-  const picker = ref<{ focus: () => void } | null>(null)
+  const picker = ref<{ focus: () => void; reset: () => void } | null>(null)
   const container = mountHost(() => h(MsTimePicker, {
     ref: picker,
     modelValue: value.value,
@@ -56,9 +57,10 @@ function mountTime(initial = '', props: Record<string, unknown> = {}) {
       updates.push(next)
       value.value = next
     },
+    onReconfirm: (next: string) => reconfirms.push(next),
     onInvalid: (next: boolean) => invalid.push(next),
   }))
-  return { container, value, updates, invalid, picker }
+  return { container, value, updates, reconfirms, invalid, picker }
 }
 
 function mountDate(initial = '', props: Record<string, unknown> = {}) {
@@ -535,6 +537,50 @@ describe('MsTimePicker', () => {
     const { container } = mountTime()
     await type(input(container, 'time'), '25:00')
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('时间')
+  })
+
+  it.each(['09:30', '0930'])('reconfirms %s once when an invalid clock returns to the accepted minute', async (typed) => {
+    const { container, updates, reconfirms, invalid } = mountTime('09:30')
+    const field = input(container, 'time')
+    await type(field, '09:3')
+    expect([field.value, updates, reconfirms, invalid]).toEqual(['09:3', [], [], [true]])
+    await type(field, typed)
+    expect([updates, reconfirms]).toEqual([[], ['09:30']])
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+    field.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await flushUi()
+    expect([field.value, updates, reconfirms, invalid]).toEqual(['09:30', [], ['09:30'], [true, false]])
+  })
+
+  it('keeps normal time updates separate from reconfirmation and ignores cancelled drafts', async () => {
+    const clock = mountTime('09:30')
+    const field = input(clock.container, 'time')
+    const trace = () => [clock.updates, clock.reconfirms, clock.invalid]
+    for (const name of ['input', 'change']) field.dispatchEvent(new Event(name, { bubbles: true }))
+    field.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await flushUi()
+    await type(field, '09:30')
+    await type(field, '0930')
+    expect(trace()).toEqual([[], [], []])
+    await type(field, '09:3')
+    await key(field, 'Escape')
+    expect(field.value).toBe('09:30')
+    await type(field, '09:3')
+    clock.picker.value?.reset()
+    await flushUi()
+    expect(field.value).toBe('09:30')
+    expect(trace()).toEqual([[], [], [true, false, true, false]])
+    await type(field, '09:3')
+    await type(field, '09:31')
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+    field.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+    await flushUi()
+    expect(field.value).toBe('09:31')
+    expect(trace()).toEqual([['09:31'], [], [true, false, true, false, true, false]])
+    const entered = mountTime()
+    await type(input(entered.container, 'time'), '09:3')
+    await type(input(entered.container, 'time'), '09:30')
+    expect([entered.updates, entered.reconfirms, entered.invalid]).toEqual([['09:30'], [], [true, false]])
   })
 })
 
