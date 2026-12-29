@@ -56,7 +56,7 @@
         </div>
         <p v-else-if="editorState.saveUnknown && editorState.dirty" class="tasks-view__message" role="alert">{{ t.editorSaveUnknown }}</p>
 
-        <div v-if="batchReport" id="tasks-detail-batch" class="tasks-view__batch" data-testid="tasks-detail-batch" role="alert">
+        <div v-if="batchReport" id="tasks-detail-batch" class="tasks-view__batch" data-testid="tasks-detail-batch" role="alert" @keydown.enter="ignoreHeldKey">
           <strong>{{ batchReport.kind === 'assignee' ? t.addAssignee : t.addFollower }}</strong>
           <div v-if="batchReport.added" data-testid="tasks-detail-batch-added">{{ t.batchAdded }}{{ batchReport.added }}</div>
           <div data-testid="tasks-detail-batch-stopped">
@@ -122,7 +122,7 @@
               <p class="tasks-view__detail-start" data-testid="tasks-detail-start">
                 {{ t.detailStartLabel }}{{ formatStartDisplay(detailResult.task, t) }}
               </p>
-              <p class="tasks-view__detail-description" data-testid="tasks-detail-description">{{ t.detailDescriptionLabel }}{{ detailResult.task.description || t.noDescription }}</p>
+              <p class="tasks-view__detail-description" data-testid="tasks-detail-description">{{ t.detailDescriptionLabel }}<TaskText :text="detailResult.task.description || t.noDescription" /></p>
               <p class="tasks-view__detail-remind" data-testid="tasks-detail-remind">
                 {{ t.detailRemindLabel }}{{ detailResult.task.remindAt ? formatViewerInstant(detailResult.task.remindAt, undefined, viewerLocale) : t.noReminder }}
               </p>
@@ -627,7 +627,7 @@
                     <p v-if="editCommentError" data-testid="tasks-detail-comment-edit-error" role="alert">{{ editCommentError === 'unsaved' ? t.commentEditUnsaved : codeMessage(editCommentError, t) }}</p>
                   </template>
                   <template v-else>
-                    <span class="tasks-view__comment-body" data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
+                    <span class="tasks-view__comment-body" data-testid="tasks-detail-comment-body"><TaskText :text="comment.deleted ? t.commentDeleted : comment.body" /></span>
                     <!-- Scoped name, else the directory name, else the id; shared names get a · id suffix to distinguish people. Edit and delete go by the id. -->
                     <span class="tasks-view__person">
                       <span class="tasks-view__person-name" data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId" :title="personName(comment.authorId)">{{ personName(comment.authorId) }}</span>
@@ -1216,6 +1216,7 @@
                 type="button"
                 data-testid="tasks-list-load-more"
                 :disabled="loadingMore || refreshingList"
+                @keydown.enter="ignoreHeldKey"
                 @click="loadMoreTasks"
               >{{ loadingMore ? t.loading : t.loadMore }}</button>
               <p v-if="loadMoreError" class="tasks-view__message" data-testid="tasks-list-load-more-error" role="alert">
@@ -1225,6 +1226,19 @@
             <!-- The empty line, including the search's no-match text, is said in an always-mounted
                  polite region, for the same reason as the created-task notice above. -->
             <div data-testid="tasks-list-empty-live" role="status">
+              <div
+                v-if="listResult.kind === 'ok' && !listResult.truncated && listResult.total !== null && listResult.items.length !== listResult.total"
+                class="tasks-view__created-hidden"
+              >
+                <span data-testid="tasks-list-changed">{{ t.listChanged }}</span>
+                <button
+                  type="button"
+                  data-testid="tasks-list-reload"
+                  :disabled="refreshingList"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="loadList()"
+                >{{ t.listReloadFirstPage }}</button>
+              </div>
               <p v-if="listResult.kind === 'empty'" class="tasks-view__message" data-testid="tasks-list-empty">
                 {{ activeSearch !== '' ? t.listEmptySearch : currentDue !== 'any' ? t.listEmptyDue : currentStatus === 'open' ? t.listEmptyOpen : currentStatus === 'done' ? t.listEmptyDone : t.listEmpty }}
               </p>
@@ -1280,7 +1294,7 @@ const commentSessions = new WeakMap<Router, { identity: string; tasks: Map<strin
 
 <script setup lang="ts">
 import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, RouterLink as TaskTextLink, useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
@@ -1336,7 +1350,7 @@ import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
 import { keepTaskListOrigin, taskListOrigin } from '../../tasks/taskListReturn'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
-import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
+import { taskSourceRecordPath, taskTextParts } from '../../tasks/taskSourceLink'
 import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../../tasks/tasksDateDisplay'
 import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
 import TaskRowDue from './TaskRowDue.vue'
@@ -1592,6 +1606,11 @@ const detailSourceLink = computed<string | null>(() => {
   const state = detailResult.value
   return state.kind === 'ok' && state.task.source ? taskSourceRecordPath(state.task.source) : null
 })
+
+function TaskText({ text }: { text: string | null }) {
+  return taskTextParts(text ?? '', window.location.origin, router.options?.history.base ?? '')
+    .map(part => part.to ? h(TaskTextLink, { to: part.to }, () => part.text) : part.text)
+}
 
 const orgMissingFromAction = ref(false)
 
@@ -4502,18 +4521,22 @@ function settleDescriptionLeave(leave: boolean): void {
   addingBatch.value?.resume?.()
   // Superseding a navigation must never approve a write.
   if ('write' in pending) return
+  finishNavigation(leave, pending.resolve)
+}
+
+function finishNavigation(leave: boolean, resolve: (leave: boolean) => void): void {
   const history = router.options.history
   if (!leave && historyDelta && history.location !== route.fullPath) {
     // Restore the whole move at once. The return navigation supersedes the guard,
     // so Vue Router must not also undo the last Back on its own.
     const stop = history.listen(() => {
       stop()
-      pending.resolve(true)
+      resolve(true)
     })
     router.go(-historyDelta)
     return
   }
-  pending.resolve(leave)
+  resolve(leave)
 }
 
 async function continueDescription(event?: KeyboardEvent): Promise<void> {
@@ -4549,31 +4572,50 @@ watch(hasUnsavedChanges, (changed, _previous, onCleanup) => {
     settleDescriptionLeave(false)
     return
   }
-  // A fast second Back can cancel the first before it reaches beforeResolve.
   historyDelta = 0
-  const unlisten = router.options.history.listen((_to, from, { delta }) => {
-    historyDelta = from === route.fullPath ? delta : historyDelta + delta
-  })
-  // Run after the app's session check, including when the same view opens another task.
-  const stop = router.beforeResolve((to, from) => {
-    const origin = descriptionLeave.value?.origin ?? document.activeElement
-    // Let the router cancel the old guard without moving the address back.
-    settleDescriptionLeave(true)
-    if (!hasUnsavedChanges.value || !peopleIdentityHolds()) return
-    if (to.path === '/login' || to.path === '/force-password-change' || to.meta.requiresGuest) return
-    if (to.matched[to.matched.length - 1] === from.matched[from.matched.length - 1] && to.params.id === from.params.id) return
-    commentEditChange.value = null
-    return new Promise<boolean>((resolve) => {
-      descriptionLeave.value = { resolve, origin: origin instanceof HTMLElement ? origin : null }
-    })
-  })
   window.addEventListener('beforeunload', warnBeforeUnload)
-  onCleanup(() => {
-    stop()
-    unlisten()
-    window.removeEventListener('beforeunload', warnBeforeUnload)
-  })
+  onCleanup(() => window.removeEventListener('beforeunload', warnBeforeUnload))
 }, { flush: 'sync' })
+
+const batchLeaves = new WeakMap<RouteLocationNormalized, number>()
+let historyReader: number | undefined
+if (route?.matched?.length) {
+  // Back between task ids skips the leave guard. A second Back can supersede the first.
+  const history = router.options.history
+  onBeforeUnmount(history.listen((_to, from, { delta }) => {
+    historyDelta = from === route.fullPath ? delta : historyDelta + delta
+    historyReader = batchPending.value ? peopleIdentitySwitches : undefined
+  }))
+  const rememberBatch = (to: RouteLocationNormalized) => {
+    if (batchPending.value && !batchLeaves.has(to)) batchLeaves.set(to, peopleIdentitySwitches)
+  }
+  onBeforeRouteLeave(rememberBatch)
+  // Switching task ids reuses the route and skips the leave guard.
+  watch(batchPending, (pending, _previous, onCleanup) => {
+    if (pending) onCleanup(router.beforeEach(rememberBatch))
+  }, { flush: 'sync' })
+  // The last add can clear hasUnsavedChanges while an earlier guard is waiting.
+  onBeforeUnmount(router.beforeResolve(checkTaskLeave))
+}
+
+// Run after the app's session check, including when the same view opens another task.
+function checkTaskLeave(to: RouteLocationNormalized, from: RouteLocationNormalized) {
+  const origin = descriptionLeave.value?.origin ?? document.activeElement
+  // Let the router cancel the old guard without moving the address back.
+  settleDescriptionLeave(true)
+  if (to.path === '/login' || to.path === '/force-password-change' || to.meta.requiresGuest) return
+  if (to.matched[to.matched.length - 1] === from.matched[from.matched.length - 1] && to.params.id === from.params.id) return
+  const reader = batchLeaves.get(to) ?? (router.options.history.location === to.fullPath ? historyReader : undefined)
+  if (reader !== undefined && (!peopleIdentityHolds() || reader !== peopleIdentitySwitches || stoppedBatch.value)) {
+    keepTaskListOrigin(route.fullPath)
+    return new Promise<boolean>(resolve => finishNavigation(false, resolve))
+  }
+  if (!hasUnsavedChanges.value || !peopleIdentityHolds()) return
+  commentEditChange.value = null
+  return new Promise<boolean>((resolve) => {
+    descriptionLeave.value = { resolve, origin: origin instanceof HTMLElement ? origin : null }
+  })
+}
 
 const leavePromptSelector = '[data-testid="tasks-description-leave"]'
 watch(() => descriptionLeave.value && editorState.value.phase === 'pending', (saving, wasSaving) => {
@@ -5193,6 +5235,7 @@ onMounted(loadPageForReader)
 
 .tasks-view__detail-description {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__comment {

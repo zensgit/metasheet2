@@ -99,7 +99,7 @@ import TaskDetailEditor from '../src/views/tasks/TaskDetailEditor.vue'
 import { initDraft, type TaskDraft } from '../src/tasks/tasksDraft'
 import type { TaskDetail } from '../src/tasks/tasksApi'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
-import { isPlainSourceSegment, taskSourceRecordPath } from '../src/tasks/taskSourceLink'
+import { isPlainSourceSegment, taskSourceRecordPath, taskTextParts } from '../src/tasks/taskSourceLink'
 import type { TaskDetailSource } from '../src/tasks/tasksApi'
 import { TASKS_ZH } from '../src/tasks/labels'
 
@@ -308,8 +308,6 @@ async function flush(cycles = 12): Promise<void> {
   }
 }
 
-/** The multitable route of the app (router/types.ts `MULTITABLE`), so a source link resolves to a
- *  match; nothing navigates to it. */
 const MultitableStub = { name: 'MultitableStub', render: () => h('div') }
 
 async function mountAt(path: string, base?: string): Promise<HTMLElement> {
@@ -318,6 +316,7 @@ async function mountAt(path: string, base?: string): Promise<HTMLElement> {
     routes: [
       { path: '/tasks', component: TasksView },
       { path: '/tasks/:id', component: TasksView },
+      { path: '/approvals/:id', component: { render: () => h('div') } },
       { path: '/multitable/:sheetId/:viewId', component: MultitableStub },
     ],
   })
@@ -3898,6 +3897,79 @@ describe('package 2 — the link helper (tasks/taskSourceLink.ts)', () => {
   })
 })
 
+describe('links in task text', () => {
+  it('leaves the punctuation that ends a sentence out of the address', () => {
+    for (const end of ['.', ',', '?', '...', ';', "'"]) {
+      expect(taskTextParts(`see /approvals/a-1${end} ok`, 'https://a.test', ''), end).toEqual([
+        { text: 'see ' }, { text: '/approvals/a-1', to: '/approvals/a-1' }, { text: `${end} ok` },
+      ])
+    }
+  })
+
+  it('links only local details and records under the router base, keeping the original text and edits', async () => {
+    const approval = '/app/approvals/a-1?from=tasks#step'
+    const record = '/app/multitable/s/v?baseId=b&recordId=r%2B1#comments'
+    const copied = '/app/multitable/s/v?baseId=b#recordId=r2'
+    const description = `请看${location.origin}${approval}，再看（${record}）。\n<b>原文</b>`
+    const body = `记录 (${location.origin}${copied})！审批：${approval}；`
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ description })))
+    h_.commentsReply.mockReturnValueOnce(jsonResponse(200, {
+      items: [{ id: 'c1', taskId: 't1', authorId: 'u1', body, deleted: false, createdAt: '2031-03-15T02:00:00Z' }], total: 1,
+    }))
+    const el = await mountAt('/tasks/t1', '/app/')
+    const detail = must(el, 'tasks-detail-description')
+    const comment = must(el, 'tasks-detail-comment-body')
+    expect(detail.textContent).toBe(`描述：${description}`)
+    expect(detail.querySelector('b')).toBeNull()
+    expect(comment.textContent).toBe(body)
+    const links = (node: HTMLElement) => Array.from(node.querySelectorAll('a'), a => [a.textContent, a.getAttribute('href')])
+    expect(links(detail)).toEqual([[location.origin + approval, approval], [record, record]])
+    expect(links(comment)).toEqual([[location.origin + copied, copied], [approval, approval]])
+    expect(control(el, 'description').value).toBe(description)
+    await click(el, 'tasks-detail-comment-edit')
+    expect((must(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement).value).toBe(body)
+    expect(shown(el, 'tasks-detail-comment-body')).toBeNull()
+  })
+
+  it('leaves other routes, origins, schemes and malformed IDs as text beside a valid link', async () => {
+    const description = [
+      'https://outside.invalid/app/approvals/a', '//outside.invalid/app/approvals/a',
+      'javascript:/app/approvals/a', 'javascript:' + location.origin + '/app/approvals/a',
+      'javascript:alert(/app/approvals/a)', '/app/%61pprovals/a',
+      location.origin + '/approvals/a', '/app2/approvals/a', '/app/tasks/t1', '/app/approvals/a%2Fb',
+      '/app/approvals/%zz', '/app/approvals/pending', '/app/approvals/history', '/app/approvals/metrics',
+      '/app/approvals/new/t', '/app/approvals/attendance', '/app/approvals/batch-transfer',
+      '/app/multitable/s/v', '/app/multitable/s/v?recordId=', '/app/multitable/s/v#otherrecordId=r',
+      '/app/multitable/templates/v?recordId=r', '/app/multitable/comments/inbox#recordId=r',
+      '/app/approvals/a',
+    ].join(' ')
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ description })))
+    const node = must(await mountAt('/tasks/t1', '/app/'), 'tasks-detail-description')
+    expect(node.textContent).toBe(`描述：${description}`)
+    expect(Array.from(node.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual(['/app/approvals/a'])
+  })
+
+  it('runs the leave prompt when following a pasted link with a draft', async () => {
+    const path = '/approvals/a?from=task#step'
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ description: path })))
+    const el = await mountAt('/tasks/t1')
+    const draft = typeComment(el, 'Still typing')
+    const link = must(el, 'tasks-detail-description').querySelector('a')!
+    expect(link).not.toBeNull()
+    link.click()
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+    await click(el, 'tasks-description-continue')
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(draft.value).toBe('Still typing')
+    link.click()
+    await flush(30)
+    await click(el, 'tasks-description-discard')
+    await flush(30)
+    expect(router!.currentRoute.value.fullPath).toBe(path)
+  })
+})
+
 describe('package 2 — the source row on /tasks/:id', () => {
   it('shows 来源：多维表记录 with a link to the record, and reads nothing from the record', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ source: sourceBody() })))
@@ -5535,6 +5607,67 @@ describe('package 1b — account switches on the detail page', () => {
     expect(router!.currentRoute.value.path).toBe('/tasks/t1')
     expect(addBodies(kind)).toEqual(['{"userId":"u7"}', '{"userId":"u8"}'])
     expect(unloadPrevented()).toBe(false)
+  })
+
+  it.each([
+    ['assignee', 'failure'], ['follower', 'failure'], ['assignee', 'success'],
+    ['follower', 'account'], ['assignee', 'organization'],
+  ] as const)('settles a slow return when the final %s add ends with %s', async (kind, outcome) => {
+    const last = deferred<Response>()
+    const guard = deferred<boolean>()
+    const reply = kind === 'assignee' ? h_.assigneeReply : h_.followerReply
+    reply.mockReturnValueOnce(addedU7(kind)).mockReturnValueOnce(last.promise)
+    const mounting = mountAt('/tasks/t1')
+    router!.beforeEach(to => to.path === '/tasks' ? guard.promise : true)
+    const el = await mounting
+    await tickTwo(el, kind)
+    await click(el, 'task-people-picker-confirm')
+    await flush(30)
+    expect(addBodies(kind)).toHaveLength(2)
+    const leave = go('/tasks')
+    await flush(30)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    if (outcome === 'account') signInHere(TOKEN_B)
+    if (outcome === 'organization') signInElsewhereWithEvent(fakeToken({ sub: 'u1', tenantId: 'other' }))
+    last.resolve(outcome === 'success' ? addedU7(kind) : jsonResponse(422, { error: { code: 'LIMIT' } }))
+    await flush(30)
+    guard.resolve(true)
+    await leave
+    expect(router!.currentRoute.value.path).toBe(outcome === 'success' ? '/tasks' : '/tasks/t1')
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(unloadPrevented()).toBe(false)
+    if (outcome === 'failure') {
+      expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：钱七')
+      const retry = must(el, 'tasks-detail-batch-retry')
+      expect(retry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))).toBe(false)
+      await go('/tasks')
+      expect(router!.currentRoute.value.path).toBe('/tasks')
+    } else expect(shown(el, 'tasks-detail-batch')).toBeNull()
+  })
+
+  it('restores both Back presses when a batch fails before the router finishes checking', async () => {
+    const last = deferred<Response>()
+    const guard = deferred<boolean>()
+    h_.assigneeReply.mockReturnValueOnce(addedU7('assignee')).mockReturnValueOnce(last.promise)
+    const mounting = mountAt('/tasks/t3')
+    router!.beforeEach(() => addBodies('assignee').length ? guard.promise : true)
+    const el = await mounting
+    await go('/tasks/t2')
+    await go('/tasks/t1')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush(30)
+    router!.back()
+    router!.back()
+    await flush(30)
+    expect(router!.options.history.location).toBe('/tasks/t3')
+    last.resolve(jsonResponse(422, { error: { code: 'LIMIT' } }))
+    await flush(30)
+    guard.resolve(true)
+    await flush(50)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(router!.options.history.location).toBe('/tasks/t1')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：钱七')
   })
 
   it.each([[true, false], [true, true], [false, false]])('ends the leave prompt when the last add answers (ok %s, draft %s)', async (ok, draft) => {
