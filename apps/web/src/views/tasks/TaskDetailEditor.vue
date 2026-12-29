@@ -526,7 +526,8 @@ function onReminderMode(mode: 'none' | 'at'): void {
 }
 
 function onReminderAt(value: string): void {
-  if (value === currentDraft().remindAt) return
+  const draft = currentDraft()
+  if (value === draft.remindAt && (!deadlineChanged.value || draft.remindTouched)) return
   update({ remindAt: value, remindTouched: true })
 }
 
