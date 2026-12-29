@@ -473,12 +473,15 @@ async function observeScenario(harness, scenario, { handle = 'wired', band = 'no
     // before this refusal existed.
     await assert.rejects(plan(largeExistingRows), { code: 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED', status: 409 })
     const planned = await plan(largeExistingRows.map((row) => ({ ...row, stockPreparationStatus: undefined })))
+    // The version stamp of a new expansion is asserted here and digested apart.
+    const { version: storedVersion, ...storedArtifact } = planned.artifact
+    assert.equal(storedVersion, 1, 'a new expansion is stamped with the current version')
     observed.large = {
       status: ran.status,
       artifactRevision: ran.artifactRevision,
       planRevision: planned.planRevision,
       planArtifactDigest: digest(planned.planArtifact),
-      storedJobDigest: digest(planned),
+      storedJobDigest: digest({ ...planned, artifact: storedArtifact }),
     }
   }
   return { observed, refs }

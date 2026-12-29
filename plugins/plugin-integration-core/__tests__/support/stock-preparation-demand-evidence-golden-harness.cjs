@@ -746,15 +746,19 @@ async function observeScenario(harness, scenario, { handle = 'wired' } = {}) {
       assert.equal(await storage.get(largeBomJobs.__internals.checkpointApplyJobKey({ ...scope, actionId: action.actionId, applyJobId: 'apply_job_sde_golden' })), null, 'no apply job is stored')
       targetRevision = 'refused_governance_unconsulted'
     }
+    // The version stamp of a new expansion is asserted here and digested apart, like the verdict above.
+    const { version: ranVersion, ...ranArtifact } = ran.artifact
+    const { version: storedVersion, ...storedArtifact } = plannedWithoutVerdict.artifact
+    assert.deepEqual([ranVersion, storedVersion], [1, 1], 'a new expansion is stamped with the current version')
     observed.large = {
       status: ran.status,
       artifactRevision: ran.artifactRevision,
-      artifactDigest: digest(ran.artifact),
+      artifactDigest: digest(ranArtifact),
       planRevision: planned.planRevision,
       planArtifactDigest: digest(planned.planArtifact),
       targetRevision,
       publicJobDigest: digest(largeBomJobs.publicBackgroundExpansionJob(planned)),
-      storedJobDigest: digest(plannedWithoutVerdict),
+      storedJobDigest: digest({ ...plannedWithoutVerdict, artifact: storedArtifact }),
     }
   }
   return observed
