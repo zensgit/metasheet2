@@ -384,6 +384,8 @@ async function testDecimalQuantitiesAtEveryLevel() {
       ['0.333333333333333333', '3', '1', [0.3333333333333333, 0.9999999999999999, 0.9999999999999999]],
       ['100000000000.000001', '1', '1', [1e11, 1e11, 1e11]],
       // Losing whole units, or a real amount turning into zero, holds just that branch.
+      // The rounded parent would give MAX_SAFE_INTEGER. The full path rounds one unit above it.
+      ['1.00000001', '1.00000001', '9007199074597010', [1.00000001, 1.00000002]],
       ['9007199254740993', '1', '1', []],
       ['1', '9007199254740992', '1', [1]],
       ['100000001', '100000001', '1', [100000001]],

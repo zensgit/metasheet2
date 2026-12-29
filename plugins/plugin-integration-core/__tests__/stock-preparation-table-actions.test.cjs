@@ -1519,6 +1519,94 @@ async function testDecimalQuantitiesOnPull() {
   ])
 }
 
+function threeLevelBom(root, child, leaf) {
+  const data = quantityData(root, child)
+  data.DN_PDM_PartLibraryInfo.push({ OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Pin', SysVer: 'V1' })
+  data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-B', bom_id: 'BOM-B', SysVer: 'V1', bom_able: true })
+  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-B', part_id: 'PART-C', Bom_ExAttr1: leaf })
+  return data
+}
+
+async function testWholePathQuantitiesOnPull() {
+  const { projectSnapshotChanges } = require('../lib/stock-preparation-snapshot-reads.cjs')
+  const { exportStockPreparationPrepLines } = require('../lib/stock-preparation-prep-line-export.cjs')
+  const data = threeLevelBom('1.00000001', '1.00000001', '7000000000000000')
+  const pull = createPullFixture(data)
+  assert.equal((await pull.apply(await pull.preview())).status, 'succeeded')
+  async function snapshot(snapshotVersion) {
+    const expansionResult = await expandPlmProjectBom({
+      projectNo: 'P-001', sourceAdapter: pull.options.sourceAdapter, readConcurrency: 4,
+    })
+    const batch = { projectId: 'P', projectNo: 'P-001', snapshotBatchId: 'B' + snapshotVersion, snapshotVersion }
+    const { snapshotLines } = planBomSnapshotSyncRun({
+      ...batch, permission: 'admin', syncRunId: 'R' + snapshotVersion, sourceSystem: 'S', expansionResult,
+    })
+    return { ...batch, lines: new Map(snapshotLines.map(line => [line.snapshotLineId, line])) }
+  }
+  const batch = await snapshot(1)
+  assert.deepEqual(projectSnapshotChanges(await snapshot(2), batch).details.rows, [])
+  assert.equal((await pull.preview()).counts.skip, 3)
+  // A version change makes both totals visible without changing the quantities.
+  data.DN_PDM_PartLibraryInfo[2].SysVer = 'V2'
+  const [comparison] = projectSnapshotChanges(await snapshot(2), batch).details.rows
+  assert.deepEqual(comparison.changes, ['versionChanged'])
+  const sheet = pull.records.rows.find(row => row.data.componentCode === 'C-001')
+  const printed = await exportStockPreparationPrepLines({
+    recordsApi: pull.options.recordsApi, target: pull.options.action.target, projectNo: 'P-001', permission: 'admin',
+  })
+  const received = projectReceivedSnapshot(batch).rows.find(row => row.componentCode === 'C-001')
+  const exported = printed.rows.at(-1)[printed.headers.indexOf('总数量')]
+  // The stored parent rounds to 1.00000002. Multiplying that rounded value loses one whole unit.
+  const expected = 7000000140000001
+  assert.equal(sheet.data.totalQuantity, expected)
+  assert.equal(received.receivedQuantity, expected)
+  assert.deepEqual([comparison.beforeQuantity, comparison.afterQuantity], [expected, expected])
+  assert.equal(exported, expected)
+}
+
+async function testReparentedWholePathRounding() {
+  // The old pull could use binary multiplication or round the decimal product at each parent.
+  const binary = 1.00000001 * 1.00000001
+  for (const [parent, leaf] of [[binary, binary * 7], [1.00000002, 7.00000014]]) {
+    const data = threeLevelBom('1.00000001', '1.00000001', '7')
+    const pull = createPullFixture(data)
+    await pull.apply(await pull.preview())
+    const [, assembly, pin] = pull.records.rows
+    assembly.data.totalQuantity = parent
+    pin.data.totalQuantity = leaf
+    pin.data.leadTimeDays = 4
+
+    data.DN_PDM_PartLibraryInfo.push({ OBJ_ID: 'UP', IdentityNo: 'UP', IdentityName: 'Upper', SysVer: 'V1' })
+    data.DN_PDM_OrderDetailInfo[0].part_id = 'UP'
+    data.DN_PDM_BomHeadInfo.push({ part_id: 'UP', bom_id: 'BOM-UP', SysVer: 'V1', bom_able: true })
+    data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-UP', part_id: 'PART-A', Bom_ExAttr1: '1' })
+    const full = await pull.preview()
+    assert.equal(full.status, 'ready')
+    assert.equal((await pull.apply(full)).status, 'succeeded')
+    const successor = pull.records.rows.find(({ data }) => data.active && data.componentSourceId === 'PART-C')
+    assert.equal(successor.data.totalQuantity, 7.000000140000001)
+    assert.equal(successor.data.leadTimeDays, 4)
+  }
+
+  // A standalone order for exactly 1.00000002 is different. The new demand only
+  // looks the same at B because its total was rounded. C really changed.
+  const data = threeLevelBom('1.00000002', '1.00000001', '7')
+  const [order] = data.DN_PDM_OrderDetailInfo
+  order.part_id = 'PART-B'
+  const pull = createPullFixture(data)
+  await pull.apply(await pull.preview())
+  const [, pin] = pull.records.rows
+  assert.equal(pin.data.totalQuantity, 7.00000014)
+  pin.data.leadTimeDays = 4
+  Object.assign(order, { part_id: 'PART-A', quantity: '1.00000001' })
+  const changed = await pull.preview()
+  assert.equal(changed.status, 'manual_confirm_required')
+  assert.ok(changed.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+  await pull.apply(changed, { acceptManualConfirmHold: true })
+  assert.equal(pin.data.active, true)
+  assert.equal(pin.data.leadTimeDays, 4)
+}
+
 async function testLegacyQuantityUpdatesOnce() {
   const pull = createPullFixture(quantityData('100', '0.29'))
   await pull.apply(await pull.preview())
@@ -1625,7 +1713,7 @@ async function startBoundedPull(options) {
   })
   const job = { ...scope, jobId, actionId: action.actionId }
   const expanded = await largeBomJobs.runLargeBomBackgroundExpansionJob({
-    ...job, sourceAdapter, expansionOptions: largeBomBackgroundExpansionCaps(action),
+    ...job, sourceAdapter, expansionOptions: { ...largeBomBackgroundExpansionCaps(action), readPlan: action.source.readPlan },
   })
   assert.equal(expanded.status, 'completed')
   return {
@@ -1685,6 +1773,43 @@ async function testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue() {
   const successor = visible.find(({ data }) => data.componentSourceId === 'PART-B')
   assert.equal(old.data.active, false)
   assert.equal(successor.data.totalQuantity, 6)
+  assert.equal(successor.data.leadTimeDays, changes.leadTimeDays)
+  assert.equal(successor.data.demandDate, changes.demandDate)
+}
+
+async function testPreparedFolderRootBecomesAChild() {
+  const data = threeLevelBom('1', '1', '2')
+  data.DN_PDM_OrderHeadInfo = []
+  data.DN_PDM_OrderDetailInfo = []
+  for (const head of data.DN_PDM_BomHeadInfo) head.path_id = 'PATH-1'
+  const parent = data.DN_PDM_BomHeadInfo.shift()
+  const pull = createPullFixture(data)
+  pull.options.action.source.readPlan = {
+    ...PLM_STOCK_PREPARATION_BOM_READ_PLAN,
+    maxReadCount: 200,
+    projectSubtree: { pathInfo: { parentIdField: 'Parent_OBJ_ID' }, bomHead: { pathIdField: 'path_id' } },
+  }
+  const first = await pull.preview()
+  assert.equal(first.status, 'ready')
+  assert.equal((await pull.apply(first)).apply.counts.created, 2)
+  const [old] = pull.records.rows
+  assert.deepEqual(JSON.parse(old.data.path), ['PART-B'])
+  const changes = { leadTimeDays: 4, demandDate: '2028-02-29' }
+  await pull.records.recordsApi.patchRecord({ sheetId: old.sheetId, recordId: old.id, changes })
+
+  // B is still listed first in the folder, now also reachable under A with unchanged demand.
+  data.DN_PDM_BomHeadInfo.push(parent)
+  await assertReparentRefused(await startBoundedPull(pull.options), pull.records)
+  assert.equal(old.data.active, true)
+
+  const full = await pull.preview()
+  assert.equal(full.status, 'ready')
+  assert.equal((await pull.apply(full)).status, 'succeeded')
+  assert.equal(old.data.active, false)
+  const active = pull.records.rows.filter(({ data }) => data.active && data.componentSourceId === 'PART-B')
+  assert.equal(active.length, 1)
+  const [successor] = active
+  assert.deepEqual(JSON.parse(successor.data.path), ['PART-A', 'PART-B'])
   assert.equal(successor.data.leadTimeDays, changes.leadTimeDays)
   assert.equal(successor.data.demandDate, changes.demandDate)
 }
@@ -2190,9 +2315,12 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 
 async function main() {
   await testDecimalQuantitiesOnPull()
+  await testWholePathQuantitiesOnPull()
+  await testReparentedWholePathRounding()
   await testLegacyQuantityUpdatesOnce()
   await testReparentedPullRecognizesOnlyReproducibleRounding()
   await testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue()
+  await testPreparedFolderRootBecomesAChild()
   testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne()
   await testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch()
   await testRenamedMovedPartWithLegacyRoundingKeepsItsEntries()

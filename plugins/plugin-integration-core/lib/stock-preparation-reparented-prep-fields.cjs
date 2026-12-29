@@ -1,7 +1,7 @@
 'use strict'
 
 const { __internals: { makeIdempotencyKey } } = require('./stock-preparation-bom-expansion.cjs')
-const { quantityProduct } = require('./stock-preparation-quantity.cjs')
+const { quantityProduct, toDecimal, multiplyDecimals, decimalText, storableQuantity } = require('./stock-preparation-quantity.cjs')
 const { __internals: { isCalendarDay } } = require('./stock-preparation-pull-batch.cjs')
 
 const PREP_FIELD_TYPES = Object.freeze({
@@ -129,31 +129,47 @@ function hasReparentedPrepFields(existingRows, expandedRows, inactiveKeys) {
   return prepared.hasMove(expandedRows, inactiveKeys)
 }
 
-function sameQuantity(oldRow, newRow, oldParent, newParent) {
+// Rebuild demand from the old standalone root and the unchanged edges below it.
+// A rounded parent total cannot prove what the new whole-path product should be.
+function oldPathTotal(row, existingByKey) {
+  const path = pathOf(row)
+  let product
+  for (let depth = 1; depth <= path.length; depth += 1) {
+    const rows = existingByKey.get(keyForPath(row.projectNo, path.slice(0, depth)))
+    if (rows?.length !== 1) return null
+    const factor = depth === 1 ? rows[0].totalQuantity : rows[0].rawQuantity
+    if (!Number.isFinite(factor)) return null
+    product = product ? multiplyDecimals(product, toDecimal(factor)) : toDecimal(factor)
+  }
+  return storableQuantity(decimalText(product))
+}
+
+function sameQuantity(oldRow, newRow, oldParent, existingByKey) {
   if (!Number.isFinite(oldRow.totalQuantity) || !Number.isFinite(newRow.totalQuantity)) return false
   // A standalone root's raw quantity was order demand, not a BOM edge.
   if (!oldParent) return oldRow.totalQuantity === newRow.totalQuantity
   if (!Number.isFinite(oldRow.rawQuantity) || oldRow.rawQuantity !== newRow.rawQuantity) return false
   if (oldRow.totalQuantity === newRow.totalQuantity) return true
-  // Only a reproducible legacy binary rollup may differ. A tolerance here
-  // would also carry prep fields across real changes to a nearby quantity.
-  return Number.isFinite(oldParent.totalQuantity) && Number.isFinite(newParent.totalQuantity)
-    && oldParent.totalQuantity * oldRow.rawQuantity === oldRow.totalQuantity
-    && quantityProduct(newParent.totalQuantity, newRow.rawQuantity) === newRow.totalQuantity
+  // Both legacy calculations rounded at each level. Require an exact reproduction
+  // of the old total as well as the corrected one, never a numeric tolerance.
+  return Number.isFinite(oldParent.totalQuantity)
+    && (oldParent.totalQuantity * oldRow.rawQuantity === oldRow.totalQuantity
+      || quantityProduct(oldParent.totalQuantity, oldRow.rawQuantity) === oldRow.totalQuantity)
+    && oldPathTotal(oldRow, existingByKey) === newRow.totalQuantity
 }
 
-function sameBomContent(oldRow, newRow, oldParent, newParent, nameUnchanged) {
+function sameBomContent(oldRow, newRow, oldParent, existingByKey, nameUnchanged) {
   return !isBlank(oldRow.componentCode) && oldRow.componentCode === newRow.componentCode
     && nameUnchanged(oldRow, newRow)
     && !isBlank(oldRow.sourceVersion) && oldRow.sourceVersion === newRow.sourceVersion
     && ((isBlank(oldRow.material) && isBlank(newRow.material)) || oldRow.material === newRow.material)
-    && sameQuantity(oldRow, newRow, oldParent, newParent)
+    && sameQuantity(oldRow, newRow, oldParent, existingByKey)
 }
 
 // A changed ancestor also invalidates a descendant's match.
 function unchangedBomPath({ source, target, existingByKey, expandedByKey, nameUnchanged }) {
   const prefixLength = target.path.length - source.path.length
-  let oldParent, newParent
+  let oldParent
   for (let depth = 1; depth <= source.path.length; depth += 1) {
     const oldPath = source.path.slice(0, depth)
     const newPath = target.path.slice(0, prefixLength + depth)
@@ -161,9 +177,8 @@ function unchangedBomPath({ source, target, existingByKey, expandedByKey, nameUn
     const next = expandedByKey.get(keyForPath(target.row.projectNo, newPath))
     if (previous?.length !== 1 || next?.length !== 1
       || !hasCanonicalPosition(previous[0], oldPath) || !hasCanonicalPosition(next[0], newPath)
-      || !sameBomContent(previous[0], next[0], oldParent, newParent, nameUnchanged)) return false
+      || !sameBomContent(previous[0], next[0], oldParent, existingByKey, nameUnchanged)) return false
     oldParent = previous[0]
-    newParent = next[0]
   }
   return true
 }
@@ -229,7 +244,7 @@ function compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByK
         continue
       }
       const descendantsMatch = unchanged(child, { row: next[0], path })
-      if (!sameBomContent(child.row, next[0], source.row, target.row, nameUnchanged) || !descendantsMatch) ok = false
+      if (!sameBomContent(child.row, next[0], source.row, existingByKey, nameUnchanged) || !descendantsMatch) ok = false
     }
     const same = ok && matched === children.length
     compared.set(cacheKey, same)

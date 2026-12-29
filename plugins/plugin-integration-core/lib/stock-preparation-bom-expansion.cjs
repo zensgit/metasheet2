@@ -8,7 +8,7 @@
 
 const { scrubSecretStringValue } = require('./payload-redaction.cjs')
 const { MAX_READ_LIMIT } = require('./contracts.cjs')
-const { storableQuantity, quantityProduct } = require('./stock-preparation-quantity.cjs')
+const { storableQuantity, toDecimal, multiplyDecimals, decimalText } = require('./stock-preparation-quantity.cjs')
 const {
   applyExtFieldMapping,
   isNormalizedExtFieldMapping,
@@ -1250,7 +1250,7 @@ function matchesByField(rows, field, value) {
   return rows.filter((row) => toKey(readField(row, field)) === key)
 }
 
-function parseQuantity(value, context, parentTotal) {
+function parseQuantity(value, context, parentProduct) {
   // Hold-not-zero: a SQL NULL or blank/whitespace-only string is an ABSENT
   // quantity, not a measured one — Number(null) === 0 and Number('') === 0
   // are both finite, so without this guard an absent source quantity would
@@ -1259,7 +1259,10 @@ function parseQuantity(value, context, parentTotal) {
   // path a garbled ('not-a-number') value already takes instead. A STATED
   // numeric 0 (isBlank(0) is false) is a real measured zero and stays valid.
   const numeric = isBlank(value) ? null : storableQuantity(value)
-  const total = numeric === null || parentTotal === undefined ? numeric : quantityProduct(parentTotal, numeric)
+  // Round only the number stored on this row. Its children need the whole path's
+  // decimal product, just as the snapshot comparison rebuilds it from designQty.
+  const product = parentProduct && numeric !== null ? multiplyDecimals(parentProduct, toDecimal(numeric)) : undefined
+  const total = product ? storableQuantity(decimalText(product)) : numeric
   if (total === null) {
     return {
       ok: false,
@@ -1271,7 +1274,7 @@ function parseQuantity(value, context, parentTotal) {
       },
     }
   }
-  return { ok: true, value: numeric, total }
+  return { ok: true, value: numeric, total, product }
 }
 
 function isActiveBomHead(row, activeField) {
@@ -2343,12 +2346,12 @@ async function walkPlmProjectBom(input, run) {
   // A node the walk is going to descend into, described by exactly what `expandChildren` reads off
   // its row: the component id and version (its bomHead filter), its 图号 (the parent half of its
   // children's dedupe key), its total (quantity checks), depth (max_depth) and path (cycle checks).
-  function nodeInfoOf(row, pathTokens, position) {
+  function nodeInfoOf(row, pathTokens, position, product) {
     return {
       componentSourceId: row.componentSourceId,
       sourceVersion: row.sourceVersion,
       componentCode: row.componentCode,
-      totalQuantity: row.totalQuantity,
+      product,
       depth: row.depth,
       pathTokens,
       position,
@@ -2407,7 +2410,7 @@ async function walkPlmProjectBom(input, run) {
         field: plan.bomDetail.quantityField,
         depth: nextDepth,
         relation: 'child',
-      }, info.totalQuantity)
+      }, info.product)
       if (!qty.ok) continue
       // A folder graph can reach the same part from several siblings. Share one part read
       // and leave descent to the first visit, which also checks ancestry.
@@ -2441,7 +2444,7 @@ async function walkPlmProjectBom(input, run) {
           componentSourceId,
           sourceVersion: plan.part.versionField ? readField(partRow, plan.part.versionField) : undefined,
           componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
-          totalQuantity: qty.total,
+          product: qty.product,
           depth: nextDepth,
           pathTokens: info.pathTokens.concat(childSourceId),
           position: position.concat(index, 1),
@@ -2457,10 +2460,10 @@ async function walkPlmProjectBom(input, run) {
   }
   // The sibling set of a node that had no read-ahead (or whose head's read-ahead produced none): the
   // walk starts it itself, against `siblingKeys` as the walk holds it at this point.
-  function readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys, graph) {
+  function readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys, graph, product) {
     const nodePosition = ahead ? ahead.position : [2, walkStartedPositions++]
     return readAheadSiblings(
-      nodeInfoOf(parentRow, pathTokens, nodePosition),
+      nodeInfoOf(parentRow, pathTokens, nodePosition, product),
       details,
       new Set(siblingKeys),
       undefined,
@@ -2498,7 +2501,7 @@ async function walkPlmProjectBom(input, run) {
         componentSourceId,
         sourceVersion: candidate.sourceVersion,
         componentCode: candidate.componentCode,
-        totalQuantity: candidate.rawQuantity,
+        product: toDecimal(candidate.rawQuantity),
         depth: 0,
         pathTokens: candidate.pathTokens,
         position: [1, candidateIndex],
@@ -2696,12 +2699,14 @@ async function walkPlmProjectBom(input, run) {
     return row
   }
 
-  async function expandChildren(parentRow, pathTokens, ahead, parentRelationshipConfigs = [], graph) {
+  async function expandChildren(parentRow, pathTokens, ahead, parentRelationshipConfigs = [], graph, product) {
     if (errors.length > 0) return
     const parentSourceId = parentRow.componentSourceId
     const nextDepth = parentRow.depth + 1
     const node = graph?.nodes.get(parentSourceId)
     const indexing = graph?.indexing
+    // The folder index only checks individual edges. Demand is known on replay.
+    if (!indexing && parentRow.depth === 0) product = toDecimal(parentRow.totalQuantity)
     const replay = node && !indexing
     if (replay) assertElapsedBudget(options, plan.bomHead.object)
     // F1c 同父去重 (老系统 iterHandle 686-693). ONE set PER PARENT, declared here rather than per
@@ -2767,7 +2772,7 @@ async function walkPlmProjectBom(input, run) {
       let siblingAheads
       if (readAhead && !replay) {
         siblingAheads = (headAhead && await headAhead.siblings)
-          || readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys, graph)
+          || readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys, graph, product)
       }
       for (const [detailIndex, detail] of details.entries()) {
         if (errors.length > 0) return
@@ -2793,7 +2798,7 @@ async function walkPlmProjectBom(input, run) {
           field: plan.bomDetail.quantityField,
           depth: nextDepth,
           relation: 'child',
-        }, parentRow.totalQuantity)
+        }, product)
         if (!qty.ok) {
           if (!indexing) addRowError(qty.error)
           continue
@@ -2845,7 +2850,8 @@ async function walkPlmProjectBom(input, run) {
         }
         if (rowResult.extErrors) rowResult.extErrors.forEach(addRowError)
         if (!pushRow(rowResult.row)) return
-        await expandChildren(rowResult.row, childTokens, siblingAheads ? await siblingAheads.node(detailIndex) : undefined, configs, graph)
+        await expandChildren(rowResult.row, childTokens, siblingAheads ? await siblingAheads.node(detailIndex) : undefined,
+          configs, graph, qty.product)
       }
     }
   }
