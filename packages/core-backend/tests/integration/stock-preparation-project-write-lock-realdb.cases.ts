@@ -6521,7 +6521,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               const key = sheetWriteScopeKey(scope.sheetId)
               const base = Date.now()
               const lockHolder = createStockPreparationProjectWriteLock({ db: hostLikeDb(), now: () => new Date(base) })
-              const lockConfirm = createStockPreparationProjectWriteLock({ db: hostLikeDb(), now: () => new Date(base + PROJECT_WRITE_LEASE_TTL_MS + PROJECT_WRITE_LEASE_TAKEOVER_GRACE_MS), rowLockWaitMs: SHORT_ROW_LOCK_WAIT_MS })
+              const lockConfirm = createStockPreparationProjectWriteLock({ db: hostLikeDb(), now: () => new Date(base + PROJECT_WRITE_LEASE_TTL_MS + PROJECT_WRITE_LEASE_TAKEOVER_GRACE_MS), rowLockWaitMs: LONG_ROW_LOCK_WAIT_MS })
               const store = continuationStoreModule.createStockPreparationContinuationStore({ db: hostLikeDb() })
               await lockHolder.bumpGeneration(key, { reason: 'small_preview', tenantId: scope.tenantId })
               const grant = await lockHolder.acquire(key, { purpose: 'small_apply', runId: 's4-01e-frozen', tenantId: scope.tenantId })
@@ -6539,7 +6539,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
                 observed.e = {
                   code: refused.ok ? 'committed' : (refused as any).error.code,
                   reason: refused.ok ? null : (refused as any).error.details.reason,
-                  withinBound: elapsed >= SHORT_ROW_LOCK_WAIT_MS / 2 && elapsed < SHORT_ROW_LOCK_WAIT_MS + ROW_LOCK_WAIT_SLACK_MS,
+                  answeredWithoutWaiting: elapsed < LONG_ROW_LOCK_WAIT_MS / 2,
                   unchanged: (await sheetFingerprint(scope.sheetId)) === before,
                 }
               } finally {
@@ -6572,7 +6572,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             expect(observed.cBlocked).toBe(true)
             expect(observed.c).toEqual({ grantToken: 'the confirm\'s token', grantGeneration: 2, confirmGeneration: 2, oldToken: `${PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED}:newer_plan` })
             expect(observed.d).toEqual({ code: PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, holder: 'small_apply', unchanged: true, holdOpen: 'open' })
-            expect(observed.e).toEqual({ code: PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, reason: 'holder_in_write', withinBound: true, unchanged: true })
+            expect(observed.e).toEqual({ code: PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, reason: 'holder_in_write', answeredWithoutWaiting: true, unchanged: true })
             expect(observed.b).toEqual({ status: 409, code: DC.RECOVERY_PENDING, details: { state: 'failed_pending_recovery', openExecutions: 1, partial: false }, lockUnchanged: true, holdOpen: 'open', continuations: 0 })
           }, 240000)
 
