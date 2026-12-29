@@ -157,10 +157,11 @@ const saveFailures: Readonly<Record<string, string>> = {
   YIDA_INITIALIZATION_FORM_READ_REQUIRED: '没有保存。表单字段的读取结果已过期，或与当前的字段对应不符。请点「查看连接」重新读取表单字段，仍适用的对应和选项会保留。',
   YIDA_SETTING_CHANGED: '没有保存。此配置已被别处修改。请返回列表并刷新，打开最新配置后再改。',
   YIDA_SETTING_EXISTS: '没有保存。本表已有这张宜搭表单的推送配置。请返回列表并刷新，点「编辑」修改。',
-  YIDA_SETTING_CONNECTION_CHANGED: '没有保存。所选连接刚刚更新过。请点「查看连接」重新读取表单字段，仍适用的对应和选项会保留。',
+  YIDA_SETTING_CONNECTION_CHANGED: '没有保存。所选连接刚刚更新过，连接凭据版本已变化。请点「查看连接」重新读取表单字段，仍适用的对应和选项会保留。',
   YIDA_SETTING_TARGET_MISMATCH: '没有保存。所选连接的凭据、执行人或组织 ID 与表单不符。请点「查看连接」，选择与表单当前凭据一致的连接。',
   YIDA_INITIALIZATION_CONNECTION_REVOKED: '没有保存。所选的宜搭连接已停用或已被删除，请点「查看连接」换一个可用的连接。',
   YIDA_INITIALIZATION_APP_MISMATCH: '没有保存。所选连接属于另一个宜搭应用，请点「查看连接」选择此表单所在应用的连接。',
+  YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: '没有保存。服务器的凭据加密配置未就绪，请联系实施人员检查配置后再试。',
   YIDA_INITIALIZATION_INPUT: '没有保存。有字段对应或选项不符合要求，请核对必填项、字段类型和宜搭选项。',
   YIDA_OWNER_HTTP_INPUT: '没有保存。有字段对应或选项不符合要求，请核对必填项、字段类型和宜搭选项。',
   YIDA_CONNECTION_TEST_DISABLED: '没有保存。保存连接、测试连接或读取表单字段的开关未开启，请联系平台管理员。',
@@ -201,9 +202,9 @@ async function save() {
     const refusal: { code: string; reason?: string } = reason instanceof YidaOwnerClientError ? reason : { code: '' }
     const code = refusal.reason ?? refusal.code
     confirmed.value = false; register.value = false
-    error.value = !target.value ? '未确认登记结果。请刷新目标列表核对后再操作。'
-      : code === 'YIDA_SETTING_TARGET_MISMATCH' && primary.value ? primaryMismatch
+    error.value = code === 'YIDA_SETTING_TARGET_MISMATCH' && primary.value ? primaryMismatch
       : Object.hasOwn(saveFailures, code) ? saveFailures[code]
+        : !target.value ? '未确认登记结果。请刷新目标列表核对后再操作。'
         : code.endsWith('_DENIED') ? '没有保存此配置的权限。'
           : '未确认配置保存结果。请刷新列表核对，必要时重新读表。已登记的目标无需再次登记。'
     void nextTick(() => {

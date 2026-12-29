@@ -606,6 +606,29 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(q('sp-target-mapping-2').textContent).toContain('待办记录')
     expect(sent('/submissions')).toEqual([])
   })
+  it.each([
+    ['YIDA_INITIALIZATION_APP_MISMATCH', 409, '另一个宜搭应用'],
+    ['YIDA_INITIALIZATION_CONNECTION_REVOKED', 409, '换一个可用的连接'],
+    ['YIDA_INITIALIZATION_ENCRYPTION_NOT_READY', 503, '凭据加密配置未就绪'],
+  ] as const)('shows the concrete registration refusal %s before falling back to an unknown-result message', async (code, status, text) => {
+    await open([1], [1])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-add')
+    await type('sp-target-name', '目标2')
+    await type('sp-yida-reuse-select', connection.connectionId)
+    await type('sp-yida-reuse-form', 'FORM-2')
+    await readForm(2)
+    await type('sp-target-review', 'R1')
+    await click('sp-target-confirm')
+    await click('sp-target-register-confirm')
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code } }), {
+      status, headers: { 'content-type': 'application/json' },
+    }))
+    await click('sp-target-save')
+    const message = q('sp-target-error').textContent ?? ''
+    expect(message).toContain(text)
+    expect(message).not.toContain('未确认登记结果')
+  })
   describe('a refused save', () => {
     async function refuse(code: string, status: number, reason?: string, slot = 2) {
       await open([1, 2], [1, 2])
@@ -636,7 +659,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     it.each([
       ['YIDA_SETTING_CHANGED', 2, '已被别处修改'],
       ['YIDA_SETTING_EXISTS', 2, '本表已有这张宜搭表单的推送配置'],
-      ['YIDA_SETTING_CONNECTION_CHANGED', 2, '所选连接刚刚更新过'],
+      ['YIDA_SETTING_CONNECTION_CHANGED', 2, '连接凭据版本已变化'],
       ['YIDA_SETTING_TARGET_MISMATCH', 2, '选择与表单当前凭据一致的连接。'],
       // The product form also seals which fields identify a record.
       ['YIDA_SETTING_TARGET_MISMATCH', 1, '项目号、图号等关键字段的对应'],
