@@ -31,6 +31,7 @@ const {
 } = require('./stock-preparation-templates.cjs')
 const { planBomSnapshotDiffForReview, CHANGE_TYPES, DIFF_TYPES, REVIEW_STATUSES } = require('./stock-preparation-snapshot-diff.cjs')
 const { optionalString, isPlainObject } = require('./stock-preparation-common.cjs')
+const { toDecimal, multiplyDecimals, decimalText } = require('./stock-preparation-quantity.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
 // The persist module's own strict version parser, so "newest" below means exactly what the persist's
 // monotonic-version rule means by it.
@@ -839,17 +840,10 @@ const SNAPSHOT_CHANGE_DETAIL_KINDS = Object.freeze(['added', 'removed', 'increas
   'unitChanged', 'positionChanged', 'levelChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
   'perLevelChanged', 'statusChanged', 'contentChanged'])
 
-// A recorded number as a count of its last decimal place, so that a product of them has no rounding.
-function toDecimal(number) {
-  const [digits, exponent = '0'] = String(number).split('e')
-  const [whole, fraction = ''] = digits.split('.')
-  return { units: BigInt(whole + fraction), places: fraction.length - Number(exponent) }
-}
-
 // Whether two amounts differ by no more than the binary rounding of a product over 30 BOM levels.
 const isRounding = (left, right) => Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right))
 
-// A stored total is a binary product of the per-level quantities on the BOM path. Where all of them are archived and
+// A legacy total can be a binary product of the per-level quantities on the BOM path. Where all of them are archived and
 // give that total, their decimal product replaces it. Otherwise its last digits can be rounding, and are left out.
 // Without an archived parent, only a line whose own quantity is the total has no factor that is unknown.
 function readTotals(top, nodes) {
@@ -861,9 +855,8 @@ function readTotals(top, nodes) {
     const above = (node.parent ?? top).product
     node.total = stored === null ? null : Number(stored.toPrecision(15))
     if (above && quantity !== null && stored !== null) {
-      const own = toDecimal(quantity)
-      const product = { units: above.units * own.units, places: above.places + own.places }
-      const total = Number(`${product.units}e${-product.places}`)
+      const product = multiplyDecimals(above, toDecimal(quantity))
+      const total = Number(decimalText(product))
       if (isRounding(total, stored)) Object.assign(node, { product, total })
     }
     for (const child of node.children) lines.push(child)

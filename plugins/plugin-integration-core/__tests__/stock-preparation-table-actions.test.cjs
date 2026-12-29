@@ -13,6 +13,7 @@ const {
   PLM_STOCK_PREPARATION_ACTION_ID,
   StockPreparationTableActionError,
   applyStockPreparationAction: rawApplyStockPreparationAction,
+  stockPreparationSourceContentDigest,
   assertStockPrepApplySandboxAllowed,
   resolveStockPrepApplySandboxPolicy,
   createStockPreparationTableActionRegistry,
@@ -42,7 +43,10 @@ const {
 const {
   PLM_STOCK_PREPARATION_BOM_READ_PLAN,
   ROW_ERROR_LIMIT_CEILING,
+  expandPlmProjectBom,
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-bom-expansion.cjs'))
+const { planBomSnapshotSyncRun } = require('../lib/stock-preparation-sync-run-plan.cjs')
+const { projectReceivedSnapshot } = require('../lib/stock-preparation-snapshot-reads.cjs')
 const {
   DECISIONS,
   __internals: plannerInternals,
@@ -1350,14 +1354,14 @@ async function testTargetScopedApiForwardsTheHostFilterValueListDeclaration() {
   assert.equal('supportsFilterValueLists' in denying, false, 'an explicit false is not forwarded as true')
 }
 
-function createReparentedPullFixture(configureUpperBom) {
+function quantityData(root, child) {
   const data = childBomPlmData()
-  data.DN_PDM_PartLibraryInfo.push(
-    { OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Nut', Material: 'Iron', SysVer: 'V1' },
-    { OBJ_ID: 'PART-D', IdentityNo: 'D-001', IdentityName: 'Washer', Material: 'Iron', SysVer: 'V1' },
-    { OBJ_ID: 'PART-UP', IdentityNo: 'UP-001', IdentityName: 'Upper assembly', Material: 'Steel', SysVer: 'V1' },
-  )
-  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: 'PART-C', Bom_ExAttr1: '1' })
+  data.DN_PDM_OrderDetailInfo[0].quantity = root
+  data.DN_PDM_BomDetailsInfo[0].Bom_ExAttr1 = child
+  return data
+}
+
+function createPullFixture(data) {
   const records = createRecordsApi()
   const options = {
     action: baseAction(),
@@ -1376,6 +1380,85 @@ function createReparentedPullFixture(configureUpperBom) {
       dryRunToken: dryRun.dryRunToken,
       ...extra,
     }),
+  }
+}
+
+async function testDecimalQuantitiesOnPull() {
+  // An already exact product keeps the pre-fix preview revision and source digest.
+  const exact = createPullFixture(quantityData('2.50000', '0.40'))
+  const preview = await exact.preview()
+  assert.equal(preview.revision, 'c8d1691f7352bed3bc0c05b402f1529dedf72e97397d7cfc7920ea7b281f3f68')
+  const applied = await exact.apply(preview)
+  assert.equal(stockPreparationSourceContentDigest(applied.sourceContentRevision), '00d3f796688d3c4a9f14fcc579f1ca26')
+
+  const outcomes = []
+  for (const data of [quantityData('100', '0.29'), quantityData('100000001', '100000001')]) {
+    const pull = createPullFixture(data)
+    const dry = await pull.preview()
+    const result = await pull.apply(dry, { acceptManualConfirmHold: true })
+    const expansionResult = await expandPlmProjectBom({ projectNo: 'P-001', sourceAdapter: createSourceAdapter(data).adapter })
+    const { snapshotLines } = planBomSnapshotSyncRun({
+      permission: 'admin', projectId: 'P', snapshotBatchId: 'B', snapshotVersion: 1,
+      syncRunId: 'R', sourceSystem: 'S', expansionResult,
+    })
+    const lines = new Map(snapshotLines.map(line => [line.snapshotLineId, line]))
+    const received = projectReceivedSnapshot({ lines }).rows.map(row => row.receivedQuantity)
+    const written = pull.records.rows.map(row => row.data.totalQuantity)
+    outcomes.push([dry.status, result.status, result.apply.counts.held, written, received])
+    if (dry.counts.manual_confirm) assert.ok(dry.evidence.plan.conflictTypes.includes('invalid_quantity'))
+  }
+  assert.deepEqual(outcomes, [
+    ['ready', 'succeeded', 0, [100, 29], [100, 29]],
+    ['manual_confirm_required', 'partial', 1, [100000001], [100000001]],
+  ])
+}
+
+async function testLegacyQuantityUpdatesOnce() {
+  const pull = createPullFixture(quantityData('100', '0.29'))
+  await pull.apply(await pull.preview())
+  const child = pull.records.rows[1].data
+  child.totalQuantity = 100 * 0.29
+  child.leadTimeDays = 4
+  const dry = await pull.preview()
+  assert.equal(dry.status, 'ready')
+  assert.equal(dry.counts.update, 1)
+  assert.equal((await pull.apply(dry)).apply.counts.updated, 1)
+  const corrected = pull.records.rows[1].data
+  assert.equal(corrected.totalQuantity, 29)
+  assert.equal(corrected.leadTimeDays, 4)
+  assert.equal(JSON.parse(corrected.lastPlmConflictSummary).type, 'plm_system_refresh')
+  assert.equal((await pull.preview()).counts.skip, 2)
+}
+
+async function testReparentedPullRecognizesOnlyReproducibleRounding() {
+  for (const stored of [100 * 0.29, 29.000000000000004]) {
+    const fixture = createReparentedPullFixture(undefined, quantityData('100', '0.29'))
+    const { bolts } = await fillChildAssembly(fixture)
+    bolts.data.totalQuantity = stored
+    fixture.pullFromUpperAssembly()
+    const dry = await fixture.preview()
+    if (stored !== 100 * 0.29) {
+      assert.equal(dry.status, 'manual_confirm_required')
+      assert.ok(dry.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+      continue
+    }
+    assert.equal(dry.status, 'ready')
+    await fixture.apply(dry)
+    const successor = fixture.records.rows.find(row => row.data.active && row.data.componentSourceId === 'PART-B')
+    assert.equal(successor.data.totalQuantity, 29)
+    assert.equal(successor.data.leadTimeDays, 4)
+  }
+}
+
+function createReparentedPullFixture(configureUpperBom, data = childBomPlmData()) {
+  data.DN_PDM_PartLibraryInfo.push(
+    { OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Nut', Material: 'Iron', SysVer: 'V1' },
+    { OBJ_ID: 'PART-D', IdentityNo: 'D-001', IdentityName: 'Washer', Material: 'Iron', SysVer: 'V1' },
+    { OBJ_ID: 'PART-UP', IdentityNo: 'UP-001', IdentityName: 'Upper assembly', Material: 'Steel', SysVer: 'V1' },
+  )
+  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: 'PART-C', Bom_ExAttr1: '1' })
+  return {
+    ...createPullFixture(data),
     pullFromUpperAssembly() {
       data.DN_PDM_OrderDetailInfo[0].part_id = 'PART-UP'
       data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-UP', bom_id: 'BOM-UP', SysVer: 'V1', bom_able: true })
@@ -1806,6 +1889,9 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 }
 
 async function main() {
+  await testDecimalQuantitiesOnPull()
+  await testLegacyQuantityUpdatesOnce()
+  await testReparentedPullRecognizesOnlyReproducibleRounding()
   await testExistingInactiveRowsRequireSeparateRepair()
   await testReparentedPullHoldsAssemblyWhenChildContentChanges()
   await testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved()
