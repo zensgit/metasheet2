@@ -49,7 +49,7 @@ v-model.trim="reviewRef" data-testid="sp-target-review"
         </template>
         <label class="target-edit__check">
           <input v-model="confirmed" type="checkbox" data-testid="sp-target-confirm" :disabled="saving || needsReread">
-          我已对照宜搭表单，确认必填项都已对应，字段类型和选项一致。
+          我已对照宜搭表单，确认必填项都已对应，字段类型和{{ hasRaw ? '取值方式正确' : '选项一致' }}。
         </label>
         <label v-if="!target" class="target-edit__check">
           <input v-model="register" type="checkbox" data-testid="sp-target-register-confirm" :disabled="saving">
@@ -110,6 +110,7 @@ const catalog = shallowRef<YidaTargetCatalog | null>(null)
 const connection = ref<InstanceType<typeof StockPreparationYidaConnectionReuse>>()
 const initialName = name.value
 const rows = ref<YidaSheetMapping[]>([])
+const hasRaw = computed(() => rows.value.some(row => row.fieldId && row.selection?.mode === 'raw'))
 const unknownView = computed(() => !!viewId.value && !props.views.some(view => view.id === viewId.value))
 const duplicate = computed(() => !target.value && props.targets.some(item => item.appType === catalog.value?.appType && item.formUuid === catalog.value?.formUuid))
 const unavailable = computed(() => props.previous?.config.fieldMap.some(entry => !rows.value.some(row => row.target === entry.target)))

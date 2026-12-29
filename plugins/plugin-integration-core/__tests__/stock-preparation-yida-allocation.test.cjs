@@ -351,6 +351,17 @@ test('update intent and missing/incompatible project or quantity roles are rejec
   }
 })
 
+test('raw choices cannot provide the split project even under a custom source name', async () => {
+  const { validateYidaProjectAllocationRules } = await modulePromise
+  const { createYidaProtocolExample } = await plannerPromise
+  const { config } = createYidaProtocolExample()
+  Object.assign(config.fieldCatalog.find(field => field.id === 'material'), { control: 'radio', selection: { mode: 'raw' } })
+  const rules = { mode: 'equal_integer', projectField: 'projectNo', quantityField: 'quantity' }
+  assert.deepEqual(validateYidaProjectAllocationRules(config, rules), rules)
+  assert.throws(() => validateYidaProjectAllocationRules(config, { ...rules, projectField: 'material' }),
+    { code: 'YIDA_ALLOCATION_FIELDS_INVALID' })
+})
+
 test('source rows, expanded row count and expanded UTF-8 text all obey budgets', async () => {
   const { buildYidaProjectAllocationPreview: build, YidaAllocationError } = await modulePromise
   const many = Array.from({ length: 51 }, (_, i) => rowA(2, `L-${i}`))

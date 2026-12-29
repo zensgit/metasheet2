@@ -172,6 +172,24 @@ test('R-71 ⑦.3 B2: v2 literal goldens (protocol example, shipped material temp
   }
 })
 
+test('raw selection keeps the v2 digests for the same payload, independent of the option list', async () => {
+  const { compileYidaDraft, compileYidaSendDraft } = await modulePromise
+  const { protocol } = await goldenInputs()
+  const priority = protocol.config.fieldCatalog.find(field => field.id === 'priority')
+  priority.selection = { mode: 'raw' }
+  delete priority.options
+  const draft = compileYidaDraft(protocol)
+  assert.equal(draft.planDigest, V2_GOLDEN.protocol.planDigest)
+  assert.deepEqual(draft.rowSpecs, V2_GOLDEN.protocol.rowSpecs)
+  priority.options = ['SYN-其他']
+  assert.deepEqual(compileYidaSendDraft(protocol), draft)
+  priority.control = 'multiSelect'
+  const multi = compileYidaSendDraft(protocol)
+  assert.deepEqual(multi.plan.rows[0].payload.priority, ['normal'])
+  assert.equal(multi.rowSpecs[0].businessKeyDigest, draft.rowSpecs[0].businessKeyDigest)
+  assert.notEqual(multi.rowSpecs[0].payloadDigest, draft.rowSpecs[0].payloadDigest)
+})
+
 test('R-71 ⑦.3 B2: a v3 plan digest is the v2 formula plus exactly one mapping: 3 marker; key definition and rows stay shared', async () => {
   const { compileYidaDraft, compileYidaSendDraft } = await modulePromise
   const lifted = config({ version: 3, businessKey: ['project', 'line', 'parent'], emptyKeyFields: ['parent'],

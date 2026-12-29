@@ -1,5 +1,5 @@
 import { validateYidaStaticConfig, type YidaSelection, type YidaProtocolCatalogEntry, type YidaProtocolConfig } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
-import { buildYidaSetupConfig, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
+import { buildYidaSetupConfig, dropRawForProject, mappableYidaFields, rawYidaChoiceIssue, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
   type YidaSetupControl, type YidaSetupMappingRow } from './yidaSetupMapping'
 import { validYidaOption, type YidaFormFieldDefinition } from './yidaInitialization'
 import type { MetaField } from '../../multitable/types'
@@ -43,7 +43,6 @@ export interface YidaSheetMapping extends YidaSetupMappingRow {
   requiredByForm: boolean
   /** The form's own list from the latest read, when it could be read. */
   formOptions?: readonly string[]
-  selection?: YidaSelection
 }
 
 // The server keeps the generic conflict code and names the cause in a header, so older pages still understand it.
@@ -75,11 +74,12 @@ export function yidaOptionDifference(text: string, form: readonly string[]) {
 // `identity`: the row is one of the 产品资料表 identity fields. A record already in the form is known by these
 // values, so the server refuses every push that would change one or send it as a list; refused when saving.
 export function yidaChoiceIssue(row: YidaSheetMapping, identity = false): string {
+  const selection = row.selection
+  if (selection?.mode === 'raw') return rawYidaChoiceIssue(row, identity)
   const options = yidaTargetOptions(row.optionsText)
   if (!options.length) return '请填写宜搭中已有的选项值，每行一个。'
   if (options.length > 64 || !options.every(validYidaOption)) return '最多填写 64 个选项，每项限 128 个字符，不能含控制字符。'
   if (new Set(options).size !== options.length) return '宜搭选项不能重复。'
-  const selection = row.selection
   const multiple = row.control === 'multiSelect' || row.control === 'checkbox'
   if (identity && (multiple || selection?.mode === 'fixed'
     || (selection?.mode === 'map' && selection.entries.some(entry => entry.values[0] !== entry.from)))) {
@@ -193,6 +193,7 @@ export function autoMatchYidaRows(rows: YidaSheetMapping[], fields: readonly Met
         || (primary && other.source === source)))) continue
       if (primary && !row.source) {
         row.source = source
+        dropRawForProject(row)
         reserved.add(source)
       }
       if (fieldId) {
@@ -220,7 +221,7 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
     const typed = draft.find(row => row.target === target)
     if (typed?.control === control) {
       return { ...typed, label, requiredByForm, formOptions, yidaRequired: requiredByForm || typed.yidaRequired,
-        optionsText: typed.optionsText.trim() ? typed.optionsText : formText }
+        optionsText: typed.selection?.mode !== 'raw' && typed.optionsText.trim() ? typed.optionsText : formText }
     }
     // A field that changed type starts blank. Its saved mapping was made for the old type too.
     const oldField = previous?.config.fieldCatalog.find(entry => entry.id === target)
@@ -229,10 +230,12 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
     const prior = base && oldField
     const source = saved?.source ?? (primary ? '' : nextSource())
     const fieldId = base?.columns.find(col => col.source === saved?.source)?.fieldId ?? ''
+    // A saved row without a selection uses exact option matching. Only new choices start in raw mode.
+    const selection = prior?.selection ? JSON.parse(JSON.stringify(prior.selection)) as YidaSelection
+      : !prior && isYidaChoice(control) ? { mode: 'raw' as const } : undefined
     return { source, target, control, label, fieldId,
       optionsText: prior?.options?.join('\n') ?? formText, requiredByForm, formOptions,
-      ...(prior && 'selection' in prior && prior.selection
-        ? { selection: JSON.parse(JSON.stringify(prior.selection)) as YidaSelection } : {}),
+      ...(selection ? { selection } : {}),
       yidaRequired: requiredByForm || prior?.required === true }
   })
   // After a re-read an empty row may be the administrator's own choice, so nothing is matched for them.
@@ -244,14 +247,14 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
 export function droppedYidaRows(draft: readonly YidaSheetMapping[], rows: readonly YidaSheetMapping[]): string[] {
   // A list this page only copied from the form is nothing the administrator filled in.
   const written = (row: YidaSheetMapping) => row.optionsText.trim() !== '' && row.optionsText !== row.formOptions?.join('\n')
-  return draft.filter(old => (old.fieldId || written(old) || old.selection)
+  return draft.filter(old => (old.fieldId || written(old) || (old.selection && old.selection.mode !== 'raw'))
     && !rows.some(row => row.target === old.target && row.control === old.control)).map(old => old.label)
 }
 
 /** Only the fields being sent and the form's own requirements need another confirmation.
  * A different order of fields or options has no effect on the mapping. */
 export function changedYidaFields(before: YidaTargetCatalog, after: YidaTargetCatalog, rows: readonly YidaSheetMapping[]) {
-  const mapped = new Set(rows.filter(row => row.fieldId).map(row => row.target))
+  const mapped = new Map(rows.filter(row => row.fieldId).map(row => [row.target, row.selection?.mode]))
   const oldFields = before.fields.filter(field => field.parentId === null && (field.required || mapped.has(field.fieldId)))
   const newFields = after.fields.filter(field => field.parentId === null)
   const changes: string[] = []
@@ -262,7 +265,8 @@ export function changedYidaFields(before: YidaTargetCatalog, after: YidaTargetCa
     else if (next.componentName !== old.componentName) changes.push(name + '类型已变')
     else if (next.label !== old.label) changes.push(name + '已改名为「' + (next.label || next.fieldId) + '」')
     else if (next.required !== old.required) changes.push(name + '必填要求已变')
-    else if (old.options?.length !== next.options?.length || old.options?.some(value => !next.options?.includes(value))) {
+    else if (mapped.get(old.fieldId) !== 'raw'
+      && (old.options?.length !== next.options?.length || old.options?.some(value => !next.options?.includes(value)))) {
       changes.push(name + '选项已变')
     }
   }
@@ -293,8 +297,10 @@ export function buildTargetMapping(catalog: YidaTargetCatalog, rows: readonly Yi
       if (!row.fieldId) continue
       const issue = yidaChoiceIssue(row, primary && stockPrepYidaSourceField(row.source)?.identity === true)
       if (issue) throw new Error('「' + row.label + '」' + issue)
-      fieldCatalog.push({ ...common, control: row.control, options: yidaTargetOptions(row.optionsText),
-        ...(row.selection ? { selection: row.selection } : {}) })
+      fieldCatalog.push(row.selection?.mode === 'raw'
+        ? { ...common, control: row.control, selection: row.selection }
+        : { ...common, control: row.control, options: yidaTargetOptions(row.optionsText),
+          ...(row.selection ? { selection: row.selection } : {}) })
     } else fieldCatalog.push({ ...common, control: row.control })
     if (!row.fieldId) continue
     const type = row.control === 'number' ? 'number' : 'string'

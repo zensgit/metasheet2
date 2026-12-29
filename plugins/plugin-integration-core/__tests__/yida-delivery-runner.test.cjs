@@ -168,6 +168,23 @@ test('actual create composition binds the ledger digest to exactly the submitted
   assert.deepEqual(h.db.rows(AUDIT).map((row) => row.event), ['prepare', 'claim', 'acknowledgement'])
 })
 
+test('raw choices reach the form and readback as one exact string or a one-item list', async t => {
+  const { compareYidaReadback } = await import('../lib/yida-readback-observation.mjs')
+  const h = await harness(t)
+  const { config, row } = h.snapshot
+  Object.assign(config.fieldCatalog.find(field => field.id === 'material'), { control: 'radio', selection: { mode: 'raw' } })
+  Object.assign(config.fieldCatalog.find(field => field.id === 'priority'), { control: 'checkbox', selection: { mode: 'raw' } })
+  row.priority = 'SYN-试制,加急'
+  safeResult(await h.runner.run(request()), 'acknowledged', true)
+  const sent = JSON.parse(JSON.parse(h.businessFetches[0][1].body).formDataJson)
+  assert.equal(sent.material, row.material)
+  assert.deepEqual(sent.priority, [row.priority])
+  const compare = formData => compareYidaReadback({ config, row, expectedInstanceId: 'synthetic-instance',
+    observation: { statusCode: 200, instanceId: 'synthetic-instance', formData } })
+  assert.equal(compare(sent).status, 'observed_match')
+  assert.equal(compare({ ...sent, priority: row.priority.split(',') }).status, 'observed_mismatch')
+})
+
 test('#7251: a source-only create requires both matching digests and submits exactly the five configured controls', async t => {
   const h = await harness(t)
   const { config, row } = h.snapshot

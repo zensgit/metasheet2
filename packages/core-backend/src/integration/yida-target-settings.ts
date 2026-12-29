@@ -64,9 +64,9 @@ function identifier(value: unknown) {
   if (!/^[\p{L}\p{N}_-]+$/u.test(name) || /__proto__|prototype|constructor|password|token|appkey|appsecret|authoritycode|credential|secret/iu.test(name)) fail()
   return name
 }
-function list(value: unknown, max = 32): unknown[] {
+function list(value: unknown, max = 32, min = 1): unknown[] {
   if (types.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype
-    || !value.length || value.length > max) fail()
+    || value.length < min || value.length > max) fail()
   // JSON lists have one enumerable data property per position, without gaps or extra metadata.
   if (Reflect.ownKeys(value).length !== value.length + 1) fail()
   for (let index = 0; index < value.length; index++) {
@@ -84,6 +84,9 @@ function selection(input: unknown, options: readonly string[], multiple: boolean
     return selected
   }
   const rule = object(input, ['mode'], ['values', 'entries'])
+  if (rule.mode === 'raw' && !Object.hasOwn(rule, 'values') && !Object.hasOwn(rule, 'entries')) {
+    return { mode: 'raw' as const }
+  }
   if (rule.mode === 'fixed' && !Object.hasOwn(rule, 'entries')) {
     return { mode: 'fixed' as const, values: values(rule.values) }
   }
@@ -109,11 +112,12 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
     const choice = multiple || control === 'select' || control === 'radio'
     if (!choice && control !== 'text' && control !== 'number') fail()
     if (!choice && (Object.hasOwn(field, 'options') || Object.hasOwn(field, 'selection'))) fail()
-    const options = choice ? list(field.options, 64).map(text) : undefined
-    if (options && new Set(options).size !== options.length) fail()
-    const rule = options && Object.hasOwn(field, 'selection') ? selection(field.selection, options, multiple) : undefined
+    const options = Object.hasOwn(field, 'options') ? list(field.options, 64, 0).map(text) : []
+    if (new Set(options).size !== options.length) fail()
+    const rule = Object.hasOwn(field, 'selection') ? selection(field.selection, options, multiple) : undefined
+    if (choice && rule?.mode !== 'raw' && !options.length) fail()
     return { id: identifier(field.id), control, required: required(field.required),
-      ...(options ? { options } : {}), ...(rule ? { selection: rule } : {}) }
+      ...(choice && rule?.mode !== 'raw' ? { options } : {}), ...(rule ? { selection: rule } : {}) }
   })
   if (new Set(fieldCatalog.map(f => f.id)).size !== fieldCatalog.length) fail()
   const fieldMap = list(raw.fieldMap).map(item => {
@@ -142,13 +146,15 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
 // Save only. Slot 1 knows a record that is already in the form by its seven identity values, so each must reach
 // the form as the sheet holds it: the send authority refuses, on every push, a fixed selection, a map entry that
 // sends another option, or a multi-choice control on one of them. Refused here so it is never saved. A same-value
-// map is fine. Not part of mapping(): it also parses stored definitions, which must keep loading. A managed target
+// map is fine. Reconciliation also searches by projectNo, so it must not use an unlisted option.
+// Not part of mapping(): it also parses stored definitions, which must keep loading. A managed target
 // is keyed by the server's creation identity, no mapped field belongs to it, and nothing is restricted there.
 function identityAltered(config: ReturnType<typeof mapping>) {
   return config.fieldMap.some(m => {
     const field = productKey.includes(m.source) ? config.fieldCatalog.find(f => f.id === m.target) : undefined
     return !!field && (field.control === 'multiSelect' || field.control === 'checkbox' || field.selection?.mode === 'fixed'
-      || field.selection?.entries.some(entry => entry.values[0] !== entry.from))
+      || (field.selection?.mode === 'raw' && m.source === 'projectNo')
+      || (field.selection?.mode === 'map' && field.selection.entries.some(entry => entry.values[0] !== entry.from)))
   })
 }
 

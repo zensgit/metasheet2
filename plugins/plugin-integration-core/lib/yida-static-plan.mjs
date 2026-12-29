@@ -155,6 +155,10 @@ function selectionText(value) {
   return plainText(value, 128) && value === value.trim()
 }
 
+function rawSelectionText(value) {
+  return selectionText(value) && !/[\p{Cf}\p{Cs}]/u.test(value)
+}
+
 function selectedOptions(raw, options, multiple) {
   const values = dataArray(raw, multiple ? 64 : 1)
   if (!values?.length || new Set(values).size !== values.length
@@ -165,6 +169,8 @@ function selectedOptions(raw, options, multiple) {
 function normalizeSelection(raw, options, multiple) {
   const selection = dataObject(raw)
   if (!selection) return null
+  if (selection.mode?.value === 'raw' && exactKeys(selection, ['mode'])) return { mode: 'raw' }
+  if (!options?.length) return null
   if (selection.mode?.value === 'fixed' && exactKeys(selection, ['mode', 'values'])) {
     const values = selectedOptions(selection.values.value, options, multiple)
     return values ? { mode: 'fixed', values } : null
@@ -190,6 +196,11 @@ function normalizeSelection(raw, options, multiple) {
 export function resolveYidaSelection(field, value) {
   if (!OPTION_CONTROLS.has(field.control) || typeof value !== 'string' || missing(value)) return undefined
   const multiple = MULTI_CONTROLS.has(field.control)
+  if (field.selection?.mode === 'raw') {
+    // Match the choice transport's bounds before approval. Never trim or split a cell.
+    if (!rawSelectionText(value)) return undefined
+    return multiple ? [value] : value
+  }
   if (field.selection === undefined) {
     if (!field.options.includes(value)) return undefined
     return multiple ? [value] : value
@@ -200,9 +211,8 @@ export function resolveYidaSelection(field, value) {
   return multiple ? [...values] : values[0]
 }
 
-// #7366: a selection (fixed or mapped) replaces the row value and a multi-choice control sends a
-// list, so the payload of such a config no longer says what its row columns held. Only a v2 CREATE
-// catalog can carry either; every config that was valid before #7366 answers false.
+// Replay the persisted source for every explicit rule (including raw) and every multi-choice
+// control. Only a v2 CREATE catalog can carry either.
 export function yidaUsesSelectionMapping(config) {
   return config.version === 2
     && config.fieldCatalog.some(item => item.selection !== undefined || MULTI_CONTROLS.has(item.control))
@@ -223,15 +233,20 @@ function protocolCatalog(root, issues, createSelections = false) {
       const required = fields?.required?.value
       const hasOptions = fields && Object.prototype.hasOwnProperty.call(fields, 'options')
       const hasSelection = fields && Object.hasOwn(fields, 'selection')
-      const rawOptions = hasOptions ? dataArray(fields.options.value, 64) : null
+      const rawOptions = hasOptions ? dataArray(fields.options.value, 64) : []
       const multiple = MULTI_CONTROLS.has(control)
-      const optionsValid = OPTION_CONTROLS.has(control)
-        ? rawOptions && rawOptions.length >= 1 && new Set(rawOptions).size === rawOptions.length
-          && rawOptions.every(option => multiple || hasSelection ? selectionText(option)
-            : typeof option === 'string' && option.length <= 128 && option.trim().length > 0)
-        : !hasOptions
-      const selection = hasSelection && createSelections && optionsValid && rawOptions
+      const selection = hasSelection && createSelections && OPTION_CONTROLS.has(control)
         ? normalizeSelection(fields.selection.value, rawOptions, multiple) : null
+      const raw = selection?.mode === 'raw'
+      // An optional supplied list must still be well formed. Raw never stores it in the plan.
+      const optionsValid = OPTION_CONTROLS.has(control)
+        ? rawOptions && (raw || rawOptions.length >= 1) && new Set(rawOptions).size === rawOptions.length
+          && rawOptions.every(option => {
+            if (raw) return rawSelectionText(option)
+            if (multiple || hasSelection) return selectionText(option)
+            return typeof option === 'string' && option.length <= 128 && option.trim().length > 0
+          })
+        : !hasOptions
       if (!fields || !allowedKeys(fields, createSelections ? CREATE_CATALOG_KEYS : CATALOG_KEYS)
         || !validIdentifier(id) || ids.has(id) || !(CONTROLS.has(control) || (createSelections && multiple))
         || typeof required !== 'boolean' || !optionsValid || (hasSelection && !selection)) {
@@ -240,7 +255,7 @@ function protocolCatalog(root, issues, createSelections = false) {
       }
       ids.add(id)
       catalog.push({ id, control, required,
-        ...(hasOptions ? { options: rawOptions } : {}), ...(selection ? { selection } : {}) })
+        ...(hasOptions && !raw ? { options: rawOptions } : {}), ...(selection ? { selection } : {}) })
     }
   }
   return catalog
@@ -294,6 +309,13 @@ function validateProtocolConfig(root) {
 
   const rawKeys = dataArray(root.businessKey?.value, 8)
   const rawEmptyKeys = dataArray(root.emptyKeyFields?.value, 8)
+  // Reconciliation searches by project number as a TextField. An out-of-list choice
+  // could miss an existing record. Other identity fields must remain scalar.
+  if (map.some(entry => {
+    const field = catalog.find(item => item.id === entry.target)
+    return field?.selection?.mode === 'raw' && rawKeys?.includes(entry.source)
+      && (entry.source === 'projectNo' || entry.source === '项目号' || MULTI_CONTROLS.has(field.control))
+  })) issues.push(configIssue('CONFIG_KEY_INVALID', 'businessKey'))
   const sourceOnly = yidaUsesSourceIdentity({ version: 2, intent, businessKey: rawKeys, emptyKeyFields: rawEmptyKeys, fieldMap: map })
   if (!sourceOnly && (!rawKeys || rawKeys.length < 1 || new Set(rawKeys).size !== rawKeys.length
     || rawKeys.some((key) => !validIdentifier(key) || !map.some((entry) => entry.source === key)))) {

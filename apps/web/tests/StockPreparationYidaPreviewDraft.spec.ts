@@ -74,6 +74,10 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
   const absent = (id: string) => root?.querySelector(`[data-testid="sp-yida-${id}"]`) === null
   async function type(id: string, value: string) { const node = q<HTMLInputElement>(id); node.value = value; node.dispatchEvent(new Event('input')); await flush() }
   async function click(id: string) { q<HTMLButtonElement>(id).click(); await flush() }
+  async function choose(id: string, value: string) {
+    const node = q<HTMLSelectElement>(id)
+    node.value = value; node.dispatchEvent(new Event('change')); await flush()
+  }
   async function autosave(reply: Response) {
     fetchSpy.mockResolvedValueOnce(reply)
     vi.advanceTimersByTime(1600); await flush(); await flush()
@@ -106,6 +110,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q<HTMLInputElement>('review').value).toBe('SYN-REVIEW')
     expect(q<HTMLInputElement>('map-target-0').value).toBe('textField_proj')
     expect(q<HTMLSelectElement>('map-control-1').value).toBe('select')
+    expect(q<HTMLSelectElement>('map-mode-1').value).toBe('original')
     expect(q<HTMLTextAreaElement>('map-options-1').value).toBe('normal\nrush')
     expect(q<HTMLTextAreaElement>('rows').value).toContain('SYN-P1')
     expect(q<HTMLSelectElement>('allocation-mode').value).toBe('equal_integer')
@@ -185,7 +190,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
       externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields: yidaFields } }))
     await click('connection-test')
-    const options = q<HTMLTextAreaElement>('map-options-8'); options.value = 'normal\nrush'; options.dispatchEvent(new Event('input')); await flush()
+    expect(q<HTMLSelectElement>('map-mode-8').value).toBe('raw')
     await click('run')
     await type('review', 'SYN-REVIEW')
     // Every key field matches its usual YiDa title, so no hand confirmation is asked for (#7092).
@@ -258,8 +263,20 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(q<HTMLTextAreaElement>('map-options-1').value).toBe('normal\nrush')
     expect(q('map-options-note-1').textContent).toContain('表单里有、这里没有：later。这里有、表单里没有：rush。')
   })
+  it('saves and restores a raw multi-select without an option list', async () => {
+    await mount(json(ready()), json(draftView(null)))
+    await type('map-target-8', 'SYN-CHOICE')
+    await choose('map-control-8', 'multiSelect')
+    await autosave(json(savedReply(1)))
+    const saved = body(2).content
+    expect(saved.mappingRows[8]).toMatchObject({ control: 'multiSelect', selection: { mode: 'raw' }, optionsText: '' })
+    app?.unmount(); root?.remove()
+    await mount(json(ready()), json(stored(saved)))
+    expect(q<HTMLSelectElement>('map-mode-8').value).toBe('raw')
+    expect(absent('map-options-8')).toBe(true)
+  })
   it('reloads untouched options from the form after F5 and clears them on a target change', async () => {
-    async function readForm() {
+    async function readForm(first = false) {
       for (const [key, value] of Object.entries(secrets)) await type(key, value)
       const fields = [
         ...yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options: ['normal', 'rush'] } : field),
@@ -268,11 +285,12 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
       fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true,
         tokenRetained: false, externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields } }))
       await click('connection-test')
+      if (first) await choose('map-mode-8', 'original')
       expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('normal\nrush')
     }
     await mount(json(ready()), json(draftView(null)))
     await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
-    await readForm()
+    await readForm(true)
     await autosave(json(savedReply(1)))
     const saved = body(3).content
     app?.unmount(); root?.remove()
@@ -293,6 +311,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
       externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok',
         fields: yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options } : field) } }))
     await click('connection-test')
+    await choose('map-mode-8', 'original')
     expect(q<HTMLTextAreaElement>('map-options-8').value).toBe(options.join('\n'))
     await autosave(json(savedReply(1)))
     expect(q('draft-status').textContent).toContain('草稿已保存')

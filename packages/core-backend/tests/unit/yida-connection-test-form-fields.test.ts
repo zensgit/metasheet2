@@ -138,13 +138,18 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     expect(read).toEqual({ outcome: 'ok', fields: [{ ...field, options: ['甲', '乙'] }] })
     expect(Object.isFrozen(read?.fields[0].options)).toBe(true)
     const { appType, formUuid, systemToken, userId } = form()
-    const matches = (options: string[]) => f.runtime.hasVerifiedFormRead(actor, {
+    const matches = (extra: Row) => f.runtime.hasVerifiedFormRead(actor, {
       commandId, material: { ...pair, systemToken, userId }, attestation: {},
       draft: { config: { target: { appType, formUuid }, fieldMap: [{ target: field.fieldId, type: 'string' }],
-        fieldCatalog: [{ id: field.fieldId, control: 'select', options }] } },
+        fieldCatalog: [{ id: field.fieldId, control: 'select', ...extra }] } },
     }, true)
-    expect(matches(['乙', '甲'])).toBe(true)
-    expect(matches(['甲', '丙'])).toBe(false)
+    expect(matches({ options: ['乙', '甲'] })).toBe(true)
+    expect(matches({ options: ['甲', '丙'] })).toBe(false)
+    expect(matches({})).toBe(false)
+    const selection = { mode: 'raw' }
+    expect(matches({ selection })).toBe(true)
+    expect(matches({ selection, options: ['甲', '丙'] })).toBe(true)
+    expect(matches({ selection, control: 'radio' })).toBe(false)
     const older = await active({ respondDefinitions: () => Response.json({ success: true, result: [definition()] }) })
     const [plain] = (await older.runtime.test(actor, input())).formRead!.fields
     expect(plain).toEqual(field)
