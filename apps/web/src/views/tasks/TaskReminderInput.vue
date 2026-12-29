@@ -156,8 +156,8 @@ function publish(): void {
   setSlotInvalid(next === null)
   if (next === null) return
   if (next === (lastEmitted ?? props.remindAt)) {
-    // Pinned prop matches this recovered gap; the parent dedupes it against the latest draft.
-    if (wasSlotInvalid && lastEmitted === null && next !== '') emit('update:remindAt', next)
+    // A pinned instant can leave lastEmitted stale against the parent draft. Re-emit a recovered gap; the parent dedupes it.
+    if (wasSlotInvalid && next !== '') emit('update:remindAt', next)
     return
   }
   sourceIso.value = next || null
