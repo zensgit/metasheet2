@@ -906,8 +906,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
         expectedVersion: integer(body.expectedVersion, kind === 'state' ? 1 : 0, 2147483646) }
       if (kind === 'state') return perform({ kind, ...scope })
       if (body.confirmRequired !== true) fail()
-      const reread = Object.hasOwn(body, 'reread') ? body.reread ?? fail() : undefined
-      if (reread !== undefined && reread !== 'retry' && reread !== 'failed' && reread !== 'changed') fail()
+      const reread = (['retry', 'failed', 'changed'] as const).find(value => value === body.reread)
+      if (Object.hasOwn(body, 'reread') && !reread) fail()
       if (!savedConnectionsEnabled() || !connectionTestEnabled() || !formFieldsReadEnabled()) fail('YIDA_CONNECTION_TEST_DISABLED')
       return perform({ kind, ...scope, reread, definition: { name: connectionName(body.name), config: body.config,
         columns: body.columns, connectionId: id(body.connectionId),
