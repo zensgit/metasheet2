@@ -16988,6 +16988,7 @@ function requireStockPreparationAudit() {
             tenantId,
             projectId: projectNo,
             action: 'handoff_advance',
+            sinceLastProjectDelete: true,
             limit: STOCK_PREPARATION_HANDOFF_LOST_LOOKBACK,
           })
           const seen = new Set()
