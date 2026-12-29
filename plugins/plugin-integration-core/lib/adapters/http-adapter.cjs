@@ -103,6 +103,15 @@ function getPath(value, path) {
   }, value)
 }
 
+// APIs send flags as booleans, numbers or text; Boolean('false') would end a read early.
+function isTrueFlag(value) {
+  return value === true || value === 1 || (typeof value === 'string' && ['true', '1', 'y', 'yes'].includes(value.trim().toLowerCase()))
+}
+
+function isFalseFlag(value) {
+  return value === false || value === 0 || (typeof value === 'string' && ['false', '0', 'n', 'no'].includes(value.trim().toLowerCase()))
+}
+
 function getNumberPath(value, path, fallback) {
   const located = getPath(value, path)
   const numeric = Number(located)
@@ -424,15 +433,27 @@ function createHttpAdapter({ system, fetchImpl = globalThis.fetch, logger } = {}
     })
     const locatedRecords = objectConfig.recordsPath ? getPath(data, objectConfig.recordsPath) : data
     const records = Array.isArray(locatedRecords) ? locatedRecords : []
-    const nextCursor = objectConfig.nextCursorPath ? getPath(data, objectConfig.nextCursorPath) : getPath(data, 'nextCursor')
+    const sentCursor = getPath(data, objectConfig.nextCursorPath || 'nextCursor')
+    const nextCursor = sentCursor === '' ? null : sentCursor
+    // Did the source itself state the end? A missing cursor does not count: the API may not page at all.
+    const done = objectConfig.donePath
+      ? isTrueFlag(getPath(data, objectConfig.donePath))
+      : nextCursor === undefined || nextCursor === null
+    const hasMore = getPath(data, 'hasMore')
+    const statedEnd = objectConfig.donePath ? done : nextCursor === null || isFalseFlag(hasMore)
+    const statedMore = isTrueFlag(hasMore)
     return createReadResult({
       records,
       nextCursor,
-      done: objectConfig.donePath ? Boolean(getPath(data, objectConfig.donePath)) : nextCursor === undefined || nextCursor === null,
+      done,
       raw: data,
       metadata: {
         object: request.object,
         count: records.length,
+        ...(statedMore ? { hasMore: true } : statedEnd ? { hasMore: false } : {}),
+        // null at recordsPath is a common way to send an empty list. An empty body also parses to null,
+        // and that, like anything else that is no list, says nothing about the source.
+        ...(Array.isArray(locatedRecords) || (locatedRecords === null && objectConfig.recordsPath) ? {} : { recordsMissing: true }),
       },
     })
   }
