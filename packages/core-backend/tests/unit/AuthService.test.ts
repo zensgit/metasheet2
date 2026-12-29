@@ -209,6 +209,29 @@ describe('AuthService.verifyToken', () => {
     },
   )
 
+  it.each(['isAdmin', 'listUserPermissions'] as const)(
+    'returns 503 before the workflow handler when %s fails for an existing user', async lookup => {
+      const row = platformAuthUserRow({ role: 'admin', permissions: ['*:*'] })
+      jwtMocks.verify.mockReturnValue({ userId: row.id, iat: 1 })
+      poolMocks.query.mockResolvedValue({ rows: [row] })
+      rbacMocks.isAdmin.mockResolvedValue(false)
+      rbacMocks.listUserPermissions.mockResolvedValue([])
+      rbacMocks[lookup].mockRejectedValue(new Error('Profile read failed'))
+
+      const req = { path: '/api/workflow-designer/workflows', headers: { authorization: 'Bearer token' } }
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+      const next = vi.fn()
+      await jwtAuthMiddleware(req as never, res as never, next)
+      expect(rbacMocks[lookup]).toHaveBeenCalledWith(row.id)
+      expect(res.status).toHaveBeenCalledWith(503)
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        error: expect.objectContaining({ code: 'AUTH_UNAVAILABLE' }),
+      }))
+      expect(next).not.toHaveBeenCalled()
+      expect(sessionMocks.isUserSessionRevoked).not.toHaveBeenCalled()
+    },
+  )
+
   it('keeps the development user fallback with read failures enabled', async () => {
     const { id } = platformAuthUserRow()
     jwtMocks.verify.mockReturnValue({ userId: id, iat: 1 })

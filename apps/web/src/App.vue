@@ -431,7 +431,7 @@ import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
 import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
-import { finishServerLogout } from './utils/logout'
+import { finishServerLogout, setExplicitLogout } from './utils/logout'
 import type { ShellRecentPageSource } from './utils/shellRecentItems'
 import {
   SHELL_RECENT_DATA_FACTORY_PAGE_ID,
@@ -898,6 +898,7 @@ const loggingOut = ref(false)
 async function logout(): Promise<void> {
   if (loggingOut.value) return
   loggingOut.value = true
+  setExplicitLogout(true)
   const token = getToken()
   clearToken()
   try {

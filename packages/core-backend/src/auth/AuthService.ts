@@ -699,42 +699,23 @@ export class AuthService {
     const readOnlyPermissionCheck = options.readOnlyPermissionCheck === true
     const useDevelopmentFallback = allowDevelopmentFallback && !readOnlyPermissionCheck && process.env.NODE_ENV !== 'production'
     try {
-      // 首先尝试从数据库获取
+      let row: UserRow | undefined
       try {
         const pool = poolManager.get()
         const result = await pool.query(
           `SELECT ${USER_AUTH_SELECT}, (to_jsonb(users) ->> 'deleted_at') AS deleted_at, (to_jsonb(users) ->> 'purged_at') AS purged_at FROM users WHERE id = $1`,
           [userId]
         )
-
-        if (result.rows.length > 0) {
-          const row = result.rows[0] as UserRow
-          if (!allowDevelopmentFallback && evaluateUserAuthenticationGate(row)) return null
-          const resolved = await this.resolveRbacProfile(row.id, row.role, Array.isArray(row.permissions) ? row.permissions : [], readOnlyPermissionCheck)
-          return {
-            id: row.id,
-            email: row.email,
-            username: row.username ?? null,
-            mobile: row.mobile ?? null,
-            name: row.name,
-            role: resolved.role,
-            permissions: resolved.permissions,
-            ...(resolved.permissionCheckProfileUnknown ? { permissionCheckProfileUnknown: true } : {}),
-            is_active: row.is_active,
-            must_change_password: row.must_change_password,
-            activation_status: row.activation_status,
-            local_password_set: row.local_password_set,
-            password_hash: row.password_hash,
-            access_generation: Number(row.access_generation ?? 0),
-            deleted_at: (row as UserRow & { deleted_at?: string | null }).deleted_at ?? null,
-            purged_at: (row as UserRow & { purged_at?: string | null }).purged_at ?? null,
-            created_at: row.created_at,
-            updated_at: row.updated_at
-          }
-        }
+        row = result.rows[0] as UserRow | undefined
       } catch (dbError) {
         if (readOnlyPermissionCheck || (options.throwOnReadFailure && !useDevelopmentFallback)) throw dbError
         this.logger.warn('Database query failed', dbError instanceof Error ? dbError : undefined)
+      }
+
+      // A failed profile read for a real account must never select the development admin.
+      if (row) {
+        if (!allowDevelopmentFallback && evaluateUserAuthenticationGate(row)) return null
+        return await this.mapAuthUserRow(row, options)
       }
 
       // 降级：返回mock用户（非生产环境）
@@ -840,11 +821,12 @@ export class AuthService {
     }
   }
 
-  private async mapAuthUserRow(row: UserRow): Promise<(User & { password_hash: string })> {
+  private async mapAuthUserRow(row: UserRow, options: TokenVerificationOptions = {}): Promise<(User & { password_hash: string })> {
     const resolved = await this.resolveRbacProfile(
       row.id,
       row.role,
       Array.isArray(row.permissions) ? row.permissions : [],
+      options,
     )
     return {
       id: row.id,
@@ -854,6 +836,7 @@ export class AuthService {
       name: row.name,
       role: resolved.role,
       permissions: resolved.permissions,
+      ...(resolved.permissionCheckProfileUnknown ? { permissionCheckProfileUnknown: true } : {}),
       is_active: row.is_active,
       must_change_password: row.must_change_password,
       activation_status: row.activation_status,
@@ -876,9 +859,9 @@ export class AuthService {
     userId: string,
     fallbackRole: string,
     fallbackPermissions: string[],
-    readOnlyPermissionCheck = false,
+    options: TokenVerificationOptions,
   ): Promise<{ role: string; permissions: string[]; permissionCheckProfileUnknown?: boolean }> {
-    if (readOnlyPermissionCheck) {
+    if (options.readOnlyPermissionCheck) {
       // A checker must never run the attendance role bootstrap or development fallback.
       // Use strict readers so a missing schema cannot be mistaken for an empty profile.
       const query = (sql: string, params?: unknown[]) => poolManager.get().query(sql, params)
@@ -908,12 +891,14 @@ export class AuthService {
       const admin = await isRbacAdmin(userId)
       if (admin) role = 'admin'
     } catch (error) {
+      if (options.throwOnReadFailure) throw error
       this.logger.warn('RBAC role lookup failed', error instanceof Error ? error : undefined)
     }
 
     try {
       permissions = await listUserPermissions(userId)
     } catch (error) {
+      if (options.throwOnReadFailure) throw error
       this.logger.warn('RBAC permission lookup failed', error instanceof Error ? error : undefined)
     }
 
