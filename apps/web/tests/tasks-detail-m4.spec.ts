@@ -3370,6 +3370,7 @@ describe('FE-4 lists section', () => {
       numericDraft: string
       numericDone: string
       missingMinute: boolean
+      held?: 'date' | 'time'
     },
   ): Promise<void> {
     vi.setSystemTime(scene.now)
@@ -3390,6 +3391,25 @@ describe('FE-4 lists section', () => {
     const el = await mountAt('/tasks/t1')
     expectReminder(el, original)
     await typeInto(el, 'title', 'Mine')
+    if (scene.held) {
+      const holdingDate = scene.held === 'date'
+      const field = holdingDate ? 'remind-at-input' : 'remind-at-time'
+      const other = holdingDate ? 'remind-at-time' : 'remind-at-input'
+      const partial = holdingDate ? scene.numericDraft : '02:'
+      await typeInto(el, field, partial)
+      await typeInto(el, other, holdingDate ? '04:50' : '2027-03-16')
+      await typeInto(el, other, holdingDate ? '02:30' : localParts(original).date)
+      expect(control(el, field).value).toBe(partial)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (!holdingDate) {
+        const retract = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'remind-at-time').dispatchEvent(retract)
+        await flush()
+        expect(retract.defaultPrevented).toBe(true)
+        expect(control(el, field).value).toBe('02:30')
+      }
+    }
     if (scene.missingMinute) {
       await setReminder(el, '2027-03-14T02:30')
       expect(control(el, 'remind-at-input').value).toBe('2027-03-14')
@@ -3473,7 +3493,11 @@ describe('FE-4 lists section', () => {
     }
   })
 
-  it.each(REMINDER_RELOADS)('handles %s after a missing local minute and a same-task reload (server reminder %s)', async (recovery, server) => {
+  async function handlesMissingLocalMinute(
+    recovery: (typeof REMINDER_RELOADS)[number][0],
+    server: (typeof REMINDER_RELOADS)[number][1],
+    held?: 'date' | 'time',
+  ): Promise<void> {
     vi.useFakeTimers({ toFake: ['Date'] })
     const proto = Date.prototype
     const nativeSetHours = proto.setHours
@@ -3490,11 +3514,23 @@ describe('FE-4 lists section', () => {
         numericDraft: '2027-03-',
         numericDone: '20270313',
         missingMinute: true,
+        held,
       })
     } finally {
       proto.setHours = nativeSetHours
       vi.useRealTimers()
     }
+  }
+
+  it.each(REMINDER_RELOADS)('handles %s after a missing local minute and a same-task reload (server reminder %s)', async (recovery, server) => {
+    await handlesMissingLocalMinute(recovery, server)
+  })
+
+  it.each([
+    ['today', 'moved', 'date'],
+    ['numeric', 'cleared', 'time'],
+  ] as const)('handles %s after a missing local minute and a same-task reload (server reminder %s, held %s)', async (recovery, server, held) => {
+    await handlesMissingLocalMinute(recovery, server, held)
   })
 
   it.each(['no reminder', 'escape'] as const)('keeps a directly invalidated reminder through a list refresh that clears it: %s restores saving', async (recovery) => {
