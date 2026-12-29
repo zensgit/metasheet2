@@ -546,6 +546,34 @@ test('D-01 C6 on a REGISTERED sheet with the machine column MAPPED as a writable
   assert.equal(world.store[0].data[PHYS.material], 'M-NEW')
 })
 
+test('successive material updates on one row', async () => {
+  const rows = ['M-1', 'M-2'].map(material => ({ idempotencyKey: 'idem-1', material }))
+  for (const factory of [createMetaSheetMultitableTargetAdapter, createMetaSheetMultitableWriteSource]) {
+    const world = createRecords({ rows: [seededRow()] })
+    const writer = factory({ system: aliasSystem(), context: contextOf(world.records), governedSheetProbe: probeOf() })
+    if (writer.upsert) assert.equal((await writer.upsert({ object: 'main', records: rows })).written, 2)
+    else assert.equal((await writer.updateRows('mt', 'main', rows)).rowCount, 2)
+    assert.deepEqual(callsNamed(world.calls, 'patchRecord').map(call => call.expectedVersion), [3, 4])
+    assert.equal(world.store[0].data[PHYS.material], 'M-2')
+  }
+})
+
+test('material update with a mapped confirmation date', async () => {
+  const world = createRecords({ rows: [seededRow()] })
+  const system = aliasSystem()
+  const input = c6Input({ system, records: world.records, sourceRows: [{ k: 'idem-1', m: 'M-NEW', d: '2026-12-31' }] })
+  const port = sheetReadPort({ readableFieldIds: [PHYS.idempotencyKey, PHYS.material], hiddenFieldIds: [PHYS[MACHINE]] })
+  input.dataSourceWrites = adapterLib.createMetaSheetMultitableWriteSource({
+    system, context: withSheetReadPort(contextOf(world.records), port), governedSheetProbe: probeOf(),
+    operatorId: OPERATOR_ID, targetObject: 'main', targetFields: ['idempotencyKey', 'material', 'confirmDate'],
+  })
+  const plan = await c6.dryRunExternalWrite(input)
+  assert.equal(plan.counts.update, 1)
+  const applied = await c6.applyExternalWrite({ ...input, dryRunToken: plan.dryRunToken, applyUser: input.dryRunUser })
+  assert.equal(applied.counts.written, 1)
+  assertShielded(world, 'confirmation date')
+})
+
 test('D-02 REGRESSION C6 on a NON-stock-prep target: a difference in the machine-named column still plans UPDATE (byte-identical planner)', async () => {
   const world = createRecords({ rows: [seededRow()] })
   const plan = await c6.dryRunExternalWrite(c6Input({ system: aliasSystem(), records: world.records, probe: probeOf(NOT_REGISTERED), sourceRows: [{ k: 'idem-1', m: 'M-OLD', d: '2026-12-31' }] }))

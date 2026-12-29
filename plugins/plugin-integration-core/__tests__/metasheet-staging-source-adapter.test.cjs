@@ -317,11 +317,51 @@ const readTests = {
     assert.equal(world.calls.length, 1, 'page 2 was not queried')
   },
   async 'filter on a missing physical field'() {
-    for (const field of ['fld_hidden', 'code']) {
+    for (const field of ['fld_missing', 'code']) {
       const world = readWorld()
-      await refusal(world.read({ filters: { [field]: 'x' } }))
+      await assert.rejects(world.read({ filters: { [field]: 'x' } }), (error) =>
+        error instanceof AdapterValidationError && error.details.field === 'filters' && !error.status)
       assert.deepEqual(world.calls, [])
     }
+    const world = readWorld({ port: sheetReadPort({ ...READABLE, hiddenFieldIds: ['fld_other'] }) })
+    await refusal(world.read({ filters: { fld_other: 'x' } }))
+    assert.deepEqual(world.calls, [])
+  },
+  async 'pipeline fields and transform inputs'() {
+    const world = readWorld({
+      object: { fieldDetails: [{ id: 'code' }], fieldIdMap: { code: 'fld_code' } },
+      port: sheetReadPort({ readableFieldIds: ['fld_code'], hiddenFieldIds: ['fld_quantity'] }),
+    })
+    const mapping = { sourceField: 'code', targetField: 'quantity', defaultValue: null }
+    for (const input of [
+      { fieldMappings: [{ ...mapping, sourceField: 'fld_quantity' }] },
+      { fieldMappings: [{ ...mapping, sourceField: 'fld_quantity[].value' }] },
+      { fieldMappings: [{ ...mapping, transform: { type: 'concat', fields: ['fld_quantity'] } }] },
+      { fieldMappings: [{ ...mapping, transform: { steps: ['trim', { fn: 'concat', args: { fields: ['fld_quantity[].value'] } }] } }] },
+      { idempotencyKeyFields: ['code', 'fld_quantity.value'] },
+      { watermarkConfig: { field: 'fld_quantity' } },
+    ]) {
+      await refusal(world.read(input))
+    }
+    assert.deepEqual(world.calls, [])
+    const page = await world.read({ fieldMappings: [{ ...mapping, transform: { fn: 'concat', values: ['fld_quantity'] } }] })
+    assert.equal(page.records[0].code, 'MAT-001')
+  },
+  async 'stored staging row and aliases'() {
+    const { checkStoredStagingRow } = require('../lib/adapters/metasheet-staging-source-adapter.cjs')
+    const { calls, context } = createContext({ port: sheetReadPort({ ...READABLE, hiddenFieldIds: ['fld_other'] }) })
+    const system = createSystem()
+    system.config.objects.standard_materials.fieldIdMap = FIELD_ID_MAP
+    const row = { _metaSheetId: 'sheet_materials', _metaRecordId: 'r1', _metaRecordVersion: 1, fld_code: 'M1', code: 'M1' }
+    const check = (record, sourceField = 'code') => checkStoredStagingRow({
+      context, operatorId, config: system.config, record,
+      pipeline: { sourceObject: 'standard_materials', fieldMappings: [{ sourceField, targetField: 'code' }] },
+    })
+    await check(row)
+    await refusal(check(row, 'fld_other'))
+    await refusal(check({ ...row, fld_other: 'M2' }))
+    await refusal(check({ ...row, _metaSheetId: 'sheet_other' }))
+    assert.deepEqual(calls, [])
   },
   async 'a hidden column the config names: the read is refused, by alias and by declared field'() {
     const hiddenName = sheetReadPort({ readableFieldIds: ['fld_code'], hiddenFieldIds: ['fld_name'] })

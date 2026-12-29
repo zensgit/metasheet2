@@ -9,13 +9,16 @@ function sheetReadRefusal() {
   return error
 }
 
-async function authorizeSheetRead({ context, operatorId, sheetId, requiredFieldIds = [] }) {
+async function authorizeSheetRead({ context, operatorId, sheetId, requiredFieldIds = [], purpose }) {
   const authority = context && context.services && context.services.multitableSheetReadAuthority
   if (!authority || typeof authority.authorize !== 'function') throw sheetReadRefusal()
   if (typeof operatorId !== 'string' || operatorId.trim() === '') throw sheetReadRefusal()
   let answer = null
   try {
-    answer = await authority.authorize({ userId: operatorId, sheetId })
+    answer = await authority.authorize({
+      userId: operatorId, sheetId,
+      ...(purpose ? { purpose } : {}),
+    })
   } catch {
     throw sheetReadRefusal()
   }
@@ -26,4 +29,8 @@ async function authorizeSheetRead({ context, operatorId, sheetId, requiredFieldI
   return { readable, hidden }
 }
 
-module.exports = { authorizeSheetRead, sheetReadRefusal }
+function authorizeTargetLookup(input) {
+  return authorizeSheetRead({ ...input, purpose: 'target-lookup' })
+}
+
+module.exports = { authorizeSheetRead, authorizeTargetLookup, sheetReadRefusal }

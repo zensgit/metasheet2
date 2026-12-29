@@ -29,7 +29,7 @@ const {
   isStockPreparationNamespaceObjectId,
   refuseIfGoverned,
 } = require('../stock-preparation-governed-sheet-probe.cjs')
-const { authorizeSheetRead, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
+const { authorizeTargetLookup, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('../stock-preparation-templates.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -501,7 +501,7 @@ async function findExistingRecord(recordsApi, objectConfig, data, keyFields) {
   return Array.isArray(records) && records.length > 0 ? records[0] : null
 }
 
-async function writeOne({ recordsApi, objectConfig, request, record, index, logicalToPhysical, keyed, keyFields, physicalKeyFields, shield, machineKeys = null }) {
+function prepareRow({ recordsApi, objectConfig, request, record, index, logicalToPhysical, keyed, keyFields, shield }) {
   const logicalData = projectRecordForWrite(record, objectConfig)
   const key = keyForRecord(logicalData, keyFields) || keyForRecord(record, request.keyFields) || String(index)
 
@@ -524,8 +524,14 @@ async function writeOne({ recordsApi, objectConfig, request, record, index, logi
         field: 'context.api.multitable.records',
       })
     }
-    const existing = await findExistingRecord(recordsApi, objectConfig, data, physicalKeyFields)
-    if (existing && existing.id && machineKeys) {
+  }
+  return { index, key, data, writeData }
+}
+
+async function writeOne({ recordsApi, objectConfig, row, existing, physicalKeyFields, machineKeys }) {
+  const { index, key, writeData } = row
+  if (existing && existing.id) {
+    if (machineKeys) {
       // D2: a stock-prep target — machine columns stripped, the version read fences the update.
       const fenced = await patchMachineColumnTarget({ recordsApi, objectConfig, existing, changes: writeData, machineKeys, keyFields: physicalKeyFields })
       if (!fenced) return { index, status: 'skipped', key, reason: 'machine_writeback_columns_only' }
@@ -539,20 +545,18 @@ async function writeOne({ recordsApi, objectConfig, request, record, index, logi
         ...(fenced.stripped > 0 ? { machineColumnsStripped: fenced.stripped } : {}),
       }
     }
-    if (existing && existing.id) {
-      const updated = await recordsApi.patchRecord({
-        sheetId: objectConfig.sheetId,
-        recordId: existing.id,
-        changes: writeData,
-      })
-      return {
-        index,
-        status: 'updated',
-        key,
-        externalId: updated.id,
-        recordId: updated.id,
-        version: updated.version,
-      }
+    const updated = await recordsApi.patchRecord({
+      sheetId: objectConfig.sheetId,
+      recordId: existing.id,
+      changes: writeData,
+    })
+    return {
+      index,
+      status: 'updated',
+      key,
+      externalId: updated.id,
+      recordId: updated.id,
+      version: updated.version,
     }
   }
 
@@ -750,25 +754,43 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
       const errors = []
       let skipped = 0
 
-      for (let index = 0; index < request.records.length; index += 1) {
-        if (keyed) {
-          await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId, requiredFieldIds: physicalKeyFields })
-        }
+      const page = []
+      for (const [index, record] of request.records.entries()) {
+        let row
         try {
-          const outcome = await writeOne({
-            recordsApi,
-            objectConfig,
-            request,
-            record: request.records[index],
-            index,
-            logicalToPhysical,
-            keyed,
-            keyFields,
-            physicalKeyFields,
-            shield,
-            machineKeys: objectMachineKeys,
+          row = prepareRow({ recordsApi, objectConfig, request, record, index, logicalToPhysical, keyed, keyFields, shield })
+        } catch (error) {
+          page.push({ index, error })
+          continue
+        }
+        if (keyed && row.status !== 'skipped') {
+          await authorizeTargetLookup({ context, operatorId, sheetId: objectConfig.sheetId, requiredFieldIds: physicalKeyFields })
+          try {
+            const match = await findExistingRecord(recordsApi, objectConfig, row.data, physicalKeyFields)
+            if (match) row.existing = { id: match.id, version: match.version }
+            row.lookupKey = JSON.stringify(physicalKeyFields.map(field => {
+              const value = row.data[field]
+              return Array.isArray(value) ? value.map(String) : String(value)
+            }))
+          } catch (error) {
+            row.error = error
+          }
+        }
+        page.push(row)
+      }
+
+      // Repeated keys in this page use the id and version returned by the preceding write.
+      const writtenByKey = new Map()
+      for (const row of page) {
+        const { index, lookupKey } = row
+        try {
+          if ('error' in row) throw row.error
+          const outcome = row.status === 'skipped' ? row : await writeOne({
+            recordsApi, objectConfig, row, physicalKeyFields, machineKeys: objectMachineKeys,
+            existing: writtenByKey.get(lookupKey) || row.existing,
           })
           if (outcome.status === 'skipped') skipped += 1
+          else if (keyed) writtenByKey.set(lookupKey, { id: outcome.recordId, version: outcome.version })
           results.push(outcome)
         } catch (error) {
           // D2: a version conflict on a stock-prep target is its own closed, RETRYABLE code (the runner dead-letters
@@ -885,7 +907,7 @@ function mapRecordFieldsToLogical(data, physicalToLogical) {
 // classifier (logical) and the record store (physical) agree.
 //
 // The plan compares source rows with stored rows, so building it reads the target sheet: `operatorId` is the user who
-// asked for it, `targetObject` the one object the plan writes and `targetFields` its key and compared fields.
+// asked for it, `targetObject` the one object the plan writes and `targetFields` its mapped non-key fields.
 function createMetaSheetMultitableWriteSource({ system, context, governedSheetProbe, operatorId, targetObject, targetFields } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
@@ -932,19 +954,26 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
     return { logicalToPhysical, keyFields, physicalKeyFields, shield, objectMachineKeys }
   }
 
-  function planColumnIds(logicalToPhysical) {
+  function isMachineColumn(objectConfig, logicalToPhysical, field) {
+    const keys = machineKeys.resolved(objectConfig)
+    return keys && (keys.has(field) || keys.has(mapLogicalFieldName(field, logicalToPhysical)))
+  }
+
+  function planColumnIds(objectConfig, logicalToPhysical) {
     if (!Array.isArray(targetFields)) throw sheetReadRefusal()
-    return targetFields.map(field => {
-      // getPath starts at the first column, including for paths like tags[] and item.code.
+    const ids = objectConfig.keyFields.map(field => mapLogicalFieldName(field, logicalToPhysical))
+    for (const field of targetFields) {
+      if (objectConfig.keyFields.includes(field) || isMachineColumn(objectConfig, logicalToPhysical, field)) continue
       const root = field.split('.').find(Boolean)?.replace(/\[\]$/, '')
-      return mapLogicalFieldName(root, logicalToPhysical)
-    })
+      ids.push(mapLogicalFieldName(root, logicalToPhysical))
+    }
+    return ids
   }
 
   function targetColumns(objectConfig, logicalToPhysical, physicalKeyFields) {
     if (objectConfig.objectId !== targetObject) throw sheetReadRefusal()
-    const requiredFieldIds = [...physicalKeyFields, ...planColumnIds(logicalToPhysical)]
-    return authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId, requiredFieldIds })
+    const requiredFieldIds = [...physicalKeyFields, ...planColumnIds(objectConfig, logicalToPhysical)]
+    return authorizeTargetLookup({ context, operatorId, sheetId: objectConfig.sheetId, requiredFieldIds })
   }
 
   return {
@@ -977,9 +1006,9 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
           }
         }
         const target = getObjectConfig(objects, targetObject)
-        const { hidden } = await authorizeSheetRead({ context, operatorId, sheetId: target.sheetId })
+        const { hidden } = await authorizeTargetLookup({ context, operatorId, sheetId: target.sheetId })
         const storedIds = hidden.size > 0 ? await fieldMapForObject(target) : {}
-        if (planColumnIds(storedIds).some(field => hidden.has(field))) throw sheetReadRefusal()
+        if (planColumnIds(target, storedIds).some(field => hidden.has(field))) throw sheetReadRefusal()
       }
       return {
         success: ready,
@@ -1042,6 +1071,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       const { logicalToPhysical, physicalKeyFields, shield, objectMachineKeys } = await prepareWriteSourceObject(objectConfig, rows, policy)
       let rowCount = 0
       let machineColumnsOnlySkipped = 0
+      const updates = []
       for (const row of rows) {
         // Guard-skipped rows never reach the lookup: an empty patch is a no-op write, and
         // skipping before findExistingRecord keeps a stripped row from raising the
@@ -1057,20 +1087,25 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
         if (!existing || !existing.id) {
           throw new AdapterValidationError('metasheet:multitable update target row not found for key', { object })
         }
-        const changes = projected.changes
+        updates.push({ id: existing.id, version: existing.version, changes: projected.changes })
+      }
+      const versions = new Map()
+      for (const { id, version, changes } of updates) {
         if (objectMachineKeys) {
           // D2: a stock-prep target — machine columns stripped, the version read fences the update; a conflict
           // throws the closed retryable code, which the C6 row loop dead-letters under that code.
+          const existing = { id, version: versions.has(id) ? versions.get(id) : version }
           const fenced = await patchMachineColumnTarget({ recordsApi, objectConfig, existing, changes, machineKeys: objectMachineKeys, keyFields: physicalKeyFields })
           if (!fenced) {
             // Round 2 (F3): reported, so the C6 apply loop counts this row as a skip, never as written.
             machineColumnsOnlySkipped += 1
             continue
           }
+          versions.set(id, fenced.updated?.version)
           rowCount += 1
           continue
         }
-        await recordsApi.patchRecord({ sheetId: objectConfig.sheetId, recordId: existing.id, changes })
+        await recordsApi.patchRecord({ sheetId: objectConfig.sheetId, recordId: id, changes })
         rowCount += 1
       }
       return { rowCount, results: [], ...(machineColumnsOnlySkipped > 0 ? { machineColumnsOnlySkipped } : {}) }
@@ -1081,10 +1116,9 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
     // target answers [] (the planner is then byte-identical). Optional: the planner checks for the method.
     async machineColumnDiffExclusions(dataSourceId, object, writableFields) {
       const objectConfig = getObjectConfig(objects, object)
-      const keys = machineKeys.resolved(objectConfig)
-      if (!keys) return []
+      if (!machineKeys.resolved(objectConfig)) return []
       const logicalToPhysical = await fieldMapForObject(objectConfig)
-      return (Array.isArray(writableFields) ? writableFields : []).filter((field) => keys.has(field) || keys.has(mapLogicalFieldName(field, logicalToPhysical)))
+      return (Array.isArray(writableFields) ? writableFields : []).filter(field => isMachineColumn(objectConfig, logicalToPhysical, field))
     },
     // T-77 incremental review P2: what the write path would do with this planned row WITHOUT writing — null when it
     // writes it, else the reason it skips ('machine_writeback_columns_only'). The SAME projection insertRows and

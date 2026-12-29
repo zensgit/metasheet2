@@ -17,6 +17,8 @@ const {
 } = require('../contracts.cjs')
 const { authorizeSheetRead, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
 const { listStagingDescriptors } = require('../staging-installer.cjs')
+const { bindSourceFieldCheck, checkMappingInputs } = require('../transform-engine.cjs')
+const { normalizeWatermarkConfig } = require('../watermark.cjs')
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -209,10 +211,22 @@ function parseOffsetCursor(cursor) {
 }
 
 function namedColumnRefusal() {
-  const error = new AdapterValidationError('Sheet unavailable. Check the source fields and field ID map for hidden columns.')
+  const error = new AdapterValidationError('Sheet unavailable. Check the source fields and field ID map.')
   error.status = 403
   error.code = 'FORBIDDEN'
   return error
+}
+
+function checkPipelineInputs({ fieldMappings, idempotencyKeyFields, watermarkConfig }, check) {
+  checkMappingInputs(fieldMappings, check)
+  if (Array.isArray(idempotencyKeyFields)) {
+    const [id, revision, ...dimensions] = idempotencyKeyFields
+    for (const path of [id || 'id', revision || 'revision', ...dimensions]) check(path)
+  }
+  if (watermarkConfig) {
+    check(watermarkConfig.field)
+    for (const field of watermarkConfig.fallbackFields || []) check(field)
+  }
 }
 
 function readableData(data, columns) {
@@ -229,9 +243,8 @@ function recordData(row, sheetId, physicalToLogical, columns) {
   }
 }
 
-function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {}) {
-  const normalizedSystem = normalizeExternalSystemForAdapter(system)
-  const objects = normalizeObjects(normalizedSystem.config)
+function stagingReadPlan({ config, context, operatorId }) {
+  const objects = normalizeObjects(config)
   const fieldNamesCache = new Map()
 
   function getObjectConfig(object) {
@@ -257,6 +270,44 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
     return names
   }
 
+  async function prepareRead(input) {
+    const request = normalizeReadRequest(input)
+    const objectConfig = getObjectConfig(request.object)
+    const { aliases, named } = await fieldNamesForObject(objectConfig)
+    const columns = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
+    if ([...named].some(field => columns.hidden.has(field))) throw namedColumnRefusal()
+    const checkField = path => {
+      const field = String(path || '').split('.').find(Boolean)?.replace(/\[\]$/, '')
+      if (columns.hidden.has(field)) throw namedColumnRefusal()
+    }
+    if (columns.hidden.size) checkPipelineInputs(input, checkField)
+    for (const field of Object.keys(request.filters)) {
+      if (columns.hidden.has(field)) throw sheetReadRefusal()
+      if (!columns.readable.has(field)) throw new AdapterValidationError('Unknown filter field', { field: 'filters' })
+    }
+    return { request, objectConfig, aliases, columns, checkField }
+  }
+
+  return { objects, getObjectConfig, prepareRead }
+}
+
+async function checkStoredStagingRow({ config, context, operatorId, pipeline, record }) {
+  const { prepareRead } = stagingReadPlan({ config, context, operatorId })
+  const { objectConfig, aliases, columns } = await prepareRead({
+    object: pipeline.sourceObject, fieldMappings: pipeline.fieldMappings, filters: pipeline.options?.source?.filters,
+    idempotencyKeyFields: pipeline.idempotencyKeyFields || [], watermarkConfig: normalizeWatermarkConfig(pipeline.options?.watermark || {}),
+  })
+  if (record?._metaSheetId !== objectConfig.sheetId) throw sheetReadRefusal()
+  const fields = new Set([...columns.readable, '_metaRecordId', '_metaRecordVersion', '_metaSheetId'])
+  for (const [physical, logical] of Object.entries(aliases)) {
+    if (columns.readable.has(physical)) fields.add(logical)
+  }
+  if (Object.keys(record).some(field => !fields.has(field))) throw sheetReadRefusal()
+}
+
+function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {}) {
+  const normalizedSystem = normalizeExternalSystemForAdapter(system)
+  const { objects, getObjectConfig, prepareRead } = stagingReadPlan({ config: normalizedSystem.config, context, operatorId })
   return {
     async testConnection() {
       getRecordsApi(context)
@@ -298,14 +349,9 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
     },
 
     async read(input = {}) {
-      const request = normalizeReadRequest(input)
-      const objectConfig = getObjectConfig(request.object)
+      const { request, objectConfig, aliases, columns, checkField } = await prepareRead(input)
       const recordsApi = getRecordsApi(context)
       const offset = parseOffsetCursor(request.cursor)
-      const { aliases, named } = await fieldNamesForObject(objectConfig)
-      const columns = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
-      if ([...named].some((field) => columns.hidden.has(field))) throw namedColumnRefusal()
-      if (Object.keys(request.filters).some((field) => !columns.readable.has(field))) throw sheetReadRefusal()
       const rows = await recordsApi.queryRecords({
         sheetId: objectConfig.sheetId,
         filters: request.filters,
@@ -313,6 +359,7 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
         offset,
       })
       const records = Array.isArray(rows) ? rows.map((row) => recordData(row, objectConfig.sheetId, aliases, columns)) : []
+      if (columns.hidden.size) bindSourceFieldCheck(records, checkField)
       const nextOffset = offset + records.length
       return createReadResult({
         records,
@@ -357,6 +404,7 @@ const METASHEET_STAGING_ADAPTER_METADATA = {
 
 module.exports = {
   METASHEET_STAGING_ADAPTER_METADATA,
+  checkStoredStagingRow,
   createMetaSheetStagingSourceAdapter,
   createMetaSheetStagingSourceAdapterFactory,
   __internals: {

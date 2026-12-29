@@ -358,18 +358,33 @@ const fieldOf = (dep, key, field) => (dep.sheet.rowOf(key) || {})[phys(field)] ?
 const statusOf = (dep, key) => fieldOf(dep, key, 'erpSyncStatus')
 
 test('feedback retry and pending timestamp', async () => {
-  const dep = createDeployment({ keys: ['M-1'] })
-  dep.sheet.raceByKey['M-1'] = 1
-  dep.sheet.hooks.onPatch = () => { dep.sheet.port.authorize = async () => null }
-  await dep.run(dep.boot())
-  assert.equal(dep.sheet.patches.length, 1)
-  assert.equal(statusOf(dep, 'M-1'), null)
-  assert.deepEqual(dep.sheet.port.calls, [{ userId: OPERATOR_ID, sheetId: SHEET }])
-  await dep.register('M-1')
-  dep.sheet.port.authorize = async () => ({ readableFieldIds: [phys('FNumber')], hiddenFieldIds: [phys('lastSyncedAt')] })
-  await dep.run(dep.boot())
-  assert.equal(dep.sheet.patches.length, 1)
-  assert.equal(dep.pending('open').length, 1)
+  for (const failOnError of [false, true]) {
+    const dep = createDeployment({ keys: ['M-1'], failOnError })
+    const { authorize } = dep.sheet.port
+    dep.sheet.raceByKey['M-1'] = 1
+    dep.sheet.hooks.onPatch = () => { dep.sheet.port.authorize = async () => null }
+    const first = await dep.run(dep.boot())
+    assert.equal(dep.sheet.patches.length, 1)
+    assert.equal(statusOf(dep, 'M-1'), null)
+    assert.deepEqual(dep.sheet.port.calls, [{ userId: OPERATOR_ID, sheetId: SHEET, purpose: 'target-lookup' }])
+    assert.equal(first.run.details.watermarkAdvanced, true)
+    assert.deepEqual(first.run.details.erpFeedbackPending, { registered: 1 })
+    assert.equal(dep.pending('open').length, 1)
+
+    dep.sheet.hooks.onPatch = null
+    dep.sheet.port.authorize = async () => ({ readableFieldIds: [phys('FNumber')], hiddenFieldIds: [phys('lastSyncedAt')] })
+    await dep.run(dep.boot())
+    assert.equal(dep.sheet.patches.length, 1)
+    assert.equal(dep.pending('open').length, 1)
+
+    dep.sheet.port.authorize = authorize
+    const last = await dep.run(dep.boot({ at: '2026-12-04T09:00:00.000Z' }))
+    assert.deepEqual(last.run.details.erpFeedbackPending, { resent: 1 })
+    assert.equal(fieldOf(dep, 'M-1', 'lastSyncedAt'), '2026-12-04T08:00:00.000Z')
+    assert.equal(fieldOf(dep, 'M-1', 'erpExternalId'), 'k3_M-1')
+    assert.equal(dep.pending('open').length, 0)
+    assert.deepEqual(dep.upserts, ['M-1'])
+  }
 })
 
 // ── scenarios ────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -500,6 +500,7 @@ function createMockServices(overrides = {}) {
       },
     },
     deadLetterStore: {
+      async getDeadLetter() { return deadLetter },
       async listDeadLetters(input) {
         calls.push(['listDeadLetters', input])
         return [deadLetter]
@@ -4610,9 +4611,10 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
   const { createMetaSheetStagingSourceAdapterFactory } = require('../lib/adapters/metasheet-staging-source-adapter.cjs')
   const allowed = { user_creator: ['sheet_src', 'sheet_tgt', 'sheet_unrelated'], ...grants }
   const hidden = []
+  const sourceHidden = []
   const port = sheetReadPort(({ userId, sheetId }) => {
     if (!(allowed[userId] || []).includes(sheetId)) return null
-    if (sheetId === 'sheet_src') return { readableFieldIds: ['c', 'n'] }
+    if (sheetId === 'sheet_src') return { readableFieldIds: ['c', 'n', 'qty'].filter(field => !sourceHidden.includes(field)), hiddenFieldIds: [...sourceHidden] }
     return { readableFieldIds: ['code', 'name', 'other'].filter((field) => !hidden.includes(field)), hiddenFieldIds: [...hidden] }
   })
   const rows = [
@@ -4647,11 +4649,14 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
   const registry = createAdapterRegistry().registerAdapter('metasheet:staging', createMetaSheetStagingSourceAdapterFactory({
     context: withSheetReadPort({ api: { multitable: { records: recordsApi } } }, contextOptions ? contextOptions.sheetReadAuthority : port),
   }))
-  const { services } = createMockServices({
+  const sourcePayload = { ...rows[0].data, _metaSheetId: 'sheet_src', _metaRecordId: rows[0].id, _metaRecordVersion: 1 }
+  const { services, calls } = createMockServices({
     externalSystemRegistry: {
       async getExternalSystemForAdapter(input) { return systems[input.id] },
       async getExternalSystem(input) { return publicTargetView(systems[input.id]) },
+      async getExternalSystemAdapterConfig(input) { return systems[input.id] },
     },
+    deadLetterStore: { async getDeadLetter() { return { pipelineId: pipeline.id, status: 'open', sourcePayload } } },
     adapterRegistry: { createAdapter(system, deps) { adapterDeps.push(deps); return registry.createAdapter(system, deps) } },
     pipelineRegistry: { async getPipeline() { return { ...pipeline } } },
   })
@@ -4661,10 +4666,15 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
     user: WRITE_USER, params: { id: pipeline.id }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1', ...body },
   })
   return {
-    port, rows, recordCalls, adapterDeps, allowed, hidden,
+    port, rows, recordCalls, adapterDeps, allowed, hidden, sourceHidden, pipeline, target: systems.target_rs.config.objects.approved_materials,
     tokens: () => Array.from(storage.map.keys()).filter((key) => key.startsWith('integration:c6-write-dry-run-token:')),
     dryRun: (body) => send('dry-run', body),
     apply: (token) => send('apply', { confirm: { dryRunToken: token } }),
+    sourcePayload,
+    replays: () => findCalls(calls, 'replayDeadLetter'),
+    replay: () => invoke(routes, 'POST', '/api/integration/dead-letters/:id/replay', {
+      user: WRITE_USER, params: { id: 'dl_1' }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1' },
+    }),
   }
 }
 
@@ -4676,6 +4686,85 @@ function assertSheetReadRefused(res, name) {
 }
 
 const externalWriteReadCases = {
+  async 'stored row and current source'() {
+    const world = sheetReadWorld()
+    world.allowed.user_write = ['sheet_tgt']
+    assertSheetReadRefused(await world.replay(), 'replay')
+    world.allowed.user_write.push('sheet_src')
+    world.sourceHidden.push('qty')
+    world.sourcePayload.qty = 5
+    assertSheetReadRefused(await world.replay(), 'stored column')
+    delete world.sourcePayload.qty
+    world.pipeline.fieldMappings.push({ sourceField: 'qty', targetField: 'other', defaultValue: null })
+    assertSheetReadRefused(await world.replay(), 'new mapping')
+    world.sourceHidden.length = 0
+    world.sourcePayload._metaSheetId = 'sheet_other'
+    assertSheetReadRefused(await world.replay(), 'other sheet')
+    delete world.sourcePayload._metaSheetId
+    assertSheetReadRefused(await world.replay(), 'old row')
+    assert.deepEqual(world.replays(), [])
+    world.sourcePayload._metaSheetId = 'sheet_src'
+    assertOkResponse(await world.replay(), 202)
+    assert.equal(world.replays().length, 1)
+    assert.deepEqual(world.recordCalls, [])
+  },
+  async 'interrupted apply with a third row'() {
+    let applying = false
+    let queries = 0
+    const world = sheetReadWorld({ onQuery(sheetId, allowed) {
+      if (applying && sheetId === 'sheet_tgt' && ++queries === 4) allowed.user_write = ['sheet_src']
+    } })
+    world.rows[1].data.code = 'MAT-1'
+    for (const code of ['MAT-2', 'MAT-3']) {
+      world.rows.push({ sheetId: 'sheet_src', id: `source_${code}`, data: { c: code, n: 'Bolt' } })
+      world.rows.push({ sheetId: 'sheet_tgt', id: `target_${code}`, data: { code, name: 'Nut' } })
+    }
+    const dry = await world.dryRun()
+    assert.equal(dry.body.data.counts.update, 3)
+    applying = true
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assertOkResponse(applied, 200)
+    assert.equal(applied.body.data.counts.written, 1)
+    assert.equal(applied.body.data.counts.failed, 1)
+    assert.equal(queries, 4)
+    assert.equal(world.recordCalls.filter(([op]) => op === 'patchRecord').length, 1)
+  },
+  async 'quantity in the source mapping and transform'() {
+    for (const phase of ['dry-run', 'apply']) {
+      for (const mapping of [
+        { sourceField: 'qty', targetField: 'name', defaultValue: null },
+        { sourceField: 'n', targetField: 'name', transform: { fn: 'concat', args: { fields: ['qty'] } } },
+      ]) {
+        const world = sheetReadWorld()
+        world.pipeline.fieldMappings[1] = mapping
+        world.rows[0].data.qty = 5
+        world.rows[1].data.code = 'MAT-1'
+        const token = phase === 'apply' ? (await world.dryRun()).body.data.dryRunToken : null
+        if (phase === 'apply') assert.ok(token)
+        world.recordCalls.length = 0
+        world.sourceHidden.push('qty')
+        assertSheetReadRefused(token ? await world.apply(token) : await world.dryRun(), phase)
+        assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+      }
+    }
+  },
+  async 'dotted key with a physical field map'() {
+    const world = sheetReadWorld()
+    world.target.keyFields = ['item.code']
+    world.target.fieldDetails[0].id = 'item.code'
+    world.target.fieldIdMap = { 'item.code': 'code' }
+    world.pipeline.fieldMappings[0].targetField = 'item.code'
+    world.rows[1].data.code = 'MAT-1'
+    const dry = await world.dryRun()
+    assertOkResponse(dry, 200)
+    assert.equal(dry.body.data.counts.update, 1)
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assert.equal(applied.body.data.counts.written, 1)
+    world.hidden.push('code')
+    world.recordCalls.length = 0
+    assertSheetReadRefused(await world.dryRun(), 'key')
+    assert.deepEqual(world.recordCalls, [])
+  },
   async 'source and target change between steps'() {
     for (const phase of ['dry-run', 'apply']) {
       for (const field of [null, 'code', 'name']) {
@@ -4718,7 +4807,9 @@ const externalWriteReadCases = {
     assertOkResponse(dry, 200)
     assert.equal(dry.body.data.counts.add, 1)
     // The target object is asked first; the other object of the target system is not asked for at all.
-    assert.deepEqual(world.port.calls, ['sheet_tgt', 'sheet_src', 'sheet_tgt'].map(sheetId => ({ userId: 'user_write', sheetId })))
+    assert.deepEqual(world.port.calls, ['sheet_tgt', 'sheet_src', 'sheet_tgt'].map(sheetId => ({
+      userId: 'user_write', sheetId, ...(sheetId === 'sheet_tgt' ? { purpose: 'target-lookup' } : {}),
+    })))
     const applied = await world.apply(dry.body.data.dryRunToken)
     assertOkResponse(applied, 200)
     assert.equal(applied.body.data.counts.written, 1)

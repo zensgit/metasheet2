@@ -1503,7 +1503,7 @@ export interface PluginFieldTypesService {
 }
 
 export interface PluginSheetReadAuthority {
-  authorize(input: { userId: string; sheetId: string }): Promise<{ readableFieldIds: string[]; hiddenFieldIds: string[] } | null>
+  authorize(input: { userId: string; sheetId: string; purpose?: 'target-lookup' }): Promise<{ readableFieldIds: string[]; hiddenFieldIds: string[] } | null>
 }
 
 export interface PluginServices {

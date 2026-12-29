@@ -415,7 +415,7 @@ function createDataSourceWriteGatedTargetHarness({ createdBy = 'owner-7' } = {})
   return { db, facadeCalls, runner }
 }
 
-function createStagingRunHarness({ port, rows = [{ code: 'M-1' }, { code: 'M-2' }, { code: 'M-3' }] } = {}) {
+function createStagingRunHarness({ port, rows = [{ code: 'M-1' }, { code: 'M-2' }, { code: 'M-3' }], mappings = [] } = {}) {
   const db = createMockDb()
   const queries = []
   const written = []
@@ -455,7 +455,7 @@ function createStagingRunHarness({ port, rows = [{ code: 'M-1' }, { code: 'M-2' 
   const pipelineRegistry = createPipelineRegistry({
     id: 'pipe_1', tenantId: 'tenant_1', workspaceId: null, projectId: 'project_1', createdBy: 'u_creator', mode: 'full', status: 'active',
     sourceSystemId: 'source_1', sourceObject: 'materials', targetSystemId: 'target_1', targetObject: 'BD_MATERIAL',
-    idempotencyKeyFields: ['code'], options: { batchSize: 2 }, fieldMappings: [{ sourceField: 'code', targetField: 'FNumber' }],
+    idempotencyKeyFields: ['code'], options: { batchSize: 2 }, fieldMappings: [{ sourceField: 'code', targetField: 'FNumber' }, ...mappings],
   }, db)
   const runner = createPipelineRunner({
     pipelineRegistry,
@@ -480,6 +480,19 @@ async function assertRunRefused(harness, input, name) {
 
 async function testStagingRunOperator() {
   const allow = () => sheetReadPort({ readableFieldIds: ['code'] })
+
+  for (const mapping of [
+    { sourceField: 'f_qty', targetField: 'qty', defaultValue: null },
+    { sourceField: 'code', targetField: 'label', transform: { steps: [{ fn: 'concat', fields: ['f_qty'] }] } },
+  ]) {
+    const world = createStagingRunHarness({
+      port: sheetReadPort({ readableFieldIds: ['code'], hiddenFieldIds: ['f_qty'] }),
+      rows: [{ code: 'M-1', f_qty: 3 }], mappings: [mapping],
+    })
+    await assertRunRefused(world, { runAs: 'user', operatorId: 'u_requester' }, mapping.targetField)
+    assert.deepEqual(world.written, [])
+    assert.deepEqual(world.db.tables.get('integration_watermarks'), [])
+  }
 
   const asked = createStagingRunHarness({ port: allow() })
   await asked.run({ runAs: 'user', operatorId: 'u_requester' })

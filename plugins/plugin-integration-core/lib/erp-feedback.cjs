@@ -16,7 +16,7 @@ const {
   isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
-const { authorizeSheetRead } = require('./multitable-sheet-read-authority.cjs')
+const { authorizeTargetLookup } = require('./multitable-sheet-read-authority.cjs')
 const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -379,7 +379,7 @@ function toPhysicalData(logicalData, fieldIdMap) {
 
 async function findRecordByKey(recordsApi, lookup, key) {
   const { sheetId, physicalKeyField } = lookup
-  await authorizeSheetRead(lookup)
+  await authorizeTargetLookup(lookup)
   const records = await recordsApi.queryRecords({
     sheetId,
     filters: { [physicalKeyField]: key },
@@ -419,7 +419,7 @@ function isStockPreparationMachineColumnTarget(objectId, answer) {
  * T-77: a re-send also answers 'superseded' when the row, as read (first read or a re-read), already carries a NEWER
  * feedback than the one being re-sent (`isSuperseded(row)`, see resendSupersededBy).
  */
-async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, changes, isSuperseded = null }) {
+async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, changes, isSuperseded = null, onRetryReadError }) {
   const { sheetId } = lookup
   let current = existing
   for (let attempt = 1; ; attempt += 1) {
@@ -433,7 +433,12 @@ async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, chang
       if (!isHostVersionConflict(error)) throw error
       if (attempt >= FEEDBACK_FENCED_ATTEMPTS) return 'conflicted'
     }
-    current = await findRecordByKey(recordsApi, lookup, key)
+    try {
+      current = await findRecordByKey(recordsApi, lookup, key)
+    } catch (error) {
+      onRetryReadError()
+      throw error
+    }
     if (!current || !current.id) return 'conflicted'
   }
 }
@@ -627,7 +632,10 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
           if (existing && existing.id && machineKeys) {
             const changes = omitMachineColumns(physicalChanges, machineKeys).data
             if (Object.keys(changes).length === 0) continue
-            const outcome = await patchFeedbackRowFenced({ recordsApi, lookup, key, existing, changes, isSuperseded })
+            const outcome = await patchFeedbackRowFenced({
+              recordsApi, lookup, key, existing, changes, isSuperseded,
+              onRetryReadError: () => noteRow('pendingUpdates', pendingUpdateOf(update, key)),
+            })
             if (outcome === 'patched') {
               patched += 1
               writtenKeys.push(key)

@@ -281,6 +281,19 @@ test('R-04 target not governed, ERP feedback object governed: the run succeeds a
   assert.equal(writesOf(strict.host.calls).filter(([, sheetId]) => sheetId !== TARGET_SHEET).length, 0)
 })
 
+test('second lookup interrupts the page', async () => {
+  const port = sheetReadPort((_input, call) => call === 1 ? { readableFieldIds: ['FNumber'] } : null)
+  const h = harness({ port, erpFeedback: { objectId: FEEDBACK_OBJECT, keyField: 'FNumber' } })
+  await assert.rejects(h.runner.runPipeline({ ...userRun, tenantId: TENANT, pipelineId: 'pipe_rgs' }), { name: 'PipelineRunnerError' })
+  const [run] = h.db.tables.get('integration_runs')
+  assert.equal(run.status, 'failed')
+  assert.equal(run.rows_written, 0)
+  assert.deepEqual(h.host.calls, [['queryRecords', TARGET_SHEET]])
+  assert.deepEqual(h.feedbackProbe.calls, [])
+  assert.deepEqual(h.db.tables.get('integration_watermarks'), [])
+  assert.deepEqual(h.db.tables.get('integration_dead_letters'), [])
+})
+
 for (const mode of ['manual', 'schedule', 'automation', 'replay']) {
   test(`existing target row, ${mode}`, async () => {
     const columns = { readableFieldIds: ['FNumber'] }
@@ -301,7 +314,7 @@ for (const mode of ['manual', 'schedule', 'automation', 'replay']) {
       ? h.runner.replayDeadLetter({ tenantId: TENANT, id: 'dl_1', ...identity })
       : h.runner.runPipeline({ tenantId: TENANT, pipelineId: 'pipe_rgs', mode: 'incremental', triggeredBy: mode, ...identity })
     await assert.rejects(run(userRun), { name: 'PipelineRunnerError' })
-    assert.deepEqual(port.calls, [{ userId: OPERATOR_ID, sheetId: TARGET_SHEET }])
+    assert.deepEqual(port.calls, [{ userId: OPERATOR_ID, sheetId: TARGET_SHEET, purpose: 'target-lookup' }])
     current = columns
     await assert.rejects(run({ runAs: 'service', operatorId: OPERATOR_ID }), { name: 'PipelineRunnerError' })
     assert.deepEqual(h.host.calls, [])

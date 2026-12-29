@@ -614,7 +614,7 @@ function previewWriteRefusal(error) {
   })
 }
 
-async function readSourceRows({ sourceAdapter, object, maxRows, filters }) {
+async function readSourceRows({ sourceAdapter, object, maxRows, filters, fieldMappings }) {
   const records = []
   let cursor = null
   let pagesRead = 0
@@ -627,6 +627,7 @@ async function readSourceRows({ sourceAdapter, object, maxRows, filters }) {
       cursor,
     }
     if (filters !== undefined) readRequest.filters = filters
+    if (fieldMappings !== undefined) readRequest.fieldMappings = fieldMappings
     let read
     try {
       read = await sourceAdapter.read(readRequest)
@@ -815,6 +816,7 @@ async function computeExternalWritePlan(input = {}) {
     object: pipeline.sourceObject,
     maxRows,
     filters: sourceFilters,
+    fieldMappings: input.sourceSystem?.kind === 'metasheet:staging' ? pipeline.fieldMappings : undefined,
   })
   const counts = {
     sourceRows: sourceRead.records.length,
@@ -1306,7 +1308,7 @@ async function applyExternalWrite(input = {}) {
       // Once one Save fails, attempting its sibling would enlarge the partial-write set
       // and violate the operation's fail-closed cleanup contract. Other C6 profiles retain
       // their established row-isolation semantics and continue processing clean siblings.
-      if (stopOnFirstWriteFailure) break
+      if (stopOnFirstWriteFailure || (plan.targetConfig.kind === 'metasheet:multitable' && error?.code === 'FORBIDDEN')) break
     }
   }
   const status = applyStatus(counts)

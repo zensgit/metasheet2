@@ -619,6 +619,8 @@ const {
   createMetaSheetMultitableWriteSource,
   deriveMultitablePlannerTargetConfig,
 } = require('./adapters/metasheet-multitable-target-adapter.cjs')
+const { checkStoredStagingRow } = require('./adapters/metasheet-staging-source-adapter.cjs')
+const { sheetReadRefusal } = require('./multitable-sheet-read-authority.cjs')
 const {
   K3_WISE_C6_WRITE_TARGET_KIND,
   K3_WISE_C6_MAX_APPLY_ROWS,
@@ -3798,7 +3800,7 @@ function resolveC6WritePlanInputs({ targetSystem, pipeline, context, adapterRegi
       // write-source refuses a governed stock-prep sheet in `test()` (before the mint / before any row).
       dataSourceWrites: createMetaSheetMultitableWriteSource({
         system: targetSystem, context, governedSheetProbe, operatorId,
-        targetObject: pipeline.targetObject, targetFields: [...flatConfig.keyFields, ...flatConfig.writableFields],
+        targetObject: pipeline.targetObject, targetFields: flatConfig.writableFields,
       }),
       targetWriteProfile: MULTITABLE_WRITE_PROFILE,
     }
@@ -18632,6 +18634,17 @@ function requireStockPreparationAudit() {
         runAs: 'user',
         operatorId: requestPrincipal(req),
       })
+      if (typeof deadLetters.getDeadLetter !== 'function') throw sheetReadRefusal()
+      const letter = await deadLetters.getDeadLetter(replayInput)
+      if (letter?.status === 'open' && letter.errorCode !== 'ERP_FEEDBACK_PENDING') {
+        const scope = { tenantId: replayInput.tenantId, workspaceId: replayInput.workspaceId }
+        const pipeline = await pipelineRegistry.getPipeline({ ...scope, id: letter.pipelineId, includeFieldMappings: true })
+        const source = await peekTableActionSourceBinding({ ...scope, id: pipeline.sourceSystemId })
+        if (!source || !source.kind) throw sheetReadRefusal()
+        if (source.kind === 'metasheet:staging') {
+          await checkStoredStagingRow({ config: source.config, context, operatorId: replayInput.operatorId, pipeline, record: letter.sourcePayload })
+        } else if (letter.sourcePayload?._metaSheetId) throw sheetReadRefusal()
+      }
       const replayed = await runner.replayDeadLetter(replayInput)
       return sendOk(res, { ...replayed, deadLetter: redactDeadLetter(replayed.deadLetter) }, 202)
     },

@@ -315,7 +315,7 @@ async function testWriteSourceAsksForTheTargetSheet() {
 
   const onlyTarget = build({ port: sheetReadPort(({ sheetId }) => (sheetId === 'sheet_approved_materials' ? { readableFieldIds: [] } : null)) })
   assert.deepEqual(await onlyTarget.source.test('mt', 'owner-1'), { success: true, capabilityState: { ownSheetTarget: true, externalWrite: false } })
-  assert.deepEqual(onlyTarget.port.calls, [{ userId: OPERATOR_ID, sheetId: 'sheet_approved_materials' }], 'asked once, for the target object only')
+  assert.deepEqual(onlyTarget.port.calls, [{ userId: OPERATOR_ID, sheetId: 'sheet_approved_materials', purpose: 'target-lookup' }], 'asked once, for the target object only')
 
   for (const [name, options] of [
     ['empty host result', { port: sheetReadPort(null) }],
@@ -433,18 +433,34 @@ async function testMappedTargetRows() {
   await assert.rejects(direct.source.updateRows('mt', object, [row], { keyFields: ['quantity'] }), { status: 403 })
   assert.deepEqual(direct.calls, [])
 
+  const batch = build()
+  const page = createContext({ existing: [batch.existing] })
+  const source = createWriteSource({
+    system, operatorId: OPERATOR_ID, targetObject: object, targetFields: ['name'],
+    context: withSheetReadPort(page.context, sheetReadPort((_input, call) => call === 1 ? columns : null)),
+  })
+  await assert.rejects(source.updateRows('mt', object, [row, row, row], policy), { status: 403 })
+  assert.deepEqual(page.calls.map(([op]) => op), ['queryRecords'])
+  assert.equal(batch.existing.version, 1)
+
   for (const keyFields of [['code'], []]) {
     target.keyFields = keyFields
     const world = build()
     world.set({ readableFieldIds: ['code', 'f_name'] })
     await assert.rejects(world.adapter.upsert({ object, records: [row], ...policy }), { status: 403 })
     assert.deepEqual(world.calls, [])
-    const records = [row, { ...row, code: 'MAT-002' }]
+    const records = [row, { ...row, code: 'MAT-002' }, { ...row, code: 'MAT-003' }]
     const api = createContext({ existing: [world.existing] })
     const port = sheetReadPort((_input, call) => call === 1 ? columns : null)
     const adapter = createMetaSheetMultitableTargetAdapter({ system, context: withSheetReadPort(api.context, port), operatorId: OPERATOR_ID })
     await assert.rejects(adapter.upsert({ object, records, ...policy }), { status: 403 })
-    assert.deepEqual(api.calls.map(([op]) => op), ['queryRecords', 'patchRecord'])
+    assert.deepEqual(api.calls.map(([op]) => op), ['queryRecords'])
+    assert.equal(port.calls.length, 2)
+    assert.equal(world.existing.version, 1)
+    const repeated = build()
+    const result = await repeated.adapter.upsert({ object, records: [records[1], { ...records[1], name: 'Nut' }], ...policy })
+    assert.deepEqual(result.results.map(item => item.status), ['created', 'updated'])
+    assert.equal(result.results[0].recordId, result.results[1].recordId)
   }
   const append = createContext()
   await createMetaSheetMultitableTargetAdapter({ system, context: append.context }).upsert({ object, records: [row] })

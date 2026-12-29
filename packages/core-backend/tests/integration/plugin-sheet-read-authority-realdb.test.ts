@@ -351,6 +351,23 @@ describeIfDatabase('integration plugin sheet reads (real DB)', () => {
       expect(await p.targetRows()).toEqual(['MAT-1', 'MAT-2'])
     })
 
+    test('preview and keyed run with a spare target column', async () => {
+      const { w, target, send, targetRows } = await pipelineWorld('spare')
+      for (const sheetId of [w.sheetId, target.sheetId]) await grant(sheetId, w.operatorId)
+      const spare = id(`fspare_${w.n}`)
+      await createField(spare, target.sheetId, 'string', {}, 3)
+      await hideField(target.sheetId, spare, w.operatorId)
+      await createRecord(id(`t1_${w.n}`), target.sheetId, { [target.code]: 'MAT-1', [target.name]: 'Original' })
+      const preview = await send('external-write/dry-run')
+      expect(preview.statusCode).toBe(200)
+      expect(preview.body?.data?.counts).toMatchObject({ add: 1, update: 1 })
+      expect((await send('run')).statusCode).toBe(202)
+      expect(await targetRows()).toEqual(['MAT-1', 'MAT-2'])
+      await hideField(target.sheetId, target.code, w.operatorId)
+      expect((await send('external-write/dry-run')).statusCode).toBe(403)
+      expect((await send('run')).statusCode).toBe(422)
+    })
+
     test('external write: a target column hidden by its definition is neither looked up nor compared', async () => {
       const p = await pipelineWorld('hiddentarget')
       const { target, w } = p
