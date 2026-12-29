@@ -1497,6 +1497,30 @@ describe('bringing selected values into a manual supplementary row form', () => 
     }
   })
 
+  it.each(['prefill', 'toolbar'] as const)('does not open the saved row once another base was chosen (%s)', async (source) => {
+    const record = { id: `rec_wb_${source}_base`, version: 1, data: {} }
+    let finishCreate!: () => void
+    const created = new Promise(resolve => { finishCreate = () => resolve({ record }) })
+    if (source === 'prefill') await submitPrefilledRow(created)
+    else await submitToolbarRow(created)
+    let finishSourceRefresh!: () => void
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishSourceRefresh = resolve }))
+    finishCreate()
+    await flushUi()
+    let finishSwitch!: () => void
+    workbenchMock.switchBase.mockImplementationOnce(() => new Promise<boolean>(resolve => { finishSwitch = () => resolve(true) }))
+    const switching = (captured.MetaBasePicker!.onSelect as (id: string) => Promise<void>)('base_other')
+    await flushUi()
+    expect(workbenchMock.switchBase).toHaveBeenCalledWith('base_other')
+    finishSourceRefresh()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    finishSwitch()
+    await switching
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+  })
+
   it('keeps a newer row selection after navigation fails', async () => {
     const record = { id: 'rec_wb_selection_changed', version: 1, data: {} }
     let finishSourceRefresh!: () => void

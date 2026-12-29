@@ -4553,6 +4553,7 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     }
   }
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
+  const baseSelectionAtSubmit = baseSelection
   let record: MetaRecord
   try {
     const result = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
@@ -4575,6 +4576,7 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
   const navigationAtSave = notificationNavigation
   const selectionUnchanged = () => selectedRecordId.value === selectionAtSave
     && notificationNavigation === navigationAtSave
+    && baseSelection === baseSelectionAtSubmit
   showSuccess(manualRowLabel('toast.created', isZh.value))
   resetManualRowDialog()
   // Refresh even if navigation fails and the user stays here. The grid drops a late page for a different view.
