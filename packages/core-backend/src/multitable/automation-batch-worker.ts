@@ -81,7 +81,11 @@ async function finish(
   return { done: true }
 }
 
+const PURGE_CHECK_MS = 10 * 60 * 1000
+
 export class AutomationBatchWorker {
+  private nextPurgeAt = 0
+
   constructor(private readonly deps: AutomationDeps) {}
 
   /** Collector and closer both lock the open row before changing it. Never wait for a busy collector. */
@@ -215,7 +219,18 @@ export class AutomationBatchWorker {
     }
   }
 
+  /** The scan runs every two seconds. Look for expired data rarely, and write only when there is some. */
   private async purge(): Promise<void> {
+    if (Date.now() < this.nextPurgeAt) return
+    this.nextPurgeAt = Date.now() + PURGE_CHECK_MS
+    const expired = (await this.deps.queryFn(`SELECT
+      EXISTS (SELECT 1 FROM meta_automation_batch_deliveries d JOIN meta_automation_batches b ON b.id=d.batch_id
+        WHERE b.finished_at IS NOT NULL AND d.expires_at<=statement_timestamp()) AS deliveries,
+      EXISTS (SELECT 1 FROM meta_automation_batches WHERE purge_at<=statement_timestamp()) AS batches`))
+      .rows[0] as { deliveries: boolean; batches: boolean } | undefined
+    if (!expired?.deliveries && !expired?.batches) return
+    // More than one round may be waiting. Come back at the next scan until nothing is left.
+    this.nextPurgeAt = 0
     // A stale lease may be older than a link. Recover its attempt before removing the
     // only evidence that it must not be sent again. Delivery membership cascades.
     await this.deps.queryFn(`DELETE FROM meta_automation_batch_deliveries WHERE id IN (
