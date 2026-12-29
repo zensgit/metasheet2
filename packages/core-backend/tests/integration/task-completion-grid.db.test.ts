@@ -253,6 +253,6 @@ describe('gate 3 surviving completion cells', () => {
     // In all mode each write covers the part of the caller alone.
     const parts = await make([a, b], 'all')
     await expect(completeTask({ ...send, taskId: parts })).resolves.toMatchObject({ done: false })
-    await reopenTask({ ...send, taskId: parts })
+    await reopenTask({ ...send, taskId: parts, scope: 'self' })
   })
 })

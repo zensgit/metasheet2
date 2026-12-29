@@ -29242,6 +29242,8 @@ export interface components {
         };
         TaskReopen: {
             scope?: unknown;
+            /** @description false when the person was not asked. The write is then refused if it would change another assignee in any mode. Omit to skip this check. */
+            wholeTaskConfirmed?: boolean;
         };
         TaskReopenResult: {
             /** @enum {boolean} */
@@ -41575,6 +41577,8 @@ export interface operations {
                         /** @enum {string} */
                         completionMode: "all" | "any";
                     };
+                    /** @description false when the person was not asked. The write is then refused if it would change another assignee in any mode. Omit to skip this check. */
+                    wholeTaskConfirmed?: boolean;
                 };
             };
         };
@@ -41607,7 +41611,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description PENDING_CHANGED when the version, mode, open state or assignment has changed */
+            /** @description PENDING_CHANGED when the version, mode, open state or assignment has changed. WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change another assignee */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -41616,7 +41620,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description INVALID_PENDING for malformed conditions or ORG_MISSING for a session without an organization */
+            /** @description INVALID_PENDING or INVALID_WHOLE_TASK_CONFIRMED for malformed conditions, or ORG_MISSING for a session without an organization */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -41672,6 +41676,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change another assignee */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

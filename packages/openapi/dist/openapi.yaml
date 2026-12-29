@@ -16237,6 +16237,11 @@ components:
       type: object
       properties:
         scope: {}
+        wholeTaskConfirmed:
+          type: boolean
+          description: >-
+            false when the person was not asked. The write is then refused if it
+            would change another assignee in any mode. Omit to skip this check.
     TaskReopenResult:
       type: object
       additionalProperties: false
@@ -52321,6 +52326,12 @@ paths:
                       enum:
                         - all
                         - any
+                wholeTaskConfirmed:
+                  type: boolean
+                  description: >-
+                    false when the person was not asked. The write is then
+                    refused if it would change another assignee in any mode.
+                    Omit to skip this check.
       responses:
         '200':
           description: >-
@@ -52349,15 +52360,16 @@ paths:
         '409':
           description: >-
             PENDING_CHANGED when the version, mode, open state or assignment has
-            changed
+            changed. WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and
+            the write would change another assignee
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskError'
         '422':
           description: >-
-            INVALID_PENDING for malformed conditions or ORG_MISSING for a
-            session without an organization
+            INVALID_PENDING or INVALID_WHOLE_TASK_CONFIRMED for malformed
+            conditions, or ORG_MISSING for a session without an organization
           content:
             application/json:
               schema:
@@ -52407,6 +52419,14 @@ paths:
                   - $ref: '#/components/schemas/ElearningError'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: >-
+            WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the
+            write would change another assignee
           content:
             application/json:
               schema:
