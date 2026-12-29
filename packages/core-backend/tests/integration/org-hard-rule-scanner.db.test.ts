@@ -1273,6 +1273,7 @@ suite('MO-H0 hard-rule scan', () => {
       ['elearning_assignments', '已有学员完成培训，请查看培训记录。\n/admin/elearning'],
       ['elearning_course_versions', '新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning'],
       ['elearning_course_versions', '新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训钉钉通知发送失败或结果待确认，请检查通知配置和培训记录。\n/admin/elearning'],
     ] as const)('checks the recipient and record of a sheetless %s notice: %s', async (table, message) => {
       const other = table === 'elearning_assignments' ? 'elearning_course_versions' : 'elearning_assignments'
       const notice = async (org: string) => {

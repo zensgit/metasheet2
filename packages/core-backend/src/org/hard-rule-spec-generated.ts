@@ -285,7 +285,7 @@ export const HARD_RULE_SPEC: ScanSpec = {
     "meta_record_history_operations": {"via":"parent","parent":"meta_sheets","on":[["sheet_id",null]]},
     "meta_record_history_snapshot_members": {"via":"parent","parent":"meta_sheets","on":[["sheet_id",null]]},
     "meta_record_revisions": {"via":"parent","parent":"meta_sheets","on":[["sheet_id",null]]},
-    "meta_record_subscription_notifications": {"via":"parent","parent":"meta_sheets","on":[["sheet_id",null]],"learningVersionMessages":["新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning","新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning"]},
+    "meta_record_subscription_notifications": {"via":"parent","parent":"meta_sheets","on":[["sheet_id",null]],"learningVersionMessages":["新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning","新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning","新人培训钉钉通知发送失败或结果待确认，请检查通知配置和培训记录。\n/admin/elearning"]},
     "meta_record_subscriptions": {"via":"parent","parent":"meta_sheets","on":[["sheet_id",null]]},
     "meta_record_version_markers": {"via":"parent","parent":"meta_sheets","on":[["sheet_id",null]]},
     "meta_record_yjs_control": {"via":"parent","parent":"meta_records","on":[["record_id",null]]},

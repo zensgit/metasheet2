@@ -305,7 +305,7 @@ describe('e-learning DingTalk notification adapter', () => {
     }
   })
 
-  it.each(['success', 'busy', 'throttled', 'rebound', 'ineligible', 'disabled', 'uncertain', 'lease lost'])(
+  it.each(['success', 'string errcode', 'busy', 'throttled', 'rebound', 'ineligible', 'disabled', 'uncertain', 'lease lost'])(
     'permits one guarded attempt after a definite throttle and handles %s', async scenario => {
       vi.useFakeTimers()
       try {
@@ -322,7 +322,7 @@ describe('e-learning DingTalk notification adapter', () => {
           if (lookups === 3) {
             if (scenario === 'disabled') enabled = false
             if (scenario === 'busy') throw new DirectoryConnectionError('DIRECTORY_CONNECTION_BUSY', 409)
-            throw new DingTalkBusinessError('synthetic', { errcode: 90018 })
+            throw new DingTalkBusinessError('synthetic', { errcode: scenario === 'string errcode' ? '90018' : 90018 })
           }
           if (scenario === 'throttled') throw new DingTalkRequestError('synthetic', 429, { code: '429' })
           if (scenario === 'uncertain') throw new Error('synthetic')
@@ -338,7 +338,7 @@ describe('e-learning DingTalk notification adapter', () => {
         await vi.advanceTimersByTimeAsync(1)
         const result = await sending
         const uncertain = ['uncertain', 'lease lost'].includes(scenario)
-        expect(result.outcome).toBe(['success', 'busy'].includes(scenario) ? 'sent' : uncertain ? 'outcome_unknown' : 'failed')
+        expect(result.outcome).toBe(['success', 'string errcode', 'busy'].includes(scenario) ? 'sent' : uncertain ? 'outcome_unknown' : 'failed')
         const blocked = ['disabled', 'ineligible', 'rebound'].includes(scenario)
         expect(sendWorkNotification).toHaveBeenCalledTimes(blocked || scenario === 'lease lost' ? 1 : 2)
         expect(recheckLease).toHaveBeenCalledTimes(blocked ? 1 : 2)

@@ -503,7 +503,10 @@ describe('onboarding DingTalk delivery through the plugin runtime', () => {
     await rescan()
     expect(await tick()).toMatchObject({ claimed: 0 })
     expect(sent.filter(row => row.kind === 'onboarding_delivery_error')).toHaveLength(1)
-    expect((await inbox()).filter(row => row.user_id === owner)).toHaveLength(1)
+    const ownerAlerts = (await inbox()).filter(row => row.user_id === owner)
+    expect(ownerAlerts).toHaveLength(1)
+    expect(ownershipBasis('meta_record_subscription_notifications', ownerAlerts[0]))
+      .toMatchObject({ target: 'elearning_course_versions', id: course.courseVersionId })
   })
 
   it('holds the queue during organization suspension and rechecks assignment revocation after token lookup', async () => {
