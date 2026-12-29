@@ -59,7 +59,8 @@
       </router-link>
       <template v-if="tasks && !publicRoute" #footer>
         <div v-show="showReminder" class="work-center-nav__footer" data-testid="nav-work-center-reminder">
-          <router-link v-if="reminder" class="work-center-nav__reminder" :class="{ 'work-center-nav__reminder--tile': tile }" data-testid="nav-work-center-reminder-link" :to="reminderHref">{{ reminder }}</router-link>
+          <span v-if="reminderUnavailable" class="work-center-nav__reminder-status" data-testid="nav-work-center-reminder-unavailable">{{ label('提醒暂不可用', 'Reminder unavailable') }}</span>
+          <router-link v-else-if="reminder" class="work-center-nav__reminder" :class="{ 'work-center-nav__reminder--tile': tile }" data-testid="nav-work-center-reminder-link" :to="reminderHref">{{ reminder }}</router-link>
           <ShellChromeBoundary>
             <TasksTodoBadge ref="badge" :label="reminder || taskLabel" :show-reminder="open" />
           </ShellChromeBoundary>
@@ -94,16 +95,17 @@ const menu = ref<{ isOpen: boolean } | null>(null)
 
 const open = computed(() => menu.value?.isOpen ?? false)
 const { total, approval, task, handler, partial } = useWorkCounts(props, open)
-const badge = ref<{ reminderScope: TaskBadgeScope | null; state: string; count: number | null } | null>(null)
+const badge = ref<{ reminderScope: TaskBadgeScope | 'unavailable' | null; state: string; count: number | null } | null>(null)
+const reminderUnavailable = computed(() => open.value && badge.value?.reminderScope === 'unavailable')
 const reminder = computed(() => {
-  if (!open.value) return null
+  if (!open.value || reminderUnavailable.value) return null
   if (badge.value?.reminderScope === 'overdue') return label('仅逾期', 'Overdue only')
   if (badge.value?.reminderScope === 'overdue_or_today') return label('逾期与今天到期', 'Overdue or due today')
   return null
 })
-// A phone hides a known zero; loading and unavailable keep their own marks.
-const showReminder = computed(() => !!reminder.value
-  && !(props.tile && badge.value?.state === 'ready' && badge.value.count === 0))
+// A phone hides a known zero. A failed read stays visible; a read still in flight does not flash one.
+const showReminder = computed(() => reminderUnavailable.value
+  || (!!reminder.value && !(props.tile && badge.value?.state === 'ready' && badge.value.count === 0)))
 
 const reminderHref = computed(() => badge.value?.reminderScope === 'overdue' ? '/todo?due=overdue' : '/todo?due=due_now')
 
@@ -226,6 +228,11 @@ const totalAria = computed(() => {
   flex: 1;
   align-items: center;
   min-height: 44px;
+}
+
+.work-center-nav__reminder-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .work-center-nav__note,

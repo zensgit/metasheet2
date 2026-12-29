@@ -82,7 +82,7 @@ export interface TasksBadgeHandle {
   state: Ref<TasksBadgeState>
   count: Ref<number | null>
   scope: Ref<TasksBadgeScope | null>
-  reminderScope: Ref<TaskBadgeScope | null>
+  reminderScope: Ref<TaskBadgeScope | 'unavailable' | null>
 }
 
 const POLL_INTERVAL_MS = 60_000
@@ -96,7 +96,7 @@ export function useTasksBadge(showReminder?: () => boolean): TasksBadgeHandle {
   const state = ref<TasksBadgeState>('loading')
   const count = ref<number | null>(null)
   const scope = ref<TasksBadgeScope | null>(null)
-  const reminderScope = ref<TaskBadgeScope | null>(null)
+  const reminderScope = ref<TaskBadgeScope | 'unavailable' | null>(null)
 
   let disposed = false
   let generation = 0
@@ -140,7 +140,17 @@ export function useTasksBadge(showReminder?: () => boolean): TasksBadgeHandle {
     }
     // Superseded by a newer poll, or the badge is gone — this answer describes neither any more.
     if (disposed || mine !== generation) return
-    reminderScope.value = showReminder?.() && result.kind === 'ok' && result.badgeScope !== 'off' ? nextScope : null
+    // null: still reading, or the menu is closed. 'unavailable': the count or the settings read
+    // failed, so the row can say so instead of looking empty. A later answer always replaces this.
+    if (!showReminder?.()) {
+      reminderScope.value = null
+    } else if (result.kind === 'ok' && result.badgeScope === 'off') {
+      reminderScope.value = 'off'
+    } else if (result.kind === 'ok' && (nextScope === 'off' || nextScope === 'overdue' || nextScope === 'overdue_or_today')) {
+      reminderScope.value = nextScope
+    } else {
+      reminderScope.value = 'unavailable'
+    }
 
     if (result.kind === 'ok') {
       state.value = 'ready'
