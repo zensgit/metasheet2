@@ -760,13 +760,15 @@ watch(() => model.value !== null, async (shown) => {
   const taskId = active?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
   if (taskId === undefined) return
   const first = active?.hasAttribute('data-focus-first')
+  const answer = active?.closest('.tasks-view__complete-confirm') ? active.getAttribute('data-testid') : null
   await nextTick()
   if (document.activeElement !== document.body) return
   const rows = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
   const row = first ? rows[0] : rows.find((element) => element.dataset.taskId === taskId)
   if (row === undefined) return
-  // The page may have opened a question on the row while the groups were being read.
-  const question = row.querySelector<HTMLElement>('.tasks-view__complete-confirm button')
+  // Keep the answer that had the focus. A question the page opened meanwhile starts on its last button, cancel.
+  const answers = Array.from(row.querySelectorAll<HTMLElement>('.tasks-view__complete-confirm button'))
+  const question = answers.find((button) => button.dataset.testid === answer) ?? answers[answers.length - 1]
   if (question) {
     question.focus()
     return

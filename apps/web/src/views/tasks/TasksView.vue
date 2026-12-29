@@ -3003,14 +3003,16 @@ function swapCompletion(task: CompletionTarget, opening: boolean, source: 'user'
   const prefix = completionPrefix(task)
   completeConfirm.value = opening ? task : null
   // A question nobody asked for must not take the focus from where the viewer has gone.
-  if (opening && source === 'refresh' && document.activeElement !== document.body
-    && !(row && rowIdAt(document.activeElement) === task.id)) return
+  const active = document.activeElement
+  if (opening && source === 'refresh' && active !== document.body
+    && !(row ? rowIdAt(active) === task.id : active?.getAttribute('data-testid') === `${prefix}-button`)) return
   if (!opening && (source === 'refresh' || document.activeElement !== document.body)
     && !document.activeElement?.closest('.tasks-view__complete-confirm')) return
   const revision = focusRevision
   void focusAfterSwap(
     () => revision === focusRevision ? viewRef.value : null,
-    `${prefix}-${opening ? 'confirm-yes' : 'button'}`,
+    // A second Enter meant for the button must not answer yes to a question the page opened itself.
+    `${prefix}-${!opening ? 'button' : source === 'refresh' ? 'confirm-cancel' : 'confirm-yes'}`,
     row,
   )
 }
@@ -3052,7 +3054,12 @@ function CompleteConfirmation({ task }: { task: CompletionTarget }) {
       onKeydown: (event: KeyboardEvent) => { if (event.key === 'Enter') ignoreHeldKey(event) },
       onClick: (event: MouseEvent) => { if (event.detail < 2) requestCompletion(task, true) },
     }, confirm),
-    h('button', { type: 'button', 'data-testid': `${prefix}-confirm-cancel`, onClick: cancel }, t.value.cancel),
+    h('button', {
+      type: 'button',
+      'data-testid': `${prefix}-confirm-cancel`,
+      onKeydown: (event: KeyboardEvent) => { if (event.key === 'Enter') ignoreHeldKey(event) },
+      onClick: cancel,
+    }, t.value.cancel),
   ])
 }
 

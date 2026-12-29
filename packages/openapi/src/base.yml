@@ -11187,7 +11187,7 @@ components:
         scope: {}
         wholeTaskConfirmed:
           type: boolean
-          description: false when the person was not asked. The write is then refused if it would change another assignee in any mode. Omit to skip this check.
+          description: false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check.
     TaskReopenResult:
       type: object
       additionalProperties: false

@@ -449,7 +449,7 @@ paths:
                       enum: ['all', 'any']
                 wholeTaskConfirmed:
                   type: boolean
-                  description: false when the person was not asked. The write is then refused if it would change another assignee in any mode. Omit to skip this check.
+                  description: false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check.
       responses:
         '200':
           description: Task completion state and version. In all mode, done can be false after the caller succeeds while other assignments remain open.
@@ -471,7 +471,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
         '409':
-          description: PENDING_CHANGED when the version, mode, open state or assignment has changed. WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change another assignee
+          description: PENDING_CHANGED when the version, mode, open state or assignment has changed. WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
@@ -521,12 +521,12 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
         '409':
-          description: WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change another assignee
+          description: WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
         '422':
-          description: Unprocessable entity
+          description: INVALID_WHOLE_TASK_CONFIRMED when wholeTaskConfirmed is not a boolean, or ORG_MISSING for a session without an organization
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }

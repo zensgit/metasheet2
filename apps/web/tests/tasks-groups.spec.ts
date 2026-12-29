@@ -4129,11 +4129,69 @@ describe('/tasks — assignee progress and whole-task completion', () => {
       return
     }
     const yes = inRow(el, 'a', 'tasks-complete-confirm-yes')
-    expect(document.activeElement).toBe(layout === 'moved' ? search : yes)
+    // The page opened this question itself, so a second Enter must not answer yes.
+    expect(document.activeElement).toBe(layout === 'moved' ? search : inRow(el, 'a', 'tasks-complete-confirm-cancel'))
     expect(shown(el, 'tasks-action-error')).toBeNull()
     yes.click()
     await flush()
     expect(writes()).toEqual([false, true].map((sent) => `POST /api/tasks/a/complete {"wholeTaskConfirmed":${sent}}`))
+  })
+
+  it('asks on a done row when the server says the reopen now covers someone else', async () => {
+    const mine = row('a', { status: 'done', completion_mode: 'any', assignee_progress: { done: 1, total: 1 } })
+    assigned = [mine]
+    const el = await mountAt('/tasks')
+    h_.apiFetch.mockImplementationOnce(async () => {
+      assigned = [{ ...mine, assignee_progress: { done: 2, total: 2 } }]
+      return jsonResponse(409, { error: { code: 'WHOLE_TASK_UNCONFIRMED' } })
+    })
+    await clickIn(el, 'a', 'tasks-reopen-button')
+    expect(text(el, 'tasks-reopen-prompt')).toBe('这会重启所有负责人的部分。确认重启吗？')
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+    await clickIn(el, 'a', 'tasks-reopen-confirm-yes')
+    expect(writes()).toEqual([false, true].map((sent) => `POST /api/tasks/a/reopen {"scope":"self","wholeTaskConfirmed":${sent}}`))
+  })
+
+  it.each(['yes', 'cancel'])('keeps the focused answer when the groups arrive late (%s)', async (answer) => {
+    seedGrouped()
+    assigned = [shared('a')]
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockImplementation(() => groups.promise)
+    const el = await mountAt('/tasks')
+    expect(board(el)).toBeNull()
+    await clickIn(el, 'a', 'tasks-complete-button')
+    inRow(el, 'a', `tasks-complete-confirm-${answer}`).focus()
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(board(el)).not.toBeNull()
+    expect(document.activeElement).toBe(inRow(el, 'a', `tasks-complete-confirm-${answer}`))
+  })
+
+  it('asks nothing in another view when the reread after a refusal answers late', async () => {
+    assigned = [row('a', { completion_mode: 'any', assignee_progress: { done: 0, total: 1 } })]
+    const el = await mountAt('/tasks')
+    const late = deferred<Response>()
+    h_.completeReply.mockImplementationOnce(() => {
+      h_.tasksReply.mockReturnValueOnce(late.promise)
+      return jsonResponse(409, { error: { code: 'WHOLE_TASK_UNCONFIRMED' } })
+    })
+    await clickIn(el, 'a', 'tasks-complete-button')
+    await click(el, 'tasks-view-switch-created')
+    late.resolve(page(assigned, ''))
+    await flush()
+    rowOf(el, 'a')
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
+  it('asks first when the only assignee is someone else', async () => {
+    assigned = [row('a', { completion_mode: 'any', viewerAssigned: false, assignee_progress: { done: 0, total: 1 } })]
+    const el = await mountAt('/tasks')
+    expect(text(rowOf(el, 'a'), 'tasks-complete-button')).toBe('完成整项')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    must(el, 'tasks-complete-confirm')
+    expect(writes()).toEqual([])
   })
 
   it('asks before a done row is reopened for everyone', async () => {
