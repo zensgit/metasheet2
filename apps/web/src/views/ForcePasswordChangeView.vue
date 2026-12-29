@@ -99,8 +99,9 @@ import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
 import { useFeatureFlags } from '../stores/featureFlags'
 import { ROUTE_PATHS } from '../router/types'
-import { apiFetch, clearStoredAuthState } from '../utils/api'
+import { apiFetch, authHeaders, clearStoredAuthState } from '../utils/api'
 import { copyText } from '../utils/clipboard'
+import { confirmServerLogout, markLogoutUnconfirmed } from '../utils/logout'
 import { generatePassword, getPasswordRequirementCopy } from '../utils/passwordRequirements'
 
 type AuthUserRecord = {
@@ -250,18 +251,21 @@ async function logout(): Promise<void> {
   loggingOut.value = true
   error.value = ''
 
+  const headers = authHeaders(auth.getToken() || undefined)
+  const confirmed = confirmServerLogout(() => apiFetch('/api/auth/logout', {
+    method: 'POST',
+    headers,
+    suppressUnauthorizedRedirect: true,
+  }))
+  auth.clearToken()
   try {
-    await apiFetch('/api/auth/logout', {
-      method: 'POST',
-      suppressUnauthorizedRedirect: true,
-    })
+    clearStoredAuthState()
   } catch {
-    // Local session cleanup below is still the source of truth for account switching.
+    // Local session cleanup failures must not keep the person on this page.
   }
 
-  auth.clearToken()
-  clearStoredAuthState()
   try {
+    if (!await confirmed) markLogoutUnconfirmed()
     await router.replace(ROUTE_PATHS.LOGIN)
   } finally {
     loggingOut.value = false

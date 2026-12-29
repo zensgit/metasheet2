@@ -367,7 +367,7 @@
             <router-link to="/settings" class="nav-link" role="menuitem">{{ navLabels.mySessions }}</router-link>
           </div>
           <div class="shell-nav-menu__group" role="group">
-            <button class="nav-link nav-link--button" type="button" role="menuitem" @click="logout">{{ navLabels.signOut }}</button>
+            <button class="nav-link nav-link--button" type="button" role="menuitem" :disabled="loggingOut" @click="logout">{{ navLabels.signOut }}</button>
           </div>
           <!-- The language choice. Not a menu item, so it sits in the footer, after the actions:
                it is the least-used control here, since the app already follows the browser. The
@@ -431,6 +431,7 @@ import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
 import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
+import { confirmServerLogout, markLogoutUnconfirmed } from './utils/logout'
 import type { ShellRecentPageSource } from './utils/shellRecentItems'
 import {
   SHELL_RECENT_DATA_FACTORY_PAGE_ID,
@@ -892,27 +893,29 @@ const accountAvatarToneClass = computed(() => (
   `nav-avatar--tone-${resolveAccountAvatarTone(accountEmail.value || accountName.value)}`
 ))
 
+const loggingOut = ref(false)
+
 async function logout(): Promise<void> {
+  if (loggingOut.value) return
+  loggingOut.value = true
   const token = getToken()
+  const confirmed = token
+    ? confirmServerLogout(() => fetch(`${getApiBase()}/api/auth/logout`, {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }))
+    : Promise.resolve(true)
+
   clearToken()
   try {
     clearStoredAuthState()
   } catch {
     // Ignore local session cleanup failures; logout should still leave the view.
   }
-  if (token) {
-    try {
-      void fetch(`${getApiBase()}/api/auth/logout`, {
-        method: 'POST',
-        keepalive: true,
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }).catch(() => null)
-    } catch {
-      // Ignore logout network failures and still clear local session.
-    }
-  }
+  if (!await confirmed) markLogoutUnconfirmed()
   window.location.assign('/login')
 }
 

@@ -106,6 +106,7 @@ describe('LoginView', () => {
 
   beforeEach(async () => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     window.localStorage.setItem('metasheet_locale', 'en')
     vi.clearAllMocks()
     LoginViewComponent = (await import('../src/views/LoginView.vue')).default as Component
@@ -139,6 +140,37 @@ describe('LoginView', () => {
 
     expect(window.localStorage.getItem('metasheet_locale')).toBe('zh-CN')
     expect(container.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.placeholder).toBe('邮箱、手机号或登录名')
+  })
+
+  it('shows the unconfirmed logout notice in both languages only once', async () => {
+    window.sessionStorage.setItem('metasheet_logout_unconfirmed', '1')
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(LoginViewComponent)
+    app.mount(container)
+    await flushUi()
+
+    const switcher = container.querySelector<HTMLSelectElement>('[data-testid="locale-switcher"]')!
+    switcher.value = 'en'
+    switcher.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    const notice = container.querySelector('[data-testid="logout-unconfirmed"]')
+    expect(notice?.textContent).toBe('You are signed out on this device, but the server did not confirm sign-out. On a shared computer, change your password or ask an administrator to end your sessions.')
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
+
+    switcher.value = 'zh-CN'
+    switcher.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(container.querySelector('[data-testid="logout-unconfirmed"]')?.textContent).toBe('已退出本设备的登录，但服务器未确认退出。如果使用的是共用电脑，请修改密码，或请管理员结束您的会话。')
+
+    app.unmount()
+    container.remove()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(LoginViewComponent)
+    app.mount(container)
+    await flushUi()
+    expect(container.querySelector('[data-testid="logout-unconfirmed"]')).toBeNull()
   })
 
   it.each([

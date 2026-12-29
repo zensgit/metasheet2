@@ -20,6 +20,7 @@
         </label>
       </header>
 
+      <p v-if="logoutUnconfirmed" class="login-hint" data-testid="logout-unconfirmed">{{ text.logoutUnconfirmed }}</p>
       <p v-if="hasStoredToken" class="login-hint">{{ text.sessionUnavailable }}</p>
 
       <form class="login-form" @submit.prevent="onSubmit">
@@ -84,6 +85,7 @@ import { normalizePostLoginRedirect } from '../utils/authRedirect'
 import { apiFetch, clearStoredAuthState } from '../utils/api'
 import { readErrorMessage } from '../utils/error'
 import { ensureDingTalkJsApi, isDingTalkContainer, requestContainerAuthCode } from '../utils/dingtalkContainer'
+import { consumeLogoutUnconfirmed } from '../utils/logout'
 import {
   DINGTALK_LOGIN_ENV_REQUIREMENTS,
   DINGTALK_REDIRECT_URI_REQUIREMENT,
@@ -126,6 +128,7 @@ const router = useRouter()
 const route = useRoute()
 const { getToken, setToken, primeSession } = useAuth()
 const hasStoredToken = Boolean(getToken())
+const logoutUnconfirmed = ref(consumeLogoutUnconfirmed())
 const { locale, isZh, setLocale } = useLocale()
 const { loadProductFeatures, resolveHomePath } = useFeatureFlags()
 
@@ -158,6 +161,7 @@ const text = computed(() => {
       failed: '登录失败，请检查账号或密码。',
       authUnavailable: '系统暂时无法登录，请过一会儿再试。',
       sessionUnavailable: '暂时无法确认您的登录。请过一会儿刷新页面；登录如果还有效，就不用重新输入密码。',
+      logoutUnconfirmed: '已退出本设备的登录，但服务器未确认退出。如果使用的是共用电脑，请修改密码，或请管理员结束您的会话。',
       networkError: '登录失败，请稍后再试。',
       dingtalkUnavailable: '钉钉登录暂不可用，请稍后重试。',
       dingtalkMissingUrl: '未获取到钉钉登录地址。',
@@ -184,6 +188,7 @@ const text = computed(() => {
     failed: 'Sign-in failed. Check your account or password.',
     authUnavailable: 'Sign-in is temporarily unavailable. Please try again in a moment.',
     sessionUnavailable: 'Your sign-in could not be checked right now. Refresh the page in a moment: if it is still valid, there is no need to enter your password again.',
+    logoutUnconfirmed: 'You are signed out on this device, but the server did not confirm sign-out. On a shared computer, change your password or ask an administrator to end your sessions.',
     networkError: 'Sign-in failed. Please try again.',
     dingtalkUnavailable: 'DingTalk login is unavailable right now.',
     dingtalkMissingUrl: 'No DingTalk login URL was returned.',

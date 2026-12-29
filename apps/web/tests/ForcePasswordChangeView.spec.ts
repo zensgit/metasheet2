@@ -99,6 +99,7 @@ describe('ForcePasswordChangeView', () => {
   beforeEach(async () => {
     installMemoryStorage(createMemoryStorage())
     resetAuthStorage()
+    window.sessionStorage.clear()
     window.localStorage.setItem('auth_token', 'forced-token')
     window.localStorage.setItem('metasheet_locale', 'zh-CN')
     vi.clearAllMocks()
@@ -345,17 +346,42 @@ describe('ForcePasswordChangeView', () => {
     expect(logoutButton?.textContent).toContain('退出登录')
 
     logoutButton?.click()
+    logoutButton?.click()
     await flushUi(8)
 
     expect(mocks.apiFetch).toHaveBeenCalledWith(
       '/api/auth/logout',
       expect.objectContaining({
         method: 'POST',
+        headers: { Authorization: 'Bearer forced-token' },
         suppressUnauthorizedRedirect: true,
       }),
     )
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
     expect(window.localStorage.getItem('auth_token')).toBeNull()
     expect(mocks.clearStoredAuthState).toHaveBeenCalled()
     expect(mocks.routerReplace).toHaveBeenCalledWith('/login')
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
+  })
+
+  it.each([
+    ['network', true],
+    [500, true],
+    [401, false],
+  ] as const)('clears the session and redirects after %s', async (outcome, noticeExpected) => {
+    if (outcome === 'network') {
+      mocks.apiFetch.mockRejectedValue(new TypeError('offline'))
+    } else {
+      mocks.apiFetch.mockResolvedValue({ ok: false, status: outcome })
+    }
+    const page = await mountPage()
+
+    page.querySelector<HTMLButtonElement>('.force-password-logout')!.click()
+    await flushUi(8)
+
+    expect(window.localStorage.getItem('auth_token')).toBeNull()
+    expect(mocks.clearStoredAuthState).toHaveBeenCalled()
+    expect(mocks.routerReplace).toHaveBeenCalledWith('/login')
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe(noticeExpected ? '1' : null)
   })
 })
