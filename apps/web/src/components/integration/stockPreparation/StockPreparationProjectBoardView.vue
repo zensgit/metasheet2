@@ -2066,7 +2066,7 @@ watch(posture, (value) => {
   recentProjects.value = readStockPrepRecentProjects(props.scope)
 })
 
-async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read'): Promise<void> {
+async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read', isCurrent: () => boolean = () => true): Promise<void> {
   busy.value = true
   errorCode.value = null
   errorReason.value = null
@@ -2074,6 +2074,7 @@ async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read'):
   try {
     await work()
   } catch (error) {
+    if (!isCurrent()) return
     const code = (error as { code?: unknown })?.code
     // PR-7: the clamped reason token (StockPreparationConfirmApiError.reason) — already lower_snake or null.
     const reason = (error as { reason?: unknown })?.reason
@@ -2613,13 +2614,24 @@ async function exportMaterials(): Promise<void> {
   const projectNo = board.value?.projectNo
   if (!projectNo || board.value?.pullProgressUnread) return
   exportEmptyNotice.value = false
+  const requestedSession = boardSessionSignature()
+  const sameSession = () => boardSessionSignature() === requestedSession
   // A DOWNLOAD, which the workbench's write vocabulary already covers correctly ("that did not
   // save" is wrong, but this table's export entries say what actually happened).
   await run(async () => {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo })
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo }, () => {
+      if (!sameSession()) {
+        checkBoardSession()
+        throw new Error('session changed')
+      }
+    })
+    if (!sameSession()) {
+      checkBoardSession()
+      return
+    }
     triggerExportDownload(result.blob, result.filename)
     exportEmptyNotice.value = result.activeRowCount === 0
-  }, 'write')
+  }, 'write', sameSession)
 }
 
 /** The same client-side trigger #5437 uses: a Blob object URL + a synthetic `<a download>` click,

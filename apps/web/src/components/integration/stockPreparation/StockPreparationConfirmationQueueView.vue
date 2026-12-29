@@ -712,6 +712,7 @@
 //     message, which could carry a value.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useWorkbenchDraft } from './workbenchDrafts'
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -1436,13 +1437,14 @@ function recordError(error: unknown, about: string | null): void {
   }
 }
 
-async function run(task: () => Promise<void>): Promise<void> {
+async function run(task: () => Promise<void>, isCurrent: () => boolean = () => true): Promise<void> {
   const about = projectNo.value.trim()
   busy.value = true
   failure.value = null
   try {
     await task()
   } catch (error) {
+    if (!isCurrent()) return
     recordError(error, about)
   } finally {
     busy.value = false
@@ -1591,11 +1593,16 @@ async function exportMaterials(): Promise<void> {
   if (!projectNo.value) return
   exportEmptyNotice.value = false
   const requested = projectNo.value.trim()
+  const requestedSession = readAuthSessionSignature()
+  const sameSession = () => readAuthSessionSignature() === requestedSession
   await run(async () => {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo: projectNo.value })
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo: projectNo.value }, () => {
+      if (!sameSession()) throw new Error('session changed')
+    })
+    if (!sameSession()) return
     triggerExportDownload(result.blob, result.filename)
     exportEmptyNotice.value = result.activeRowCount === 0 && requested === projectNo.value.trim()
-  })
+  }, sameSession)
 }
 
 /**
