@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  reconfirm: [value: string]
   invalid: [value: boolean]
 }>()
 
@@ -147,6 +148,8 @@ function commit(event: Event): void {
     return
   }
 
+  const heldDraft = draft.value
+  const heldError = errorKind.value
   draft.value = raw
   const kind = validationError(raw, raw.trim() === accepted.value)
   if (kind) {
@@ -156,10 +159,14 @@ function commit(event: Event): void {
 
   const value = parseTime(raw)!.value
   const previous = accepted.value
+  const confirmingHeld = heldError !== null
+    && heldDraft !== ''
+    && heldDraft !== displayValue(previous)
   accepted.value = value
   draft.value = value
   setError(null)
   if (previous !== value) emit('update:modelValue', value)
+  else if (confirmingHeld && value !== '') emit('reconfirm', value)
 }
 
 watch(
