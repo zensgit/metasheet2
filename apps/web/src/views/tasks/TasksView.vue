@@ -3706,7 +3706,8 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
   try {
     for (const userId of userIds) {
       // A response can arrive while the leave prompt is open. Wait before sending the next add.
-      while (batch && addingBatch.value === batch && descriptionLeave.value) {
+      // Once nobody new is left the rest are members already, so the batch can finish.
+      while (batch?.remaining && addingBatch.value === batch && descriptionLeave.value) {
         await new Promise<void>((resolve) => { batch.resume = resolve })
       }
       if (!batchIdentityHolds() || token !== detailActionToken || addingBatch.value !== batch) {
@@ -3744,8 +3745,10 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
       if (kind === 'follower' && 'followers' in result.task) followersState.value = result.task.followers
     }
     // Everyone was added while the leave prompt was open, so nothing is left to ask about.
+    // Someone back in a text field stays: an unfinished input method entry is not in the draft yet.
     if (batch && !failed && descriptionLeave.value && 'resolve' in descriptionLeave.value
-      && !editorUnsaved.value && !commentDirty.value) settleDescriptionLeave(true)
+      && !editorUnsaved.value && !commentDirty.value
+      && !document.activeElement?.matches('input, textarea')) settleDescriptionLeave(true)
     addingBatch.value = null
     if (!added) return
     if (!failed) orgMissingFromAction.value = false

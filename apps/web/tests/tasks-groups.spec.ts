@@ -4153,6 +4153,20 @@ describe('/tasks — assignee progress and whole-task completion', () => {
     expect(writes()).toEqual([false, true].map((sent) => `POST /api/tasks/a/reopen {"scope":"self","wholeTaskConfirmed":${sent}}`))
   })
 
+  it('does not pull the focus from the title of the row back to the question when the groups arrive late', async () => {
+    seedGrouped()
+    assigned = [shared('a')]
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockImplementation(() => groups.promise)
+    const el = await mountAt('/tasks')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    rowOf(el, 'a').querySelector('a')!.focus()
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(board(el)).not.toBeNull()
+    expect(document.activeElement).toBe(rowOf(el, 'a'))
+  })
+
   it.each(['yes', 'cancel'])('keeps the focused answer when the groups arrive late (%s)', async (answer) => {
     seedGrouped()
     assigned = [shared('a')]

@@ -5503,6 +5503,49 @@ describe('package 1b — account switches on the detail page', () => {
     else expect(shown(el, 'tasks-description-leave')).toBeNull()
   })
 
+  it.each(['assignee', 'follower'] as const)('leaves once the last new %s was added, although a member follows in the pick', async (kind) => {
+    const first = holdFirstAdd(kind)
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, kind)
+    // u8 joins elsewhere before the confirm, so only u7 is new.
+    const known = kind === 'assignee' ? 'u2' : 'u5'
+    h_.peopleSearchReply.mockImplementation(() => jsonResponse(200, {
+      items: [{ id: known, name: '老成员', detail: 'm***@example.test', canUseTasks: true }], hasMore: false, requiresQuery: false, limit: 20,
+    }))
+    tickPerson(el, 'u8')
+    await searchFor(el, '老')
+    tickPerson(el, known)
+    await flush()
+    await click(el, 'task-people-picker-confirm')
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('1 人正在添加')
+    first.resolve(addedU7(kind))
+    await flush(30)
+    expect(addBodies(kind)).toEqual(['{"userId":"u7"}', `{"userId":"${known}"}`])
+    expect(router!.currentRoute.value.path).toBe('/tasks')
+  })
+
+  it('stays when the last add answers during an unfinished input method entry', async () => {
+    const last = deferred<Response>()
+    h_.assigneeReply.mockImplementationOnce(() => addedU7('assignee')).mockImplementationOnce(() => last.promise)
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush(30)
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    const input = must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    input.focus()
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    input.value = 'ni'
+    input.dispatchEvent(new Event('input'))
+    last.resolve(addedU7('assignee'))
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+  })
+
   it.each(['before', 'after'] as const)('stops a batch on confirmed leave %s the first response', async (when) => {
     const first = holdFirstAdd('assignee')
     const el = await mountAt('/tasks/t1')

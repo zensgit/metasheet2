@@ -761,6 +761,7 @@ watch(() => model.value !== null, async (shown) => {
   if (taskId === undefined) return
   const first = active?.hasAttribute('data-focus-first')
   const answer = active?.closest('.tasks-view__complete-confirm') ? active.getAttribute('data-testid') : null
+  const onTitle = active?.matches('a')
   await nextTick()
   if (document.activeElement !== document.body) return
   const rows = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
@@ -769,7 +770,7 @@ watch(() => model.value !== null, async (shown) => {
   // Keep the answer that had the focus. A question the page opened meanwhile starts on its last button, cancel.
   const answers = Array.from(row.querySelectorAll<HTMLElement>('.tasks-view__complete-confirm button'))
   const question = answers.find((button) => button.dataset.testid === answer) ?? answers[answers.length - 1]
-  if (question) {
+  if (question && !onTitle) {
     question.focus()
     return
   }
