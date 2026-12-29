@@ -3534,6 +3534,91 @@ describe('FE-4 lists section', () => {
   })
 
   it.each([
+    ['a direct correction', 'direct'],
+    ['a correction after adding a list', 'reload'],
+    ['a compact correction', 'compact'],
+    ['Escape', 'escape'],
+    ['a reverted deadline', 'revert'],
+  ] as const)('reconfirming the original reminder during a deadline edit: %s', async (_label, how) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 11, 0, 0))
+      const saved = new Date(2026, 11, 21, 9, 30, 47, 123).toISOString()
+      const clock = localParts(saved).time
+      const incomplete = clock.slice(0, -1)
+      const reload = how === 'reload'
+      const expectedVersion = reload ? 4 : 3
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueTime: reads + 2 > expectedVersion ? '11:00:00' : '10:00:00',
+          remindAt: saved,
+          listIds: reload && reads > 1 ? ['tl_a', 'tl_b'] : ['tl_a'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, saved)
+      await changeTo(el, 'due-time', '11:00')
+      const keep = 'tasks-detail-editor-keep-reminder'
+      expect(must(el, keep).getAttribute('aria-pressed')).toBe('false')
+      expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
+      await typeInto(el, 'remind-at-time', incomplete)
+      if (reload) {
+        await pick(el, 'tl_b')
+        await click(el, 'tasks-detail-lists-add-submit')
+        expect(detailReads()).toBe(2)
+        expect(patchBodies()).toEqual([])
+      }
+      expect(control(el, 'due-time').value).toBe('11:00')
+      expect(control(el, 'remind-at-time').value).toBe(incomplete)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (how === 'escape') {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'remind-at-time').dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+        expect(must(el, keep).getAttribute('aria-pressed')).toBe('false')
+        expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
+      } else {
+        const field = control(el, 'remind-at-time')
+        await typeInto(el, 'remind-at-time', how === 'compact' ? clock.replace(':', '') : clock)
+        field.dispatchEvent(new Event('change', { bubbles: true }))
+        field.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+        await flush()
+        expect(must(el, keep).getAttribute('aria-pressed')).toBe('true')
+        expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+      }
+      expectReminder(el, saved)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      if (how === 'revert') {
+        await changeTo(el, 'due-time', '10:00')
+        expect(control(el, 'due-time').value).toBe('10:00')
+        expect(shown(el, keep)).toBeNull()
+        expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+        expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+        expect(patchBodies()).toEqual([])
+        expect(detailReads()).toBe(1)
+        return
+      }
+      expect(patchBodies()).toEqual([])
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion,
+        dueTime: '11:00',
+        timeZone: 'Asia/Shanghai',
+        ...(how === 'escape' ? {} : { remindAt: saved }),
+      }])
+      expect(detailReads()).toBe(reload ? 3 : 2)
+      expectReminder(el, saved)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
     ['a moved reminder with an edited title', 'moved', '0930', true, 'original', 'original'],
     ['a cleared reminder without a title edit', 'cleared', '09:30', false, 'original', 'original'],
     ['Escape', 'moved', 'escape', true, 'moved', 'none'],

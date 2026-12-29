@@ -288,3 +288,111 @@ test('IME Escape keeps the draft while ordinary Escape cancels a skipped reminde
   await expect(save).toBeEnabled()
   expect(patches).toEqual([])
 })
+
+for (const scenario of [
+  { name: 'after list reload by typing the last digit', reload: true, compact: false },
+  { name: 'after list reload via compact HHmm', reload: true, compact: true },
+  { name: 'without reload', reload: false, compact: false },
+] as const) {
+  test(`deadline change reconfirms the original reminder ${scenario.name}`, async ({ page }, info) => {
+    const timeZone = 'America/Los_Angeles'
+    const dueDate = '2031-01-15'
+    const original = `${dueDate}T17:30:00.000Z`
+    const initialTitle = titleFor(info, 'deadline reminder')
+    const { id } = await apiAs<{ id: string }>('member_a', 'POST', '/api/tasks', {
+      title: initialTitle,
+      dueDate, dueTime: '10:00', timeZone,
+      assignees: [account('member_a').id],
+    })
+    const apiPath = `/api/tasks/${encodeURIComponent(id)}`
+    const before = await apiAs<TaskSnapshot>('member_a', 'GET', apiPath)
+    expect(before).toMatchObject({
+      title: initialTitle, dueDate, dueTime: '10:00:00', timeZone, remindAt: original,
+    })
+    const list = scenario.reload
+      ? await apiAs<{ id: string }>('member_a', 'POST', '/api/task-lists', {
+        name: titleFor(info, 'deadline list'),
+      })
+      : null
+
+    const patches = recordPatches(page, apiPath)
+    await page.goto(`/tasks/${encodeURIComponent(id)}`)
+    const title = page.getByTestId('tasks-detail-editor-title')
+    const dueTime = page.getByTestId('tasks-detail-editor-due-time')
+    const reminderDate = page.getByTestId('tasks-detail-editor-remind-at-input')
+    const reminderTime = page.getByTestId('tasks-detail-editor-remind-at-time')
+    const save = page.getByTestId('tasks-detail-editor-submit')
+    await expect(title).toHaveValue(initialTitle)
+    await expect(reminderDate).toHaveValue(dueDate)
+    await expect(reminderTime).toHaveValue('09:30')
+
+    await dueTime.fill('11:00')
+    await reminderTime.fill('09:3')
+    await reminderTime.press('Tab')
+    await expect(reminderTime).toHaveValue('09:3')
+    await expect(save).toBeDisabled()
+
+    const nextTitle = list ? titleFor(info, 'updated') : initialTitle
+    let current = before
+    if (list) {
+      expect(await apiAs('member_a', 'PATCH', apiPath, {
+        expectedVersion: before.version, title: nextTitle,
+      })).toMatchObject({ id, version: before.version + 1 })
+
+      const itemsPath = `/api/task-lists/${encodeURIComponent(list.id)}/items`
+      const select = page.getByTestId('tasks-detail-lists-add-select')
+      await select.focus()
+      await expect(select).toBeFocused()
+      await select.selectOption(list.id)
+      const [addResponse, reloadResponse] = await Promise.all([
+        taskResponse(page, 'POST', itemsPath),
+        taskResponse(page, 'GET', apiPath),
+        page.getByTestId('tasks-detail-lists-add-submit').click(),
+      ])
+      expect(addResponse.status()).toBe(200)
+      expect(addResponse.request().postDataJSON()).toEqual({ taskId: id })
+      expect(reloadResponse.status()).toBe(200)
+      current = await reloadResponse.json() as TaskSnapshot
+      expect(current).toMatchObject({ title: nextTitle, remindAt: original, version: before.version + 1 })
+      await expect(title).toHaveValue(nextTitle)
+      await expect(dueTime).toHaveValue('11:00')
+      await expect(reminderTime).toHaveValue('09:3')
+      await expect(save).toBeDisabled()
+    }
+
+    expect(patches).toEqual([])
+    if (scenario.compact) {
+      await reminderTime.fill('0930')
+    } else {
+      await reminderTime.focus()
+      await reminderTime.press('End')
+      for (let i = 0; i < 4; i += 1) await reminderTime.press('ArrowRight')
+      await reminderTime.press('0')
+    }
+    await reminderTime.press('Tab')
+    await expect(reminderTime).toHaveValue('09:30')
+    await expect(save).toBeEnabled()
+
+    const expectedPatch = { expectedVersion: current.version, dueTime: '11:00', timeZone, remindAt: original }
+    const [saveResponse, savedReadResponse] = await Promise.all([
+      taskResponse(page, 'PATCH', apiPath),
+      taskResponse(page, 'GET', apiPath),
+      save.click(),
+    ])
+    expect(saveResponse.status()).toBe(200)
+    expect(savedReadResponse.status()).toBe(200)
+    expect(saveResponse.request().postDataJSON()).toEqual(expectedPatch)
+    const saved = { id, remindAt: original, version: current.version + 1 }
+    const persisted = { ...saved, title: nextTitle, dueDate, dueTime: '11:00:00', timeZone }
+    expect(await saveResponse.json()).toEqual(saved)
+    expect(await savedReadResponse.json()).toMatchObject(persisted)
+    expect(await apiAs('member_a', 'GET', apiPath)).toMatchObject(persisted)
+
+    await page.reload()
+    await expect(title).toHaveValue(nextTitle)
+    await expect(dueTime).toHaveValue('11:00')
+    await expect(reminderDate).toHaveValue(dueDate)
+    await expect(reminderTime).toHaveValue('09:30')
+    expect(patches).toEqual([expectedPatch])
+  })
+}
