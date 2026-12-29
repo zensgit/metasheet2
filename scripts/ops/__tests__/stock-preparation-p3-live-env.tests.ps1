@@ -212,13 +212,15 @@ foreach ($dir in @('pids', 'logs', 'modules')) {
 [IO.File]::WriteAllText((Join-Path $runtimeHome 'pids\metasheet-backend-0.pid'), [string]$dummy.Id, $utf8)
 foreach ($caseName in @('ok','implicit','missingTask','multipleTasks','wrongParent','wrongOwner','missingPipe','stray','wrongApp','wrongRoot')) {
   $entry = 'packages\core-backend\dist\src\index.js'
-  $execPath = Join-Path (Join-Path $base $caseName) $entry
+  $caseRoot = Join-Path $base $caseName
+  $execPath = Join-Path $caseRoot $entry
   New-Item -ItemType Directory -Path (Split-Path -Parent $execPath) -Force | Out-Null
   [IO.File]::WriteAllText($execPath, '// fixture')
   if ($caseName -eq 'wrongRoot') { $execPath = Join-Path (Join-Path $base 'ok') $entry }
   $reportedPid = if ($caseName -eq 'wrongApp') { $dummy.Id + 1 } else { $dummy.Id }
   $jlist = '[{"name":"metasheet-backend","pid":' + $reportedPid +
-    ',"pm2_env":{"PATH":"fixture","status":"online","TASKS_ENABLED":"true","pm_exec_path":' + (J $execPath) + '}}]'
+    ',"pm2_env":{"PATH":"fixture","status":"online","TASKS_ENABLED":"true","pm_cwd":' + (J $caseRoot) +
+    ',"pm_exec_path":' + (J $execPath) + '}}]'
   $root = New-Root $caseName $jlist $false $null $null 0 $false $true
   $setup = '$caseName = "' + $caseName + '"' + [Environment]::NewLine + '$env:USERPROFILE = $PSScriptRoot'
   $setup += [Environment]::NewLine + '$fixturePid = ' + $dummy.Id
@@ -234,9 +236,10 @@ foreach ($caseName in @('ok','implicit','missingTask','multipleTasks','wrongPare
       # The restart helper must leave a backend without a daemon alone, although its target is verified.
       Copy-Item -LiteralPath (Join-Path $sourceDir 'Restart-P3BackendForSignoff.ps1') -Destination $base
       Copy-Item -LiteralPath $runtimeProbe -Destination (Join-Path $base '03-live-env-check.ps1')
-      $restartOut = Run (Join-Path $base 'Restart-P3BackendForSignoff.ps1') $root $chosen @()
-      Check 'runtimeRestart' $restartOut @('P3_SIGNOFF_RESTART status=STOP reason=scheduled_backend') @()
-      if ($lastExit -ne 2) { $fail++; '  FAIL runtime restart exit' }
+      $restartOut = @(Run (Join-Path $base 'Restart-P3BackendForSignoff.ps1') $root $chosen @())
+      if ($lastExit -eq 2 -and $restartOut.Count -eq 1 -and $restartOut[0] -ceq 'P3_SIGNOFF_RESTART status=STOP reason=scheduled_backend') {
+        $pass++
+      } else { $fail++; '  FAIL runtime restart result' }
     }
   } elseif ($caseName -in @('wrongApp','wrongRoot')) {
     Check $caseName $out @('LIVEENV_RESULT keys=1 status=incomplete reason=backend_target_unconfirmed',

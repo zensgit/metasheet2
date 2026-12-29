@@ -1967,6 +1967,22 @@ async function main() {
     }
   })
 
+  await run('the directory still lists archived projects when the target probe fails', async () => {
+    const { routes, provisioning, queryLog } = mount({ mainTableRows: [{ projectNo: PROJECT_A3_NO }] })
+    delete provisioning.isSheetOwnedByProject
+    const find = provisioning.findObjectSheet
+    provisioning.findObjectSheet = async input => {
+      if (input.objectId === MAIN_OBJECT_ID) throw Object.assign(new Error('SYN_PROBE_FAILURE'), { status: 503 })
+      return find(input)
+    }
+    const res = await call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })
+    assert.equal(res.statusCode, 200)
+    assert.ok(res.body.data.projects.length > 0)
+    assert.equal(res.body.data.pullTargetReady, false)
+    assert.equal(JSON.stringify(res.body).includes('SYN_PROBE_FAILURE'), false)
+    assert.equal(queryLog.some(q => q.sheetId === MAIN_SHEET_A), false)
+  })
+
   await run('N7-b nothing bound -> NO handle: a link into the dark is worse than an absent button', async () => {
     const { routes } = mount()
     const res = await call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })

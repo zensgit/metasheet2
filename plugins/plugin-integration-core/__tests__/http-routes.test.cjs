@@ -5833,6 +5833,25 @@ async function testTableActionMvpPersistRoute() {
   assertArchiveLog(res, 'skip')
   archiveTablesProvisioned = true
 
+  const sheetId = tableActionConfig().target.sheetId
+  const targetRows = store.sheetFor(sheetId)
+  for (const [code, projectNo, idempotencyKey] of [
+    ['TARGET_SHEET_FOREIGN_PROJECT', 'P-OTHER', 'other-row'],
+    ['STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED', 'P-001', `split:v1:${'b'.repeat(64)}`],
+  ]) {
+    targetRows.set('row', { id: 'row', sheetId, data: { projectNo, idempotencyKey, active: true } })
+    res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+      user: ADMIN_USER,
+      params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+      body: { parameters: { projectNo: 'P-001' } },
+    })
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, code)
+    assertArchiveLog(res, 'fail')
+    assert.equal(store.writes.length, 0)
+  }
+  targetRows.delete('row')
+
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
     user: ADMIN_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
@@ -9582,7 +9601,7 @@ function createInMemoryMvpPersistStore() {
       return Object.fromEntries((fieldIds || []).map((fieldId) => [fieldId, fieldId]))
     },
   }
-  return { recordsApi, provisioningApi, writes, findObjectSheetCalls }
+  return { recordsApi, provisioningApi, writes, findObjectSheetCalls, sheetFor }
 }
 
 // A records+provisioning facade that COUNTS and THROWS on every call — for the guard/OFF paths, which
