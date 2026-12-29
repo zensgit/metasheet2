@@ -884,6 +884,30 @@ async function main() {
     assert.equal(target.notes, HUMAN_NOTE, 'the carry itself stood')
   })
 
+  await run('a carry cannot close a decision reopened during the write or during the ledger patch', async () => {
+    for (const changedDuring of [CANONICAL_SHEET, LEDGER_SHEET]) {
+      const mounted = mountCarryRoute()
+      const { decisionId, inputFingerprint } = await seedCarryLedgerRow(mounted)
+      const base = mounted.records
+      const patch = base.patchRecord.bind(base)
+      const stored = base.store.get(LEDGER_SHEET)[0]
+      base.patchRecord = async input => {
+        if (input.sheetId === changedDuring) stored.version += 2 // supersede then reopen with unchanged fingerprint
+        return patch(input)
+      }
+      const res = await call(mounted.routes, 'POST', CARRY_ROUTE, {
+        user: ADMIN,
+        body: { decision: decisionFixture(), decisionId, inputFingerprint },
+      })
+      assert.equal(res.statusCode, 200)
+      assert.equal(res.body.data.mode, 'carried')
+      assert.deepEqual(res.body.data.ledger, { ok: false, code: 'CONFIRMATION_DECISION_NOT_PENDING' })
+      assert.equal(stored.data[physicalFieldId(STAGING, LEDGER_OBJECT_ID, 'status')], 'pending')
+      assert.deepEqual(base.patchCalls.filter(p => p.sheetId === LEDGER_SHEET).map(p => p.expectedVersion),
+        changedDuring === LEDGER_SHEET ? [1] : [])
+    }
+  })
+
   void HUMAN_PRESERVED_FIELD_IDS
 
   console.log(`carry-confirm: ${passed} passed, ${failed} failed`)

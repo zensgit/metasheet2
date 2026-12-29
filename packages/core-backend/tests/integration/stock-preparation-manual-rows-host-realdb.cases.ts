@@ -129,7 +129,7 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
     const sheets: string[] = []
     const switchBefore = process.env[SWITCH]
 
-    type Stack = { projectNo: string; sheetId: string; objectId: string; fields: Record<string, string>; multitable: any }
+    type Stack = { projectNo: string; targetId: string; sheetId: string; objectId: string; fields: Record<string, string>; multitable: any }
     let main: Stack
     let unlocked: Stack
     // ADR §12: a locked project sheet whose parent-pair lock MR3-RD-07 strips and restores, and one that holds only the
@@ -228,8 +228,8 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       const sheetId: string = ensured.target.sheetId
       sheets.push(sheetId)
       registry = projectTargetStoreLib.createStockPreparationProjectTargetStore({ db: createDb({ database: pluginContext.api.database }) })
-      await registry.create({ tenantId, projectNo, sheetId, objectId, createdBy: 'syn' })
-      return { projectNo, sheetId, objectId, fields: { ...ensured.target.fieldIdMap }, multitable }
+      const { targetId } = await registry.create({ tenantId, projectNo, sheetId, objectId, createdBy: 'syn' })
+      return { projectNo, targetId, sheetId, objectId, fields: { ...ensured.target.fieldIdMap }, multitable }
     }
 
     beforeAll(async () => {
@@ -585,11 +585,11 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         expect(refused.body, JSON.stringify(refused.body)).toEqual({ ok: false, error: { code: 'STOCK_PREP_MANUAL_ROWS_UNAVAILABLE', message: LOCK_MISSING_B2, details: { reason: 'lock_missing' } } })
       }
       // An archived project (the store's own transition), then restored.
-      await registry.archive({ tenantId, projectNo: main.projectNo, actorId: 'syn' })
+      await registry.archive({ tenantId, projectNo: main.projectNo, actorId: 'syn', expectedTargetId: main.targetId })
       try {
         await expectRefused(main, 409, 'project_archived')
       } finally {
-        await registry.restore({ tenantId, projectNo: main.projectNo, actorId: 'syn' })
+        await registry.restore({ tenantId, projectNo: main.projectNo, actorId: 'syn', expectedTargetId: main.targetId })
       }
       // The deployment switch.
       process.env[SWITCH] = 'TRUE'

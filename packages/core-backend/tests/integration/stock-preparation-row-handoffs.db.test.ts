@@ -607,7 +607,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     throw new Error('The handoff did not wait for the sheet liveness lock')
   }
 
-  it.each([['permission', 403], ['type', 422]] as const)('rechecks the field %s after waiting for the sheet and rolls back its result', async (change, status) => {
+  it.each([['permission', 403], ['type', 422], ['archive', 409]] as const)('rechecks %s during handoff and rolls back its result', async (change, status) => {
     const recordId = sheet + '-field-race-' + change
     await q('INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)', [
       recordId, sheet, JSON.stringify({[fields.active]:true,[fields.material]:'before',[fields.idempotencyKey]:MANUAL_ROW_KEY_V1_PREFIX+recordId}), a,
@@ -619,6 +619,17 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     await permission.connect()
     try {
       await permission.query('BEGIN')
+      if (change === 'archive') {
+        await permission.query('SELECT id FROM integration_stock_prep_project_target WHERE sheet_id=$1 FOR UPDATE', [sheet])
+        const result = await mutate(batch.id, recordId, b, row(batch, recordId).version, 'save', {
+          recordVersion: 1, data: { [fields.material]: 'after' },
+        }).timeout({ deadline: 5000 })
+        expect(result.status).toBe(status)
+        expect(result.body.error.code).toBe('STOCK_PREP_HANDOFF_CONFLICT')
+        expect((await q('SELECT version FROM meta_records WHERE id=$1', [recordId])).rows[0].version).toBe(1)
+        expect((await q('SELECT outcomes FROM stock_prep_row_handoff_items WHERE batch_id=$1', [batch.id])).rows[0].outcomes).toEqual({})
+        return
+      }
       const { rows:[owner] } = await permission.query('SELECT pg_backend_pid() AS pid')
       await permission.query('SELECT id FROM meta_sheets WHERE id=$1 FOR UPDATE', [sheet])
       const pending = mutate(batch.id, recordId, b, row(batch, recordId).version, 'save', { recordVersion:1, data:{[fields.material]:'after'} }).then(r => r)

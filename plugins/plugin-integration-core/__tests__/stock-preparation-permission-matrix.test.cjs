@@ -379,8 +379,8 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   'projectTarget.list': () => ({ query: {} }),
   // S4 (R-38): the lifecycle routes carry their typed confirmation, so a 'pass' actor lands on the
   // switch-off 404 for the same reason the three above do — not on a 400 about the body.
-  'projectTarget.archive': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO } }),
-  'projectTarget.restore': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO } }),
+  'projectTarget.archive': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, expectedTargetId: `seed-${TENANT_ID}-${PROJECT_NO}` } }),
+  'projectTarget.restore': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, expectedTargetId: `seed-${TENANT_ID}-${PROJECT_NO}` } }),
   // PR B (R-53 / R-54): the pilot read and the typed-confirmation enable — ADMIN; past the gate they land
   // on the same switch-off 404 (gate first, switch second). Switch on, tier by tier, in
   // stock-preparation-pilot-routes.test.cjs; the read also joins M-12 below.
@@ -2783,8 +2783,8 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
     // S4 (R-38): each lifecycle route against the one state it may start from — a registered ACTIVE
     // row for archive, an ARCHIVED one for restore — with its typed confirmation. 200 = the
     // transition happened, which is the only honest meaning of "served" for these two.
-    'projectTarget.archive': { method: 'POST', path: '/api/integration/stock-preparation/projects/:projectNo/target/archive', params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO }, seed: 'active', flips: true, okStatuses: [200] },
-    'projectTarget.restore': { method: 'POST', path: '/api/integration/stock-preparation/projects/:projectNo/target/restore', params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO }, seed: 'archived', flips: true, okStatuses: [200] },
+    'projectTarget.archive': { method: 'POST', path: '/api/integration/stock-preparation/projects/:projectNo/target/archive', ...REQUEST_BY_CAPABILITY['projectTarget.archive'](), seed: 'active', flips: true, okStatuses: [200] },
+    'projectTarget.restore': { method: 'POST', path: '/api/integration/stock-preparation/projects/:projectNo/target/restore', ...REQUEST_BY_CAPABILITY['projectTarget.restore'](), seed: 'archived', flips: true, okStatuses: [200] },
     // S3 (R-37): the project-fields read (absent project → 200 absent), the update against a seeded
     // ACTIVE row (200, the row stays active — a fields update is not a lifecycle transition), and the
     // overview refresh over an empty registry (200: the sheet is created, zero rows projected).

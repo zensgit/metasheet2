@@ -330,6 +330,7 @@ function makeFakeApi(opts = {}) {
     }
     if (pathname === '/integration/stock-preparation/confirmation-decisions/confirm') {
       state.confirmBodies.push(body)
+      if (opts.decisionChanged) return json(409, errEnvelope('CONFIRMATION_DECISION_NOT_PENDING'))
       return json(200, okEnvelope({
         ok: true,
         mode: 'confirmation_decision_confirmed',
@@ -1007,6 +1008,15 @@ describe('source wiring', () => {
 })
 
 describe('confirmation queue', () => {
+  test('a changed decision stops the batch and asks for a fresh queue', async () => {
+    const { report, state } = await run({ decisionChanged: true })
+    const step = stepById(report, 'confirmation-queue')
+    assert.equal(step.status, 'FAIL')
+    assert.match(step.reason, /CONFIRMATION_DECISION_NOT_PENDING/)
+    assert.match(step.fix, /Reload the queue/)
+    assert.equal(state.confirmBodies.length, 1)
+  })
+
   test('confirms keep_multiple_rows and reports the E1 re-hold as expected, not a failure', async () => {
     const { report, state } = await run()
     const step = stepById(report, 'confirmation-queue')

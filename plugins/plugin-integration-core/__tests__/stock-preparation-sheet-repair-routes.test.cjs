@@ -183,7 +183,7 @@ async function mount({ switchOn = true, seed = switchOn, ledger = 'real', source
     },
   })
   const pullBatchStore = ledger === 'real' ? createStockPreparationPullBatchStore({ db, now: clock.now }) : untouchable('the batch ledger')
-  const sourceState = { data: source, reads: 0 }
+  const sourceState = { data: source, reads: 0, loaded: [] }
   const adapter = {
     async read(input = {}) {
       sourceState.reads += 1
@@ -201,7 +201,13 @@ async function mount({ switchOn = true, seed = switchOn, ledger = 'real', source
       stockPreparationProjectWriteLock: observedLock,
       stockPreparationPullBatchStore: pullBatchStore,
       stockPreparationConfirmationDecisionLease: LEASE,
-      adapterRegistry: { createAdapter() { return adapter }, listAdapterKinds() { return [] } },
+      adapterRegistry: {
+        createAdapter(system) {
+          sourceState.loaded.push(system.id)
+          return adapter
+        },
+        listAdapterKinds() { return [] },
+      },
       ...serviceOverrides,
     },
   })
@@ -484,6 +490,23 @@ test('RR-02 the closed body and the typed project number (before any IO); absent
 })
 
 // ── RR-03 ────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('retire preview and execution both load the workspace source', async () => {
+  const query = { workspaceId: 'repair_workspace' }
+  const st = await mount({ serviceOverrides: {
+    stockPreparationSourceBindingStore: {
+      async get({ workspaceId }) { return { externalSystemId: workspaceId === query.workspaceId ? 'current' : 'previous' } },
+    },
+  } })
+  try {
+    const plan = dataOf(await withEnv(ON, () => preview(st, {}, { query })))
+    assert.equal(plan.eligible, true)
+    assert.deepEqual(st.sourceState.loaded, ['current'])
+    const done = dataOf(await withEnv(ON, () => execute(st, plan.planDigest, {}, { query })))
+    assert.equal(done.status, 'completed')
+    assert.deepEqual(st.sourceState.loaded, ['current', 'current'])
+  } finally { st.h.restore() }
+})
 
 test('RR-03 end to end through the routes: preview -> execute under the real sheet_repair lease (fenced, version-conditional) -> released -> bumped; the run list; the restore puts every stored row back byte-identically', async () => {
   const st = await mount()

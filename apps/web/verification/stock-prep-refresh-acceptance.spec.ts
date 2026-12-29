@@ -3007,7 +3007,9 @@ test.describe('备料分批拉取 step 4 PR-7 —— 物料变更确认', () => 
       releaseRestore()
     }
     const response = await restoringA
-    expect(response.request().postDataJSON()).toEqual({ confirmProjectNo: SYN_PROJECT_A })
+    expect(response.request().postDataJSON()).toEqual({
+      confirmProjectNo: SYN_PROJECT_A, expectedTargetId: SYN_REGISTERED_DISPATCH_TARGET.registrationId,
+    })
     expect((await response.json()).data).toMatchObject({ projectNo: SYN_PROJECT_A, sheetId: SYN_REGISTERED_DISPATCH_TARGET.sheetId, status: 'active' })
     await expect(target).toHaveAttribute('data-target-status', 'active')
     await expect(prompt).toHaveAttribute('data-action', 'archive')

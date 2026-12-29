@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createPluginScopedMultitableApi } from '../../src/multitable/plugin-scope'
 import {
+  assertUnleasedPluginProjectWritable,
+  MANUAL_ROWS_HOST_REGISTRY_SQL,
+  MANUAL_ROWS_PROJECT_TARGET_SQL,
+} from '../../src/multitable/stock-preparation-manual-rows-gate'
+import {
   PLUGIN_WRITE_CONDITION_PLUGINS,
   PLUGIN_WRITE_FENCE_ALLOW_LIST,
   PLUGIN_WRITE_FENCE_CODES,
@@ -354,11 +359,33 @@ describe('plugin-scope forwards only host-resolved fences', () => {
 })
 
 describe('the core records API checks the fence FIRST inside the write transaction (src/index.ts)', () => {
+  it('rechecks a configured writer on every record across archive and restore', async () => {
+    const sheetId = 'sheet_' + 'a'.repeat(24)
+    const host = { plugin_name: PLUGIN, object_id: 'plm_stock_preparation_sandbox_p_' + 'b'.repeat(24) }
+    let status = 'active'
+    const query = vi.fn(async (sql: string) => {
+      if (sql === MANUAL_ROWS_HOST_REGISTRY_SQL) return { rows: [host] }
+      expect(sql).toBe(MANUAL_ROWS_PROJECT_TARGET_SQL + ' FOR KEY SHARE NOWAIT')
+      if (status === 'busy') throw Object.assign(new Error(), { code: '55P03' })
+      return { rows: [{ status }] }
+    })
+    await assertUnleasedPluginProjectWritable(query, 'ordinary_sheet')
+    expect(query).not.toHaveBeenCalled()
+    await assertUnleasedPluginProjectWritable(query, sheetId)
+    status = 'busy'
+    await expect(assertUnleasedPluginProjectWritable(query, sheetId)).rejects.toMatchObject({ status: 409, code: PLUGIN_WRITE_FENCE_CODES.REJECTED })
+    status = 'archived'
+    await expect(assertUnleasedPluginProjectWritable(query, sheetId)).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ARCHIVED' })
+    status = 'active'
+    await assertUnleasedPluginProjectWritable(query, sheetId)
+  })
+
   it('create and patch both run assertPluginWriteFence(txQuery, writeFence) before the record write, and declare support', async () => {
     const { readFileSync } = await import('node:fs')
     const { fileURLToPath } = await import('node:url')
     const source = readFileSync(fileURLToPath(new URL('../../src/index.ts', import.meta.url)), 'utf8').split(String.fromCharCode(13)).join('')
     expect(source).toMatch(/supportsWriteFence: true,/)
+    expect(source).toMatch(/await assertUnleasedPluginProjectWritable\(txQuery, sheetId\)\s+return deleteMultitableRecord\(/)
     for (const [hook, write] of [['createRecord', 'createMultitableRecord'], ['patchRecord', 'patchMultitableRecord']] as const) {
       const start = source.indexOf(`          ${hook}: async ({`)
       expect(start).toBeGreaterThan(-1)
@@ -366,6 +393,7 @@ describe('the core records API checks the fence FIRST inside the write transacti
       expect(body).toMatch(hook === 'patchRecord' ? /writeFence, writeCondition \}\) => \{/ : /writeFence \}\) => \{/)
       expect(body).toContain('poolManager.get().transaction(async ({ query }) => {')
       expect(body).toContain('await assertPluginWriteFence(txQuery, writeFence)')
+      expect(body).toMatch(/if \(writeFence === undefined\) await assertUnleasedPluginProjectWritable\(txQuery, sheetId\)\s+await assertPluginWriteFence\(txQuery, writeFence\)/)
       if (hook === 'createRecord') {
         // nothing between the fence and the record write
         expect(body.trimEnd().endsWith('await assertPluginWriteFence(txQuery, writeFence)\n              return')).toBe(true)
@@ -374,7 +402,7 @@ describe('the core records API checks the fence FIRST inside the write transacti
         // runs after the platform writer fences on the same transaction.
         const fenceAt = body.indexOf('await assertPluginWriteFence(txQuery, writeFence)')
         const beforeFence = body.slice(body.indexOf('poolManager.get().transaction'), fenceAt)
-        expect(beforeFence.match(/await /g)).toEqual(['await ', 'await '])
+        expect(beforeFence.match(/await /g)).toEqual(['await ', 'await ', 'await '])
         expect(beforeFence).toContain("if (writeCondition !== undefined) await txQuery('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')")
         expect(body.slice(fenceAt)).toMatch(/await assertPluginWriteFence\(txQuery, writeFence\)\s+const assertWriteCondition = await prepareYidaIssueConfirmWriteCondition\(txQuery, writeCondition, \{\s+sheetId,\s+fenced: writeFence !== undefined,\s+\}\)\s+const record = await\s*$/)
         const call = source.slice(start + body.length, source.indexOf('          deleteRecord: async', start))
