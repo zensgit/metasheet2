@@ -12,7 +12,7 @@
 # Every call is appended to $H_CALLS (tab separated):
 #   kind  IMAGE_TAG  IMAGE_OWNER  meta  argv
 # meta records whether docker/app.env and .env are byte-identical to the scenario input at that
-# moment, the IMAGE_TAG written in .env, how many one-off migrate containers are alive, and the
+# moment, presence of an explicit OpenID true line for compose, the IMAGE_TAG in .env, live one-offs and the
 # id/image of the container a start/stop/kill/cp targets. A call this double does not model is
 # logged as UNMODELED and exits 99, so a silent change of path cannot pass a scenario.
 set -u
@@ -33,7 +33,8 @@ flat() {
   printf '%s' "$line"
 }
 log_call() {
-  local appenv=0 dotenv=0 tag target="-" t
+  local appenv=0 dotenv=0 openid=0 tag target="-" t
+  if [[ "${1:-}" == compose ]] && grep -Fxq 'DINGTALK_OPENID_REVIEW_ENABLED=true' "${H_REPO}/docker/app.env"; then openid=1; fi
   if cmp -s "${H_REPO}/docker/app.env" "${H_ORIG}/app.env"; then appenv=1; fi
   if cmp -s "${H_REPO}/.env" "${H_ORIG}/dotenv"; then dotenv=1; fi
   tag="$(sed -n 's/^IMAGE_TAG=//p' "${H_REPO}/.env" 2>/dev/null | tail -n 1)"
@@ -50,8 +51,8 @@ log_call() {
       if [[ -d "${C}/${t}" ]]; then target="$(cat "${C}/${t}/id")@$(cat "${C}/${t}/image_id")"; fi
       ;;
   esac
-  printf 'docker\t%s\t%s\tappenv_orig=%s dotenv_orig=%s dotenv_tag=%s oneoff=%s target=%s\t%s\n' \
-    "${IMAGE_TAG-<unset>}" "${IMAGE_OWNER-<unset>}" "$appenv" "$dotenv" "${tag:-none}" "$(oneoff_alive)" "$target" "$(flat "$*")" >> "${H_CALLS}"
+  printf 'docker\t%s\t%s\tappenv_orig=%s dotenv_orig=%s openid_true_line=%s dotenv_tag=%s oneoff=%s target=%s\t%s\n' \
+    "${IMAGE_TAG-<unset>}" "${IMAGE_OWNER-<unset>}" "$appenv" "$dotenv" "$openid" "${tag:-none}" "$(oneoff_alive)" "$target" "$(flat "$*")" >> "${H_CALLS}"
 }
 unmodeled() {
   printf 'UNMODELED\t-\t-\t-\tdocker %s\n' "$(flat "$*")" >> "${H_CALLS}"
