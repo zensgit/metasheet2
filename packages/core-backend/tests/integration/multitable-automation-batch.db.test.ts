@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import express from 'express'
+import request from 'supertest'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { db } from '../../src/db/db'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { __resetDingTalkAppAccessTokenCacheForTests } from '../../src/integrations/dingtalk/client'
@@ -11,7 +14,12 @@ import type { AutomationAction } from '../../src/multitable/automation-actions'
 import { AutomationBatchWorker } from '../../src/multitable/automation-batch-worker'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
 import { AutomationLogService } from '../../src/multitable/automation-log-service'
+import { AutomationService, toExecutorRule } from '../../src/multitable/automation-service'
 import { loadAutomationBatchRows } from '../../src/multitable/batch-rows'
+import { createMultitableBatchPushRoutes } from '../../src/routes/multitable-batch-push'
+import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { ApprovalProductService } from '../../src/services/ApprovalProductService'
+import { usePinnedServer } from '../utils/pinned-server'
 
 if (process.env.EXPECT_DB === '1' && !process.env.DATABASE_URL) throw new Error('DATABASE_URL is required')
 const suite = process.env.DATABASE_URL ? describe.sequential : describe.skip
@@ -59,6 +67,9 @@ suite('自动化合并多行 · PostgreSQL', () => {
   }
   const executor = new AutomationExecutor(deps)
   const worker = () => new AutomationBatchWorker(deps)
+  const server = usePinnedServer()
+  const api = () => request(server.url())
+  const root = '/api/multitable'
   // Abort the selected preparation transaction in PostgreSQL, including any writes so far.
   const failQuery = (matches: (sql: string, params?: unknown[]) => boolean) => new AutomationBatchWorker({
     ...deps,
@@ -89,6 +100,9 @@ suite('自动化合并多行 · PostgreSQL', () => {
     WHERE sheet_id=$1 AND status='open'`, [sheetId])
   const retryDue = () => q(`UPDATE meta_automation_batches SET next_attempt_at=statement_timestamp()-interval '1 second'
     WHERE sheet_id=$1 AND next_attempt_at IS NOT NULL`, [sheetId])
+  const expireLease = (attempts: number) => q(`UPDATE meta_automation_batches SET status='sending',
+    attempt_count=$2,lease_token=$3,lease_until=now()-interval '1 second',next_attempt_at=NULL
+    WHERE sheet_id=$1`, [sheetId, attempts, randomUUID()])
   const batches = async () => (await q('SELECT * FROM meta_automation_batches WHERE sheet_id=$1 ORDER BY opened_at', [sheetId])).rows
   const notifications = async () => (await q(`SELECT user_id,message,record_id FROM meta_record_subscription_notifications
     WHERE sheet_id=$1 ORDER BY user_id`, [sheetId])).rows
@@ -102,6 +116,16 @@ suite('自动化合并多行 · PostgreSQL', () => {
     loadAutomationBatchRows(q, { sheetId: sheet, viewId: view, userId, deliveryId })
 
   beforeAll(async () => {
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => {
+      const id = req.header('x-test-user')
+      if (id) req.user = { id, role: 'user' } as typeof req.user
+      next()
+    })
+    app.use(root, createMultitableBatchPushRoutes())
+    app.use(root, univerMetaRouter())
+    server.setApp(app)
     vi.stubEnv('RBAC_BYPASS', 'false')
     vi.stubEnv('RBAC_TOKEN_TRUST', 'false')
     vi.stubEnv('DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', 'false')
@@ -109,6 +133,7 @@ suite('自动化合并多行 · PostgreSQL', () => {
     vi.stubEnv('DINGTALK_APP_SECRET', 'synthetic')
     vi.stubEnv('DINGTALK_AGENT_ID', '123')
     vi.stubEnv('PUBLIC_APP_URL', 'https://example.invalid')
+    vi.stubEnv('AUTOMATION_DURABLE_DELIVERY_ENABLED', 'false')
     await q("INSERT INTO permissions(code,name) VALUES('workflow:write','Workflow write') ON CONFLICT DO NOTHING")
     await q(`INSERT INTO directory_integrations(id,provider,name,corp_id,status,config)
       VALUES ($1,'dingtalk',$2,$2,'active',$3)`, [integration, sheetId, JSON.stringify({ appKey: suffix })])
@@ -127,10 +152,11 @@ suite('自动化合并多行 · PostgreSQL', () => {
     await q('INSERT INTO meta_bases(id,name) VALUES($1,$1)', [sheetId])
     await q('INSERT INTO meta_sheets(id,base_id,name,row_level_read_permissions_enabled) VALUES($1,$1,$1,true)', [sheetId])
     await q("INSERT INTO meta_views(id,sheet_id,name,type,config) VALUES($1,$2,$1,'grid','{}')", [viewId, sheetId])
+    await q("INSERT INTO meta_fields(id,sheet_id,name,type) VALUES($1,$2,$1,'string')", ['item-' + suffix, sheetId])
     await q(`INSERT INTO meta_records(id,sheet_id,version,data,created_by)
       SELECT $1::text || n,$2,1,jsonb_build_object('owner',CASE WHEN n=2 THEN $4::text ELSE $5::text END,
-        'state','changed','description','cell value'),$3 FROM generate_series(1,501) n`,
-    [row(1).slice(0, -1), sheetId, creator, bob, alice])
+        'state','changed','description','cell value',$6::text,'Item ' || n),$3 FROM generate_series(1,501) n`,
+    [row(1).slice(0, -1), sheetId, creator, bob, alice, 'item-' + suffix])
   })
 
   beforeEach(async () => {
@@ -146,6 +172,7 @@ suite('自动化合并多行 · PostgreSQL', () => {
   afterEach(async () => {
     await q('DELETE FROM meta_automation_batches WHERE sheet_id=$1', [sheetId])
     await q('DELETE FROM meta_record_subscription_notifications WHERE sheet_id=$1', [sheetId])
+    await q('DELETE FROM multitable_automation_jobs WHERE rule_id=$1', [ruleId])
     await q('DELETE FROM multitable_automation_executions WHERE rule_id=$1', [ruleId])
     await q('DELETE FROM automation_rules WHERE id=$1', [ruleId])
     await q('DELETE FROM record_permissions WHERE sheet_id=$1', [sheetId])
@@ -157,6 +184,7 @@ suite('自动化合并多行 · PostgreSQL', () => {
     __resetDingTalkAppAccessTokenCacheForTests()
     await q('DELETE FROM meta_records WHERE sheet_id=$1', [sheetId])
     await q('DELETE FROM meta_views WHERE sheet_id=$1', [sheetId])
+    await q('DELETE FROM meta_fields WHERE sheet_id=$1', [sheetId])
     await q('DELETE FROM meta_sheets WHERE id=$1', [sheetId])
     await q('DELETE FROM meta_bases WHERE id=$1', [sheetId])
     await q('DELETE FROM directory_account_links WHERE local_user_id=ANY($1::text[])', [people])
@@ -384,6 +412,27 @@ suite('自动化合并多行 · PostgreSQL', () => {
     expect(await notifications()).toHaveLength(1)
   })
 
+  it.each([
+    [5, null, 'sent', null],
+    [6, null, 'failed', 'internal_error'],
+    [6, 'sent', 'failed', 'internal_error'],
+    [6, 'attempted', 'unknown', 'dingtalk_unknown'],
+  ] as const)('reclaims after %i attempts with receipt %s as %s', async (attempts, receipt, status, reason) => {
+    await update(ding)
+    await add(1, ding)
+    await add(2, ding)
+    await expireLease(attempts)
+    if (receipt) {
+      await q(`INSERT INTO meta_automation_batch_deliveries(id,batch_id,recipient_id,view_id,status)
+        SELECT $2,id,$3,$4,$5 FROM meta_automation_batches WHERE sheet_id=$1`, [sheetId, randomUUID(), alice, viewId, receipt])
+    }
+    await worker().scan()
+    expect(await batches()).toMatchObject([{ status, reason, attempt_count: 6, lease_token: null, next_attempt_at: null }])
+    expect(requests).toHaveLength(attempts === 5 ? 2 : 0)
+    if (receipt === 'attempted') expect(await deliveries()).toMatchObject([{ status: 'unknown', reason: 'dingtalk_unknown' }])
+    if (receipt === 'sent') expect(await deliveries()).toMatchObject([{ status: 'sent' }])
+  })
+
   it('cannot schedule a retry after another worker has taken the lease', async () => {
     await add(1)
     await due()
@@ -530,6 +579,669 @@ suite('自动化合并多行 · PostgreSQL', () => {
     await worker().scan()
     expect(await batches()).toMatchObject([{ status: 'unknown', unknown_count: 1 }])
     expect(requests).toHaveLength(1)
+  })
+
+  describe('钉钉群合并消息', () => {
+    const primary = 'group-a-' + suffix
+    const secondary = 'group-b-' + suffix
+    const group: AutomationAction = {
+      type: 'send_dingtalk_group_message',
+      config: { destinationIds: [primary, primary], titleTemplate: '备料', bodyTemplate: '不发送正文', mergeRows },
+    }
+    const calls: string[] = []
+    type RobotReply = 'refused' | 'lost' | 'dns' | 'malformed'
+    const send = (answers: Record<string, RobotReply> = {}) => new AutomationBatchWorker({
+      ...deps,
+      fetchFn: async (url, init) => {
+        const robot = new URL(String(url)).searchParams.get('access_token')!
+        calls.push(robot)
+        requests.push(String(init?.body))
+        // Check the intent on a separate connection before answering the simulated request.
+        const receipt = (await deliveries()).find(d => d.destination_id === robot)
+        attempted.push(receipt?.status)
+        switch (answers[robot]) {
+          case 'refused': return Response.json({ errcode: 400001, errmsg: 'refused' })
+          case 'lost': throw new Error('lost response')
+          case 'dns': throw Object.assign(new Error('not dispatched'), { code: 'ENOTFOUND' })
+          case 'malformed': return Response.json({})
+          default: return Response.json({ errcode: 0 })
+        }
+      },
+    })
+
+    beforeEach(async () => {
+      calls.length = 0
+      for (const id of [primary, secondary]) {
+        await q(`INSERT INTO dingtalk_group_destinations(id,sheet_id,name,webhook_url,enabled,created_by)
+          VALUES($1,$2,$1,$3,true,$4)`, [id, sheetId, 'https://oapi.dingtalk.com/robot/send?access_token=' + id, creator])
+      }
+    })
+    afterEach(async () => {
+      await q('DELETE FROM dingtalk_group_destinations WHERE id=ANY($1::text[])', [[primary, secondary]])
+      await q('DELETE FROM meta_view_permissions WHERE view_id=$1', [viewId])
+      await q("UPDATE meta_records SET data=data-'robots' WHERE sheet_id=$1 AND data ? 'robots'", [sheetId])
+    })
+
+    it('deduplicates destinations, freezes their sets and intersects both reads with each current session', async () => {
+      const dynamic = { ...group, config: { ...group.config, destinationIdFieldPath: 'record.robots' } }
+      await update(dynamic)
+      for (const n of [1, 2, 3]) await add(n, dynamic)
+      await q("UPDATE meta_records SET data=data || jsonb_build_object('robots',$2::jsonb) WHERE id=$1",
+        [row(2), JSON.stringify([primary, secondary])])
+      await due()
+      await Promise.all([send().scan(), send().scan()])
+      expect([...calls].sort()).toEqual([primary, secondary])
+      expect(attempted).toEqual(['attempted', 'attempted'])
+      expect(await batches()).toMatchObject([{ status: 'sent', sent_count: 2 }])
+      const receipts = await deliveries()
+      expect(receipts).toHaveLength(2)
+      for (const receipt of receipts) {
+        expect(receipt).toMatchObject({ recipient_id: null, status: 'sent' })
+        const body = requests[calls.indexOf(receipt.destination_id)]
+        expect(body).toContain(`/multitable/${sheetId}/${viewId}?batchRows=a.${receipt.id}`)
+        expect(JSON.parse(body).markdown.title).toBe('备料：有一批记录待处理')
+        expect(body).not.toMatch(/有 \d+ 行|不发送正文|cell value|recordId=|publicForm/)
+      }
+      const all = receipts.find(d => d.destination_id === primary)!
+      const subset = receipts.find(d => d.destination_id === secondary)!
+      expect((await read(subset.id, alice))?.ids).toEqual([row(2)])
+      const both = (user: string, view = viewId) => {
+        const query = { sheetId, viewId: view, batchRows: 'a.' + all.id }
+        return Promise.all([`${root}/view`, `${root}/sheets/${sheetId}/view-aggregate`].map(path =>
+          api().get(path).query(query).set('x-test-user', user)))
+      }
+      const visible = async (user: string, ids: string[]) => {
+        const [grid, footer] = await both(user)
+        expect([grid.status, footer.status]).toEqual([200, 200])
+        expect(grid.body.data.rows.map((item: { id: string }) => item.id).sort()).toEqual(ids)
+        expect([grid.body.data.page.total, footer.body.data.total]).toEqual([ids.length, ids.length])
+      }
+      const refused = async (user: string, view = viewId) => {
+        for (const response of await both(user, view)) {
+          expect(response.status).toBe(404)
+          expect(response.body).toEqual({
+            ok: false, error: { code: 'BATCH_ROWS_UNAVAILABLE', message: '这批记录不存在，或当前不能查看' },
+          })
+        }
+      }
+      await visible(alice, [row(1), row(2), row(3)])
+      await deny(bob, 2)
+      await visible(bob, [row(1), row(3)])
+      expect(await read(subset.id, bob)).toBeNull()
+      await deny(bob, 1)
+      await deny(bob, 3)
+      await refused(bob)
+      await refused('')
+      await refused(alice, 'other')
+      await q("INSERT INTO meta_view_permissions(view_id,subject_type,subject_id,permission) VALUES($1,'user',$2,'read')",
+        [viewId, creator])
+      await refused(alice)
+      await q('DELETE FROM meta_view_permissions WHERE view_id=$1', [viewId])
+      await q("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='multitable:read'", [alice])
+      try { await refused(alice) }
+      finally { await q("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'multitable:read')", [alice]) }
+    }, 30000)
+
+    it.each(['disabled', 'private'])('rechecks a %s destination before sending', async change => {
+      await update(group)
+      await add(1, group)
+      if (change === 'disabled') {
+        await q('UPDATE dingtalk_group_destinations SET enabled=false WHERE id=$1', [primary])
+      } else {
+        await q('UPDATE dingtalk_group_destinations SET sheet_id=NULL,created_by=$2 WHERE id=$1', [primary, bob])
+      }
+      await due()
+      await send().scan()
+      expect(calls).toEqual([])
+      expect(await deliveries()).toMatchObject([{ status: 'failed', reason: 'dingtalk_refused' }])
+      expect(await batches()).toMatchObject([{ status: 'failed', next_attempt_at: null }])
+    })
+
+    it('leaves a crashed group attempt readable and never resends it on takeover', async () => {
+      await update(group)
+      await add(1, group)
+      await due()
+      await send().scan()
+      const [receipt] = await deliveries()
+      // Reproduce the last committed state when the process dies before saving the robot reply.
+      await q("UPDATE meta_automation_batch_deliveries SET status='attempted' WHERE id=$1", [receipt.id])
+      await q(`UPDATE meta_automation_batches SET status='sending',lease_token=$2,lease_until=now()-interval '1 second',
+        finished_at=NULL,purge_at=NULL,sent_count=0 WHERE sheet_id=$1`, [sheetId, randomUUID()])
+      await Promise.all([send().scan(), send().scan()])
+      expect(calls).toEqual([primary])
+      expect(await deliveries()).toMatchObject([{ status: 'unknown', reason: 'dingtalk_unknown' }])
+      expect((await read(receipt.id, bob))?.ids).toEqual([row(1)])
+    })
+
+    it('does not retry an explicit robot refusal or admit the refused link', async () => {
+      await update(group)
+      await add(1, group)
+      await due()
+      await send({ [primary]: 'refused' }).scan()
+      await retryDue()
+      await send().scan()
+      expect(calls).toEqual([primary])
+      expect(attempted).toEqual(['attempted'])
+      const [receipt] = await deliveries()
+      expect(receipt).toMatchObject({ status: 'failed', reason: 'dingtalk_refused' })
+      expect(await read(receipt.id, bob)).toBeNull()
+      expect(await batches()).toMatchObject([{ status: 'failed', next_attempt_at: null }])
+    })
+
+    it.each(['lost', 'malformed'] as const)('retries only the unsent robot after a %s reply from its sibling', async answer => {
+      const multiple = { ...group, config: { ...group.config, destinationIds: [primary, secondary] } }
+      await update(multiple)
+      await logs.record(await add(1, multiple))
+      await due()
+      await send({ [primary]: answer, [secondary]: 'dns' }).scan()
+      expect(await deliveries()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ destination_id: primary, status: 'unknown', reason: 'dingtalk_unknown' }),
+        expect.objectContaining({ destination_id: secondary, status: 'failed', reason: 'dingtalk_unavailable' }),
+      ]))
+      expect(await batches()).toMatchObject([{ status: 'sealed', reason: 'dingtalk_unavailable' }])
+      await retryDue()
+      await Promise.all([send().scan(), send().scan()])
+      expect(calls.sort()).toEqual([primary, secondary, secondary])
+      expect(await batches()).toMatchObject([{ status: 'unknown', sent_count: 1, unknown_count: 1, next_attempt_at: null }])
+      expect((await logs.getByRule(ruleId))[0].steps[0].output).toMatchObject({
+        batchResult: { label: '发送结果待核实', reason: 'dingtalk_unknown' },
+      })
+    })
+  })
+
+  describe('整批发起一个审批', () => {
+    const product = new ApprovalProductService()
+    const service = new AutomationService(events, db, q, deps.fetchFn)
+    let templateId: string
+    let definitionId: string
+    const approvalAction = (): AutomationAction => ({
+      type: 'start_approval', config: { mergeRows: { templateId, quietSeconds: 60 } },
+    })
+    const save = (actions = [approvalAction()]) => service.updateRule(ruleId, sheetId, {
+      actionType: actions[0].type, actionConfig: actions[0].config, actions, executionMode: 'workflow_job_v1',
+    }, creator)
+    const instances = async () => (await q(`SELECT id,requester_snapshot->>'id' AS actor,
+      metadata->>'multitableBatchGroupId' AS group_id,published_definition_id FROM approval_instances WHERE template_id=$1`,
+    [templateId])).rows
+    const plans = async () => (await q(`SELECT p.id,p.actor_id,p.group_field_ids,p.workflow_config,
+      g.id AS group_id,g.request,g.records,g.instance_id FROM multitable_batch_pushes p
+      LEFT JOIN multitable_batch_push_groups g ON p.id=g.push_id WHERE p.sheet_id=$1`, [sheetId])).rows
+    const collect = async (size = 1) => {
+      const stored = await save()
+      expect(stored?.actions?.[0].config.batchApprovalPin).toEqual(expect.any(String))
+      const saved = toExecutorRule(stored!)
+      for (let i = 1; i <= size; i++) {
+        // The triggering user has no right to submit an approval. The requester must be the creator.
+        const run = await service.executeRule(saved, { ...trigger(i), actorId: bob })
+        expect(run.steps).toMatchObject([{ status: 'success', output: { message: '已加入批次' } }])
+      }
+      await due()
+      const [batch] = await batches()
+      expect(batch).toMatchObject({ row_count: size, approval_plan_id: expect.any(String) })
+      return batch.approval_plan_id as string
+    }
+    const onceBound = async (planId: string) => {
+      const approvals = await instances()
+      expect(approvals).toHaveLength(1)
+      const [instance] = approvals
+      expect(instance).toMatchObject({ actor: creator, published_definition_id: definitionId })
+      expect(await plans()).toMatchObject([{
+        id: planId, actor_id: creator, group_field_ids: [], group_id: instance.group_id, instance_id: instance.id,
+        request: { templateId, definitionId, formData: {} },
+      }])
+      expect(await batches()).toMatchObject([{
+        status: 'sent', approval_plan_id: planId, approval_instance_id: instance.id, next_attempt_at: null,
+      }])
+      return instance
+    }
+    const race = async () => {
+      await Promise.all([worker().scan(), worker().scan()])
+    }
+
+    beforeAll(async () => {
+      for (const code of ['multitable:submit-approval', 'approvals:read', 'approvals:write']) {
+        await q('INSERT INTO user_permissions(user_id,permission_code) VALUES($1,$2)', [creator, code])
+      }
+      await q("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'approvals:read'),($1,'approvals:act')", [alice])
+    })
+    beforeEach(async () => {
+      const template = await product.createTemplate({
+        key: 'merged-' + randomUUID(), name: '批量下推', visibilityScope: { type: 'all', ids: [] },
+        formSchema: { fields: [] },
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', name: 'Start', config: {} },
+            { key: 'review', type: 'approval', name: 'Approve', config: {
+              assigneeSources: [{ kind: 'static_user', userIds: [alice] }], approvalMode: 'single',
+            } },
+            { key: 'end', type: 'end', name: 'End', config: {} },
+          ],
+          edges: [
+            { key: 'begin', source: 'start', target: 'review' },
+            { key: 'finish', source: 'review', target: 'end' },
+          ],
+        },
+      })
+      templateId = template.id
+      await product.publishTemplate(templateId, { policy: { allowRevoke: true } })
+      definitionId = (await q('SELECT id FROM approval_published_definitions WHERE template_id=$1 AND is_active',
+        [templateId])).rows[0].id
+      await q(`INSERT INTO multitable_batch_workflow_links(sheet_id,version,links,updated_by)
+        VALUES($1,1,$2,$3)`, [sheetId, JSON.stringify([{ templateId, definitionId, posts: [] }]), creator])
+    })
+    afterEach(async () => {
+      vi.restoreAllMocks()
+      await q('DELETE FROM meta_automation_batches WHERE sheet_id=$1', [sheetId])
+      await q('DELETE FROM multitable_batch_workflow_links WHERE sheet_id=$1', [sheetId])
+      await q('DELETE FROM multitable_batch_result_configs WHERE sheet_id=$1', [sheetId])
+      await q('DELETE FROM multitable_batch_push_groups WHERE push_id IN (SELECT id FROM multitable_batch_pushes WHERE sheet_id=$1)', [sheetId])
+      await q('DELETE FROM multitable_batch_pushes WHERE sheet_id=$1', [sheetId])
+      for (const table of ['approval_records', 'approval_assignments']) {
+        await q(`DELETE FROM ${table} WHERE instance_id IN (SELECT id FROM approval_instances WHERE template_id=$1)`, [templateId])
+      }
+      await q('DELETE FROM approval_instances WHERE template_id=$1', [templateId])
+      await q('DELETE FROM approval_templates WHERE id=$1', [templateId])
+      await q('DELETE FROM meta_record_subscription_notifications WHERE user_id=ANY($1::text[])', [people])
+    })
+
+    it('sends 20 matches as one native approval under two workers, visible on the existing batch page', async () => {
+      const planId = await collect(20)
+      expect(await plans()).toEqual([])
+      expect(await instances()).toEqual([])
+      await race()
+      const instance = await onceBound(planId)
+      expect((await plans())[0].workflow_config.templateLink).toEqual({ templateId, definitionId, version: 1 })
+      const context = await api().get(`${root}/batch-push-context/${instance.id}`).set('x-test-user', alice)
+      expect(context.status, context.text).toBe(200)
+      expect(context.body.data).toMatchObject({ sheetId, viewId, groupId: instance.group_id, approvalStep: true })
+      expect(context.body.data.rows.map((item: { id: string }) => item.id).sort())
+        .toEqual(Array.from({ length: 20 }, (_, i) => row(i + 1)).sort())
+      expect((await product.getApproval(instance.id, alice))?.multitableBatchGroupId).toBe(instance.group_id)
+      const bridges = await q('SELECT 1 FROM multitable_automation_approval_bridges WHERE rule_id=$1', [ruleId])
+      expect(bridges.rows).toEqual([])
+      const runs = await logs.getByRule(ruleId, 20)
+      expect(runs).toHaveLength(20)
+      for (const run of runs) expect(run.steps[0].output).toMatchObject({
+        batchResult: { label: '已发起审批', rows: 20, instanceId: instance.id },
+      })
+    }, 30000)
+
+    it('uses the sheet default if no links exist and omits rows deleted before dispatch', async () => {
+      await q('DELETE FROM multitable_batch_workflow_links WHERE sheet_id=$1', [sheetId])
+      await q('INSERT INTO multitable_batch_result_configs(sheet_id,updated_by,workflow) VALUES($1,$2,$3)',
+        [sheetId, creator, JSON.stringify({ templateId })])
+      const planId = await collect(3)
+      const removed = await q('DELETE FROM meta_records WHERE id=$1 RETURNING data', [row(2)])
+      try {
+        await worker().scan()
+        await onceBound(planId)
+        expect((await plans())[0].records).toEqual([{ id: row(1), version: 1 }, { id: row(3), version: 1 }])
+      } finally {
+        await q('INSERT INTO meta_records(id,sheet_id,version,data,created_by) VALUES($1,$2,1,$3,$4)',
+          [row(2), sheetId, JSON.stringify(removed.rows[0].data), creator])
+      }
+    })
+
+    it('simulates a whole batch without collecting, creating a plan or starting an approval', async () => {
+      const stored = await save()
+      const result = await executor.execute(toExecutorRule(stored!), trigger(1), undefined, undefined, 'simulate')
+      expect(result.steps).toMatchObject([{
+        simulated: true, output: { dispatched: false, plan: {
+          wouldMerge: true, requester: 'rule_creator', description: expect.stringContaining('一次审批'),
+        } },
+      }])
+      expect(await batches()).toEqual([])
+      expect(await plans()).toEqual([])
+      expect(await instances()).toEqual([])
+    })
+
+    it.each([
+      'row', 'disabled account', 'workflow:write', 'multitable:submit-approval', 'approvals:write',
+    ])('rejects the entire batch if the creator loses access before sending (%s)', async loss => {
+      await collect(2)
+      if (loss === 'row') await deny(creator, 2)
+      else if (loss === 'disabled account') await q('UPDATE users SET is_active=false WHERE id=$1', [creator])
+      else await q('DELETE FROM user_permissions WHERE user_id=$1 AND permission_code=$2', [creator, loss])
+      try {
+        await worker().scan()
+        expect(await batches()).toMatchObject([{
+          status: 'failed', reason: 'creator_unauthorized', next_attempt_at: null,
+        }])
+        expect((await logs.getByRule(ruleId))[0].steps[0].output).toMatchObject({
+          batchResult: { reason: 'creator_unauthorized', reasonText: '规则创建人已无权限' },
+        })
+        expect(await plans()).toEqual([])
+        expect(await instances()).toEqual([])
+      } finally {
+        if (loss === 'disabled account') await q('UPDATE users SET is_active=true WHERE id=$1', [creator])
+        else if (loss !== 'row') await q('INSERT INTO user_permissions(user_id,permission_code) VALUES($1,$2)', [creator, loss])
+      }
+    })
+
+    it('binds edits to the creator, allows disabling, and refuses re-enabling against a changed publication', async () => {
+      const stored = await save()
+      expect(stored?.action_config.batchApprovalPin).toEqual(stored?.actions?.[0].config.batchApprovalPin)
+      await expect(service.updateRule(ruleId, sheetId, { name: 'changed' }, bob)).rejects.toThrow('规则创建人')
+      await q('UPDATE multitable_batch_workflow_links SET version=version+1 WHERE sheet_id=$1', [sheetId])
+      expect((await service.updateRule(ruleId, sheetId, { enabled: false }, bob))?.enabled).toBe(false)
+      await expect(service.updateRule(ruleId, sheetId, { enabled: true }, creator)).rejects.toThrow('重新选择')
+      await expect(service.updateRule(ruleId, sheetId, {
+        enabled: true, actionConfig: stored!.action_config, actions: stored!.actions,
+      }, creator)).rejects.toThrow('重新选择')
+      expect((await service.getRule(ruleId))?.enabled).toBe(false)
+      expect((await save())?.action_config.batchApprovalPin).not.toBe(stored!.action_config.batchApprovalPin)
+      expect(await instances()).toEqual([])
+    })
+
+    it('does not submit an older batch using a new rule revision', async () => {
+      await collect()
+      await service.updateRule(ruleId, sheetId, { name: 'updated' }, creator)
+      await worker().scan()
+      expect(await batches()).toMatchObject([{ status: 'cancelled', reason: 'approval_rule_changed' }])
+      expect(await plans()).toEqual([])
+      expect(await instances()).toEqual([])
+    })
+
+    it('rechecks approval write authority during binding after a successful preview and requester lookup', async () => {
+      await collect()
+      const create = product.createApproval.bind(product)
+      const called = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+        await q("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='approvals:write'", [creator])
+        return create(...args)
+      })
+      try {
+        await worker().scan()
+        expect(called).toHaveBeenCalledTimes(1)
+        expect(await plans()).toEqual([])
+        expect(await instances()).toEqual([])
+        expect(await batches()).toMatchObject([{ status: 'failed', reason: 'creator_unauthorized', next_attempt_at: null }])
+      } finally {
+        await q("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'approvals:write') ON CONFLICT DO NOTHING", [creator])
+      }
+    })
+
+    it.each(['version', 'unpublished', 'link'])('does not follow a changed workflow (%s)', async change => {
+      await collect()
+      if (change === 'unpublished') await product.archiveTemplate(templateId)
+      if (change === 'version') {
+        const current = await product.getTemplate(templateId)
+        await product.updateTemplate(templateId, { approvalGraph: current!.approvalGraph })
+        await product.publishTemplate(templateId, { policy: { allowRevoke: true } })
+      }
+      if (change === 'link') await q('UPDATE multitable_batch_workflow_links SET version=2 WHERE sheet_id=$1', [sheetId])
+      await worker().scan()
+      expect(await batches()).toMatchObject([{
+        status: 'failed', reason: 'approval_template_changed', next_attempt_at: null,
+      }])
+      expect(await instances()).toEqual([])
+    })
+
+    it('refuses mappings, writeback, extra actions, posts, owner assignment and required input at save time', async () => {
+      const action = approvalAction()
+      const extra = (config: Record<string, unknown>) => save([{ ...action, config: { ...action.config, ...config } }])
+      await expect(extra({ formDataMapping: { summary: '固定内容' } })).rejects.toThrow(/字段映射/)
+      await expect(extra({ resultWriteback: { statusField: 'state' } })).rejects.toThrow(/回写/)
+      await expect(save([action, inbox])).rejects.toThrow(/唯一/)
+      await expect(extra({ mergeRows: { templateId: randomUUID() } })).rejects.toThrow(/关联/)
+      const posts = [{ nodeKey: 'review', userId: alice, label: '采购', fields: [{ id: 'item-' + suffix, type: 'string', required: true }] }]
+      await q('UPDATE multitable_batch_workflow_links SET links=$2 WHERE sheet_id=$1',
+        [sheetId, JSON.stringify([{ templateId, definitionId, posts }])])
+      await expect(save()).rejects.toThrow(/岗位/)
+      await q('DELETE FROM multitable_batch_workflow_links WHERE sheet_id=$1', [sheetId])
+      await q('INSERT INTO multitable_batch_result_configs(sheet_id,updated_by,workflow) VALUES($1,$2,$3)',
+        [sheetId, creator, JSON.stringify({ templateId, ownerFieldId: 'owner' })])
+      await expect(save()).rejects.toThrow(/负责人/)
+      await q("UPDATE multitable_batch_result_configs SET workflow=workflow-'ownerFieldId' WHERE sheet_id=$1", [sheetId])
+      await product.updateTemplate(templateId, { formSchema: {
+        fields: [{ id: 'summary', type: 'text', label: '说明', required: true }],
+      } })
+      await product.publishTemplate(templateId, { policy: { allowRevoke: true } })
+      await expect(save()).rejects.toThrow(/填写表单/)
+      expect((await service.getRule(ruleId))?.action_type).toBe('send_notification')
+      expect(await instances()).toEqual([])
+    })
+
+    it.each(['plan', 'request', 'binding'])('resumes the same plan after interruption at %s', async point => {
+      const planId = await collect(2)
+      const interrupted = Object.assign(new Error('rolled back'), { code: '40001' })
+      let reached = false
+      if (point === 'plan') {
+        vi.spyOn(ApprovalProductService.prototype, 'previewApprovalRoute').mockImplementationOnce(async () => {
+          reached = true
+          throw interrupted
+        })
+      } else {
+        const create = product.createApproval.bind(product)
+        vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (request, actor, binding) => {
+          if (point === 'request') {
+            reached = true
+            throw interrupted
+          }
+          // The approval INSERT and the group UPDATE must both roll back here.
+          return create(request, actor, {
+            ...binding!,
+            async bind(query, created) {
+              await binding!.bind(query, created)
+              reached = true
+              throw interrupted
+            },
+          })
+        })
+      }
+      await worker().scan()
+      expect(reached).toBe(true)
+      expect(await instances()).toEqual([])
+      const [saved] = await plans()
+      expect(saved).toMatchObject({ id: planId, instance_id: null })
+      if (point !== 'plan') expect(saved.request).toEqual({ templateId, definitionId, formData: {} })
+      expect(await batches()).toMatchObject([{ status: 'sealed', attempt_count: 1 }])
+      const url = `${root}/batch-pushes/${planId}/groups/${saved.group_id}`
+      for (const operation of ['send', 'refresh']) {
+        await api().post(url + '/' + operation).set('x-test-user', creator).send({ templateId, definitionId }).expect(404)
+      }
+      await retryDue()
+      await race()
+      const instance = await onceBound(planId)
+      expect(instance.group_id).toBe(saved.group_id)
+    })
+
+    it('renews a short lease after preparation and at both preview and binding guards', async () => {
+      const planId = await collect()
+      const renewed: unknown[] = []
+      const shorten = () => q("UPDATE meta_automation_batches SET lease_until=clock_timestamp()+interval '30 seconds' WHERE sheet_id=$1", [sheetId])
+      const observe = async (query: AutomationDeps['queryFn']) => {
+        const result = await query(`SELECT lease_until > clock_timestamp()+interval '75 seconds' AS fresh
+          FROM meta_automation_batches WHERE sheet_id=$1`, [sheetId])
+        renewed.push(result.rows[0])
+      }
+      const create = product.createApproval.bind(product)
+      vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (request, actor, binding) => {
+        await observe(q)
+        await shorten()
+        return create(request, actor, {
+          ...binding!,
+          async lock(query) {
+            await binding!.lock(query)
+            await observe(query)
+          },
+        })
+      })
+      let preparing = true
+      await new AutomationBatchWorker({
+        ...deps,
+        transaction: async work => {
+          if (!preparing) return deps.transaction!(work)
+          preparing = false
+          await shorten()
+          const result = await deps.transaction!(work)
+          await observe(q)
+          await shorten()
+          return result
+        },
+      }).scan()
+      expect(renewed).toEqual([{ fresh: true }, { fresh: true }, { fresh: true }])
+      await onceBound(planId)
+    })
+
+    it.each([1, 6])('recovers a commit after attempt %i expires even if the rule is disabled', async attempts => {
+      const planId = await collect()
+      await failQuery(sql => /UPDATE meta_automation_batches\s+SET[^;]*approval_instance_id\s*=/i.test(sql)).scan()
+      const [committed] = await instances()
+      expect(await plans()).toMatchObject([{ id: planId, instance_id: committed.id }])
+      expect(await batches()).toMatchObject([{ status: 'sending', approval_instance_id: null }])
+      await q('UPDATE automation_rules SET enabled=false WHERE id=$1', [ruleId])
+      await expireLease(attempts)
+      const create = vi.spyOn(ApprovalProductService.prototype, 'createApproval')
+      await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [row(1)])
+      try {
+        await race()
+        expect(create).not.toHaveBeenCalled()
+        expect((await onceBound(planId)).id).toBe(committed.id)
+        expect((await plans())[0].records).toEqual([{ id: row(1), version: 1 }])
+      } finally {
+        await q('UPDATE meta_records SET version=1 WHERE id=$1', [row(1)])
+      }
+    })
+
+    it('cannot renew a replacement lease or bind its draft with the old token', async () => {
+      const planId = await collect()
+      const replacement = randomUUID()
+      const create = product.createApproval.bind(product)
+      vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+        await q(`UPDATE meta_automation_batches SET lease_token=$2,lease_until=clock_timestamp()+interval '30 seconds'
+          WHERE sheet_id=$1`, [sheetId, replacement])
+        return create(...args)
+      })
+      await worker().scan()
+      expect(await instances()).toEqual([])
+      expect(await plans()).toMatchObject([{ id: planId, instance_id: null }])
+      expect((await q(`SELECT status,lease_token,lease_until < clock_timestamp()+interval '60 seconds' AS short
+        FROM meta_automation_batches WHERE sheet_id=$1`, [sheetId])).rows).toEqual([{
+        status: 'sending', lease_token: replacement, short: true,
+      }])
+    })
+
+    it('fences a stale worker that reaches the approval transaction after its replacement', async () => {
+      const planId = await collect()
+      const create = product.createApproval.bind(product)
+      let replacementId: string | undefined
+      vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+        // The group request is pinned and no approval transaction is open yet.
+        await q("UPDATE meta_automation_batches SET lease_until=now()-interval '1 second' WHERE sheet_id=$1", [sheetId])
+        await worker().scan()
+        replacementId = (await instances())[0]?.id
+        return create(...args)
+      })
+      await worker().scan()
+      expect(replacementId).toBeTruthy()
+      expect((await onceBound(planId)).id).toBe(replacementId)
+      expect(await batches()).toMatchObject([{ attempt_count: 2 }])
+    })
+
+    it('drops a deletion after plan commit without reviving a restored id or replacing the group', async () => {
+      const planId = await collect(2)
+      vi.spyOn(ApprovalProductService.prototype, 'previewApprovalRoute')
+        .mockRejectedValueOnce(Object.assign(new Error('interrupted'), { code: '40001' }))
+      await worker().scan()
+      const [before] = await plans()
+      const removed = await q('DELETE FROM meta_records WHERE id=$1 RETURNING data', [row(2)])
+      await q('INSERT INTO meta_records(id,sheet_id,version,data,created_by) VALUES($1,$2,1,$3,$4)',
+        [row(2), sheetId, JSON.stringify(removed.rows[0].data), creator])
+      await retryDue()
+      await worker().scan()
+      expect((await onceBound(planId)).group_id).toBe(before.group_id)
+      expect((await plans())[0].records).toEqual([{ id: row(1), version: 1 }])
+    })
+
+    it('retries a deletion between preview and binding using the same operation and only the survivors', async () => {
+      const planId = await collect(2)
+      const create = product.createApproval.bind(product)
+      const removed = (await q('SELECT data FROM meta_records WHERE id=$1', [row(2)])).rows[0]
+      vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+        await q('DELETE FROM meta_records WHERE id=$1', [row(2)])
+        return create(...args)
+      })
+      try {
+        await worker().scan()
+        expect(await instances()).toEqual([])
+        expect(await batches()).toMatchObject([{ status: 'sealed', reason: 'approval_rows_changed' }])
+        const [draft] = await plans()
+        await retryDue()
+        await race()
+        expect((await onceBound(planId)).group_id).toBe(draft.group_id)
+        expect((await plans())[0].records).toEqual([{ id: row(1), version: 1 }])
+      } finally {
+        await q('INSERT INTO meta_records(id,sheet_id,version,data,created_by) VALUES($1,$2,1,$3,$4) ON CONFLICT DO NOTHING',
+          [row(2), sheetId, JSON.stringify(removed.data), creator])
+      }
+    })
+
+    it.each(['40001', 'BATCH_BUSY'])('refreshes the same unbound group from current rows after %s', async code => {
+      const planId = await collect()
+      vi.spyOn(ApprovalProductService.prototype, 'createApproval')
+        .mockRejectedValueOnce(Object.assign(new Error('interrupted'), { code }))
+      await worker().scan()
+      expect(await batches()).toMatchObject([{ status: 'sealed', attempt_count: 1 }])
+      const [draft] = await plans()
+      expect(draft).toMatchObject({ id: planId, instance_id: null, records: [{ id: row(1), version: 1 }] })
+      await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [row(1)])
+      try {
+        await retryDue()
+        await race()
+        expect((await onceBound(planId)).group_id).toBe(draft.group_id)
+        expect(await plans()).toMatchObject([{ request: draft.request, records: [{ id: row(1), version: 2 }] }])
+        expect(await batches()).toMatchObject([{ attempt_count: 2 }])
+      } finally {
+        await q('UPDATE meta_records SET version=1 WHERE id=$1', [row(1)])
+      }
+    })
+
+    it.each(['creator_unauthorized', 'rule_disabled', 'internal_error'])('removes the draft on terminal %s', async reason => {
+      const planId = await collect(2)
+      vi.spyOn(ApprovalProductService.prototype, 'previewApprovalRoute')
+        .mockRejectedValueOnce(Object.assign(new Error('interrupted'), { code: '40001' }))
+      await worker().scan()
+      expect(await plans()).toMatchObject([{ id: planId, instance_id: null }])
+      if (reason === 'creator_unauthorized') await deny(creator, 2)
+      if (reason === 'rule_disabled') await q('UPDATE automation_rules SET enabled=false WHERE id=$1', [ruleId])
+      if (reason === 'internal_error') await expireLease(6)
+      else await retryDue()
+      await race()
+      expect(await batches()).toMatchObject([{
+        status: reason === 'rule_disabled' ? 'cancelled' : 'failed', reason, next_attempt_at: null, lease_token: null,
+      }])
+      expect(await plans()).toEqual([])
+      expect(await instances()).toEqual([])
+      if (reason === 'internal_error') {
+        expect((await logs.getByRule(ruleId))[0].steps[0].output).toMatchObject({
+          batchResult: { label: '审批发起失败', reasonText: '系统出错，多次重试仍未成功' },
+        })
+      }
+    })
+
+    it('leaves a manual draft with the reserved operation ID untouched on failure', async () => {
+      const planId = await collect()
+      await api().post(`${root}/sheets/${sheetId}/batch-pushes/preview`).set('x-test-user', creator)
+        .send({ operationId: planId, recordIds: [row(1)], templateLink: { templateId, definitionId, version: 1 } }).expect(200)
+      const manual = await plans()
+      expect(manual).toMatchObject([{ id: planId, instance_id: null }])
+      await worker().scan()
+      expect(await batches()).toMatchObject([{ status: 'failed' }])
+      expect(await plans()).toEqual(manual)
+      expect(await instances()).toEqual([])
+    })
+
+    it('recovers a lost create response inside submit, before marking the batch', async () => {
+      const planId = await collect()
+      const create = product.createApproval.bind(product)
+      const called = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+        await create(...args)
+        throw new Error('response lost after commit')
+      })
+      await worker().scan()
+      expect(called).toHaveBeenCalledTimes(1)
+      await onceBound(planId)
+    })
   })
 
   it('fails the step if collection rolls back and preserves ordinary record notifications', async () => {

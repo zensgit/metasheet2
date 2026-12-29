@@ -1,15 +1,21 @@
 /** Delivery primitives shared between individual rule steps and merged messages. */
 import { Logger } from '../core/logger'
-import type { EventBus } from '../integration/events/event-bus'
-import {
-  fetchDingTalkAppAccessToken,
-  sendDingTalkWorkNotification,
-  type DingTalkMessageConfig,
-} from '../integrations/dingtalk/client'
-import { readDingTalkMessageConfigFromRuntime } from '../integrations/dingtalk/work-notification-settings'
-import type { SendDingTalkPersonMessageConfig } from './automation-actions'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import type { DingTalkDestinationRow } from '../services/automation-dingtalk'
+import type { AutomationDeps } from './automation-executor'
+import type { SendDingTalkGroupMessageConfig, SendDingTalkPersonMessageConfig } from './automation-actions'
 import { loadSheetMemberUserIdSet, type QueryFn } from './permission-service'
 import { insertRecordSubscriptionNotifications } from './record-subscription-service'
+
+// The same transport and response checks serve ordinary and merged rule actions.
+export {
+  DINGTALK_GROUP_TIMEOUT_MS,
+  resolveDingTalkCredentials,
+  resolveDingTalkGroupWebhook,
+  sendDingTalkGroupMarkdown,
+  sendDingTalkPersonBatch,
+  type DingTalkDestinationRow,
+} from '../services/automation-dingtalk'
 
 const logger = new Logger('AutomationExecutor')
 
@@ -88,7 +94,7 @@ export async function persistAutomationNotification(
   })
   return {
     inserted,
-    emit(eventBus: EventBus) {
+    emit(eventBus: AutomationDeps['eventBus']) {
       if (inserted > 0) eventBus.emit('automation.notification', notification)
     },
   }
@@ -311,27 +317,56 @@ export async function loadDingTalkGroupRecipients(query: QueryFn, memberGroupIds
   return { missingGroupIds, memberGroupUserIds: [...memberGroupUserIds], usersByGroup }
 }
 
-export async function resolveDingTalkCredentials(
-  integrationId: string,
-  fetchFn?: typeof fetch,
-  preResolved?: DingTalkMessageConfig,
+export function resolveDingTalkGroupSources(
+  config: SendDingTalkGroupMessageConfig | Record<string, unknown>,
+  recordData: Record<string, unknown>,
 ) {
-  const messageConfig = preResolved ?? await readDingTalkMessageConfigFromRuntime(integrationId)
-  const accessToken = await fetchDingTalkAppAccessToken(messageConfig, { fetchFn })
-  return { messageConfig, accessToken }
+  const staticDestinationIds = Array.from(new Set([
+    ...(Array.isArray(config.destinationIds)
+      ? config.destinationIds
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim())
+        .filter(Boolean)
+      : []),
+    ...(typeof config.destinationId === 'string' && config.destinationId.trim()
+      ? [config.destinationId.trim()]
+      : []),
+  ]))
+  const destinationFieldPaths = normalizeRecipientFieldPaths(config.destinationIdFieldPath, config.destinationIdFieldPaths)
+  const recordDestinationIds = resolveGroupDestinationIdsFromRecord(recordData, destinationFieldPaths)
+  const destinationIds = Array.from(new Set([...staticDestinationIds, ...recordDestinationIds]))
+  return { staticDestinationIds, destinationFieldPaths, recordDestinationIds, destinationIds }
 }
 
-export function sendDingTalkPersonBatch(
-  credentials: Awaited<ReturnType<typeof resolveDingTalkCredentials>>,
-  batch: { dingtalkUserId: string }[],
-  title: string,
-  content: string,
-  fetchFn?: typeof fetch,
+/** Authorize using the rule creator. Org destinations require both an active membership
+ * at home and an active platform user (#4526). Both senders also require enabled=true. */
+export async function loadDingTalkDestinations(
+  query: QueryFn, destinationIds: string[], sheetId: string, createdBy: string,
 ) {
-  return sendDingTalkWorkNotification(
-    credentials.accessToken,
-    { userIds: batch.map((recipient) => recipient.dingtalkUserId), title, content },
-    credentials.messageConfig,
-    { fetchFn },
+  const destinationResult = await query(
+    `SELECT id, name, webhook_url, secret, enabled
+       FROM dingtalk_group_destinations dg
+      WHERE id = ANY($1)
+        AND (
+          sheet_id = $2
+          OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3)
+          OR (
+            sheet_id IS NULL
+            AND org_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM user_orgs uo
+              JOIN users u ON u.id = uo.user_id
+              WHERE uo.user_id = $3
+                AND uo.org_id = dg.org_id
+                AND uo.is_active = true
+                AND u.is_active = true
+                AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
+            )
+          )
+        )`,
+    [destinationIds, sheetId, createdBy],
   )
+  const destinations = destinationResult.rows as DingTalkDestinationRow[]
+  return new Map(destinations.map((destination) => [destination.id, destination]))
 }
