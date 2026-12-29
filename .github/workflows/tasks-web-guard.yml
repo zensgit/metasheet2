@@ -331,6 +331,7 @@ jobs:
             tests/tasks-api-m4.spec.ts \
             tests/tasks-api.spec.ts \
             tests/tasks-badge-m4.spec.ts \
+            tests/tasks-badge-reminder.spec.ts \
             tests/tasks-badge.spec.ts \
             tests/tasks-context.spec.ts \
             tests/tasks-counts-realtime.spec.ts \
