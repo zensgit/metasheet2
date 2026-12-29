@@ -35,6 +35,7 @@ import { TEST_USER_ACCESS_BATCH_CAPACITY } from '../helpers/user-access-capacity
 import { declarationFault, declarationsCameFirst, declarationTimeouts, expectedDeclaration, lockWaitRanOut, recordingTransactionClient, type RecordedDeclaration } from '../helpers/user-access-declaration'
 
 const pgMocks = vi.hoisted(() => ({
+  memoryOnly: false,
   query: vi.fn(),
   transaction: vi.fn(),
   poolQuery: vi.fn(),
@@ -56,7 +57,7 @@ const auditMocks = vi.hoisted(() => ({
 vi.mock('../../src/db/pg', () => ({
   query: pgMocks.query,
   transaction: pgMocks.transaction,
-  pool: { query: pgMocks.poolQuery },
+  get pool() { return pgMocks.memoryOnly ? null : { query: pgMocks.poolQuery } },
 }))
 
 vi.mock('../../src/rbac/service', () => ({
@@ -485,6 +486,7 @@ function deniedAuditEntries() {
 }
 
 beforeEach(() => {
+  pgMocks.memoryOnly = false
   pgMocks.query.mockReset()
   pgMocks.transaction.mockReset()
   pgMocks.poolQuery.mockReset()
@@ -869,6 +871,29 @@ describe('PUT /api/roles/:id — permission set persistence', () => {
     expect((res.body as { error: { code: string } }).error.code).toBe('ROLE_MODIFIED')
     // the code the admin never saw is NOT revoked.
     expect(db.permissionsOf('role-1')).toEqual(['roles:read', 'stock-prep:read', 'stock-prep:write'])
+  })
+
+  it.each(['database', 'memory'])('checks the stock-prep custom role form (%s)', async (store) => {
+    pgMocks.memoryOnly = store === 'memory'
+    wire(seed())
+    const id = 'stock-prep_c_1a2b3c4d'
+    const name = '采购'
+    const original = ['stock-prep:read']
+    await postRole({ id, name, permissions: original }, mockResponse())
+    await postRole({ id, name, permissions: [] }, mockResponse())
+    for (const patch of [{}, { expectedPermissions: null }, { expectedPermissions: [] }, { expectedPermissions: [...original, null] }]) {
+      const res = mockResponse()
+      await putRole({ ...patch, name: '仓库', permissions: [], expectedUpdatedAt: SEEDED_UPDATED_AT }, res, id)
+      expect(res.statusCode).toBe(409)
+      expect(res.body).toMatchObject({ error: { code: 'ROLE_MODIFIED', message: expect.stringMatching(/refresh|reload/i) } })
+    }
+    const saved = mockResponse()
+    await putRole({ expectedPermissions: original, permissions: [] }, saved, id)
+    expect(saved.statusCode).toBe(200)
+    expect(saved.body).toMatchObject({ data: { id, name, permissions: [] } })
+    const renamed = mockResponse()
+    await putRole({ name: '收货' }, renamed, id)
+    expect(renamed.statusCode).toBe(200)
   })
 
   it('CONCURRENCY: a baseline that matches the stored set is accepted', async () => {

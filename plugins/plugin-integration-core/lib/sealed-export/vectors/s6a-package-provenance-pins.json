@@ -56,7 +56,7 @@
   "externalModules": {
     "gipProfileCertificationContracts": "253000b5f5676340f2d1876cf2810e5ba90561207840ba3ba12a89717771293d",
     "gipCanonicalJson": "99c2f954e35ab1c943c59872def8722b00dccb11401783d77839ae0ed98298b1",
-    "pluginDb": "7550b1b0af897a2680f4e19bf3ae9e5b5960716c6e059147a553121c9e57ffc7",
+    "pluginDb": "fe23dab56fb2665a9c65b253ca5cf33a90f89e8315d854493c4eb60ff03705bd",
     "stockPreparationDecoder": "8868b8c51c7f96d81eb224c81d8d270b1dc79b1f7bca702b4e8b7849259b0c6a",
     "stockPreparationReadonlyIntake": "d518a5310e5b8da97f0e85db717ab2816210793d9e2e658690c0635fa19e3704",
     "stockPreparationPlmSourcePersistBridge": "d5051a1e2baee502fa2ee809d62490e108c26ed8d1da3812444798cbda36a8c2",
@@ -70,7 +70,7 @@
     "pluginPackageJson": "4cd227957910381d06701bdbd95a33b2276c4c735f364ab415efdf8d4d113dc9",
     "pnpmLock": "5167d04ec0a447087e5f7ccc30c529f179b1254eb3cbb2e761b5a5ecea30d8c2",
     "pluginIndex": "3cc5710be2a72299ee9c47490d39ace2ad458af67c5b077f74a9846a002d23fc",
-    "pluginHttpRoutes": "fac50189fb2abe558dde16626d072248ceea9af21c34b29789dd0b1456ee5f58",
+    "pluginHttpRoutes": "add5d0ed879ca6c3101aaf09ab1528f31b4058baf8137d4681b1d801678c09da",
     "testChainRunner": "c6ce4f00b412038b7f4473802f9d0b0df408d693c0b117f5b9dd23e0a7b1b82d",
     "s6aProvisioningCli": "d3320b27da7ab358ca068a3766a375e669fb6922f24ba0186ba0828c3e1d9da8",
     "s6aAcceptanceRunner": "eb58824cba1ab03361a6a4fba409f3f7a120dcda61d4c3d6cad2b82311d62624",

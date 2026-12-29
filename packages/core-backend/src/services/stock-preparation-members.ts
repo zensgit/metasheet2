@@ -377,11 +377,11 @@ export function normalizeStockPrepCustomRoleCodes(raw: unknown): string[] {
   return out
 }
 
-/** Comparison only. Keep the complete stored set, including codes the current grantor cannot select. */
+/** Compare the complete stored set. */
 function normalizeExpectedRoleCodes(raw: unknown): Set<string> {
   if (!Array.isArray(raw) || raw.length > STOCK_PREP_CUSTOM_ROLE_MAX_CODES
     || raw.some((code) => typeof code !== 'string' || !code.trim())) {
-    throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID', 'expectedPermissionCodes must be a short array of permission codes', { field: 'expectedPermissionCodes' })
+    throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID', 'Refresh permissions and try again.', { field: 'expectedPermissionCodes' })
   }
   return new Set(raw.map((code: string) => code.trim()))
 }
@@ -1173,9 +1173,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       const id = assertStockPrepCustomRoleIdWritable(roleId)
       const nextName = name === undefined ? undefined : normalizeStockPrepCustomRoleName(name)
       const nextCodes = permissionCodes === undefined ? undefined : normalizeStockPrepCustomRoleCodes(permissionCodes)
-      const expectedCodes = nextCodes === undefined || expectedPermissionCodes === undefined
-        ? undefined
-        : normalizeExpectedRoleCodes(expectedPermissionCodes)
+      const expectedCodes = nextCodes === undefined ? undefined : normalizeExpectedRoleCodes(expectedPermissionCodes)
       if (nextName === undefined && nextCodes === undefined) {
         throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_PATCH_EMPTY', 'name or permissionCodes is required')
       }
@@ -1198,14 +1196,9 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
           // by loadWritableCustomRole above; the filter stays as a second fence).
           const currentStockPrep = current.codes.filter((code) => code.startsWith(`${STOCK_PREP_MEMBERS_NAMESPACE}:`))
           const currentSet = new Set(currentStockPrep)
-          // Older clients omit the baseline. An explicit [] still requires an empty role.
-          if (expectedCodes !== undefined && (
-            expectedCodes.size !== currentSet.size || currentStockPrep.some((code) => !expectedCodes.has(code))
-          )) {
+          if (!expectedCodes || expectedCodes.size !== currentSet.size || currentStockPrep.some((code) => !expectedCodes.has(code))) {
             throw new StockPrepMembersError(409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT', 'Role permissions changed. Reload before saving.')
           }
-          // PATCH replaces the full set. Clearing a box the grantor cannot see must be refused
-          // even for a legacy client without a baseline. A rename alone never enters this block.
           await assertCodesWithinGrantor(caller, [...new Set([...currentStockPrep, ...nextCodes])], query)
           await assertCodesInCatalog(query, nextCodes)
           added = nextCodes.filter((code) => !currentSet.has(code))

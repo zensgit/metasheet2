@@ -4720,7 +4720,8 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
-        type: { type: string, enum: [string, longText, number, boolean, date] }
+        type: { type: string, enum: [string, longText, number, boolean, date, select] }
+        options: { type: array, items: { type: string } }
         value:
           oneOf: [{ type: string, nullable: true }, { type: number }, { type: boolean }]
     StockPrepHandoffSummary:

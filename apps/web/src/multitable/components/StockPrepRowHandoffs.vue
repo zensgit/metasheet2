@@ -421,7 +421,7 @@ async function reloadMaterial() {
         fields.push({ id, name, value })
       }
     }
-    editing.review = { version: ctx.record.version, fields }
+    if (fields.length) editing.review = { version: ctx.record.version, fields }
   } catch (cause) {
     if (!current(revision) || editor.value !== editing) return
     const status = (cause as { status?: number })?.status

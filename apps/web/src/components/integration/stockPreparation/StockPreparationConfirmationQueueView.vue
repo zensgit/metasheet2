@@ -1381,7 +1381,7 @@ const handoffNoticeText = computed<string>(() => {
   const body = next ? `${lead} ${next}` : lead
   // A RESUME is not the same event as a first advance and must not be described as one: the turn
   // moved earlier, and what this click did was send the notice that hop had been owed since.
-  if (result.resumed === true) {
+  if (result.resumed === true && result.notifyOutcome === 'sent') {
     return `${bi('这一跳之前没发出去的通知,这次补发了。', 'The notice this step had been owed was sent now.')} ${body}`
   }
   return body

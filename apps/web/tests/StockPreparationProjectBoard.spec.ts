@@ -481,6 +481,28 @@ describe('项目备料页 — 通知下一步 matches the confirmation queue (BN
     expect(advanceBodies().map(body => body.fromStepKey)).toEqual(['process'])
   })
 
+  it('keeps the completed step when the status route is unavailable after a terminal resend', async () => {
+    const done = { stepIndex: 4, currentStepKey: null, completed: true, isCurrentHandler: false }
+    route({
+      handoff: [
+        () => ok(cursor({ ...done, resendableStepKey: 'final_review' })),
+        () => new Response('', { status: 501 }),
+        () => ok(cursor(done)),
+      ],
+      advance: () => advanced({ fromStepKey: 'final_review', currentStepKey: null, stepIndex: null,
+        terminal: true, changed: false, resumed: true, notified: false, notifyOutcome: 'partial' }),
+    })
+    const root = await mountBoard()
+    await press(root)
+    expect(text(root, 'stock-prep-project-board-handoff-notice')).toContain('有一个群没发出去')
+    expect(text(root, 'stock-prep-project-board-turn')).toContain('已经走完最后一步')
+    expect(notifyButton(root)?.disabled).toBe(true)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-handoff-retry"]')!.click()
+    await flush()
+    expect(text(root, 'stock-prep-project-board-handoff-notice')).not.toContain('暂时读不到')
+    expect(advanceBodies().map(body => body.fromStepKey)).toEqual(['final_review'])
+  })
+
   it('keeps a disconnected advance on the write error path without assuming success or re-reading', async () => {
     const read = vi.fn(() => ok(cursor()))
     route({ handoff: [read], advance: () => { throw new Error('offline') } })

@@ -691,7 +691,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
       handoff: [() => json({ ok: true, data: handoffStatus() })],
       advance: () => json({
         ok: true,
-        data: advanceResult({ changed: false, notified: false, notifyOutcome: 'failed', resumed: false }),
+        data: advanceResult({ changed: false, notified: false, notifyOutcome: 'failed', resumed: true }),
       }),
     })
     await render()
@@ -702,6 +702,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(text).toContain('群里的消息没有发出去')
     expect(text).toContain('请您自己跟下一位说一声')
     expect(text, 'a failed send must never read as "nobody needed telling"').not.toContain('没有重复通知')
+    expect(text).not.toContain('补发了')
     expect(errorLine(), 'the turn did move; this is a notice, not an error').toBeNull()
   })
 
@@ -711,7 +712,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
       handoff: [() => json({ ok: true, data: handoffStatus() })],
       advance: () => json({
         ok: true,
-        data: advanceResult({ changed: false, terminal: true, notified: false, notifyOutcome: 'partial', resumed: false }),
+        data: advanceResult({ changed: false, terminal: true, notified: false, notifyOutcome: 'partial', resumed: true }),
       }),
     })
     await render()
@@ -720,6 +721,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
 
     const text = noticeLine()?.textContent ?? ''
     expect(text).toContain(STOCK_PREP_HANDOFF_OUTCOME_PLAIN.partial.zh)
+    expect(text).not.toContain('补发了')
     expect(text).not.toContain('没有重复通知')
   })
 

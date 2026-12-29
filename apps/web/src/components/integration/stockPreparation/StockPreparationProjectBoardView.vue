@@ -663,7 +663,7 @@
           type="button"
           class="sp-board__link"
           data-testid="stock-prep-project-fields-save"
-          :disabled="fieldsBusy || fieldsConflict || !fieldsChanged"
+          :disabled="fieldsBusy || !fieldsEditable || !fieldsChanged"
           @click="saveProjectFields"
         >
           {{ fieldsBusy && !fieldsConflict
@@ -2277,7 +2277,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       if (stale()) return
       board.value = next
       // A read started before an advance must not restore the old handler while the sheet loads.
-      if (handoff.value === previousHandoff) {
+      if (handoff.value === previousHandoff && (nextHandoff || handoffRefresh.value === 'idle')) {
         handoff.value = nextHandoff
         handoffRefresh.value = 'idle'
       }
@@ -2597,6 +2597,11 @@ async function refreshHandoff(): Promise<void> {
   try {
     const next = await readStockPreparationHandoff({ ...props.scope, projectNo })
     if (!current()) return
+    // An optional route can be absent at first load. After a receipt that is an unavailable read.
+    if (!next || next.projectNo !== projectNo) {
+      handoffRefresh.value = 'failed'
+      return
+    }
     handoff.value = next
     handoffRefresh.value = 'idle'
   } catch {
@@ -2616,6 +2621,7 @@ async function notifyNext(): Promise<void> {
   if (!fromStepKey) return
   const projectNo = current.projectNo
   const generation = homeGeneration.value
+  const stillOpen = () => projectNo === openedProjectNo.value && generation === homeGeneration.value && !checkBoardSession()
   handoffNotice.value = ''
   // A WRITE: 「这一步没有保存成功」 is the right sentence when this one fails.
   await run(async () => {
@@ -2627,16 +2633,17 @@ async function notifyNext(): Promise<void> {
       // Re-read it so 轮到谁 and the button show where the chain really is, then let the refusal reach
       // the error line with its own sentence (the same entry the queue shows), never the generic
       // 「过一会儿再点一次」: pressing again against a stale step can only be refused again.
-      if ((error as { code?: unknown })?.code === HANDOFF_STEP_MISMATCH_CODE) {
+      if ((error as { code?: unknown })?.code === HANDOFF_STEP_MISMATCH_CODE && stillOpen()) {
         try {
-          handoff.value = await readStockPreparationHandoff({ ...props.scope, projectNo })
+          const next = await readStockPreparationHandoff({ ...props.scope, projectNo })
+          if (stillOpen()) handoff.value = next
         } catch {
           // The refusal is what the operator needs to read; a failed re-read must not replace it.
         }
       }
       throw error
     }
-    if (projectNo !== openedProjectNo.value || generation !== homeGeneration.value || checkBoardSession()) return
+    if (!stillOpen()) return
     // The POST confirms the new step. Only a subsequent GET can grant handler or resend rights.
     const { currentStepKey, stepIndex, stepCount } = result
     handoff.value = {
@@ -2673,7 +2680,7 @@ async function notifyNext(): Promise<void> {
       )
     }
     void refreshHandoff()
-  }, 'write')
+  }, 'write', stillOpen)
 }
 
 async function exportMaterials(): Promise<void> {
@@ -3265,6 +3272,9 @@ const fieldsBusy = ref(false)
 const fieldsNotice = ref<StockPrepProjectFieldsSaveOutcome | null>(null)
 const fieldsConflict = computed(() => fieldsNotice.value?.kind === 'refused'
   && fieldsNotice.value.status === 409 && fieldsNotice.value.code === 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+const fieldsReloadRequired = computed(() => fieldsNotice.value?.kind === 'refused'
+  && (fieldsNotice.value.code === 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED'
+    || fieldsNotice.value.code === 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED'))
 const conflictingFields = ref<StockPrepProjectFieldKey[]>([])
 let projectFieldsGeneration = 0
 
@@ -3274,7 +3284,7 @@ function fieldsPlain(id: string): StockPrepPlainEntry {
 
 function setProjectFields(state: StockPrepProjectFieldsState | null): void {
   conflictingFields.value = []
-  if (fieldsConflict.value) fieldsNotice.value = null
+  if (fieldsConflict.value || fieldsReloadRequired.value) fieldsNotice.value = null
   projectFields.value = state
   fieldsDraft.value = stockPrepProjectFieldsDraft(state?.fields ?? null)
 }
@@ -3321,7 +3331,7 @@ const canSaveProjectFields = computed<boolean>(() => {
     && state && state.status === 'active' && state.may.update && holdsWorkbenchCapability('projectFields.update'))
 })
 
-const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value && !fieldsConflict.value)
+const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value && !fieldsConflict.value && !fieldsReloadRequired.value)
 
 const fieldsChanged = computed<boolean>(() =>
   Object.keys(stockPrepProjectFieldsChangedPatch(projectFields.value?.fields ?? null, fieldsDraft.value)).length > 0)
@@ -3336,6 +3346,13 @@ async function readProjectFieldsConflict(): Promise<void> {
   try {
     const latest = await projectTargetClient().getProjectFields?.(projectNo)
     if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo || checkBoardSession() || !latest?.fields) return
+    if (!latest.registrationVersion || latest.registrationVersion !== state.registrationVersion) {
+      fieldsNotice.value = {
+        kind: 'refused', status: 409, field: null,
+        code: latest.registrationVersion ? 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED' : 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED',
+      }
+      return
+    }
     const edits = stockPrepProjectFieldsChangedPatch(state.fields, fieldsDraft.value)
     const merged = stockPrepProjectFieldsDraft(latest.fields)
     const conflicts: StockPrepProjectFieldKey[] = []
@@ -3369,12 +3386,12 @@ async function saveProjectFields(): Promise<void> {
   fieldsBusy.value = true
   fieldsNotice.value = null
   try {
-    const outcome = await saveStockPreparationProjectFields(projectTargetClient(), projectNo, state.fields, fieldsDraft.value)
+    const outcome = await saveStockPreparationProjectFields(projectTargetClient(), projectNo, state, fieldsDraft.value)
     if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo || checkBoardSession()) return
     fieldsNotice.value = outcome
     if (outcome.kind === 'saved') {
       projectFieldsGeneration += 1
-      setProjectFields({ status: outcome.saved.status, fields: outcome.saved.fields, updatedAt: outcome.saved.updatedAt, may: state.may })
+      setProjectFields({ ...state, status: outcome.saved.status, fields: outcome.saved.fields, updatedAt: outcome.saved.updatedAt })
     } else if (outcome.kind === 'refused' && outcome.code === 'STOCK_PREPARATION_PROJECT_ARCHIVED') {
       // A colleague archived it meanwhile: re-read the sheet's state; the form follows it.
       void loadProjectTarget(projectNo)

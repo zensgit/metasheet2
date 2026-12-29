@@ -1561,11 +1561,11 @@ describeDb('S5b members port (real host wiring, real DB)', () => {
 
   it('RD-04 a role with an out-of-scope member cannot be changed by the delegated admin; with every member in scope it can', async () => {
     const roleId = createdRoleIds[0]
-    const error = await refusal(port.updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read'] }))
+    const error = await refusal(port.updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read', 'stock-prep:operate'], permissionCodes: ['stock-prep:read'] }))
     expect([error.status, error.code]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE'])
     expect(await roleCodes(roleId)).toEqual(['stock-prep:operate', 'stock-prep:read'])
     await pool.query('DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2', [OUT_SCOPE, roleId])
-    await port.updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:pull'] })
+    await port.updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read', 'stock-prep:operate'], permissionCodes: ['stock-prep:read', 'stock-prep:pull'] })
     expect(await roleCodes(roleId)).toEqual(['stock-prep:pull', 'stock-prep:read'])
     const audit = await auditRows(roleId)
     expect(audit.map((row) => row.action)).toEqual(['create', 'update'])
@@ -1993,7 +1993,7 @@ describeDb('S5b members port — fix round 1 guards (real host wiring, real DB)'
       expect(view.customRoles.find((role: any) => role.id === LOCKED), actorId).toMatchObject({ locked: true, foreignCodeCount: 1, otherCodeCount: 1, editable: false, appointable: false })
       const writes = [
         () => port().updateCustomRole({ actorId, roleId: LOCKED, name: 'S5bf 改名' }),
-        () => port().updateCustomRole({ actorId, roleId: LOCKED, permissionCodes: ['stock-prep:read'] }),
+        () => port().updateCustomRole({ actorId, roleId: LOCKED, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read'] }),
       ]
       for (const run of writes) {
         const error = await refusal(run())
@@ -2063,7 +2063,7 @@ describeDb('S5b members port — fix round 1 guards (real host wiring, real DB)'
         await pool.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [OUT_SCOPE, roleId])
       },
     })
-    const error = await refusal(racedBefore.updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
+    const error = await refusal(racedBefore.updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
     expect(fired).toBe(true)
     expect([error.status, error.code]).toEqual([403, 'STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE'])
     expect(await roleCodes(roleId)).toEqual(['stock-prep:read'])
@@ -2084,7 +2084,7 @@ describeDb('S5b members port — fix round 1 guards (real host wiring, real DB)'
         observed = await waitSettled(appointment, 400)
       },
     })
-    await expect(racedDuring.updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
+    await expect(racedDuring.updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
     expect(observed, 'the appointment waited for the locked transaction').toBe('pending')
     expect(await appointment!.promise).toBe('ok')
     expect(await roleCodes(roleId)).toEqual(['stock-prep:operate', 'stock-prep:read'])
@@ -2104,7 +2104,7 @@ describeDb('S5b members port — fix round 1 guards (real host wiring, real DB)'
           await pool.query(revokeSql, [DELEGATED, false])
         },
       })
-      const error = await refusal(racedBefore.updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read'] }))
+      const error = await refusal(racedBefore.updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read', 'stock-prep:operate'], permissionCodes: ['stock-prep:read'] }))
       expect(fired).toBe(true)
       expect([error.status, error.code]).toEqual([403, 'STOCK_PREP_MEMBERS_FORBIDDEN'])
       expect(await roleCodes(roleId)).toEqual(['stock-prep:operate', 'stock-prep:read'])
@@ -2122,7 +2122,7 @@ describeDb('S5b members port — fix round 1 guards (real host wiring, real DB)'
           observed = await waitSettled(revoke, 400)
         },
       })
-      await expect(racedDuring.updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read'] })).resolves.toMatchObject({ removed: ['stock-prep:operate'] })
+      await expect(racedDuring.updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read', 'stock-prep:operate'], permissionCodes: ['stock-prep:read'] })).resolves.toMatchObject({ removed: ['stock-prep:operate'] })
       expect(observed, 'the revoke waited for the locked transaction').toBe('pending')
       expect(await revoke!.promise).toBe('ok')
     } finally {
@@ -2417,7 +2417,7 @@ describeDb('S5b members port — role-row lock redesign (real host wiring, real 
         observed = await waitSettled(appointment, 400)
       },
     })
-    await expect(patched.updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
+    await expect(patched.updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })).resolves.toMatchObject({ added: ['stock-prep:operate'] })
     expect(observed, 'the appointment waited on the role row').toBe('pending')
     expect(await appointment!.promise).toBe('ok')
     expect(reviewed, 'the appointment reviewed the codes the PATCH committed').toEqual(['stock-prep:operate', 'stock-prep:read'])
@@ -2441,7 +2441,7 @@ describeDb('S5b members port — role-row lock redesign (real host wiring, real 
         : delegatedMembershipChange('unassign', DELEGATED, roleId, { afterRoleLock: async () => { routeHoldsRow = true; await routeMayContinue } })
       while (!routeHoldsRow) await sleep(10)
       const started = Date.now()
-      const patch = outcome(port().updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
+      const patch = outcome(port().updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
       await sleep(400) // the PATCH is now waiting for the role row the route holds
       releaseRoute()
       const [routeResult, patchResult] = await Promise.all([route.promise, patch])
@@ -2561,7 +2561,7 @@ describeDb('S5b members port — role-row lock redesign (real host wiring, real 
     // Updates.
     const p1 = ping()
     const t1 = Date.now()
-    const updates = await Promise.all(roleIds.map((roleId) => outcome(port().updateCustomRole({ actorId: ADMIN, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))))
+    const updates = await Promise.all(roleIds.map((roleId) => outcome(port().updateCustomRole({ actorId: ADMIN, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))))
     const updateWall = Date.now() - t1
     const worstDuringUpdates = await p1.stop()
     // Sheet grants, each G1 on the APP pool (the host binding's shape).
@@ -2586,7 +2586,7 @@ describeDb('S5b members port — role-row lock redesign (real host wiring, real 
       // routes/roles.ts: the role row FOR UPDATE first, then role_permissions.
       await editor.query('SELECT id FROM roles WHERE id = $1 FOR UPDATE', [roleId])
       await editor.query("INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, 'multitable:write')", [roleId])
-      patch = outcome(port().updateCustomRole({ actorId: ADMIN, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
+      patch = outcome(port().updateCustomRole({ actorId: ADMIN, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }))
       await sleep(400)
       await editor.query('COMMIT')
     } catch (error) {
@@ -2737,10 +2737,10 @@ describeDb('S5b members port — role-row lock redesign (real host wiring, real 
     try {
       const writes: Array<[string, () => Promise<unknown>]> = [
         ['create (delegated)', () => counted().createCustomRole({ actorId: DELEGATED, name: 'S5bl 计数', permissionCodes: ['stock-prep:read'] }).then((created) => { createdRoleIds.push((created as { roleId: string }).roleId); return created })],
-        ['update (delegated)', () => counted().updateCustomRole({ actorId: DELEGATED, roleId, permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })],
+        ['update (delegated)', () => counted().updateCustomRole({ actorId: DELEGATED, roleId, expectedPermissionCodes: ['stock-prep:read'], permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })],
         ['rename (delegated)', () => counted().updateCustomRole({ actorId: DELEGATED, roleId, name: 'S5bl 己改' })],
         ['grant (delegated)', () => counted().grantCustomRoleProjectSheets({ actorId: DELEGATED, roleId, resolveTargets: async () => [{ sheetId: SHEET, grant: g1(roleId, SHEET) }] })],
-        ['update (platform admin)', () => counted().updateCustomRole({ actorId: ADMIN, roleId, permissionCodes: ['stock-prep:read'] })],
+        ['update (platform admin)', () => counted().updateCustomRole({ actorId: ADMIN, roleId, expectedPermissionCodes: ['stock-prep:read', 'stock-prep:operate'], permissionCodes: ['stock-prep:read'] })],
       ]
       for (const [name, run] of writes) {
         seen.query = 0
@@ -2783,8 +2783,8 @@ describeDb('S5b members port — role-row lock redesign (real host wiring, real 
       })
       const started = Date.now()
       const [onX, onZ] = await Promise.all([
-        outcome(barriered().updateCustomRole({ actorId: ADMIN, roleId: roleX, permissionCodes: ['stock-prep:read'] })),
-        outcome(barriered().updateCustomRole({ actorId: ADMIN_2, roleId: roleZ, permissionCodes: ['stock-prep:read'] })),
+        outcome(barriered().updateCustomRole({ actorId: ADMIN, roleId: roleX, expectedPermissionCodes: ['stock-prep:read', 'stock-prep:operate'], permissionCodes: ['stock-prep:read'] })),
+        outcome(barriered().updateCustomRole({ actorId: ADMIN_2, roleId: roleZ, expectedPermissionCodes: ['stock-prep:read', 'stock-prep:operate'], permissionCodes: ['stock-prep:read'] })),
       ])
       const ms = Date.now() - started
       console.log(`[S5bl LR-08] cross-role PATCHes: X → ${onX}, Z → ${onZ} in ${ms} ms; transactions opened ${transactions} (2 + one re-run)`)

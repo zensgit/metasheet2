@@ -317,10 +317,11 @@ async function main() {
       const created = await call(h.routes, 'POST', CREATE_PATH, { user, body: { name: '采购只读', permissionCodes: [STOCK_PREP_READ] } })
       assert.equal(created.statusCode, 201, `MR-03: ${user.id} creates (201)`)
       assert.deepEqual(h.port.calls[1], ['createCustomRole', { actorId: user.id, name: '采购只读', permissionCodes: [STOCK_PREP_READ] }])
-      const updated = await call(h.routes, 'PATCH', UPDATE_PATH, { user, params: { roleId: ROLE }, body: { permissionCodes: [STOCK_PREP_READ, STOCK_PREP_OPERATE] } })
+      const update = { permissionCodes: [STOCK_PREP_READ, STOCK_PREP_OPERATE], expectedPermissionCodes: [STOCK_PREP_READ] }
+      const updated = await call(h.routes, 'PATCH', UPDATE_PATH, { user, params: { roleId: ROLE }, body: update })
       assert.equal(updated.statusCode, 200)
       // Only the keys the request carried are forwarded — an absent name is not "rename to undefined".
-      assert.deepEqual(h.port.calls[2], ['updateCustomRole', { actorId: user.id, roleId: ROLE, permissionCodes: [STOCK_PREP_READ, STOCK_PREP_OPERATE] }])
+      assert.deepEqual(h.port.calls[2], ['updateCustomRole', { actorId: user.id, roleId: ROLE, ...update }])
       const granted = await call(h.routes, 'POST', TARGETS_PATH, { user, params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })
       assert.equal(granted.statusCode, 200, `MR-03: ${user.id} adds a project sheet, got ${JSON.stringify(granted.body)}`)
       assert.deepEqual(h.port.calls[3], ['grantCustomRoleProjectSheets', { actorId: user.id, roleId: ROLE }])
@@ -328,11 +329,22 @@ async function main() {
       const checked = await call(h.routes, 'PATCH', UPDATE_PATH, { user, params: { roleId: ROLE }, body: patch })
       assert.equal(checked.statusCode, 200)
       assert.deepEqual(h.port.calls.at(-1), ['updateCustomRole', { actorId: user.id, roleId: ROLE, ...patch }])
+      const renamed = await call(h.routes, 'PATCH', UPDATE_PATH, { user, params: { roleId: ROLE }, body: { name: '改名' } })
+      assert.equal(renamed.statusCode, 200)
+      assert.deepEqual(h.port.calls.at(-1), ['updateCustomRole', { actorId: user.id, roleId: ROLE, name: '改名' }])
     }
   })
 
   // MR-04 CLOSED BODIES ────────────────────────────────────────────────────────────────────────────
   await withEnv(ON, async () => {
+    for (const body of [{ permissionCodes: [] }, { name: '改名', permissionCodes: [STOCK_PREP_READ], expectedPermissionCodes: null }]) {
+      const h = mount()
+      const res = await call(h.routes, 'PATCH', UPDATE_PATH, { user: PLATFORM_ADMIN, params: { roleId: ROLE }, body })
+      assert.equal(res.statusCode, 400)
+      assert.equal(errorCode(res), 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID')
+      assert.match(res.body.error.message, /refresh/i)
+      assert.equal(h.ioCount(), 0)
+    }
     const bad = [
       ['GET', READ_PATH, { query: { tenantId: TENANT } }],
       ['POST', CREATE_PATH, { body: { name: 'x', permissionCodes: [], id: 'stock-prep_admin' } }],

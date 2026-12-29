@@ -273,9 +273,16 @@ describe('material version under the handoff row lock', () => {
     })
   })
 
-  it('requires review on unexplained drift and accepts current and legacy result-only requests', async () => {
+  it.each(['save', 'correct', 'skip'] as const)('asks for a refresh before %s without a material version', async action => {
+    const response = await submit({ action, drift: 'quantity' })
+    expect(response).toMatchObject({ status: 400, body: { ok: false, error: {
+      code: 'VALIDATION_ERROR', message: expect.stringContaining('刷新'),
+    } } })
+    expect(ports.query.mock.calls.some(([sql]) => /^(UPDATE|INSERT INTO) stock_prep_row_handoff/.test(sql.trim()))).toBe(false)
+  })
+
+  it('requires review on unexplained drift and accepts the reviewed version', async () => {
     expect((await submit({ action: 'save', recordVersion: 7, drift: 'unknown' })).status).toBe(409)
     expect((await submit({ action: 'save', recordVersion: 8, drift: 'quantity' })).status).toBe(200)
-    expect((await submit({ action: 'save', drift: 'quantity' })).status).toBe(200)
   })
 })

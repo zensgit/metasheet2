@@ -167,6 +167,8 @@ describe('material handoff progress and actions', () => {
       status: 409, code: 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', message: 'private-error',
     })
     client.getRecord.mockRejectedValueOnce(new Error('private-error')).mockResolvedValueOnce({
+      sheet: { id: 'sheet' }, record: { id: 'A', version: 8, data: {} }, fields: [],
+    }).mockResolvedValueOnce({
       sheet: { id: 'sheet' }, record: { id: 'A', version: 8, data: { qty: 20, hidden: 'private-value' } },
       fields: [{ id: 'qty', name: '总用量', type: 'number' }, { id: 'hidden', name: '隐藏列', type: 'string' }],
       fieldPermissions: { hidden: { visible: false } },
@@ -186,6 +188,10 @@ describe('material handoff progress and actions', () => {
     expect(button('完成本步交接')).toBeUndefined()
     button('重新读取物料')!.click()
     await flush()
+    expect(root.querySelector('form input[type=checkbox]')).toBeNull()
+    expect(button('确认保存办理结果')!.disabled).toBe(true)
+    button('重新读取物料')!.click()
+    await flush()
     expect(client.getRecord).toHaveBeenLastCalledWith('A', { sheetId: 'sheet' })
     expect(root.querySelector('form')?.textContent).toMatch(/总用量\s*20/)
     expect(root.textContent).not.toContain('private-')
@@ -202,6 +208,17 @@ describe('material handoff progress and actions', () => {
     expect(after[3]).toMatchObject({ action: 'save', expectedVersion: 3, recordVersion: 8, result: '已核对 20 件' })
     expect(after[3].operationId).not.toBe(before[3].operationId)
     expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks for a refresh when the material version is unavailable', async () => {
+    const { client } = await render(batch([row('A', { canHandle: true, recordVersion: null })]))
+    button('本步无需填写')!.click()
+    await nextTick()
+    expect(root.querySelector('form [role="alert"]')?.textContent).toContain('刷新')
+    expect(button('确认本步无需填写')!.disabled).toBe(true)
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(client.updateStockPrepHandoffRow).not.toHaveBeenCalled()
   })
 
   it('also binds a skip to the material that was opened', async () => {

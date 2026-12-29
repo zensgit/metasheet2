@@ -252,7 +252,11 @@ describe('single choice in light fill and sequential handoffs', () => {
       operationId: '23456789-1234-4000-8000-123456789012', action: 'save', expectedVersion: 1,
       recordVersion: 5, data: { [fieldId]: value },
     })
-    return { ctx, config, guard, request, detail, save, patchRecords }
+    const correct = (recordVersion: number) => call('POST', path + '/rows/second', {
+      operationId: '34567891-1234-4000-8000-123456789012', action: 'correct', expectedVersion: 1,
+      targetStepKey: 'process', reason: '复核', recordVersion, data: { [id]: 'waiting' },
+    })
+    return { ctx, config, guard, request, detail, save, correct, patchRecords }
   }
 
   it('offers the same configured choice for fill, handling and correction without promoting retired values', async () => {
@@ -269,6 +273,15 @@ describe('single choice in light fill and sequential handoffs', () => {
     const { save, patchRecords } = selection()
     expect((await save(value)).status).toBe(200)
     expect(patchRecords.mock.calls[0][0].changesByRecord.get('first')).toEqual([{ fieldId: id, value, expectedVersion: 5 }])
+  })
+
+  it('corrects the selected value only on the reviewed material version', async () => {
+    const { correct, patchRecords } = selection()
+    expect(await correct(3)).toMatchObject({ status: 409, body: { error: { code: 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED' } } })
+    expect((await correct(4)).status).toBe(200)
+    expect(patchRecords.mock.calls[1][0].changesByRecord.get('second')).toEqual([
+      { fieldId: id, value: 'waiting', expectedVersion: 4 },
+    ])
   })
 
   it('refuses a submitted retired option without echoing it', async () => {

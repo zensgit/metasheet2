@@ -82,7 +82,7 @@ export interface HandoffUpdate {
   result?: string
   reason?: string
   targetStepKey?: string
-  /** Material snapshot reviewed for save, correction or skip. Older result-only clients omit it. */
+  /** Required for save, correct and skip. */
   recordVersion?: number
   data?: Record<string, HandoffField['value']>
 }

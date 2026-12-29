@@ -337,6 +337,8 @@ function rowToProjectFields(row) {
   if (!row) return null
   return {
     projectNo: row.project_no,
+    // A re-created project can have the same sheet and empty fields. Bind the edit to this registration.
+    registrationVersion: crypto.createHash('sha256').update('project-fields:').update(row.id).digest('hex'),
     status: row.status,
     sheetId: row.sheet_id,
     responsibleLabel: typeof row.responsible_label === 'string' && row.responsible_label ? row.responsible_label : null,
@@ -399,15 +401,15 @@ function normalizeProjectFieldValues(input) {
   return { set, changed }
 }
 
-function normalizeProjectFieldsPatch(input = {}, expected) {
+function normalizeProjectFieldsPatch(input = {}, expected, expectedRegistrationVersion) {
   const patch = normalizeProjectFieldValues(input)
-  // Older pages send no originals and keep their partial-write semantics. Once supplied,
-  // originals must cover exactly the edited keys, including explicit nulls on first edit.
-  if (expected === undefined) return patch
+  if (expected === undefined || typeof expectedRegistrationVersion !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRegistrationVersion)) {
+    throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', '请刷新页面，核对项目信息后再保存。 Refresh the page and check the project details before saving.')
+  }
   if (!expected || typeof expected !== 'object' || Array.isArray(expected)
     || Object.keys(expected).length !== patch.changed.length
     || patch.changed.some((key) => !Object.hasOwn(expected, key) || expected[key] === undefined)) {
-    throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, 'expected values must match the edited fields', { field: 'body' })
+    throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, '请刷新页面，核对原值后再保存。 Refresh the page and check the original values before saving.', { field: 'body' })
   }
   return { ...patch, expected: normalizeProjectFieldValues(expected).set }
 }
@@ -920,7 +922,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   async function updateProjectFields(input = {}) {
     const { tenantId, projectNo } = scope(input)
     const actorId = optionalString(input.actorId)
-    const { set, changed, expected } = normalizeProjectFieldsPatch(input.fields, input.expected)
+    const { expectedRegistrationVersion } = input
+    const { set, changed, expected } = normalizeProjectFieldsPatch(input.fields, input.expected, expectedRegistrationVersion)
     const at = now()
     return db.transaction(async (trx) => {
       if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function' || typeof trx.updateRow !== 'function') {
@@ -935,17 +938,18 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       if (current.status !== 'active') {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ARCHIVED_CODE, 'this project\'s stock-preparation sheet is archived; restore it before changing its project-level fields', { field: 'projectNo' })
       }
-      if (expected) {
-        // Compare the same representation as GET (including nullable DATE) under the row lock.
-        const fields = rowToProjectFields(current)
-        if (changed.some((key) => fields[key] !== expected[PROJECT_FIELD_COLUMNS[key]])) {
-          throw new StockPreparationProjectTargetStoreError(409, PROJECT_FIELDS_CONFLICT_CODE, 'project fields changed since they were read')
-        }
+      // Compare the same representation as GET (including nullable DATE) under the row lock.
+      const fields = rowToProjectFields(current)
+      if (fields.registrationVersion !== expectedRegistrationVersion) {
+        throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', '项目已重新建立，请刷新页面。 The project was recreated. Refresh the page.')
+      }
+      if (changed.some((key) => fields[key] !== expected[PROJECT_FIELD_COLUMNS[key]])) {
+        throw new StockPreparationProjectTargetStoreError(409, PROJECT_FIELDS_CONFLICT_CODE, 'project fields changed since they were read')
       }
       const updated = firstRow(await trx.updateRow(
         PROJECT_TARGET_TABLE,
         { ...set, project_fields_updated_by: actorId, project_fields_updated_at: at, updated_at: at },
-        { ...key, status: 'active' },
+        { ...key, id: current.id, status: 'active' },
       ))
       if (!updated) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ARCHIVED_CODE, 'this project\'s stock-preparation sheet is archived; restore it before changing its project-level fields', { field: 'projectNo' })

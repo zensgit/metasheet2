@@ -2737,6 +2737,16 @@ paths:
               type: object
               additionalProperties: false
               required: [operationId, expectedVersion, action]
+              oneOf:
+                - type: object
+                  required: [action, recordVersion]
+                  properties:
+                    action: { type: string, enum: [save, skip, correct] }
+                    recordVersion: { type: integer, minimum: 0 }
+                - type: object
+                  required: [action]
+                  properties:
+                    action: { type: string, enum: [withdraw, void] }
               properties:
                 operationId: { type: string, format: uuid }
                 expectedVersion: { type: integer, minimum: 1 }

@@ -462,6 +462,47 @@ const fullAnswer = (res) => JSON.stringify({
   sent: res.sentBuffer === undefined ? null : Buffer.from(res.sentBuffer).toString('base64'),
 })
 
+test('a deletion cannot fall between reading an export and recording its time', async () => {
+  const events = []
+  let deleting = true
+  const h = mount({
+    writerActivity: {
+      withConnection: fn => fn({
+        async query(sql, [, key]) {
+          assert.deepEqual(JSON.parse(key), [TENANT, PROJECT])
+          if (sql.includes('pg_try_advisory_lock_shared')) {
+            events.push('lock')
+            return [{ locked: !deleting }]
+          }
+          events.push('release')
+          return [{ released: true }]
+        },
+      }),
+    },
+    serviceExtras: {
+      stockPreparationXlsxExport: { async buildWorkbookBuffer() { events.push('build'); return Buffer.from('xlsx-synthetic') } },
+    },
+  })
+  try {
+    const { sheetId, objectId } = h.seedRegistryRow(PROJECT)
+    const fid = key => h.provisioning.getFieldId(h.staging, objectId, key)
+    await h.records.createRecord({ sheetId, data: { [fid('projectNo')]: PROJECT, [fid('active')]: true, [fid('idempotencyKey')]: 'line' } })
+    const exportFile = () => projectSheet.call(h.routes, 'GET', EXPORT_PATH, { user: FLOOR, query: { projectNo: PROJECT } })
+    const append = h.services.stockPreparationAuditStore.append
+    h.services.stockPreparationAuditStore.append = entry => {
+      events.push(entry.mode)
+      return append(entry)
+    }
+    const busy = await exportFile()
+    assert.equal(busy.statusCode, 409)
+    assert.equal(busy.body.error.code, 'STOCK_PREPARATION_PROJECT_DELETE_BUSY')
+    assert.deepEqual(events, ['lock'])
+    deleting = false
+    assert.equal((await exportFile()).statusCode, 200)
+    assert.deepEqual(events, ['lock', 'lock', 'build', 'export', 'release'])
+  } finally { h.restore() }
+})
+
 test('a rebuilt sheet starts without prior exports or lost hops, then keeps its own history across archive and restore', async () => {
   const db = projectSheet.makeMemoryDb()
   const h = mount({

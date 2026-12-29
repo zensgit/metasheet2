@@ -66,6 +66,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       operationId: randomUUID(),
       action,
       expectedVersion,
+      ...(action === 'withdraw' || action === 'void' ? {} : { recordVersion: 1 }),
       ...extra,
     })
   beforeAll(async () => {
@@ -755,6 +756,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     expect(
       (
         await mutate(batch.id, ids[0], c, row(forC, ids[0]).version, 'correct', {
+          recordVersion: row(forC, ids[0]).recordVersion,
           reason: '未办理',
           result: '越步',
         })
@@ -815,6 +817,18 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     const plm = records[8],
       untouched = records[9]
     const h = (await post(path, a, { operationId: randomUUID(), recordIds: [plm] })).body.data
+    const opened = row(h, plm)
+    const legacy = await post(path + '/' + h.id + '/rows/' + plm, b, {
+      operationId: randomUUID(), action: 'save', expectedVersion: opened.version, result: '已核对',
+    }).expect(400)
+    expect(legacy.body.error.message).toContain('刷新')
+    await q('UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],$3::jsonb),version=version+1 WHERE id=$1',
+      [plm, fields.plm, JSON.stringify('updated')])
+    const stale = await mutate(h.id, plm, b, opened.version, 'save', {
+      recordVersion: opened.recordVersion, result: '已核对',
+    }).expect(409)
+    expect(stale.body.error.code).toBe('STOCK_PREP_HANDOFF_MATERIAL_CHANGED')
+    expect((await q('SELECT outcomes FROM stock_prep_row_handoff_items WHERE batch_id=$1', [h.id])).rows[0].outcomes).toEqual({})
     await q("UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],'false') WHERE id=$1", [
       plm,
       fields.active,
@@ -822,7 +836,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     const open = (await get(path + '/' + h.id, b)).body.data
     expect(open.rows).toHaveLength(1)
     expect(row(open, plm)).toMatchObject({ recordId: plm, missing: true, canHandle: false })
-    expect((await mutate(h.id, plm, b, 1, 'skip')).status).toBe(409)
+    expect((await mutate(h.id, plm, b, 1, 'skip', { recordVersion: row(open, plm).recordVersion })).status).toBe(409)
     await q(
       `INSERT INTO multitable_record_approval_submissions (id,sheet_id,record_id,template_id,status,submitted_by,record_version_at_submit)
       VALUES($1,$2,$3,'template','pending',$4,1)`,

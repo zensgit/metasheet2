@@ -28,7 +28,7 @@ import {
 } from '../rbac/role-assignment'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 // The reserved display-name table lives with the S8 check it also feeds (one source, #6348 fix round 1).
-import { reservedRoleDisplayNameOwner } from '../services/stock-preparation-members'
+import { reservedRoleDisplayNameOwner, STOCK_PREP_CUSTOM_ROLE_ID_PATTERN } from '../services/stock-preparation-members'
 import { parsePagination } from '../util/response'
 import { Logger } from '../core/logger'
 
@@ -333,11 +333,13 @@ function readExpectedUpdatedAt(body: unknown): number | null {
  * it confines itself to `${pluginId}:${appId}:${roleSlug}` ids (:78) that this editor never
  * edits. The FEATURE is unchanged — only the example was wrong.
  *
- * Optional, like the timestamp: absent means the previous last-writer-wins behaviour.
+ * Required when editing a stock-prep custom role's permissions.
  */
-function readExpectedPermissionSet(body: unknown): string[] | null {
-  if (!body || typeof body !== 'object') return null
-  const raw = (body as { expectedPermissions?: unknown }).expectedPermissions
+function readExpectedPermissionSet(body: unknown, required: boolean): string[] | null {
+  const raw = (body as { expectedPermissions?: unknown } | null)?.expectedPermissions
+  if (required && (!Array.isArray(raw) || raw.some((code) => typeof code !== 'string' || !code.trim()))) {
+    throw new RolePermissionRequestError(409, 'ROLE_MODIFIED', 'Refresh permissions and try again.', { retryable: true })
+  }
   if (raw === undefined || raw === null) return null
   if (!Array.isArray(raw)) {
     throw new RolePermissionRequestError(
@@ -715,7 +717,10 @@ export function rolesRouter(): Router {
       // `name` is not necessarily the stored one, so echoing it back would be a guess.
       return res.json({ ok: true, data: stored ?? { id } })
     }
-    roles.set(id, { id, name, permissions: perms })
+    const existing = STOCK_PREP_CUSTOM_ROLE_ID_PATTERN.test(id) ? roles.get(id) : undefined
+    roles.set(id, existing
+      ? { ...existing, permissions: [...new Set([...existing.permissions, ...perms])].sort() }
+      : { id, name, permissions: perms })
     await auditLog({ actorId, actorType: 'user', action: 'create', resourceType: 'role', resourceId: id, meta: { name, permissions: perms } })
     return res.json({ ok: true, data: roles.get(id) })
   })
@@ -741,6 +746,7 @@ export function rolesRouter(): Router {
    */
   r.put('/api/roles/:id', rbacGuard('roles', 'write'), async (req: Request, res: Response) => {
     const id = req.params.id
+    const stockPrepRole = STOCK_PREP_CUSTOM_ROLE_ID_PATTERN.test(id)
     const actorId = req.user?.id?.toString()
     let desired: string[] | null
     let expectedUpdatedAt: number | null
@@ -748,7 +754,7 @@ export function rolesRouter(): Router {
     try {
       desired = readDesiredPermissionSet(req.body)
       expectedUpdatedAt = readExpectedUpdatedAt(req.body)
-      expectedPermissions = readExpectedPermissionSet(req.body)
+      expectedPermissions = readExpectedPermissionSet(req.body, stockPrepRole && desired !== null)
     } catch (error) {
       if (error instanceof RolePermissionRequestError) {
         await recordRoleWriteRefusal({ action: 'update', actorId, roleId: id, error })
@@ -900,6 +906,11 @@ export function rolesRouter(): Router {
     }
     const beforeMemory = roles.get(id)
     if (!beforeMemory) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Role not found' } })
+    if (stockPrepRole && desired && expectedPermissions && !sameCodeSet(expectedPermissions, beforeMemory.permissions)) {
+      const error = new RolePermissionRequestError(409, 'ROLE_MODIFIED', 'Refresh permissions and try again.', { retryable: true })
+      await recordRoleWriteRefusal({ action: 'update', actorId, roleId: id, error })
+      return sendRolePermissionRequestError(res, error)
+    }
     const memoryName = req.body?.name ?? beforeMemory.name
     // The same absent-vs-present contract as the DB branch. The catalog probe and the
     // authority gate are DB-backed and have no counterpart here: this branch only runs

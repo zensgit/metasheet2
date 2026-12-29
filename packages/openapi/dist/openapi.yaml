@@ -6554,6 +6554,11 @@ components:
             - number
             - boolean
             - date
+            - select
+        options:
+          type: array
+          items:
+            type: string
         value:
           oneOf:
             - type: string
@@ -45771,6 +45776,30 @@ paths:
                 - operationId
                 - expectedVersion
                 - action
+              oneOf:
+                - type: object
+                  required:
+                    - action
+                    - recordVersion
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - save
+                        - skip
+                        - correct
+                    recordVersion:
+                      type: integer
+                      minimum: 0
+                - type: object
+                  required:
+                    - action
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - withdraw
+                        - void
               properties:
                 operationId:
                   type: string

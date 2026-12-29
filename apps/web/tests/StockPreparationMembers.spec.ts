@@ -218,14 +218,16 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
   it('SMW-CLIENT: the custom-role calls send exactly their closed bodies, no query', async () => {
     h.apiFetch.mockImplementation(async () => ok({ roleId: CUSTOM }, 201))
     await createStockPrepCustomRole('采购只读', ['stock-prep:read'])
-    await updateStockPrepCustomRole(CUSTOM, { permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })
+    await expect(updateStockPrepCustomRole(CUSTOM, { permissionCodes: [] }))
+      .rejects.toMatchObject({ status: 400, code: 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID' })
+    await updateStockPrepCustomRole(CUSTOM, { permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes: ['stock-prep:read'] })
     await updateStockPrepCustomRole(CUSTOM, { permissionCodes: ['stock-prep:read'], expectedPermissionCodes: [] })
     await updateStockPrepCustomRole(CUSTOM, { name: '改名' })
     await addStockPrepCustomRoleProjectTargets(CUSTOM, ['PRJ-SYN-A'])
     const calls = h.apiFetch.mock.calls.map(([url, init]) => [url, (init as RequestInit).method, JSON.parse(String((init as RequestInit).body))])
     expect(calls).toEqual([
       [`${MEMBERS_URL}/custom-roles`, 'POST', { name: '采购只读', permissionCodes: ['stock-prep:read'] }],
-      [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }],
+      [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes: ['stock-prep:read'] }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { permissionCodes: ['stock-prep:read'], expectedPermissionCodes: [] }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { name: '改名' }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}/project-targets`, 'POST', { projectNos: ['PRJ-SYN-A'] }],
@@ -670,7 +672,7 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       expect(root.querySelector('[data-testid="stock-prep-members-reload"]')).toBeNull()
     })
 
-    it('an empty baseline guards against newly added hidden grants, even before the first re-read', async () => {
+    it('refreshes an initially empty role after a conflict', async () => {
       const { root, server } = await open([], ['read', 'operate'])
       box(root, 'read').click()
       server.codes = ['pull']
@@ -685,7 +687,7 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       expect(server.codes).toEqual(['pull'])
     })
 
-    it('offers a fresh read when the editor lost authority to change the existing permissions', async () => {
+    it('offers a fresh read after a 403', async () => {
       const { root, server } = await open(['read', 'pull'])
       rename(root, '采购')
       box(root, 'pull').click()

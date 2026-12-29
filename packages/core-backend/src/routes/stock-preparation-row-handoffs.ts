@@ -106,7 +106,7 @@ const rowChange = complete
     result: z.string().trim().min(1).max(2000).optional(),
     targetStepKey: z.string().max(128).optional(),
     reason: z.string().trim().min(1).max(2000).optional(),
-    recordVersion: z.number().int().nonnegative().optional(),
+    recordVersion: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     data: z.record(z.union([z.string().max(32000), z.number().finite(), z.boolean(), z.null()])).optional(),
   })
   .strict()
@@ -114,7 +114,8 @@ const rowChange = complete
     const patch = Object.keys(b.data ?? {}).length
     const valid =
       (!b.targetStepKey || b.action === 'correct') &&
-      (!b.data || (patch > 0 && patch <= 100 && b.recordVersion !== undefined)) &&
+      (b.action === 'withdraw' || b.action === 'void' || b.recordVersion !== undefined) &&
+      (!b.data || (patch > 0 && patch <= 100)) &&
       (b.action === 'save' || b.action === 'correct' ? !!b.result || patch > 0 : !b.result && !b.data) &&
       ((b.action !== 'void' && b.action !== 'correct') || !!b.reason)
     if (!valid) ctx.addIssue({ code: 'custom', message: '请核对办理结果、原因及字段版本' })
@@ -750,7 +751,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       const schema = mode === 'create' ? create : mode === 'change' ? rowChange : mode === 'retry-flow' ? retryFlow : complete
       const parsed = schema.safeParse(req.body)
       if (!parsed.success)
-        throw new HandoffRefusal(400, 'VALIDATION_ERROR', '请核对交接操作、行版本和填写内容')
+        throw new HandoffRefusal(400, 'VALIDATION_ERROR', '请刷新后核对交接操作和填写内容')
       const body = parsed.data
       const op = operation(body.operationId, s.actor, mode, s.tenant, s.sheet, id, req.params.recordId, body)
       let batchId = id
@@ -864,11 +865,11 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           if (!selected) conflict('所选步骤尚未办理或不可更正')
           targetStep = selected
         }
-        // Legacy result-only clients have no record version. Field edits always
-        // require the exact version, including in the record writer below.
+        // Field edits require an exact match. A result alone can tolerate bookkeeping changes.
         if ((input.action === 'save' || input.action === 'correct' || input.action === 'skip')
-          && input.recordVersion !== undefined && input.recordVersion !== r.row.version
-          && (input.data || !(await sameHandoffMaterial(tx, authorized, r.row, input.recordVersion)))) {
+          && input.recordVersion !== r.row.version
+          && (input.recordVersion === undefined || input.data ||
+            !(await sameHandoffMaterial(tx, authorized, r.row, input.recordVersion)))) {
           throw new HandoffRefusal(409, 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', '物料已变化，请核对最新内容后再提交')
         }
         let prior: Record<string, unknown> | null = null

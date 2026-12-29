@@ -2,7 +2,8 @@
   <form @submit.prevent="submit">
     <fieldset :disabled="busy">
       <legend>{{ row.displayName || row.recordId }} · {{ actionNames[action] }}</legend>
-      <template v-if="review !== undefined">
+      <p v-if="needsRefresh" role="alert">{{ t('请刷新页面后重新核对物料。', 'Refresh the page and review the material again.') }}</p>
+      <template v-else-if="review !== undefined">
         <p role="alert">{{ t('物料已变化，本次未提交。草稿已保留，请核对最新内容后再提交。', 'The material changed. Your draft was kept. Review the latest details before submitting again.') }}</p>
         <template v-if="review">
           <dl>
@@ -68,6 +69,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; 'reload-material': []; submit: [update: Omit<HandoffUpdate, 'operationId'>] }>()
 const openedRecordVersion = props.row.recordVersion
+const needsMaterial = props.action === 'save' || props.action === 'correct' || props.action === 'skip'
+const needsRefresh = needsMaterial && (openedRecordVersion == null || !Number.isSafeInteger(openedRecordVersion) || openedRecordVersion < 0)
 const reviewed = ref(false)
 watch(() => props.review, () => { reviewed.value = false })
 const targetStep = ref(props.row.correctableSteps[props.row.correctableSteps.length - 1]?.stepKey ?? '')
@@ -78,7 +81,7 @@ const result = ref('')
 const reason = ref('')
 const changes = ref<Record<string, HandoffField['value']>>({})
 const needsReason = computed(() => props.action === 'void' || props.action === 'correct')
-const valid = computed(() => (!needsReason.value || Boolean(reason.value))
+const valid = computed(() => !needsRefresh && (!needsReason.value || Boolean(reason.value))
   && (props.review === undefined || (props.review !== null && reviewed.value))
   && ((props.action !== 'save' && props.action !== 'correct') || Boolean(result.value) || Object.keys(changes.value).length > 0))
 const t = (zh: string, en: string) => props.isZh ? zh : en
@@ -111,7 +114,7 @@ function submit() {
   if (props.action === 'correct') update.targetStepKey = targetStep.value
   if (result.value) update.result = result.value
   if (needsReason.value) update.reason = reason.value
-  if (props.action === 'save' || props.action === 'correct' || props.action === 'skip') {
+  if (needsMaterial) {
     const version = props.review?.version ?? openedRecordVersion
     if (version == null) return
     update.recordVersion = version

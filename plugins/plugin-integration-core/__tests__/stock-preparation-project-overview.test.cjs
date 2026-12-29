@@ -141,7 +141,7 @@ const { STOCK_PREP_ADMIN, STOCK_PREP_OPERATE, STOCK_PREP_PULL, STOCK_PREP_READ }
 const { PLM_STOCK_PREPARATION_ACTION_ID } = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 const { STOCK_PREPARATION_TODO_VIEW_LOGICAL_ID } = require(path.join(LIB, 'stock-preparation-target-provisioning.cjs'))
 const { PULL_TARGET_PAGE_LIMIT, PULL_TARGET_MAX_PAGES } = require(path.join(LIB, 'stock-preparation-pull-target-scan.cjs'))
-const { PROJECT_FIELD_KEYS, PROJECT_FIELD_TEXT_LIMITS } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
+const { PROJECT_FIELD_KEYS, PROJECT_FIELD_TEXT_LIMITS, __internals: { rowToProjectFields } } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
 
 const TENANT = 'tenant-s3-overview'
 const PROJECT = 'PRJ-S3-O1'
@@ -172,7 +172,12 @@ const DAY = '2026-12-24'
 
 const getFields = (h, user, projectNo = PROJECT) => projectSheet.call(h.routes, 'GET', FIELDS_PATH, { user, params: { projectNo }, query: { tenantId: TENANT } })
 // Fix round 1 (R9): the project-level columns are a PARTIAL update — PATCH.
-const patchFields = (h, user, body, projectNo = PROJECT) => projectSheet.call(h.routes, 'PATCH', FIELDS_PATH, { user, params: { projectNo }, body })
+const rawPatchFields = (h, user, body, projectNo = PROJECT) => projectSheet.call(h.routes, 'PATCH', FIELDS_PATH, { user, params: { projectNo }, body })
+function patchFields(h, user, body, projectNo = PROJECT) {
+  const snapshot = rowToProjectFields(registryRow(h, projectNo))
+  const expected = Object.fromEntries(PROJECT_FIELD_KEYS.filter(key => Object.hasOwn(body, key)).map(key => [key, snapshot?.[key] ?? null]))
+  return rawPatchFields(h, user, { expected, expectedRegistrationVersion: snapshot?.registrationVersion ?? '0'.repeat(64), ...body }, projectNo)
+}
 const refresh = (h, user = FLOOR) => projectSheet.call(h.routes, 'POST', REFRESH_PATH, { user, body: {} })
 const ensure = (h, user = PULLER) => projectSheet.call(h.routes, 'POST', ENSURE_PATH, { user, body: {} })
 const listTargets = (h, user = FLOOR) => projectSheet.call(h.routes, 'GET', LIST_PATH, { user, query: { tenantId: TENANT } })
@@ -538,7 +543,6 @@ test('O-06a a draft from before archive / restore cannot overwrite a new note in
     assert.equal(old.fields.note, null)
     assert.equal((await archive(h)).statusCode, 200)
     assert.equal((await restore(h)).statusCode, 200)
-    // An older client can still save. The new client must detect that write even on its first edit.
     assert.equal((await patchFields(h, PULLER, { note: NOTE })).statusCode, 200)
     const version = overviewRows(h)[0].version
     const audits = h.auditAppends.length
@@ -584,10 +588,21 @@ test('O-06b independent first edits merge, one conflicting field refuses the who
   } finally { h.restore() }
 })
 
-test('O-06c malformed or incomplete originals never fall back to a legacy write', async () => {
+test('O-06c project edits require the registration and the original of every edited field', async () => {
   const h = mount()
   try {
     h.seedRegistryRow(PROJECT)
+    const expectedRegistrationVersion = (await h.projectTargetStore.getProjectFields({ tenantId: TENANT, projectNo: PROJECT })).registrationVersion
+    for (const body of [{ note: NOTE }, { note: NOTE, expectedRegistrationVersion }, { note: NOTE, expected: { note: null } }]) {
+      const res = await rawPatchFields(h, FLOOR, body)
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+      assert.match(res.body.error.message, /刷新/)
+      assert.ok(!JSON.stringify(res.body).includes(NOTE))
+    }
+    await assert.rejects(h.projectTargetStore.updateProjectFields({
+      tenantId: TENANT, projectNo: PROJECT, fields: { note: NOTE }, expectedRegistrationVersion,
+    }), { code: 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED' })
     for (const expected of [null, [], {}, { note: 1 }, { note: null, [NOTE]: null }, { plannedFinishOn: null }]) {
       const res = await patchFields(h, FLOOR, { note: NOTE, expected })
       assert.equal(res.statusCode, 422)
@@ -605,6 +620,27 @@ test('O-06c malformed or incomplete originals never fall back to a legacy write'
     const archived = await patchFields(h, FLOOR, first, PROJECT_B)
     assert.equal(archived.statusCode, 409)
     assert.equal(archived.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+  } finally { h.restore() }
+})
+
+test('O-06d a replacement project starts with its own first edit even when the sheet and all three originals match', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    const old = (await getFields(h, FLOOR)).body.data
+    const edit = { note: NOTE, expected: { note: old.fields.note }, expectedRegistrationVersion: old.registrationVersion }
+    registryRow(h).id = 'synthetic-new-registration'
+    const stale = await rawPatchFields(h, FLOOR, edit)
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
+    assert.equal(h.auditAppends.length, 0)
+    assert.ok(!h.db.calls.some(call => call.startsWith('updateRow')))
+    const current = (await getFields(h, FLOOR)).body.data
+    assert.deepEqual(current.fields, old.fields)
+    assert.notEqual(current.registrationVersion, old.registrationVersion)
+    const fresh = await rawPatchFields(h, FLOOR, { ...edit, expectedRegistrationVersion: current.registrationVersion })
+    assert.equal(fresh.statusCode, 200)
+    assert.equal(fresh.body.data.fields.note, NOTE)
   } finally { h.restore() }
 })
 

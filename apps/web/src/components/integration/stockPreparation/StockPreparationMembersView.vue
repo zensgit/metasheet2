@@ -466,7 +466,6 @@ function hasUnsavedEdits(roleId: string): boolean {
 useWorkbenchDraft(() => !!draftName.value.trim() || draftCodes.value.length > 0
   || !!view.value?.customRoles.some(({ id }) => tableTicks[id]?.length || hasUnsavedEdits(id)))
 
-// The API replaces the whole permission list. Sending only the visible ticks would revoke hidden grants.
 function hasUneditableCodes(role: StockPrepMembersRole): boolean {
   return role.permissionCodes.some(code => !editableCodes.value.includes(code))
 }
