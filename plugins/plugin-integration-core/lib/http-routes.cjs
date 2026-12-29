@@ -16664,7 +16664,6 @@ function requireStockPreparationAudit() {
         tenantPrincipalDirectory,
       })
       const tenantId = scope.tenantId
-<<<<<<< HEAD
       // The audit timestamp belongs to the project whose rows went into the workbook.
       const gate = await withExportActivity(tenantId, projectNo, async () => {
         // READ THE TABLE APPLY WRITES. Resolved through the SAME seam every other stock-prep route
@@ -16702,116 +16701,13 @@ function requireStockPreparationAudit() {
         // is refused 409 with ZERO records IO, no audit row and no workbook. The staging project is
         // derived from the RESOLVED scope and nothing in the request; one registry read, no records.
         await assertPrepLineExportTargetBelongsToTenant({
+          logger: routeLogger,
           // The RAW host surface, as on the carry route: `getMultitableProvisioning()` would throw its
           // own generic 503 for a host lacking `findObjectSheet`, masking this check's typed 501 about
           // the ownership port it actually needs.
           provisioning: context && context.api && context.api.multitable && context.api.multitable.provisioning,
           targetProjectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
           target: action.target,
-=======
-      // READ THE TABLE APPLY WRITES. Resolved through the SAME seam every other stock-prep route
-      // uses to reach its target — getTableAction + assertStockPreparationTargetReady — so the read
-      // side cannot pick a different sheet from the write side. The first cut hardcoded the
-      // canonical objectId and resolved it through provisioning, which is empty on every default
-      // install: apply is sandbox-only unless an owner configured a production policy, so the rows
-      // are in the sandbox twin and every project answered 404.
-      //
-      // WHAT THE VERIFIED TENANT DECIDES HERE. It keys the ACTION LOOKUP — and so the persisted
-      // per-tenant SOURCE binding — and it keys the audit row, so a header-spoofed tenant can no
-      // longer steer either of those. It does NOT pick the SHEET: `action.target` is DEPLOY-TIME
-      // configuration shared by every tenant on the deployment (`getTableAction` is keyed by
-      // actionId alone, and the persisted source binding overrides only the source, never the
-      // target), and the only row-level scoping inside it is `projectNo`.
-      // S1: a READ purpose — an archived project's sheet still exports (ADR §6 read-only); the wall
-      // below then runs on the resolved project sheet exactly as it ran on the env target.
-      const action = assertStockPreparationTargetReady(
-        await tableActions.getTableAction({ tenantId, actionId: PLM_STOCK_PREPARATION_ACTION_ID, projectNo, targetPurpose: 'read' }),
-      )
-      // ...SO THE SHEET MUST BE PROVEN TO BE THE CALLER'S OWN before a single row is read — the SAME
-      // wall the 结转 write runs (assertStockPreparationTargetBelongsToTenant, above), answering in
-      // this route's own vocabulary (PREP_LINE_EXPORT_TARGET_*).
-      //
-      // Without it the binding on its own handed EVERY tenant on the deployment the same sheet: a
-      // tenant-B operator whose scope resolved cleanly to tenant B was served tenant A's material
-      // names and quantities by naming one of tenant A's project numbers, 200, because nothing
-      // between the verified tenant and the records read ever asked whose sheet it was. The carry
-      // route closed exactly this on its write side; the read side of the same sheet stayed open.
-      //
-      // The sheet is the caller's when the ownership registry says so (the 222 shape: a sheet the
-      // tenant's own ensure provisioned, bound by hand, whose id is not the one derived for the
-      // action's objectId), or — only when the registry has no row — when its id is the one derived
-      // for (this tenant's staging project, target.objectId) (a pre-registry install). Anything else
-      // is refused 409 with ZERO records IO, no audit row and no workbook. The staging project is
-      // derived from the RESOLVED scope and nothing in the request; one registry read, no records.
-      await assertPrepLineExportTargetBelongsToTenant({
-        logger: routeLogger,
-        // The RAW host surface, as on the carry route: `getMultitableProvisioning()` would throw its
-        // own generic 503 for a host lacking `findObjectSheet`, masking this check's typed 501 about
-        // the ownership port it actually needs.
-        provisioning: context && context.api && context.api.multitable && context.api.multitable.provisioning,
-        targetProjectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
-        target: action.target,
-      })
-      // PR-5 — THE FORMAL-EXPORT GATE (stock-preparation-export-gate.cjs; design §11, §23.7 O-21 as replaced;
-      // plan §5.3 「第一期启用项目存在上述任一未完成状态，或状态无法可靠读取时，服务端拒绝正式导出」). The fixed
-      // order, every read FRESH and awaited: G0 (lock generation) -> C1 (derived state) -> the rows, then the
-      // settlement's own digest read, then the workbook IN MEMORY -> C2 (derived state + the settled machine
-      // digest) -> G1 (lock generation: same token AND epoch, no lease). A governed project exports only when it
-      // is complete AND settled and nothing moved in between; a not-governed project keeps today's rows, audit
-      // row and workbook bytes (C09) under the same G0 lease refusal and G0/G1 bracket (O-9). Every refusal
-      // streams nothing and audits `export_refused` with the code and tokens only. The governance service and
-      // the lock are REQUIRED here (501 by name when unwired, like every lane): a formal surface never
-      // falls back to "not governed".
-      const refreshServices = requireStockPreparationRefreshServices()
-      const exportLock = requireStockPreparationProjectWriteLock()
-      const refreshHandle = refreshGovernanceFor(tenantId)
-      const exportScope = { tenantId, projectNo, sheetId: action.target.sheetId }
-      if (!stockPreparationXlsxExport || typeof stockPreparationXlsxExport.buildWorkbookBuffer !== 'function') {
-        throw new HttpRouteError(501, 'PREP_LINE_EXPORT_XLSX_UNAVAILABLE', 'xlsx export capability is not available')
-      }
-      // The records surface is looked up HERE, with the other unwired-capability 501s and before the gate's try: an
-      // unwired host answers its 501 with no audit row, like an unwired governance / lock / xlsx (XR-07). An object
-      // lookup, not a read — G0 still precedes every read.
-      const exportRecordsApi = getMultitableRecordsApi()
-      let gate
-      try {
-        gate = await runFormalExportGate({
-          readGeneration: () => exportLock.readGeneration(sheetWriteScopeKey(action.target.sheetId)),
-          readRefreshState: () => refreshServices.governance.readRefreshState(exportScope),
-          readData: async (read, { governed }) => {
-            // A write that stopped part-way left only some of the rows: such a file would look complete.
-            // Inside the bracket, so a write that starts after this read is refused at G1. A governed project never takes
-            // that path; the state read above speaks for it.
-            const unfinished = !governed && await projectWriteUnfinished(action, tenantId, projectNo)
-            if (unfinished === null) {
-              throw new StockPreparationExportGateError(503, EXPORT_GATE_ERROR_CODES.STATE_UNREADABLE, 'the last write could not be verified; the formal export is refused', { reason: 'unreadable', partial: false })
-            }
-            if (unfinished) {
-              throw new StockPreparationExportGateError(409, EXPORT_GATE_ERROR_CODES.BLOCKED, 'the last pull of this project did not finish writing; pull again before exporting', { reason: 'write_unfinished', partial: false })
-            }
-            // The export rows FIRST (today's read, byte for byte for a not-governed project)...
-            const exportResult = await exportStockPreparationPrepLines({
-              recordsApi: exportRecordsApi,
-              target: action.target,
-              projectNo,
-              permission: 'admin',
-              ...(governed ? { continuation: continuationExportInputOf(read.consult) } : {}),
-            })
-            if (!governed) return { exportResult, sheetMachineDigest: null }
-            // ...THEN the settlement's own projection: the planner's reader, the strict pack band (TD-22) and the
-            // ONE shared digest — never the export's own column projection (design §9.2). A host-side machine
-            // write landing between the two reads moves this digest away from the settlement (409).
-            const existingRows = await tableActionInternals.readExistingStockPreparationRows(exportRecordsApi, action.target, projectNo, { pullBatchBand: pullBatchBandFor(tenantId, action.target) })
-            const planningInputs = planningInputsOrRefuse(await refreshHandle.planningInputs(action))
-            const machineFieldIds = machineBandFieldIds({ template: action.template, installedFieldProperties: planningInputs.installedFieldProperties })
-            return { exportResult, sheetMachineDigest: sheetMachineDigest(existingRows, { machineFieldIds }) }
-          },
-          buildFile: ({ exportResult }) => stockPreparationXlsxExport.buildWorkbookBuffer({
-            sheetName: stockPreparationExportSheetName(projectNo),
-            headers: exportResult.headers,
-            rows: exportResult.rows,
-          }),
->>>>>>> claude/stock-prep-batch5-20261229
         })
         // PR-5 — THE FORMAL-EXPORT GATE (stock-preparation-export-gate.cjs; design §11, §23.7 O-21 as replaced;
         // plan §5.3 「第一期启用项目存在上述任一未完成状态，或状态无法可靠读取时，服务端拒绝正式导出」). The fixed
