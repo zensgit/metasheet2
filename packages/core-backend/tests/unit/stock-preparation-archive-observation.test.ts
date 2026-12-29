@@ -157,6 +157,15 @@ describe('stock-preparation observations over host HTTP', () => {
     expectOutcome('info', 'skip', 403, 'PASSWORD_CHANGE_REQUIRED')
   })
 
+  it('records a failure when the sign-in cannot be checked', async () => {
+    verifyToken.mockRejectedValue(new Error(project))
+    const archiveEntered = hostApp()
+    const res = await request(pinned.url()).post(url).set('authorization', `Bearer ${credential}`)
+    expect(res.status).toBe(503)
+    expect(archiveEntered).not.toHaveBeenCalled()
+    expectOutcome('warn', 'fail', 503, 'AUTH_UNAVAILABLE')
+  })
+
   it('prints the completed pull counts as numbers without request identity or business values', async () => {
     const { mountProjectSheetRoutes } = createRequire(import.meta.url)(
       '../../../../plugins/plugin-integration-core/__tests__/support/stock-preparation-project-sheet-harness.cjs',
