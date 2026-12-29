@@ -51,6 +51,7 @@ const {
   passGovernedCheckpoint,
   tagGovernedFailure,
 } = require('./governed-entry-checkpoint.cjs')
+const { assertSourcePageComplete } = require('./source-page-completeness.cjs')
 
 class PipelineRunnerError extends Error {
   constructor(message, details = {}) {
@@ -1434,6 +1435,7 @@ function createPipelineRunner(deps = {}) {
         max: MAX_RUN_PAGES,
       })
       let cursor = input.cursor || null
+      const seenCursors = new Set(cursor ? [String(cursor).trim()] : [])
       let page = 0
       let lastSuccessfulWatermark = null
       let exitedNormally = false
@@ -1478,6 +1480,11 @@ function createPipelineRunner(deps = {}) {
               filters: sourceReadOptions.filters,
               options: sourceReadOptions.options,
             })
+        // Before transform and write: at the loop's exit below, a short read is already in the target.
+        // A dry run writes nothing and may be a sample; supplied records are not a source page.
+        if (!dryRun && !Array.isArray(input.sourceRecords)) {
+          assertSourcePageComplete(readResult, { page, requestedLimit: effectiveBatchSize, seenCursors })
+        }
         enterStage('transform')
         const cleanRecords = []
         const records = remainingDryRunSamples === null
@@ -1602,6 +1609,7 @@ function createPipelineRunner(deps = {}) {
           break
         }
         cursor = readResult.nextCursor
+        seenCursors.add(String(cursor).trim())
       }
       const maxPagesReached = !exitedNormally && page >= maxPages
       const watermarkMayAdvance = !dryRun && metrics.rowsFailed === 0 && !maxPagesReached

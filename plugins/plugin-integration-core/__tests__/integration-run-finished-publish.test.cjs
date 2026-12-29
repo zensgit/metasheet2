@@ -91,7 +91,7 @@ function harness({ totalRows = 3, pageSize = 100, failRead = false, failFinish =
         reads.pages += 1
         const records = Array.from({ length: Math.max(0, Math.min(pageSize, totalRows - offset)) }, (_, i) => ({ code: `C${offset + i}` }))
         const next = offset + records.length
-        return createReadResult({ records, nextCursor: next < totalRows ? String(next) : null })
+        return createReadResult({ records, nextCursor: next < totalRows ? String(next) : null, metadata: { hasMore: next < totalRows } })
       },
       async upsert() { throw new Error('source upsert') },
     }))
