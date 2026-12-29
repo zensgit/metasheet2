@@ -27,6 +27,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  strict: false,
   poolQuery: vi.fn(),
   transaction: vi.fn(),
   isAdmin: vi.fn(),
@@ -39,6 +40,10 @@ const mocks = vi.hoisted(() => ({
   order: [] as string[],
 }))
 
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mocks.strict,
+}))
 vi.mock('../../src/db/pg', () => ({ query: mocks.poolQuery, transaction: mocks.transaction }))
 vi.mock('../../src/rbac/service', () => ({
   isAdmin: mocks.isAdmin,
@@ -67,6 +72,7 @@ const FULL = { canRead: true, canCreateRecord: true, canEditRecord: true, canDel
 
 describe('stock-prep members port — host wiring (S5b, R-39)', () => {
   afterEach(() => {
+    mocks.strict = false
     delete process.env[ENV]
   })
 
@@ -192,6 +198,30 @@ describe('stock-prep members port — host wiring (S5b, R-39)', () => {
     // Once as the fast check, once again under the locks.
     expect(mocks.resolveSheetCapabilitiesForAccess).toHaveBeenCalledTimes(2)
     expect(granted).toEqual(['sheet_a'])
+  })
+
+  it('carries the verified session organization through reads and both project-sheet grant checks in strict mode', async () => {
+    const port = createStockPrepMembersHostPort()
+    const actor = { actorId: 'u_delegated', authenticatedTenantId: 'org-a' }
+    const roleId = 'stock-prep_c_0a1b2c3d'
+    const run = mocks.poolQuery.getMockImplementation()!
+    mocks.poolQuery.mockImplementation(async (sql: string) => sql.includes('SELECT subject_id AS role_id')
+      ? { rows: [{ role_id: roleId, sheet_id: 'sheet_a' }], rowCount: 1 }
+      : run(sql))
+    for (const strict of [false, true]) {
+      mocks.strict = strict
+      await port.describe(actor)
+      await port.grantCustomRoleProjectSheets({
+        ...actor, roleId,
+        resolveTargets: async () => [{ sheetId: 'sheet_a', grant: async () => ({ granted: true }) }],
+      })
+      const expected = {
+        userId: actor.actorId, permissions: ['stock-prep:admin'], isAdminRole: false,
+        ...(strict ? { authenticatedTenantId: actor.authenticatedTenantId } : {}),
+      }
+      expect(mocks.resolveReadableSheetIds.mock.calls.at(-1)?.[3]).toEqual(expected)
+      expect(mocks.resolveSheetCapabilitiesForAccess.mock.calls.slice(-2).map((call) => call[2])).toEqual([expected, expected])
+    }
   })
 
   it('SW-09: handed the transaction query, every decision dependency runs on that connection, and the port hands it in-lock', async () => {

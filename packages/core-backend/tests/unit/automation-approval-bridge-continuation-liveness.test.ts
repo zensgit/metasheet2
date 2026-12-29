@@ -34,6 +34,8 @@
  * No supertest / app-mode (CI #4154).
  */
 import pg from 'pg'
+import * as orgMode from '../../src/org/multi-org-mode'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { Logger } from '../../src/core/logger'
 import {
@@ -144,6 +146,7 @@ interface Harness {
 
 function makeHarness(opts: {
   sheet: SheetState
+  approvalOrg?: string
   sheetError?: () => unknown
   bridgeSheetId?: string | null
   ruleSheetId?: string
@@ -160,6 +163,18 @@ function makeHarness(opts: {
   const recordReadSheetIds: unknown[] = []
 
   const queryFn = vi.fn(async (sqlText: string, params: unknown[]) => {
+    if (opts.approvalOrg && sqlText.includes('SELECT org_id FROM approval_instances')) {
+      expect(params).toEqual(['ai_bridge_1'])
+      return { rows: [{ org_id: opts.approvalOrg }], rowCount: 1 }
+    }
+    if (opts.approvalOrg && sqlText.startsWith('SELECT b.org_id FROM meta_sheets')) {
+      expect(params).toEqual([ruleSheetId])
+      return { rows: [{ org_id: ruleSheetId === 'sheet_a' ? 'org_a' : 'org_b' }], rowCount: 1 }
+    }
+    if (opts.approvalOrg && sqlText === SHEETS_OF_ORG_SQL) {
+      const rows = params[1] === 'org_a' ? [{ id: 'sheet_a' }] : []
+      return { rows, rowCount: rows.length }
+    }
     if (LIVENESS_ONE_SQL.test(sqlText)) {
       sql.push('liveness')
       livenessSheetIds.push(String(params?.[0] ?? ''))
@@ -343,6 +358,31 @@ describe('approval bridge continuation — sheet liveness (soft delete, #5800)',
     expect(h.onSettled).toHaveBeenCalledTimes(1)
     expect(h.onSkipped).toHaveBeenCalledTimes(2)
   }
+
+  it.each([
+    ['org_b', 'sheet_a', 'sheet_a'],
+    ['org_a', 'sheet_b', 'sheet_a'],
+    ['org_a', 'sheet_a', 'sheet_b'],
+  ])('settles as deleted when approval %s cannot address rule %s or bridge %s', async (approvalOrg, ruleSheetId, bridgeSheetId) => {
+    vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    const h = makeHarness({ sheet: 'live', approvalOrg, ruleSheetId, bridgeSheetId })
+
+    await h.service.handleApprovalCompletionEvent(completion(), LEASE_ENV)
+
+    expect(h.order).toEqual(['persist:failed'])
+    expectRecordedAsSheetDeleted(h)
+    expect(h.bridge.status).toBe('resumed')
+  })
+
+  it('continues the tail of an approval in the rule and bridge organization', async () => {
+    vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    const h = makeHarness({ sheet: 'live', approvalOrg: 'org_a', writeback: null })
+
+    await h.service.handleApprovalCompletionEvent(completion(), LEASE_ENV)
+
+    expect(h.tail).toHaveBeenCalledOnce()
+    expect(h.bridge.status).toBe('resumed')
+  })
 
   it('lease path: a SOFT-DELETED sheet gets no writeback and no tail; the run is recorded failed and the bridge goes terminal', async () => {
     const h = makeHarness({ sheet: 'deleted' })

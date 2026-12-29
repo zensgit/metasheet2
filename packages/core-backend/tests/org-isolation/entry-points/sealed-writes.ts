@@ -1,11 +1,11 @@
 /**
  * MO-S2a: the writes against sealed rows (ADR v5 C.1, assertions ③ ⑥ ⑦). A refusal counts only when the organization
  * made it: the caller's request is one the owner gets done, the caller holds every right on the object short of
- * belonging to its organization, the answer is the organization check's 404, and nothing in the database moved. The
+ * belonging to its organization, the answer is the one for an object nobody has, and nothing in the database moved. The
  * same request from the owner then has to put the value it asked for into the rows; a status, or a row that merely moved
  * (a version, a timestamp), is not that.
  */
-import type { ActorKey, MultiOrgFixture, ObjectSet, Reply } from '../../helpers/multi-org-fixture'
+import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
 import { directoryAppBinding, directoryMemberIds } from './directory-names'
 import { OWNERS, type Leak } from './probes'
 import { rowsOf, together, type StateQuery } from './state'
@@ -16,27 +16,38 @@ export type Row = Record<string, any>
 export interface SealedWrite {
   /** The rows the write changes. */
   state: StateQuery
-  /** The code the organization check answers its 404 with. */
-  refusal: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND'
+  /** The code the organization check answers its 404 with; absent where the route has more than one word for "not there". */
+  refusal?: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND'
+  /** How the route says "there is no such object" where that is neither a 403 nor a 404. */
+  refusedAs?: (reply: Reply) => boolean
   /** The route takes no `orgId` from anyone: named in the query or the body it answers 400 `ORG_ID_NOT_ACCEPTED`. */
   rejectsNamedOrgId?: true
   /** Who performs the control, in the organization of set `a`. */
   owner: ActorKey
   /** Who reaches across, where the usual person would be turned away before the organization is looked at. */
   actors?: Partial<Record<Leak, ActorKey>>
+  /** Who is asked at all, where a set has nothing for this route although its path names no object. */
+  leaks?: readonly Leak[]
+  /**
+   * Objects of this case alone, by the names a path is filled with, over the set's own: for a write that destroys, or
+   * that would disturb another case. The set's creator makes them; those of `mover` are made before the move.
+   */
+  objects?: (fx: MultiOrgFixture, set: ObjectSet) => Promise<Record<string, string>>
   /** Run once per set, before the first request: what the write needs in order to have something to change. */
   prepare?: (fx: MultiOrgFixture, set: ObjectSet) => Promise<void>
-  /** A body the route accepts for this set's object. */
-  body?: (fx: MultiOrgFixture, set: ObjectSet) => unknown
+  /** A body the route accepts for this set's object from this caller. */
+  body?: (fx: MultiOrgFixture, set: ObjectSet, objects: OrgObjects, actor: ActorKey) => unknown
+  /** Names in the body whose ids are the caller's own: they stay when the request is made about an object nobody has. */
+  keeps?: readonly string[]
   /** Gives the caller every right on the object but the organization, for one refused request; returns the undo. */
-  seat?: (fx: MultiOrgFixture, actor: ActorKey, set: ObjectSet, body: unknown) => Promise<() => Promise<void>>
+  seat?: (fx: MultiOrgFixture, actor: ActorKey, set: ObjectSet, body: unknown, objects: OrgObjects) => Promise<() => Promise<void>>
   /**
    * Whether the rows carry what this request (`sent`, its body) asked for. The control holds only if they do not before
    * the owner's request and do after it. Every write has this or `answers`.
    */
-  shows?: (rows: Row[], sent: any, fx: MultiOrgFixture) => boolean
+  shows?: (rows: Row[], sent: any, fx: MultiOrgFixture, objects: OrgObjects) => boolean
   /** For a write that stores nothing (a preview): text the owner's answer carries and no refusal may. */
-  answers?: (marker: string) => string
+  answers?: (marker: string, objects: OrgObjects) => string
   /** What a 2xx must also say for the control to count. */
   accepted?: (reply: Reply) => boolean
   /** Puts back, after the control, what the rows still to be asked need. */
@@ -46,21 +57,21 @@ export interface SealedWrite {
 }
 
 /** Who made a set's objects. The moved person's were made while they were in `a`. */
-const creatorOf = (set: ObjectSet): ActorKey => (set === 'mover' ? 'moved' : OWNERS[set][0]!)
+export const creatorOf = (set: ObjectSet): ActorKey => (set === 'mover' ? 'moved' : OWNERS[set][0]!)
 /** Someone of the set's own organization to be added to an object: its administrator. */
-const colleagueOf = (fx: MultiOrgFixture, set: ObjectSet): string => fx.users[set === 'b' ? 'bAdmin' : 'aAdmin']
-const idOf = (fx: MultiOrgFixture, set: ObjectSet, kind: string): string => {
+export const colleagueOf = (fx: MultiOrgFixture, set: ObjectSet): string => fx.users[set === 'b' ? 'bAdmin' : 'aAdmin']
+export const idOf = (fx: MultiOrgFixture, set: ObjectSet, kind: string): string => {
   const id = fx.objects[set].ids[kind]
   if (!id) throw new Error(`no ${kind} in set ${set}`)
   return id
 }
 
-async function column(fx: MultiOrgFixture, sql: string, params: unknown[]): Promise<unknown> {
+export async function column(fx: MultiOrgFixture, sql: string, params: unknown[]): Promise<unknown> {
   const found = (await fx.db.query(sql, params)).rows[0] as Record<string, unknown> | undefined
   return found ? Object.values(found)[0] : undefined
 }
 
-async function made(fx: MultiOrgFixture, actor: ActorKey, route: string, body: unknown): Promise<any> {
+export async function made(fx: MultiOrgFixture, actor: ActorKey, route: string, body: unknown): Promise<any> {
   const reply = await fx.call(actor, 'POST', route, { body })
   if (reply.status < 200 || reply.status >= 300) throw new Error(`preparing: POST ${route} -> ${reply.status} ${reply.text.slice(0, 300)}`)
   return reply.data
@@ -111,7 +122,7 @@ const taskRow = rowsOf('tasks', 'id', 'task')
 const assignees = rowsOf('task_assignees', 'task_id', 'task')
 const assigneeIs = (rows: Row[], fx: MultiOrgFixture, done: boolean): boolean =>
   rows.some(row => row.user_id === fx.users.aMember && (row.completed_at !== null) === done)
-const deleted = (rows: Row[]): boolean => rows.length === 1 && rows[0]!.deleted_at !== null
+export const deleted = (rows: Row[]): boolean => rows.length === 1 && rows[0]!.deleted_at !== null
 
 const TASK_WRITES: Readonly<Record<string, SealedWrite>> = {
   'PATCH /api/tasks/:id': task({

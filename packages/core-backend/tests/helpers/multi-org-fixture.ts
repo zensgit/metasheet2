@@ -24,6 +24,7 @@ import path from 'node:path'
 import bcrypt from 'bcryptjs'
 import { Pool } from 'pg'
 import { vi } from 'vitest'
+import type { MetaSheetServerOptions } from '../../src/index'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from './scratch-database'
 import { INVENTORY_ENV } from '../org-isolation/entry-points/collect-runtime'
 import { directoryAppBinding } from '../org-isolation/entry-points/directory-names'
@@ -61,6 +62,8 @@ export interface MultiOrgFixture {
   /** A second session of the actor's, for a request that spends the token it is given; `call` keeps using the first. */
   freshSession(actor: ActorKey): Promise<string>
   call(actor: ActorKey | null, method: string, route: string, options?: { body?: unknown; headers?: Record<string, string> }): Promise<Reply>
+  /** What the running server hands a plugin of this name: some objects are only ever made through a plugin. */
+  pluginContext(name: string): any
   close(): Promise<void>
 }
 
@@ -73,7 +76,8 @@ export const MEMBER_PERMISSIONS: readonly string[] = [
   'approvals:read', 'approvals:write', 'attendance:approve', 'attendance:read', 'attendance:write', 'audit:read',
   'comments:read', 'comments:write', 'data_sources:execute', 'data_sources:read', 'data_sources:write',
   'elearning:read', 'elearning:write', 'federation:read', 'federation:write', 'integration:read', 'integration:write',
-  'multitable:manage-schema', 'multitable:read', 'multitable:share', 'multitable:submit-approval', 'multitable:write',
+  'multitable:history-field-audit:grant', 'multitable:manage-schema', 'multitable:read', 'multitable:share',
+  'multitable:submit-approval', 'multitable:write',
   'permissions:read', 'permissions:write', 'roles:read', 'roles:write',
   'spreadsheet-permissions:read', 'spreadsheet-permissions:write',
   'spreadsheet:read', 'spreadsheet:write', 'spreadsheets:read', 'spreadsheets:write', 'stock-prep:operate',
@@ -96,14 +100,20 @@ const FIXTURE_ENV: Readonly<Record<string, string>> = (() => {
   }
 })()
 
-type ServerLike = { start(): Promise<void>; stop(reason?: string): Promise<void>; getAddress(): unknown }
+type ServerLike = {
+  start(): Promise<void>; stop(reason?: string): Promise<void>; getAddress(): unknown
+  createPluginContext(loaded: unknown): unknown
+}
 
 function pluginDirectories(): string[] {
   const root = path.resolve(BACKEND_DIR, '../../plugins')
   return readdirSync(root).map(name => path.join(root, name)).filter(dir => statSync(dir).isDirectory()).sort()
 }
 
-export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFixture> {
+/** `options`: what the process that starts the server hands it besides. */
+export async function createMultiOrgFixture(
+  baseUrl: string, options: Pick<MetaSheetServerOptions, 'createRecoveryArchiveComposition'> = {},
+): Promise<MultiOrgFixture> {
   const scratchName = `ms2_s2a_${randomUUID().replace(/-/g, '').slice(0, 12)}`
   const suffix = randomUUID().slice(0, 8)
   assertSafeScratchDatabaseName(scratchName)
@@ -138,13 +148,16 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
     Object.assign(process.env, FIXTURE_ENV, { DATABASE_URL: url })
 
     const orgs = { a: 'default', b: `s2a-b-${suffix}`, c: `s2a-c-${suffix}` }
-    const users = Object.fromEntries((['aMember', 'bMember', 'aAdmin', 'bAdmin', 'moved', 'delegate', 'suspended', 'noOrg'] as ActorKey[])
+    const named = Object.fromEntries((['aAdmin', 'bAdmin', 'delegate', 'suspended', 'noOrg'] as const)
       .map(actor => [actor, `s2a_${actor.toLowerCase()}_${suffix}`])) as Record<ActorKey, string>
+    // Those who make the objects have an id as the server gives one: who asked for an archive is stored as a uuid.
+    const users = { ...named, aMember: randomUUID(), bMember: randomUUID(), moved: randomUUID() }
     await seedPeople(db, orgs, users)
 
     vi.resetModules()
     const { MetaSheetServer } = await import('../../src/index')
     server = new MetaSheetServer({
+      ...options,
       port: 0, host: '127.0.0.1', pluginDirs: pluginDirectories(), manageProcessSignals: false,
       multiOrg: { buildCompleteOverride: true, pollMs: 60_000, exitOnLatch: () => undefined },
     }) as unknown as ServerLike
@@ -153,10 +166,12 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
 
     const tokens = new Map<ActorKey, string>()
     const send = async (route: string, method: string, headers: Record<string, string>, body?: unknown): Promise<Reply> => {
+      // A form brings its own content type, with the boundary in it.
+      const asIs = body === undefined || body instanceof FormData
       const response = await fetch(`http://127.0.0.1:${port}${route}`, {
         method,
-        headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { ...(asIs ? {} : { 'content-type': 'application/json' }), ...headers },
+        body: asIs ? body : JSON.stringify(body),
         signal: AbortSignal.timeout(20_000),
       })
       const text = await response.text()
@@ -195,7 +210,10 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
       await signIn('moved')
     }
     const targets = await seedTargets(db, orgs, users.delegate, objects.a.ids.integration!, suffix)
-    return { db, orgs, users, objects, targets, moveMover, freshSession, call, close }
+    const running = server
+    const pluginContext = (name: string): unknown => running.createPluginContext(
+      { manifest: { name, version: '0.0.0' }, plugin: { activate: async () => undefined }, path: name, loadedAt: new Date() })
+    return { db, orgs, users, objects, targets, moveMover, freshSession, call, pluginContext, close }
   } catch (error) {
     await close()
     throw error
@@ -336,7 +354,7 @@ async function createObjects(call: MultiOrgFixture['call'], db: Pool, set: {
   await make('taskList', '/api/task-lists', { name: tag('task-list') }, d => d.id ?? d.data?.id)
   await make('spreadsheet', '/api/spreadsheets', { name: tag('spreadsheet') }, d => d.data.spreadsheet.id)
   await make('dataSource', '/api/data-sources', {
-    id: `ds-${marker}`, name: tag('data-source'), type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: tag('db') },
+    id: `ds-${marker}-${randomUUID()}`, name: tag('data-source'), type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: tag('db') },
   }, d => d.data?.id ?? d.id)
 
   if (!set.directory) return { marker, ids }

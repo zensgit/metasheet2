@@ -47,8 +47,9 @@ import ts from 'typescript'
  *   the computed key `['expectedVersion']: x`, or a method/accessor of that name. A spread is
  *   followed only where it resolves to object literals: an inline literal, a conditional / `&&` /
  *   `||` / `??` over such, or an identifier whose `const`/`let`/`var` INITIALIZER is one of those
- *   in an enclosing scope of the same file. A request argument or spread that does not resolve this
- *   way (a call result, a member access, an imported or parameter-bound name, a computed key that
+ *   in an enclosing scope of the same file. The routes' approvalSessionOrg spread also resolves
+ *   when its local definition returns two object literals. Other unresolved inputs (a call
+ *   result, a member access, an imported or parameter-bound name, a computed key that
  *   is not a string literal) is REPORTED as undetermined — the negative control asserts zero of
  *   them today — unless it is registered by name in `ACCEPTED_UNRESOLVED_SPREADS` with a reason
  *   (empty today).
@@ -108,7 +109,7 @@ type RiderEntry = (typeof RIDER_ENTRIES)[number]
 
 /**
  * Spreads the census cannot resolve statically that are ACCEPTED by name. EMPTY today: every spread
- * in a censused request is an inline conditional over object literals, so nothing needs registering.
+ * in a censused request resolves to object literals, so nothing needs registering.
  * Adding an entry needs its `reason` — a spread of a helper's return value hides the rider's keys
  * from this file, which is precisely what the undetermined report exists to surface.
  */
@@ -222,9 +223,31 @@ function emptyCensus(): Census {
   return { calls: [], writes: [], undetermined: [], unclassifiedMentions: [] }
 }
 
+// Follow the actor's organization spread only while its local binding is
+// unambiguous and its sole return is a conditional between object literals.
+// A second binding (including a parameter) or an opaque return stays unresolved.
+function sessionOrgReturn(sf: ts.SourceFile): ts.ConditionalExpression | undefined {
+  const names: ts.Identifier[] = []
+  function collect(node: ts.Node): void {
+    if (ts.isIdentifier(node) && node.text === 'approvalSessionOrg'
+      && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) names.push(node)
+    ts.forEachChild(node, collect)
+  }
+  collect(sf)
+  if (names.length !== 1) return
+  const fn = names[0].parent
+  if (!ts.isFunctionDeclaration(fn) || fn.parent !== sf || fn.name !== names[0] || !fn.body) return
+  const { statements } = fn.body
+  if (statements.length !== 2 || !ts.isVariableStatement(statements[0]) || !ts.isReturnStatement(statements[1])) return
+  const result = statements[1].expression
+  if (result && ts.isConditionalExpression(result)
+    && ts.isObjectLiteralExpression(result.whenTrue) && ts.isObjectLiteralExpression(result.whenFalse)) return result
+}
+
 /** The write-point census of ONE file (`file` is its `src`-relative name). The mention net runs on the routes file only. */
 function censusFile(source: string, file: string): Census {
   const sf = parse(source, file)
+  const sessionResult = file === ROUTES_FILE ? sessionOrgReturn(sf) : undefined
   const census = emptyCensus()
   /** Name nodes of censused `expectedVersion` properties, so the mention closure can recognise them. */
   const censusedNameNodes = new Set<ts.Node>()
@@ -274,6 +297,10 @@ function censusFile(source: string, file: string): Census {
         resolveSpread(e.right, entry, handler, fn, via, seen)
         return
       }
+    }
+    if (sessionResult && ts.isCallExpression(e) && ts.isIdentifier(e.expression)
+      && e.expression.text === 'approvalSessionOrg' && !seen.has('approvalSessionOrg()')) {
+      return resolveSpread(sessionResult, entry, handler, fn, [...via, e.getText(sf)], new Set([...seen, 'approvalSessionOrg()']))
     }
     if (ts.isIdentifier(e) && !seen.has(e.text)) {
       const init = resolveIdentifierInitializer(e, e.text)
@@ -536,6 +563,28 @@ describe('v3b action 3 — `expectedVersion` is written by exactly the two legac
     for (const route of [APPROVE_ROUTE, REJECT_ROUTE, ACTIONS_ROUTE]) {
       expect(census.calls.filter((c) => c.file === ROUTES_FILE && c.handler === route).length, `rider-entry calls inside ${route}`).toBeGreaterThanOrEqual(1)
     }
+  })
+
+  it('follows both return branches of the local organization helper and reports unresolved replacements', () => {
+    const original = 'return authenticatedTenantId ? { authenticatedTenantId } : {}'
+    expect(routesSource).toContain(original)
+    for (const replacement of [
+      'return authenticatedTenantId ? { authenticatedTenantId, expectedVersion: 3 } : {}',
+      'return authenticatedTenantId ? { authenticatedTenantId } : { expectedVersion: 3 }',
+    ]) {
+      const changed = censusFile(routesSource.replace(original, replacement), ROUTES_FILE)
+      const found = changed.writes.filter(write => write.via.includes('approvalSessionOrg(req)'))
+      expect(found.map(write => write.handler)).toEqual([null, APPROVE_ROUTE, REJECT_ROUTE])
+    }
+    for (const replacement of [
+      'return externalResult(req)',
+      'return authenticatedTenantId ? { ...externalResult(req) } : {}',
+    ]) {
+      const changed = censusFile(routesSource.replace(original, replacement), ROUTES_FILE)
+      expect(changed.undetermined.map(point => point.handler)).toEqual([null, APPROVE_ROUTE, REJECT_ROUTE])
+    }
+    const shadow = censusFile(routesSource + '\nfunction other(approvalSessionOrg: unknown) {}', ROUTES_FILE)
+    expect(shadow.undetermined.map(point => point.handler)).toEqual([null, APPROVE_ROUTE, REJECT_ROUTE])
   })
 
   it('POPULATION (self-check): every .ts under src is scanned; the censused callers are printed and are at least today\'s reading; the three callers known today are among them', () => {

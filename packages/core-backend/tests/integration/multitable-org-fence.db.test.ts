@@ -1,0 +1,281 @@
+import { randomUUID } from 'node:crypto'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return { ...mode, isMultiOrgStrict: mode.isMultiOrgEnabled }
+})
+
+vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/integrations/dingtalk/client')>()
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...actual, ...fakeDingTalkClient(() => new actual.DingTalkBusinessError('Not an issued code', null)) }
+})
+
+const url = process.env.DATABASE_URL
+if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+
+describe.skipIf(!url)('multitable organization fence over HTTP', () => {
+  let fx: MultiOrgFixture
+  const root = '/api/multitable'
+  const outsiders = ['aAdmin', 'aMember', 'noOrg'] as const
+  const attachment = randomUUID()
+  const absentAttachments: Reply[] = []
+  const base = randomUUID()
+  const headers = new Map<ActorKey, Record<string, string>>()
+  const request = (actor: ActorKey, method: string, route: string, body?: unknown) =>
+    fx.call(actor, method, route, { body, headers: headers.get(actor) })
+
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(url!)
+    const permission = 'multitable:history-field-audit:grant'
+    await fx.db.query('INSERT INTO permissions (code, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [permission])
+    await fx.db.query("INSERT INTO role_permissions (role_id, permission_code) VALUES ('s2a_member', $1) ON CONFLICT DO NOTHING", [permission])
+    for (const actor of [...outsiders, 'bMember'] as const) {
+      headers.set(actor, { authorization: 'Bearer ' + await fx.freshSession(actor), 'x-tenant-id': fx.orgs.b })
+    }
+    const { getAttachmentStorageService } = await import('../../src/routes/univer-meta')
+    vi.spyOn(getAttachmentStorageService(), 'downloadByKey').mockResolvedValue(Buffer.from(fx.objects.b.marker))
+    const route = root + '/attachments/' + attachment
+    absentAttachments.push(...await Promise.all(outsiders.map(actor => request(actor, 'GET', route))))
+    const { sheet, record } = fx.objects.b.ids
+    await fx.db.query(`INSERT INTO multitable_attachments
+      (id, sheet_id, record_id, storage_file_id, filename, mime_type, storage_path)
+      VALUES ($1, $2, $3, $1, 'sample.txt', 'text/plain', $1)`, [attachment, sheet, record])
+    await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, created_at)
+      SELECT 'early-' || n, $1, 'early', now() - interval '1 day' FROM generate_series(1, 201) n`, [fx.objects.b.ids.base])
+  }, 600_000)
+
+  afterAll(async () => {
+    vi.restoreAllMocks()
+    await fx?.close()
+  }, 120_000)
+
+  function sameResponse(actual: Reply, missing: Reply, route: string) {
+    expect(missing.status, route).toBeLessThan(500)
+    expect.soft([actual.status, actual.text], route).toEqual([missing.status, missing.text])
+  }
+
+  it('returns the same bytes for an unknown attachment and one on a foreign sheet', async () => {
+    const route = root + '/attachments/' + attachment
+    for (const [i, actor] of outsiders.entries()) {
+      sameResponse(await request(actor, 'GET', route), absentAttachments[i]!, route)
+    }
+    expect((await request('bMember', 'GET', route)).text).toBe(fx.objects.b.marker)
+  })
+
+  it('checks a base before rename and audit grant, including for a platform administrator with the grant permission', async () => {
+    const route = root + '/bases/' + base
+    const rename = (actor: ActorKey) => request(actor, 'PATCH', route, { name: 'renamed' })
+    const grant = (actor: ActorKey) => request(actor, 'POST', route + '/history-audit-grants', {
+      subjectType: 'user', subjectId: fx.users.bAdmin, reason: 'review',
+    })
+    // These two endpoints echo the requested id. Capture the absent answer before the very same id is allocated.
+    const missing = await Promise.all(outsiders.map(async actor => [await rename(actor), await grant(actor)] as const))
+    await fx.db.query('INSERT INTO meta_bases (id, name, org_id, owner_id) VALUES ($1, $1, $2, $3)', [base, fx.orgs.b, fx.users.bMember])
+    for (const [i, actor] of outsiders.entries()) {
+      sameResponse(await rename(actor), missing[i]![0], route)
+      sameResponse(await grant(actor), missing[i]![1], route)
+    }
+    expect((await fx.db.query('SELECT name FROM meta_bases WHERE id = $1', [base])).rows).toEqual([{ name: base }])
+    expect((await rename('bMember')).status).toBe(200)
+    expect((await grant('bMember')).status).toBe(201)
+  })
+
+  function reads() {
+    const { sheet, base, record, chart } = fx.objects.b.ids
+    return [
+      [root + '/bases/' + base + '/history/events', base!, sheet!],
+      [root + '/sheets/' + sheet + '/records/' + record + '/history', sheet!, record!],
+      ['/api/comments?spreadsheetId=' + sheet, sheet!, fx.objects.b.ids.comment!],
+      [root + '/sheets/' + sheet + '/charts/' + chart, sheet!, chart!],
+      [root + '/sheets/' + sheet + '/export-xlsx?format=csv', sheet!, fx.objects.b.marker],
+    ] as const
+  }
+
+  it.each(outsiders)('gives %s the exact missing response for history, comments, charts and exports', async actor => {
+    for (const [route, id] of reads()) {
+      const missing = await request(actor, 'GET', route.replace(id, randomUUID()))
+      const reply = await request(actor, 'GET', route)
+      sameResponse(reply, missing, route)
+      expect(reply.text).not.toContain(fx.objects.b.marker)
+    }
+  })
+
+  it('serves the owner’s history, comments, charts and export', async () => {
+    for (const [route, , marker] of reads()) {
+      const reply = await request('bMember', 'GET', route)
+      expect.soft(reply.status, route).toBe(200)
+      expect.soft(reply.text, route).toContain(marker)
+    }
+  })
+
+  it('applies the sheet limit after the fence', async () => {
+    const list = await request('aAdmin', 'GET', root + '/sheets')
+    expect(list.data.data.sheets).toContainEqual(expect.objectContaining({ id: fx.objects.a.ids.sheet }))
+    expect(list.text).not.toContain(fx.objects.b.ids.base)
+    expect((await request('bMember', 'GET', root + '/sheets')).data.data.sheets).toHaveLength(200)
+  })
+
+  it('retains deployment-wide administrator responses in compatibility mode', async () => {
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    try {
+      for (const [route, , marker] of [...reads(), [root + '/attachments/' + attachment, attachment, fx.objects.b.marker] as const]) {
+        const reply = await request('aAdmin', 'GET', route)
+        expect.soft(reply.status, route).toBe(200)
+        expect.soft(reply.text, route).toContain(marker)
+      }
+      const list = await request('aAdmin', 'GET', root + '/sheets')
+      expect(list.data.data.sheets).toHaveLength(200)
+      expect(list.text).toContain(fx.objects.b.ids.base)
+      const route = root + '/bases/' + fx.objects.b.ids.base
+      expect((await request('aAdmin', 'PATCH', route, { name: 'compatibility' })).status).toBe(200)
+      expect((await request('aAdmin', 'POST', route + '/history-audit-grants', {
+        subjectType: 'user', subjectId: fx.users.bAdmin, reason: 'review',
+      })).status).toBe(201)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('binds cached sheet and field metadata to the caller even when the cache is warm', async () => {
+    const { loadFieldsForSheet, loadSheetRow } = await import('../../src/multitable/loaders')
+    const query = fx.db.query.bind(fx.db)
+    const { sheet, field } = fx.objects.b.ids
+    const sheets = new Map(), fields = new Map()
+    const owner = { actingOrgId: fx.orgs.b }
+    expect(await loadSheetRow(query, sheet!, sheets, owner)).toMatchObject({ id: sheet })
+    expect(await loadFieldsForSheet(query, sheet!, fields, owner)).toContainEqual(expect.objectContaining({ id: field }))
+    for (const scope of [{ authenticatedTenantId: fx.orgs.a }, {}]) {
+      expect.soft(await loadSheetRow(query, sheet!, sheets, scope)).toBeNull()
+      expect.soft(await loadFieldsForSheet(query, sheet!, fields, scope)).toEqual([])
+    }
+  })
+
+  it('requires both the project registration and the organization of the actual plugin sheet', async () => {
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const { assertPluginOwnsObject, assertPluginOwnsSheet, isSheetOwnedByProject, readSheetChangeTimes } =
+      await import('../../src/multitable/plugin-scope')
+    const { getObjectSheetId } = await import('../../src/multitable/provisioning')
+    const query = fx.db.query.bind(fx.db)
+    const projectId = fx.orgs.b + ':integration-core'
+    const pluginName = 'plugin-integration-core'
+    const sheetIds: string[] = []
+    for (const org of ['a', 'b'] as const) {
+      const sheetId = getObjectSheetId(projectId, org)
+      sheetIds.push(sheetId)
+      await query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, fx.objects[org].ids.base])
+      await query(`INSERT INTO plugin_multitable_object_registry (sheet_id, project_id, object_id, plugin_name)
+        VALUES ($1, $2, $3, $4)`, [sheetId, projectId, org, pluginName])
+    }
+    const [other, own] = sheetIds as [string, string]
+    const changes = () => readSheetChangeTimes(query, { projectId, sheetIds })
+    expect.soft(await changes()).toEqual([{ sheetId: own, changedAt: null }])
+    expect.soft(await isSheetOwnedByProject(query, other, projectId)).toBe(false)
+    expect.soft(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'a' })).toBe(false)
+    expect(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'b' })).toBe(true)
+    expect(await assertPluginOwnsSheet(query, { pluginName, sheetId: own })).toBe(true)
+    await tenantContext.runAsync(fx.orgs.a, async () => {
+      expect.soft(await changes()).toEqual([])
+      expect.soft(await isSheetOwnedByProject(query, own, projectId)).toBe(false)
+      expect.soft(await assertPluginOwnsObject(query, { pluginName, projectId, objectId: 'b' })).toBe(false)
+      expect.soft(await assertPluginOwnsSheet(query, { pluginName, sheetId: own })).toBe(false)
+    })
+  })
+
+  it('hands a plugin the ordinary sheets of the organization of the session, and no sheet of another one', async () => {
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const { getObjectSheetId } = await import('../../src/multitable/provisioning')
+    const pluginName = 'plugin-integration-core'
+    const { records } = fx.pluginContext(pluginName).api.multitable
+    const { base, sheet, record } = fx.objects.b.ids
+    // Made for a project of the other organization, although its base is here: no ordinary sheet of either.
+    const projectId = fx.orgs.a + ':integration-core'
+    const mixed = getObjectSheetId(projectId, 'mixed')
+    await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [mixed, base])
+    await fx.db.query(`INSERT INTO plugin_multitable_object_registry (sheet_id, project_id, object_id, plugin_name)
+      VALUES ($1, $2, 'mixed', $3)`, [mixed, projectId, pluginName])
+    // The snapshot of a plugin's sheet has a refusal of its own, which only its organization gets.
+    const snapshot = 'sheet-snapshot'
+    await fx.db.query(`INSERT INTO meta_sheets (id, base_id, name, copied_from_kind)
+      VALUES ($1, $2, 'snapshot', 'plugin-managed')`, [snapshot, fx.objects.a.ids.base])
+
+    const list = (sheetId: string) => records.listRecords({ sheetId }) as Promise<Array<{ id: string }>>
+    expect((await tenantContext.runAsync(fx.orgs.b, () => list(sheet!))).map(row => row.id)).toContain(record)
+    for (const [org, sheetId] of [
+      ['a', sheet], ['b', fx.objects.a.ids.sheet], ['b', snapshot], ['b', mixed], ['b', 'sheet-nobody-has'], [null, sheet],
+    ] as const) {
+      for (const work of [() => list(sheetId!), () => records.createRecord({ sheetId, data: {} })]) {
+        await expect.soft(org ? tenantContext.runAsync(fx.orgs[org], work) : work()).rejects.toMatchObject({
+          message: `Plugin ${pluginName} cannot access multitable sheet ${sheetId}; owned by unregistered`,
+        })
+      }
+    }
+  })
+
+  it('does not read or stamp a grid-export closure outside the initiating project', async () => {
+    const { getObjectSheetId } = await import('../../src/multitable/provisioning')
+    const { closeSheetGridExport, readSheetGridExportClosure } = await import('../../src/services/sheet-grid-export-closure-service')
+    const client = await fx.db.connect()
+    try {
+      const query = client.query.bind(client)
+      await query('BEGIN')
+      const sheetId = getObjectSheetId(fx.orgs.b + ':integration-core', 'closure')
+      await query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, fx.objects.b.ids.base])
+      for (const access of [{ actingOrgId: fx.orgs.a }, {}]) {
+        expect.soft(await readSheetGridExportClosure(query, { sheetId, access })).toMatchObject({ present: false })
+        await expect.soft(closeSheetGridExport(query, { sheetId, access })).rejects.toMatchObject({ liveness: 'absent' })
+      }
+      const target = { sheetId, access: { actingOrgId: fx.orgs.b } }
+      expect(await closeSheetGridExport(query, target)).toMatchObject({ alreadyClosed: false })
+      expect(await readSheetGridExportClosure(query, target)).toMatchObject({ present: true, closure: 'stock_prep_pilot' })
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('keeps field permission inspection and writes in the operator’s organization', async () => {
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const { StockPreparationFieldPermissionsService } = await import('../../src/services/stock-preparation-field-permissions')
+    const service = new StockPreparationFieldPermissionsService()
+    const sheetId = fx.objects.b.ids.sheet!, fieldId = fx.objects.b.ids.field!
+    const input = { sheetId, entries: [{ fieldId, roleId: 'user' }], packId: 'sample' }
+    const region = { ...input, reconcile: { fieldIds: [fieldId], roleIds: ['user'] } }
+    await tenantContext.runAsync(fx.orgs.b, async () => {
+      expect(await service.applyRoleWriteScopes(input)).toMatchObject({ applied: 1 })
+      expect((await service.listRoleWriteScopes({ sheetId })).entries).toHaveLength(1)
+      expect(await service.findMissingFieldIds({ sheetId, fieldIds: [fieldId] })).toEqual({ missing: [] })
+    })
+    await tenantContext.runAsync(fx.orgs.a, async () => {
+      expect.soft((await service.listRoleWriteScopes({ sheetId })).entries).toEqual([])
+      expect.soft(await service.findMissingFieldIds({ sheetId, fieldIds: [fieldId] })).toEqual({ missing: [fieldId] })
+      const absent = await service.classifyRoleWriteScopeRegion({ ...region, sheetId: 'missing' })
+      expect.soft(await service.classifyRoleWriteScopeRegion(region)).toEqual({ ...absent, sheetId })
+      await expect.soft(service.applyRoleWriteScopes(input)).rejects.toMatchObject({ reason: 'SHEET_NOT_FOUND' })
+    })
+  })
+
+  it('keeps a conflicting field or view id on its original sheet', async () => {
+    const { ensureFields, ensureView, findObjectView, getObjectSheetId, getObjectViewId } = await import('../../src/multitable/provisioning')
+    const query = fx.db.query.bind(fx.db)
+    const projectId = fx.orgs.a + ':integration-core', objectId = 'layout'
+    const sheetId = getObjectSheetId(projectId, objectId)
+    const viewId = getObjectViewId(projectId, objectId, 'grid')
+    await query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheetId, fx.objects.a.ids.base])
+    await query("INSERT INTO meta_views (id, sheet_id, name, type) VALUES ($1, $2, 'original', 'grid')", [viewId, fx.objects.b.ids.sheet])
+    const fieldId = fx.objects.b.ids.field!
+    const descriptor = { id: 'grid', objectId, name: 'replacement', type: 'grid' as const }
+    expect.soft(await findObjectView({ query, projectId, objectId, viewId: 'grid' })).toBeNull()
+    await expect.soft(ensureView({ query, projectId, sheetId, descriptor })).rejects.toThrow('Failed to ensure view')
+    await expect.soft(ensureFields({ query, sheetId, fields: [{ id: fieldId, name: 'replacement', type: 'string' }] })).rejects.toMatchObject({ code: 'FIELD_ID_TAKEN' })
+    // Some provisioning ports return rows alone. A skipped insert must still fail the entire ensure.
+    const rowsOnly = async (sql: string, params?: unknown[]) => ({ rows: (await query(sql, params)).rows })
+    await expect.soft(ensureFields({
+      query: rowsOnly, sheetId, fields: [{ id: fieldId, name: 'replacement', type: 'string' }], overwriteMode: 'preserve',
+    })).rejects.toMatchObject({ code: 'FIELD_ID_TAKEN' })
+    expect.soft((await query('SELECT name FROM meta_views WHERE id = $1', [viewId])).rows[0].name).toBe('original')
+    expect((await query('SELECT name FROM meta_fields WHERE id = $1', [fieldId])).rows[0].name).not.toBe('replacement')
+  })
+})

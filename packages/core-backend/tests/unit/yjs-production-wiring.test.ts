@@ -17,6 +17,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { actingForSheet, fenceOrgOf } from '../../src/org/object-org'
+import * as orgMode from '../../src/org/multi-org-mode'
 import { fieldPermissionsOfWriters } from '../../src/collab/yjs-contribution-writers'
 import { YjsRecordGoneError, type YjsContribution } from '../../src/collab/yjs-record-bridge'
 import { isRealtimeEditingOfferedForRecord } from '../../src/collab/yjs-sheet-offer'
@@ -68,6 +70,7 @@ function compile<T>(closureText: string, bindings: Record<string, unknown>): T {
 interface FieldRow { id: string; name: string; type: string; property: Record<string, unknown>; order: number }
 interface Subject { canRead: boolean; canEditRecord: boolean; scope: Map<string, { visible?: boolean; readOnly?: boolean }> }
 interface Facts {
+  sheetOrg?: string
   fields: FieldRow[]
   live: boolean
   recordExists: boolean
@@ -108,6 +111,7 @@ function bindingsOf(f: Facts): Record<string, unknown> {
   const pool = {
     async query(sql: string) {
       if (f.readFails) throw new Error('connection reset')
+      if (sql.startsWith('SELECT b.org_id FROM meta_sheets')) return { rows: f.sheetOrg ? [{ org_id: f.sheetOrg }] : [] }
       if (/FROM meta_records/.test(sql)) return { rows: f.recordExists ? [{ id: RECORD, sheet_id: 'sheet-1', created_by: 'u' }] : [] }
       if (/FROM meta_fields/.test(sql)) {
         if (f.fieldsReadFails) throw new Error('timeout exceeded when trying to connect')
@@ -119,6 +123,8 @@ function bindingsOf(f: Facts): Record<string, unknown> {
   const subjectOf = (userId: string): Subject => f.subjects.get(userId) ?? subject({ canEditRecord: false })
   return {
     pool,
+    actingForSheet,
+    fenceOrgOf,
     poolManager: { get: () => pool },
     loadSheetLiveness: async () => (f.live ? 'live' : 'deleted'),
     assertSheetLive: async () => { if (!f.live) throw new SheetNotLiveError('sheet-1', 'deleted' as never) },
@@ -203,6 +209,18 @@ describe('the closures are taken from the start-up code as written', () => {
 })
 
 describe('fresh field-write check of the start-up code', () => {
+  it('builds a flush for the record sheet organization and refuses a sheet without one', async () => {
+    const strict = vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    try {
+      const build = writeInputBuilderOf(facts({ sheetOrg: 'source' }))
+      const input = await build(RECORD, { f1: 'x' }, 'u', ['u'])
+      expect(input?.access).toEqual({ userId: 'u', permissions: [], isAdminRole: false, actingOrgId: 'source' })
+      expect(await builderVerdict(facts({ admin: true }), ['f1'])).toBe('not-live')
+    } finally {
+      strict.mockRestore()
+    }
+  })
+
   it('shares the current type of just the fields in this update', async () => {
     const types = new Map<string, string>()
     const check = fieldWriteCheckerOf(facts({ fields: [field('f1'), field('day', {}, 'date')] }))

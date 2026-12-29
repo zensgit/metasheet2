@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
+import * as multiOrg from '../../src/org/multi-org-mode'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import { getObjectSheetId } from '../../src/multitable/provisioning'
 import { resolvePluginWriteFence } from '../../src/multitable/plugin-write-fence'
 import type { MultitableRecordsQueryFn } from '../../src/multitable/query-service'
@@ -298,6 +300,26 @@ describe('private selected dispatch runtime', () => {
     })
     await expect(list()).rejects.toMatchObject({ status: 403 })
     expect(host.query).not.toHaveBeenCalled()
+  })
+
+  it('keeps the project reader in the registered organization even with the full pull tier', async ({ onTestFinished }) => {
+    const strict = vi.spyOn(multiOrg, 'isMultiOrgStrict').mockReturnValue(true)
+    onTestFinished(() => { strict.mockRestore() })
+    const { db, port, run } = runtime(['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'])
+    const objectId = 'plm_stock_preparation_sandbox_p_' + createHash('sha256').update('tenant:P').digest('hex').slice(0, 24)
+    const scope = { ...binding, sheetId: getObjectSheetId('tenant:integration-core', objectId) }
+    const execute = run.getMockImplementation()!
+    let inside = false
+    run.mockImplementation(async (sql, params) => {
+      if (sql !== SHEETS_OF_ORG_SQL) return execute(sql, params)
+      expect(params).toEqual([[scope.sheetId], scope.tenantId])
+      return inside ? [{ id: scope.sheetId }] : []
+    })
+    const read = () => db.transaction((tx: object) => port.readProjectWithin(tx, scope, async () => 'scoped'))
+    await expect(read()).rejects.toMatchObject({ status: 403 })
+    expect(run.mock.calls.some(([sql]) => sql.includes('FROM integration_stock_prep_project_target'))).toBe(false)
+    inside = true
+    await expect(read()).resolves.toBe('scoped')
   })
 
   it('reads one batch only on its live checkout and rechecks the effective pull tier', async () => {

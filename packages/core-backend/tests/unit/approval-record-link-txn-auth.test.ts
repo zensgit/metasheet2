@@ -1,7 +1,8 @@
 /**
  * FWB-0 Layer 2 — transaction-local record-link auth (no global RBAC pool/cache).
  */
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BASES_OF_ORG_SQL, SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import {
   RECORD_LINK_AUTHORITY_LOCK_ORDER,
   RECORD_LINK_BASE_AUTH_STAGES,
@@ -18,6 +19,12 @@ import {
   resolveSheetCapabilitiesForUserOnQuery,
   userHasApprovalsWriteOnQuery,
 } from '../../src/services/approval-record-link-txn-auth'
+
+const strict = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
 
 describe('approval-record-link-txn-auth — queryFn-only, no global cache', () => {
   /** Route SQL to the right fixture — permission UNION also mentions user_roles. */
@@ -61,6 +68,83 @@ describe('approval-record-link-txn-auth — queryFn-only, no global cache', () =
     }
     return { rows: [] }
   }
+
+  describe('organization of the transaction', () => {
+    beforeEach(() => { strict.on = true })
+    afterEach(() => { strict.on = false })
+
+    function queries(admin: boolean) {
+      return vi.fn(async (sql: string, params?: unknown[]) => {
+        if (sql === BASES_OF_ORG_SQL || sql === SHEETS_OF_ORG_SQL) {
+          const id = sql === BASES_OF_ORG_SQL ? 'b' : 's'
+          const ids = params?.[0] as string[]
+          return { rows: params?.[1] === 'a' && ids.includes(id) ? [{ id }] : [] }
+        }
+        return routeAuthSql(sql, {
+          bases: { rows: params?.[0] === 'b' ? [{ owner_id: 'u' }] : [] },
+          sheets: { rows: params?.[0] === 's' ? [{ id: 's', base_id: 'b' }] : [] },
+          admin: { rows: admin ? [{}] : [] },
+          codes: { rows: [{ code: 'multitable:write' }] },
+        })
+      })
+    }
+
+    it.each([false, true])('keeps all authority stages for own, foreign and missing targets (admin %s)', async (admin) => {
+      const query = queries(admin)
+      const own = { actingOrgId: 'a' }
+      const other = { authenticatedTenantId: 'b', actingOrgId: 'a' }
+      const target = { userId: 'u', baseId: 'b', sheetId: 's' }
+      for (const org of [own, other, {}]) {
+        const allowed = org === own
+        const baseStages: string[] = []
+        expect(await resolveBaseReadableForUserOnQuery(query, 'u', 'b', baseStages, org)).toBe(allowed)
+        expect(baseStages).toEqual(RECORD_LINK_BASE_AUTH_STAGES)
+        const sheetStages: string[] = []
+        const sheet = await resolveSheetCapabilitiesForUserOnQuery(query, 's', 'u', sheetStages, undefined, org)
+        expect(sheetStages).toEqual(['admin_role', 'permission_codes', 'sheet_scope', 'sheet_cap_eval'])
+        expect(sheet.isAdminRole).toBe(allowed && admin)
+        expect(sheet.permissions).toEqual(allowed ? ['multitable:write'] : [])
+        expect(sheet.capabilities.canRead).toBe(allowed)
+        if (!allowed) expect(Object.values(sheet.capabilities).every((can) => !can)).toBe(true)
+
+        query.mockClear()
+        const result = await resolveRecordLinkTargetAuthOnQuery(query, { ...target, ...org })
+        expect(result.stages).toEqual(RECORD_LINK_TARGET_AUTH_STAGES)
+        expect(result.ok).toBe(allowed)
+        const statements = query.mock.calls.map(([sql]) => sql)
+        for (const probe of ['SELECT 1 FROM user_roles', 'SELECT DISTINCT permission_code', 'FROM spreadsheet_permissions']) {
+          expect(statements.filter((sql) => sql.includes(probe))).toHaveLength(1)
+        }
+        if (!allowed) {
+          expect(result).toMatchObject({ membershipOk: false, baseReadable: false, sheetReadable: false, isAdminRole: false })
+          expect(Object.values(result.capabilities).every((can) => !can)).toBe(true)
+          for (const missing of [{ baseId: 'unknown' }, { sheetId: 'unknown' }]) {
+            expect(await resolveRecordLinkTargetAuthOnQuery(query, { ...target, ...own, ...missing })).toEqual(result)
+          }
+        }
+      }
+    })
+
+    it('answers as missing when the sheet moves after the membership lookup', async () => {
+      const query = queries(true)
+      const moved = async (sql: string, params?: unknown[]) => sql === SHEETS_OF_ORG_SQL ? { rows: [] } : query(sql, params)
+      const target = { userId: 'u', baseId: 'b', sheetId: 's', authenticatedTenantId: 'a' }
+      expect(await resolveRecordLinkTargetAuthOnQuery(moved, target))
+        .toEqual(await resolveRecordLinkTargetAuthOnQuery(query, { ...target, sheetId: 'missing' }))
+    })
+
+    it('propagates failed organization reads outside the optional permission probes', async () => {
+      const org = { authenticatedTenantId: 'a' }
+      const query = async (sql: string) => {
+        if (sql === BASES_OF_ORG_SQL || sql === SHEETS_OF_ORG_SQL) throw new Error('organization read failed')
+        return { rows: [] }
+      }
+      await expect(resolveBaseReadableForUserOnQuery(query, 'u', 'b', undefined, org)).rejects.toThrow('organization read failed')
+      await expect(resolveSheetCapabilitiesForUserOnQuery(query, 's', 'u', undefined, undefined, org)).rejects.toThrow('organization read failed')
+      await expect(resolveRecordLinkTargetAuthOnQuery(query, { userId: 'u', baseId: 'b', sheetId: 's', ...org }))
+        .rejects.toThrow('organization read failed')
+    })
+  })
 
   it('isAdminOnQuery / listUserPermissionsOnQuery only touch the supplied queryFn', async () => {
     const query = vi.fn(async (sql: string) => routeAuthSql(sql, {

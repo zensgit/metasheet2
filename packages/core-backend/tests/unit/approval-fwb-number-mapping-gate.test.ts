@@ -14,7 +14,7 @@ const ACTIVATION_FILE = path.join(__dirname, '../../src/multitable/approval-fwb-
 // (intentional or not) reds this test, forcing a deliberate re-pin rather than a silent drift — the
 // digest alone is a change detector; the behavioural half below is what makes re-pinning unable to
 // paper over a weakened guard.
-const PINNED_SHA256 = '46f54ec5b7918388cb2cc5a8a5e2bf1e092963f310118220194d3eb707e00ad2'
+const PINNED_SHA256 = '462c52eacf79055b8cbcf35b33061bf84d2d677141923ed9b38446cd0a03e89c'
 
 describe('FWB exact-number activation stop rule', () => {
   test('rejects any number target while preserving non-numeric mappings', () => {

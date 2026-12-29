@@ -6865,7 +6865,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "ea38500e1a3fc1f68e2eea418a4fac0b5f80f6b3d2ca6e26c4851e1cee6da98b",
+      "sha256": "05e67d9374266b9453680cec5da1d066a73d0d555a14fd12e3704500716a3a1b",
       "coverage": "pending_other_source"
     },
     {
@@ -7401,7 +7401,7 @@
       "symbol": "univerMetaRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "aeaa48d9dede5250a60636bce72eb3a806e3a42f4f05071a8fb5c4dbf19e2e5f",
+      "sha256": "68729d37db8d86b8cd52d23a575865722caad2a16c595e2bcd90f3dc642a3326",
       "coverage": "pending_other_source"
     },
     {

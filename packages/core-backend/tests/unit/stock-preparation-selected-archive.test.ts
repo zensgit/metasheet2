@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
+import * as multiOrg from '../../src/org/multi-org-mode'
+import { SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import { getObjectSheetId } from '../../src/multitable/provisioning'
 import { runSelectedArchiveWithin, type SelectedArchiveRecords } from '../../src/multitable/stock-preparation-selected-archive'
 import { createRecord, patchRecord, queryRecords } from '../../src/multitable/records'
@@ -44,6 +46,26 @@ async function capture(api: SelectedArchiveRecords) {
 }
 
 describe('selected source archive on an existing transaction', () => {
+  it('checks all archive sheets before reading records even when the registry matches', async ({ onTestFinished }) => {
+    const strict = vi.spyOn(multiOrg, 'isMultiOrgStrict').mockReturnValue(true)
+    onTestFinished(() => { strict.mockRestore() })
+    const query = queryFixture()
+    const execute = query.getMockImplementation()!
+    let inside = sheetIds.slice(1)
+    query.mockImplementation(async (sql, params) => {
+      if (sql !== SHEETS_OF_ORG_SQL) return execute(sql, params)
+      expect(params).toEqual([sheetIds, scope.tenantId])
+      return { rows: inside.map(id => ({ id })) }
+    })
+    const read = () => runSelectedArchiveWithin(query, scope, api => api.queryRecords({ sheetId: sheetIds[0] }))
+    vi.mocked(queryRecords).mockClear()
+    await expect(read()).rejects.toMatchObject(failure)
+    expect(queryRecords).not.toHaveBeenCalled()
+    inside = sheetIds
+    await read()
+    expect(queryRecords).toHaveBeenCalledTimes(1)
+  })
+
   it('pins the idle generation first and reuses exactly the same checkout through readback and proof', async () => {
     const query = queryFixture()
     let saved!: SelectedArchiveRecords

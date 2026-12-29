@@ -34,6 +34,10 @@ export interface HandRow {
 
 export type InsertSiteRow = `column:${string}` | `parent:${string}` | `pending-column:${string}` | HandRow
 
+const baseDefault: HandRow = {
+  from: 'default', owner: 'MO-H1', why: 'mo_org_fill supplies the only registered organization in a single-organization deployment',
+}
+
 export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   '? | packages/core-backend/src/data-adapters/MSSQLAdapter.ts | MSSQLAdapter.insert | d7ae4bf5':
     { from: 'external', owner: 'none',
@@ -128,6 +132,13 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'integration_yida_issue_confirm_writeback | plugins/plugin-integration-core/lib/yida-issue-confirm-writeback.cjs | createIssueConfirmTraceStore.record | 1498a01e':
     { from: 'row', owner: 'MO-H10',
       why: 'issueConfirmTraceRow takes tenant_id from the delivery ledger row' },
+  'meta_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureSystemBase | 9f1c8197': baseDefault,
+  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 2485e901': baseDefault,
+  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 2b9591aa': baseDefault,
+  'meta_bases | packages/core-backend/src/multitable/template-library.ts | installMultitableTemplate | 4704e2c9': baseDefault,
+  'meta_bases | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 67877184': baseDefault,
+  'meta_bases | packages/core-backend/src/services/elearning-assignment-results-snapshot.ts | provision | 3efe9328': baseDefault,
+  'meta_bases | packages/core-backend/src/services/elearning-stats-multitable-projection.ts | ensureProjectionObjects | 38cb5d73': baseDefault,
   'meta_record_revisions | packages/core-backend/src/multitable/record-history-service.ts | recordRecordRevision | 1a1eb46e':
     { from: 'parent', owner: 'MO-H1',
       why: 'the column list is built in code and starts with sheet_id, the sheet of the record the caller is writing' },
@@ -458,13 +469,12 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'integration_yida_target_settings | packages/core-backend/src/integration/yida-target-settings.ts | createYidaTargetSettings.execute | d28eea41': 'column:tenant_id',
   'meta_automation_date_reminder_fires | packages/core-backend/src/multitable/automation-service.ts | AutomationService.evaluateDateReminders | f002035b': 'parent:record_id',
   'meta_automation_outbox | packages/core-backend/src/multitable/automation-outbox-enqueue.ts | enqueueOutboxEvent | 78e7610d': 'pending-column:MO-H16',
-  'meta_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureSystemBase | 9f1c8197': 'pending-column:MO-H1',
-  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 2485e901': 'pending-column:MO-H1',
-  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 2b9591aa': 'pending-column:MO-H1',
-  'meta_bases | packages/core-backend/src/multitable/template-library.ts | installMultitableTemplate | 4704e2c9': 'pending-column:MO-H1',
-  'meta_bases | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 67877184': 'pending-column:MO-H1',
-  'meta_bases | packages/core-backend/src/services/elearning-assignment-results-snapshot.ts | provision | 3efe9328': 'pending-column:MO-H1',
-  'meta_bases | packages/core-backend/src/services/elearning-stats-multitable-projection.ts | ensureProjectionObjects | 38cb5d73': 'pending-column:MO-H1',
+  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureLegacyBase | 9603d64c': 'column:org_id',
+  'meta_bases | packages/core-backend/src/multitable/provisioning.ts | ensureSystemBase | 9a1d9f98': 'column:org_id',
+  'meta_bases | packages/core-backend/src/multitable/template-library.ts | installMultitableTemplate | a476f0dd': 'column:org_id',
+  'meta_bases | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 266dc450': 'column:org_id',
+  'meta_bases | packages/core-backend/src/services/elearning-assignment-results-snapshot.ts | provision | c159d32e': 'column:org_id',
+  'meta_bases | packages/core-backend/src/services/elearning-stats-multitable-projection.ts | ensureProjectionObjects | 54a876c0': 'column:org_id',
   'meta_comment_reactions | packages/core-backend/src/services/CommentService.ts | CommentService.addReaction | 7189a627': 'parent:comment_id',
   'meta_comment_reads | packages/core-backend/src/services/CommentService.ts | CommentService.markAllCommentsRead | 7c01d402': 'parent:comment_id',
   'meta_comment_reads | packages/core-backend/src/services/CommentService.ts | CommentService.markCommentRead | 610876ad': 'parent:comment_id',
@@ -581,7 +591,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_view_personal_configs | packages/core-backend/src/multitable/personal-view-config.ts | upsertPersonalViewConfig | 4e46bebe': 'parent:view_id',
   'meta_views | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | 3ef82c59': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/multitable/provisioning.ts | createView | 4d51537d': 'parent:sheet_id',
-  'meta_views | packages/core-backend/src/multitable/provisioning.ts | ensureView | 001018d5': 'parent:sheet_id',
+  'meta_views | packages/core-backend/src/multitable/provisioning.ts | ensureView | 48f66275': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/routes/univer-meta.ts | recreateViewFromConfig | 6468cd09': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 49b8be7a': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | b0fb0f92': 'parent:sheet_id',

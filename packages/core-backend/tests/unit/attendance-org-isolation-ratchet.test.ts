@@ -69,6 +69,9 @@ const ADR_DISCOVERY_FILES = [
   'services/AttendanceCalculationGroupMembership.ts', 'services/AttendanceDecisionTrace.ts', 'services/AttendanceSetupReadinessAggregate.ts',
   'types/approval-product.ts', 'types/plugin.ts',
 ]
+// MO-H1: the member settings of stock preparation take the verified session organization as a parameter, and the sheet
+// scope of plugins asks for it.
+const MOH1_DISCOVERY_FILES = ['multitable/plugin-scope.ts', 'services/stock-preparation-members.ts']
 const ROUND3_DISCOVERY_FILES = ['attendance/w4c0-operation-registry.ts', 'attendance/w4c3a-import-rollback-boundary.ts', 'attendance/w4c3b-central-approval-hooks.ts']
 const IX = 'plugins/plugin-attendance/index.cjs'
 
@@ -139,8 +142,8 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
     expect(differences, 'run the pin command in the same change (cells only go down; a rise needs a waiver)').toEqual([])
   })
 
-  it('discovery: the 15 ADR-classified core files plus the 3 the round-3 request-shaped rule adds', () => {
-    expect(measured.discovery).toEqual([...ADR_DISCOVERY_FILES, ...ROUND3_DISCOVERY_FILES].sort())
+  it('discovery: the 15 ADR-classified core files, the 3 the round-3 request-shaped rule adds and the 2 of MO-H1', () => {
+    expect(measured.discovery).toEqual([...ADR_DISCOVERY_FILES, ...ROUND3_DISCOVERY_FILES, ...MOH1_DISCOVERY_FILES].sort())
     expect(measured.discovery).toEqual(pins.discovery)
     expect(Object.keys(pins.core).sort()).toEqual(pins.discovery)
     for (const file of ROUND3_DISCOVERY_FILES) expect(pins.coreForms[file]['request-org-member'], file).toBeGreaterThan(0)
@@ -170,6 +173,13 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
       // PR #7134, merged after AOI-8: the approval-center attendance inbox and the request detail.
       expect.objectContaining({ cell: 'plugin.ix|resolveAttendanceGroupRouteActorContext', from: 49, to: 52 }),
       expect.objectContaining({ cell: 'forms.ix|helper-call', from: 75, to: 76 }),
+      // MO-H1: the verified organization handed on to the checks of sheets; no new source of it.
+      expect.objectContaining({ cell: 'core|attendance/attendance-multitable-cleaning-authority.ts|authenticatedTenantId', from: 1, to: 2 }),
+      expect.objectContaining({ cell: 'core|services/ApprovalProductService.ts|authenticatedTenantId', from: 0, to: 4 }),
+      expect.objectContaining({ cell: 'discovery|services/stock-preparation-members.ts', from: 'absent', to: 'present' }),
+      expect.objectContaining({ cell: 'core|services/stock-preparation-members.ts|authenticatedTenantId', from: 0, to: 11 }),
+      expect.objectContaining({ cell: 'discovery|multitable/plugin-scope.ts', from: 'absent', to: 'present' }),
+      expect.objectContaining({ cell: 'core|multitable/plugin-scope.ts|authenticatedTenantId', from: 0, to: 1 }),
     ])
     expect(measured.plugin.ix[DISPLAY_RULE_OPTION]).toBe(3)
     expect(measured.plugin.ix[LENIENT_RULE_MODE]).toBe(6)

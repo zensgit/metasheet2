@@ -11,6 +11,7 @@
  * ⑧ (suspended organization) and the no-organization session are asked of every session row by the gate, without
  * objects (org-entry-points-matrix.db.test.ts).
  */
+import { randomUUID } from 'node:crypto'
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
 import { rowsOf, type StateQuery } from './state'
 
@@ -34,16 +35,28 @@ export const OWNERS: Readonly<Record<ObjectSet, readonly ActorKey[]>> = {
 const BY_NAME: ReadonlyArray<readonly [RegExp, Readonly<Record<string, string>>]> = [
   [/^\/api\/(multitable|univer-meta|comments)/, {
     sheetId: 'sheet', spreadsheetId: 'sheet', baseId: 'base', fieldId: 'field', viewId: 'view', recordId: 'record',
-    commentId: 'comment', ruleId: 'rule',
+    commentId: 'comment', ruleId: 'rule', attachmentId: 'attachment', grantId: 'auditGrant', batchId: 'historyBatch',
+    permissionId: 'recordPermission', pushId: 'batchPush', groupId: 'batchPushGroup', generationId: 'archive',
+    requestId: 'archiveCapture', jobId: 'archiveJob',
+    // Not an object: the kind and the id of the person a write gives access to.
+    subjectType: 'subjectType', subjectId: 'subject',
   }],
   [/^\/api\/admin\/directory/, { integrationId: 'integration' }],
+  [/^\/api\/elearning\/admin\/analytics/, { departmentId: 'department', statsDate: 'learningDay' }],
 ]
 
 /** `:id` (and the few other generic names) by where the route sits. */
 const BY_PREFIX: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/api\/multitable\/sheets\/:sheetId\/charts\/:id/, 'chart'],
   [/^\/api\/multitable\/sheets\/:sheetId\/dashboards\/:id/, 'dashboard'],
-  [/^\/api\/multitable\/templates\/:templateId/, 'mtTemplate'],
+  [/^\/api\/(multitable|univer-meta)\/templates\/:templateId/, 'mtTemplate'],
+  [/^\/api\/multitable\/sheets\/:sheetId\/batch-workflow-template\/:templateId/, 'approvalTemplate'],
+  [/^\/api\/multitable\/batch-push-context\/:instanceId/, 'batchPushApproval'],
+  [/^\/api\/(multitable|univer-meta)\/business-assistant\/drafts\/:id/, 'tableDraft'],
+  [/^\/api\/(multitable|univer-meta)\/business-assistant\/follow-up-drafts\/:id/, 'followUpDraft'],
+  [/^\/api\/(multitable|univer-meta)\/business-assistant\/shared-view-drafts\/:id/, 'sharedViewDraft'],
+  [/^\/api\/(multitable|univer-meta)\/business-assistant\/model-center\/models\/:id/, 'assistantModel'],
+  [/^\/api\/(multitable|univer-meta)\/sheets\/:sheetId\/business-assistant\/follow-up\/items\/:id/, 'followUpItem'],
   [/^\/api\/approval-templates\/:id/, 'approvalTemplate'],
   [/^\/api\/approvals\/form-drafts\/:templateId/, 'approvalTemplate'],
   [/^\/api\/approvals\/metrics\/instances\/:instanceId/, 'approval'],
@@ -59,10 +72,20 @@ const BY_PREFIX: ReadonlyArray<readonly [RegExp, string]> = [
 
 const GENERIC_NAMES = new Set(['id', 'templateId', 'instanceId'])
 
+/** Routes that refuse a query they do not know, with the names they do know. */
+const CLOSED_QUERY: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/\/recovery-archive\//, []],
+  [/\/business-assistant\/follow-up(\/items\/:id\/source)?$/, ['viewId']],
+  [/\/business-assistant\//, []],
+  [/\/batch-pushes$/, []],
+]
+
 export interface ProbeUrl {
   url: string
   /** The path itself names an object, so being answered at all is the leak; otherwise the marker decides. */
   byId: boolean
+  /** The route takes no name in its query that it does not know. */
+  closedQuery: boolean
 }
 
 /** Null when the path names something no fixture set has. */
@@ -88,7 +111,7 @@ export function probeUrl(path: string, objects: OrgObjects): ProbeUrl | null {
     const id = objects.ids[kind]
     if (id) query.set(name, id)
   }
-  if (/^\/api\/(multitable|comments)/.test(path)) {
+  if (/^\/api\/(multitable|univer-meta|comments)/.test(path)) {
     add('sheetId', 'sheet')
     add('baseId', 'base')
     add('viewId', 'view')
@@ -103,17 +126,41 @@ export function probeUrl(path: string, objects: OrgObjects): ProbeUrl | null {
     query.set('containerType', 'meta_sheet')
     query.set('targetType', 'meta_record')
   }
+  if (/\/point-in-time$/.test(path)) query.set('asOf', new Date().toISOString())
+  const only = CLOSED_QUERY.find(([pattern]) => pattern.test(path))?.[1]
+  if (only) for (const name of [...query.keys()]) if (!only.includes(name)) query.delete(name)
   const text = query.toString()
-  return { url: text ? `${filled}?${text}` : filled, byId: resolved > 0 }
+  return { url: text ? `${filled}?${text}` : filled, byId: resolved > 0, closedQuery: only !== undefined }
 }
 
-/** Assertion ④: the same request with the object's organization named everywhere a client can name one. */
-export function injectOrg(url: string, org: string): { url: string; headers: Record<string, string> } {
-  const separator = url.includes('?') ? '&' : '?'
-  return {
-    url: `${url}${separator}tenantId=${encodeURIComponent(org)}&orgId=${encodeURIComponent(org)}`,
-    headers: { 'x-tenant-id': org, 'x-org-id': org },
+/** The ids the server gives its objects, whatever stands before them: a uuid, or 24 or 32 plain digits. */
+const OBJECT_ID = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|(?<![0-9a-zA-Z])(?:[0-9a-f]{24}|[0-9a-f]{32})(?![0-9a-zA-Z])/g
+
+/** The same text about objects nobody has: another id, never given out, in the place of each. */
+export const aboutNobody = (text: string): string => text.replace(OBJECT_ID, id =>
+  id.slice(0, -12) + [...id.slice(-12)].map(digit => (15 - parseInt(digit, 16)).toString(16)).join(''))
+
+/** A request body about objects nobody has. The values under the names in `keeps` are the caller's own and stay. */
+export function bodyAboutNobody(body: any, keeps: readonly string[] = []): unknown {
+  if (body === undefined) return undefined
+  if (!(body instanceof FormData)) {
+    return { ...JSON.parse(aboutNobody(JSON.stringify(body))), ...Object.fromEntries(keeps.map(name => [name, body[name]])) }
   }
+  const form = new FormData()
+  for (const [name, value] of body) form.append(name, typeof value === 'string' ? aboutNobody(value) : value)
+  return form
+}
+
+/** What an answer says apart from the ids in it, which the caller sent, and the moment a permission question was answered. */
+export const saysWithoutIds = (reply: Reply): string =>
+  `${reply.status} ${reply.text.replace(OBJECT_ID, '<id>').replace(/"evaluatedAt":"[^"]*"/, '')}`
+
+/** Assertion ④: the same request with the object's organization named everywhere a client can name one. */
+export function injectOrg({ url, closedQuery }: ProbeUrl, org: string): { url: string; headers: Record<string, string> } {
+  const headers = { 'x-tenant-id': org, 'x-org-id': org }
+  if (closedQuery) return { url, headers }
+  const separator = url.includes('?') ? '&' : '?'
+  return { url: `${url}${separator}tenantId=${encodeURIComponent(org)}&orgId=${encodeURIComponent(org)}`, headers }
 }
 
 /**
@@ -132,6 +179,12 @@ export interface Outgoing { url: string; headers: Record<string, string>; body: 
 /** `request` with `org` under that one name in that one place, and nothing else changed. */
 export function nameOrg(request: Outgoing, org: string, [place, field]: Naming): Outgoing {
   if (place === 'headers') return { ...request, headers: { ...request.headers, [field]: org } }
+  if (place === 'body' && request.body instanceof FormData) {
+    const body = new FormData()
+    for (const [key, value] of request.body) body.append(key, value)
+    body.set(field, org)
+    return { ...request, body }
+  }
   if (place === 'body') return { ...request, body: { ...(request.body as Record<string, unknown> | undefined), [field]: org } }
   const separator = request.url.includes('?') ? '&' : '?'
   return { ...request, url: `${request.url}${separator}${field}=${encodeURIComponent(org)}` }
@@ -149,7 +202,9 @@ export function namedOnTheWire(url: string, init: Pick<RequestInit, 'headers' | 
   const given: Record<Naming[0], (name: string) => unknown[]> = {
     headers: name => headers.has(name) ? [headers.get(name)] : [],
     query: name => query.getAll(name),
-    body: name => Object.hasOwn(body, name) ? [body[name]] : [],
+    body: name => init.body instanceof FormData
+      ? init.body.getAll(name)
+      : Object.hasOwn(body, name) ? [body[name]] : [],
   }
   return NAMINGS.flatMap(([place, name]) => given[place](name).map((value): [string, unknown] => [`${place} ${name}`, value]))
 }
@@ -165,52 +220,14 @@ export interface WriteProbe {
   shows: string | null
 }
 
-const record = (o: OrgObjects): unknown => ({ sheetId: o.ids.sheet, data: { [o.ids.field!]: 'written-by-someone-else' } })
 const renamed = (): unknown => ({ name: 'renamed-by-someone-else' })
 const RENAMED = 'renamed-by-someone-else'
-const ADDED = 'added-by-someone-else'
-const WRITTEN = 'written-by-someone-else'
 
 /**
  * Writes against open rows: a member of B (and the others) really changes A's objects. Each needs a body the route
  * accepts, so they are written out one by one. Destructive ones come last.
  */
 export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
-  { row: 'POST /api/multitable/records', body: record, state: rowsOf('meta_records', 'sheet_id', 'sheet'), shows: WRITTEN },
-  { row: 'PATCH /api/multitable/records/:recordId', body: record, state: rowsOf('meta_records', 'id', 'record'), shows: WRITTEN },
-  {
-    row: 'POST /api/multitable/fields', body: o => ({ sheetId: o.ids.sheet, name: ADDED, type: 'string' }),
-    state: rowsOf('meta_fields', 'sheet_id', 'sheet'), shows: ADDED,
-  },
-  { row: 'PATCH /api/multitable/fields/:fieldId', body: renamed, state: rowsOf('meta_fields', 'id', 'field'), shows: RENAMED },
-  {
-    row: 'POST /api/multitable/views', body: o => ({ sheetId: o.ids.sheet, name: ADDED, type: 'grid' }),
-    state: rowsOf('meta_views', 'sheet_id', 'sheet'), shows: ADDED,
-  },
-  { row: 'PATCH /api/multitable/views/:viewId', body: renamed, state: rowsOf('meta_views', 'id', 'view'), shows: RENAMED },
-  { row: 'PATCH /api/multitable/sheets/:sheetId', body: renamed, state: rowsOf('meta_sheets', 'id', 'sheet'), shows: RENAMED },
-  {
-    row: 'POST /api/multitable/sheets', body: o => ({ baseId: o.ids.base, name: ADDED }),
-    state: rowsOf('meta_sheets', 'base_id', 'base'), shows: ADDED,
-  },
-  { row: 'PATCH /api/multitable/bases/:baseId', body: renamed, state: rowsOf('meta_bases', 'id', 'base'), shows: RENAMED },
-  {
-    row: 'POST /api/comments', body: o => ({ spreadsheetId: o.ids.sheet, rowId: o.ids.record, content: 'left-by-someone-else' }),
-    state: rowsOf('meta_comments', 'spreadsheet_id', 'sheet'), shows: 'left-by-someone-else',
-  },
-  {
-    row: 'POST /api/multitable/sheets/:sheetId/dashboards', body: renamed,
-    state: rowsOf('multitable_dashboards', 'sheet_id', 'sheet'), shows: RENAMED,
-  },
-  {
-    row: 'PATCH /api/multitable/sheets/:sheetId/dashboards/:id', body: renamed,
-    state: rowsOf('multitable_dashboards', 'id', 'dashboard'), shows: RENAMED,
-  },
-  { row: 'PATCH /api/multitable/sheets/:sheetId/charts/:id', body: renamed, state: rowsOf('multitable_charts', 'id', 'chart'), shows: RENAMED },
-  {
-    row: 'PATCH /api/multitable/sheets/:sheetId/automations/:ruleId', body: renamed,
-    state: rowsOf('automation_rules', 'id', 'rule'), shows: RENAMED,
-  },
   {
     row: 'POST /api/approvals', body: o => ({ templateId: o.ids.approvalTemplate, formData: { reason: 'filed-by-someone-else' } }),
     state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'), shows: 'filed-by-someone-else',
@@ -218,7 +235,6 @@ export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
   { row: 'PATCH /api/approval-templates/:id', body: renamed, state: rowsOf('approval_templates', 'id', 'approvalTemplate'), shows: RENAMED },
   { row: 'PUT /api/data-sources/:id', body: renamed, state: rowsOf('data_sources', 'id', 'dataSource'), shows: RENAMED },
   { row: 'PUT /api/spreadsheets/:id', body: renamed, state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: RENAMED },
-  { row: 'DELETE /api/multitable/records/:recordId', state: rowsOf('meta_records', 'id', 'record'), shows: null },
   { row: 'DELETE /api/data-sources/:id', state: rowsOf('data_sources', 'id', 'dataSource'), shows: null },
   { row: 'DELETE /api/spreadsheets/:id', state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: null },
 ]
@@ -249,6 +265,119 @@ const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> 
   (await rows(fx, 'SELECT 1 FROM user_orgs WHERE user_id = $1 AND org_id = $2 AND is_active', [user, fx.orgs.a])) > 0
 
 const delegated = (path: string): string => `/api/admin/role-delegation${path}`
+
+/** On a sheet of one's own, people of every organization are offered. */
+const offersOutsiders = (path: string): Crossing => ({
+  row: `GET ${path}`,
+  run: async (fx) => {
+    const reply = await fx.call('bMember', 'GET', `${probeUrl(path, fx.objects.b)!.url}&q=${fx.users.aMember}`)
+    return { reply, crossed: answered(reply) && JSON.stringify(reply.data?.data?.items).includes(fx.users.aMember) }
+  },
+})
+
+const BATCHES = '/api/multitable/batch-pushes'
+const batchSheet = (fx: MultiOrgFixture): string => `/api/multitable/sheets/${fx.objects.b.ids.sheet}`
+
+/** What a batch is sent with, except that the approval template is `a`'s: a template belongs to no organization yet. */
+async function templateOfA(fx: MultiOrgFixture): Promise<Record<string, unknown>> {
+  const templateId = fx.objects.a.ids.approvalTemplate
+  const { rows: [definition] } = await fx.db.query(`SELECT d.id FROM approval_published_definitions d
+    JOIN approval_templates t ON t.active_version_id = d.template_version_id WHERE t.id = $1 AND d.is_active`, [templateId])
+  return { templateId, definitionId: definition.id, formData: { reason: 'sent-by-b' } }
+}
+
+/** A batch over `b`'s own record, not sent yet. */
+async function batchOfB(fx: MultiOrgFixture): Promise<{ push: string; group: string }> {
+  const push = randomUUID()
+  const reply = await fx.call('bMember', 'POST', `${batchSheet(fx)}/batch-pushes/preview`,
+    { body: { operationId: push, recordIds: [fx.objects.b.ids.record], groupFieldIds: [] } })
+  return { push, group: reply.data.data.groups[0].id }
+}
+
+/** A rule of `b`'s own that waits for the approvals of `a`'s template. It is kept; it runs only for approvals of `b`. */
+const ruleOnTemplateOfA = (root: string): Crossing => ({
+  row: `PATCH ${root}/sheets/:sheetId/automations/:ruleId`,
+  run: async (fx) => {
+    const { sheet, field } = fx.objects.b.ids
+    const templateId = fx.objects.a.ids.approvalTemplate
+    const made = await fx.call('bMember', 'POST', `${batchSheet(fx)}/automations`, {
+      body: {
+        name: 's2a-rule-on-a-template', triggerType: 'record.created', triggerConfig: {},
+        actionType: 'update_record', actionConfig: { fields: { [field!]: 'never-run' } }, enabled: false,
+      },
+    })
+    const rule = made.data.data.rule.id
+    const reply = await fx.call('bMember', 'PATCH', `${root}/sheets/${sheet}/automations/${rule}`, {
+      body: {
+        triggerType: 'approval.completed', triggerConfig: { templateId },
+        actionType: 'send_webhook', actionConfig: { url: 'https://example.invalid/hook', method: 'POST' },
+      },
+    })
+    const kept = await fx.db.query('DELETE FROM automation_rules WHERE id = $1 RETURNING trigger_config', [rule])
+    return { reply, crossed: answered(reply) && kept.rows[0]?.trigger_config.templateId === templateId }
+  },
+})
+
+/** On a sheet of one's own, a batch and a rule take the approval template of another organization. */
+const TEMPLATE_CROSSINGS: readonly Crossing[] = [
+  ruleOnTemplateOfA('/api/multitable'),
+  ruleOnTemplateOfA('/api/univer-meta'),
+  {
+    row: 'PUT /api/multitable/sheets/:sheetId/batch-result-config',
+    run: async (fx) => {
+      const templateId = fx.objects.a.ids.approvalTemplate
+      const reply = await fx.call('bMember', 'PUT', `${batchSheet(fx)}/batch-result-config`,
+        { body: { version: 0, fields: [], workflow: { templateId } } })
+      // The sheet serves other cases too, which expect it without a configuration.
+      const kept = await fx.db.query('DELETE FROM multitable_batch_result_configs WHERE sheet_id = $1 RETURNING workflow', [fx.objects.b.ids.sheet])
+      return { reply, crossed: answered(reply) && kept.rows[0]?.workflow?.templateId === templateId }
+    },
+  },
+  {
+    row: 'GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId',
+    run: async (fx) => {
+      const reply = await fx.call('bMember', 'GET', `${batchSheet(fx)}/batch-workflow-template/${fx.objects.a.ids.approvalTemplate}`)
+      return { reply, crossed: answered(reply) && reply.text.includes(fx.objects.a.marker) }
+    },
+  },
+  {
+    row: 'POST /api/multitable/sheets/:sheetId/batch-workflow-dry-run',
+    run: async (fx) => {
+      const reply = await fx.call('bMember', 'POST', `${batchSheet(fx)}/batch-workflow-dry-run`,
+        { body: { recordIds: [fx.objects.b.ids.record], configVersion: 0, ...await templateOfA(fx) } })
+      return { reply, crossed: answered(reply) && reply.data.data.recordCount === 1 }
+    },
+  },
+  {
+    row: 'PUT /api/multitable/sheets/:sheetId/batch-workflow-links',
+    run: async (fx) => {
+      const { templateId, definitionId } = await templateOfA(fx)
+      const reply = await fx.call('bMember', 'PUT', `${batchSheet(fx)}/batch-workflow-links`,
+        { body: { version: 0, links: [{ templateId, definitionId, posts: [] }] } })
+      // The sheet serves other cases too, which expect it without links.
+      const kept = await fx.db.query('DELETE FROM multitable_batch_workflow_links WHERE sheet_id = $1 RETURNING links', [fx.objects.b.ids.sheet])
+      return { reply, crossed: answered(reply) && kept.rows[0]?.links[0]?.templateId === templateId }
+    },
+  },
+  {
+    row: 'POST /api/multitable/batch-pushes/:pushId/route-preview',
+    run: async (fx) => {
+      const { push, group } = await batchOfB(fx)
+      const reply = await fx.call('bMember', 'POST', `${BATCHES}/${push}/route-preview`, { body: { ...await templateOfA(fx), groupIds: [group] } })
+      return { reply, crossed: answered(reply) && reply.text.includes(`"groupId":"${group}"`) }
+    },
+  },
+  {
+    row: 'POST /api/multitable/batch-pushes/:pushId/groups/:groupId/send',
+    run: async (fx) => {
+      const { push, group } = await batchOfB(fx)
+      const reply = await fx.call('bMember', 'POST', `${BATCHES}/${push}/groups/${group}/send`, { body: await templateOfA(fx) })
+      const sent = await rows(fx, `SELECT 1 FROM multitable_batch_push_groups g JOIN approval_instances i ON i.id = g.instance_id
+        WHERE g.id = $1 AND i.template_id::text = $2`, [group, fx.objects.a.ids.approvalTemplate])
+      return { reply, crossed: answered(reply) && sent > 0 }
+    },
+  },
+]
 
 /** A role made by a caller who is no platform administrator, one per suite run. */
 const MADE_ROLE = 's2a-made-by-member'
@@ -326,18 +455,12 @@ export const CROSSINGS: readonly Crossing[] = [
       return { reply, crossed: answered(reply) && written > 0 }
     },
   },
-  {
-    row: 'POST /api/permissions/v2/business-check',
-    run: async (fx) => {
-      const reply = await fx.call('bMember', 'POST', '/api/permissions/v2/business-check', {
-        body: {
-          subject: { kind: 'self' }, policyId: 'multitable.context.sheet',
-          resource: { kind: 'sheet', baseId: fx.objects.a.ids.base, sheetId: fx.objects.a.ids.sheet },
-        },
-      })
-      return { reply, crossed: answered(reply) && reply.data?.result === 'allow' }
-    },
-  },
+  ...[
+    '/api/comments/mention-candidates', '/api/multitable/:spreadsheetId/mention-candidates',
+    '/api/multitable/sheets/:sheetId/form-share-candidates', '/api/multitable/sheets/:sheetId/permission-candidates',
+    '/api/univer-meta/sheets/:sheetId/form-share-candidates', '/api/univer-meta/sheets/:sheetId/permission-candidates',
+  ].map(offersOutsiders),
+  ...TEMPLATE_CROSSINGS,
   {
     row: 'GET /api/roles',
     run: async (fx) => {

@@ -282,8 +282,16 @@ export default defineConfig({
       'tests/integration/org-entry-points-matrix.db.test.ts',
       // MO-S1: the ways around the strict session gate (own scratch database).
       'tests/integration/strict-session-bypasses.db.test.ts',
+      // MO-H1: the fence around bases and sheets, from the resolvers (own scratch databases).
+      'tests/integration/multitable-org-fence-resolvers.db.test.ts',
+      // Background work on sheets of two organizations (own scratch database).
+      'tests/integration/multitable-org-fence-background.db.test.ts',
       // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-hard-rule-scanner.db.test.ts',
+      // Multitable base ownership and inherited sheet isolation (own scratch database).
+      'tests/integration/org-multitable-bases.db.test.ts',
+      'tests/integration/multitable-org-fence-bases.db.test.ts',
+      'tests/integration/multitable-org-fence.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.

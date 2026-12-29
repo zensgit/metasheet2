@@ -256,7 +256,7 @@ suite('MO-H0 hard-rule scan', () => {
       // Only the slices that add an organization column (or compare through one) may be waited for.
       const slices = new Set([...COLUMNS_TO_ADD.map(c => c.slice), ...HARD_RULE_SPEC.checks.map(c => c.owner)])
       expect(Object.keys(report.pending).filter(slice => !slices.has(slice))).toEqual([])
-      expect(report.pending['MO-H1']).toBeGreaterThan(0)
+      expect(report.pending['MO-H1']).toBeUndefined()
       expect(report.clean).toBe(false)
       expect(report.violations).toBe(0)
     }, 120_000)
@@ -272,7 +272,7 @@ suite('MO-H0 hard-rule scan', () => {
     }, 120_000)
 
     it('is not clean when a check could compare only some kinds of object', async () => {
-      // `any` looks a value up in every object table; `meta_bases` has no organization column yet.
+      // `any` looks a value up in every object table, including those still awaiting an organization column.
       const spec: ScanSpec = { tables: HARD_RULE_SPEC.tables, anchors: {}, nothingToCompare: {}, checks: [
         { id: 'json:approval_instances.metadata', kind: 'json', table: 'approval_instances', column: 'metadata', owner: 'MO-H6a', paths: [['$.x', 'any']] },
       ] }
@@ -280,11 +280,11 @@ suite('MO-H0 hard-rule scan', () => {
     }, 60_000)
   })
 
-  describe('a chat destination of one sheet, before sheets have an organization', () => {
-    it('is pending, not zero', async () => {
+  describe('a chat destination of one sheet, now that a sheet has the organization of its base', () => {
+    it('is compared instead of waiting for a column', async () => {
       const check = HARD_RULE_SPEC.checks.find(one => one.id === 'x:dingtalk_group_deliveries.destination_id')!
       expect(await runHardRuleCheck(query, HARD_RULE_SPEC, await readScanCatalog(query), check))
-        .toMatchObject({ state: 'pending', slice: 'MO-H1' })
+        .toMatchObject({ state: 'ran', partial: false })
     }, 60_000)
   })
 

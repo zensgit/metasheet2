@@ -947,6 +947,21 @@ describe('multitable plugin scope request-scoped sheet-scope memo', () => {
     expect(assertSheetScope).toHaveBeenCalledTimes(12)
   })
 
+  it('checks the sheet again when the organization changes within one metadata scope', async () => {
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const mode = await import('../../src/org/multi-org-mode')
+    vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(true)
+    process.env[FLAG] = 'true'
+    const { records, scoped } = buildScoped(vi.fn(async () => {
+      if (tenantContext.getTenantId() !== 'owner') throw new MultitableSheetScopeError('plugin-integration-core', 'sheet_target', 'unregistered')
+    }))
+    await runWithMultitableRequestMetadataCache(async () => {
+      await tenantContext.runAsync('owner', () => writeRows(scoped, 1))
+      await expect(tenantContext.runAsync('other', () => writeRows(scoped, 1))).rejects.toBeInstanceOf(MultitableSheetScopeError)
+    })
+    expect(records.createRecord).toHaveBeenCalledOnce()
+  })
+
   it('re-asserts in a second scope, so ownership is re-derived per request', async () => {
     process.env[FLAG] = 'true'
     const assertSheetScope = vi.fn(async () => {})

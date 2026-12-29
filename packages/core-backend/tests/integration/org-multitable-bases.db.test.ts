@@ -1,0 +1,348 @@
+import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { CompiledQuery, Kysely, PostgresDialect, sql } from 'kysely'
+import { Pool } from 'pg'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as migration from '../../src/db/migrations/zzzz20261229230000_org_multitable_bases'
+import { readOrganizationReadiness } from '../../src/org/readiness'
+import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
+import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
+
+const baseUrl = process.env.DATABASE_URL
+if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-multitable-bases.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')
+const plugin = createRequire(import.meta.url)('../../../../plugins/plugin-integration-core/lib/stock-preparation-own-base.cjs') as {
+  deriveStockPreparationBaseId: (tenantId: string) => string
+}
+
+type Query = (statement: string, params?: unknown[]) => Promise<Record<string, unknown>[]>
+
+const addOrg = (q: Query) => q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ('branch', 'auto', 'test')`)
+const enforce = `UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'isolation'`
+
+async function prepareIsolation(q: Query) {
+  await q(`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry'`)
+  await q(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule IN ('single_home', 'directory_sources')`)
+}
+
+async function refused(q: Query, statement: string, constraint: string, code = '23514') {
+  await q('SAVEPOINT negative_case')
+  await expect(q(statement)).rejects.toMatchObject({ code, constraint })
+  await q('ROLLBACK TO SAVEPOINT negative_case')
+  await q('RELEASE SAVEPOINT negative_case')
+}
+
+describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
+  let scratch: MigratedScratchDatabase
+  let database: Kysely<unknown>
+
+  beforeAll(async () => {
+    scratch = await createMigratedScratchDatabase(baseUrl!, 'org_bases')
+    database = new Kysely({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: scratch.url }) }) })
+    await database.transaction().execute(migration.down)
+  }, 300_000)
+
+  afterAll(async () => {
+    await database?.destroy()
+    await scratch?.drop()
+  }, 60_000)
+
+  // Each seed runs against the preceding schema, even when the previous case latched isolation.
+  function scenario(run: (db: Kysely<unknown>, q: Query) => Promise<void>) {
+    return () => database.connection().execute(async db => {
+      const q: Query = async (statement, params) =>
+        (await db.executeQuery<Record<string, unknown>>(CompiledQuery.raw(statement, params))).rows
+      await q('BEGIN')
+      try { await run(db, q) } finally { await q('ROLLBACK') }
+    })
+  }
+
+  it('backfills the sole organization and uses its one default base only on enforced inserts', scenario(async (db, q) => {
+    await q(`INSERT INTO meta_bases (id, name) VALUES ('other', 'Other')`)
+    await migration.up(db)
+    expect(await q('SELECT id, org_id, is_org_default FROM meta_bases ORDER BY id')).toEqual([
+      { id: 'base_legacy', org_id: 'default', is_org_default: true },
+      { id: 'other', org_id: 'default', is_org_default: false },
+    ])
+    expect(await q(`INSERT INTO meta_bases (id, name) VALUES ('new', 'New') RETURNING org_id`)).toEqual([{ org_id: 'default' }])
+    expect(await q(`INSERT INTO meta_sheets (id, name) VALUES ('shadow', 'Shadow') RETURNING base_id`)).toEqual([{ base_id: null }])
+    await q(`DELETE FROM meta_sheets WHERE id = 'shadow'`)
+    await refused(q, `UPDATE meta_bases SET is_org_default = true WHERE id = 'other'`, 'meta_bases_one_org_default', '23505')
+    await prepareIsolation(q)
+    await q(enforce)
+    expect(await q(`INSERT INTO meta_sheets (id, name) VALUES ('sheet', 'Sheet') RETURNING base_id`)).toEqual([{ base_id: 'base_legacy' }])
+    await refused(q, `UPDATE meta_sheets SET base_id = NULL WHERE id = 'sheet'`, 'sheet_base_required', '23502')
+    await refused(q, `DELETE FROM meta_bases WHERE id = 'base_legacy'`, 'sheet_base_required', '23502')
+  }))
+
+  it('records exact registries, derived bases, homes and distinct child organizations without guessing', scenario(async (db, q) => {
+    await addOrg(q)
+    await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ('branch:west', 'auto', 'test'), (' ', 'auto', 'test')`)
+    await q(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ('u1', 'default', 'test'), ('u2', 'branch', 'test')`)
+    const stock = plugin.deriveStockPreparationBaseId('branch')
+    const stats = 'base_el_stats_' + 'a'.repeat(32)
+    const result = 'base_el_res_' + 'b'.repeat(32)
+    const sheet = 'sht_el_res_' + 'b'.repeat(32)
+    await q(`INSERT INTO meta_bases (id, name, created_by, owner_id) VALUES
+      ($1, 'stock', NULL, NULL), ($2, 'stats', NULL, NULL), ($3, 'result', NULL, NULL),
+      ('agree', 'agree', 'u2', 'u2'), ('conflict', 'conflict', 'u1', 'u2'), ('owner', 'owner', NULL, 'u1'),
+      ('mixed', 'mixed', 'u1', NULL), ('child', 'child', NULL, NULL), ('children', 'children', NULL, NULL)`,
+      [stock, stats, result])
+    await q(`INSERT INTO elearning_stats_multitable_sheets (org_id, base_id, sheet_id)
+      VALUES ('branch', $1, 'sht_el_stats_' || repeat('a', 32))`, [stats])
+    await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, 'result', $2)`, [sheet, result])
+    await q(`INSERT INTO elearning_assignment_result_sheets (org_id, actor_id, assignment_id, base_id, sheet_id, learner_ids)
+      VALUES ('default', 'actor', gen_random_uuid(), $1, $2, ARRAY['learner'])`, [result, sheet])
+    await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES
+      ('a', 'a', 'agree'), ('b', 'b', 'agree'), ('c', 'c', 'mixed'), ('d', 'd', 'child'),
+      ('e', 'e', 'children'), ('f', 'f', 'children'), ('g', 'g', 'base_legacy'), ('h', 'h', 'base_legacy')`)
+    await q(`INSERT INTO plugin_multitable_object_registry (sheet_id, project_id, object_id, plugin_name) VALUES
+      ('a', 'branch:integration-core', 'a', 'plugin-integration-core'), ('b', 'branch:integration-core', 'b', 'plugin-integration-core'),
+      ('c', 'branch:attendance', 'c', 'plugin-attendance'), ('d', 'branch:west:after-sales', 'd', 'plugin-after-sales'),
+      ('e', 'default:plugin-integration-core', 'e', 'plugin-integration-core'), ('f', 'branch:after-sales', 'f', 'plugin-after-sales'),
+      ('g', 'absent:attendance', 'g', 'plugin-attendance'), ('h', 'branch:unknown', 'h', 'plugin-integration-core')`)
+    await migration.up(db)
+    const bases = await q(`SELECT b.id, b.org_id, b.is_org_default, v.verdict FROM meta_bases b
+      LEFT JOIN org_backfill_verdict v ON v.table_name = 'meta_bases' AND v.row_id = b.id`)
+    expect(Object.fromEntries(bases.map(b => [b.id, [b.org_id, b.verdict]]))).toEqual({
+      base_legacy: [null, null], [stock]: ['branch', 'assigned'], [stats]: ['branch', 'assigned'], [result]: ['default', 'assigned'],
+      agree: ['branch', 'assigned'], owner: ['default', 'assigned'], conflict: [null, 'conflict'],
+      child: [null, 'unassignable'], children: [null, 'mixed'], mixed: [null, 'mixed'],
+    })
+    expect(bases.every(b => b.is_org_default === false)).toBe(true)
+    expect(await q(`SELECT source, level, org_id FROM org_backfill_evidence WHERE row_id = 'agree' ORDER BY source`)).toEqual([
+      { source: 'created_by_home', level: 'direct', org_id: 'branch' },
+      { source: 'owner_home', level: 'direct', org_id: 'branch' },
+      { source: 'plugin_registry', level: 'child', org_id: 'branch' },
+    ])
+    expect(await q(`SELECT org_id FROM org_backfill_evidence WHERE row_id = 'child'`)).toEqual([{ org_id: 'branch:west' }])
+    // A registered yet malformed id is still an invalid organization anchor.
+    await q(`INSERT INTO meta_bases (id, name, org_id) VALUES ('invalid', 'Invalid', ' ')`)
+    expect(await q(`SELECT unattributed FROM mo.mo_scoped_table_blockers() WHERE table_name = 'meta_bases'`))
+      .toEqual([{ unattributed: '6' }])
+  }))
+
+  it('holds sheet writers during backfill without rewriting the sheets or blocking sheet reads', scenario(async (db, q) => {
+    await q(`INSERT INTO meta_sheets (id, name, base_id) SELECT 's' || n, 'Sheet', 'base_legacy' FROM generate_series(1, 2000) n`)
+    await q(`INSERT INTO plugin_multitable_object_registry (sheet_id, project_id, object_id, plugin_name)
+      SELECT id, 'default:integration-core', id, 'plugin-integration-core' FROM meta_sheets`)
+    await migration.up(db)
+    const locks = await q(`SELECT relation::regclass::text AS name, mode FROM pg_locks
+      WHERE pid = pg_backend_pid() AND granted AND relation IN ('meta_bases'::regclass, 'meta_sheets'::regclass, 'orgs'::regclass)`)
+    expect(locks).toEqual(expect.arrayContaining([
+      { name: 'meta_bases', mode: 'AccessExclusiveLock' },
+      { name: 'meta_sheets', mode: 'ShareRowExclusiveLock' },
+      { name: 'orgs', mode: 'ShareRowExclusiveLock' },
+    ]))
+    expect(locks).not.toContainEqual({ name: 'meta_sheets', mode: 'AccessExclusiveLock' })
+    expect(await q(`SELECT count(*)::int AS n FROM meta_sheets WHERE base_id = 'base_legacy'`)).toEqual([{ n: 2000 }])
+    expect(await q(`SELECT org_id FROM org_backfill_evidence WHERE level = 'child'`)).toEqual([{ org_id: 'default' }])
+  }))
+
+  it('preserves shadow writes, including unowned bases, cross-base moves and ON DELETE SET NULL', scenario(async (db, q) => {
+    await addOrg(q)
+    await migration.up(db)
+    expect(await q(`INSERT INTO meta_bases (id, name, org_id) VALUES ('a','A',NULL), ('b','B','branch') RETURNING org_id`))
+      .toEqual([{ org_id: null }, { org_id: 'branch' }])
+    await q(`UPDATE meta_bases SET org_id = 'default' WHERE id = 'a'`)
+    await q(`INSERT INTO meta_sheets (id, name) VALUES ('s', 'Sheet')`)
+    await q(`UPDATE meta_sheets SET base_id = 'a' WHERE id = 's'`)
+    await q(`UPDATE meta_sheets SET base_id = 'b' WHERE id = 's'`)
+    await q(`DELETE FROM meta_bases WHERE id = 'b'`)
+    expect(await q(`SELECT base_id FROM meta_sheets WHERE id = 's'`)).toEqual([{ base_id: null }])
+    expect(await q(`SELECT table_name, checked, unattributed FROM mo.mo_scoped_table_blockers() ORDER BY table_name`))
+      .toEqual([{ table_name: 'meta_bases', checked: true, unattributed: '1' }, { table_name: 'meta_sheets', checked: true, unattributed: '1' }])
+  }))
+
+  it('counts both tables, blocks unresolved evidence and drift, and reapplies dispositions to old and empty values', scenario(async (db, q) => {
+    await addOrg(q)
+    await q(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ('a', 'default', 'test'), ('b', 'branch', 'test')`)
+    await q(`INSERT INTO meta_bases (id, name, created_by, owner_id) VALUES ('wrong', 'Wrong', 'a', NULL), ('mixed', 'Mixed', 'a', 'b')`)
+    await q(`INSERT INTO meta_sheets (id, name) VALUES ('s', 'Sheet')`)
+    await migration.up(db)
+    const readiness = async () => (await readOrganizationReadiness(async (statement, params) => ({ rows: await q(statement, params) })))!.isolation
+    expect(await readiness()).toMatchObject({ scopedTables: 2, blockers: {
+      uncheckedTables: 0, unattributedRows: 3, unresolvedEvidenceRows: 1, evidenceDriftRows: 0,
+    } })
+    await prepareIsolation(q)
+    await refused(q, enforce, 'oir_isolation_unattributed')
+    await q(`UPDATE meta_bases SET org_id = 'default' WHERE id IN ('base_legacy', 'mixed')`)
+    await refused(q, enforce, 'oir_isolation_evidence_unresolved')
+    await q(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by) VALUES
+      ('meta_bases', 'wrong', 'branch', 'decision', 'disposition', 'test'),
+      ('meta_bases', 'mixed', 'default', 'decision', 'disposition', 'test'),
+      ('meta_bases', 'base_legacy', 'default', 'decision', 'disposition', 'test')`)
+    expect((await readiness()).blockers).toMatchObject({ unresolvedEvidenceRows: 0, evidenceDriftRows: 1 })
+    await refused(q, enforce, 'oir_isolation_evidence_drift')
+    await q(`UPDATE meta_bases SET org_id = NULL WHERE id = 'base_legacy'`)
+    await migration.applyBaseVerdicts(db)
+    await migration.applyBaseVerdicts(db)
+    expect(await q('SELECT id, org_id, is_org_default FROM meta_bases ORDER BY id')).toEqual([
+      { id: 'base_legacy', org_id: 'default', is_org_default: true },
+      { id: 'mixed', org_id: 'default', is_org_default: false },
+      { id: 'wrong', org_id: 'branch', is_org_default: false },
+    ])
+    await refused(q, enforce, 'oir_isolation_unattributed')
+    await q(`UPDATE meta_sheets SET base_id = 'mixed' WHERE id = 's'`)
+    await q(enforce)
+    expect(await readiness()).toMatchObject({ mode: 'enforcing', multiOrgData: 'latched', blockers: {
+      uncheckedTables: 0, unattributedRows: 0, unresolvedEvidenceRows: 0, evidenceDriftRows: 0,
+    } })
+  }))
+
+  it('leaves an organization the default base it has when a decision brings it the legacy base', scenario(async (db, q) => {
+    await addOrg(q)
+    await q(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ('a', 'default', 'test'), ('b', 'branch', 'test')`)
+    await q(`UPDATE meta_bases SET created_by = 'a', owner_id = 'b' WHERE id = 'base_legacy'`)
+    await migration.up(db)
+    // Two homes disagree, so the legacy base waits for a decision while each organization starts a base of its own.
+    await q(`INSERT INTO meta_bases (id, name, org_id, is_org_default) VALUES ('first', 'First', 'default', true), ('second', 'Second', 'branch', true)`)
+    const decide = async (org: string) => {
+      await q(`DELETE FROM org_backfill_evidence WHERE table_name = 'meta_bases' AND row_id = 'base_legacy' AND level = 'disposition'`)
+      await q(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
+        VALUES ('meta_bases', 'base_legacy', $1, 'decision', 'disposition', 'test')`, [org])
+      await migration.applyBaseVerdicts(db)
+      return q('SELECT id, org_id, is_org_default FROM meta_bases ORDER BY id')
+    }
+    expect(await decide('default')).toEqual([
+      { id: 'base_legacy', org_id: 'default', is_org_default: false },
+      { id: 'first', org_id: 'default', is_org_default: true },
+      { id: 'second', org_id: 'branch', is_org_default: true },
+    ])
+    // Without another default base the legacy base is it, and gives the mark up on the way to an organization that has one.
+    await q(`DELETE FROM meta_bases WHERE id = 'first'`)
+    expect(await decide('default')).toEqual([
+      { id: 'base_legacy', org_id: 'default', is_org_default: true },
+      { id: 'second', org_id: 'branch', is_org_default: true },
+    ])
+    expect(await decide('branch')).toEqual([
+      { id: 'base_legacy', org_id: 'branch', is_org_default: false },
+      { id: 'second', org_id: 'branch', is_org_default: true },
+    ])
+  }))
+
+  it('requires open organization ownership and freezes it on both tables under enforcement', scenario(async (db, q) => {
+    await migration.up(db)
+    await addOrg(q)
+    await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ('closed', 'auto', 'test')`)
+    await q(`UPDATE orgs SET status = 'closed', closed_at = now() WHERE org_id = 'closed'`)
+    await prepareIsolation(q)
+    await q(enforce)
+    await refused(q, `INSERT INTO meta_bases (id, name) VALUES ('empty', 'Empty')`, 'org_id_required', '23502')
+    await refused(q, `INSERT INTO meta_bases (id, name, org_id) VALUES ('bad', 'Bad', 'unknown')`, 'org_not_registered', '23503')
+    await refused(q, `INSERT INTO meta_bases (id, name, org_id) VALUES ('bad', 'Bad', 'closed')`, 'org_closed')
+    await q(`INSERT INTO meta_bases (id, name, org_id) VALUES ('a', 'A', 'default'), ('b', 'B', 'branch')`)
+    await refused(q, `UPDATE meta_bases SET org_id = 'branch' WHERE id = 'a'`, 'org_id_immutable')
+    await refused(q, `UPDATE meta_bases SET org_id = NULL WHERE id = 'a'`, 'org_id_immutable')
+    await q(`UPDATE meta_bases SET name = 'Same', org_id = 'default' WHERE id = 'a'`)
+    await refused(q, `INSERT INTO meta_sheets (id, name) VALUES ('s', 'Sheet')`, 'sheet_base_required', '23502')
+    await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES ('s', 'Sheet', 'base_legacy')`)
+    await q(`UPDATE meta_sheets SET base_id = 'a' WHERE id = 's'`)
+    await refused(q, `UPDATE meta_sheets SET base_id = 'b' WHERE id = 's'`, 'sheet_base_same_org')
+    await refused(q, `DELETE FROM meta_bases WHERE id = 'a'`, 'sheet_base_required', '23502')
+    expect(await q(`SELECT base_id FROM meta_sheets WHERE id = 's'`)).toEqual([{ base_id: 'a' }])
+    await q(`DELETE FROM meta_sheets WHERE id = 's'`)
+    await q(`DELETE FROM meta_bases WHERE id = 'a'`)
+    await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/latched/) })
+  }))
+
+  it('restores the previous blocker function and leaves unrelated evidence intact on down, then reproduces the rows', scenario(async (db, q) => {
+    const definition = () => q(`SELECT pg_get_functiondef('mo.mo_scoped_table_blockers()'::regprocedure) AS body`)
+    const original = await definition()
+    await q(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
+      VALUES ('unrelated', 'row', 'default', 'decision', 'disposition', 'test')`)
+    await migration.up(db)
+    const snapshot = () => q(`SELECT b.id, b.org_id, b.is_org_default, e.source, e.level FROM meta_bases b
+      JOIN org_backfill_evidence e ON e.table_name = 'meta_bases' AND e.row_id = b.id ORDER BY b.id, e.source`)
+    const before = await snapshot()
+    expect(before).toEqual([{ id: 'base_legacy', org_id: 'default', is_org_default: true, source: 'single_org', level: 'direct' }])
+    expect(await definition()).not.toEqual(original)
+    await migration.down(db)
+    expect(await definition()).toEqual(original)
+    expect(await q('SELECT table_name FROM org_backfill_evidence')).toEqual([{ table_name: 'unrelated' }])
+    expect(await q('SELECT table_name FROM org_scoped_tables')).toEqual([])
+    expect(await q(`SELECT column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'meta_bases' AND column_name IN ('org_id', 'is_org_default')`)).toEqual([])
+    expect(await q(`SELECT to_regclass('meta_bases_one_org_default') AS idx, to_regprocedure('mo.mo_sheet_base_guard()') AS guard`))
+      .toEqual([{ idx: null, guard: null }])
+    await migration.up(db)
+    expect(await snapshot()).toEqual(before)
+  }))
+
+  for (const table of ['meta_bases', 'meta_sheets']) {
+    it(`refuses down with a disposition for ${table}`, scenario(async (db, q) => {
+      await migration.up(db)
+      await q(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
+        VALUES ($1, 'row', 'default', 'decision', 'disposition', 'test')`, [table])
+      await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/disposition/) })
+    }))
+  }
+
+  it('refuses down when a rule has left its initial mode even without a latch', scenario(async (db, q) => {
+    await migration.up(db)
+    await q(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'single_home'`)
+    await q('SAVEPOINT changed')
+    await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/initial mode/) })
+    await q('ROLLBACK TO SAVEPOINT changed')
+    await q(`UPDATE org_isolation_rules SET mode = 'shadow', changed_by = 'test' WHERE rule = 'single_home'`)
+    await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/initial mode/) })
+  }))
+})
+
+describe.runIf(baseUrl)('the runner of the migrations and a statement longer than the limit of the client', () => {
+  const name = `ms2_migration_limit_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+  let admin: Pool
+
+  beforeAll(async () => {
+    assertSafeScratchDatabaseName(name)
+    admin = new Pool({ connectionString: baseUrl, max: 2 })
+    await admin.query(`CREATE DATABASE ${name}`)
+  })
+
+  afterEach(() => {
+    vi.doUnmock('../../src/db/migration-provider')
+    vi.resetModules()
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  afterAll(async () => {
+    try {
+      console.info(formatScratchDropOutcome('migration_limit', await dropScratchDatabase(admin, name)))
+    } finally {
+      await admin.end()
+    }
+  }, 60_000)
+
+  it.each([
+    ['keeps a client limit that was set', '200', 'Error: Query read timeout', [[1]]],
+    ['waits as long as a migration may run when none was set', '', 'migration "slow" was executed successfully', []],
+  ] as const)('%s', async (_name, limit, expected, exits) => {
+    vi.stubEnv('DATABASE_URL', Object.assign(new URL(baseUrl!), { pathname: `/${name}` }).toString())
+    vi.stubEnv('DB_QUERY_TIMEOUT', limit)
+    vi.resetModules()
+    vi.doMock('../../src/db/migration-provider', () => ({
+      createCoreBackendMigrationProvider: () => ({
+        getMigrations: async () => ({ slow: { up: (db: Kysely<unknown>) => sql`SELECT pg_sleep(0.6)`.execute(db) } }),
+      }),
+    }))
+    const { pool } = await import('../../src/db/pg')
+    // Without the runner this is the pool of a serving process, and its limit stays.
+    expect(pool!.options.query_timeout).toBe(Number(limit || 30_000))
+    pool!.options.query_timeout = 200
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+    const said: string[] = []
+    for (const level of ['log', 'error'] as const) {
+      vi.spyOn(console, level).mockImplementation((...parts: unknown[]) => { said.push(...parts.map(String)) })
+    }
+    const args = process.argv
+    process.argv = ['node', 'migrate.ts']
+    try {
+      await import('../../src/db/migrate')
+    } finally {
+      process.argv = args
+    }
+    await vi.waitFor(() => expect(pool!.ended).toBe(true), { timeout: 30_000, interval: 50 })
+    expect(said).toContain(expected)
+    expect(exit.mock.calls).toEqual(exits)
+  }, 60_000)
+})

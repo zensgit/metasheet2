@@ -237,7 +237,7 @@
   },
   "core": {
     "attendance/attendance-multitable-cleaning-authority.ts": {
-      "authenticatedTenantId": 1
+      "authenticatedTenantId": 2
     },
     "attendance/w4c0-identity.ts": {
       "'default'": 3
@@ -248,6 +248,9 @@
     "attendance/w4c3b-central-approval-hooks.ts": {},
     "attendance/w7-resolver/w7-composite-lock-order.ts": {},
     "auth/AuthService.ts": {},
+    "multitable/plugin-scope.ts": {
+      "authenticatedTenantId": 1
+    },
     "routes/admin-directory-routing-policy.ts": {},
     "routes/admin-users.ts": {
       "x-org-id": 1,
@@ -271,6 +274,7 @@
       "workspaceId": 1
     },
     "services/ApprovalProductService.ts": {
+      "authenticatedTenantId": 4,
       "'default'": 4,
       "resolveCalendarSlaOrgId": 8,
       "orgId ??": 1
@@ -286,6 +290,9 @@
     "services/AttendanceSetupReadinessAggregate.ts": {
       "'default'": 3
     },
+    "services/stock-preparation-members.ts": {
+      "authenticatedTenantId": 11
+    },
     "types/approval-product.ts": {},
     "types/plugin.ts": {
       "workspaceId": 6
@@ -300,6 +307,7 @@
     "attendance/w4c3b-central-approval-hooks.ts": {},
     "attendance/w7-resolver/w7-composite-lock-order.ts": {},
     "auth/AuthService.ts": {},
+    "multitable/plugin-scope.ts": {},
     "routes/admin-directory-routing-policy.ts": {},
     "routes/admin-users.ts": {},
     "routes/attendance-admin.ts": {},
@@ -308,6 +316,7 @@
     "services/AttendanceCalculationGroupMembership.ts": {},
     "services/AttendanceDecisionTrace.ts": {},
     "services/AttendanceSetupReadinessAggregate.ts": {},
+    "services/stock-preparation-members.ts": {},
     "types/approval-product.ts": {},
     "types/plugin.ts": {}
   },
@@ -333,6 +342,7 @@
     },
     "attendance/w7-resolver/w7-composite-lock-order.ts": {},
     "auth/AuthService.ts": {},
+    "multitable/plugin-scope.ts": {},
     "routes/admin-directory-routing-policy.ts": {},
     "routes/admin-users.ts": {
       "request-org-member": 5,
@@ -350,6 +360,7 @@
     "services/AttendanceCalculationGroupMembership.ts": {},
     "services/AttendanceDecisionTrace.ts": {},
     "services/AttendanceSetupReadinessAggregate.ts": {},
+    "services/stock-preparation-members.ts": {},
     "types/approval-product.ts": {},
     "types/plugin.ts": {}
   },
@@ -362,6 +373,7 @@
     "attendance/w4c3b-central-approval-hooks.ts",
     "attendance/w7-resolver/w7-composite-lock-order.ts",
     "auth/AuthService.ts",
+    "multitable/plugin-scope.ts",
     "routes/admin-directory-routing-policy.ts",
     "routes/admin-users.ts",
     "routes/attendance-admin.ts",
@@ -370,6 +382,7 @@
     "services/AttendanceCalculationGroupMembership.ts",
     "services/AttendanceDecisionTrace.ts",
     "services/AttendanceSetupReadinessAggregate.ts",
+    "services/stock-preparation-members.ts",
     "types/approval-product.ts",
     "types/plugin.ts"
   ],
@@ -609,6 +622,63 @@
         "GET /approval-inbox"
       ],
       "reason": "PR #7134, reviewed before AOI-0, adds the approval-center attendance inbox, which resolves its actor with the group-route guard like the other group routes."
+    },
+    {
+      "cell": "core|attendance/attendance-multitable-cleaning-authority.ts|authenticatedTenantId",
+      "from": 1,
+      "to": 2,
+      "lines": [
+        "const inside = await sheetsInsideFence(query, rows.map(row => row.sheet_id), { authenticatedTenantId: orgId })"
+      ],
+      "reason": "MO-H1 looks the two registered attendance sheets up inside the organization the cleaning was started for, the orgId the function already had; no new organization source is read."
+    },
+    {
+      "cell": "core|services/ApprovalProductService.ts|authenticatedTenantId",
+      "from": 0,
+      "to": 4,
+      "lines": [
+        "authenticatedTenantId: org.authenticatedTenantId,",
+        "authenticatedTenantId: options.org?.authenticatedTenantId,"
+      ],
+      "reason": "MO-H1 hands the verified organization of the caller on to the read check of linked records; the service itself reads no request."
+    },
+    {
+      "cell": "discovery|services/stock-preparation-members.ts",
+      "from": "absent",
+      "to": "present",
+      "lines": [
+        "resolveReadableSheetIds: (userId: string, sheetIds: string[], authenticatedTenantId?: string) => Promise<Set<string>>"
+      ],
+      "reason": "MO-H1 gives the stock-preparation member settings the verified session organization, for the read and write checks of project sheets."
+    },
+    {
+      "cell": "core|services/stock-preparation-members.ts|authenticatedTenantId",
+      "from": 0,
+      "to": 11,
+      "lines": [
+        "describe({ actorId, authenticatedTenantId })",
+        "grantCustomRoleProjectSheets({ actorId, authenticatedTenantId, roleId, resolveTargets })",
+        "assertSheetsWritable(caller, sheetIds, authenticatedTenantId, query)"
+      ],
+      "reason": "MO-H1 gives the stock-preparation member settings the verified session organization, for the read and write checks of project sheets; it is a parameter, no request is read here."
+    },
+    {
+      "cell": "discovery|multitable/plugin-scope.ts",
+      "from": "absent",
+      "to": "present",
+      "lines": [
+        "if (!await isSheetInsideFence(query, sheetId, { authenticatedTenantId: tenantContext.getTenantId() })) return false"
+      ],
+      "reason": "MO-H1 looks a sheet that no plugin registered up inside the verified organization of the session, before a plugin may use it."
+    },
+    {
+      "cell": "core|multitable/plugin-scope.ts|authenticatedTenantId",
+      "from": 0,
+      "to": 1,
+      "lines": [
+        "if (!await isSheetInsideFence(query, sheetId, { authenticatedTenantId: tenantContext.getTenantId() })) return false"
+      ],
+      "reason": "MO-H1 looks a sheet that no plugin registered up inside the verified organization of the session, before a plugin may use it; the file already asked the tenant context for it, no request is read here."
     }
   ],
   "sealWaivers": []
