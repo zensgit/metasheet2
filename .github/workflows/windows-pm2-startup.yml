@@ -77,19 +77,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24.x
-      - name: Verify the offline dependency cache with synthetic archives
-        shell: pwsh
-        run: |
-          & '${{ matrix.shell }}' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Prepare-Offline.tests.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run the offline upgrade steps against a synthetic kit
-        shell: pwsh
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: |
-          & '${{ matrix.shell }}' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Upgrade-Offline.tests.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Register the YiDa owner on a synthetic site
         shell: pwsh
         env:

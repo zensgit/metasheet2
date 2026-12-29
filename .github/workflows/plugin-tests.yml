@@ -804,7 +804,7 @@ jobs:
             tests/unit/admin-directory-5xx-values-free.test.ts
 
   unit:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
@@ -1346,7 +1346,7 @@ jobs:
   # plugin-tests-parallel-contract.test.mjs refuses any other combination.
   # One shard locally: CI=true pnpm --filter @metasheet/core-backend run test --shard=1/2 --maxWorkers=2 --minWorkers=1
   core-backend:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
@@ -1433,7 +1433,7 @@ jobs:
             packages/core-backend/test-results/
 
   checkpoint:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
@@ -1560,7 +1560,7 @@ jobs:
             packages/core-backend/test-results/
 
   runtime-db:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
@@ -2212,7 +2212,7 @@ jobs:
             packages/core-backend/test-results/
 
   multitable-db:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
@@ -2662,7 +2662,7 @@ jobs:
             packages/core-backend/test-results/
 
   approval-db:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
@@ -3046,7 +3046,7 @@ jobs:
             packages/core-backend/test-results/
 
   attendance-db:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
@@ -3360,7 +3360,7 @@ jobs:
   # Second half of the attendance real-DB suites, on its own PostgreSQL: the suite that has always run first
   # on a freshly migrated database, then the timezone batch, which has always had a database of its own.
   attendance-plugin-db:
-    needs: [contracts, permissions]
+
     # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
     # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
     # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
