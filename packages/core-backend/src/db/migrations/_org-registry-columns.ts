@@ -131,4 +131,5 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'meta_bases.org_id': 'zzzz20261229230000_org_multitable_bases.ts',
   'platform_member_groups.org_id': 'zzzz20261229231000_org_member_groups.ts',
   'dingtalk_group_destinations.owner_org_id': 'zzzz20261229232000_org_root_tables.ts',
+  'multitable_api_tokens.org_id': 'zzzz20261229233000_org_api_tokens.ts',
 })

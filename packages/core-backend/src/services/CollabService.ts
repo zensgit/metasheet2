@@ -4,8 +4,9 @@ import type { Server as HttpServer } from 'http'
 import type { ILogger } from '../di/identifiers'
 import type { EventBus } from '../integration/events/event-bus'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
-import { baselineRealtimeProtection, type ProtectionEvent, type RealtimeProtection } from '../realtime-authz/protection'
-import type { ProtectedConnections, ProtectedSocket } from '../realtime-authz/protected-connections'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { baselineRealtimeProtection, type AdmitResult, type ProtectionEvent, type RealtimeProtection } from '../realtime-authz/protection'
+import { realtimeHandshakeError, type ProtectedConnections, type ProtectedSocket } from '../realtime-authz/protected-connections'
 import type { RealtimeSessionBinding } from '../realtime-authz/session-binding'
 
 export function buildAuthenticatedUserRoom(userId: string): string {
@@ -13,13 +14,18 @@ export function buildAuthenticatedUserRoom(userId: string): string {
 }
 
 export type SocketTokenVerifier = (token: string) => Promise<string | null>
-export type SheetRoomAuthChecker = (input: { sheetId: string; userId: string; socketId: string }) => Promise<boolean>
+export type SheetRoomAuthChecker = (input: { sheetId: string; userId: string; socketId: string; authenticatedTenantId?: string }) => Promise<boolean>
 export type CommentRoomAuthChecker = (input: {
   spreadsheetId: string
   rowId?: string
   userId: string
+  authenticatedTenantId?: string
   socketId: string
 }) => Promise<boolean>
+
+function roomOrg(binding: RealtimeSessionBinding): { authenticatedTenantId?: string } {
+  return isMultiOrgStrict() && binding.organizationId ? { authenticatedTenantId: binding.organizationId } : {}
+}
 
 type AuthenticatedSocketData = {
   trustedUserId?: string | null
@@ -134,7 +140,7 @@ export class CollabService {
   }
 
   private isProtected(): boolean {
-    return this.connections !== null && this.protection.mode() !== 'baseline'
+    return this.connections !== null && (this.protection.mode() !== 'baseline' || isMultiOrgStrict())
   }
 
   private onProtectionEvent(event: ProtectionEvent): void {
@@ -221,11 +227,11 @@ export class CollabService {
    * Who a connection is for one inbound request: a user, nobody, or not answerable right now.
    * `held` is set when it is not answerable and handshakes were held when the request arrived.
    */
-  private async resolveIdentity(socket: Socket): Promise<{ userId: string | null; held: boolean }> {
+  private async resolveIdentity(socket: Socket): Promise<{ userId: string | null; held: boolean; authenticatedTenantId?: string }> {
     if (this.isProtected() && this.connections) {
       this.adoptSocket(socket)
       const answer = await this.connections.checkCurrent(socket)
-      if (answer.state === 'current') return { userId: answer.binding.userId, held: false }
+      if (answer.state === 'current') return { userId: answer.binding.userId, held: false, ...roomOrg(answer.binding) }
       return { userId: null, held: answer.state === 'unavailable' && answer.hold && socket.connected }
     }
     return { userId: await this.resolveTrustedUserId(socket), held: false }
@@ -266,14 +272,14 @@ export class CollabService {
     if (scope.kind === 'closed') return false
     if (scope.kind === 'user') return binding.userId === scope.userId
     if (scope.kind === 'sheet') {
-      return (await this.sheetRoomAuthChecker({ sheetId: scope.sheetId, userId: binding.userId, socketId })) === true
+      return (await this.sheetRoomAuthChecker({ sheetId: scope.sheetId, userId: binding.userId, socketId, ...roomOrg(binding) })) === true
     }
     if (this.commentRoomAuthChecker) {
       return (await this.commentRoomAuthChecker({
-        spreadsheetId: scope.spreadsheetId, rowId: scope.rowId, userId: binding.userId, socketId,
+        spreadsheetId: scope.spreadsheetId, rowId: scope.rowId, userId: binding.userId, socketId, ...roomOrg(binding),
       })) === true
     }
-    return (await this.sheetRoomAuthChecker({ sheetId: scope.spreadsheetId, userId: binding.userId, socketId })) === true
+    return (await this.sheetRoomAuthChecker({ sheetId: scope.spreadsheetId, userId: binding.userId, socketId, ...roomOrg(binding) })) === true
   }
 
   private localRoomSockets(room: string): Socket[] {
@@ -316,9 +322,13 @@ export class CollabService {
       else this.io.to(room).emit(event, payload)
       return
     }
+    // Cursor clears may wait in this queue after their sender has disconnected, and the clear of a
+    // sender whose session ended is sent after the end: its organization is still the one it was bound to.
+    const senderOrg = except && isMultiOrgStrict() ? this.connections?.boundOrganizationOf(except) : undefined
+    if (except && isMultiOrgStrict() && !senderOrg) return
     const previous = this.roomDeliveryQueues.get(room) ?? Promise.resolve()
     const next = previous
-      .then(() => this.deliverToRoom(room, event, payload, except))
+      .then(() => this.deliverToRoom(room, event, payload, except, senderOrg))
       .catch((error) => {
         this.logger.warn('Protected room delivery failed', error instanceof Error ? error : undefined)
       })
@@ -328,7 +338,7 @@ export class CollabService {
     this.roomDeliveryQueues.set(room, next)
   }
 
-  private async deliverToRoom(room: string, event: string, payload: unknown, except?: Socket): Promise<void> {
+  private async deliverToRoom(room: string, event: string, payload: unknown, except?: Socket, senderOrg?: string | null): Promise<void> {
     if (!this.io || !this.connections) return
     if (!this.isProtected()) {
       // Protection went back to baseline while this delivery waited its turn.
@@ -338,7 +348,18 @@ export class CollabService {
     }
     const scope = this.scopeOfRoom(room)
     const members = this.localRoomSockets(room).filter((socket) => socket !== except)
-    await this.connections.deliver(members, (socket) => socket.emit(event, payload), {
+    const presence = isMultiOrgStrict() && scope.kind === 'sheet' && event === 'sheet:presence'
+      ? new Map<string, ReturnType<CollabService['sheetPresenceSnapshot']>>() : null
+    await this.connections.deliver(members, (socket, binding) => {
+      if (senderOrg && senderOrg !== binding.organizationId) return
+      let message = payload
+      if (presence && scope.kind === 'sheet' && binding.organizationId) {
+        const snapshot = presence.get(binding.organizationId) ?? this.sheetPresenceSnapshot(scope.sheetId, binding.organizationId)
+        presence.set(binding.organizationId, snapshot)
+        message = snapshot
+      }
+      socket.emit(event, message)
+    }, {
       resourceCheck: (binding, socket) => this.checkRoomScope(scope, binding, socket.id),
       onResourceDenied: (socket) => this.dropSubscription(socket as Socket, room, scope),
       stillSubscribed: (socket) => (socket as Socket).rooms.has(room),
@@ -552,16 +573,21 @@ export class CollabService {
     this.sheetPresenceBySheet.set(sheetId, sheetPresence)
   }
 
-  private emitSheetPresence(sheetId: string) {
-    if (!this.io) return
-    const activeUsers = [...(this.sheetPresenceBySheet.get(sheetId)?.keys() ?? [])]
+  private sheetPresenceSnapshot(sheetId: string, organizationId?: string) {
+    const activeUsers = [...(this.sheetPresenceBySheet.get(sheetId) ?? [])]
+      .filter(([, sockets]) => !organizationId || [...sockets].some(socketId => {
+        const socket = this.io?.sockets.sockets.get(socketId)
+        return socket && this.connections?.bindingOf(socket)?.organizationId === organizationId
+      }))
+      .map(([id]) => id)
       .sort((left, right) => left.localeCompare(right))
       .map((id) => ({ id }))
-    this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:presence', {
-      sheetId,
-      activeCount: activeUsers.length,
-      users: activeUsers,
-    })
+    return { sheetId, activeCount: activeUsers.length, users: activeUsers }
+  }
+
+  private emitSheetPresence(sheetId: string) {
+    if (!this.io) return
+    this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:presence', isMultiOrgStrict() ? undefined : this.sheetPresenceSnapshot(sheetId))
   }
 
   private denySheetJoin(socket: Socket, sheetId: string, reason: string): void {
@@ -573,7 +599,7 @@ export class CollabService {
     const sheetId = this.normalizeSheetId(payload)
     if (!sheetId) return
 
-    const { userId, held } = await this.resolveIdentity(socket)
+    const { userId, held, ...org } = await this.resolveIdentity(socket)
     if (!socket.connected) return
     if (!userId) {
       if (held && this.holdJoin(socket, `sheet:${sheetId}`, () => void this.handleJoinSheet(socket, payload))) return
@@ -583,7 +609,7 @@ export class CollabService {
 
     let allowed = false
     try {
-      allowed = await this.sheetRoomAuthChecker({ sheetId, userId, socketId: socket.id })
+      allowed = await this.sheetRoomAuthChecker({ sheetId, userId, socketId: socket.id, ...org })
     } catch (error) {
       this.logger.warn('WebSocket sheet room auth check failed', error instanceof Error ? error : undefined)
     }
@@ -612,7 +638,7 @@ export class CollabService {
     rowId: string | undefined,
     whenHeld: { key: string; replay: () => void },
   ): Promise<boolean> {
-    const { userId, held } = await this.resolveIdentity(socket)
+    const { userId, held, ...org } = await this.resolveIdentity(socket)
     if (!socket.connected) return false
     if (!userId) {
       if (held && this.holdJoin(socket, whenHeld.key, whenHeld.replay)) return false
@@ -622,9 +648,9 @@ export class CollabService {
     let allowed = false
     try {
       if (this.commentRoomAuthChecker) {
-        allowed = await this.commentRoomAuthChecker({ spreadsheetId, rowId, userId, socketId: socket.id })
+        allowed = await this.commentRoomAuthChecker({ spreadsheetId, rowId, userId, socketId: socket.id, ...org })
       } else {
-        allowed = await this.sheetRoomAuthChecker({ sheetId: spreadsheetId, userId, socketId: socket.id })
+        allowed = await this.sheetRoomAuthChecker({ sheetId: spreadsheetId, userId, socketId: socket.id, ...org })
       }
     } catch (error) {
       this.logger.warn('WebSocket comment room auth check failed', error instanceof Error ? error : undefined)
@@ -718,13 +744,39 @@ export class CollabService {
       this.logger.info('WS_REDIS_ENABLED=true; local adapter active (no Redis wiring yet)')
     }
 
+    // Before Socket.IO exposes the connection to handlers, require a current, organization-bound session.
+    const admitted = new WeakMap<Socket, Extract<AdmitResult, { ok: true }>>()
+    if (isMultiOrgStrict()) this.io.use(async (socket, next) => {
+      if (!this.connections || this.protection.decision().established !== 'revalidate') return next(realtimeHandshakeError(false))
+      try {
+        const result = await this.protection.admit(this.getTokenFromSocket(socket))
+        if ('refusal' in result) return next(realtimeHandshakeError(result.refusal.kind !== 'unavailable'))
+        if (!result.binding.organizationId) return next(realtimeHandshakeError(true))
+        admitted.set(socket, result)
+        next()
+      } catch {
+        next(realtimeHandshakeError(false))
+      }
+    })
+
     this.io.on('connection', (socket: Socket) => {
       this.logger.info(`WebSocket client connected: ${socket.id}`)
       if (this.isProtected() && this.connections) {
         // Protected: registered first, served only after its session has been read as current.
-        this.unjoinedSockets.add(socket)
         this.adoptSocket(socket)
-        void this.connections.admit(socket)
+        const result = admitted.get(socket)
+        admitted.delete(socket)
+        if (result && result.generation === this.protection.generation()) {
+          this.connections.adoptAdmitted(socket, result.binding, result.generation)
+          this.onSocketAdmitted(socket, result.binding)
+        } else if (isMultiOrgStrict()) {
+          this.connections.end(socket, { code: 'REALTIME_UNAVAILABLE', retry: true })
+          this.connections.unregister(socket)
+          return
+        } else {
+          this.unjoinedSockets.add(socket)
+          void this.connections.admit(socket)
+        }
       } else {
         void this.joinAuthenticatedUserRoom(socket)
       }
@@ -756,6 +808,7 @@ export class CollabService {
         const sheetId = this.normalizeSheetId(payload)
         if (!sheetId) return
         this.dropHeldJoin(socket, `sheet:${sheetId}`)
+        if (isMultiOrgStrict() && !this.sheetMembershipBySocket.get(socket.id)?.has(sheetId)) return
         const room = this.buildSheetRoom(sheetId)
         const userId = this.getTrustedUserId(socket)
         if (userId) this.broadcastCursor(socket, sheetId, userId, null, null)
@@ -772,6 +825,18 @@ export class CollabService {
         const data = this.normalizeCursorPayload(payload)
         if (!data) return
         if (!this.sheetMembershipBySocket.get(socket.id)?.has(data.sheetId)) return
+        if (isMultiOrgStrict() && this.connections) {
+          const room = this.buildSheetRoom(data.sheetId)
+          const scope: RoomScope = { kind: 'sheet', sheetId: data.sheetId }
+          void this.connections.deliver([socket], (_, binding) => {
+            this.broadcastCursor(socket, data.sheetId, binding.userId, data.recordId, data.fieldId)
+          }, {
+            resourceCheck: (binding) => this.checkRoomScope(scope, binding, socket.id),
+            onResourceDenied: () => this.dropSubscription(socket, room, scope),
+            stillSubscribed: () => socket.rooms.has(room),
+          })
+          return
+        }
         if (this.isProtected()) {
           // Protected: the sender is re-checked before its cursor is relayed to anyone.
           void this.resolveTrustedUserId(socket).then((currentUserId) => {
@@ -861,6 +926,7 @@ export class CollabService {
   }
 
   broadcast(event: string, data: unknown): void {
+    if (isMultiOrgStrict()) return
     if (!this.io) {
       this.logger.warn('Attempted to broadcast before initialization')
       return
@@ -903,7 +969,7 @@ export class CollabService {
       // Protected: only connections whose session is current right now are put into the room.
       await this.connections.deliver(this.localRoomSockets(target), (socket) => {
         (socket as Socket).join(room)
-      })
+      }, this.joinChecks(room))
       this.logger.debug(`Joined ${target} to room ${room}`)
       return
     }
@@ -948,8 +1014,10 @@ export class CollabService {
       // Protected: the handler never sees a connection that has not been admitted, and what it
       // receives is the constrained connection, not the transport.
       const heldWhenAsked = this.protection.decision().ordinaryHandshake === 'hold'
+      if (isMultiOrgStrict() && !socket.connected) return
       this.adoptSocket(socket)
-      void this.connections.admit(socket).then((binding) => {
+      const admission = isMultiOrgStrict() ? Promise.resolve(this.connections.bindingOf(socket)) : this.connections.admit(socket)
+      void admission.then((binding) => {
         if (!socket.connected) return
         if (!binding) {
           // Kept waiting, not refused: the handler meets this connection when it is released to
@@ -969,11 +1037,17 @@ export class CollabService {
     })
   }
 
+  private joinChecks(room: string) {
+    if (!isMultiOrgStrict()) return undefined
+    const scope = this.scopeOfRoom(room)
+    return { resourceCheck: (binding: RealtimeSessionBinding, socket: ProtectedSocket) => this.checkRoomScope(scope, binding, socket.id) }
+  }
+
   private constrainedPluginSocket(socket: Socket, binding: RealtimeSessionBinding): ConstrainedPluginSocket {
     const userId = binding.userId
-    const deliverToSelf = (send: (target: ProtectedSocket) => void): void => {
+    const deliverToSelf = (send: (target: ProtectedSocket) => void, room?: string): void => {
       if (!this.connections) return
-      void this.connections.deliver([socket], send).catch((error) => {
+      void this.connections.deliver([socket], send, room === undefined ? undefined : this.joinChecks(room)).catch((error) => {
         this.logger.warn('Protected plugin send failed', error instanceof Error ? error : undefined)
       })
     }
@@ -1000,7 +1074,7 @@ export class CollabService {
       join: (room) => {
         deliverToSelf((target) => {
           (target as Socket).join(room)
-        })
+        }, room)
       },
       leave: (room) => {
         socket.leave(room)

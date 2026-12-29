@@ -7,8 +7,9 @@ import type { Server as SocketServer, Socket, Namespace } from 'socket.io'
 import { YjsDocHeldElsewhereError, type YjsSyncService } from './yjs-sync-service'
 import type { YjsContribution, YjsRecordBridge } from './yjs-record-bridge'
 import { baselineRealtimeProtection, type RealtimeProtection } from '../realtime-authz/protection'
-import type { CurrentAnswer, ProtectedConnections } from '../realtime-authz/protected-connections'
+import { realtimeHandshakeError, type CurrentAnswer, type ProtectedConnections } from '../realtime-authz/protected-connections'
 import { bindingKey, type RealtimeSessionBinding } from '../realtime-authz/session-binding'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { cellInputError } from '../multitable/cell-input'
 import { canEditWhileLocked } from '../multitable/record-lock'
 import { mergeVisibilityOf, type YjsMergeVisibility } from './yjs-merge-visibility'
@@ -36,6 +37,7 @@ export type YjsRecordAccess = { canRead: boolean; canWrite: boolean; canReadAllF
 export type YjsAuthChecker = (
   userId: string,
   recordId: string,
+  authenticatedTenantId?: string,
 ) => Promise<YjsRecordAccess | null | 'unknown'>
 
 /**
@@ -103,7 +105,9 @@ export type YjsInvalidatedPayload = {
  * Fresh write check for one user on one record: may this user write the record and every one of
  * these fields right now? Called for every write, never answered from a value cached at subscribe.
  */
-export type YjsFieldWriteChecker = (userId: string, recordId: string, fieldIds: string[], fieldTypes?: Map<string, string>) => Promise<boolean | 'unknown'>
+export type YjsFieldWriteChecker = (
+  userId: string, recordId: string, fieldIds: string[], fieldTypes?: Map<string, string>, authenticatedTenantId?: string,
+) => Promise<boolean | 'unknown'>
 
 /** allowed / denied by an authoritative fact / unknown: the facts could not be read or nothing is served. */
 export type YjsWriteVerdict = 'allowed' | 'denied' | 'unknown'
@@ -369,7 +373,7 @@ export class YjsWebSocketAdapter {
   }
 
   private isProtected(): boolean {
-    return this.connections !== null && this.protection.mode() !== 'baseline'
+    return this.connections !== null && (this.protection.mode() !== 'baseline' || isMultiOrgStrict())
   }
 
   private handshakesHeld(): boolean {
@@ -417,11 +421,7 @@ export class YjsWebSocketAdapter {
       const members = this.localRoomSockets(room)
       if (members.length === 0) continue
       await this.connections.sweepResources(members, {
-        resourceCheck: async (binding) => {
-          const access = await this.readAccess(binding.userId, recordId)
-          if (access === 'unknown') throw new Error('read access not answered')
-          return Boolean(access && access.canRead && access.canReadAllFields !== false)
-        },
+        resourceCheck: this.recordReadCheck(recordId),
         onResourceDenied: (socket) => this.dropSubscription(socket as Socket, recordId),
       })
     }
@@ -449,10 +449,12 @@ export class YjsWebSocketAdapter {
   /**
    * Read access of one user to one record, read now. 'unknown' when the facts could not be read.
    */
-  private async readAccess(userId: string, recordId: string): Promise<YjsRecordAccess | null | 'unknown'> {
+  private async readAccess(userId: string, recordId: string, binding: RealtimeSessionBinding | null): Promise<YjsRecordAccess | null | 'unknown'> {
+    const strict = isMultiOrgStrict()
+    if (strict && (!this.authChecker || !binding?.organizationId)) return null
     if (!this.authChecker) return { canRead: true, canWrite: true }
     try {
-      return await this.authChecker(userId, recordId)
+      return strict ? await this.authChecker(userId, recordId, binding?.organizationId ?? undefined) : await this.authChecker(userId, recordId)
     } catch {
       return 'unknown'
     }
@@ -496,7 +498,7 @@ export class YjsWebSocketAdapter {
    */
   private recordReadCheck(recordId: string): (binding: RealtimeSessionBinding) => Promise<boolean> {
     return async (binding) => {
-      const access = await this.readAccess(binding.userId, recordId)
+      const access = await this.readAccess(binding.userId, recordId, binding)
       // Not answered: withheld from this recipient; it is not a refusal.
       if (access === 'unknown') throw new Error('read access not answered')
       return Boolean(access && access.canRead && access.canReadAllFields !== false)
@@ -541,9 +543,17 @@ export class YjsWebSocketAdapter {
     }
     const members = this.localRoomSockets(room).filter((socket) => socket !== except)
     const served = new Set<Socket>()
-    void this.connections.deliver(members, (socket) => {
+    const presence = event === 'yjs:presence' && isMultiOrgStrict() ? new Map<string, YjsPresenceSnapshot>() : null
+    void this.connections.deliver(members, (socket, binding) => {
       served.add(socket as Socket)
-      socket.emit(event, payload)
+      let message = payload
+      if (presence && binding.organizationId) {
+        // A previous subscriber may still be awaiting its sweep when a new organization opens the record.
+        const snapshot = presence.get(binding.organizationId) ?? this.getPresenceSnapshot(recordId, binding.organizationId)
+        presence.set(binding.organizationId, snapshot)
+        message = snapshot
+      }
+      socket.emit(event, message)
     }, {
       resourceCheck: this.recordReadCheck(recordId),
       onResourceDenied: (socket) => this.dropSubscription(socket as Socket, recordId),
@@ -553,6 +563,10 @@ export class YjsWebSocketAdapter {
       // is told so instead of being left behind in silence. It stays subscribed: whether it may
       // still read is not known, and what it asks for next is checked like every other request.
       if (event !== 'yjs:update') return
+      if (isMultiOrgStrict()) {
+        this.notifyCurrent(recordId, members.filter(member => !served.has(member) && member.rooms.has(room)), 'resync')
+        return
+      }
       for (const member of members) {
         if (served.has(member) || !member.connected || !member.rooms.has(room)) continue
         member.emit('yjs:invalidated', { recordId, reason: 'resync' } satisfies YjsInvalidatedPayload)
@@ -573,6 +587,19 @@ export class YjsWebSocketAdapter {
     }
   }
 
+  /** A merged write belongs to the original bindings, even after the sending sockets close. */
+  contributionOrganization(contributions?: readonly YjsContribution[]): string | undefined {
+    let organizationId: string | undefined
+    for (const { originId, actorId } of contributions ?? []) {
+      if (!originId) return undefined
+      const binding = this.contributors.get(originId)?.binding
+      if (!binding?.organizationId || binding.userId !== actorId) return undefined
+      if (organizationId && organizationId !== binding.organizationId) return undefined
+      organizationId = binding.organizationId
+    }
+    return organizationId
+  }
+
   /**
    * Re-check of one contribution right before a merged write is persisted (attach it to the bridge
    * with `setContributionChecker`). The contributor must still be attributable to the connection the
@@ -586,7 +613,7 @@ export class YjsWebSocketAdapter {
     if (contribution.originId === null) return 'denied'
     const contributor = this.contributors.get(contribution.originId)
     if (!contributor || contributor.userId !== contribution.actorId) return 'denied'
-    const write = await this.mayWrite(contributor.userId, recordId, contribution.fieldIds)
+    const write = await this.mayWrite(contributor.userId, recordId, contribution.fieldIds, contributor.binding)
     if (write !== 'allowed') return write
     if (!this.isProtected()) return 'allowed'
     return this.sessionVerdict(contributor.binding ?? this.liveBinding(contribution.originId))
@@ -612,15 +639,21 @@ export class YjsWebSocketAdapter {
     return result.serving && verdict?.state === 'allowed' ? 'allowed' : 'unknown'
   }
 
-  /** Fresh record and field write check; with no checker attached there is nothing to refuse. */
-  private async mayWrite(userId: string, recordId: string, fieldIds: string[], fieldTypes?: Map<string, string>): Promise<YjsWriteVerdict> {
+  /** Check the record and fields for the original sender on arrival and before saving. */
+  private async mayWrite(
+    userId: string, recordId: string, fieldIds: string[], binding: RealtimeSessionBinding | null, fieldTypes?: Map<string, string>,
+  ): Promise<YjsWriteVerdict> {
+    const strict = isMultiOrgStrict()
+    if (strict && (!binding?.organizationId || !this.protection.decision().listenerRequired || !this.authChecker || !this.fieldWriteChecker)) return 'denied'
     if (!this.authChecker) return 'allowed'
     try {
-      const access = await this.authChecker(userId, recordId)
+      const access = await this.readAccess(userId, recordId, binding)
       if (access === 'unknown') return 'unknown'
       if (!access || !access.canWrite) return 'denied'
       if (this.fieldWriteChecker) {
-        const fields = await this.fieldWriteChecker(userId, recordId, fieldIds, fieldTypes)
+        const fields = strict
+          ? await this.fieldWriteChecker(userId, recordId, fieldIds, fieldTypes, binding?.organizationId ?? undefined)
+          : await this.fieldWriteChecker(userId, recordId, fieldIds, fieldTypes)
         if (fields === 'unknown') return 'unknown'
         if (fields !== true) return 'denied'
       }
@@ -728,6 +761,10 @@ export class YjsWebSocketAdapter {
   }
 
   retireSubscriptions(recordId: string): void {
+    if (isMultiOrgStrict()) {
+      this.notifyCurrent(recordId, this.localRoomSockets(`yjs:${recordId}`), 'reopen')
+      return
+    }
     for (const socket of this.localRoomSockets(`yjs:${recordId}`)) this.tellInvalidated(socket, recordId)
   }
 
@@ -969,7 +1006,7 @@ export class YjsWebSocketAdapter {
     }
     const fieldTypes = new Map<string, string>()
     if (baselineUserId) {
-      const write = await this.withinHold<YjsWriteVerdict>(arrival, this.mayWrite(baselineUserId, recordId, staged.fieldIds, fieldTypes), 'unknown')
+      const write = await this.withinHold<YjsWriteVerdict>(arrival, this.mayWrite(baselineUserId, recordId, staged.fieldIds, arrival.binding, fieldTypes), 'unknown')
       if (write === 'unknown') return 'hold'
       if (write === 'denied') {
         this.refuseVisibly(socket, recordId, 'FORBIDDEN', 'No write access')
@@ -1071,11 +1108,12 @@ export class YjsWebSocketAdapter {
     return this.socketUserId.get(socketId) ?? this.contributors.get(socketId)?.userId
   }
 
-  getPresenceSnapshot(recordId: string): YjsPresenceSnapshot {
+  getPresenceSnapshot(recordId: string, organizationId?: string): YjsPresenceSnapshot {
     const bySocket = this.recordPresence.get(recordId)
     const byUser = new Map<string, Set<string>>()
 
-    for (const [, state] of bySocket ?? []) {
+    for (const [socketId, state] of bySocket ?? []) {
+      if (organizationId && this.liveBinding(socketId)?.organizationId !== organizationId) continue
       const fieldIds = byUser.get(state.userId) ?? new Set<string>()
       if (state.fieldId) fieldIds.add(state.fieldId)
       byUser.set(state.userId, fieldIds)
@@ -1102,6 +1140,21 @@ export class YjsWebSocketAdapter {
     }
   }
 
+  /** Even a notice of a change must still be for this binding and this subscription. */
+  private notifyCurrent(recordId: string, members: Socket[], reason: 'reopen' | 'resync'): void {
+    if (!this.connections || members.length === 0) return
+    const generations = new Map(members.map(member => [member.id, this.subscribedGenerations.get(member.id)?.get(recordId)]))
+    void this.connections.deliver(members, (socket) => {
+      if (reason === 'reopen') this.tellInvalidated(socket as Socket, recordId)
+      else socket.emit('yjs:invalidated', { recordId, reason } satisfies YjsInvalidatedPayload)
+    }, {
+      resourceCheck: this.recordReadCheck(recordId),
+      onResourceDenied: (socket) => this.dropSubscription(socket as Socket, recordId),
+      stillSubscribed: (socket) => (socket as Socket).rooms.has(`yjs:${recordId}`)
+        && generations.get(socket.id) === this.subscribedGenerations.get(socket.id)?.get(recordId),
+    }).catch(() => undefined)
+  }
+
   /**
    * Notify live editors that their in-memory Y.Doc was invalidated by an
    * authoritative REST write. Clients should disconnect and fall back to REST
@@ -1119,6 +1172,12 @@ export class YjsWebSocketAdapter {
     for (const recordId of new Set(recordIds.filter(id => typeof id === 'string' && id.length > 0))) {
       const payload = { recordId, reason: 'reopen' } satisfies YjsInvalidatedPayload
       const targets = byRecord.get(recordId) ?? []
+      if (isMultiOrgStrict()) {
+        const members = this.localRoomSockets(`yjs:${recordId}`).filter(socket =>
+          !committedOwners || targets.some(target => matchesYjsNotice(target, this.subscriptionOwners.get(socket)?.get(recordId))))
+        this.notifyCurrent(recordId, members, 'reopen')
+        continue
+      }
       const rooms = committedOwners
         ? new Set(targets.flatMap(target => target.retired ? [incarnationRoom(target)]
           : target.documentEpoch && target.committedVersion !== undefined ? [generationRoom(target, target.documentEpoch, target.committedVersion)] : []))
@@ -1162,7 +1221,7 @@ export class YjsWebSocketAdapter {
 
   private emitPresence(recordId: string) {
     if (!this.namespace) return
-    this.emitToRecordRoom(recordId, 'yjs:presence', this.getPresenceSnapshot(recordId))
+    this.emitToRecordRoom(recordId, 'yjs:presence', isMultiOrgStrict() ? undefined : this.getPresenceSnapshot(recordId))
   }
 
   register(io: SocketServer): void {
@@ -1171,10 +1230,8 @@ export class YjsWebSocketAdapter {
 
     // Verify JWT at connection time — reject unauthenticated sockets immediately
     nsp.use(async (socket, next) => {
-      const transient = (): Error & { data?: unknown } => {
-        const error = new Error('UNAVAILABLE: realtime unavailable') as Error & { data?: unknown }
-        error.data = { code: 'REALTIME_UNAVAILABLE', retry: true }
-        return error
+      if (isMultiOrgStrict() && (!this.connections || this.protection.decision().established !== 'revalidate')) {
+        return next(realtimeHandshakeError(false))
       }
       if (this.handshakesHeld()) {
         // Held: the handshake waits, unserved, and is judged by whatever is decided next.
@@ -1183,19 +1240,15 @@ export class YjsWebSocketAdapter {
         while (this.handshakesHeld()) {
           const outcome = await this.waitWhileHandshakesHeld(socket as Socket, deadline - Date.now())
           if (outcome === 'gone') return
-          if (outcome === 'expired') return next(transient())
+          if (outcome === 'expired') return next(realtimeHandshakeError(false))
         }
       }
       if (this.isProtected() && this.connections) {
         // Protected: the handshake binds the connection to its session and reads it as current.
         const token = (socket.handshake.auth as { token?: unknown })?.token
         const result = await this.protection.admit(typeof token === 'string' ? token.trim() : undefined)
-        if ('refusal' in result) {
-          const denied = result.refusal.kind !== 'unavailable'
-          const error = new Error(denied ? 'UNAUTHENTICATED: session not current' : 'UNAVAILABLE: realtime unavailable') as Error & { data?: unknown }
-          error.data = denied ? { code: 'SESSION_NOT_CURRENT', retry: false } : { code: 'REALTIME_UNAVAILABLE', retry: true }
-          return next(error)
-        }
+        if ('refusal' in result) return next(realtimeHandshakeError(result.refusal.kind !== 'unavailable'))
+        if (isMultiOrgStrict() && !result.binding.organizationId) return next(realtimeHandshakeError(true))
         this.adoptSocket(socket)
         this.connections.adoptAdmitted(socket, result.binding, result.generation)
         this.socketUserId.set(socket.id, result.binding.userId)
@@ -1236,32 +1289,33 @@ export class YjsWebSocketAdapter {
         }
 
         // ── Auth gate: userId is already verified by JWT middleware ──
-        const userId = (await this.currentUser(socket))?.userId
-        if (!userId) {
+        const current = await this.currentUser(socket)
+        if (!current) {
           socket.emit('yjs:error', { recordId, code: 'UNAUTHENTICATED', message: 'Not authenticated' })
           return
         }
+        const { userId, binding } = current
 
-        let checkedAccess: YjsRecordAccess | undefined
-        if (this.authChecker) {
+        const checkAccess = async (): Promise<YjsRecordAccess | undefined> => {
           // A read that could not be answered is answered to the subscriber the way it always was.
-          const access = await this.readAccess(userId, recordId)
+          const access = await this.readAccess(userId, recordId, binding)
           if (!access || access === 'unknown') {
             socket.emit('yjs:error', { recordId, code: 'NOT_FOUND', message: 'Record not found' })
-            return
-          }
-          if (!access.canRead) {
-            socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'No read access' })
             return
           }
           // Yjs sync is record-wide. A field-masked actor cannot safely receive
           // a partial doc here, so the realtime path fails closed and the client
           // falls back to REST reads where field masking is response-scoped.
-          if (access.canReadAllFields === false) {
+          if (!access.canRead || access.canReadAllFields === false) {
             socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'No read access' })
             return
           }
-          checkedAccess = access
+          return access
+        }
+        let checkedAccess: YjsRecordAccess | undefined
+        if (this.authChecker || isMultiOrgStrict()) {
+          checkedAccess = await checkAccess()
+          if (!checkedAccess) return
         }
         if (!(await this.isOffered(recordId))) {
           socket.emit('yjs:error', { recordId, code: 'NOT_OFFERED', message: 'Realtime editing is not offered for this record' })
@@ -1280,6 +1334,12 @@ export class YjsWebSocketAdapter {
           return
         }
         if (!socket.connected) return
+        // Opening the document can wait for another holder. Check again before publishing presence
+        // or handing out the generation, just as for the subsequent sync messages.
+        if (isMultiOrgStrict()) {
+          checkedAccess = await checkAccess()
+          if (!checkedAccess || !(await this.currentUser(socket))) return
+        }
         // The cut of an orderly stop was made while this subscription was on its way: it is not
         // made and not answered, like one that arrives after the cut. Nobody is subscribed then.
         if (this.stopping) {
@@ -1493,8 +1553,17 @@ export class YjsWebSocketAdapter {
             return
           }
 
-          this.upsertPresence(recordId, socket.id, userId, this.normalizeFieldId(fieldId))
-          this.emitPresence(recordId)
+          const publish = (): void => {
+            this.upsertPresence(recordId, socket.id, userId, this.normalizeFieldId(fieldId))
+            this.emitPresence(recordId)
+          }
+          if (isMultiOrgStrict()) {
+            await this.connections?.deliver([socket], publish, {
+              resourceCheck: this.recordReadCheck(recordId),
+              onResourceDenied: () => this.dropSubscription(socket, recordId),
+              stillSubscribed: () => socket.rooms.has(`yjs:${recordId}`),
+            }).catch(() => undefined)
+          } else publish()
         },
       )
 

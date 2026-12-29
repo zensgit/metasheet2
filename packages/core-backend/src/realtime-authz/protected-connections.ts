@@ -17,6 +17,7 @@
  * session, still subscribed and still in the generation that was read. A connection that joined
  * after the sample waits for the next delivery. A withheld delivery is dropped, never queued.
  */
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { RealtimeDiagnostics } from './diagnostics'
 import type { AdmitRefusal, ProtectionEvent, RealtimeProtection } from './protection'
 import { bindingKey, type RealtimeSessionBinding } from './session-binding'
@@ -27,6 +28,14 @@ export interface SessionEndedPayload {
   /** SESSION_NOT_CURRENT: do not reconnect with the same credential. REALTIME_UNAVAILABLE: retry later. */
   code: 'SESSION_NOT_CURRENT' | 'REALTIME_UNAVAILABLE'
   retry: boolean
+}
+
+/** Both Socket.IO namespaces give the client the same retry decision at admission. */
+export function realtimeHandshakeError(denied: boolean): Error & { data: SessionEndedPayload } {
+  const data: SessionEndedPayload = denied
+    ? { code: 'SESSION_NOT_CURRENT', retry: false }
+    : { code: 'REALTIME_UNAVAILABLE', retry: true }
+  return Object.assign(new Error(denied ? 'UNAUTHENTICATED: session not current' : 'UNAVAILABLE: realtime unavailable'), { data })
 }
 
 /** The part of a Socket.IO socket this module uses. */
@@ -161,6 +170,14 @@ export class ProtectedConnections {
   bindingOf(socket: ProtectedSocket): RealtimeSessionBinding | null {
     const state = this.states.get(socket)
     return state && state.phase === 'serviceable' ? state.binding : null
+  }
+
+  /**
+   * The organization of the session a registered connection is bound to, also once the connection was
+   * ended. It only says where content of that connection comes from; nothing is served on it.
+   */
+  boundOrganizationOf(socket: ProtectedSocket): string | null {
+    return this.states.get(socket)?.binding?.organizationId ?? null
   }
 
   /** True when the connection may be sampled for a delivery in the present generation. */
@@ -524,7 +541,8 @@ export class ProtectedConnections {
       return
     }
     this.syncSweepTimer()
-    if (event.decision.established === 'terminate') {
+    // A strict connection may never fall back to unguarded service, including a held handshake.
+    if (event.decision.established === 'terminate' || (isMultiOrgStrict() && !event.decision.listenerRequired)) {
       this.endAll({ code: 'REALTIME_UNAVAILABLE', retry: true })
       return
     }

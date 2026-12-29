@@ -54,8 +54,8 @@ export interface ILogger {
 export interface ICollabService {
   initialize(httpServer: HttpServer): void;
   setTokenVerifier(verifier: (token: string) => Promise<string | null>): void;
-  setSheetRoomAuthChecker(checker: (input: { sheetId: string; userId: string; socketId: string }) => Promise<boolean>): void;
-  setCommentRoomAuthChecker(checker: (input: { spreadsheetId: string; rowId?: string; userId: string; socketId: string }) => Promise<boolean>): void;
+  setSheetRoomAuthChecker(checker: (input: { authenticatedTenantId?: string; sheetId: string; userId: string; socketId: string }) => Promise<boolean>): void;
+  setCommentRoomAuthChecker(checker: (input: { authenticatedTenantId?: string; spreadsheetId: string; rowId?: string; userId: string; socketId: string }) => Promise<boolean>): void;
   /** Attaches realtime protection; in baseline mode the service behaves as it does without one. */
   setRealtimeProtection(
     protection: import('../realtime-authz/protection').RealtimeProtection,
