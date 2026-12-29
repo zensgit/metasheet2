@@ -5,29 +5,26 @@ interface LogoutResponse {
   status: number
 }
 
-// Waits at most three seconds. A slower request is left running: it may still end the session.
-export async function confirmServerLogout(
-  request: () => Promise<LogoutResponse>,
-): Promise<boolean> {
+// Call after the local sign-in is cleared. Waits at most three seconds; a slower request is left running,
+// since it may still end the session. The marker is set first: another request may leave the page meanwhile.
+export async function finishServerLogout(request: () => Promise<LogoutResponse>): Promise<void> {
+  markLogoutUnconfirmed()
   let timeout: ReturnType<typeof setTimeout> | undefined
   const timedOut = new Promise<null>((resolve) => {
     timeout = setTimeout(() => resolve(null), 3000)
   })
 
   try {
-    const response = await Promise.race([
-      Promise.resolve().then(request),
-      timedOut,
-    ])
-    return response !== null && (response.ok || response.status === 401)
+    const response = await Promise.race([Promise.resolve().then(request), timedOut])
+    if (response !== null && (response.ok || response.status === 401)) consumeLogoutUnconfirmed()
   } catch {
-    return false
+    // Not confirmed: the marker stays for the login page.
   } finally {
     clearTimeout(timeout)
   }
 }
 
-export function markLogoutUnconfirmed(): void {
+function markLogoutUnconfirmed(): void {
   try {
     sessionStorage.setItem(LOGOUT_UNCONFIRMED_KEY, '1')
   } catch {

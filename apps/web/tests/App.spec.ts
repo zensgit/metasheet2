@@ -362,6 +362,8 @@ describe('App guest bootstrap', () => {
     ))).toHaveLength(1)
     expect(assign).not.toHaveBeenCalled()
 
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe('1')
+
     await vi.advanceTimersByTimeAsync(2999)
     expect(assign).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
@@ -369,6 +371,7 @@ describe('App guest bootstrap', () => {
 
     expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe('1')
     expect(assign).toHaveBeenCalledWith('/login')
+    expect(signOutButton.disabled).toBe(false)
   })
 })
 

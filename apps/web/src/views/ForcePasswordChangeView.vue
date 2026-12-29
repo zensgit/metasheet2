@@ -99,9 +99,9 @@ import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
 import { useFeatureFlags } from '../stores/featureFlags'
 import { ROUTE_PATHS } from '../router/types'
-import { apiFetch, authHeaders, clearStoredAuthState } from '../utils/api'
+import { apiFetch, clearStoredAuthState } from '../utils/api'
 import { copyText } from '../utils/clipboard'
-import { confirmServerLogout, markLogoutUnconfirmed } from '../utils/logout'
+import { finishServerLogout } from '../utils/logout'
 import { generatePassword, getPasswordRequirementCopy } from '../utils/passwordRequirements'
 
 type AuthUserRecord = {
@@ -251,12 +251,7 @@ async function logout(): Promise<void> {
   loggingOut.value = true
   error.value = ''
 
-  const headers = authHeaders(auth.getToken() || undefined)
-  const confirmed = confirmServerLogout(() => apiFetch('/api/auth/logout', {
-    method: 'POST',
-    headers,
-    suppressUnauthorizedRedirect: true,
-  }))
+  const token = auth.getToken()
   auth.clearToken()
   try {
     clearStoredAuthState()
@@ -265,7 +260,13 @@ async function logout(): Promise<void> {
   }
 
   try {
-    if (!await confirmed) markLogoutUnconfirmed()
+    if (token) {
+      await finishServerLogout(() => apiFetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        suppressUnauthorizedRedirect: true,
+      }))
+    }
     await router.replace(ROUTE_PATHS.LOGIN)
   } finally {
     loggingOut.value = false

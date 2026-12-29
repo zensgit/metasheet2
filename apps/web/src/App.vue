@@ -431,7 +431,7 @@ import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
 import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
-import { confirmServerLogout, markLogoutUnconfirmed } from './utils/logout'
+import { finishServerLogout } from './utils/logout'
 import type { ShellRecentPageSource } from './utils/shellRecentItems'
 import {
   SHELL_RECENT_DATA_FACTORY_PAGE_ID,
@@ -899,24 +899,24 @@ async function logout(): Promise<void> {
   if (loggingOut.value) return
   loggingOut.value = true
   const token = getToken()
-  const confirmed = token
-    ? confirmServerLogout(() => fetch(`${getApiBase()}/api/auth/logout`, {
-        method: 'POST',
-        keepalive: true,
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }))
-    : Promise.resolve(true)
-
   clearToken()
   try {
     clearStoredAuthState()
   } catch {
     // Ignore local session cleanup failures; logout should still leave the view.
   }
-  if (!await confirmed) markLogoutUnconfirmed()
+  if (token) {
+    await finishServerLogout(() => fetch(`${getApiBase()}/api/auth/logout`, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }))
+  }
   window.location.assign('/login')
+  // The person may stay on a page with unsaved changes; let them try again.
+  loggingOut.value = false
 }
 
 function onLocaleChange(event: Event): void {

@@ -364,6 +364,24 @@ describe('ForcePasswordChangeView', () => {
     expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
   })
 
+  it('clears the session before the server answers', async () => {
+    window.localStorage.setItem('auth_token', 'forced-token')
+    const page = await mountPage()
+    mocks.apiFetch.mockReset()
+    let answer!: (response: { ok: boolean; status: number }) => void
+    mocks.apiFetch.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+
+    page.querySelector<HTMLButtonElement>('.force-password-logout')!.click()
+    await flushUi(8)
+    expect(window.localStorage.getItem('auth_token')).toBeNull()
+    expect(mocks.routerReplace).not.toHaveBeenCalled()
+
+    answer({ ok: true, status: 200 })
+    await flushUi(8)
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
+    expect(mocks.routerReplace).toHaveBeenCalledWith('/login')
+  })
+
   it.each([
     ['network', true],
     [500, true],
