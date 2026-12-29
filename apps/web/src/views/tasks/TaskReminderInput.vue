@@ -125,8 +125,8 @@ watch(() => props.remindAt, (value) => {
   lastEmitted = null
 }, { immediate: true })
 
-// The picker only reconfirms a held draft that resolves to the accepted part. Publish drops that
-// pinned instant, while a reload may already have moved or cleared the draft underneath.
+// A corrected draft or a deliberate calendar reselection can confirm the same instant.
+// Publish would drop it, even if a reload moved or cleared the draft underneath.
 function reconfirm(date: string, time: string): void {
   if (!date || !time) return
   const next = compose(date, time)
@@ -144,6 +144,8 @@ function onTimeReconfirm(time: string): void {
 
 const dateAttrs = computed(() => ({
   dateWords: true,
+  // While the clock is incomplete, timePart still holds its last accepted minute.
+  reconfirmOnReselect: !pickerInvalid.value && !slotInvalid.value,
   onReconfirm: onDateReconfirm,
   id: 'tasks-detail-editor-remind-at-input',
   'data-testid': 'tasks-detail-editor-remind-at-input',
