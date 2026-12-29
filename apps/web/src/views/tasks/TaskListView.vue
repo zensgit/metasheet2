@@ -276,12 +276,17 @@
               :identity-holds="actorNames.identityHolds"
               :pending="pending || retryingItems"
               :run-write="runListTaskCreation"
+              @reminder-missed="missedReminderId = $event"
               @add-failed="showCreateRetryBanner"
               @reload-list="retryItems"
               @retry-cancelled="clearCreateRetryBanner"
               @org-missing="orgMissing = true"
             />
           </div>
+          <p v-if="missedReminderId" class="tasks-list-page__message" data-testid="list-create-reminder-missed" role="status">
+            {{ t.createReminderMissed }}
+            <router-link :to="`/tasks/${encodeURIComponent(missedReminderId)}`" @click.capture="rememberOrigin($event, missedReminderId)">{{ t.createReminderSet }}</router-link>
+          </p>
           <p v-if="hiddenCreatedId" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
             {{ t.listCreatedHidden }}
           </p>
@@ -529,7 +534,7 @@ import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 import { TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../../tasks/tasksSearch'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { readTaskListBoardSnapshot } from '../../tasks/taskGroupBoardSnapshot'
-import { rememberTaskListOrigin, takeTaskListSort } from '../../tasks/taskListReturn'
+import { rememberTaskListOrigin, takeTaskListState } from '../../tasks/taskListReturn'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 
@@ -546,9 +551,10 @@ const listId = computed<string>(() => {
 
 function rememberOrigin(event: MouseEvent, taskId: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  // The search text belongs to the account that typed it.
+  if (!actorNames.identityHolds()) return
   const href = `/tasks/${encodeURIComponent(taskId)}`
-  if (byDue.value) rememberTaskListOrigin(href, listId.value, 'due')
-  else rememberTaskListOrigin(href, listId.value)
+  rememberTaskListOrigin(href, listId.value, byDue.value ? 'due' : 'list', searchInput.value, statusFilter.value)
 }
 
 const { isZh } = useLocale()
@@ -625,6 +631,7 @@ const eventsMoreFailed = ref(false)
 /** The list whose items have been read at least once. */
 const itemsReadFor = ref<string | null>(null)
 const createForm = ref<InstanceType<typeof TaskListCreateForm> | null>(null)
+const missedReminderId = ref<string | null>(null)
 // List actor names from the paged activity, keyed by event id. A row that omits actorName stays on
 // the directory lookup below. Dropped on a route edge and when another account or org is seen.
 const scopedActorNames = shallowRef<ReadonlyMap<string, string | null>>(new Map())
@@ -1417,6 +1424,7 @@ async function reloadListQuietly(): Promise<void> {
 
 /** Everything that belongs to the list that was showing. */
 function resetPage(): void {
+  missedReminderId.value = null
   hostInteractions += 1
   filtersPanel.expanded = false
   resetFilters()
@@ -1475,7 +1483,10 @@ async function loadPageContext(): Promise<void> {
   if (left || !actorNames.identityHolds() || identity !== actorNames.identitySwitches()) return
   contextState.value = context
   if (context.state !== 'ready') return
-  sortOrder.value = takeTaskListSort(listId.value)
+  const returnState = takeTaskListState(listId.value)
+  searchInput.value = returnState.search
+  statusFilter.value = returnState.status
+  sortOrder.value = returnState.sort
   void ensureCurrentUser()
   enterList()
 }

@@ -383,6 +383,33 @@ describe('tasks:counts-updated touchpoints (M4 PR-3c)', () => {
     expect(state.log).toEqual(['BEGIN'])
   })
 
+  describe('wholeTaskConfirmed', () => {
+    const two = [{ userId: A }, { userId: B }]
+    const doneTwo = two.map((row) => ({ ...row, completedAt: DONE_AT }))
+    const refused = { status: 409, code: 'WHOLE_TASK_UNCONFIRMED' }
+    const invalid = { status: 422, code: 'INVALID_WHOLE_TASK_CONFIRMED' }
+    const any = { createdBy: C, mode: 'any' } as const
+    it.each([
+      ['complete, two assignees', completeTask, A, { ...any, assignees: two }, false, refused],
+      ['reopen, two assignees', reopenTask, A, { ...any, status: 'done', assignees: doneTwo }, false, refused],
+      ['complete, the only assignee is someone else', completeTask, C, { ...any, assignees: [{ userId: B }] }, false, refused],
+      ['complete, not a boolean', completeTask, A, { ...any, assignees: two }, null, invalid],
+      ['reopen, not a boolean', reopenTask, A, { ...any, status: 'done', assignees: doneTwo }, 'yes', invalid],
+      ['complete, confirmed', completeTask, A, { ...any, assignees: two }, true, null],
+      ['complete, field left out', completeTask, A, { ...any, assignees: two }, undefined, null],
+      ['complete, only the caller', completeTask, A, { ...any, assignees: [{ userId: A }] }, false, null],
+      ['complete, all mode', completeTask, A, { ...any, mode: 'all', assignees: two }, false, null],
+      ['complete, already done', completeTask, A, { ...any, status: 'done', assignees: doneTwo }, false, null],
+      ['reopen, already open', reopenTask, A, { ...any, assignees: two }, false, null],
+    ] as const)('%s', async (_name, run, actorId, seed, wholeTaskConfirmed, failure) => {
+      respondWith(seed as unknown as Seed)
+      const call = run({ orgId: ORG, actorId, taskId: TASK, scope: 'self', wholeTaskConfirmed } as Parameters<typeof reopenTask>[0])
+      if (failure) await expect(call).rejects.toMatchObject(failure)
+      else await call
+      expect(state.log.includes('COMMIT')).toBe(!failure)
+    })
+  })
+
   it('completeTask by the creator of a task without assignees commits and sends nothing', async () => {
     respondWith({ createdBy: C, followers: [F] })
     await completeTask({ orgId: ORG, actorId: C, taskId: TASK })

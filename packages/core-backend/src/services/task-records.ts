@@ -153,6 +153,26 @@ function changedAssigneeRows(before: TaskAssigneeRow[], after: TaskAssigneeRow[]
   return after.filter((row) => !sameInstant(prior.get(row.userId) ?? null, row.completedAt))
 }
 
+/**
+ * `wholeTaskConfirmed: false` is a page saying it asked for no confirmation, because it showed a
+ * write to the part of the caller alone. Assignees and mode can change without a new version, so
+ * this is checked on the rows read under the lock: in `any` mode the write covers every assignee.
+ * `true` covers whoever is assigned by then, as the question names no people. A client that sends
+ * nothing keeps the old answer.
+ */
+function requireWholeTaskConfirmed(
+  confirmed: unknown,
+  actorId: string,
+  mode: string,
+  rows: readonly TaskAssigneeRow[],
+  changes: boolean,
+): void {
+  if (confirmed !== undefined && typeof confirmed !== 'boolean') fail(422, 'INVALID_WHOLE_TASK_CONFIRMED')
+  if (confirmed === false && mode === 'any' && changes && rows.some((row) => row.userId !== actorId)) {
+    fail(409, 'WHOLE_TASK_UNCONFIRMED')
+  }
+}
+
 /** The user ids of assignee rows, for the counts signal (task-counts-realtime.ts). */
 export function assigneeIds(rows: readonly { userId: string }[]): string[] {
   return rows.map((row) => row.userId)
@@ -1057,6 +1077,7 @@ export async function completeTask(input: {
   actorId: string
   taskId: string
   pending?: unknown
+  wholeTaskConfirmed?: unknown
 }): Promise<{ done: boolean; version: number }> {
   const counts = taskCountsSignal()
   const result = await withOrgStructure(input.orgId, async (db) => {
@@ -1088,8 +1109,9 @@ export async function completeTask(input: {
       now,
       wasDone: task.status === 'done',
     })
-    await writeChangedAssignees(db, input.taskId, rows, next.rows)
     const flipped = (task.status === 'done') !== next.done
+    requireWholeTaskConfirmed(input.wholeTaskConfirmed, input.actorId, task.mode, rows, flipped || changedAssigneeRows(rows, next.rows).length > 0)
+    await writeChangedAssignees(db, input.taskId, rows, next.rows)
     if (flipped) await writeTaskDoneState(db, input.taskId, next.done, now)
     const written = await writeEvents(db, input.taskId, next.events, now)
     // M4 PR-3b: outbox rows for the events that notify, in this transaction.
@@ -1110,6 +1132,7 @@ export async function reopenTask(input: {
   actorId: string
   taskId: string
   scope?: TaskReopenScope
+  wholeTaskConfirmed?: unknown
 }): Promise<{ ok: true; version: number }> {
   const counts = taskCountsSignal()
   const result = await withOrgStructure<{ ok: true; version: number }>(input.orgId, async (db) => {
@@ -1127,8 +1150,9 @@ export async function reopenTask(input: {
       wasDone: task.status === 'done',
     })
     const done = computeTaskDone({ mode: task.mode, assigneeRows: next.rows })
-    await writeChangedAssignees(db, input.taskId, rows, next.rows)
     const flipped = (task.status === 'done') !== done
+    requireWholeTaskConfirmed(input.wholeTaskConfirmed, input.actorId, task.mode, rows, flipped || changedAssigneeRows(rows, next.rows).length > 0)
+    await writeChangedAssignees(db, input.taskId, rows, next.rows)
     if (flipped) await writeTaskDoneState(db, input.taskId, done, now)
     const written = await writeEvents(db, input.taskId, next.events, now)
     // M4 PR-3b: outbox rows for the events that notify, in this transaction.

@@ -249,11 +249,11 @@ export type CreateTaskResult =
 
 export type CompleteTaskResult =
   | { kind: 'ok'; done: boolean }
-  | { kind: BaseResultKind; status?: number }
+  | { kind: BaseResultKind; status?: number; unconfirmed?: true }
 
 export type ReopenTaskResult =
   | { kind: 'ok' }
-  | { kind: BaseResultKind; status?: number }
+  | { kind: BaseResultKind; status?: number; unconfirmed?: true }
 
 export type PendingCountResult =
   /** `badgeScope: 'off'` (M4, PR-3a S3) is present exactly when the body says `'off'` with a zero
@@ -643,16 +643,29 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
 
 /** `pending` makes the write conditional: the server answers 409 unless the task is still open at that
  *  version and mode and the caller's own part is still open. */
+/** A refused complete or reopen. `unconfirmed`: nothing was written, because it would have changed
+ *  the part of someone else and the viewer had not been asked (`wholeTaskConfirmed: false`). */
+async function completionError(response: Response): Promise<{ kind: 'error'; status: number; unconfirmed?: true }> {
+  const { status } = response
+  return status === 409 && extractErrorCode(await safeJson(response)) === 'WHOLE_TASK_UNCONFIRMED'
+    ? { kind: 'error', status, unconfirmed: true }
+    : { kind: 'error', status }
+}
+
+/** `wholeTaskConfirmed`: whether the viewer agreed to change every assignee's part. */
 export async function completeTask(id: string, options?: {
   pending?: { version: number; completionMode: CompletionMode }
-  assertSession: () => void
+  wholeTaskConfirmed?: boolean
+  assertSession?: () => void
 }): Promise<CompleteTaskResult> {
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, {
       method: 'POST',
-      ...(options ? { assertSession: options.assertSession } : {}),
-      ...(options?.pending ? { body: JSON.stringify({ pending: options.pending }) } : {}),
+      ...(options?.assertSession ? { assertSession: options.assertSession } : {}),
+      ...(options?.pending || options?.wholeTaskConfirmed !== undefined
+        ? { body: JSON.stringify({ pending: options.pending, wholeTaskConfirmed: options.wholeTaskConfirmed }) }
+        : {}),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -665,7 +678,7 @@ export async function completeTask(id: string, options?: {
     if (extractErrorCode(errorBody) === 'ORG_MISSING') return { kind: 'org_missing' }
     return { kind: 'error', status: 422 }
   }
-  if (response.status !== 200) return { kind: 'error', status: response.status }
+  if (response.status !== 200) return completionError(response)
 
   const body = await safeJson(response)
   if (body && typeof body === 'object' && typeof (body as Record<string, unknown>).done === 'boolean') {
@@ -674,12 +687,12 @@ export async function completeTask(id: string, options?: {
   return { kind: 'error', status: response.status }
 }
 
-export async function reopenTask(id: string, scope: ReopenScope, assertSession?: () => void): Promise<ReopenTaskResult> {
+export async function reopenTask(id: string, scope: ReopenScope, assertSession?: () => void, wholeTaskConfirmed?: boolean): Promise<ReopenTaskResult> {
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/reopen`, {
       method: 'POST',
-      body: JSON.stringify({ scope }),
+      body: JSON.stringify({ scope, wholeTaskConfirmed }),
       ...(assertSession ? { assertSession } : {}),
     })
   } catch {
@@ -693,7 +706,7 @@ export async function reopenTask(id: string, scope: ReopenScope, assertSession?:
     if (extractErrorCode(errorBody) === 'ORG_MISSING') return { kind: 'org_missing' }
     return { kind: 'error', status: 422 }
   }
-  if (response.status !== 200) return { kind: 'error', status: response.status }
+  if (response.status !== 200) return completionError(response)
   return { kind: 'ok' }
 }
 

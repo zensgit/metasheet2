@@ -413,7 +413,7 @@ describe('task page width', () => {
     h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { done: true }))
     h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: items.slice(1), total: 1 }))
     await click(el, 'tasks-complete-button')
-    expect(h_.apiFetch).toHaveBeenCalledWith('/api/tasks/0/complete', { method: 'POST' })
+    expect(h_.apiFetch).toHaveBeenCalledWith('/api/tasks/0/complete', { method: 'POST', body: '{"wholeTaskConfirmed":false}' })
     expect(shownAll(el, 'tasks-list-item-link').map(link => link.textContent)).toEqual(['领取物料'])
   })
 

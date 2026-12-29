@@ -315,7 +315,7 @@ describe('G2-core status switch — switching', () => {
     await flush()
     ;(shown(el, 'tasks-complete-button') as HTMLButtonElement).click()
     await flush()
-    expect(h.completeTask).toHaveBeenCalledWith('t1')
+    expect(h.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: false })
     expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'all')
   })
 
@@ -717,7 +717,7 @@ describe('G2-core status switch — with the all-mode row link and the create du
     h.listTasks.mockReturnValueOnce(reload.promise)
     shown(el, 'tasks-complete-button')!.click()
     await flush()
-    expect(h.completeTask).toHaveBeenCalledWith('t1')
+    expect(h.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: false })
     expect(h.listTasks).toHaveBeenCalledTimes(2)
     expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
     expect(el.textContent).not.toContain('我的部分已完成，等待其他人')
@@ -769,7 +769,7 @@ describe('G2-core status switch — with the all-mode row link and the create du
     const el = await mountReady()
     ;(Array.from(el.querySelectorAll('[data-testid="tasks-complete-button"]'))[0] as HTMLButtonElement).click()
     await flush()
-    expect(h.completeTask).toHaveBeenCalledWith('y1')
+    expect(h.completeTask).toHaveBeenCalledWith('y1', { wholeTaskConfirmed: false })
     expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
     expect(rowActions(el)).toEqual({ 'All Open': 'detail:在任务详情中完成' })
   })
@@ -1255,7 +1255,7 @@ describe('title search on the list page', () => {
     await search(el, 'task')
     ;(shown(el, 'tasks-complete-button') as HTMLButtonElement).click()
     await flush()
-    expect(h.completeTask).toHaveBeenCalledWith('t1')
+    expect(h.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: false })
     expect(h.listTasks).toHaveBeenLastCalledWith('created', undefined, 'open', 'task')
   })
 
@@ -1527,7 +1527,11 @@ describe('due filter and order beside the status switch', () => {
     expect([valueOf(el, 'tasks-due-filter'), valueOf(el, 'tasks-sort')]).toEqual(['any', 'default'])
     expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'open']])
     expect(h.resolveViewerTimeZone).not.toHaveBeenCalled()
-    expect(shown(el, 'tasks-list-refresh')).toBeNull()
+    const refresh = shown(el, 'tasks-list-refresh') as HTMLButtonElement
+    expect(refresh.disabled).toBe(false)
+    refresh.click()
+    await flush()
+    expect(h.listTasks.mock.calls.slice(1)).toEqual([['assigned', undefined, 'open']])
   })
 
   it('each choice is one read from page one, and going back to the default is the plain read', async () => {
@@ -1713,6 +1717,9 @@ describe('due filter and order beside the status switch', () => {
 
     it('reads the relative filter again, one read at a time and once a day', async () => {
       const el = await mountReady()
+      // Isolate the day check from the personal list's 30-second refresh.
+      shown(el, 'tasks-view-switch-created')!.click()
+      await flush()
       await choose(el, 'tasks-due-filter', 'today')
       const before = reads()
       let finish!: (value: unknown) => void
@@ -1747,10 +1754,24 @@ describe('due filter and order beside the status switch', () => {
 
     it('leaves a filter that does not depend on the day alone', async () => {
       const el = await mountReady()
+      shown(el, 'tasks-view-switch-created')!.click()
+      await flush()
       await choose(el, 'tasks-due-filter', 'none')
       const before = reads()
       await wait(180_000)
       expect(reads()).toBe(before)
+    })
+
+    it.each(['today', 'none'])('refreshes the empty personal %s filter just once per interval across midnight', async (due) => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', due)
+      h.listTasks.mockClear()
+      expect(vi.getTimerCount()).toBe(1)
+      await wait(30_000)
+      expect(reads()).toBe(1)
+      await wait(30_000)
+      expect(reads()).toBe(2)
+      expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open', '', { due, sort: null })
     })
   })
 

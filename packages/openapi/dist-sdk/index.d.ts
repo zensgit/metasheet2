@@ -29242,6 +29242,8 @@ export interface components {
         };
         TaskReopen: {
             scope?: unknown;
+            /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+            wholeTaskConfirmed?: boolean;
         };
         TaskReopenResult: {
             /** @enum {boolean} */
@@ -41575,6 +41577,8 @@ export interface operations {
                         /** @enum {string} */
                         completionMode: "all" | "any";
                     };
+                    /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+                    wholeTaskConfirmed?: boolean;
                 };
             };
         };
@@ -41607,7 +41611,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description PENDING_CHANGED when the version, mode, open state or assignment has changed */
+            /** @description PENDING_CHANGED when the version, mode, open state or assignment has changed. WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -41616,7 +41620,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description INVALID_PENDING for malformed conditions or ORG_MISSING for a session without an organization */
+            /** @description INVALID_PENDING or INVALID_WHOLE_TASK_CONFIRMED for malformed conditions, or ORG_MISSING for a session without an organization */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -41679,7 +41683,16 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description INVALID_WHOLE_TASK_CONFIRMED when wholeTaskConfirmed is not a boolean, or ORG_MISSING for a session without an organization */
             422: {
                 headers: {
                     [name: string]: unknown;
