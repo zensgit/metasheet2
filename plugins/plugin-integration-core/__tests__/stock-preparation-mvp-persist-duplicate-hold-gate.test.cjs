@@ -48,6 +48,7 @@ const { consumableMap } = require('./support/consumable-storage.cjs')
 //      body with it writes exactly the rows that were counted. The archive is not a puller's to run.
 //   D5 PULLING AGAIN: with nothing changed the decision stands and nothing is written twice; after a
 //      person fills a cell of any row the group is asked again, and confirming it still adds no row.
+//   D6 a failed confirmation can be retried; two overlapping retries commit only once.
 //
 // MUTATIONS this suite is calibrated against (in-memory, never on disk):
 //   MG1 drop `|| !dryRun.plan.valid` from the archive's readiness gate        => D2 and D3 red (422)
@@ -183,22 +184,31 @@ function createRecordsApi() {
       const predicate = filters && typeof filters === 'object' ? filters : {}
       const all = [...sheetFor(sheetId).values()]
         .filter((row) => Object.entries(predicate).every(([key, value]) => row.data[key] === value))
-        .map((row) => ({ id: row.id, sheetId: row.sheetId, version: 1, data: { ...row.data } }))
+        .map((row) => ({ ...row, data: { ...row.data } }))
       const start = Number.isInteger(offset) ? offset : 0
       return Number.isInteger(limit) ? all.slice(start, start + limit) : all.slice(start)
     },
     async createRecord({ sheetId, data } = {}) {
       seq += 1
       const id = `rec_${seq}`
-      sheetFor(sheetId).set(id, { id, sheetId, data: { ...data } })
+      sheetFor(sheetId).set(id, { id, sheetId, version: 1, data: { ...data } })
       return { id, sheetId, version: 1, data: { ...data } }
     },
-    async patchRecord({ sheetId, recordId, changes } = {}) {
+    async patchRecord({ sheetId, recordId, changes, expectedVersion } = {}) {
+      if (expectedVersion !== undefined && (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1)) {
+        throw Object.assign(new Error('expectedVersion must be a positive safe integer'), { code: 'VALIDATION_ERROR' })
+      }
       const existing = sheetFor(sheetId).get(recordId)
       if (!existing) throw new Error(`patchRecord: unknown record ${recordId}`)
-      const data = { ...existing.data, ...(changes || {}) }
-      sheetFor(sheetId).set(recordId, { id: recordId, sheetId, data })
-      return { id: recordId, sheetId, version: 2, data: { ...data } }
+      if (expectedVersion !== undefined && expectedVersion !== existing.version) {
+        const error = new Error('Record version conflict')
+        error.name = 'MultitableRecordVersionConflictError'
+        error.code = 'VERSION_CONFLICT'
+        throw error
+      }
+      existing.data = { ...existing.data, ...changes }
+      existing.version += 1
+      return { ...existing, data: { ...existing.data } }
     },
     async runStockPreparationPersistUnitOfWork(_input, operation) {
       return operation(api)
@@ -404,20 +414,19 @@ async function applyAcknowledged(h, token) {
   return res.body.data
 }
 
-async function reconcileAndConfirm(h, user = ADMIN_USER) {
+async function reconcilePending(h, user) {
   const reconciled = await call(h.routes, 'POST', ROUTE.reconcile, { body: pull(), user })
   assert.equal(reconciled.statusCode, 201, `reconcile: ${JSON.stringify(reconciled.body)}`)
   const pending = h.records.rows(`sheet_${LEDGER_OBJECT_ID}`).filter((row) => row.data.status === STATUSES.PENDING)
   assert.equal(pending.length, 1, 'exactly one pending decision is queued')
+  const { decisionId, inputFingerprint } = pending[0].data
+  return { decisionId, inputFingerprint, resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS }
+}
+
+async function reconcileAndConfirm(h, user = ADMIN_USER) {
+  const body = await reconcilePending(h, user)
   const confirmed = await call(h.routes, 'POST', ROUTE.confirm, {
-    user,
-    params: {},
-    query: {},
-    body: {
-      decisionId: pending[0].data.decisionId,
-      inputFingerprint: pending[0].data.inputFingerprint,
-      resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS,
-    },
+    user, params: {}, query: {}, body,
   })
   assert.equal(confirmed.statusCode, 200, `confirm: ${JSON.stringify(confirmed.body)}`)
 }
@@ -582,6 +591,31 @@ async function d5PullingAgainAsksAgainButNeverAddsARow() {
   await accept(0, 'D5 pull after a filled cell')
 }
 
+async function d6ConcurrentRetriesAfterFailedConfirmation() {
+  const h = mount()
+  const body = await reconcilePending(h, ADMIN_USER)
+  const submit = () => call(h.routes, 'POST', ROUTE.confirm, { params: {}, query: {}, body })
+  const patch = h.records.api.patchRecord
+  const attempts = []
+  h.records.api.patchRecord = async (input) => {
+    attempts.push(input.expectedVersion)
+    if (attempts.length === 1) throw new Error('synthetic-host-failure')
+    return patch(input)
+  }
+  const failed = await submit()
+  assert.equal(failed.statusCode, 500)
+  assert.equal(failed.body.error.code, 'STOCK_PREPARATION_ROUTE_FAILED')
+  assert.equal(JSON.stringify(failed.body).includes('synthetic-host-failure'), false)
+  assert.equal(h.records.rows(`sheet_${LEDGER_OBJECT_ID}`)[0].data.status, STATUSES.PENDING)
+
+  const [saved, stale] = await Promise.all([submit(), submit()])
+  assert.equal(saved.statusCode, 200)
+  assert.equal(stale.statusCode, 409)
+  assert.equal(stale.body.error.code, 'CONFIRMATION_DECISION_NOT_PENDING')
+  assert.equal(JSON.stringify(stale.body).includes('Record version conflict'), false)
+  assert.deepEqual(attempts, [1, 1, 1], 'the failed write left both retries on the same pending version')
+}
+
 async function main() {
   const previousGate = process.env[MVP_PERSIST_GATE]
   process.env[MVP_PERSIST_GATE] = 'true'
@@ -591,6 +625,7 @@ async function main() {
     await d3ConfirmedDecisionResolvedGroupStillRefusesTheArchive()
     await d4ThePanelsRequestsAsAPuller()
     await d5PullingAgainAsksAgainButNeverAddsARow()
+    await d6ConcurrentRetriesAfterFailedConfirmation()
   } finally {
     if (previousGate === undefined) delete process.env[MVP_PERSIST_GATE]
     else process.env[MVP_PERSIST_GATE] = previousGate

@@ -661,13 +661,13 @@ describeDb('S1 G1 project-sheet role grant (real registry + real grant service +
     }
     const store = projectTargetStore.createStockPreparationProjectTargetStore({ db: pluginDb.createDb({ database }) })
     const projectNo = `S1E5-${suffix}`
-    const created = await store.create({ tenantId, projectNo, sheetId: `sheet_s1e5_${suffix}`, objectId: objectB, createdBy: 'u_e5_pull', maxPerTenant: 200 }) as { status: string; archivedAt: string | null }
+    const created = await store.create({ tenantId, projectNo, sheetId: `sheet_s1e5_${suffix}`, objectId: objectB, createdBy: 'u_e5_pull', maxPerTenant: 200 }) as { targetId: string; status: string; archivedAt: string | null }
     expect(created.status).toBe('active')
     expect(created.archivedAt).toBeNull()
 
     const actors = ['u_e5_archiver_a', 'u_e5_archiver_b']
     const results = await Promise.allSettled(actors.map((actorId) =>
-      store.archive({ tenantId, projectNo, actorId }) as Promise<{ status: string; archivedAt: string | null }>,
+      store.archive({ tenantId, projectNo, actorId, expectedTargetId: created.targetId }) as Promise<{ status: string; archivedAt: string | null }>,
     ))
     const winners = results
       .map((r, i) => ({ r, actorId: actors[i]! }))
@@ -690,7 +690,7 @@ describeDb('S1 G1 project-sheet role grant (real registry + real grant service +
     expect(new Date(row.archived_at as Date).toISOString()).toBe(winners[0]!.r.value.archivedAt)
     expect(row.archived_by).toBe(winners[0]!.actorId)
     // And a third archive after the race is the same typed refusal, still writing nothing.
-    await expect(store.archive({ tenantId, projectNo, actorId: 'u_e5_late' })).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED' })
+    await expect(store.archive({ tenantId, projectNo, actorId: 'u_e5_late', expectedTargetId: created.targetId })).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED' })
     const after = await pool.query('SELECT archived_at, archived_by FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2', [tenantId, projectNo])
     expect(new Date((after.rows[0] as { archived_at: Date }).archived_at).toISOString()).toBe(winners[0]!.r.value.archivedAt)
     expect((after.rows[0] as { archived_by: string }).archived_by).toBe(winners[0]!.actorId)
@@ -745,7 +745,7 @@ describeDb('S1 G1 project-sheet role grant (real registry + real grant service +
     // Project A's sheet (provisioned and claimed in beforeAll) registered, with G1 granted to ROLE_A
     // (idempotent if the earlier case already did), and a floor user holding ROLE_A and NO global
     // multitable code — the grant alone is what opens the grid.
-    await store.create({ tenantId, projectNo: PROJECT_A, sheetId: sheetA, objectId: objectA, createdBy: 'u_s4_pull', maxPerTenant: 200 })
+    const { targetId: expectedTargetId } = await store.create({ tenantId, projectNo: PROJECT_A, sheetId: sheetA, objectId: objectA, createdBy: 'u_s4_pull', maxPerTenant: 200 })
     await scopedApi().provisioning.grantSheetRoleWrite!({ projectId, sheetId: sheetA, objectId: objectA, roleIds: [ROLE_A], actorId: 'u_s4_pull' })
     const floorUser = `s4floor_${suffix}`
     await pool.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [floorUser, ROLE_A])
@@ -928,7 +928,7 @@ describeDb('S1 G1 project-sheet role grant (real registry + real grant service +
     })
 
     // ARCHIVE.
-    const archived = await store.archive({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull' })
+    const archived = await store.archive({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull', expectedTargetId })
     expect(archived.status).toBe('archived')
     const archivedRow = await registryRow()
     expect(archivedRow.status).toBe('archived')
@@ -944,7 +944,7 @@ describeDb('S1 G1 project-sheet role grant (real registry + real grant service +
     // The overlay: a write lookup refuses, a read lookup still resolves the same sheet.
     await expect(lookup('write')).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ARCHIVED' })
     await expect(lookup('read')).resolves.toMatchObject({ status: 'archived', target: { sheetId: sheetA, objectId: objectA } })
-    await expect(store.archive({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull' })).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED' })
+    await expect(store.archive({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull', expectedTargetId })).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED' })
     // 087's CHECK is real: breaking the status / archived_at pairing is refused by PostgreSQL.
     await expect(pool.query(
       'UPDATE integration_stock_prep_project_target SET archived_at = NULL WHERE tenant_id = $1 AND project_no = $2',
@@ -952,7 +952,7 @@ describeDb('S1 G1 project-sheet role grant (real registry + real grant service +
     )).rejects.toMatchObject({ code: '23514' })
 
     // RESTORE.
-    const restored = await store.restore({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull' })
+    const restored = await store.restore({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull', expectedTargetId })
     expect(restored.status).toBe('active')
     const restoredRow = await registryRow()
     expect(restoredRow.status).toBe('active')
@@ -960,7 +960,7 @@ describeDb('S1 G1 project-sheet role grant (real registry + real grant service +
     expect(restoredRow.restored_by).toBe('u_s4_pull')
     expect(restoredRow.restored_at).not.toBeNull()
     await expect(lookup('write')).resolves.toMatchObject({ status: 'active', target: { sheetId: sheetA, objectId: objectA } })
-    await expect(store.restore({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull' })).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_NOT_ARCHIVED' })
+    await expect(store.restore({ tenantId, projectNo: PROJECT_A, actorId: 'u_s4_pull', expectedTargetId })).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_NOT_ARCHIVED' })
     expect(await grid()).toEqual(gridBefore)
     expect(await permissionRows(sheetA)).toEqual(grantsBefore)
   })

@@ -2393,6 +2393,7 @@ exec npx vitest run \
   tasks-api-m4.spec.ts \
   tasks-api.spec.ts \
   tasks-badge-m4.spec.ts \
+  tasks-badge-reminder.spec.ts \
   tasks-badge.spec.ts \
   tasks-context.spec.ts \
   tasks-counts-realtime.spec.ts \

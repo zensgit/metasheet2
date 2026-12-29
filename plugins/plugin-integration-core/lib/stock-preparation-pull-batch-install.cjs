@@ -1160,7 +1160,8 @@ async function runInstall(deps, request) {
         historyBatchCount: count.historyBatchCount,
         nextStatus,
         resolvedBy: deps.actor,
-        holderWithin,
+        // The outer transaction already holds the registration.
+        holderWithin: holderWithin ? (trx) => holderWithin(trx, { nowait: true }) : null,
         auditWithin: audit.fn,
         auditDetail: installAuditDetailOf(state, selected, request, {
           rowsWritten: base.written.rows,

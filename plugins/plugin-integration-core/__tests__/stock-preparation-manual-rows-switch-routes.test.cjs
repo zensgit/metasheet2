@@ -633,7 +633,7 @@ test('MS-09 archived: POST 409 ARCHIVED with no field read / patch / audit; GET 
       if (!raced && table === projectSheet.PROJECT_TARGET_TABLE && row && row.status === 'active') {
         raced = true
         const snapshot = { ...row }
-        const archived = await projectSheet.call(r.routes, 'POST', ARCHIVE_PATH, { user: PULLER, params: { projectNo: PROJECT }, body: { confirmProjectNo: PROJECT } })
+        const archived = await projectSheet.call(r.routes, 'POST', ARCHIVE_PATH, { user: PULLER, params: { projectNo: PROJECT }, body: { confirmProjectNo: PROJECT, expectedTargetId: snapshot.id } })
         assert.equal(archived.statusCode, 200, `the racing archive commits: ${JSON.stringify(archived.body)}`)
         return snapshot
       }

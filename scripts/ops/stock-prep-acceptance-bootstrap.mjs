@@ -1453,7 +1453,9 @@ export async function runConfirmationQueueStep(ctx) {
     if (!res.httpOk || !res.envelopeOk) {
       return fail(
         `confirm ${KEEP_MULTIPLE_ROWS} ${httpReason(res)} (confirmed ${confirmed}/${confirmable.length})`,
-        'confirm is stock-prep:operate and requires the CURRENT inputFingerprint — a stale one is a 409 revision mismatch',
+        res.status === 409 && res.errorCode === 'CONFIRMATION_DECISION_NOT_PENDING'
+          ? 'The decision changed while the queue was open. Reload the queue and review the current decision before retrying.'
+          : 'confirm is stock-prep:operate and requires the CURRENT inputFingerprint — a stale one is a 409 revision mismatch',
       )
     }
     confirmed += 1

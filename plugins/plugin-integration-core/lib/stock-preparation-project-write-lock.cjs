@@ -175,7 +175,8 @@ const PROJECT_WRITE_BUMP_BACKOFF_MS = 10
 //     small token minted before the write is refused by its existing-row revision, an expansion and the
 //     export gate by the acquire epoch; an approved large job is deliberately not superseded), so it has no
 //     reason (yida-issue-confirm-writeback.cjs). Wired in slice Y9: the post-ACK run and the owner recovery entry.
-const PROJECT_WRITE_PURPOSES = Object.freeze(['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable', 'pull_batch_install', 'recovery_verify', 'sheet_repair', 'issue_confirm_writeback'])
+//   * `project_lifecycle`: archive and restore exclude writers without changing the plan generation.
+const PROJECT_WRITE_PURPOSES = Object.freeze(['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable', 'pull_batch_install', 'recovery_verify', 'sheet_repair', 'issue_confirm_writeback', 'project_lifecycle'])
 const PROJECT_WRITE_GENERATION_REASONS = Object.freeze(['small_preview', 'large_approval', 'carry_confirm', 'pilot_enable', 'continuation_confirm', 'continuation_end', 'change_plan_confirm', 'pull_batch_install', 'recovery_closed', 'sheet_repair', 'project_delete'])
 
 const PROJECT_WRITE_ERROR_CODES = Object.freeze({
@@ -851,9 +852,11 @@ function createStockPreparationProjectWriteLock({
     if (row.lease_id) {
       // I2: never while a live holder holds the lease (grace included).
       if (leaseIsLive(row, atMs)) throw writeLocked(row, atMs)
-      // The abandoned-lease clear, pinned to everything observed; bounded by the lock_timeout set above.
+      // A decision can already hold the registration. An expired writer may still pin
+      // this row and need that registration, so do not wait for it in reverse order.
       const epoch = integerOf(row.fencing_epoch) || 0
       try {
+        await trx.selectOneForUpdate(PROJECT_WRITE_LOCK_TABLE, { scope_key: scopeKey }, { nowait: true })
         updated = rowsOf(await trx.updateRow(PROJECT_WRITE_LOCK_TABLE, {
           ...bumped,
           lease_id: null,
@@ -903,7 +906,7 @@ function createStockPreparationProjectWriteLock({
   // write holds the row FOR SHARE — answers 409 WRITE_LOCKED `holder_in_write`; any other failure 503 STORE_FAILED.
   // The handle must be the scoped helper's transaction handle (setLocalLockTimeout / selectOneForUpdate), refused 500
   // UNAVAILABLE otherwise. No caller yet (BI-1b wires it).
-  async function assertHolderWithin(trx, scopeKey, { leaseId, fencingEpoch, reason } = {}) {
+  async function assertHolderWithin(trx, scopeKey, { leaseId, fencingEpoch, reason, nowait } = {}) {
     if (!trx || typeof trx.setLocalLockTimeout !== 'function' || typeof trx.selectOneForUpdate !== 'function') {
       throw new StockPreparationProjectWriteLockError(500, PROJECT_WRITE_ERROR_CODES.UNAVAILABLE, 'the in-transaction holder assert needs the scoped db transaction handle', { reason: 'transaction_handle' })
     }
@@ -917,7 +920,7 @@ function createStockPreparationProjectWriteLock({
     }
     let row
     try {
-      row = await trx.selectOneForUpdate(PROJECT_WRITE_LOCK_TABLE, { scope_key: scopeKey })
+      row = await trx.selectOneForUpdate(PROJECT_WRITE_LOCK_TABLE, { scope_key: scopeKey }, { nowait })
     } catch (error) {
       if (isLockNotAvailable(error)) throw writeLocked(null, nowMs(), { reason: 'holder_in_write', retryAfterMs: rowLockWait })
       throw storeFailed('holder_within', error)

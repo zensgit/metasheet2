@@ -2357,6 +2357,105 @@ describe('C8 — automatic board refresh safety', () => {
     vi.useFakeTimers()
   })
 
+  it('hands one refresh timer back and forth between the board and the empty personal list', async () => {
+    const el = await mountAt('/tasks')
+    assigned = []
+    await vi.advanceTimersByTimeAsync(30_000)
+    must(el, 'tasks-list-empty')
+    expect(vi.getTimerCount()).toBe(1)
+    const search = must(el, 'tasks-search-input')
+    search.focus()
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    await click(el, 'tasks-list-refresh')
+    must(el, 'tasks-list-empty')
+    expect(document.activeElement).toBe(search)
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    await vi.advanceTimersByTimeAsync(30_000)
+    must(el, 'tasks-list-empty')
+    expect(document.activeElement).toBe(search)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    assigned = [row('new')]
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(6)
+    expect(board(el)?.textContent).toContain('Title-new')
+    expect(shown(el, 'tasks-list-refresh')).toBeNull()
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(reads(ASSIGNED)).toBe(7)
+    expect(reads(USER_GROUPS)).toBe(4)
+  })
+
+  it('moves focus from the empty refresh button to the one of the board', async () => {
+    assigned = []
+    const el = await mountAt('/tasks')
+    must(el, 'tasks-list-refresh').focus()
+    assigned = [row('new')]
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(board(el)?.textContent).toContain('Title-new')
+    expect(document.activeElement).toBe(must(el, 'tasks-groups-refresh'))
+  })
+
+  it('keeps refreshing an empty search even while the old query is in flight', async () => {
+    assigned = []
+    const el = await mountAt('/tasks')
+    const late = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(late.promise)
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    await typeInto(must(el, 'tasks-search-input'), 'fresh')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    must(el, 'tasks-list-empty')
+    must(el, 'tasks-list-refresh')
+    assigned = [row('fresh')]
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(h_.tasksReply).toHaveBeenCalledTimes(4)
+    expect(h_.tasksReply.mock.calls[3][2].get('q')).toBe('fresh')
+    late.resolve(page([row('old')], ''))
+    await flush()
+    expect(board(el)?.textContent).toContain('Title-fresh')
+    expect(el.textContent).not.toContain('Title-old')
+  })
+
+  it.each(['account', 'org', 'detail'])('drops a late empty-list read on %s change and cleans up on unmount', async (change) => {
+    const token = (sub: string, tenantId: string) => `x.${btoa(JSON.stringify({ sub, tenantId }))}.x`
+    localStorage.setItem('auth_token', token('a', 'one'))
+    try {
+      assigned = []
+      const el = await mountAt('/tasks')
+      const late = deferred<Response>()
+      h_.tasksReply.mockReturnValueOnce(late.promise)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(reads(ASSIGNED)).toBe(2)
+      if (change === 'detail') {
+        await go('/tasks/t1')
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(reads(ASSIGNED)).toBe(2)
+      } else {
+        localStorage.setItem('auth_token', change === 'org' ? token('a', 'two') : token('b', 'one'))
+        window.dispatchEvent(new Event('storage'))
+        await flush()
+        expect(reads(ASSIGNED)).toBe(3)
+      }
+      late.resolve(jsonResponse(200, { degraded: true, reason: 'org_missing' }))
+      await flush()
+      if (change === 'detail') await go('/tasks')
+      must(el, 'tasks-list-empty')
+      app!.unmount()
+      app = null
+      expect(vi.getTimerCount()).toBe(0)
+      window.dispatchEvent(new Event('focus'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(reads(ASSIGNED)).toBe(3)
+    } finally {
+      localStorage.removeItem('auth_token')
+    }
+  })
+
   it('does not read while hidden and refreshes once when visible again', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     try {
@@ -2822,7 +2921,7 @@ describe('/tasks — the row actions stay the page\'s', () => {
     assigned = assigned.map((item) => (item.id === 't2' ? { ...item, completion_mode: 'any' } : item))
     const el = await mountAt('/tasks')
     await clickIn(el, 't2', 'tasks-complete-button')
-    expect(writes()).toEqual(['POST /api/tasks/t2/complete'])
+    expect(writes()).toEqual(['POST /api/tasks/t2/complete {"wholeTaskConfirmed":false}'])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(reads(ASSIGNED)).toBe(2)
     expect(reads(USER_GROUPS)).toBe(2)
@@ -3987,7 +4086,7 @@ describe('/tasks — assignee progress and whole-task completion', () => {
     yes.click()
     yes.click()
     await flush()
-    expect(writes()).toEqual(['POST /api/tasks/a/complete'])
+    expect(writes()).toEqual(['POST /api/tasks/a/complete {"wholeTaskConfirmed":true}'])
     const search = must(el, 'tasks-search-input')
     if (layout === 'moved') search.focus()
     assigned = [shared('b')]
@@ -4007,6 +4106,118 @@ describe('/tasks — assignee progress and whole-task completion', () => {
       expect(shown(el, 'tasks-complete-confirm')).toBeNull()
     }
     expect(h_.completeReply.mock.calls).toEqual([['0'], ['1'], ['2'], ['3']])
+  })
+
+  it.each(['board', 'flat', 'moved', 'gone'])('asks on the row when the server says it now covers someone else (%s)', async (layout) => {
+    assigned = ['a', 'b'].map((id) => row(id, { completion_mode: 'any', assignee_progress: { done: 0, total: 1 } }))
+    const el = await mountAt('/tasks')
+    if (layout === 'flat') await click(el, 'tasks-view-switch-created')
+    h_.completeReply.mockImplementationOnce(() => {
+      // The reread carries no count, so only the refusal says it covers someone else.
+      assigned = (layout === 'gone' ? ['b'] : ['a', 'b']).map((id) => row(id, { completion_mode: 'any' }))
+      return jsonResponse(409, { error: { code: 'WHOLE_TASK_UNCONFIRMED' } })
+    })
+    const button = inRow(el, 'a', 'tasks-complete-button')
+    button.focus()
+    button.click()
+    const search = must(el, 'tasks-search-input')
+    if (layout === 'moved') search.focus()
+    await flush()
+    if (layout === 'gone') {
+      expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+      expect(text(el, 'tasks-action-error')).toBe('任务刚刚有变化，这次没有执行完成操作。请核对最新内容')
+      return
+    }
+    const yes = inRow(el, 'a', 'tasks-complete-confirm-yes')
+    // The page opened this question itself, so a second Enter must not answer yes.
+    expect(document.activeElement).toBe(layout === 'moved' ? search : inRow(el, 'a', 'tasks-complete-confirm-cancel'))
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    yes.click()
+    await flush()
+    expect(writes()).toEqual([false, true].map((sent) => `POST /api/tasks/a/complete {"wholeTaskConfirmed":${sent}}`))
+  })
+
+  it('asks on a done row when the server says the reopen now covers someone else', async () => {
+    const mine = row('a', { status: 'done', completion_mode: 'any', assignee_progress: { done: 1, total: 1 } })
+    assigned = [mine]
+    const el = await mountAt('/tasks')
+    h_.apiFetch.mockImplementationOnce(async () => {
+      assigned = [{ ...mine, assignee_progress: { done: 2, total: 2 } }]
+      return jsonResponse(409, { error: { code: 'WHOLE_TASK_UNCONFIRMED' } })
+    })
+    await clickIn(el, 'a', 'tasks-reopen-button')
+    expect(text(el, 'tasks-reopen-prompt')).toBe('这会重启所有负责人的部分。确认重启吗？')
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+    await clickIn(el, 'a', 'tasks-reopen-confirm-yes')
+    expect(writes()).toEqual([false, true].map((sent) => `POST /api/tasks/a/reopen {"scope":"self","wholeTaskConfirmed":${sent}}`))
+  })
+
+  it('does not pull the focus from the title of the row back to the question when the groups arrive late', async () => {
+    seedGrouped()
+    assigned = [shared('a')]
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockImplementation(() => groups.promise)
+    const el = await mountAt('/tasks')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    rowOf(el, 'a').querySelector('a')!.focus()
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(board(el)).not.toBeNull()
+    expect(document.activeElement).toBe(rowOf(el, 'a'))
+  })
+
+  it.each(['yes', 'cancel'])('keeps the focused answer when the groups arrive late (%s)', async (answer) => {
+    seedGrouped()
+    assigned = [shared('a')]
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockImplementation(() => groups.promise)
+    const el = await mountAt('/tasks')
+    expect(board(el)).toBeNull()
+    await clickIn(el, 'a', 'tasks-complete-button')
+    inRow(el, 'a', `tasks-complete-confirm-${answer}`).focus()
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(board(el)).not.toBeNull()
+    expect(document.activeElement).toBe(inRow(el, 'a', `tasks-complete-confirm-${answer}`))
+  })
+
+  it('asks nothing in another view when the reread after a refusal answers late', async () => {
+    assigned = [row('a', { completion_mode: 'any', assignee_progress: { done: 0, total: 1 } })]
+    const el = await mountAt('/tasks')
+    const late = deferred<Response>()
+    h_.completeReply.mockImplementationOnce(() => {
+      h_.tasksReply.mockReturnValueOnce(late.promise)
+      return jsonResponse(409, { error: { code: 'WHOLE_TASK_UNCONFIRMED' } })
+    })
+    await clickIn(el, 'a', 'tasks-complete-button')
+    await click(el, 'tasks-view-switch-created')
+    late.resolve(page(assigned, ''))
+    await flush()
+    rowOf(el, 'a')
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
+  it('asks first when the only assignee is someone else', async () => {
+    assigned = [row('a', { completion_mode: 'any', viewerAssigned: false, assignee_progress: { done: 0, total: 1 } })]
+    const el = await mountAt('/tasks')
+    expect(text(rowOf(el, 'a'), 'tasks-complete-button')).toBe('完成整项')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    must(el, 'tasks-complete-confirm')
+    expect(writes()).toEqual([])
+  })
+
+  it('asks before a done row is reopened for everyone', async () => {
+    assigned = [{ ...shared('a'), status: 'done' }]
+    const el = await mountAt('/tasks')
+    expect(text(rowOf(el, 'a'), 'tasks-reopen-button')).toBe('重启整项')
+    await clickIn(el, 'a', 'tasks-reopen-button')
+    expect(text(el, 'tasks-reopen-prompt')).toBe('这会重启所有负责人的部分。确认重启吗？')
+    expect(writes()).toEqual([])
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+    await clickIn(el, 'a', 'tasks-reopen-confirm-yes')
+    expect(writes()).toEqual(['POST /api/tasks/a/reopen {"scope":"self","wholeTaskConfirmed":true}'])
   })
 
   it('dismisses on a quiet reread, even before the same task returns', async () => {
@@ -4314,8 +4525,8 @@ describe('/tasks — group loaded rows by due date', () => {
   })
 
   it.each([
-    { action: 'complete', status: 'open', next: 'done', button: 'reopen', request: 'POST /api/tasks/t1/complete' },
-    { action: 'reopen', status: 'done', next: 'open', button: 'complete', request: 'POST /api/tasks/t1/reopen {"scope":"self"}' },
+    { action: 'complete', status: 'open', next: 'done', button: 'reopen', request: 'POST /api/tasks/t1/complete {"wholeTaskConfirmed":false}' },
+    { action: 'reopen', status: 'done', next: 'open', button: 'complete', request: 'POST /api/tasks/t1/reopen {"scope":"self","wholeTaskConfirmed":false}' },
   ] as const)('guards $action per row and regroups the result after reload', async ({ action, status, next, button, request }) => {
     assigned = ['t1', 't2'].map((id) => dated(id, -1, { status, completion_mode: 'any' }))
     const el = await mountAt('/tasks')
@@ -4435,7 +4646,7 @@ describe('/tasks — group loaded rows by due date', () => {
       action.click()
       await flush()
     }
-    expect(writes()).toEqual(['POST /api/tasks/a/complete', 'POST /api/tasks/b/complete'])
+    expect(writes()).toEqual(['a', 'b'].map((id) => `POST /api/tasks/${id}/complete {"wholeTaskConfirmed":false}`))
     writesById[first].resolve(jsonResponse(200, { done: true }))
     await flush()
     const partial = page(assigned.filter((item) => item.id !== first), '')
@@ -4489,7 +4700,7 @@ describe('/tasks — group loaded rows by due date', () => {
       button.click()
       await flush()
     }
-    expect(writes()).toEqual([...actions].map((id) => `POST /api/tasks/${id}/complete`))
+    expect(writes()).toEqual([...actions].map((id) => `POST /api/tasks/${id}/complete {"wholeTaskConfirmed":false}`))
     const last = actions[actions.length - 1]
     const neighbours = last === 'a' ? 'abc' : last === 'b' ? 'bac' : 'cab'
     for (const id of replies) {
@@ -4532,7 +4743,7 @@ describe('/tasks — group loaded rows by due date', () => {
     expect(board(el)).not.toBeNull()
     checkFocus()
     expect(rowOf(el, 't3').getAttribute('aria-label')).toBe('Title-t3')
-    expect(writes()).toEqual(['POST /api/tasks/t4/complete'])
+    expect(writes()).toEqual(['POST /api/tasks/t4/complete {"wholeTaskConfirmed":false}'])
   })
 
   it.each(['forward', 'backward'] as const)('uses the displayed due order across pages to look %s after reloading page one', async (direction) => {

@@ -109,6 +109,7 @@ export const TASKS_ZH = {
   complete: '完成',
   completeWhole: '完成整项',
   reopen: '重启',
+  reopenWhole: '重启整项',
   // the detail page's complete / reopen buttons when the click would change nothing ("all" mode)
   completeNoopNotAssignee: '你不是此任务的负责人：「全部负责人完成」模式下由各负责人完成自己的部分',
   completeNoopOwnPartDone: '你已完成自己的部分，正在等待其他负责人完成',
@@ -141,6 +142,7 @@ export const TASKS_ZH = {
   actionForbidden: '您没有权限修改此任务',
   actionFailed: '操作失败，请稍后重试',
   completeChanged: '任务刚刚有变化，这次没有执行完成操作。请核对最新内容',
+  reopenChanged: '任务刚刚有变化，这次没有重启。请核对最新内容',
 
   // /tasks/:id — detail page chrome
   detailTitle: '任务详情',
@@ -555,6 +557,11 @@ export const TASKS_ZH = {
   codeLimitMembers: '成员数已达上限',
   codeLimitTaskLists: '一个任务最多属于 10 个清单',
   codeLimitGroups: '分组数已达上限',
+  batchStay: '留下',
+  batchLeave: '离开',
+  batchSending: '1 人正在添加，离开后仍可能成功。',
+  commentPostFailed: '评论没发出，可以重发。',
+  commentEditUnsaved: '评论修改未保存。',
 }
 
 export type TasksText = typeof TASKS_ZH
@@ -638,6 +645,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   complete: 'Complete',
   completeWhole: 'Complete for everyone',
   reopen: 'Reopen',
+  reopenWhole: 'Reopen for everyone',
   completeNoopNotAssignee: 'You are not an assignee: in "All assignees complete" mode each assignee completes their own part',
   completeNoopOwnPartDone: 'Your part is done; waiting for the other assignees',
   reopenSelfNoop: 'You have no completed part to reopen',
@@ -663,6 +671,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   actionForbidden: 'You do not have permission to change this task',
   actionFailed: 'The action failed. Please try again later.',
   completeChanged: 'The task has just changed, so your completion was not applied. Check the latest details.',
+  reopenChanged: 'The task has just changed, so it was not reopened. Check the latest details.',
 
   detailTitle: 'Task details',
   backToList: 'Back to task list',
@@ -1017,6 +1026,11 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   codeLimitMembers: 'The member limit has been reached',
   codeLimitTaskLists: 'A task can belong to at most 10 lists',
   codeLimitGroups: 'The group limit has been reached',
+  batchStay: 'Stay',
+  batchLeave: 'Leave',
+  batchSending: '1 person is being added. This may still succeed if you leave.',
+  commentPostFailed: 'Comment not posted. You can try again.',
+  commentEditUnsaved: 'Your changes to this comment were not saved.',
 }
 
 // Sentences with an interpolated value. The badge's `aria-label` for the 'ready' state
@@ -1093,6 +1107,7 @@ export const TASKS_FMT_ZH = {
   groupsHiddenByDueFilter: (count: number): string => `另有 ${count} 项已分组任务不在当前筛选结果中，未显示`,
   /** Progress through the task list under the current filters. */
   listTruncated: (shown: number, total: number): string => `共 ${total} 条任务，已加载 ${shown} 条；可加载更多或按标题搜索`,
+  batchRemaining: (count: number): string => `还有 ${count} 人没添加。离开后将停止添加。`,
 }
 
 export type TasksFmt = typeof TASKS_FMT_ZH
@@ -1165,6 +1180,7 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
       ? '1 grouped task is outside the status filter and not shown'
       : `${count} grouped tasks are outside the status filter and not shown`,
   listTruncated: (shown, total) => `Loaded ${shown} of ${total} tasks. Load more or search by title.`,
+  batchRemaining: (count) => `${count} ${count === 1 ? 'person' : 'people'} left to add. Leaving stops further additions.`,
 }
 
 /** Contract error code -> key of the plain-string table. Codes the M4 surfaces read with a

@@ -464,7 +464,7 @@ import { meNotificationPreferencesRouter } from './routes/me-notification-prefer
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
 import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
-import { stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
+import { assertUnleasedPluginProjectWritable, stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
@@ -1555,7 +1555,7 @@ export class MetaSheetServer {
                     : undefined,
                 }
               }
-              // FIRST statement of the write transaction: the fence's FOR SHARE is held until COMMIT.
+              if (writeFence === undefined) await assertUnleasedPluginProjectWritable(txQuery, sheetId)
               await assertPluginWriteFence(txQuery, writeFence)
               return createMultitableRecord({
                 query: txQuery,
@@ -1619,6 +1619,7 @@ export class MetaSheetServer {
               // Prepare the YiDa condition under the registry lock. patchRecord takes the platform
               // writer fences before the returned check locks authority rows.
               if (writeCondition !== undefined) await txQuery('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+              if (writeFence === undefined) await assertUnleasedPluginProjectWritable(txQuery, sheetId)
               await assertPluginWriteFence(txQuery, writeFence)
               const assertWriteCondition = await prepareYidaIssueConfirmWriteCondition(txQuery, writeCondition, {
                 sheetId,
@@ -1652,6 +1653,7 @@ export class MetaSheetServer {
                     : undefined,
                 }
               }
+              await assertUnleasedPluginProjectWritable(txQuery, sheetId)
               return deleteMultitableRecord({
                 query: txQuery,
                 sheetId,

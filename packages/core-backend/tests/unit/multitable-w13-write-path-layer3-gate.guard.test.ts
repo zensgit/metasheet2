@@ -1260,7 +1260,7 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     const source = read('routes/stock-preparation-row-handoffs.ts')
     const guard = source.split('const transaction = async (tx: QueryFn) => {')[1].split('await deps.writer(req).patchRecords({')[0]
     expect(source).toMatch(/deps\.writer\(req\)\.patchRecords\(\{[^}]*preWriteGuard: transaction,/)
-    expect(guard).toMatch(/await assertSheetLiveForUpdate\(tx, s.sheet\)[\s\S]*const authorized = await scope\(req, tx\)[\s\S]*if \(!r.row \|\| !r.writable\) denied\(\)/)
+    expect(guard).toMatch(/await assertSheetLiveForUpdate\(tx, s.sheet\)[\s\S]*const authorized = await scope\(req, tx, 'handoff', 'write'\)[\s\S]*if \(!r.row \|\| !r.writable\) denied\(\)/)
     expect(guard).toMatch(/const ctx = await deps\.context\(\s*req,\s*tx,[\s\S]*?const fields = new Map\(fieldList\(ctx, authorized, targetStep\)[\s\S]*?for \(const \[key, value\] of Object.entries\(input.data\)\)[\s\S]*?const f = fields.get\(key\)\s*if \(!f\) denied\(\)[\s\S]*?if \(!validValue\(f.type, value\)\)[\s\S]*?await changeItem\(/)
     const allowed = source.split('function fieldList(')[1].split('function validValue(')[0]
     expect(allowed).toContain('ctx.readableEchoFields.filter(')

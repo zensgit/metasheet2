@@ -464,7 +464,7 @@ function assertParallelWorkflow(doc) {
         // with the sign-off doc pin) move it 192 -> 205. Whole-envelope check 5 (top-level-only code and
         // invalid JSON fail; 17 per shell runner + 6 pins) moves it 205 -> 208. Exact server 404 bytes (broken
         // UTF-8 and a different message fail; 18 per shell runner + 6 pins) moves it 208 -> 211.
-        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=211\n'
+        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=212\n'
         assert.equal(step.run.split(reviewed).length - 1, 1, 'The scripts/ops subtest count must be the reviewed exact count, once')
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }

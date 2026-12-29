@@ -533,7 +533,7 @@ test('L11 constants and vocabularies are pinned', () => {
   // Batch-refresh step 6a-2 (R-91): the recovery verify-and-close holds the lease (purpose) and bumps after a close (reason).
   // Batch-refresh step 6d-2a (R-91): the doubled-sheet repair holds the lease (purpose) and bumps after its release (reason).
   // YiDa issue-confirm write-back (slice Y9a): holds the lease around its one patch (purpose only; R-96 Plan A, no bump).
-  assert.deepEqual(PROJECT_WRITE_PURPOSES, ['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable', 'pull_batch_install', 'recovery_verify', 'sheet_repair', 'issue_confirm_writeback'])
+  assert.deepEqual(PROJECT_WRITE_PURPOSES, ['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable', 'pull_batch_install', 'recovery_verify', 'sheet_repair', 'issue_confirm_writeback', 'project_lifecycle'])
   // Batch-refresh step 4 PR-4: the continuation confirm / re-confirm and end bump INSIDE their transaction
   // (bumpGenerationWithin) — reasons only, never a purpose (a decision never holds the lease).
   // Batch-refresh step 5 PR-8: the change-plan confirm bumps INSIDE its transaction the same way (a reason, never a purpose).
@@ -1167,6 +1167,16 @@ test('L20e 55P03 on the abandoned clear (the stalled holder\'s fenced write is i
   })
   assert.deepEqual(row(), before, 'nothing moved')
   delete db.faults.updateRow
+})
+
+test('L20e a decision never queues behind a pinned, expired lease', async () => {
+  const env = setup()
+  await env.lock.acquire(env.scope, { purpose: 'project_lifecycle', runId: 'expired' })
+  env.clock.advance(TTL + GRACE)
+  const before = env.row()
+  env.db.faults.selectOneForUpdate = ({ options }) => options.nowait === true ? lockNotAvailable() : null
+  await assert.rejects(() => bumpWithin(env), rejectsWith(PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, 409))
+  assert.deepEqual(env.row(), before)
 })
 
 test('L20f a CAS that matches nothing is re-read ONCE on the handle: a holder that took the sheet meanwhile is named (WRITE_LOCKED), anything else is contention — never a second CAS', async () => {
