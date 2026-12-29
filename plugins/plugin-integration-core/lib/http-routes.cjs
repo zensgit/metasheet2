@@ -1169,7 +1169,7 @@ const {
 // this is a HANDLE and not free text: the same string reaches a record filter, an append-only audit
 // row, a durable cursor row and a DingTalk markdown body.
 const { withProjectDeleteActivity } = require('./stock-preparation-project-delete-activity.cjs')
-const { sharedHandoffTargetId } = require('./stock-preparation-project-delete.cjs')
+const { handoffVersion, projectDeleteSchemaInstalled, sharedHandoffTargetId } = require('./stock-preparation-project-delete.cjs')
 const { fenceProjectWriters } = require('./stock-preparation-project-delete-writers.cjs')
 const { isValidStockPrepProjectNo } = require('./stock-preparation-common.cjs')
 const { createProjectDeleteHandlers, isProjectDeleteEnabled } = require('./stock-preparation-project-delete-routes.cjs')
@@ -6787,6 +6787,13 @@ function requireStockPreparationAudit() {
     if (!projectWriterActivityRequired()) return operation()
     return withProjectDeleteActivity(projectWriterActivity, { tenantId, projectNo }, operation)
   }
+  async function withExportActivity(tenantId, projectNo, operation) {
+    const database = context.api?.database
+    if (!database?.transaction) return withProjectWriterActivity(tenantId, projectNo, operation)
+    if (!projectWriterActivity && !isProjectDeleteEnabled()
+      && await projectDeleteSchemaInstalled(database) === false) return operation()
+    return withProjectDeleteActivity(projectWriterActivity, { tenantId, projectNo }, operation)
+  }
   // THE ONE project-scoped read of the census (both forms) and the acknowledgement's re-proof: the sheet is proven the
   // caller's own first (the table-action wall, unconditionally — the readSheetRows posture), then the planner's own reader
   // with the server-held band (RS-1). `progress.stage` names what failed for the tenant-wide census row. `afterWall`
@@ -7846,7 +7853,7 @@ function requireStockPreparationAudit() {
   async function handoffTargetId(tenantId, projectNo) {
     if (stockPreparationProjectSheetsEnabled(process.env)) {
       const row = await requireStockPreparationProjectTargets().get({ tenantId, projectNo })
-      return row?.targetId || null
+      return handoffVersion({ tenantId, projectNo }, 'sheet', row?.targetId)
     }
     if (!context.api?.database?.transaction) {
       if (projectWriterActivityRequired()) throw projectRegistryUnavailable()
@@ -16187,11 +16194,12 @@ function requireStockPreparationAudit() {
             }
             return rows.map(({ projectNo, row }) => ({
               sheetId: row.sheetId,
-              grant: async () => {
-                const outcome = await store.withActiveRowLocked({ tenantId, projectNo }, async (locked) => {
+              grant: async (checkBudget = () => 5000) => {
+                const outcome = await store.withActiveRowLocked({ tenantId, projectNo, lockTimeoutMs: checkBudget() }, async (locked) => {
                   if (locked.targetId !== expectedTargetIds[projectNo] || locked.sheetId !== row.sheetId || locked.objectId !== row.objectId) {
                     throw projectChanged()
                   }
+                  checkBudget()
                   return grantProjectSheetRoles({
                     provisioning,
                     projectId: targetProjectId,
@@ -16551,7 +16559,7 @@ function requireStockPreparationAudit() {
       })
       const tenantId = scope.tenantId
       // The audit timestamp belongs to the project whose rows went into the workbook.
-      const gate = await withProjectWriterActivity(tenantId, projectNo, async () => {
+      const gate = await withExportActivity(tenantId, projectNo, async () => {
         // READ THE TABLE APPLY WRITES. Resolved through the SAME seam every other stock-prep route
         // uses to reach its target — getTableAction + assertStockPreparationTargetReady — so the read
         // side cannot pick a different sheet from the write side. The first cut hardcoded the
@@ -16991,7 +16999,10 @@ function requireStockPreparationAudit() {
       // compatibility with the rest of this family (the workbench spreads one scope object into every
       // call) and is deliberately NOT read here.
       // Read the registration first. A cursor from before a deletion must never carry its successor's id.
-      const expectedTargetId = await handoffTargetId(tenantId, projectNo)
+      const expectedTargetId = satisfiesStockPrepAccess(listUserPermissions(user), STOCK_PREP_OPERATE)
+        && chain.steps.some((_, index) => isHandlerOfStep(chain, index, scope.actorId))
+        ? await handoffTargetId(tenantId, projectNo)
+        : null
       const persisted = await store.get({ tenantId, projectNo })
       // No row == never handed off == the chain is at step 0. Absence and zero are the same state.
       const stepIndex = persisted ? persisted.stepIndex : 0
@@ -17009,12 +17020,14 @@ function requireStockPreparationAudit() {
       //     inviting them into a 403.
       const tailStepIndex = stepIndex - 1
       const tailUnclaimed = notified === null || notified < tailStepIndex
+      const isCurrentHandler = !completed && isHandlerOfStep(chain, stepIndex, scope.actorId)
+      const isTailHandler = isHandlerOfStep(chain, tailStepIndex, scope.actorId)
       const resendableStepKey = (
         tailStepIndex >= 0
         && tailUnclaimed
         && handoffNotifierWired()
         && chainHasDestinationForHop(chain, tailStepIndex === chain.steps.length - 1)
-        && isHandlerOfStep(chain, tailStepIndex, scope.actorId)
+        && isTailHandler
       )
         ? chain.steps[tailStepIndex].key
         : null
@@ -17050,14 +17063,14 @@ function requireStockPreparationAudit() {
       return sendOk(res, {
         configured: true,
         projectNo,
-        expectedTargetId,
+        expectedTargetId: isCurrentHandler || isTailHandler ? expectedTargetId : null,
         steps: projectHandoffSteps(chain),
         stepCount: chain.steps.length,
         stepIndex,
         currentStepKey: currentStep ? currentStep.key : null,
         terminal: !completed && stepIndex === chain.steps.length - 1,
         completed,
-        isCurrentHandler: !completed && isHandlerOfStep(chain, stepIndex, scope.actorId),
+        isCurrentHandler,
         notifiedStepIndex: notified,
         // G6: whether this chain notifies at all. Without it the workbench cannot tell a hop whose
         // notice was LOST from a turn-state-only deployment, whose `notifiedStepIndex` is null

@@ -1324,6 +1324,35 @@ describe('stock-prep members port (S5b, R-39)', () => {
     expect(t.granted).toEqual([SHEET_A, SHEET_B])
   })
 
+  it('returns busy when the registry wait times out or exhausts the remaining budget', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const timeout of [true, false]) {
+        const h = harness()
+        const error = await refusal(h.port.grantCustomRoleProjectSheets({
+          actorId: DELEGATED,
+          roleId: CUSTOM,
+          resolveTargets: async () => [{
+            sheetId: SHEET_A,
+            grant: async (checkBudget: () => number) => {
+              expect(checkBudget()).toBe(5000)
+              if (timeout) throw Object.assign(new Error('timeout'), { code: '55P03' })
+              vi.advanceTimersByTime(14000)
+              expect(checkBudget()).toBe(1000)
+              vi.advanceTimersByTime(1000)
+              checkBudget()
+              return { granted: true }
+            },
+          }],
+        }))
+        expect([error.status, error.code, error.details]).toEqual([409, 'STOCK_PREP_MEMBERS_BUSY', { retryable: true }])
+        expect(h.audits).toEqual([])
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('SM-29: no further G1 call starts once the grant budget has passed — 409 BUSY (retryable), the landed calls audited', async () => {
     expect(STOCK_PREP_MEMBERS_GRANT_BUDGET_MS).toBe(15000)
     const h = harness({ grantBudgetMs: 60 })

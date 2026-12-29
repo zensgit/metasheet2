@@ -291,6 +291,9 @@
       {{ handoffNoticeText }}
       <code v-if="handoffNoticeToken" class="stock-prep-confirm__token">{{ handoffNoticeToken }}</code>
     </p>
+    <p v-if="!embedded && loadedHandoff?.reopen && loadedHandoff.projectNo === projectNo.trim()" class="stock-prep-confirm__hint" role="status">
+      {{ bi('请重新打开项目，核对交接状态。', 'Reopen the project to check the handoff status.') }}
+    </p>
     <!-- 通知下一步 — A TURN SIGNAL, NOT A GUARD.
          Several people fill their own fields on this project's rows in order; this button moves
          whose-turn-it-is on one notch and tells the group chat who is up next (the last step also
@@ -1330,7 +1333,12 @@ const HANDOFF_INERT: StockPreparationHandoffStatus = Object.freeze({
 })
 
 /** Whose turn it is, with the number it was read for: nobody may see or pass on one project's turn under another's number. */
-const loadedHandoff = ref<{ projectNo: string; status: StockPreparationHandoffStatus } | null>(null)
+const loadedHandoff = ref<{
+  projectNo: string
+  status: StockPreparationHandoffStatus
+  registration: string | null | undefined
+  reopen: boolean
+} | null>(null)
 const handoff = computed<StockPreparationHandoffStatus>(() => {
   const turn = loadedHandoff.value
   return turn && turn.projectNo === projectNo.value.trim() ? turn.status : HANDOFF_INERT
@@ -1462,22 +1470,27 @@ async function run(task: () => Promise<void>, isCurrent: () => boolean = () => t
  * swallows its own failure into INERT (feature absent) and never touches `errorCode` or `busy`.
  */
 let handoffRead = 0
-async function loadHandoff(): Promise<void> {
+async function loadHandoff(requested: string): Promise<void> {
   const mine = ++handoffRead
-  const requested = projectNo.value.trim()
   if (!requested || !can('handoff.read')) {
     loadedHandoff.value = null
     return
   }
+  const previous = loadedHandoff.value?.projectNo === requested ? loadedHandoff.value : null
+  if (previous?.reopen) return
   let status = HANDOFF_INERT
   try {
-    const answer = await readStockPreparationHandoff({ ...props.scope, projectNo: projectNo.value })
+    const answer = await readStockPreparationHandoff({ ...props.scope, projectNo: requested })
     if (answer && typeof answer === 'object') status = answer
   } catch {
     // Stays inert, see above.
   }
   // Kept with its number also when the box has moved on: back at this number, the turn from before would be wrong.
-  if (mine === handoffRead) loadedHandoff.value = { projectNo: requested, status }
+  if (mine !== handoffRead) return
+  const registration = status.configured ? status.expectedTargetId ?? null : previous?.registration
+  const reopen = status.configured && (status.projectNo !== requested
+    || (previous?.registration !== undefined && previous.registration !== registration))
+  loadedHandoff.value = { projectNo: requested, status: reopen ? HANDOFF_INERT : status, registration, reopen }
 }
 
 /**
@@ -1559,7 +1572,7 @@ async function loadQueue(): Promise<void> {
       if (!selected.value) keepUnsavedDraft(open, before?.projectNo ?? requestedProjectNo)
     }
   })
-  await loadHandoff()
+  if (mine === queueRead) await loadHandoff(requestedProjectNo)
 }
 
 async function loadReadiness(): Promise<void> {
@@ -1637,7 +1650,7 @@ async function advanceHandoff(): Promise<void> {
       expectedTargetId: cursor.expectedTargetId,
     })
     if (requested === projectNo.value.trim()) handoffAdvance.value = result
-    await loadHandoff()
+    if (loadedHandoff.value?.projectNo === requested) await loadHandoff(requested)
   })
 }
 

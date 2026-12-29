@@ -457,7 +457,11 @@ test('LP-13 only the final handoff waits for the write and the cursor does not m
     async claimNotification() { assert.fail('no destination') },
   }
   await world({ lines: numbered(2), handoff }, async (w) => {
-    const advance = (user, fromStepKey) => w.call('POST', '/api/integration/stock-preparation/handoff/advance', { user, body: { projectNo: PROJECT, fromStepKey, expectedTargetId: w.row().id } })
+    const advance = async (user, fromStepKey) => {
+      const path = '/api/integration/stock-preparation/handoff'
+      const turn = await w.call('GET', path, { user, query: { projectNo: PROJECT } })
+      return w.call('POST', path + '/advance', { user, body: { projectNo: PROJECT, fromStepKey, expectedTargetId: turn.body.data.expectedTargetId } })
+    }
     await w.finish(await w.approve(PULLER), PULLER)
     await w.mark()
     const first = await advance(PULLER, 'prep_entry')

@@ -462,6 +462,46 @@ const fullAnswer = (res) => JSON.stringify({
   sent: res.sentBuffer === undefined ? null : Buffer.from(res.sentBuffer).toString('base64'),
 })
 
+test('a pre-cleanup SQL host can export active and archived sheets', async () => {
+  const previous = process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED
+  process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = 'false'
+  const h = mount({ serviceExtras: {
+    stockPreparationProjectDeletionStatus: async () => false,
+    stockPreparationXlsxExport: { async buildWorkbookBuffer() { return Buffer.from('xlsx-synthetic') } },
+  } })
+  try {
+    let installed = false
+    h.context.api.database = { transaction: run => run({ async query(sql) {
+      if (sql.startsWith('SET ')) return []
+      assert.match(sql, /to_regclass.*project_delete_challenges/)
+      assert.match(sql, /pg_get_constraintdef/)
+      return [{ installed }]
+    } }) }
+    const exportFile = () => projectSheet.call(h.routes, 'GET', EXPORT_PATH, { user: FLOOR, query: { projectNo: PROJECT } })
+    const { sheetId, objectId } = h.seedRegistryRow(PROJECT)
+    const fid = key => h.provisioning.getFieldId(h.staging, objectId, key)
+    await h.records.createRecord({ sheetId, data: { [fid('projectNo')]: PROJECT, [fid('active')]: true, [fid('idempotencyKey')]: 'line' } })
+    assert.equal((await exportFile()).statusCode, 200)
+    h.registryRows()[0].status = 'archived'
+    assert.equal((await exportFile()).statusCode, 200)
+    for (const value of [true, null]) {
+      installed = value
+      assert.equal((await exportFile()).statusCode, 503)
+    }
+    installed = false
+    process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = 'true'
+    assert.equal((await exportFile()).statusCode, 503)
+    process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = 'false'
+    h.context.api.database.transaction = async () => { throw new Error('offline') }
+    assert.equal((await exportFile()).statusCode, 503)
+    assert.deepEqual(h.auditAppends.map(entry => entry.mode), ['export', 'export'])
+  } finally {
+    h.restore()
+    if (previous === undefined) delete process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED
+    else process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = previous
+  }
+})
+
 test('a deletion cannot fall between reading an export and recording its time', async () => {
   const events = []
   let deleting = true
@@ -528,7 +568,7 @@ test('a pending resend stays with its original registration when the same projec
   })
   try {
     const query = { projectNo: PROJECT }
-    const status = async () => (await projectSheet.call(h.routes, 'GET', HANDOFF_PATH, { user: FLOOR, query })).body.data
+    const status = async (user = FLOOR) => (await projectSheet.call(h.routes, 'GET', HANDOFF_PATH, { user, query })).body.data
     const press = (fromStepKey, expectedTargetId) => projectSheet.call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, {
       user: FLOOR, body: { ...query, fromStepKey, ...(expectedTargetId && { expectedTargetId }) },
     })
@@ -536,19 +576,26 @@ test('a pending resend stays with its original registration when the same projec
     await store.advance({ tenantId: TENANT, ...query, expectedStepIndex: 0, toStepIndex: 1, actor: FLOOR.id })
     const owed = await status()
     assert.equal(owed.resendableStepKey, 'prep_entry')
-    assert.equal(owed.expectedTargetId, h.registryRows()[0].id)
+    assert.ok(owed.expectedTargetId)
+    assert.notEqual(owed.expectedTargetId, h.registryRows()[0].id)
+    assert.equal((await status()).expectedTargetId, owed.expectedTargetId)
+    assert.equal((await status({ ...READ_ONLY, id: FLOOR.id })).expectedTargetId, null)
+    assert.equal((await status(WORKBENCH_ADMIN)).expectedTargetId, null)
     db.rowsOf(HANDOFF_TABLE).splice(0)
     h.registryRows()[0].id = 'replacement'
     const key = h.provisioning.getFieldId(h.staging, objectId, 'projectNo')
     await h.records.createRecord({ sheetId, data: { [key]: PROJECT } })
     const current = await status()
-    assert.equal(current.expectedTargetId, 'replacement')
+    assert.ok(current.expectedTargetId)
+    assert.notEqual(current.expectedTargetId, 'replacement')
+    assert.notEqual(current.expectedTargetId, owed.expectedTargetId)
+    assert.equal((await status(PULLER)).expectedTargetId, null)
     const get = h.projectTargetStore.get
     h.projectTargetStore.get = input => {
       assert.ok(locked)
       return get(input)
     }
-    for (const id of [undefined, owed.expectedTargetId]) {
+    for (const id of [undefined, owed.expectedTargetId, 'replacement']) {
       const stale = await press(owed.resendableStepKey, id)
       assert.equal(stale.statusCode, 409)
       assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
@@ -700,6 +747,7 @@ test('A-08 the §6 route table on one archived project: every write row refuses 
     assert.equal(switchBefore.body.data.status, 'active')
     assert.equal(switchBefore.body.data.policy, 'allowed')
     assert.equal(switchBefore.body.data.may.set, true)
+    const turn = await projectSheet.call(h.routes, 'GET', HANDOFF_PATH, { user: PLATFORM_ADMIN, query: { projectNo: PROJECT } })
 
     // ARCHIVE.
     const archived = await archive(h, PULLER)
@@ -723,7 +771,7 @@ test('A-08 the §6 route table on one archived project: every write row refuses 
       ['conflict-policies save', () => projectSheet.call(h.routes, 'PUT', POLICIES_PATH, { user: PLATFORM_ADMIN, params: { actionId: ACTION_ID }, body: {}, query: { tenantId: TENANT, projectNo: PROJECT } })],
       ['conflict-policies delete', () => projectSheet.call(h.routes, 'DELETE', POLICIES_PATH, { user: PLATFORM_ADMIN, params: { actionId: ACTION_ID }, body: {}, query: { tenantId: TENANT, projectNo: PROJECT } })],
       ['carry confirm', () => projectSheet.call(h.routes, 'POST', CARRY_PATH, { user: PLATFORM_ADMIN, body: { decision: { idempotencyKey: JSON.stringify({ projectNo: PROJECT }) } } })],
-      ['handoff advance', () => projectSheet.call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: { projectNo: PROJECT, fromStepKey: 'prep_entry', expectedTargetId: confirm(h, PROJECT).expectedTargetId } })],
+      ['handoff advance', () => projectSheet.call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: { projectNo: PROJECT, fromStepKey: 'prep_entry', expectedTargetId: turn.body.data.expectedTargetId } })],
       // 人工补充行 B4 (ADR §4): the switch SET — 「已归档时 POST 回 409」 — with a well-formed, confirmed body.
       ['manual-rows switch', () => projectSheet.call(h.routes, 'POST', MANUAL_ROWS_PATH, { user: WORKBENCH_ADMIN, params: { projectNo: PROJECT }, body: { confirmProjectNo: PROJECT, policy: 'disabled' } })],
     ]

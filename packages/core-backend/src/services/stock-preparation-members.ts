@@ -556,7 +556,7 @@ export interface StockPrepMembersCaller {
 export interface StockPrepMembersGrantTarget {
   sheetId: string
   /** The plugin's G1 call for THIS sheet and THIS role (grantSheetRoleWrite through plugin-scope). */
-  grant: () => Promise<{ granted: boolean }>
+  grant: (checkBudget: () => number) => Promise<{ granted: boolean }>
 }
 
 export interface StockPrepMembersPort {
@@ -1278,10 +1278,14 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
             await loadWritableCustomRole(query, id)
             await assertRoleMembersWithinScope(caller, id, query)
             await assertSheetsWritable(caller, sheetIds, query)
-            const lockedAt = Date.now()
+            const deadline = Date.now() + grantBudgetMs
+            const checkBudget = () => {
+              const remaining = deadline - Date.now()
+              if (remaining <= 0) throw membersBusyError()
+              return Math.min(remaining, STOCK_PREP_MEMBERS_LOCK_TIMEOUT_MS)
+            }
             for (const target of targets) {
-              if (Date.now() - lockedAt > grantBudgetMs) throw membersBusyError()
-              const outcome = await deps.boundGrantLockWaits(STOCK_PREP_MEMBERS_LOCK_TIMEOUT_MS, () => target.grant())
+              const outcome = await deps.boundGrantLockWaits(checkBudget(), () => target.grant(checkBudget))
               landed.push({ sheetId: target.sheetId, granted: Boolean(outcome && outcome.granted === true) })
             }
           })

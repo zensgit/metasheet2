@@ -899,6 +899,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function') {
         throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock and selectOneForUpdate')
       }
+      if (input.lockTimeoutMs !== undefined) await trx.setLocalLockTimeout(input.lockTimeoutMs)
       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
       const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })
       if (!current) {

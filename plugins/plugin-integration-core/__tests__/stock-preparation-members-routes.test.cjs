@@ -87,6 +87,7 @@ function makeMemoryDb() {
     rows,
     calls,
     async transaction(fn) { calls.push('transaction'); return fn({ ...api, async advisoryXactLock(key) { calls.push(`advisoryXactLock:${key}`) } }) },
+    async setLocalLockTimeout(ms) { calls.push(`timeout:${ms}`) },
     async selectOne(_t, where) { calls.push('selectOne'); return rows.find((r) => matches(r, where)) || null },
     async select(_t, { where } = {}) { calls.push('select'); return rows.filter((r) => matches(r, where || {})) },
     async insertOne() { throw new Error('the members routes never register a project sheet') },
@@ -109,7 +110,7 @@ function makeProvisioning({ grantResult = () => ({ granted: [ROLE], alreadyGrant
  * The host port, faked in the REAL port's order: the caller is decided first (a configured refusal
  * throws before anything else), then the targets are resolved, then each target's grant runs.
  */
-function makeMembersPort({ refuse = null, throwError = null, beforeGrant = null } = {}) {
+function makeMembersPort({ refuse = null, throwError = null, beforeGrant = null, checkBudget } = {}) {
   const calls = []
   const refuseNow = () => {
     if (throwError) throw throwError
@@ -128,7 +129,7 @@ function makeMembersPort({ refuse = null, throwError = null, beforeGrant = null 
       const sheets = []
       for (const target of targets) {
         beforeGrant?.()
-        const outcome = await target.grant()
+        const outcome = await target.grant(checkBudget)
         // The real port audits each landed grant right after `grant()` returns (host audit).
         calls.push(['hostAudit', target.sheetId])
         sheets.push({ sheetId: target.sheetId, granted: outcome.granted })
@@ -465,6 +466,24 @@ async function main() {
       const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
       assert.equal(res.statusCode, 200)
       assert.equal(locked, false)
+      assert.deepEqual(h.db.calls.slice(-4).map(call => call.replace(/^advisoryXactLock:.*/, 'lock')),
+        ['transaction', 'timeout:5000', 'lock', 'selectOneForUpdate'])
+    }
+    {
+      const port = makeMembersPort({ checkBudget() {
+        if (h.db.calls.includes('selectOneForUpdate')) {
+          throw Object.assign(new Error('busy'), { status: 409, code: 'STOCK_PREP_MEMBERS_BUSY' })
+        }
+        return 1200
+      } })
+      const h = mount({ port })
+      h.seed(TENANT, PROJECT)
+      const res = await call(h.routes, 'POST', TARGETS_PATH, { user: WORKBENCH_ADMIN, params: { roleId: ROLE }, body: selectedProjects(PROJECT) })
+      assert.ok(h.db.calls.includes('timeout:1200'))
+      assert.equal(res.statusCode, 409)
+      assert.equal(errorCode(res), 'STOCK_PREP_MEMBERS_BUSY')
+      assert.deepEqual(h.provisioning.calls, [])
+      assert.deepEqual(h.auditAppends, [])
     }
     // (c) the happy path: the caller's own tenant, active rows, the G1 port, the audit row.
     {

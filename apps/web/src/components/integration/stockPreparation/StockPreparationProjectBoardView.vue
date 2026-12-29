@@ -1187,7 +1187,7 @@ const projectOpening = ref(0)
 const board = ref<StockPreparationProjectBoard | null>(null)
 const handoff = ref<StockPreparationHandoffCursor | null>(null)
 const handoffNotice = ref<string>('')
-const handoffRefresh = ref<'idle' | 'reading' | 'failed'>('idle')
+const handoffRefresh = ref<'idle' | 'reading' | 'failed' | 'reopen'>('idle')
 const exportEmptyNotice = ref(false)
 const projectNoInputEl = ref<HTMLInputElement | null>(null)
 const switchProjectEl = ref<HTMLButtonElement | null>(null)
@@ -1749,6 +1749,7 @@ const archiveText = computed<StockPrepPlainEntry>(() => {
  * reading it as "finished" told the last handler 「已经走完最后一步」 about the step still in front of them.
  */
 const turnText = computed<string>(() => {
+  if (handoffRefresh.value === 'reopen') return bi('请重新打开项目，核对交接状态。', 'Reopen the project to check the handoff status.')
   const cursor = handoff.value
   if (!cursor) return bi('这台系统没有设置流转顺序', 'No handoff order is set up on this system')
   if (cursor.completed) return bi('已经走完最后一步', 'The last step is done')
@@ -1845,7 +1846,7 @@ const notifyTitle = computed<string>(() => {
  * that hop and which stays theirs to send after the turn, or the whole chain, has moved on.
  * The server re-checks the handler on the POST whatever this says; the page only stops hiding it.
  */
-const notifyPressable = computed<boolean>(() => stockPreparationHandoffMayPress(handoff.value))
+const notifyPressable = computed<boolean>(() => handoffRefresh.value === 'idle' && stockPreparationHandoffMayPress(handoff.value))
 
 /**
  * WHAT A PRESS WOULD SEND, once, for everything that names it: an owed resend (the press sends THAT
@@ -2242,7 +2243,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   const target = projectNo.trim()
   const stale = () => mine !== loadGeneration || openedProjectNo.value !== target || checkBoardSession()
   const changesProject = openedProjectNo.value !== target
-  const refresh = mode === 'refresh' && board.value !== null && !changesProject
+  const refresh = mode === 'refresh' && !changesProject
   // Read the remembered conclusion BEFORE this mount's own `watch(posture)` overwrites it — that
   // watch fires as soon as the board lands, so anything read afterwards would be this mount's own
   // echo rather than what the previous mount left behind. A refresh must not re-read it: by then the
@@ -2271,7 +2272,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
   // a 404 DISABLED and means "no line", not an error the operator should see).
   const sheetRead = loadProjectTarget(target)
-  if (refresh) {
+  if (refresh && board.value !== null) {
     refreshing.value = true
     errorCode.value = null
     errorShape.value = 'read'
@@ -2290,8 +2291,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       // A read started before an advance must not restore the old handler while the sheet loads.
       if (handoff.value === previousHandoff && handoffRefresh.value !== 'reading'
         && (nextHandoff || handoffRefresh.value === 'idle')) {
-        handoff.value = nextHandoff
-        handoffRefresh.value = 'idle'
+        applyHandoffRefresh(previousHandoff, nextHandoff)
       }
     } catch {
       // A BACKGROUND re-read that fails says nothing. The operator did not ask for it, the numbers
@@ -2601,10 +2601,21 @@ function onNextStepAction(): void {
 /** Somebody else moved this step first; the server's compare-and-set refused the press (409). */
 const HANDOFF_STEP_MISMATCH_CODE = 'STOCK_PREPARATION_HANDOFF_STEP_MISMATCH'
 
+function applyHandoffRefresh(previous: StockPreparationHandoffCursor | null, next: StockPreparationHandoffCursor | null): void {
+  if (handoffRefresh.value === 'reopen') return
+  if (previous && next && (previous.projectNo !== next.projectNo
+    || (previous.expectedTargetId ?? null) !== (next.expectedTargetId ?? null))) {
+    handoffRefresh.value = 'reopen'
+    return
+  }
+  handoff.value = next
+  handoffRefresh.value = 'idle'
+}
+
 async function refreshHandoff(): Promise<void> {
   const cursor = handoff.value
   const projectNo = board.value?.projectNo
-  if (!cursor || !projectNo || handoffRefresh.value === 'reading' || checkBoardSession()) return
+  if (!cursor || !projectNo || handoffRefresh.value === 'reading' || handoffRefresh.value === 'reopen' || checkBoardSession()) return
   const opening = projectOpening.value
   const current = () => cursor === handoff.value && opening === projectOpening.value && !checkBoardSession()
   handoffRefresh.value = 'reading'
@@ -2616,8 +2627,7 @@ async function refreshHandoff(): Promise<void> {
       handoffRefresh.value = 'failed'
       return
     }
-    handoff.value = next
-    handoffRefresh.value = 'idle'
+    applyHandoffRefresh(cursor, next)
   } catch {
     if (current()) handoffRefresh.value = 'failed'
   }
@@ -2650,7 +2660,7 @@ async function notifyNext(): Promise<void> {
       if ((error as { code?: unknown })?.code === HANDOFF_STEP_MISMATCH_CODE && stillOpen()) {
         try {
           const next = await readStockPreparationHandoff({ ...props.scope, projectNo })
-          if (stillOpen()) handoff.value = next
+          if (stillOpen()) applyHandoffRefresh(cursor, next)
         } catch {
           // The refusal is what the operator needs to read; a failed re-read must not replace it.
         }

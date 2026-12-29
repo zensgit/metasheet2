@@ -422,18 +422,22 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
   // H-05 .. H-08 — what the operator is told afterwards
   // ---------------------------------------------------------------------------
 
-  it('H-05: a successful advance renders a plain-language notice — a sentence, never a bare enum', async () => {
+  it.each(['same', 'replacement', 'retry'])('H-05: keeps the receipt after a %s handoff read', async phase => {
     asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
     serve({
       handoff: [
         () => json({ ok: true, data: handoffStatus() }),
-        () => json({ ok: true, data: handoffStatus({ stepIndex: 1, currentStepKey: 'process', isCurrentHandler: false }) }),
+        ...(phase === 'retry' ? [() => { throw new Error('offline') }] : []),
+        () => json({ ok: true, data: handoffStatus(phase === 'same'
+          ? { stepIndex: 1, currentStepKey: 'process', isCurrentHandler: false }
+          : { expectedTargetId: 'syn-replacement' }) }),
       ],
       advance: () => json({ ok: true, data: advanceResult({ notifyOutcome: 'sent' }) }),
     })
     await render()
     advanceButton()!.click()
     await flush()
+    if (phase === 'retry') await pressRefresh()
 
     const notice = noticeLine()
     expect(notice).not.toBeNull()
@@ -444,8 +448,14 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(notice!.querySelector('code')?.textContent).toBe('sent')
     expect(errorLine(), 'a successful advance is not an error').toBeNull()
 
-    // The turn moved on, so the button is gone and the status line follows the re-read.
-    expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.process.zh)
+    if (phase === 'same') {
+      expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.process.zh)
+    } else {
+      expect(statusLine()).toBeNull()
+      expect(container!.textContent).toContain('重新打开项目')
+      await pressRefresh()
+      expect(h.apiFetch.mock.calls.filter(([url]) => String(url).includes(ADVANCE_PATH))).toHaveLength(1)
+    }
     expect(advanceButton()).toBeNull()
   })
 

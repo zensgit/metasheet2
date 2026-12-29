@@ -504,12 +504,16 @@ test('R-18 (E2d) archived project, switch ON: small apply, conflict-policies sav
   try {
     const ARCHIVED = 'PRJ-S1-ARCH'
     registerActive(h, ARCHIVED, { archived: true })
+    const turn = async projectNo => {
+      const status = await call(h.routes, 'GET', '/api/integration/stock-preparation/handoff', { user: PLATFORM_ADMIN, query: { projectNo } })
+      return { projectNo, fromStepKey: 'prep_entry', expectedTargetId: status.body.data.expectedTargetId }
+    }
     const actionId = PLM_STOCK_PREPARATION_ACTION_ID
     const cases = [
       ['POST', APPLY_PATH, { params: { actionId }, body: { parameters: { projectNo: ARCHIVED } }, query: { tenantId: TENANT } }],
       ['PUT', POLICIES_PATH, { params: { actionId }, body: {}, query: { tenantId: TENANT, projectNo: ARCHIVED } }],
       ['DELETE', POLICIES_PATH, { params: { actionId }, body: {}, query: { tenantId: TENANT, projectNo: ARCHIVED } }],
-      ['POST', HANDOFF_ADVANCE_PATH, { body: { projectNo: ARCHIVED, fromStepKey: 'prep_entry', expectedTargetId: 'seed-' + ARCHIVED }, query: {} }],
+      ['POST', HANDOFF_ADVANCE_PATH, { body: await turn(ARCHIVED), query: {} }],
     ]
     for (const [method, routePath, req] of cases) {
       const res = await call(h.routes, method, routePath, { user: PLATFORM_ADMIN, ...req })
@@ -521,7 +525,7 @@ test('R-18 (E2d) archived project, switch ON: small apply, conflict-policies sav
     // Positive control for the handoff case: the same request against an ACTIVE project gets past the
     // lookup (it then fails on the existence probe against the empty sheet — a different refusal).
     registerActive(h)
-    const active = await call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: { projectNo: PROJECT, fromStepKey: 'prep_entry', expectedTargetId: 'seed-' + PROJECT }, query: {} })
+    const active = await call(h.routes, 'POST', HANDOFF_ADVANCE_PATH, { user: PLATFORM_ADMIN, body: await turn(PROJECT), query: {} })
     assert.notEqual(active.body.error && active.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
   } finally { h.restore() }
 })

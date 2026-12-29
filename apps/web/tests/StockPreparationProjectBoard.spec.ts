@@ -524,6 +524,33 @@ describe('项目备料页 — 通知下一步 matches the confirmation queue (BN
     expect(advanceBodies().map(body => body.fromStepKey)).toEqual(['process'])
   })
 
+  it.each(['retry', 'step mismatch'])('requires reopening when the %s reads a replacement project', async phase => {
+    route({
+      handoff: [
+        () => ok(cursor()),
+        ...(phase === 'retry' ? [() => new Response('', { status: 500 })] : []),
+        () => ok(cursor({ expectedTargetId: 'syn-replacement' })),
+      ],
+      advance: () => phase === 'retry' ? advanced() : new Response(JSON.stringify({
+        ok: false, error: { code: 'STOCK_PREPARATION_HANDOFF_STEP_MISMATCH' },
+      }), { status: 409 }),
+    })
+    const root = await mountBoard()
+    await press(root)
+    if (phase === 'retry') {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-handoff-retry"]')!.click()
+      await flush()
+      expect(text(root, 'stock-prep-project-board-handoff-notice')).toContain('已经交给下一步')
+      expect(root.querySelector('[data-testid="stock-prep-project-board-handoff-retry"]')).toBeNull()
+    }
+    expect(text(root, 'stock-prep-project-board-turn')).toContain('重新打开项目')
+    expect(notifyButton(root)?.disabled).toBe(true)
+    expect(nextStepKey(root)).not.toBe('notify')
+    notifyButton(root)!.click()
+    await flush()
+    expect(advanceBodies().map(body => body.expectedTargetId)).toEqual(['syn-registration'])
+  })
+
   it('keeps the completed step when the status route is unavailable after a terminal resend', async () => {
     const done = { stepIndex: 4, currentStepKey: null, completed: true, isCurrentHandler: false }
     route({
@@ -4291,6 +4318,32 @@ describe('项目备料页 — the operator project board', () => {
     answer!()
     await flush()
     expect(word()).toBe('上次没有写完')
+  })
+
+  it('keeps the note edited during a pull after the first board read failed', async () => {
+    const read = vi.fn().mockReturnValueOnce(notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND'))
+      .mockImplementation(() => ok(boardPayload()))
+    routeApi({ board: read })
+    const getProjectFields = vi.fn().mockResolvedValue({
+      registrationVersion: 'a'.repeat(64), status: 'active', may: { update: true },
+      fields: { responsibleLabel: null, note: 'original', plannedFinishOn: null },
+    })
+    const root = await mountBoard({
+      projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), getProjectFields },
+      syncApi: syncApiDouble(),
+    })
+    expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).toBeNull()
+    await runPullPanel(root)
+    const note = () => root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-fields-note"]')!
+    note().value = 'draft'
+    note().dispatchEvent(new Event('input'))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-status"]')).not.toBeNull()
+    expect(note().value).toBe('draft')
+    expect(getProjectFields).toHaveBeenCalledOnce()
+    expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-fields-save"]')?.disabled).toBe(false)
   })
 
   it.each(['same', 'replacement'])('keeps a project draft through failed background reads, then verifies the %s registration', async registration => {
