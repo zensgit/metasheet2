@@ -1065,6 +1065,25 @@ describe('list page — local filters', () => {
     }
   })
 
+  it('does not hand the search text to an account that replaced the reader without a notice', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'list-reader-a')
+    try {
+      const el = await mountAt('/task-lists/tl_1')
+      busListeners.push(installTaskListReturn(router!))
+      await typeInto(el, 'tasks-list-detail-search', 'Two')
+      const link = must(el, 'tasks-list-detail-item-link')
+      localStorage.setItem('auth_token', 'list-reader-b')
+      link.click()
+      await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/t2'))
+      await go('/task-lists/tl_1')
+      expect([search(el).value, status(el).value]).toEqual(['', 'all'])
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('shows the existing filtered-empty state when restored search and status match nothing', async () => {
     const el = await mountAt('/task-lists/tl_1')
     busListeners.push(installTaskListReturn(router!))
@@ -3660,6 +3679,19 @@ describe('creating a task in the current list', () => {
       await typeInto(el, date, due.dueDate)
       await typeInto(el, time, '16:00:00')
     }
+
+    it('keeps the search after opening the missed-reminder link', async () => {
+      h_.createReply.mockResolvedValueOnce(jsonResponse(200, { ...listed, reminderMissed: true }))
+      const el = await mountAt('/task-lists/tl_1')
+      busListeners.push(installTaskListReturn(router!))
+      await typeInto(el, 'tasks-list-detail-search', 'Two')
+      await setDue(el)
+      await start(el)
+      must(el, missed).querySelector('a')!.click()
+      await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/fresh-task'))
+      await go('/task-lists/tl_1')
+      expect((must(el, 'tasks-list-detail-search') as HTMLInputElement).value).toBe('Two')
+    })
 
     it('sends the picked people, deadline and viewer zone together, then resets both panels', async () => {
       h_.createReply.mockResolvedValueOnce(jsonResponse(200, { ...listed, reminderMissed: true }))

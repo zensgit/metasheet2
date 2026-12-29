@@ -1108,6 +1108,7 @@ describe('app-level approval todo badge', () => {
       expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')?.textContent).toBe(text)
       expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
       if (failure === 'count') expect(footer.textContent).not.toMatch(/\d/)
+      expect((footer.querySelector('[data-testid="tasks-todo-badge"]') as HTMLElement).style.display).toBe('none')
     } finally {
       if (mobile) vi.unstubAllGlobals()
     }

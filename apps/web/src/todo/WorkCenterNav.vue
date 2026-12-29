@@ -62,7 +62,8 @@
           <span v-if="reminderUnavailable" class="work-center-nav__reminder-status" data-testid="nav-work-center-reminder-unavailable">{{ label('提醒暂不可用', 'Reminder unavailable') }}</span>
           <router-link v-else-if="reminder" class="work-center-nav__reminder" :class="{ 'work-center-nav__reminder--tile': tile }" data-testid="nav-work-center-reminder-link" :to="reminderHref">{{ reminder }}</router-link>
           <ShellChromeBoundary>
-            <TasksTodoBadge ref="badge" :label="reminder || taskLabel" :show-reminder="open" />
+            <!-- It reads the numbers, so it stays mounted. A count of an unknown range means nothing here. -->
+            <TasksTodoBadge v-show="!reminderUnavailable" ref="badge" :label="reminder || taskLabel" :show-reminder="open" />
           </ShellChromeBoundary>
         </div>
       </template>

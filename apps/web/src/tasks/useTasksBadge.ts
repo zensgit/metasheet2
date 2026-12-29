@@ -141,12 +141,12 @@ export function useTasksBadge(showReminder?: () => boolean): TasksBadgeHandle {
     // Superseded by a newer poll, or the badge is gone — this answer describes neither any more.
     if (disposed || mine !== generation) return
     // null: still reading, or the menu is closed. 'unavailable': the count or the settings read
-    // failed, so the row can say so instead of looking empty. A later answer always replaces this.
+    // failed, so the row can say so instead of looking empty. Either read can say it is off. A later answer always replaces this.
     if (!showReminder?.()) {
       reminderScope.value = null
-    } else if (result.kind === 'ok' && result.badgeScope === 'off') {
+    } else if (nextScope === 'off' || (result.kind === 'ok' && result.badgeScope === 'off')) {
       reminderScope.value = 'off'
-    } else if (result.kind === 'ok' && (nextScope === 'off' || nextScope === 'overdue' || nextScope === 'overdue_or_today')) {
+    } else if (result.kind === 'ok' && (nextScope === 'overdue' || nextScope === 'overdue_or_today')) {
       reminderScope.value = nextScope
     } else {
       reminderScope.value = 'unavailable'

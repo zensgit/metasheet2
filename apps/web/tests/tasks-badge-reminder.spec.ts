@@ -116,6 +116,14 @@ describe('reminder read states', () => {
     expect(exposed?.state).toBe('ready')
   })
 
+  it('keeps reminders off when settings say off and the count read fails', async () => {
+    h_.fetchPendingCount.mockResolvedValue({ kind: 'error', status: 503 })
+    h_.getTaskSettings.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'off' } })
+    mountDirect()
+    await flush()
+    expect(exposed?.reminderScope).toBe('off')
+  })
+
   it('marks the reminder unavailable when the count read fails', async () => {
     h_.fetchPendingCount.mockResolvedValue({ kind: 'error', status: 500 })
     h_.getTaskSettings.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue' } })

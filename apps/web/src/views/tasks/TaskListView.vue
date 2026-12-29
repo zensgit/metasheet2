@@ -285,7 +285,7 @@
           </div>
           <p v-if="missedReminderId" class="tasks-list-page__message" data-testid="list-create-reminder-missed" role="status">
             {{ t.createReminderMissed }}
-            <router-link :to="`/tasks/${encodeURIComponent(missedReminderId)}`">{{ t.createReminderSet }}</router-link>
+            <router-link :to="`/tasks/${encodeURIComponent(missedReminderId)}`" @click.capture="rememberOrigin($event, missedReminderId)">{{ t.createReminderSet }}</router-link>
           </p>
           <p v-if="hiddenCreatedId" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
             {{ t.listCreatedHidden }}
@@ -551,6 +551,8 @@ const listId = computed<string>(() => {
 
 function rememberOrigin(event: MouseEvent, taskId: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  // The search text belongs to the account that typed it.
+  if (!actorNames.identityHolds()) return
   const href = `/tasks/${encodeURIComponent(taskId)}`
   rememberTaskListOrigin(href, listId.value, byDue.value ? 'due' : 'list', searchInput.value, statusFilter.value)
 }
