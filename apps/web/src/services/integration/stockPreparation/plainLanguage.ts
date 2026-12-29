@@ -1627,8 +1627,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   STOCK_PREP_READ_PAGE_INCOMPLETE: Object.freeze({
     zh: '本次读取可能已达 PLM 的单次上限，无法确认物料清单是否完整。没有写入数据。',
     en: 'We could not verify the full BOM. PLM may have reached its read limit. No data was written.',
-    zhNext: '请联系管理员检查数据源的分页设置或调高读取上限，然后重新拉取。',
-    enNext: 'Ask an administrator to check paging or raise the read limit, then pull again.',
+    zhNext: '请联系管理员检查数据源的分页设置或调高读取上限，然后重新拉取。通过桥接程序读取时，单次上限最高 500 行。同一父件的直接子件超过 500 个时，需要改用支持分页的数据源。',
+    enNext: 'Ask an administrator to check paging or raise the read limit, then pull again. Through the bridge agent, the limit cannot exceed 500 rows. If one assembly has more than 500 direct children, use a data source that supports paging.',
   }),
   STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED: Object.freeze({
     zh: '没有查询该 PLM 项目的权限。',
