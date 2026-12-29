@@ -4517,6 +4517,20 @@ async function onPrefillManualRow(recordId: string): Promise<void> {
   }
 }
 
+async function openManualRowAfterNavigation(recordId: string, isCurrentContext: () => boolean): Promise<void> {
+  if (pendingExternalContext.value) return
+  const navigations = [applyingExternalContext, replayingExternalContext]
+    .filter((navigation): navigation is ExternalContextApplication => navigation !== null)
+  const generation = externalContextApplyGeneration
+  // Every navigation already in flight must fail before the source row can open.
+  const outcomes = await Promise.all(navigations.map(navigation => navigation.result.catch(() => undefined)))
+  if (!outcomes.every(outcome => outcome === false)) return
+  const isCurrentOpen = () => externalContextApplyGeneration === generation
+    && !pendingExternalContext.value && !applyingExternalContext && !replayingExternalContext
+    && isCurrentContext()
+  if (isCurrentOpen()) await resolveDeepLink(recordId, { isCurrentOpen })
+}
+
 async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<void> {
   if (!manualRowDialog.value.visible || manualRowDialog.value.submitting) return
   if (!grid.isWriteIdentityCurrent(manualRowDialog.value.identity ?? null)) {
@@ -4566,20 +4580,10 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
   // Refresh even if navigation fails and the user stays here. The grid drops a late page for a different view.
   await grid.loadViewData(grid.page.value.offset)
   if (!record?.id) return
-  if (!preview) {
-    if (sheetId === workbench.activeSheetId.value) await resolveDeepLink(record.id, { isCurrentOpen: selectionUnchanged })
-    return
-  }
-  if (pendingExternalContext.value) return
-  const navigation = applyingExternalContext ?? replayingExternalContext
-  const generation = navigation?.generation ?? externalContextApplyGeneration
-  // Direct switches can also be loading destination metadata while the source refresh finishes.
-  if (navigation && (await navigation.result.catch(() => undefined)) !== false) return
-  const isCurrentOpen = () => preview.isCurrent()
-    && externalContextApplyGeneration === generation
-    && !pendingExternalContext.value && !applyingExternalContext && !replayingExternalContext
-    && !manualRowDialog.value.visible && selectionUnchanged()
-  if (isCurrentOpen()) await resolveDeepLink(record.id, { isCurrentOpen })
+  const isCurrentContext = preview
+    ? () => preview.isCurrent() && !manualRowDialog.value.visible && selectionUnchanged()
+    : () => sheetId === workbench.activeSheetId.value && selectionUnchanged()
+  await openManualRowAfterNavigation(record.id, isCurrentContext)
 }
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new

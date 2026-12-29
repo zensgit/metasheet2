@@ -1325,6 +1325,19 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
   }
 
+  async function submitToolbarRow(result: Promise<unknown>) {
+    workbenchMock.client.createManualRow.mockReturnValueOnce(result)
+    await openFromToolbarEntry()
+    for (const [field, value] of [[F.name, 'Synthetic'], [F.total, '4']] as const) {
+      input(field)!.value = value
+      input(field)!.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushUi()
+    submit()!.click()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+  }
+
   it.each([
     ['copy', 'reload'], ['copy', 'opening'],
     ['submit', 'reload'], ['submit', 'opening'],
@@ -1378,10 +1391,15 @@ describe('bringing selected values into a manual supplementary row form', () => 
 
   const nextContext = { baseId: 'base_wb', sheetId: 'other-sheet', viewId: 'other-view' }
 
-  it.each(['succeeds', 'fails'] as const)('holds the saved row while a direct switch after save %s', async (outcome) => {
-    const record = { id: 'rec_wb_direct_navigation', version: 1, data: {} }
+  it.each([
+    ['prefill', 'succeeds'], ['prefill', 'fails'], ['prefill', 'rejects'],
+    ['toolbar', 'succeeds'], ['toolbar', 'fails'], ['toolbar', 'rejects'],
+  ] as const)('holds the saved row after %s save when a direct switch %s', async (source, outcome) => {
+    const record = { id: `rec_wb_${source}_navigation`, version: 1, data: {} }
     let finishCreate!: () => void
-    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
+    const created = new Promise(resolve => { finishCreate = () => resolve({ record }) })
+    if (source === 'prefill') await submitPrefilledRow(created)
+    else await submitToolbarRow(created)
     workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
     let finishSourceRefresh!: () => void
     gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishSourceRefresh = resolve }))
@@ -1392,8 +1410,12 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
 
     let finishNavigation!: () => void
-    workbenchMock.syncExternalContext.mockImplementationOnce((context: typeof nextContext) => new Promise(resolve => {
+    workbenchMock.syncExternalContext.mockImplementationOnce((context: typeof nextContext) => new Promise((resolve, reject) => {
       finishNavigation = () => {
+        if (outcome === 'rejects') {
+          reject(new Error('Navigation rejected'))
+          return
+        }
         if (outcome === 'succeeds') {
           workbenchMock.activeSheetId.value = context.sheetId
           workbenchMock.activeViewId.value = context.viewId
@@ -1404,6 +1426,7 @@ describe('bringing selected values into a manual supplementary row form', () => 
     const host = workbenchRef.value!
     expect(host.getEmbedHostState()).toMatchObject({ busy: false, pendingContext: null })
     const navigation = host.requestExternalContextSync(nextContext, { requestId: 'after-save' })
+    const navigationRejection = outcome === 'rejects' ? expect(navigation).rejects.toThrow('Navigation rejected') : null
     expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
     expect(host.getEmbedHostState()).toMatchObject({ pendingContext: null, currentContext: { sheetId: 'sheet_wb' } })
 
@@ -1412,18 +1435,87 @@ describe('bringing selected values into a manual supplementary row form', () => 
     const earlyLookup = workbenchMock.client.getRecord.mock.calls.length
     const earlyInspector = (captured.MetaRecordInspector!.record as { id?: string } | null)?.id
     finishNavigation()
-    expect(await navigation).toMatchObject({ status: outcome === 'succeeds' ? 'applied' : 'failed' })
+    if (navigationRejection) await navigationRejection
+    else expect(await navigation).toMatchObject({ status: outcome === 'succeeds' ? 'applied' : 'failed' })
     await flushUi()
 
     expect({ earlyLookup, openedSavedRow: earlyInspector === record.id })
       .toEqual({ earlyLookup: 0, openedSavedRow: false })
-    if (outcome === 'succeeds') {
-      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
-      expect(host.getEmbedHostState().currentContext).toEqual(nextContext)
-    } else {
+    if (outcome === 'fails') {
       expect(workbenchMock.client.getRecord.mock.calls).toEqual([[record.id, { sheetId: 'sheet_wb', viewId: 'view_wb' }]])
       expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+    } else {
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+      if (outcome === 'succeeds') expect(host.getEmbedHostState().currentContext).toEqual(nextContext)
     }
+  })
+
+  it.each(['succeeds', 'fails'] as const)('waits for replay A after direct B fails when replay A %s', async (replayOutcome) => {
+    const record = { id: 'rec_wb_concurrent_navigation', version: 1, data: {} }
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record }) }))
+    const host = workbenchRef.value!
+    let finishReplay!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      finishReplay = () => {
+        if (replayOutcome === 'succeeds') {
+          workbenchMock.activeSheetId.value = nextContext.sheetId
+          workbenchMock.activeViewId.value = nextContext.viewId
+        }
+        resolve(replayOutcome === 'succeeds')
+      }
+    }))
+    expect(await host.requestExternalContextSync(nextContext)).toMatchObject({ status: 'deferred' })
+    let finishSourceRefresh!: () => void
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishSourceRefresh = resolve }))
+    workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
+    finishCreate()
+    await flushUi()
+    expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
+
+    const directContext = { baseId: 'base_wb', sheetId: 'direct-sheet', viewId: 'direct-view' }
+    let finishDirect!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      finishDirect = () => resolve(false)
+    }))
+    const direct = host.requestExternalContextSync(directContext)
+    finishSourceRefresh()
+    await flushUi()
+    finishDirect()
+    expect(await direct).toMatchObject({ status: 'failed' })
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+
+    finishReplay()
+    await flushUi(10)
+    if (replayOutcome === 'fails') {
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledWith(record.id, { sheetId: 'sheet_wb', viewId: 'view_wb' })
+      expect(captured.MetaRecordInspector!.record).toMatchObject(record)
+    } else {
+      expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+      expect(captured.MetaRecordInspector!.record).toBeNull()
+    }
+  })
+
+  it('keeps a newer row selection after navigation fails', async () => {
+    const record = { id: 'rec_wb_selection_changed', version: 1, data: {} }
+    let finishSourceRefresh!: () => void
+    gridMock.loadViewData.mockImplementationOnce(() => new Promise<void>(resolve => { finishSourceRefresh = resolve }))
+    workbenchMock.client.getRecord.mockResolvedValue({ record, rowActions: MANUAL_ACTIONS })
+    await submitPrefilledRow(Promise.resolve({ record }))
+    let finishNavigation!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      finishNavigation = () => resolve(false)
+    }))
+    const navigation = workbenchRef.value!.requestExternalContextSync(nextContext)
+    finishSourceRefresh()
+    await flushUi()
+    await (captured.MetaGridTable!.onSelectRecord as (id: string) => Promise<void>)('rec_wb_manual')
+    finishNavigation()
+    expect(await navigation).toMatchObject({ status: 'failed' })
+    await flushUi()
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_wb_manual' })
   })
 
   it('opens the saved row when no sheet switch follows', async () => {
