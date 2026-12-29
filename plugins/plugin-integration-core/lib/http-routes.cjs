@@ -5623,9 +5623,28 @@ function requireStockPreparationAudit() {
       action, projectNo, recordsApi, database: context.api.database,
       provisioning: getMultitableProvisioning(),
       targetProjectId: resolveIntegrationStagingProjectId(tenantId, undefined),
-      writeUnfinished: () => projectWriteUnfinished(action, tenantId, projectNo),
+      async pullState() {
+        if (!action.projectTarget) return await projectWriteUnfinished(action, tenantId, projectNo) === false ? 'ready' : 'unfinished'
+        const row = await stockPreparationProjectTargets.get({ tenantId, projectNo })
+        if (!row || row.sheetId !== action.target.sheetId) return 'unfinished'
+        if (row.lastPullOutcome !== 'failed') return 'ready'
+        return row.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED ? 'unfinished' : 'partial'
+      },
       readRows: readRows || (() => tableActionInternals.readExistingStockPreparationRows(recordsApi, action.target, projectNo,
         { pullBatchBand: pullBatchBandFor(tenantId, action.target) })),
+    }
+  }
+
+  function parentChangeBlock(consult) {
+    if (!consult.governed) return null
+    try {
+      assertNoUnfinishedExecution(consult)
+      assertNoRunbookOnlyHold(consult)
+      return null
+    } catch (error) {
+      if (error.code === 'STOCK_PREP_REFRESH_RECOVERY_PENDING') return 'recovery'
+      if (error.details?.reason === 'runbook_only_hold') return 'specialist'
+      throw error
     }
   }
 
@@ -13818,6 +13837,10 @@ function requireStockPreparationAudit() {
           recordsApi: getMultitableRecordsApi(),
           target: carryAction.target,
           decision: input.decision,
+          checkDirectCarry: carryAction.carryPolicy ? undefined : (source, destination) => {
+            const logical = record => ({ id: record.id, data: tableActionInternals.unmapRecordFields(record, carryAction.target.fieldIdMap) })
+            return parentChanges.checkDirectCarry(parentChangeDeps(carryAction, tenantId, projectNo), logical(source), logical(destination))
+          },
           // The SAME principal handle the scope was resolved under, so the row stamp, the audit actor
           // and the tenant wall all name one identity rather than three independently-derived ones.
           confirmedBy: scope.actorId,
@@ -13882,6 +13905,7 @@ function requireStockPreparationAudit() {
         }
       }
       if (move) {
+        if (result.completionError) throw result.completionError
         await audit.append({
           tenantId, action: 'exception_resolve', actor: scope.actorId, subjectId: move.moveId,
           mode: 'parent_change_' + move.answer,
@@ -17672,8 +17696,9 @@ function requireStockPreparationAudit() {
         })
         await recheckChangeDecisionAccess(req, ctx)
         const archived = ctx.action.projectTarget?.status === 'archived'
+        const blockedBy = parentChangeBlock(ctx.consult)
         const canAnswer = hasPermission(getUser(req), 'admin') && !archived && !unfinished
-        return sendOk(res, { canAnswer, items, archived, unfinished: Boolean(unfinished) })
+        return sendOk(res, { canAnswer: canAnswer && !blockedBy, items, archived, unfinished: Boolean(unfinished), blockedBy })
       }
       const page = await stockPreparationRefreshDecisions.listHolds(ctx, input,
         filtered ? () => recheckDeferredAccess(req, ctx) : () => recheckRefreshRead(req, ctx))

@@ -204,6 +204,7 @@ export interface StockPrepParentChanges {
   canAnswer: boolean
   archived?: boolean
   unfinished?: boolean
+  blockedBy?: 'recovery' | 'specialist' | null
   items: StockPrepParentChange[]
 }
 

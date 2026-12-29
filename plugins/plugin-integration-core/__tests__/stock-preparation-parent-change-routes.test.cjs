@@ -5,13 +5,16 @@ const test = require('node:test')
 const harness = require('./support/stock-preparation-project-sheet-harness.cjs')
 const kit = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const { __internals: { makeIdempotencyKey, makePath } } = require('../lib/stock-preparation-bom-expansion.cjs')
-const { OBJECT_ID, FIELD_IDS, reconcileConfirmationDecisions } = require('../lib/stock-preparation-confirmation-decisions.cjs')
+const { OBJECT_ID, FIELD_IDS, deriveDecisionCandidates, reconcileConfirmationDecisions } = require('../lib/stock-preparation-confirmation-decisions.cjs')
+const { readParentChanges } = require('../lib/stock-preparation-parent-change-confirm.cjs')
 const { PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED } = require('../lib/stock-preparation-project-target-store.cjs')
-const { sheetWriteScopeKey } = require('../lib/stock-preparation-project-write-lock.cjs')
+const { candidateHoldFixture } = require('./support/stock-preparation-refresh-store-kit.cjs')
+const { planCarry } = require('../lib/stock-preparation-carry-policy.cjs')
+const { sheetWriteScopeKey, assertWriteBindingMatchesGuard, writeBindingFromGeneration } = require('../lib/stock-preparation-project-write-lock.cjs')
 const { STOCK_PREP_ADMIN, STOCK_PREP_OPERATE, STOCK_PREP_PULL, STOCK_PREP_READ } = require('../lib/stock-preparation-workbench-access.cjs')
 
 const tenantId = 'synthetic-move'
-const projectNo = 'MOVE-01'
+const { PROJECT_NO: projectNo } = require('./support/stock-preparation-continuation-fixtures.cjs')
 const admin = { id: 'first', tenantId, roles: ['admin'] }
 const colleague = { id: 'second', tenantId, permissions: ['integration:admin'] }
 const puller = { id: 'puller', tenantId, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_PULL] }
@@ -82,7 +85,7 @@ function mount(t, carryPolicy) {
   const answer = (binding, answer, user = admin) =>
     harness.call(h.routes, 'POST', carry, { user, body: { parentChange: { projectNo, ...binding, answer } } })
   const [source, target] = fake.rows
-  return { ...h, ...fake, hooks, sheetId, ledgerId, field, data, ledger, read, page, answer, source, target }
+  return { ...h, ...fake, hooks, lock, sheetId, ledgerId, field, data, ledger, read, page, answer, source, target }
 }
 
 function ok(res) {
@@ -138,6 +141,8 @@ function withHistory(h) {
     return updated
   }
   h.context.api.database = { async query() { return history } }
+  h.history = history
+  h.capture = capture
   return (row, patch) => {
     Object.assign(row.data, h.data(patch))
     row.version++
@@ -459,3 +464,222 @@ for (const policy of [{}, { carryKey: 'idempotency_key' }, { carryKey: 'componen
     assert.deepEqual(h.writes(), [])
   })
 }
+
+function direct(h, bound = false) {
+  const decision = planCarry([{ ...position('A', false), notes: note }], position('B', true), { carryKey: 'component_source_id' })
+  const body = { decision }
+  if (bound) {
+    const hold = { decision: 'manual_confirm', idempotencyKey: decision.idempotencyKey,
+      conflictSummary: { type: 'carry_reattach_requires_confirm', proposed: true }, changedFields: [], carryProposal: decision }
+    const [candidate] = deriveDecisionCandidates({ projectNo, sourceRevision: 'preview', plan: { decisions: [hold] } }).carryCandidates
+    const data = Object.fromEntries(Object.entries({ ...candidate, status: 'pending' })
+      .map(([k, v]) => [h.provisioning.getFieldId(h.staging, OBJECT_ID, k), v]))
+    h.rows.push({ id: 'prior-hold', sheetId: h.ledgerId, data, version: 1 })
+    Object.assign(body, { decisionId: candidate.decisionId, inputFingerprint: candidate.inputFingerprint })
+  }
+  return harness.call(h.routes, 'POST', carry, { user: colleague, body })
+}
+
+test('a prior carry proposal cannot override a later decision to leave blank', async t => {
+  const h = mount(t)
+  ok(await h.answer(await choice(h), 'leave'))
+  const before = h.writes().length
+  const res = await direct(h, true)
+  assert.equal(res.statusCode, 409)
+  assert.equal(res.body.error.code, 'PARENT_CHANGE_CONFIRM_REQUIRED')
+  assert.equal(h.writes().length, before)
+  assert.equal(h.target.data[h.field('notes')], undefined)
+})
+
+for (const state of ['proposed', 'leave', 'copy', 'applying']) {
+  test('direct carry defers to Material Changes for a move that is ' + state, async t => {
+    const h = mount(t)
+    const change = withHistory(h)
+    const binding = await choice(h)
+    if (state === 'applying') {
+      await interruptCopy(h, binding)
+    } else if (state !== 'proposed') {
+      ok(await h.answer(binding, state))
+      change(h.target, { lastPlmRefreshDecision: 'update', lastPlmRefreshAt: '2026-12-30T00:00:00.000Z', notes: '' })
+      // A later trim can remove the activation evidence, but never the answer.
+      h.history.splice(h.history.findIndex(r => r.id === 'new' && r.version === 1), 1)
+    }
+    const before = h.writes().length
+    const res = await direct(h)
+    assert.equal(res.statusCode, 409, JSON.stringify(res.body))
+    assert.match(res.body.error.message, /物料变更确认/)
+    assert.equal(h.writes().length, before)
+    assert.ok(!h.target.data[h.field('notes')])
+  })
+}
+
+for (const policy of [undefined, {}, { carryKey: 'component_source_id' }]) {
+  test('direct carry remains available for ' + (policy ? JSON.stringify(policy) : 'a different pull'), async t => {
+    const h = mount(t, policy)
+    if (!policy) h.source.data[h.field('lastPlmRefreshAt')] = '2026-11-01T00:00:00.000Z'
+    assert.equal(ok(await direct(h)).persisted, true)
+    assert.equal(h.target.data[h.field('notes')], note)
+    assert.deepEqual(h.ledger(), [])
+  })
+}
+
+test('a terminal row failure may have left a second ADD without a record', async t => {
+  const h = mount(t)
+  const binding = await choice(h)
+  Object.assign(h.registryRows()[0], { last_pull_at: new Date(), last_pull_outcome: 'failed', last_pull_code: 'VALIDATION_ERROR' })
+  const [item] = (await h.page()).items
+  assert.equal(item.kind, 'check')
+  assert.equal(item.binding, undefined)
+  assert.equal((await h.answer(binding, 'copy')).statusCode, 409)
+  assert.deepEqual(h.writes(), [])
+})
+
+for (const evidence of ['failed retirement', 'pruned creation']) {
+  test(evidence + ' prevents a stale choice through both the page and POST', async t => {
+    const h = mount(t)
+    const change = withHistory(h)
+    const binding = await choice(h)
+    const third = {
+      id: 'another', sheetId: h.sheetId, version: 1,
+      data: h.data({ ...position('C', true), notes: 'other', ...(evidence === 'failed retirement'
+        ? { lastPlmRefreshAt: '2026-12-28T00:00:00.000Z' } : {}) }),
+    }
+    h.rows.push(third)
+    h.capture(third, ['active'])
+    if (evidence === 'failed retirement') {
+      Object.assign(h.registryRows()[0], { last_pull_at: new Date(), last_pull_outcome: 'failed', last_pull_code: 'ROW_LOCKED' })
+    } else {
+      for (let i = 0; i < 9; i++) change(third, { notes: 'edit ' + i })
+      change(third, { ...position('C', false), lastPlmRefreshAt: '2026-12-30T01:00:00.000Z' })
+      h.history.splice(h.history.findIndex(r => r.id === third.id && r.version === 1), 1)
+    }
+    const [item] = (await h.page()).items
+    assert.equal(item.kind, 'check')
+    assert.equal(item.binding, undefined)
+    for (const answer of ['copy', 'leave']) assert.equal((await h.answer(binding, answer)).statusCode, 409)
+    assert.deepEqual(h.writes(), [])
+  })
+}
+
+async function interruptCopy(h, binding) {
+  h.hooks.beforeWrite = (_method, input) => {
+    if (input.sheetId === h.sheetId) throw new Error('interrupted')
+  }
+  assert.ok((await h.answer(binding, 'copy')).statusCode >= 400)
+  delete h.hooks.beforeWrite
+}
+
+test('A → B copy still needs manual checking after B → C and never follows C', async t => {
+  const h = mount(t)
+  const change = withHistory(h)
+  const binding = await choice(h)
+  await interruptCopy(h, binding)
+  const at = recorded(h, 'copy', 'applying')
+  const later = '2026-12-30T00:00:00.000Z'
+  change(h.target, { ...position('B', false), procurementReply: '', lastPlmRefreshAt: later })
+  const next = { id: 'next', sheetId: h.sheetId, version: 1, data: h.data({ ...position('C', true), lastPlmRefreshAt: later }) }
+  h.rows.push(next)
+  h.capture(next, ['active'])
+  const { items } = await h.page()
+  assert.equal(items.length, 1)
+  assert.equal(items[0].kind, 'interrupted')
+  assert.equal(items[0].binding, undefined)
+  assert.deepEqual(items[0].oldParents, ['A-01'])
+  assert.deepEqual(items[0].newParents, ['B-01'])
+  assert.ok(items[0].fields.includes('notes'))
+  assert.equal(JSON.stringify(items).includes(note), false)
+  assert.equal((await h.answer(binding, 'copy')).statusCode, 409)
+  assert.equal(recorded(h, 'copy', 'applying'), at)
+  assert.equal(next.version, 1)
+  assert.equal(h.target.data[h.field('notes')], undefined)
+  const receipts = async (sheetId, project) => (await readParentChanges({
+    action: { target: { sheetId } }, projectNo: project, recordsApi: h.recordsApi,
+    targetProjectId: h.staging, provisioning: h.provisioning, readRows: async () => [], pullState: async () => 'ready',
+  })).items
+  assert.deepEqual(await receipts('other-sheet', projectNo), [])
+  assert.deepEqual(await receipts(h.sheetId, 'other-project'), [])
+  const [unmatched] = await receipts(h.sheetId, projectNo)
+  assert.equal(unmatched.kind, 'interrupted')
+  assert.equal(unmatched.binding, undefined)
+})
+
+test('copy completion failure still supersedes a large approval before retry', async t => {
+  const h = mount(t)
+  const scope = sheetWriteScopeKey(h.sheetId)
+  const approval = writeBindingFromGeneration(await h.lock.bumpGeneration(scope, { reason: 'large_approval', tenantId }))
+  const binding = await choice(h)
+  h.hooks.beforeWrite = (method, input) => {
+    if (method === 'patchRecord' && input.sheetId === h.ledgerId) throw new Error('ledger fault')
+  }
+  const failed = await h.answer(binding, 'copy')
+  assert.ok(failed.statusCode >= 400 || failed.body.data.completed === false)
+  assert.equal(h.target.data[h.field('notes')], note)
+  recorded(h, 'copy', 'applying')
+  await h.lock.withProjectWriteLease(scope, { purpose: 'large_apply_chunk', runId: 'chunk', tenantId }, guard => {
+    assert.throws(() => assertWriteBindingMatchesGuard(approval, guard), { code: 'STOCK_PREP_PROJECT_PLAN_SUPERSEDED' })
+  })
+  delete h.hooks.beforeWrite
+  ok(await h.answer(binding, 'copy'))
+  assert.equal((await h.lock.readGeneration(scope)).generation, approval.writeGeneration + 1)
+  assert.equal(h.target.version, 2)
+})
+
+test('retry copies only the original fields when a reply and machine date become empty', async t => {
+  const h = mount(t)
+  Object.assign(h.target.data, h.data({ issueConfirmDate: '2026-12-19', leadTimeDays: 5 }))
+  const change = withHistory(h)
+  const binding = await choice(h)
+  await interruptCopy(h, binding)
+  change(h.target, { procurementReply: '', issueConfirmDate: '' })
+  const [retry] = (await h.page()).items
+  assert.equal(retry.kind, 'retry')
+  assert.deepEqual(retry.fields, ['notes'])
+  assert.equal((await h.answer(binding, 'copy')).statusCode, 409)
+  ok(await h.answer(retry.binding, 'copy'))
+  recorded(h, 'copy')
+  assert.deepEqual(h.writes().at(-2)[1].changes, h.data({ notes: note }))
+  assert.equal(h.target.data[h.field('issueConfirmDate')], '')
+  assert.equal(h.target.data[h.field('procurementReply')], '')
+})
+
+for (const block of ['recovery', 'specialist']) {
+  test('the page and either answer agree when the project needs ' + block, async t => {
+    const h = mount(t)
+    const binding = await choice(h)
+    const scope = { tenantId, projectNo, sheetId: h.sheetId }
+    if (block === 'recovery') await h.refresh.seedExecution(scope, { status: 'failed' })
+    else {
+      const candidate = await candidateHoldFixture()
+      await h.refresh.seedEscalatedContinuation(scope, candidate.hold, { sourceIdentity: candidate.sourceIdentity })
+    }
+    for (const answer of ['copy', 'leave']) {
+      const res = await h.answer(binding, answer)
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, block === 'recovery' ? 'STOCK_PREP_REFRESH_RECOVERY_PENDING' : 'STOCK_PREP_PULL_SUSPENDED')
+    }
+    const page = await h.page()
+    assert.equal(page.items.length, 1)
+    assert.equal(page.canAnswer, false)
+    assert.equal(page.blockedBy, block)
+    assert.deepEqual(h.writes(), [])
+  })
+}
+
+test('the 25,000th parent answer can be found and finished without paging through closed history', async t => {
+  const h = mount(t)
+  const key = field => h.provisioning.getFieldId(h.staging, OBJECT_ID, field)
+  const history = { [key('projectNo')]: projectNo, [key('conflictType')]: 'parent_change',
+    [key('status')]: 'confirmed', [key('resolvedAuxValue')]: 'done' }
+  for (let i = 0; i < 24999; i++) {
+    const id = 'prior-' + i
+    h.rows.push({ id, sheetId: h.ledgerId, version: 2, data: { ...history, [key('decisionId')]: id } })
+  }
+  const binding = await choice(h)
+  await interruptCopy(h, binding)
+  const [item] = (await h.page()).items
+  assert.equal(item.kind, 'retry')
+  ok(await h.answer(item.binding, 'copy'))
+  assert.deepEqual((await h.page()).items, [])
+  assert.ok(h.calls.filter(([op, q]) => op === 'queryRecords' && q.sheetId === h.ledgerId)
+    .every(([, q]) => q.filters[key('decisionId')] || q.filters[key('resolvedAuxValue')] === 'applying'))
+})

@@ -1995,6 +1995,64 @@ async function testO1bAnonymousRowsCanNeverDowngradeAHold() {
   }
 }
 
+async function testParentReceiptsStayOutOfDataConflictsAndCounts() {
+  const projectNo = 'P-001'
+  const defaults = { projectNo, status: STATUSES.CONFIRMED, conflictType: 'parent_change' }
+  const env = ledgerEnv({ rows: [
+    seedLedgerRow({ ...defaults, decisionId: 'copy', resolutionAction: 'copy', resolvedAuxValue: 'applying' }, 'a'),
+    seedLedgerRow({ ...defaults, decisionId: 'leave', resolutionAction: 'leave', resolvedAuxValue: 'done' }, 'b'),
+    seedLedgerRow({ ...defaults, conflictType: FIRST_CUT_CONFLICT_TYPE, decisionId: 'dup', resolutionAction: 'manual_hold' }, 'c'),
+    seedLedgerRow({ projectNo, decisionId: 'missing', status: STATUSES.PENDING, conflictType: 'missing_component' }, 'd'),
+    seedLedgerRow({ ...defaults, conflictType: 'carry_reattach_requires_confirm', decisionId: 'carry', resolutionAction: 'carry_via_confirm' }, 'e'),
+  ] })
+  for (const status of [undefined, STATUSES.CONFIRMED]) {
+    const queue = await listConfirmationDecisions(scopedCall(env, { projectNo, status }))
+    assert.deepEqual(queue.rows.map(row => row.decisionId).sort(), status ? ['carry', 'dup'] : ['carry', 'dup', 'missing'])
+    assert.equal(queue.rowCount, status ? 2 : 3)
+    assert.deepEqual(queue.byStatus, status ? { confirmed: 2 } : { confirmed: 2, pending: 1 })
+    assert.deepEqual(queue.byResolutionAction, { carry_via_confirm: 1, manual_hold: 1 })
+    assert.equal(queue.parkedCount, 1)
+  }
+}
+
+async function testParentHistoryDoesNotConsumeLedgerPageBudget() {
+  const projectNo = 'P-001'
+  const input = { projectNo, plan: planOf([duplicateHold('KEY-A')]), sourceRevision: 'rev-1' }
+  const { candidates: [candidate] } = deriveDecisionCandidates(input)
+  const history = seedLedgerRow({
+    projectNo, conflictType: 'parent_change', status: STATUSES.CONFIRMED,
+    resolutionAction: 'copy', resolvedAuxValue: 'done',
+  }, 'history')
+  for (const supportsFilterValueLists of [false, true]) {
+    const env = ledgerEnv({ rows: [
+      seedLedgerRow({ ...candidate, status: STATUSES.CONFIRMED, resolutionAction: 'keep_multiple_rows' }, 'dup'),
+      seedLedgerRow({ projectNo, status: STATUSES.PENDING, conflictType: 'missing_component', decisionId: 'missing' }, 'orphan'),
+    ] })
+    env.records.supportsFilterValueLists = supportsFilterValueLists
+    // Model 25,000 receipts preceding the two legacy decisions. The host applies
+    // physical field filters before LIMIT/OFFSET, including its optional = ANY.
+    env.records.queryRecords = async ({ sheetId, filters, limit, offset }) => {
+      const matches = row => Object.entries(filters).every(([field, value]) => {
+        if (!Array.isArray(value)) return row.data[field] === value
+        assert.ok(supportsFilterValueLists)
+        return value.includes(row.data[field])
+      })
+      if (matches(history) && offset < 25000) {
+        return Array.from({ length: limit }, (_, i) => ({ ...history, id: 'history-' + (offset + i) }))
+      }
+      return env.records.rows(sheetId).filter(matches).slice(offset, offset + limit)
+    }
+    const call = scopedCall(env, input)
+    const policy = await loadConfirmedDuplicatePolicyReview(call)
+    assert.deepEqual(policy.policies.map(entry => entry.policy), ['keep_multiple_rows'])
+    const replay = await reconcileConfirmationDecisions(call)
+    assert.equal(replay.counts.existing, 1)
+    assert.equal(replay.counts.orphanSuperseded, 1)
+    const queue = await listConfirmationDecisions(call)
+    assert.deepEqual(queue.byStatus, { confirmed: 1, superseded: 1 })
+  }
+}
+
 async function main() {
   const tests = [
     testLedgerHoldsNoCanonicalWriteCapability,
@@ -2024,6 +2082,8 @@ async function main() {
     testO1bOccurrenceCountChangeSupersedesTheLocusRow,
     testO1bIdentityNamespaceIsFencedBothWays,
     testO1bAnonymousRowsCanNeverDowngradeAHold,
+    testParentReceiptsStayOutOfDataConflictsAndCounts,
+    testParentHistoryDoesNotConsumeLedgerPageBudget,
   ]
   for (const test of tests) {
     await test()

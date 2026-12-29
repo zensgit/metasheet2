@@ -38,6 +38,11 @@ function retired(row) {
     && parse(row.lastPlmConflictSummary)?.type === 'missing_from_plm' && stamp(row)
 }
 
+function moveIdFor(target, projectNo, sourceId, targetId, sourceRow) {
+  const event = retired(sourceRow)
+  return event ? stableHash('parent-change', [target.sheetId, projectNo, sourceId, targetId, event]) : null
+}
+
 function label(row) {
   if (row.parentSourceId == null) return ''
   return [row.parentComponentCode, row.parentComponentName].filter(value => !isBlank(value)).join(' ')
@@ -75,6 +80,7 @@ async function readRevisions(database, target, projectNo, rows) {
 // initial CREATE. Earlier moves and subsequent restamps cannot become that edge.
 function positionHistory(row, revisions, occurrences) {
   const ref = row[REF]
+  const stayedActive = new Set()
   let latest = null
   let state = row.active
   for (let i = 0; i < revisions.length; i++) {
@@ -91,6 +97,9 @@ function positionHistory(row, revisions, occurrences) {
       const event = stamp(rev)
       if (!latest) latest = event
       group(occurrences, event, row)
+    } else if (state === true && rev.source === 'plugin' && rev.lastPlmRefreshDecision === 'update') {
+      const event = stamp(rev)
+      if (event) stayedActive.add(event)
     }
     state = prev?.active
   }
@@ -100,7 +109,7 @@ function positionHistory(row, revisions, occurrences) {
     if ((row.active && ref.version === 1 && row.lastPlmRefreshDecision === 'add')
       || (!row.active && ref.version > 1 && retired(row))) latest = stamp(row)
   }
-  return latest
+  return { latest, stayedActive }
 }
 
 function transferFields(sources, targets) {
@@ -114,7 +123,7 @@ function transferFields(sources, targets) {
 }
 
 function describe(kind, sources, targets, fields) {
-  const part = targets[0]
+  const part = targets[0] || sources[0] || {}
   const filled = HUMAN_PRESERVED_FIELD_IDS.filter(field => sources.some(row => !isBlank(row[field])))
   return {
     kind, partNumber: String(part.componentCode ?? ''), partName: String(part.componentName ?? ''),
@@ -138,22 +147,23 @@ async function deriveParentChanges({ rows, projectNo, target, database }) {
     const old = new Map()
     const current = new Map()
     const occurrences = new Map()
+    const evidence = new Map()
     let uncertain = false
     const keys = new Set()
     const ids = new Set()
     for (const row of positions) {
       const historyRows = history.get(row[REF]?.id) || []
-      const event = row[REF] && positionHistory(row, historyRows, occurrences)
+      const facts = row[REF] && positionHistory(row, historyRows, occurrences)
+      evidence.set(row, facts)
+      const event = facts?.latest
       if (!validPosition(row) || keys.has(row.idempotencyKey) || ids.has(row[REF]?.id)) uncertain = true
       keys.add(row.idempotencyKey)
       ids.add(row[REF]?.id)
       if (retired(row)) {
         group(old, stamp(row), row)
-        if (event !== stamp(row)) uncertain = true
       } else if (row.active === true) {
         if (event) group(current, event, row)
         else {
-          uncertain = true
           // Incomplete history can support a check, never a proposal. A plain
           // quantity/name update gives no indication of a move.
           const changed = parse(row.lastPlmConflictSummary)?.changedFields
@@ -170,7 +180,14 @@ async function deriveParentChanges({ rows, projectNo, target, database }) {
       const multiple = sources.length > 1 || targets.length > 1 || (occurrences.get(event)?.length || 0) > 2
       const source = sources[0]
       const destination = targets[0]
-      const kind = multiple ? 'manual' : uncertain ? 'check' : 'choice'
+      // A skipped position looks like a failed retirement or revival. A later
+      // transition, especially after revision pruning, says nothing about this
+      // pull. Require positive evidence for every other committed position:
+      // an UPDATE in this pull with active snapshots on both sides.
+      const proven = !uncertain && positions.every(row => row === source || row === destination
+        ? evidence.get(row)?.latest === event
+        : evidence.get(row)?.stayedActive.has(event))
+      const kind = multiple ? 'manual' : proven ? 'choice' : 'check'
       const item = describe(kind, sources, targets, fields)
       if (multiple || !source[REF] || !destination[REF]) {
         if (fields.length) pairs.push({ item })
@@ -178,7 +195,7 @@ async function deriveParentChanges({ rows, projectNo, target, database }) {
       }
       const { id: sourceId, version: sourceVersion } = source[REF]
       const { id: targetId, version: targetVersion } = destination[REF]
-      const moveId = stableHash('parent-change', [target.sheetId, projectNo, sourceId, targetId, event])
+      const moveId = moveIdFor(target, projectNo, sourceId, targetId, source)
       const binding = { moveId, sourceId, sourceVersion, targetId, targetVersion }
       // Keep full targets internally until a possible interrupted copy has
       // been checked. Only the private projection goes back to the page.
@@ -188,4 +205,4 @@ async function deriveParentChanges({ rows, projectNo, target, database }) {
   return pairs
 }
 
-module.exports = { deriveParentChanges }
+module.exports = { deriveParentChanges, moveIdFor, describe }

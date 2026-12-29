@@ -605,12 +605,40 @@ async function queryAll(scoped, filters) {
     rows.push(...batch)
     if (batch.length < READ_PAGE_LIMIT) return rows
   }
-  throw new StockPreparationConfirmationDecisionError(
+  throw listLimitExceeded()
+}
+
+function listLimitExceeded() {
+  return new StockPreparationConfirmationDecisionError(
     413,
     'CONFIRMATION_DECISION_LIST_LIMIT_EXCEEDED',
     'confirmation decision row limit was exceeded',
     { maxRows: READ_PAGE_LIMIT * READ_MAX_PAGES },
   )
+}
+
+// The host accepts equality lists only when advertised. Bound each request
+// independently so even a large set of relevant move ids can be read in full.
+async function queryByValues(scoped, filters, key, values) {
+  const keys = [...new Set(values)]
+  const size = scoped.supportsFilterValueLists === true ? READ_PAGE_LIMIT : 1
+  const rows = []
+  for (let i = 0; i < keys.length; i += size) {
+    const value = size === 1 ? keys[i] : keys.slice(i, i + size)
+    rows.push(...await queryAll(scoped, { ...filters, [key]: value }))
+  }
+  return rows
+}
+
+// A record can be present in both queries, e.g. a pending row confirmed
+// between reads. Preserve the newer version and the original aggregate bound.
+function mergeDecisionReads(first, second) {
+  const byId = new Map(first.map(row => [row.id, row]))
+  for (const row of second) {
+    if (!byId.has(row.id) || byId.get(row.id).version < row.version) byId.set(row.id, row)
+  }
+  if (byId.size >= READ_PAGE_LIMIT * READ_MAX_PAGES) throw listLimitExceeded()
+  return [...byId.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 }
 
 // THE NAMESPACE WALL between the two addressing schemes a ledger row can be
@@ -985,7 +1013,12 @@ async function reconcileConfirmationDecisions({ recordsApi, provisioning, target
   }
   try {
     const scoped = await resolveScopedLedger(recordsApi, provisioning, targetProjectId, ['queryRecords', 'createRecord', 'patchRecord'])
-    const existing = await queryAll(scoped, { projectNo: requiredString(projectNo, 'projectNo') })
+    const filters = { projectNo: requiredString(projectNo, 'projectNo') }
+    // Only pending orphans and the current keys' history can be changed.
+    const existing = mergeDecisionReads(
+      await queryAll(scoped, { ...filters, status: STATUSES.PENDING }),
+      await queryByValues(scoped, filters, 'stableDecisionKey', candidates.map(candidate => candidate.stableDecisionKey)),
+    )
     const byDecisionId = new Map(existing.map((record) => [optionalString(readCell(record, 'decisionId')), record]).filter(([key]) => key))
     const byStableKey = new Map()
     for (const record of existing) {
@@ -1208,7 +1241,16 @@ async function listConfirmationDecisions({ recordsApi, provisioning, targetProje
     }
     filters.status = normalizedStatus
   }
-  const rows = await queryAll(scoped, filters)
+  // Anonymous conflict types are open-ended but cannot be confirmed. Only
+  // duplicate and carry decisions have confirmed rows in Data Conflicts.
+  // Material Changes receipts are always confirmed, even while applying.
+  const unconfirmed = normalizedStatus === STATUSES.CONFIRMED ? [] : await queryByValues(
+    scoped, filters, 'status', normalizedStatus ? [normalizedStatus] : [STATUSES.PENDING, STATUSES.SUPERSEDED],
+  )
+  const confirmed = normalizedStatus && normalizedStatus !== STATUSES.CONFIRMED ? [] : await queryByValues(
+    scoped, { ...filters, status: STATUSES.CONFIRMED }, 'conflictType', [FIRST_CUT_CONFLICT_TYPE, ...CARRY_CONFLICT_TYPES],
+  )
+  const rows = mergeDecisionReads(unconfirmed, confirmed)
   const counts = {}
   const actionCounts = {}
   let parked = 0
@@ -1689,7 +1731,9 @@ async function loadConfirmedDuplicatePolicyReview({ recordsApi, provisioning, ta
   const { candidates } = deriveDecisionCandidates({ projectNo, plan, sourceRevision })
   if (!candidates.length) return { scope: 'table_scope', policies: [] }
   const scoped = await resolveScopedLedger(recordsApi, provisioning, targetProjectId, ['queryRecords'])
-  const rows = await queryAll(scoped, { projectNo: requiredString(projectNo, 'projectNo'), status: STATUSES.CONFIRMED })
+  const rows = await queryAll(scoped, {
+    projectNo: requiredString(projectNo, 'projectNo'), status: STATUSES.CONFIRMED, conflictType: FIRST_CUT_CONFLICT_TYPE,
+  })
   const byDecisionId = new Map(rows.map((row) => [optionalString(readCell(row, 'decisionId')), row]).filter(([key]) => key))
   const policies = []
   for (const candidate of candidates) {
@@ -1745,6 +1789,7 @@ module.exports = {
     recordData,
     readCell,
     queryAll,
+    queryByValues,
     resolveScopedLedger,
     requireReconcileLease,
   },

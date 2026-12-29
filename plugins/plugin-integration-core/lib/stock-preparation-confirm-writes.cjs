@@ -1140,6 +1140,8 @@ async function applyCarryViaConfirm(input = {}) {
     }
   }
 
+  if (input.checkDirectCarry) await input.checkDirectCarry(sourceRecord, targetRecord)
+
   // Steps 5+6 — classify per carried field. Field NAMES only in every refusal.
   const changes = {}
   const carriedFields = []
@@ -1183,6 +1185,7 @@ async function applyCarryViaConfirm(input = {}) {
   const machineAlreadySetFields = []
   const machineKeptExistingFields = []
   for (const field of MACHINE_WRITEBACK_FIELD_IDS) {
+    if (input.parentChange && !input.parentChange.fields.includes(field)) continue
     const sourceValue = sourceData[field]
     if (sourceValue === undefined || sourceValue === null || sourceValue === '') continue // nothing to follow
     const targetValue = targetData[field]

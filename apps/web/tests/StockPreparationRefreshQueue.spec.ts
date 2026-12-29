@@ -778,6 +778,42 @@ describe('parent changes on Material Changes', () => {
     expect(state.requests.filter(r => r.method === 'POST')).toHaveLength(1)
   })
 
+  it.each([
+    ['recovery', 'STOCK_PREP_REFRESH_RECOVERY_PENDING', '先恢复'],
+    ['specialist', 'STOCK_PREP_PULL_SUSPENDED', '专人处理'],
+  ] as const)('explains %s on a refused answer and on rereading', async (blockedBy, code, explanation) => {
+    const state = serverState({
+      parentChanges: () => page([move]),
+      parentAnswer: () => json(409, { ok: false, error: {
+        code, details: blockedBy === 'specialist' ? { reason: 'runbook_only_hold' } : { state: 'failed_pending_recovery' },
+      } }),
+    })
+    const root = await mountView(state)
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    state.parentChanges = () => pending
+    await click(control(root, copy))
+    expect(section(root).textContent).toContain(explanation)
+    expect(section(root).textContent).not.toContain('行内容或确认状态已变更')
+    finish(json(200, { ok: true, data: { canAnswer: false, blockedBy, items: [move] } }))
+    await flush()
+    expect(section(root).textContent).toContain(explanation)
+    expect(section(root).textContent).toContain(move.partNumber)
+    expect(section(root).querySelector('button')).toBeNull()
+  })
+
+  it('shows the specialist explanation on first load for a choice and an interrupted copy', async () => {
+    h.locale = 'en-US'
+    const root = await mountView(serverState({
+      parentChanges: () => json(200, { ok: true, data: {
+        canAnswer: false, blockedBy: 'specialist', items: [move, { ...move, kind: 'retry', binding: { ...binding, moveId: 'retry' } }],
+      } }),
+    }))
+    expect(section(root).textContent).toContain('A specialist must repair')
+    expect(section(root).textContent).toContain('Confirmation is still pending')
+    expect(section(root).querySelector('button')).toBeNull()
+  })
+
   it('discards a late private read after the project changes', async () => {
     let finish!: (response: Response) => void
     const pending = new Promise<Response>(resolve => { finish = resolve })
@@ -785,13 +821,20 @@ describe('parent changes on Material Changes', () => {
     h.apiFetch.mockImplementation(refreshRouter(state))
     const project = reactive({ projectNo: PROJECT })
     const root = await mountReactiveQueue(project)
-    state.parentChanges = () => page([])
+    const parentReads = () => state.requests.filter(r => r.url.includes('parentChanges=true'))
+    expect(parentReads()).toHaveLength(1)
+    expect(parentReads()[0].url).toContain('/projects/' + PROJECT + '/')
+    const second = { ...move, partNumber: 'SECOND-PART', binding: { ...binding, moveId: 'second-move' } }
+    state.parentChanges = () => page([second])
     project.projectNo = 'SYN-PROJECT-B'
     await flush()
+    expect(parentReads()).toHaveLength(2)
+    expect(parentReads()[1].url).toContain('/projects/SYN-PROJECT-B/')
+    expect(section(root).textContent).toContain(second.partNumber)
     finish(page([move]))
     await flush()
     expect(root.textContent).not.toContain(move.partNumber)
-    expect(section(root)).toBeNull()
+    expect(section(root).textContent).toContain(second.partNumber)
   })
 })
 

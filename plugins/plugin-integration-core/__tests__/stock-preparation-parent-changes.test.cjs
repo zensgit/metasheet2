@@ -3,10 +3,11 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
-const { createRecordsApi } = require('./support/stock-preparation-project-write-lock-kit.cjs')
+const { createRecordsApi, createInMemoryProjectWriteLock } = require('./support/stock-preparation-project-write-lock-kit.cjs')
+const { sheetWriteScopeKey } = require('../lib/stock-preparation-project-write-lock.cjs')
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE: template } = require('../lib/stock-preparation-templates.cjs')
 const { applyStockPreparationPlan } = require('../lib/stock-preparation-apply-writer.cjs')
-const { __internals: { readExistingStockPreparationRows } } = require('../lib/stock-preparation-table-actions.cjs')
+const { __internals: { readExistingStockPreparationRows, expectedRecordsOf } } = require('../lib/stock-preparation-table-actions.cjs')
 const { deriveParentChanges } = require('../lib/stock-preparation-parent-changes.cjs')
 const { EXISTING_ROW_RECORD_REF: REF } = require('../lib/stock-preparation-conflict-planner.cjs')
 
@@ -29,8 +30,8 @@ async function expand(parents, usage = 1, extra = false) {
 
 // Use the real expansion, planner, writer and project-scoped reader. The fake
 // records host mirrors the projection of the transactional revision history.
-function sheet() {
-  const { recordsApi } = createRecordsApi({ hostFence: false })
+function sheet(beforeWrite) {
+  const { recordsApi } = createRecordsApi({ hostFence: false, beforeWrite })
   const history = []
   const rows = () => readExistingStockPreparationRows(recordsApi, target, projectNo)
   const database = {
@@ -80,16 +81,17 @@ function sheet() {
     assert.notEqual(planned.suspended, true)
     return planned
   }
-  async function apply(plan) {
+  async function apply(plan, failed = 0) {
     const result = await applyStockPreparationPlan({ plan, permission: 'write', target, recordsApi })
-    assert.equal(result.counts.failed, 0, JSON.stringify(result.errors))
+    assert.equal(result.counts.failed, failed, JSON.stringify(result.errors))
+    return result
   }
   const pull = async (...args) => apply(await plan(...args))
   return { history, read, part, rows, edit, plan, apply, pull }
 }
 
 for (const pilot of [false, true]) {
-  test((pilot ? 'pilot child' : 'ordinary or scheduled apply') + ' moves only after commit and leaves unrelated work ready', async () => {
+  test((pilot ? 'pilot child' : 'ordinary apply') + ' moves only after commit and leaves unrelated work ready', async () => {
     const s = sheet()
     await s.pull(['A'])
     await s.edit('A', { notes: 'schedule', procurementReply: 'sent', leadTimeDays: 0, warehouseDone: false })
@@ -164,6 +166,17 @@ test('an unchanged second position is neither a move nor a second destination, e
   const [pair] = await s.read()
   assert.equal(pair.item.kind, 'choice')
   assert.deepEqual(pair.item.newParents, ['Drawing-B Name-B'])
+  await s.pull(['B', 'C'], { usage: 4 })
+  assert.equal((await s.read())[0].item.kind, 'choice')
+  const c = (await s.part('C'))[REF]
+  const revisions = s.history.filter(r => r.id === c.id)
+  assert.equal(revisions.length, 4)
+  s.history.splice(s.history.indexOf(revisions[3]), 1)
+  // Versions 2 and 3 still prove C stayed live when A moved. Losing v2
+  // removes that proof even though the latest update is still present.
+  assert.equal((await s.read())[0].item.kind, 'choice')
+  s.history.splice(s.history.indexOf(revisions[2]), 1)
+  assert.equal((await s.read())[0].item.kind, 'check')
   const removed = sheet()
   await removed.pull(['A', 'C'])
   await removed.edit('A', { notes: 'old' })
@@ -171,6 +184,44 @@ test('an unchanged second position is neither a move nor a second destination, e
   assert.deepEqual(await removed.read(), [])
   await removed.pull(['C', 'D'])
   assert.deepEqual(await removed.read(), [])
+})
+
+for (const failed of ['retirement', 'revival']) {
+  test('a failed ' + failed + ' cannot make a pair unique, even after later successful pulls', async () => {
+    let locked
+    const s = sheet((method, input) => {
+      if (method === 'patchRecord' && input.recordId === locked) throw new Error('row locked')
+    })
+    await s.pull(['A', 'D'])
+    await s.edit('A', { notes: 'first' })
+    await s.edit('D', { notes: 'second' })
+    if (failed === 'revival') await s.pull(['A'])
+    locked = (await s.part('D'))[REF].id
+    const result = await s.apply(await s.plan(failed === 'revival' ? ['B', 'D'] : ['B']), 1)
+    assert.equal(result.status, 'partial')
+    assert.equal((await s.part('D')).active, failed === 'retirement')
+    assert.equal((await s.read())[0].item.kind, 'check')
+    locked = undefined
+    await s.pull(['B', 'D'], { usage: 2 })
+    assert.equal((await s.read())[0].item.kind, 'check')
+    await s.pull(['B'])
+    assert.equal((await s.read())[0].item.kind, 'check')
+  })
+}
+
+test('retaining only ten revisions cannot erase a second destination from the original move', async () => {
+  const s = sheet()
+  await s.pull(['A'])
+  await s.edit('A', { notes: 'old' })
+  await s.pull(['B', 'C'])
+  for (let i = 0; i < 9; ++i) await s.edit('C', { notes: 'edit ' + i })
+  await s.pull(['B'])
+  assert.equal((await s.read())[0].item.kind, 'manual')
+  const ref = (await s.part('C'))[REF]
+  const retained = s.history.filter(r => r.id === ref.id)
+  assert.equal(retained.length, 11)
+  s.history.splice(s.history.indexOf(retained[10]), 1)
+  assert.equal((await s.read())[0].item.kind, 'check')
 })
 
 for (const [before, after] of [[['A'], ['B', 'C']], [['A', 'D'], ['B']], [['A', 'D'], ['B', 'C']]]) {
@@ -229,10 +280,34 @@ test('a nested path retaining its immediate parent is excluded and the five inhe
   const exp = await F.expand(F.secondPullSource())
   const prep = { materialType: 'steel', blankType: 'plate', stockPreparationStatus: 'ready', demandDate: '2026-12-31', leadTimeDays: 0 }
   for (const row of prior) Object.assign(row, { ...prep, notes: 'old' })
-  const planned = F.plan(exp, prior, { preserveReparentedPrepFields: true, plannedAt: '2026-12-29T06:00:00.000Z' })
-  assert.ok(planned.decisions.some(d => d.prepFieldsFromKey))
-  const rows = F.applyToSheet(planned, prior)
-  for (const row of rows.filter(r => r.active)) Object.assign(row, prep)
+  const { lock, db } = createInMemoryProjectWriteLock()
+  const { sheetId } = target
+  const { recordsApi } = createRecordsApi({
+    lockDb: db,
+    existing: prior.map(row => ({
+      ...row[REF], sheetId, data: Object.fromEntries(Object.entries(row).map(([k, v]) => [target.fieldIdMap[k], v])),
+    })),
+  })
+  const replaced = new Set()
+  recordsApi.replaceStockPreparationRecord = async ({ predecessorId, predecessorChanges, expectedVersion, data, writeFence }) => {
+    replaced.add(predecessorId)
+    await recordsApi.patchRecord({ sheetId, recordId: predecessorId, expectedVersion, changes: predecessorChanges, writeFence })
+    return recordsApi.createRecord({ sheetId, data, writeFence })
+  }
+  const read = () => readExistingStockPreparationRows(recordsApi, target, projectNo)
+  const existingRows = await read()
+  const plan = F.plan(exp, existingRows, { preserveReparentedPrepFields: true, plannedAt: '2026-12-29T06:00:00.000Z' })
+  const result = await lock.withProjectWriteLease(sheetWriteScopeKey(sheetId), { purpose: 'small_apply' }, writeFence =>
+    applyStockPreparationPlan({ plan, permission: 'write', target, recordsApi, writeFence, expectedRecords: expectedRecordsOf({ plan, existingRows }) }))
+  assert.equal(result.status, 'succeeded', JSON.stringify(result.errors))
+  assert.deepEqual(replaced, new Set(existingRows.map(row => row[REF].id)))
+  const rows = await read()
+  for (const old of prior) {
+    const successor = rows.find(r => r.active && r.componentSourceId === old.componentSourceId)
+    assert.ok(successor && successor.idempotencyKey !== old.idempotencyKey)
+    for (const [key, value] of Object.entries(prep)) assert.equal(successor[key], value, key)
+    assert.equal(successor.notes, undefined)
+  }
   const pairs = await deriveParentChanges({ rows, target, projectNo })
   assert.equal(pairs.length, 1)
   assert.equal(pairs[0].source.componentSourceId, 'S-001')

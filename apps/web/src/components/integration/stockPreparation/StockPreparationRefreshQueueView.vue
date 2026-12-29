@@ -145,6 +145,7 @@
         <p v-else-if="parentRead === 'failed'" role="alert">{{ bi('父件变更读取失败，请重新读取。', 'Could not check parent changes. Read again.') }}</p>
         <p v-if="parentPage?.unfinished">{{ bi('拉取尚未完成或进度无法核实，请在写入完成后重新读取。', 'The pull is unfinished or its progress could not be verified. Read again after it finishes.') }}</p>
         <p v-else-if="parentPage?.archived">{{ bi('项目已归档，只能查看。', 'This project is archived. You can only view these changes.') }}</p>
+        <p v-else-if="parentBlock" role="status">{{ bi(parentBlock.zh, parentBlock.en) }}</p>
         <p v-else-if="parentItems.some(item => item.kind === 'choice') && parentPage?.canAnswer !== true">
           {{ bi('请管理员决定是否沿用旧行内容。', 'An administrator must decide whether to copy the old entries.') }}
         </p>
@@ -154,9 +155,10 @@
             <p>{{ parentPositions(item) }}</p>
             <p v-if="item.fields.length">{{ bi(`旧行已填写${parentFields(item)}。`, `The old row has entries in ${parentFields(item)}.`) }}</p>
             <p v-if="item.kind === 'manual'">{{ bi('有多个可能的位置，请核对后手动填写。', 'Several positions could match. Check them and enter the information by hand.') }}</p>
-            <p v-else-if="item.kind === 'check'">{{ bi('无法确认两个位置是否在同一次拉取中发生变更，请手动核对。', 'We could not verify that both positions changed in the same pull. Please check them by hand.') }}</p>
+            <p v-else-if="item.kind === 'check'">{{ bi('无法确认同一次拉取中新旧位置是否一一对应，请手动核对。', 'We could not verify a one-to-one move in this pull. Check the positions by hand.') }}</p>
             <p v-else-if="item.kind === 'unavailable'">{{ bi('确认账本尚未就绪，请联系管理员。', 'The confirmation ledger is unavailable. Contact an administrator.') }}</p>
-            <p v-else-if="item.kind === 'interrupted'">{{ bi('已记录沿用，但无法核实复制结果。请手动核对新行。', 'The decision to copy was recorded. The result is uncertain. Check the new row by hand.') }}</p>
+            <p v-else-if="item.kind === 'interrupted'">{{ bi('已记录沿用，但无法核实复制结果。请手动核对当时的目标行。', 'The decision to copy was recorded. Check the original destination by hand to see whether the copy finished.') }}</p>
+            <p v-else-if="item.kind === 'retry' && parentBlock">{{ bi('已记录沿用，仍需完成确认。', 'The decision to copy was recorded. Confirmation is still pending.') }}</p>
             <p v-else-if="item.kind === 'retry'">{{ canAnswerParent(item)
               ? bi('已记录沿用，请重试以完成确认。', 'The decision to copy was recorded. Retry to finish confirmation.')
               : bi('已记录沿用，待管理员核对结果。', 'The decision to copy was recorded. An administrator must check the result.') }}</p>
@@ -552,7 +554,7 @@
 // 「物料变更确认」 (备料分批拉取第一期 step 4 PR-7). VALUES: hold payloads, evidence and relationship details live in this
 // component's refs ONLY — cleared when the project changes and on unmount; never written to localStorage /
 // sessionStorage, never put in an emit payload, the error banner or a clipboard string (only codes are copyable).
-import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, shallowRef, watch } from 'vue'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import { useLocale } from '../../../composables/useLocale'
 import StockPreparationRefreshChangePlan from './StockPreparationRefreshChangePlan.vue'
@@ -677,7 +679,12 @@ const holds = ref<StockPrepRefreshHold[]>([])
 const parentPage = ref<StockPrepParentChanges | null>(null)
 const parentItems = computed(() => parentPage.value?.items ?? [])
 const parentRead = ref<'loading' | 'failed' | null>(null)
-const parentNotice = ref<StockPrepPlainText | null>(null)
+const parentNotice = shallowRef<StockPrepPlainText | null>(null)
+const parentBlocks = {
+  recovery: { zh: '上次写入未完成。请先恢复上次写入，再确认父件变更。', en: 'The last write did not finish. Recover it before confirming parent changes.' },
+  specialist: { zh: '项目中的沿用关系需要专人处理。修复完成后才能确认父件变更。', en: 'A specialist must repair a relationship in this project before you can confirm parent changes.' },
+}
+const parentBlock = computed(() => parentPage.value?.blockedBy ? parentBlocks[parentPage.value.blockedBy] : null)
 const holdList = ref<HTMLOListElement | null>(null)
 const cardsLinked = ref(false)
 const cardsExpanded = ref(false)
@@ -1062,6 +1069,7 @@ async function readParentChanges(): Promise<void> {
     const page = await api.value.listParentChanges(openedProjectNo.value)
     if (!current()) return
     parentPage.value = page
+    if (parentBlock.value === parentNotice.value) parentNotice.value = null
     parentRead.value = null
   } catch (error) {
     if (!current()) return
@@ -1088,7 +1096,7 @@ function parentFields(item: StockPrepParentChange): string {
 
 function canAnswerParent(item: StockPrepParentChange): boolean {
   const b = item.binding
-  return parentPage.value?.canAnswer === true && !parentPage.value.archived && !parentPage.value.unfinished
+  return parentPage.value?.canAnswer === true && !parentPage.value.archived && !parentPage.value.unfinished && !parentPage.value.blockedBy
     && (item.kind === 'choice' || item.kind === 'retry') && !!b
     && [b.sourceId, b.targetId, b.moveId].every(id => typeof id === 'string' && id.trim().length > 0)
     && [b.sourceVersion, b.targetVersion].every(version => Number.isSafeInteger(version) && version > 0)
@@ -1109,9 +1117,13 @@ async function answerParent(item: StockPrepParentChange, answer: 'copy' | 'leave
     } catch (error) {
       if (!current()) return
       if (sharedScopeRefusal(error)) throw error
-      parentNotice.value = error instanceof StockPreparationConfirmApiError && error.status === 409
-        ? { zh: '行内容或确认状态已变更，请核对最新结果。', en: 'A row or the decision status changed. Review the latest result.' }
-        : { zh: '未能核实本次结果，请核对最新状态后再操作。', en: 'The outcome is uncertain. Check the latest status before continuing.' }
+      if (error instanceof StockPreparationConfirmApiError && error.status === 409) {
+        if (error.code === 'STOCK_PREP_REFRESH_RECOVERY_PENDING') parentNotice.value = parentBlocks.recovery
+        else if (error.code === 'STOCK_PREP_PULL_SUSPENDED' && error.reason === 'runbook_only_hold') parentNotice.value = parentBlocks.specialist
+        else parentNotice.value = { zh: '行内容或确认状态已变更，请核对最新结果。', en: 'A row or the decision status changed. Review the latest result.' }
+      } else {
+        parentNotice.value = { zh: '未能核实本次结果，请核对最新状态后再操作。', en: 'The outcome is uncertain. Check the latest status before continuing.' }
+      }
     }
     void readParentChanges()
   })
