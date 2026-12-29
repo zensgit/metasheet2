@@ -910,6 +910,24 @@ describe('multitable records helper', () => {
     ])
   })
 
+  it.each([true, false])('reads the delete snapshot without an extra record lock (strict=%s)', async strict => {
+    const mode = await import('../../src/org/multi-org-mode')
+    const mock = vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(strict)
+    const { query, records } = createQuery()
+    records.push({ id: 'rec_existing', sheet_id: 'sheet_service_ticket', data: {}, version: 1 })
+    const traced = vi.fn(query)
+    try {
+      await deleteRecord({ query: traced, sheetId: 'sheet_service_ticket', recordId: 'rec_existing' })
+      const sql = traced.mock.calls.map(([statement]) => statement)
+      const snapshot = sql.findIndex(statement => statement.startsWith('SELECT data, version FROM meta_records'))
+      expect(snapshot).toBeGreaterThanOrEqual(0)
+      expect(sql[snapshot]).not.toContain('FOR UPDATE')
+      expect(sql.findIndex(statement => statement.startsWith('DELETE FROM meta_links'))).toBeGreaterThan(snapshot)
+    } finally {
+      mock.mockRestore()
+    }
+  })
+
   it('deletes an existing record', async () => {
     const { query, records, links, revisions } = createQuery()
     records.push({

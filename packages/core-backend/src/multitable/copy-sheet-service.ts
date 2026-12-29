@@ -48,6 +48,8 @@ import {
 } from './copy-sheet-remap'
 import { isElearningProjectionBaseIdCandidate } from './elearning-projection-constants'
 import { normalizeJson, normalizeJsonArray } from './field-codecs'
+import { extractFormulaRefs, insertResolvedFormulaDependencies } from './formula-references'
+import { assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
 import { parseConditionalRules, type ConditionalRule } from './permission-rule-evaluator'
 import {
   canReadWithSheetGrant,
@@ -843,6 +845,7 @@ async function copyInsideTransaction(
   await assertLinkTargetsLive(query, plan)
 
   // ⑥ 新表（provenance 三列 + 行级开关 + remap 后的规则）。
+  await assertIncomingFieldReferences(query, plan.newSheetId, plan.source.baseId)
   const insertSheet = await query(
     `INSERT INTO meta_sheets
        (id, base_id, name, description, row_level_read_permissions_enabled, conditional_read_rules,
@@ -866,12 +869,16 @@ async function copyInsideTransaction(
 
   // 字段（新 id、remap 后的 property、逐条 field create 修订共用 batchId）。
   const builtPlans = plan.fieldPlans.filter((p) => p.build)
+  const pending = builtPlans.map(p => ({ id: p.newFieldId, type: p.type, property: p.property }))
   for (const p of builtPlans) {
+    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, pending)
     await query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
       [p.newFieldId, plan.newSheetId, p.name, p.type, JSON.stringify(p.property), p.order],
     )
-    if (p.type === 'formula' && typeof p.property.expression === 'string' && p.property.expression) {
+    if (formulaReferences) {
+      await insertResolvedFormulaDependencies(query, plan.newSheetId, p.newFieldId, formulaReferences)
+    } else if (p.type === 'formula' && typeof p.property.expression === 'string' && p.property.expression) {
       const refs = extractFormulaRefs(p.property.expression)
       const rel = deps.relationAggregationLinkFieldId?.(p.property.expression) ?? null
       if (rel && !refs.includes(rel)) refs.push(rel)
@@ -1089,15 +1096,6 @@ async function copyInsideTransaction(
     newRecordIds,
     formulaFieldIds: builtPlans.filter((p) => p.type === 'formula').map((p) => p.newFieldId),
   }
-}
-
-const FORMULA_REF = /\{(fld_[a-zA-Z0-9_-]+)\}/g
-function extractFormulaRefs(expression: string): string[] {
-  const refs: string[] = []
-  const pattern = new RegExp(FORMULA_REF.source, 'g')
-  let m: RegExpExecArray | null
-  while ((m = pattern.exec(expression)) !== null) if (!refs.includes(m[1])) refs.push(m[1])
-  return refs
 }
 
 /** 行写入失败 → 422 `{ rowIndex, fieldId, code }`（CS-18），永不转发 message。 */

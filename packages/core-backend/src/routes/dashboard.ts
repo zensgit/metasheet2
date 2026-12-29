@@ -54,6 +54,7 @@ import type { ResolvedRequestAccess } from '../multitable/access'
 // (which sends univer-meta's body) is deliberately not used here.
 import { resolvePeopleSheetReadBound } from '../multitable/people-sheet-read-bound'
 import { isSheetOutsideFence, sendSheetNotLive } from '../multitable/sheet-refusals'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 
 const dashboardService = new DashboardService()
 const CHART_TYPES = new Set<ChartType>(['bar', 'line', 'pie', 'number', 'table', 'area', 'funnel', 'gauge', 'scatter'])
@@ -87,6 +88,14 @@ function sendForbidden(res: Response): void {
       message: 'Forbidden',
     },
   })
+}
+
+function sendWriteError(res: Response, err: unknown, status: number): void {
+  if (err instanceof CrossOrgReferenceError) {
+    res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
+    return
+  }
+  res.status(status).json({ error: (err as Error).message })
 }
 
 type SheetAuthContext = {
@@ -458,7 +467,7 @@ export function dashboardRouter() {
       })
       res.status(201).json(chart)
     } catch (err: unknown) {
-      res.status(400).json({ error: (err as Error).message })
+      sendWriteError(res, err, 400)
     }
   })
 
@@ -538,7 +547,7 @@ export function dashboardRouter() {
       const updated = await dashboardService.updateChart(req.params.id, req.body)
       res.json(updated)
     } catch (err: unknown) {
-      res.status(400).json({ error: (err as Error).message })
+      sendWriteError(res, err, 400)
     }
   })
 
@@ -555,7 +564,7 @@ export function dashboardRouter() {
       await dashboardService.deleteChart(req.params.id, auth.access)
       res.status(204).send()
     } catch (err: unknown) {
-      res.status(500).json({ error: (err as Error).message })
+      sendWriteError(res, err, 500)
     }
   })
 
@@ -655,7 +664,7 @@ export function dashboardRouter() {
       const updated = await dashboardService.updateDashboard(req.params.id, req.body)
       res.json(updated)
     } catch (err: unknown) {
-      res.status(400).json({ error: (err as Error).message })
+      sendWriteError(res, err, 400)
     }
   })
 

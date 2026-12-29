@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { isElearningAnalyticsSurfaceEnabled } from '../elearning/feature-flags'
 import { fenceWriterEntry } from '../multitable/canonical-sheet-fence'
+import { assertIncomingFieldReferences } from '../multitable/field-reference-wall'
 import {
   deriveElearningProjectionBaseId,
   deriveElearningProjectionFieldId,
@@ -330,6 +331,7 @@ async function ensureProjectionObjects(
     || baseRow.deleted_at !== null
   ) fail('unavailable')
 
+  await assertIncomingFieldReferences(tx.query.bind(tx), sheetId, baseId)
   await tx.query(
     `INSERT INTO meta_sheets (id, base_id, name, description, system_kind)
      VALUES ($1, $2, 'Department Learning Statistics',

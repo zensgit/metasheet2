@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from 'crypto'
-import { sql } from 'kysely'
+import { CompiledQuery, sql } from 'kysely'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 
 import type { ChartConfig, ChartCreateInput } from './charts'
@@ -20,8 +20,73 @@ import type {
 import { ChartAggregationService } from './chart-aggregation-service'
 import type { ChartData } from './chart-aggregation-service'
 import { db } from '../db/db'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 
 export type RecordProvider = (sheetId: string) => Promise<Array<{ data: Record<string, unknown> }>>
+
+function dashboardWrite<T>(write: (tx: typeof db) => Promise<T>): Promise<T> {
+  return isMultiOrgStrict() ? db.transaction().execute(write) : write(db)
+}
+
+async function assertSameSheet(
+  tx: typeof db,
+  sheetId: string,
+  refs: Partial<Record<'meta_views' | 'meta_fields' | 'multitable_charts', unknown[]>>,
+): Promise<void> {
+  let hasReferences = false
+  for (const table of ['meta_views', 'meta_fields', 'multitable_charts'] as const) {
+    const ids = [...new Set((refs[table] ?? []).filter(id => id != null))]
+    if (ids.length === 0) continue
+    hasReferences = true
+    if (!ids.every((id): id is string => typeof id === 'string')) throw new CrossOrgReferenceError()
+    const found = await tx.selectFrom(table).select('id')
+      .where('sheet_id', '=', sheetId).where('id', 'in', ids).forShare().execute()
+    if (found.length !== ids.length) throw new CrossOrgReferenceError()
+  }
+  if (hasReferences) {
+    await assertSheetReferences((text, params) => tx.executeQuery(CompiledQuery.raw(text, params)), { sheetId }, [sheetId])
+  }
+}
+
+async function assertChartReferences(tx: typeof db, chart: ChartConfig): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const source = typeof chart.dataSource === 'string' ? JSON.parse(chart.dataSource) : chart.dataSource
+  if (Array.isArray(source) || typeof source === 'string') throw new CrossOrgReferenceError()
+  const fields = Object.entries(source ?? {}).filter(([key]) => key.endsWith('FieldId')).map(([, id]) => id)
+  await assertSameSheet(tx, chart.sheetId, {
+    meta_views: [chart.viewId],
+    meta_fields: [...fields, source?.aggregation?.fieldId],
+  })
+}
+
+// Bind the checked array as JSONB. The driver encodes a JS array as a PostgreSQL array.
+function panelsValue(panels: DashboardPanel[]) {
+  return isMultiOrgStrict()
+    ? sql<Record<string, unknown>[]>`${JSON.stringify(panels)}::jsonb`
+    : panels as unknown as Record<string, unknown>[]
+}
+
+async function checkedPanels(tx: typeof db, sheetId: string, input: DashboardPanel[]) {
+  if (!isMultiOrgStrict()) return panelsValue(input)
+  const panels = typeof input === 'string' ? JSON.parse(input) : input
+  if (!Array.isArray(panels)) {
+    // A legacy empty panel array can be stored as the JSON object {}.
+    if (panels && typeof panels === 'object' && !Object.keys(panels).length) return panelsValue([])
+    throw new CrossOrgReferenceError()
+  }
+  const charts: unknown[] = []
+  const fields: unknown[] = []
+  for (const panel of panels) {
+    if (Array.isArray(panel) || Array.isArray(panel?.metricConfig) || Array.isArray(panel?.filterConfig)) {
+      throw new CrossOrgReferenceError()
+    }
+    charts.push(panel?.chartId)
+    fields.push(panel?.metricConfig?.valueFieldId, panel?.filterConfig?.fieldId)
+  }
+  await assertSameSheet(tx, sheetId, { multitable_charts: charts, meta_fields: fields })
+  return panelsValue(panels)
+}
 
 export class DashboardService {
   private aggregationService = new ChartAggregationService()
@@ -54,19 +119,22 @@ export class DashboardService {
       createdAt: now,
     }
 
-    await db
-      .insertInto('multitable_charts')
-      .values({
-        id: chart.id,
-        name: chart.name,
-        type: chart.type,
-        sheet_id: chart.sheetId,
-        view_id: chart.viewId ?? null,
-        data_source: chart.dataSource as unknown as Record<string, unknown>,
-        display: chart.display as Record<string, unknown>,
-        created_by: chart.createdBy,
-      })
-      .execute()
+    await dashboardWrite(async (tx) => {
+      await assertChartReferences(tx, chart)
+      await tx
+        .insertInto('multitable_charts')
+        .values({
+          id: chart.id,
+          name: chart.name,
+          type: chart.type,
+          sheet_id: chart.sheetId,
+          view_id: chart.viewId ?? null,
+          data_source: chart.dataSource as unknown as Record<string, unknown>,
+          display: chart.display as Record<string, unknown>,
+          created_by: chart.createdBy,
+        })
+        .execute()
+    })
 
     return chart
   }
@@ -105,17 +173,20 @@ export class DashboardService {
       updatedAt: new Date().toISOString(),
     }
 
-    await db
-      .updateTable('multitable_charts')
-      .set({
-        name: updated.name,
-        type: updated.type,
-        view_id: updated.viewId ?? null,
-        data_source: updated.dataSource as unknown as Record<string, unknown>,
-        display: updated.display as Record<string, unknown>,
-      })
-      .where('id', '=', chartId)
-      .execute()
+    await dashboardWrite(async (tx) => {
+      await assertChartReferences(tx, updated)
+      await tx
+        .updateTable('multitable_charts')
+        .set({
+          name: updated.name,
+          type: updated.type,
+          view_id: updated.viewId ?? null,
+          data_source: updated.dataSource as unknown as Record<string, unknown>,
+          display: updated.display as Record<string, unknown>,
+        })
+        .where('id', '=', chartId)
+        .execute()
+    })
 
     return updated
   }
@@ -123,44 +194,38 @@ export class DashboardService {
   async deleteChart(chartId: string, access: OrgBoundAccess = {}): Promise<void> {
     const orgId = fenceOrgOf(access)
     if (orgId === null) return
-    await db
-      .deleteFrom('multitable_charts')
-      .where('id', '=', chartId)
-      .execute()
+    await dashboardWrite(async (tx) => {
+      await tx.deleteFrom('multitable_charts').where('id', '=', chartId).execute()
 
-    // Also remove from any dashboard panels
-    if (orgId !== undefined) {
-      await sql`UPDATE multitable_dashboards d
-        SET panels = (
-          SELECT coalesce(jsonb_agg(panel ORDER BY position), '[]'::jsonb)
-          FROM jsonb_array_elements(d.panels) WITH ORDINALITY AS p(panel, position)
-          WHERE panel->>'chartId' IS DISTINCT FROM ${chartId}
-        )
-        FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
-        WHERE d.sheet_id = s.id AND b.org_id = ${orgId}
-          AND d.panels @> ${JSON.stringify([{ chartId }])}::jsonb`.execute(db)
-      return
-    }
-    const dashboards = await db
-      .selectFrom('multitable_dashboards')
-      .selectAll()
-      .execute()
-
-    for (const dash of dashboards) {
-      const panels = (typeof dash.panels === 'string'
-        ? JSON.parse(dash.panels)
-        : dash.panels) as DashboardPanel[]
-      const filtered = panels.filter((p) => p.chartId !== chartId)
-      if (filtered.length !== panels.length) {
-        await db
-          .updateTable('multitable_dashboards')
-          .set({
-            panels: filtered as unknown as Record<string, unknown>[],
-          })
-          .where('id', '=', dash.id)
-          .execute()
+      // Also remove from any dashboard panels. In strict mode only from the ones of this organization.
+      if (orgId !== undefined) {
+        await sql`UPDATE multitable_dashboards d
+          SET panels = (
+            SELECT coalesce(jsonb_agg(panel ORDER BY position), '[]'::jsonb)
+            FROM jsonb_array_elements(d.panels) WITH ORDINALITY AS p(panel, position)
+            WHERE panel->>'chartId' IS DISTINCT FROM ${chartId}
+          )
+          FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+          WHERE d.sheet_id = s.id AND b.org_id = ${orgId}
+            AND d.panels @> ${JSON.stringify([{ chartId }])}::jsonb`.execute(tx)
+        return
       }
-    }
+      const dashboards = await tx.selectFrom('multitable_dashboards').selectAll().execute()
+
+      for (const dash of dashboards) {
+        const panels = (typeof dash.panels === 'string'
+          ? JSON.parse(dash.panels)
+          : dash.panels) as DashboardPanel[]
+        const filtered = panels.filter((p) => p.chartId !== chartId)
+        if (filtered.length !== panels.length) {
+          await tx
+            .updateTable('multitable_dashboards')
+            .set({ panels: await checkedPanels(tx, dash.sheet_id, filtered) })
+            .where('id', '=', dash.id)
+            .execute()
+        }
+      }
+    })
   }
 
   // -----------------------------------------------------------------------
@@ -185,7 +250,7 @@ export class DashboardService {
         id: dashboard.id,
         name: dashboard.name,
         sheet_id: dashboard.sheetId,
-        panels: dashboard.panels as unknown as Record<string, unknown>[],
+        panels: panelsValue(dashboard.panels),
         created_by: dashboard.createdBy,
       })
       .execute()
@@ -224,14 +289,14 @@ export class DashboardService {
       updatedAt: new Date().toISOString(),
     }
 
-    await db
-      .updateTable('multitable_dashboards')
-      .set({
-        name: updated.name,
-        panels: updated.panels as unknown as Record<string, unknown>[],
-      })
-      .where('id', '=', dashboardId)
-      .execute()
+    await dashboardWrite(async (tx) => {
+      const panels = await checkedPanels(tx, updated.sheetId, updated.panels)
+      await tx
+        .updateTable('multitable_dashboards')
+        .set({ name: updated.name, panels })
+        .where('id', '=', dashboardId)
+        .execute()
+    })
 
     return updated
   }

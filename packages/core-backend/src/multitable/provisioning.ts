@@ -3,6 +3,7 @@ import { Logger } from '../core/logger'
 import { tenantContext } from '../db/sharding/tenant-context'
 import { fenceOrgOf, isBaseInsideFence, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import {
   resolveEnsureFieldsOverwriteMode,
   diffFieldOverwriteKinds,
@@ -10,6 +11,7 @@ import {
   type EnsureFieldsOverwriteMode,
 } from './ensureFieldsOverwriteMode'
 import { assertRichLongTextToggleAllowed, mapFieldType, sanitizeFieldProperty } from './field-codecs'
+import { assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
 import { fenceWriterEntry } from './canonical-sheet-fence'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions } from './authz-version-protocol'
 import { isSystemSheetKind, STOCK_PREP_OVERVIEW_SHEET_KIND } from './system-sheet-predicate'
@@ -569,6 +571,7 @@ async function insertSheetRow(
   baseId: string,
   systemKind: string | null,
 ) {
+  await assertIncomingFieldReferences(query, input.sheetId, baseId)
   if (systemKind === null) {
     return query(
       `INSERT INTO meta_sheets (id, base_id, name, description)
@@ -649,6 +652,7 @@ const ensureFieldsLogger = new Logger('MultitableProvisioning')
 export async function ensureFields(
   input: EnsureFieldsInput,
 ): Promise<MultitableProvisioningField[]> {
+  const strict = isMultiOrgStrict()
   const fields = input.fields ?? []
   if (fields.length > 0) await fenceWriterEntry(input.query, input.sheetId)
   // P0-S S3 — destructive-reconcile guard, FAIL-CLOSED by default (Codex round 2).
@@ -722,11 +726,19 @@ export async function ensureFields(
             diffKinds,
           })
         }
-        if (overwriteMode === 'preserve') conflictClause = 'ON CONFLICT (id) DO NOTHING'
+        if (overwriteMode === 'preserve') {
+          if (strict) continue
+          conflictClause = 'ON CONFLICT (id) DO NOTHING'
+        }
       }
     }
 
-    await input.query(
+    // A conflicting id must not redirect an upsert to a field owned by a different sheet.
+    if (strict) {
+      conflictClause += ' WHERE meta_fields.sheet_id = EXCLUDED.sheet_id RETURNING id'
+      await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), fields)
+    }
+    const written = await input.query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
        ${conflictClause}`,
@@ -739,6 +751,7 @@ export async function ensureFields(
         order,
       ],
     )
+    if (strict && written.rows.length === 0) throw new CrossOrgReferenceError()
   }
 
   const ids = fields.map((field) => field.id)
@@ -815,12 +828,14 @@ export async function patchObjectFieldProperty(
     nextProperty: property,
     makeError: (message) => new Error(message),
   })
+  const serialized = JSON.stringify(property)
+  if (isMultiOrgStrict()) await assertFieldReferences(input.query, sheetId, fieldType, JSON.parse(serialized))
   const updated = await input.query(
     `UPDATE meta_fields
      SET property = $3::jsonb
      WHERE sheet_id = $1 AND id = $2
      RETURNING id, sheet_id, name, type, property, "order"`,
-    [sheetId, physicalFieldId, JSON.stringify(property)],
+    [sheetId, physicalFieldId, serialized],
   )
   const updatedRow = (updated.rows as any[])[0]
   if (!updatedRow) {
@@ -1031,9 +1046,24 @@ export async function ensureMissingObjectFields(
   const skippedExistingFieldIds: string[] = []
   const fields = input.fields ?? []
   if (fields.length > 0) await fenceWriterEntry(input.query, sheetId)
+  const planned = isMultiOrgStrict()
+    ? fields.map(field => ({ ...field, id: getObjectFieldId(input.projectId, input.objectId, field.id) }))
+    : []
+  const present = new Set<string>()
+  if (planned.length > 0) {
+    const found = await input.query('SELECT id FROM meta_fields WHERE id = ANY($1::text[])', [planned.map(field => field.id)])
+    for (const row of found.rows as Array<{ id: string }>) present.add(row.id)
+  }
+  const pending = planned.filter(field => !present.has(field.id))
   for (const [index, field] of fields.entries()) {
     const physicalId = stableMetaId('fld', input.projectId, input.objectId, field.id)
+    if (present.has(physicalId)) {
+      skippedExistingFieldIds.push(physicalId)
+      continue
+    }
     const order = typeof field.order === 'number' ? field.order : index
+    const property = JSON.stringify(buildFieldProperty(field))
+    if (isMultiOrgStrict()) await assertFieldReferences(input.query, sheetId, field.type, JSON.parse(property), pending)
     const res = await input.query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
@@ -1043,12 +1073,20 @@ export async function ensureMissingObjectFields(
         sheetId,
         field.name.trim(),
         field.type,
-        JSON.stringify(buildFieldProperty(field)),
+        property,
         order,
       ],
     )
-    if ((res.rowCount ?? 0) > 0) addedFieldIds.push(physicalId)
-    else skippedExistingFieldIds.push(physicalId)
+    if ((res.rowCount ?? 0) > 0) {
+      addedFieldIds.push(physicalId)
+    } else {
+      // A previous field in this batch may already reference the id as a local field.
+      if (planned.length) {
+        const local = await input.query('SELECT id FROM meta_fields WHERE id = $1 AND sheet_id = $2', [physicalId, sheetId])
+        if (!local.rows.length) throw new CrossOrgReferenceError()
+      }
+      skippedExistingFieldIds.push(physicalId)
+    }
   }
   return { addedFieldIds, skippedExistingFieldIds }
 }

@@ -3,7 +3,7 @@
  */
 
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import { membershipAtHomeSql, namedOrgId } from '../org/org-membership-at-home'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isSheetInsideFence } from '../org/object-org'
 import type { NextFunction, Request, Response } from 'express'
@@ -37,7 +37,6 @@ import {
   UpdateWebhookSchema,
   type WebhookDelivery,
 } from '../multitable/webhooks'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('ApiTokenRoutes')
 

@@ -88,6 +88,37 @@ export function normalizeJsonArray(value: unknown): string[] {
   return []
 }
 
+export function normalizeLinkIds(value: unknown): string[] {
+  if (value === null || value === undefined) return []
+
+  const raw: string[] = []
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (typeof entry === 'string') raw.push(entry)
+      else if (typeof entry === 'number' && Number.isFinite(entry)) raw.push(String(entry))
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed.length === 0) return []
+    const jsonParsed = normalizeJsonArray(trimmed)
+    if (jsonParsed.length > 0) raw.push(...jsonParsed)
+    else if (trimmed.includes(',')) raw.push(...trimmed.split(','))
+    else raw.push(trimmed)
+  } else if (typeof value === 'number' && Number.isFinite(value)) {
+    raw.push(String(value))
+  }
+
+  const seen = new Set<string>()
+  return raw
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .filter((entry) => {
+      if (seen.has(entry)) return false
+      seen.add(entry)
+      return true
+    })
+}
+
 export function mapFieldType(type: string): MultitableFieldType | string {
   const normalized = type.trim().toLowerCase()
   if (normalized === 'number') return 'number'

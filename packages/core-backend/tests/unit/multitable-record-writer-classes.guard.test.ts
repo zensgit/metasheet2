@@ -44,8 +44,8 @@ type WriterEntry = Readonly<{ where: string; klass: WriterClass }>
 /** Keyed by the stable id of the site, not by its line. */
 const WRITERS: Readonly<Record<string, WriterEntry>> = {
   'e7b318218c8e64e9': { where: 'collab/yjs-record-incarnation.ts retire captured records', klass: 'incarnation' },
-  e4312ee11a35ae15: { where: 'multitable/record-write-service.ts patch, unset and set', klass: 'record-write' },
-  '388c3b69b4a0ee58': { where: 'multitable/record-write-service.ts patch, set only', klass: 'record-write' },
+  '43c81d5bb7b8df8b': { where: 'multitable/record-write-service.ts patch, unset and set', klass: 'record-write' },
+  '6ddb3a4b200cc121': { where: 'multitable/record-write-service.ts patch, set only', klass: 'record-write' },
   b20c252fb8612579: { where: 'multitable/automation-executor.ts update_record', klass: 'automation-update' },
   d48f36c4ef0fc5aa: { where: 'multitable/automation-executor.ts update of the record bound to a form snapshot', klass: 'automation-update' },
   '49a36431fabf943d': { where: 'multitable/automation-executor.ts lock', klass: 'lock' },

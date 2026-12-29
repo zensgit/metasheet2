@@ -582,6 +582,72 @@ describe('RecordWriteService', () => {
     expect(result.updated).toHaveLength(1)
   })
 
+  it.each(['rest', 'restore'] as const)('checks retained link values only on snapshot restore (source=%s)', async source => {
+    const mode = await import('../../src/org/multi-org-mode')
+    const strict = vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(true)
+    const tx = vi.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('FROM meta_records') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: 'rec1', version: 1, data: { fld_name: 'Before', link: ['other'] }, created_by: 'user1' }] }
+      }
+      if (sql.includes('FROM meta_fields') && sql.includes('property')) {
+        const ids = params?.[1] as string[]
+        return { rows: ids.includes('link') ? [{ id: 'link', type: '\tLink\n', property: { foreignSheetId: 'sheet1' } }] : [] }
+      }
+      if (sql.includes('FROM meta_records') && sql.includes('sheet_id FROM')) {
+        return { rows: [{ id: 'other', sheet_id: 'sheet2' }] }
+      }
+      return pool.query(sql, params)
+    })
+    pool.transaction = handler => handler({ query: tx })
+    const service = new RecordWriteService(pool, eventBus as unknown as ConstructorParameters<typeof RecordWriteService>[1], helpers)
+    try {
+      const result = service.patchRecords(buildTestInput({ source }))
+      if (source === 'restore') {
+        await expect(result).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+        expect(tx.mock.calls.some(([sql]) => sql.includes('UPDATE meta_records'))).toBe(false)
+      } else {
+        await expect(result).resolves.toMatchObject({ updated: [{ recordId: 'rec1' }] })
+        expect(tx.mock.calls.some(([sql]) => sql.includes('sheet_id FROM meta_records') || sql.includes('b.org_id ='))).toBe(false)
+      }
+    } finally {
+      strict.mockRestore()
+    }
+  })
+
+  it.each([false, true])('checks distinct link sheets once after validating the batch (field removed=%s)', async (removed) => {
+    const mode = await import('../../src/org/multi-org-mode')
+    const strict = vi.spyOn(mode, 'isMultiOrgStrict').mockReturnValue(true)
+    const tx = vi.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('FROM meta_fields') && sql.includes('property')) {
+        if (removed) return { rows: [] }
+        return { rows: [{ id: 'a', type: 'link', property: { foreignSheetId: 'sheet2' } }, { id: 'b', type: 'link', property: { datasheetId: 'sheet3' } }] }
+      }
+      if (sql.includes('SELECT id FROM meta_records WHERE sheet_id')) return { rows: [{ id: params?.[0] }] }
+      if (sql.includes('SELECT id, sheet_id FROM meta_records')) return { rows: [{ id: 'sheet2', sheet_id: 'sheet2' }, { id: 'sheet3', sheet_id: 'sheet3' }] }
+      return pool.query(sql, params)
+    })
+    pool.transaction = handler => handler({ query: tx })
+    const fieldById = new Map<string, FieldMutationGuard>()
+    for (const [id, foreignSheetId] of [['a', 'sheet2'], ['b', 'sheet3']] as const) {
+      fieldById.set(id, { type: 'link', link: { foreignSheetId, limitSingleRecord: false }, readOnly: false, hidden: false })
+    }
+    const changesByRecord = new Map([
+      ['r1', [{ fieldId: 'a', value: ['sheet2'] }]],
+      ['r2', [{ fieldId: 'a', value: ['sheet2'] }, { fieldId: 'b', value: ['sheet3'] }]],
+    ])
+    const service = new RecordWriteService(pool, eventBus as unknown as ConstructorParameters<typeof RecordWriteService>[1], helpers)
+    try {
+      await expect(service.patchRecords(buildTestInput({ fieldById, changesByRecord })))
+        .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+      const checks = tx.mock.calls.filter(([sql]) => sql.includes('b.org_id ='))
+      expect(checks.map(([, params]) => params)).toEqual(removed ? [] : [[['sheet2', 'sheet3'], 'sheet1']])
+      expect(tx.mock.calls.filter(([sql]) => sql.includes('SELECT id FROM meta_records WHERE sheet_id'))).toHaveLength(3)
+      expect(tx.mock.calls.some(([sql]) => sql.includes('UPDATE meta_records'))).toBe(false)
+    } finally {
+      strict.mockRestore()
+    }
+  })
+
   it('should throw RecordValidationError when linked records are missing', async () => {
     const linkHelpers = createMockHelpers({
       normalizeLinkIds: () => ['missing_rec'],

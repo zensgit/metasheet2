@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { assertLinkValueReferences } from './link-value-references'
 import { sql, type Kysely } from 'kysely'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
@@ -86,6 +87,7 @@ import {
   type ConditionGroup,
 } from './automation-conditions'
 import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, missingAutomationTargetMessage, normalizeNotificationRecipients, TARGET_RECORD_MISSING_SKIP_REASON, type AutomationRule as ExecutorRule, type AutomationExecution, type AutomationDeps, type ExecutionContext, type ActionJobLifecycle, type AutomationStepResult, type AutomationDispatchMode, type CrossBaseWriteTarget } from './automation-executor'
+import { assertSheetReferences } from '../org/reference-wall'
 // F9c: the save-time recipient gate resolves the SAME roster as the execution path and the button
 // route (one resolver, zero drift) — see assertNotificationRecipientsAtSave.
 import { loadSheetMemberUserIdSet } from './permission-service'
@@ -5749,6 +5751,7 @@ export class AutomationService {
     // `same-base-missing` so the step output carries a values-free marker (final review F3).
     const actorId = event.actor?.id ?? null
     const wrote = await this.applyResultWritebackPatch(bridge.sheetId, bridge.recordId, patch, {
+      sourceSheetId: bridge.sheetId,
       lockActorId: actorId,
       chainActorId: actorId,
       realtimeActorId: actorId ?? undefined,
@@ -5821,6 +5824,7 @@ export class AutomationService {
     // carries the trigger actor (matching executeUpdateRecord cross-base). onMissing: 'throw' — a missing
     // target record fails closed (never a silent no-op), mirroring the executor "target record not found".
     const wrote = await this.applyResultWritebackPatch(targetSheetId, targetRecordId, patch, {
+      sourceSheetId: bridge.sheetId,
       lockActorId: triggerActorId,
       chainActorId: triggerActorId,
       realtimeActorId: undefined,
@@ -5924,6 +5928,7 @@ export class AutomationService {
     recordId: string,
     patch: Record<string, unknown>,
     opts: {
+      sourceSheetId: string
       lockActorId: string | null
       chainActorId: string | null
       realtimeActorId: string | undefined
@@ -5977,6 +5982,8 @@ export class AutomationService {
         return false // record gone — the caller's missing-record path already handled it
       }
       ensureRecordNotLocked(opts.lockActorId, lockRow, () => new Error(opts.lockedMessage))
+      if (opts.sourceSheetId !== sheetId) await assertSheetReferences(query, { sheetId: opts.sourceSheetId }, [sheetId])
+      await assertLinkValueReferences(query, sheetId, [patch])
       // lock-guarded: resultWriteback patch — ensureRecordNotLocked (opts.lockActorId, the trigger actor for a cross-base target) enforced immediately above; a locked target throws and rolls back.
       // revision-emitted: D-1c slice ④ (A7 approval resultWriteback) — recordRecordRevision below, same txn.
       const updateRes = await query(

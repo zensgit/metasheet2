@@ -90,7 +90,7 @@ function normalizeProperty(raw: unknown): Record<string, unknown> {
   }
 }
 
-function resolveForeignSheetId(
+export function resolveForeignSheetId(
   raw: unknown,
 ): { kind: 'resolved'; sheetId: string } | { kind: 'unconfigured' } | { kind: 'ambiguous' } {
   const property = normalizeProperty(raw)

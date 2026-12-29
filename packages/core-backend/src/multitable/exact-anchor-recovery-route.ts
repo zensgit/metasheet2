@@ -21,6 +21,7 @@
  *   7. finalize: `previewIdentity` is the mint token ONLY when executable; otherwise null
  * An unauthorized actor sees `forbidden` before anchor/size/history details.
  */
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import type { QueryFn } from './permission-service'
 import {
   resolveExactAnchor,
@@ -705,6 +706,10 @@ export function mapApplyRefusal(reason: ExactAnchorApplyRefusal): { status: numb
         message:
           'Exact-anchor undelete/resurrection is refused: at-anchor inbound link state cannot be proven. Until an at-anchor inbound reconstruction authority exists, resurrection stays fail-closed (absence of terminal tombstones is not proof).',
       }
+    case 'cross-org-reference': {
+      const error = new CrossOrgReferenceError()
+      return { status: error.statusCode, code: error.code, message: error.message }
+    }
     case 'link-integrity':
       return {
         status: 409,

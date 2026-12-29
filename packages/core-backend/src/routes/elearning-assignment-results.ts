@@ -6,6 +6,7 @@ import { isElearningAssignmentResultsExportEnabled } from '../elearning/assignme
 import { isElearningAssessmentSurfaceEnabled } from '../elearning/feature-flags'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { isAssignmentResultsSheetId } from '../multitable/elearning-assignment-results-identity'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { strictGuardLookups } from '../rbac/strict-guard-lookups'
 import { validateStrictSession } from '../rbac/strict-principal'
 import { ElearningAdminAccessError, type ElearningAdminAccessDb } from '../services/elearning-admin-access'
@@ -95,6 +96,10 @@ async function readActor(tx: AssignmentResultTransaction, req: Request, env: Nod
 }
 
 function sendError(res: Response, error: unknown): void {
+  if (error instanceof CrossOrgReferenceError) {
+    res.status(error.statusCode).json({ error: error.code })
+    return
+  }
   if (error instanceof ExportRequestError) {
     res.status(error.status).json({ error: error.code })
     return

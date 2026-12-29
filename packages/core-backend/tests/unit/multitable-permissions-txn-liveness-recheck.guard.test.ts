@@ -1296,6 +1296,16 @@ describe('#5954 — the cross-base mirror op re-reads BOTH sheets under its lock
       }
     }
 
+    const beside = g.body.statements.some(statement => {
+      if (!ts.isExpressionStatement(statement) || !ts.isAwaitExpression(statement.expression)) return false
+      const check = statement.expression.expression
+      return ts.isCallExpression(check) && calleeName(check) === 'assertSheetReferences'
+        && firstArgText(check, source) === own
+        && check.arguments[1]?.getText(source).replace(/\s/g, '') === '{sheetId:sheetB}'
+        && check.arguments[2]?.getText(source).replace(/\s/g, '') === '[sheetA]'
+    })
+    if (!beside) out.push('preWriteGuard must check the organization of both sheets in its transaction')
+
     if (!/if \(err instanceof SheetNotLiveError\) return sendSheetNotLive\(res, err\.liveness\)/.test(route.body.getText(source))) {
       out.push('the mirror op no longer maps SheetNotLiveError to sendSheetNotLive(res, err.liveness)')
     }
@@ -1308,11 +1318,17 @@ describe('#5954 — the cross-base mirror op re-reads BOTH sheets under its lock
     expect(mirrorOpViolations(routeSource)).toEqual([])
   })
 
+  it('rejects a mirror guard without the organization check under lock', () => {
+    const removed = routeSource.replace('await assertSheetReferences(query, { sheetId: sheetB }, [sheetA])', '')
+    expect(mirrorOpViolations(removed)).toContain('preWriteGuard must check the organization of both sheets in its transaction')
+  })
+
   const wrap = (guardBody: string, catchBody = 'if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)') => `
     router.post('/crossbase/mirror-link', async (req: any, res: any) => {
       try {
         const preWriteGuard = async (query: QueryFn): Promise<void> => {
           ${guardBody}
+          await assertSheetReferences(query, { sheetId: sheetB }, [sheetA])
           await query('SELECT id, created_by, locked, locked_by FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE', [recB, sheetB])
         }
       } catch (err) {

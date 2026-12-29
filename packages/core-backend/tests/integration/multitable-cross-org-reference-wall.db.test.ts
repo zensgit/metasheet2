@@ -1,0 +1,235 @@
+import { randomUUID } from 'node:crypto'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMultiOrgFixture, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+import { fieldWriterCases } from '../helpers/multitable-field-writer-cases'
+import { mirrorWallCases } from '../helpers/multitable-mirror-wall-cases'
+
+const mode = vi.hoisted(() => ({ strict: true }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
+
+const baseUrl = process.env.DATABASE_URL
+if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL required for the multitable reference wall')
+const suite = baseUrl ? describe : describe.skip
+const fieldId = () => 'fld_' + randomUUID()
+const setStrict = (strict: boolean) => { mode.strict = strict }
+
+suite('stored multitable references as a platform administrator', () => {
+  let fx: MultiOrgFixture
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(baseUrl!)
+    for (const key of ['a', 'b', 'mover'] as const) {
+      await fx.db.query('UPDATE meta_bases SET org_id = $2 WHERE id = $1 AND org_id IS NULL', [
+        fx.objects[key].ids.base, fx.orgs[key === 'b' ? 'b' : 'a'],
+      ])
+    }
+  }, 600_000)
+  afterAll(async () => { await fx?.close() }, 120_000)
+  beforeEach(() => setStrict(true))
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  const send = (method: string, path: string, body: unknown) => fx.call('aAdmin', method, '/api/multitable/' + path, { body })
+  const stored = async (id: string) => (await fx.db.query('SELECT name, type, property, "order" FROM meta_fields WHERE id = $1', [id])).rows[0]
+  async function seedField(sheet: string, type: string, property: unknown) {
+    const id = fieldId()
+    await fx.db.query('INSERT INTO meta_fields (id, sheet_id, type, name, property, "order") VALUES ($1,$2,$3,$1,$4,1)', [id, sheet, type, property])
+    return id
+  }
+  const dependencies = async (id: string) => (await fx.db.query(
+    'SELECT depends_on_field_id AS field, depends_on_sheet_id AS sheet FROM formula_dependencies WHERE field_id = $1', [id],
+  )).rows
+
+  describe.each([
+    { strict: true, target: 'b', refused: true },
+    { strict: true, target: 'mover', refused: false },
+    { strict: false, target: 'b', refused: false },
+  ] as const)('strict=$strict, target=$target', ({ strict, target, refused }) => {
+    const source = () => fx.objects.a.ids
+    const dest = () => fx.objects[target].ids
+    const link = () => ({ foreignSheetId: dest().sheet, foreignBaseId: dest().base })
+    beforeEach(() => setStrict(strict))
+
+    function check(reply: Reply, success: number, blocked = refused) {
+      if (blocked) {
+        expect(reply.status, reply.text).toBe(422)
+        expect(reply.data).toEqual({ ok: false, error: {
+          code: 'CROSS_ORG_REFERENCE', message: 'The referenced object is not available in this organization',
+        } })
+      } else expect(reply.status, reply.text).toBe(success)
+    }
+    async function create(type: string, property: unknown, blocked = refused) {
+      const id = fieldId()
+      const reply = await send('POST', 'fields', { id, name: id, sheetId: source().sheet, type, property })
+      check(reply, 201, blocked)
+      expect(Boolean(await stored(id))).toBe(!blocked)
+      return id
+    }
+
+    it.each(['foreignSheetId', 'foreignDatasheetId', 'datasheetId'])('creates a link via %s', async key => {
+      await create('link', { [key]: dest().sheet, foreignBaseId: dest().base })
+    })
+
+    it('checks aliases retained alongside the canonical link target', async () => {
+      await create('link', { foreignSheetId: source().sheet, datasheetId: dest().sheet })
+    })
+
+    it('checks a base claim independently of a sheet id', async () => {
+      await create('string', { foreignBaseId: dest().base })
+    })
+
+    it('checks the organization of button recipients', async () => {
+      await create('string', { actionConfig: { userIds: [target === 'b' ? fx.users.bMember : fx.users.aMember] } })
+    })
+
+    it('checks a single recipient retained without an array', async () => {
+      await create('string', { actionConfig: { userIds: target === 'b' ? fx.users.bMember : fx.users.aMember } })
+    })
+
+    it('checks the raw id when a property retains surrounding whitespace', async () => {
+      await create('string', { foreignSheetId: ' ' + source().sheet }, strict)
+    })
+
+    it('rejects a missing group restriction only in strict mode', async () => {
+      await create('person', { restrictToMemberGroupIds: [randomUUID()] }, strict)
+    })
+
+    it('checks a nested field', async () => {
+      await create('string', { filters: [{ fieldId: dest().field }] })
+    })
+
+    it('checks the authoring view', async () => {
+      await create('string', { assistantAuthoringViewId: dest().view })
+    })
+
+    it('refuses an absent link target only in strict mode', async () => {
+      await create('link', { datasheetId: randomUUID() }, strict)
+    })
+
+    it.each(['rename', 'retype', 'retarget'])('checks the final property on %s', async change => {
+      const old = change === 'retarget' ? { ...link(), foreignSheetId: randomUUID() } : link()
+      const id = await seedField(source().sheet, change === 'retype' ? 'string' : 'link', old)
+      const before = await stored(id)
+      const patch = change === 'rename' ? { name: 'renamed' } : change === 'retype' ? { type: 'link' } : { property: link() }
+      check(await send('PATCH', 'fields/' + id, patch), 200)
+      const after = await stored(id)
+      if (refused) expect(after).toEqual(before)
+      else expect(after).toMatchObject({ type: 'link', property: link(), ...(change === 'rename' ? { name: 'renamed' } : {}) })
+    })
+
+    it('checks pre-existing inbound links even when they declare the new base', async () => {
+      const id = randomUUID()
+      await seedField(dest().sheet, 'link', { datasheetId: id, foreignBaseId: source().base })
+      check(await send('POST', 'sheets', { id, name: id, baseId: source().base, seed: true }), 200)
+      expect((await fx.db.query('SELECT 1 FROM meta_sheets WHERE id = $1', [id])).rowCount).toBe(refused ? 0 : 1)
+      const deps = await fx.db.query('SELECT depends_on_sheet_id FROM formula_dependencies WHERE sheet_id = $1', [id])
+      expect(deps.rows).toEqual(refused ? [] : Array(2).fill({ depends_on_sheet_id: strict ? id : null }))
+    })
+
+    it('checks legacy string-encoded inbound links', async () => {
+      const id = randomUUID()
+      const property = JSON.stringify({ foreignSheetId: id, foreignBaseId: source().base })
+      await seedField(dest().sheet, 'link', JSON.stringify(property))
+      check(await send('POST', 'sheets', { id, name: id, baseId: source().base }), 200)
+      expect((await fx.db.query('SELECT 1 FROM meta_sheets WHERE id = $1', [id])).rowCount).toBe(refused ? 0 : 1)
+    })
+
+    it.each(['lookup', 'rollup'])('checks the %s link', async type => {
+      const id = await seedField(source().sheet, 'link', link())
+      const property = { sourceFieldId: id, lookupFieldId: dest().field, aggregation: 'count' }
+      await create(type, property)
+    })
+
+    it.each(['lookup', 'rollup'])('checks the explicit %s sheet', async type => {
+      const id = await seedField(source().sheet, 'link', link())
+      await create(type, { linkedFieldId: id, targetFieldId: dest().field, aggregation: 'count', datasheetId: dest().sheet })
+    })
+
+    it('follows a formula relation even without a resolved target field', async () => {
+      const id = await seedField(source().sheet, 'link', link())
+      await create('formula', { expression: `=RELVALUES("${id}","${fieldId()}","${fieldId()}","is",1)` })
+    })
+
+    it.each(['link', 'lookup', 'rollup'])('follows a braced %s field', async type => {
+      const linkId = await seedField(source().sheet, 'link', link())
+      const id = type === 'link' ? linkId : await seedField(source().sheet, type, {
+        linkFieldId: linkId, targetFieldId: dest().field, aggregation: 'count',
+      })
+      await create('formula', { expression: `={${id}}` })
+    })
+
+    it('checks the foreign field even when the link is local', async () => {
+      const id = await seedField(source().sheet, 'link', { foreignSheetId: source().sheet })
+      await create('formula', { expression: `=RELLOOKUP("${id}","${dest().field}","${source().field}","is",1)` })
+    })
+
+    it('checks the sheet owning each braced field id', async () => {
+      await create('formula', { expression: `={${dest().field}}+1` })
+    })
+
+    it('records the resolved local and foreign formula dependencies and replaces them on edit', async () => {
+      const id = await seedField(source().sheet, 'link', link())
+      const criteria = await seedField(dest().sheet, 'number', {})
+      const local = source().field
+      const expression = `=RELSUMIF("${id}","${dest().field}","${criteria}","is",{${local}})`
+      const formula = await create('formula', { expression })
+      const localDeps = [local, id].map(field => ({ field, sheet: strict ? source().sheet : null }))
+      const remoteDeps = strict ? [dest().field, criteria].map(field => ({ field, sheet: dest().sheet })) : []
+      const expected = refused ? [] : [...localDeps, ...remoteDeps]
+      const actual = await dependencies(formula)
+      expect(actual).toHaveLength(expected.length)
+      expect(actual).toEqual(expect.arrayContaining(expected))
+      if (!refused) {
+        check(await send('PATCH', 'fields/' + formula, { property: { expression: `={${local}}+1` } }), 200)
+        expect(await dependencies(formula)).toEqual([localDeps[0]])
+      }
+    })
+
+    it('rechecks a changed formula and leaves the old dependencies on refusal', async () => {
+      const local = source().field
+      const id = await create('formula', { expression: `={${local}}` }, false)
+      const before = await stored(id)
+      const expression = `={${dest().field}}`
+      check(await send('PATCH', 'fields/' + id, { property: { expression } }), 200)
+      if (refused) expect(await stored(id)).toEqual(before)
+      else expect((await stored(id)).property.expression).toBe(expression)
+      expect(await dependencies(id)).toEqual([{
+        field: refused ? local : dest().field, sheet: strict ? (refused ? source().sheet : dest().sheet) : null,
+      }])
+    })
+
+    it('keeps unresolved formulas saveable without inventing a strict dependency', async () => {
+      const missing = fieldId()
+      const id = await create('formula', { expression: `={${missing}}+1` }, false)
+      expect(await dependencies(id)).toEqual(strict ? [] : [{ field: missing, sheet: null }])
+    })
+
+    it.each(['undelete', 'revert'])('checks the configuration at %s execution', async kind => {
+      const undelete = kind === 'undelete'
+      vi.stubEnv(undelete ? 'MULTITABLE_ENABLE_CONFIG_UNDELETE' : 'MULTITABLE_ENABLE_FIELD_RETYPE_REVERT', 'true')
+      const sheet = source().sheet
+      const id = undelete ? fieldId() : await seedField(sheet, 'string', {})
+      const before = undelete ? { type: 'link', property: link(), name: id, order: 0 } : { type: 'number', property: link() }
+      const after = undelete ? null : { type: 'string', property: {} }
+      const result = await fx.db.query(`INSERT INTO meta_config_revisions
+        (sheet_id, entity_type, entity_id, action, before, after, changed_keys, actor_id)
+        VALUES ($1,'field',$2,$3,$4,$5,$6,$7) RETURNING id`,
+      [sheet, id, undelete ? 'delete' : 'update', before, after, Object.keys(before), fx.users.aAdmin])
+      const revisionId = result.rows[0].id
+      const path = 'sheets/' + sheet + '/config-restore-'
+      const preview = await send('POST', path + 'preview', { revisionId })
+      expect(preview.status, preview.text).toBe(200)
+      const original = await stored(id)
+      check(await send('POST', path + 'execute', {
+        revisionId, previewToken: preview.data.data.previewToken, ...(undelete ? { confirm: 'undelete' } : {}),
+      }), 200)
+      if (refused) expect(await stored(id)).toEqual(original)
+      else expect(await stored(id)).toMatchObject(before)
+      expect((await fx.db.query('SELECT 1 FROM meta_config_revisions WHERE restored_from_id = $1', [revisionId])).rowCount).toBe(refused ? 0 : 1)
+    })
+  })
+
+  fieldWriterCases(() => fx, setStrict)
+  mirrorWallCases(() => fx, setStrict)
+})

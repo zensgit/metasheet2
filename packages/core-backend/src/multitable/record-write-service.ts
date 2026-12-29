@@ -50,6 +50,8 @@ import {
 } from './record-subscription-service'
 import { ensureRecordNotLocked } from './record-lock'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertLinkValueReferences } from './link-value-references'
 import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
 import { bindOwnDraftAttachments, holdListedAttachmentsOrError } from './attachment-service'
 import {
@@ -952,6 +954,17 @@ export class RecordWriteService {
       // record first and the file second, and this write must not hold a file while it waits for a record.
       const attachmentWritesByRecord: Array<{ recordId: string; attachmentWrites: Map<string, string[]> }> = []
 
+      type PreparedRow = {
+        recordId: string
+        patch: Record<string, unknown>
+        afterImage: Record<string, unknown>
+        unsetIds: string[]
+        linkUpdates: Map<string, { ids: string[]; cfg: LinkFieldConfig }>
+        attachmentWrites: Map<string, string[]>
+      }
+      // Strict batches check all final rows together before the first mutation.
+      const pending: PreparedRow[] | null = isMultiOrgStrict() ? [] : null
+
       // bulkBatchId is computed above (hoisted, W3-5) — shared by every record this call writes.
       for (const [recordId, changes] of changesByRecord.entries()) {
         const expectedVersion = Array.from(
@@ -1142,6 +1155,19 @@ export class RecordWriteService {
           }
         }
 
+        const afterImage: Record<string, unknown> = { ...previousData, ...patch }
+        for (const removedId of unsetIds) delete afterImage[removedId]
+        const row = { recordId, patch, afterImage, unsetIds, linkUpdates, attachmentWrites }
+        if (pending) pending.push(row)
+        else await writeRow(row)
+      }
+      if (pending) {
+        await assertLinkValueReferences(query, sheetId, pending.map(row => source === 'restore' ? row.afterImage : row.patch),
+          pending.flatMap(row => [...row.linkUpdates.keys()]))
+        for (const row of pending) await writeRow(row)
+      }
+
+      async function writeRow({ recordId, patch, afterImage, unsetIds, linkUpdates, attachmentWrites }: PreparedRow) {
         // bulk/multi-record PATCH (+restore unset path): the lock rule is enforced per record above via
         // ensureRecordNotLocked. When there are unset keys, subtract them first: `(data - keys) || patch`;
         // the empty-array case is branched so existing set-only writes keep byte-identical SQL. Each UPDATE
@@ -1174,10 +1200,8 @@ export class RecordWriteService {
         // After-image MUST drop the removed keys (not just the live row) so a later
         // restore-of-this-revision reproduces the absence; `changedFieldIds` lists the
         // removed ids and the revision `patch` marks each removal with the `null` sentinel.
-        const afterImage: Record<string, unknown> = { ...previousData, ...patch }
         const revisionPatch: Record<string, unknown> = { ...patch }
         for (const removedId of unsetIds) {
-          delete afterImage[removedId]
           revisionPatch[removedId] = null
         }
         const revisionId = await recordRecordRevision(query, {

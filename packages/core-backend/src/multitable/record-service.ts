@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { assertLinkValueReferences } from './link-value-references'
 
 import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
@@ -22,7 +23,7 @@ import {
   normalizeMultiSelectValue,
   classifySelectCellValue,
   normalizeJson,
-  normalizeJsonArray,
+  normalizeLinkIds,
   validateLongTextValue,
   validatePersonValue,
   serializeFieldRow,
@@ -482,37 +483,6 @@ function parseLinkFieldConfig(property: unknown): LinkFieldConfig | null {
     foreignSheetId: foreign.trim(),
     limitSingleRecord: obj.limitSingleRecord === true,
   }
-}
-
-function normalizeLinkIds(value: unknown): string[] {
-  if (value === null || value === undefined) return []
-
-  const raw: string[] = []
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      if (typeof entry === 'string') raw.push(entry)
-      else if (typeof entry === 'number' && Number.isFinite(entry)) raw.push(String(entry))
-    }
-  } else if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (trimmed.length === 0) return []
-    const jsonParsed = normalizeJsonArray(trimmed)
-    if (jsonParsed.length > 0) raw.push(...jsonParsed)
-    else if (trimmed.includes(',')) raw.push(...trimmed.split(','))
-    else raw.push(trimmed)
-  } else if (typeof value === 'number' && Number.isFinite(value)) {
-    raw.push(String(value))
-  }
-
-  const seen = new Set<string>()
-  return raw
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-    .filter((entry) => {
-      if (seen.has(entry)) return false
-      seen.add(entry)
-      return true
-    })
 }
 
 function buildCreateFieldGuardMap(rows: unknown[]): Map<string, CreateFieldGuard> {
@@ -991,6 +961,7 @@ export class RecordService {
         type: field.type,
         property: field.property,
       }))))
+      await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
       // Copy-sheet (CS-13 / §7.3): `created_at` is the copy transaction's start + the row ordinal in
       // MICROSECONDS, so the new sheet's default list order (created_at ASC, id ASC) reproduces the source
       // order exactly — `DEFAULT now()` is the transaction start for EVERY row of a single transaction, so
@@ -1584,6 +1555,7 @@ export class RecordService {
       if (!Number.isInteger(deletedAtVersion) || deletedAtVersion < 1) {
         throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
       }
+      const liveTargets = await assertLinkValueReferences(query, sheetId, [snapshot], linkFieldIds, recordId)
       const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {
@@ -1623,6 +1595,8 @@ export class RecordService {
       // Rebuild outbound meta_links from the restored snapshot (same insert shape as create/patch).
       for (const fieldId of linkFieldIds) {
         for (const foreignId of normalizeLinkIds(snapshot[fieldId])) {
+          // Keep the historical cell, but never create an edge that could wake up on another sheet's restore.
+          if (liveTargets && !liveTargets.has(foreignId)) continue
           try {
             await query(
               `INSERT INTO meta_links (id, field_id, record_id, foreign_record_id)
@@ -1983,6 +1957,7 @@ export class RecordService {
       }
 
       if (Object.keys(patch).length > 0) {
+        await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
         // lock-guarded: single PATCH — ensureRecordNotLocked enforced above in this txn.
         // revision-emitted: REST patchRecord — recordRecordRevision(action:'update') below, same txn.
         const updateRes = await query(
