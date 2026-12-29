@@ -405,6 +405,35 @@ describe('date picker', () => {
     })
   })
 
+  it.each(['default', 'opt-in'] as const)('calendar reselection: %s', async (mode) => {
+    const modelValue = '2026-03-15'
+    const onReconfirm = vi.fn()
+    const optIn = mode === 'opt-in' ? { reconfirmOnReselect: true } : {}
+    await using({ modelValue, onReconfirm, quick: true, today: modelValue, ...optIn }, async (mounted) => {
+      const input = mounted.input()
+      const pick = async (selector: string) => {
+        input.click()
+        await flush()
+        mounted.container.querySelector<HTMLButtonElement>(selector)!.click()
+        await flush()
+      }
+      await type(input, modelValue)
+      input.dispatchEvent(new FocusEvent('blur'))
+      await flush()
+      await pick('[data-ms-date-quick="today"]')
+      expect(onReconfirm).not.toHaveBeenCalled()
+      await pick('[data-date="2026-03-15"]')
+      expect(mounted.updates).toEqual([])
+      const calls = mode === 'opt-in' ? [[modelValue]] : []
+      expect(onReconfirm.mock.calls).toEqual(calls)
+      await pick('[data-date="2026-03-16"]')
+      await pick('[data-ms-date-clear]')
+      await pick('[data-ms-date-clear]')
+      expect(mounted.updates).toEqual(['2026-03-16', ''])
+      expect(onReconfirm.mock.calls).toEqual(calls)
+    })
+  })
+
   it('emits an empty value only when the field is cleared', async () => {
     await using({ modelValue: '2026-12-25', quick: true }, async (mounted) => {
       mounted.input().click()

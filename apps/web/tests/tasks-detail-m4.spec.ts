@@ -3618,6 +3618,99 @@ describe('FE-4 lists section', () => {
     }
   })
 
+  it.each(['click', 'Enter', 'Escape'] as const)('calendar reselection during a deadline edit: %s', async (action) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const remindAt = '2031-03-15T01:30:47.123Z'
+      h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt })))
+      const el = await mountAt('/tasks/t1')
+      await changeTo(el, 'due-time', '11:00')
+      const keep = 'tasks-detail-editor-keep-reminder'
+      const calendar = control(el, 'remind-at-input').closest('[data-ms-date]')!
+      calendar.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+      await flush()
+      const day = calendar.querySelector<HTMLButtonElement>('[data-date][aria-selected="true"]')!
+      expect(day.dataset.date).toBe(localParts(remindAt).date)
+      expect(must(el, keep).getAttribute('aria-pressed')).toBe('false')
+      if (action === 'click') day.click()
+      else {
+        expect(document.activeElement).toBe(day)
+        for (const key of action === 'Escape' ? ['ArrowRight', 'Escape'] : ['Enter']) {
+          vi.setSystemTime(Date.now() + 1)
+          document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+          await flush()
+          if (key === 'ArrowRight') expect(document.activeElement?.getAttribute('aria-selected')).toBe('false')
+        }
+      }
+      await flush()
+      expect(calendar.querySelector('[data-ms-date-popup]')).toBeNull()
+      expect(must(el, keep).getAttribute('aria-pressed')).toBe(String(action !== 'Escape'))
+      expectReminder(el, remindAt)
+      expect(patchBodies()).toEqual([])
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion: 3, dueTime: '11:00', timeZone: 'Asia/Shanghai', ...(action === 'Escape' ? {} : { remindAt }),
+      }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('calendar reselection ignores an incomplete reminder clock', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 11, 0, 0))
+      const saved = new Date(2026, 11, 21, 9, 30, 47, 123).toISOString()
+      const savedDate = localParts(saved).date
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueTime: reads > 1 ? '11:00:00' : '10:00:00',
+          remindAt: saved,
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, saved)
+      await changeTo(el, 'due-time', '11:00')
+      await typeInto(el, 'remind-at-time', '09:3')
+
+      const calendar = control(el, 'remind-at-input').closest('[data-ms-date]') as HTMLElement
+      ;(calendar.querySelector('[data-ms-date-button]') as HTMLButtonElement).click()
+      await flush()
+      const selectedDay = calendar.querySelector(
+        `[data-ms-date-popup] [data-date="${savedDate}"]`,
+      ) as HTMLElement
+      expect(selectedDay.getAttribute('aria-selected')).toBe('true')
+      selectedDay.click()
+      await flush()
+      expect(control(el, 'remind-at-time').value).toBe('09:3')
+      expect(control(el, 'remind-at-input').value).toBe(savedDate)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      expect(patchBodies()).toEqual([])
+
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      vi.setSystemTime(Date.now() + 1)
+      control(el, 'remind-at-time').dispatchEvent(escape)
+      await flush()
+      expect(escape.defaultPrevented).toBe(true)
+      expectReminder(el, saved)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      expect(patchBodies()).toEqual([])
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion: 3,
+        dueTime: '11:00',
+        timeZone: 'Asia/Shanghai',
+      }])
+      expect(detailReads()).toBe(2)
+      expectReminder(el, saved)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     ['a moved reminder with an edited title', 'moved', '0930', true, 'original', 'original'],
     ['a cleared reminder without a title edit', 'cleared', '09:30', false, 'original', 'original'],
