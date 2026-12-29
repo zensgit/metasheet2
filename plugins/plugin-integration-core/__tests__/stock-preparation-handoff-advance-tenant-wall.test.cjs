@@ -336,8 +336,14 @@ function mount({
       return { member: (MEMBERSHIPS[input && input.userId] || []).includes(input && input.tenantId) }
     },
   }
-  routesModule.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
-  return { routes, boundSheet, recordsReads, registryCalls, deriveCalls, auditAppends, auditProbes, db, storeCalls, notifierCalls, directoryCalls }
+  const warnings = []
+  const logger = {
+    info() {}, error() {},
+    warn(...args) { warnings.push(args) },
+    logWithoutRequestContext(level, ...args) { if (level === 'warn') warnings.push(args) },
+  }
+  routesModule.registerIntegrationRoutes({ context, services, logger })
+  return { routes, boundSheet, recordsReads, registryCalls, deriveCalls, auditAppends, auditProbes, db, storeCalls, notifierCalls, directoryCalls, warnings }
 }
 
 function createResponse() {
@@ -357,10 +363,10 @@ function createResponse() {
  * (the host middleware sets `req.authenticatedTenantId` only from a verified token claim).
  * `claimless: true` is the demo machine's shape: the key is ABSENT, not empty.
  */
-async function advanceAs(harness, user, { projectNo = PROJECT_IN_A, claimless = false, headers = {}, body = {} } = {}) {
+async function advanceAs(harness, user, { projectNo = PROJECT_IN_A, claimless = false, headers = {}, body = {}, query = {}, params = {} } = {}) {
   const handler = harness.routes.get(`POST ${ADVANCE_PATH}`)
   assert.ok(handler, 'the advance route is registered')
-  const req = { user, body: { projectNo, fromStepKey: 'prep_entry', ...body }, query: {}, params: {}, headers: { ...headers } }
+  const req = { user, body: { projectNo, fromStepKey: 'prep_entry', ...body }, query, params, headers: { ...headers } }
   if (!claimless) req.authenticatedTenantId = user.tenantId
   const res = createResponse()
   await handler(req, res)
@@ -564,6 +570,48 @@ async function main() {
       'HW-06: the wall asked about the VERIFIED tenant\'s project, not the header\'s')
   })
 
+  for (const source of ['body', 'query', 'params']) {
+    await run(`HW-06a a malformed tenant in ${source} refuses before membership or any handoff work`, async () => {
+      for (const value of [[TENANT_A], {}, 0, false]) {
+        const harness = mount()
+        const res = await advanceAs(harness, OPERATOR_A, {
+          body: { tenantId: TENANT_A },
+          [source]: { tenantId: value },
+        })
+        assert.equal(res.statusCode, 403)
+        assert.equal(res.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+        assertValuesFree(res, source)
+        assert.deepEqual(harness.directoryCalls, [])
+        assert.deepEqual(harness.registryCalls, [])
+        assert.deepEqual(harness.storeCalls, [])
+        assertNoSideEffects(harness, source)
+      }
+    })
+  }
+
+  await run('HW-06b absent, null and matching string tenants leave the directory-vouched tenant unchanged', async () => {
+    for (const tenantId of [undefined, null, ` ${TENANT_A} `]) {
+      const harness = mount()
+      const res = await advanceAs(harness, OPERATOR_A, {
+        claimless: true, body: { tenantId }, query: { tenantId }, params: { tenantId },
+      })
+      assertAdvanced(harness, res, TENANT_A, 'HW-06b')
+      assert.deepEqual(harness.directoryCalls, [{ userId: OPERATOR_A.id, tenantId: TENANT_A }])
+      assert.deepEqual(harness.registryCalls, [{ sheetId: HAND_BOUND_SHEET, projectId: STAGING_A }])
+    }
+  })
+
+  await run('HW-06c a null tenant cannot hide a conflicting carrier', async () => {
+    const harness = mount()
+    const res = await advanceAs(harness, OPERATOR_A, {
+      body: { tenantId: null }, query: { tenantId: TENANT_B },
+    })
+    assert.equal(res.statusCode, 403)
+    assert.equal(res.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+    assert.deepEqual(harness.directoryCalls, [])
+    assertNoSideEffects(harness, 'HW-06c')
+  })
+
   await run('HW-07 pre-registry install still advances; another tenant\'s derived id does not; an undecidable owner refuses', async () => {
     // (a) No registry row, but the bound sheet IS the id derived for (tenant A, the target's objectId).
     const legacySheet = derivedSheetId(STAGING_A, MAIN_OBJECT_ID)
@@ -584,7 +632,7 @@ async function main() {
     assertWallRefusal(undecidable, unknown, 409, OWNER_UNKNOWN, 'HW-07c')
   })
 
-  await run('HW-08 no ownership fact is not a pass: a missing port is a typed 501, a throwing port is non-2xx, zero side effects', async () => {
+  await run('HW-08 a missing port returns 501 and a throwing port returns a fixed 503 with zero side effects', async () => {
     for (const port of ['no-port', 'none']) {
       const harness = mount({ chainTenantId: TENANT_A, port })
       const res = await advanceAs(harness, OPERATOR_A)
@@ -596,7 +644,17 @@ async function main() {
     for (const [operator, chainTenantId, staging] of [[OPERATOR_A, TENANT_A, STAGING_A], [OPERATOR_B, TENANT_B, STAGING_B]]) {
       const harness = mount({ chainTenantId, port: 'throws' })
       const res = await advanceAs(harness, operator)
-      assert.ok(res.statusCode < 200 || res.statusCode >= 300, `HW-08 throws/${operator.id}: expected non-2xx, got ${res.statusCode}`)
+      assert.equal(res.statusCode, 503)
+      assert.deepEqual(plain(res.body.error), {
+        code: 'STOCK_PREPARATION_TARGET_OWNERSHIP_UNAVAILABLE',
+        message: 'target sheet ownership could not be verified',
+        details: {},
+      })
+      assert.deepEqual(harness.warnings, [[
+        '[plugin-integration-core] stock-preparation target ownership check failed',
+        { operation: 'handoff advance', reason: 'registry_failed' },
+      ]])
+      assert.deepEqual(harness.deriveCalls, [])
       assert.equal(res.body && res.body.ok, false)
       assert.deepEqual(harness.registryCalls, [{ sheetId: HAND_BOUND_SHEET, projectId: staging }],
         `HW-08 throws/${operator.id}: the port WAS asked — this is the reject path, not an earlier refusal`)
