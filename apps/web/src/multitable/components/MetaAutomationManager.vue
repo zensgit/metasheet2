@@ -864,6 +864,7 @@
           <div
             v-if="ruleTestRunStates[rule.id]"
             class="meta-automation__test-run-status"
+            role="status"
             :class="`meta-automation__test-run-status--${ruleTestRunStates[rule.id].status}`"
             :data-automation-test-status="rule.id"
             :data-status="ruleTestRunStates[rule.id].status"
@@ -1030,6 +1031,7 @@ import {
   automationTestRunRequestFailed,
   automationTestRunSkipped,
   automationTestRunSucceeded,
+  isSimulatedMerge,
   readDingTalkRecipientOutcome,
   automationTriggerTypeLabel,
   type AutomationLabelKey,
@@ -1047,7 +1049,7 @@ import {
   type AutomationRuleTemplateSeed,
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
-import { firstReadConfig } from '../automationFlowView'
+import { firstReadConfig, hasMergedMessages, ruleActions } from '../automationFlowView'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
 import { callConnectionErrorText } from '../callConnectionStepView'
 import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
@@ -1086,6 +1088,7 @@ const l = (key: AutomationLabelKey) => automationLabel(key, isZh.value)
 type AutomationTestRunState = {
   status: 'running' | 'success' | 'failed' | 'skipped' | 'warning'
   message: string
+  simulatedMerge?: boolean
 }
 
 const { rules, loading, error, loadRules, createRule, updateRule, deleteRule, toggleRule } =
@@ -1668,22 +1671,13 @@ function buildPublicFormHref(viewId: string, publicToken: string): string {
   return `${window.location.origin}/multitable/public-form/${props.sheetId}/${viewId}?publicToken=${encodeURIComponent(publicToken)}`
 }
 
-function dingTalkActionConfigs(rule: AutomationRule): Record<string, unknown>[] {
-  const actionTypes: AutomationActionType[] = ['send_dingtalk_group_message', 'send_dingtalk_person_message']
-  const configs = (rule.actions ?? [])
-    .filter((action) => actionTypes.includes(action.type))
-    .map((action) => action.config)
-  if (!configs.length && actionTypes.includes(rule.actionType)) {
-    configs.push(rule.actionConfig)
-  }
-  return configs
-}
-
 function dingTalkCardLinks(rule: AutomationRule): DingTalkCardLink[] {
   const seen = new Set<string>()
   const links: DingTalkCardLink[] = []
 
-  for (const actionConfig of dingTalkActionConfigs(rule)) {
+  for (const { type, config: actionConfig } of ruleActions(rule)) {
+    // The delivery link is scoped to one recipient's batch. A saved single-row link would open the wrong rows.
+    if (!isDingTalkActionType(type) || actionConfig.mergeRows) continue
     const publicFormViewId = typeof actionConfig.publicFormViewId === 'string'
       ? actionConfig.publicFormViewId.trim()
       : ''
@@ -2091,10 +2085,7 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
 
 async function onTestRule(ruleId: string) {
   if (!props.client) return
-  setRuleTestRunState(ruleId, {
-    status: 'running',
-    message: testRunPendingMessage(ruleId),
-  })
+  setRuleTestRunState(ruleId, pendingTestRun(ruleId))
   try {
     const execution = await props.client.testAutomationRule(props.sheetId, ruleId)
     setRuleTestRunState(ruleId, describeTestRunExecution(execution))
@@ -2174,15 +2165,16 @@ function readErrorMessage(err: unknown): string {
   return err instanceof Error && err.message.trim() ? err.message : ''
 }
 
-function testRunPendingMessage(ruleId: string): string {
-  return hasDingTalkRuleActions(rules.value.find((rule) => rule.id === ruleId))
-    ? l('manager.testRunningDingTalkWarning')
-    : l('manager.testRunning')
-}
-
-function hasDingTalkRuleActions(rule: AutomationRule | undefined): boolean {
-  if (!rule) return false
-  return isDingTalkActionType(rule.actionType) || Boolean(rule.actions?.some((action) => isDingTalkActionType(action.type)))
+function pendingTestRun(ruleId: string): AutomationTestRunState {
+  const rule = rules.value.find((item) => item.id === ruleId)
+  if (rule && hasMergedMessages(rule)) {
+    return {
+      status: 'running', simulatedMerge: true,
+      message: `${l('manager.testRunning')}${isZh.value ? '' : ' '}${l('mergeRows.simulated')}`,
+    }
+  }
+  const dingTalk = rule && ruleActions(rule).some(({ type }) => isDingTalkActionType(type))
+  return { status: 'running', message: l(dingTalk ? 'manager.testRunningDingTalkWarning' : 'manager.testRunning') }
 }
 
 function isDingTalkActionType(actionType: AutomationActionType): boolean {
@@ -2242,13 +2234,11 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
   const simulatedPersonMessage = (execution.steps ?? []).some(
     (step) => step.actionType === 'send_dingtalk_person_message' && step.simulated === true,
   )
-  const succeeded = automationTestRunSucceeded(duration, isZh.value, simulatedReads(execution))
-  return {
-    status: 'success',
-    message: simulatedPersonMessage
-      ? `${succeeded}${isZh.value ? '' : ' '}${l('manager.testRunDingTalkSimulatedNote')}`
-      : succeeded,
-  }
+  const simulatedMerge = execution.steps?.some((step) => step.simulated === true && isSimulatedMerge(step.output))
+  const messages = [automationTestRunSucceeded(duration, isZh.value, simulatedReads(execution))]
+  if (simulatedMerge) messages.push(l('mergeRows.simulated'))
+  if (simulatedPersonMessage) messages.push(l('manager.testRunDingTalkSimulatedNote'))
+  return { status: 'success', simulatedMerge, message: messages.join(isZh.value ? '' : ' ') }
 }
 
 // G-B2-23: stats used to load one rule at a time (`for (const rule of rules.value) await
@@ -2381,6 +2371,8 @@ function openCreateForm() {
 // see the template). Kept in sync with DraftState (and with F9's canonical action types) so the quick
 // form stays coherent if it is ever wired back to a card.
 function openEditForm(rule: AutomationRule) {
+  // The quick form rebuilds a single action and cannot preserve batch settings.
+  if (hasMergedMessages(rule)) return openRuleEditor(rule)
   editingRuleId.value = rule.id
   quickRuleUpdatedAt = rule.updatedAt
   const legacyFolded: AutomationActionType = rule.actionType === 'notify'
@@ -2621,13 +2613,13 @@ function describeTrigger(rule: AutomationRule): string {
 }
 
 function describeAction(rule: AutomationRule): string {
-  if (rule.actions?.length) {
-    return rule.actions.map((action) => describeActionType(action.type, action.config)).join(' + ')
-  }
-  return describeActionType(rule.actionType, rule.actionConfig)
+  return ruleActions(rule).map((action) => describeActionType(action.type, action.config)).join(' + ')
 }
 
 function describeActionType(actionType: AutomationActionType, actionConfig: Record<string, unknown>): string {
+  if (actionConfig?.mergeRows && (actionType === 'send_notification' || actionType === 'send_dingtalk_person_message')) {
+    return `${automationCardActionSummary(actionType, '', isZh.value)} · ${l('mergeRows.label')}`
+  }
   switch (actionType) {
     case 'notify':
     case 'send_notification':
@@ -2979,7 +2971,7 @@ watch(
 }
 
 .meta-automation__card-desc {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ms-text-2);
 }
 
@@ -3105,7 +3097,7 @@ watch(
 .meta-automation__last-run-chip--none { background: var(--ms-bg-page); color: var(--ms-text-2); }
 
 .meta-automation__test-run-status {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 
