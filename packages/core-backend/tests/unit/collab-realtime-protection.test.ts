@@ -6,7 +6,8 @@
  */
 import type { Server as HttpServer } from 'node:http'
 import type { Socket as ClientSocket } from 'socket.io-client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as orgMode from '../../src/org/multi-org-mode'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { SESSION_ENDED_EVENT, type SessionEndedPayload } from '../../src/realtime-authz/protected-connections'
 import { publishApprovalCountsUpdate } from '../../src/services/approval-realtime'
@@ -765,5 +766,86 @@ describe('admission rows on a running instance', () => {
     const s = await open()
     const strict = client(s, `strict:su:${Math.floor(Date.now() / 1000) + 600}`)
     expect(await once<SessionEndedPayload>(strict, SESSION_ENDED_EVENT)).toEqual({ code: 'SESSION_NOT_CURRENT', retry: false })
+  })
+})
+
+describe('strict organization admission', () => {
+  beforeEach(() => { vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true) })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it.each([
+    { attach: false },
+    { on: false },
+    { on: false, installation: { strictScope: { state: 'unknown' }, enablement: { state: 'unknown' } } },
+  ] as const)('refuses the handshake without revalidation (%j)', async options => {
+    const s = await open(options)
+    const socket = client(s, 'token:a')
+    const admitted = collect(socket, 'connect')
+    const refused = collect(socket, 'connect_error')
+    await until(() => admitted.length + refused.length > 0)
+    expect(admitted).toEqual([])
+    expect(refused).toMatchObject([{ data: { code: 'REALTIME_UNAVAILABLE', retry: true } }])
+    expect(s.baselineVerifierCalls).toEqual([])
+  })
+
+  it('refuses anonymous and organization-less connections before a plugin sees them', async () => {
+    const s = await open()
+    const plugin = vi.fn()
+    s.collab.onConnection(plugin)
+    for (const token of [undefined, 'token:a']) {
+      const socket = client(s, token)
+      const accepted = collect(socket, 'connect')
+      const refused = collect(socket, 'connect_error')
+      await until(() => accepted.length + refused.length > 0)
+      expect(accepted).toEqual([])
+      expect(refused).toMatchObject([{ data: { code: 'SESSION_NOT_CURRENT', retry: false } }])
+    }
+    expect(plugin).not.toHaveBeenCalled()
+  })
+
+  it('checks room joins through both plugin ports and ends established connections when revalidation stops', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const check = vi.fn(async ({ authenticatedTenantId, sheetId }: { authenticatedTenantId?: string; sheetId: string }) =>
+      authenticatedTenantId === 'org-1' && sheetId === 'local')
+    s.collab.setSheetRoomAuthChecker(check)
+    s.collab.onConnection(socket => { socket.join('sheet:foreign') })
+    const socket = await connected(s, 'strict:a:9999999999')
+    await s.collab.join('sheet:other', { userId: 'a' })
+    await joinSheet(socket, 'local')
+    const rooms = s.collab.getIO()!.sockets.sockets.get(socket.id!)!.rooms
+    expect(rooms.has('sheet:foreign')).toBe(false)
+    expect(rooms.has('sheet:other')).toBe(false)
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'foreign', authenticatedTenantId: 'org-1' }))
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'other', authenticatedTenantId: 'org-1' }))
+    const events = collect(socket, 'later')
+    s.harness.facts.installation = { strictScope: { state: 'never-installed' }, enablement: { state: 'never-installed', definedInThisBuild: false } }
+    delete s.harness.facts.env[REVALIDATION]
+    await s.harness.protection.refresh()
+    s.collab.broadcastTo('sheet:local', 'later', {})
+    await until(() => !socket.connected)
+    expect(events).toEqual([])
+  })
+
+  it('clears the cursor of a sender whose session ended for the rest of its room', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    const sender = await connected(s, 'strict:sender:9999999999')
+    await joinSheet(kept, 'sheet-1')
+    await joinSheet(sender, 'sheet-1')
+    const cursors = collect<{ userId: string; recordId: string | null }>(kept, 'sheet:cursor')
+    sender.emit('sheet:cursor', { sheetId: 'sheet-1', recordId: 'r1', fieldId: 'f1' })
+    await until(() => cursors.length === 1)
+
+    const closed = once(sender, 'disconnect')
+    s.harness.facts.revokedUsers.add('sender')
+    sender.emit('sheet:cursor', { sheetId: 'sheet-1', recordId: 'r2', fieldId: 'f1' })
+    await closed
+    await settle()
+    // As outside strict mode: the room is told that the cursor of the closed sender is gone, and nothing else.
+    expect(cursors).toMatchObject([{ userId: 'sender', recordId: 'r1' }, { userId: 'sender', recordId: null }])
   })
 })

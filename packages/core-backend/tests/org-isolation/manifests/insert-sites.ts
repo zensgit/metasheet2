@@ -151,9 +151,6 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'meta_record_subscription_notifications | packages/core-backend/src/multitable/record-subscription-service.ts | notifyRecordSubscribersWithKysely | cc48952a':
     { from: 'input', owner: 'MO-H16',
       why: 'sheet_id of the commented record, passed by CommentService' },
-  'multitable_api_tokens | packages/core-backend/src/multitable/api-token-service.ts | ApiTokenService.rotateToken | e2ed215a':
-    { from: 'pending-column', owner: 'MO-H3',
-      why: 'rotation replaces a token of the same user: carry the organization of the rotated row once the column exists' },
   'platform_member_groups | packages/core-backend/src/directory/directory-sync.ts | syncProjectedDepartmentMemberGroupsInTransaction | 59d1c07b':
     { from: 'row', owner: 'MO-H14',
       why: 'strict mode writes the organization of the directory being synchronized; compatibility mode leaves it to the fill trigger, which reads the marker in the row' },
@@ -604,7 +601,8 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'multitable_ai_bulk_job_rows | packages/core-backend/src/services/ai-bulk-job-service.ts | insertBulkJobRowsPending | 94e34d17': 'parent:job_id',
   'multitable_ai_bulk_preview_cache | packages/core-backend/src/services/ai-bulk-preview-cache.ts | insertBulkPreviewCacheRow | 9a2918d1': 'parent:sheet_id',
   'multitable_ai_usage_ledger | packages/core-backend/src/services/ai-usage-ledger.ts | insertAiUsageLedgerEntry | d78a4b47': 'parent:sheet_id',
-  'multitable_api_tokens | packages/core-backend/src/multitable/api-token-service.ts | ApiTokenService.createToken | 2c3c572c': 'pending-column:MO-H3',
+  'multitable_api_tokens | packages/core-backend/src/multitable/api-token-service.ts | ApiTokenService.createToken | 36d9e64e': 'column:org_id',
+  'multitable_api_tokens | packages/core-backend/src/multitable/api-token-service.ts | ApiTokenService.rotateToken | 98565c16': 'column:org_id',
   'multitable_attachments | packages/core-backend/src/multitable/attachment-service.ts | storeAttachment | 5901874f': 'parent:sheet_id',
   'multitable_automation_approval_bridges | packages/core-backend/src/multitable/automation-approval-bridge-service.ts | AutomationApprovalBridgeService.startApproval | 20139ba2': 'parent:rule_id',
   'multitable_automation_executions | packages/core-backend/src/multitable/automation-log-service.ts | AutomationLogService.record | eb1b1151': 'parent:rule_id',

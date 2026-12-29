@@ -26,6 +26,7 @@ const ENV_KEYS = [
   'RBAC_TOKEN_TRUST',
   'DISABLE_EVENT_BUS',
   'MULTI_ORG_ENABLED',
+  'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
   'ELEARNING_ENABLED',
   'EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS',
   'DINGTALK_CLIENT_ID',
@@ -162,6 +163,7 @@ suite('MO-S1 strict sessions: the ways around the gate', () => {
     process.env.RBAC_TOKEN_TRUST = 'false'
     process.env.DISABLE_EVENT_BUS = 'true'
     process.env.MULTI_ORG_ENABLED = 'true'
+    process.env.EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED = 'true'
     process.env.ELEARNING_ENABLED = 'true'
     process.env.EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS = '3600'
 

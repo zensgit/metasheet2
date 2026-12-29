@@ -30,6 +30,7 @@ import * as rootTables from '../../src/db/migrations/zzzz20261229232000_org_root
 import * as memberGroups from '../../src/db/migrations/zzzz20261229231000_org_member_groups'
 import * as bases from '../../src/db/migrations/zzzz20261229230000_org_multitable_bases'
 import * as homeOrganization from '../../src/db/migrations/zzzz20261223220000_org_home_organization'
+import * as apiTokens from '../../src/db/migrations/zzzz20261229233000_org_api_tokens'
 import * as caseFold from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
 import { listDirectorySources, listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
@@ -97,6 +98,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     // The registry rollback requires removing the dependent base and home organization migrations first.
     const later = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: url, max: 1 }) }) })
     try {
+      await later.transaction().execute(apiTokens.down)
       await later.transaction().execute(rootTables.down)
       await later.transaction().execute(memberGroups.down)
       await later.transaction().execute(bases.down)

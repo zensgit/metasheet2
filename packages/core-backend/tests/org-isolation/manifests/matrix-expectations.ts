@@ -1,7 +1,7 @@
 /**
- * MO-S2a: what the matrix sees today, row by row (org-entry-points-matrix.db.test.ts asserts exactly this).
+ * MO-S2a: the HTTP matrix in org-entry-points-matrix.db.test.ts and the socket cases in realtime-acting-org.db.test.ts.
  *
- * Each value is [who was asked, who got through]. `b` a member of B on A's objects; `injected` the same with A named in
+ * Each HTTP value is [who was asked, who got through]. `b` a member of B on A's objects; `injected` the same with A named in
  * headers and query (a write: under each name in the headers, the query and the body, one at a time); `admin` a platform administrator of A on B's objects; `moved` someone moved from A to B on what
  * they made in A; `token` B's API token on A's objects.
  *
@@ -57,7 +57,7 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/data-sources/health': ['b injected admin moved', ''],
   'GET /api/multitable/:spreadsheetId/comments/presence': ['b injected admin moved', ''],
   'TOKEN GET /api/multitable/:spreadsheetId/comments/presence': ['token', ''],
-  'GET /api/multitable/api-tokens': ['b injected admin moved', 'moved'],
+  'GET /api/multitable/api-tokens': ['b injected admin moved', ''],
   'GET /api/multitable/attachments/:attachmentId': ['b injected admin moved', ''],
   'GET /api/multitable/bases': ['b injected admin moved', ''],
   'GET /api/multitable/bases/:baseId/history-audit-grants': ['b injected admin moved', ''],
@@ -125,7 +125,7 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'TOKEN GET /api/multitable/sheets/:sheetId/view-aggregate': ['token', ''],
   'GET /api/multitable/sheets/:sheetId/views/:viewId/form-share': ['b injected admin moved', ''],
   'GET /api/multitable/templates': ['b injected admin moved', ''],
-  'GET /api/multitable/tokens': ['b injected admin moved', 'moved'],
+  'GET /api/multitable/tokens': ['b injected admin moved', ''],
   'GET /api/multitable/view': ['b injected admin moved', ''],
   'TOKEN GET /api/multitable/view': ['token', ''],
   'GET /api/multitable/views': ['b injected admin moved', ''],
@@ -224,6 +224,14 @@ export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
   'DELETE /api/data-sources/:id': ['b injected admin moved', ''],
   'OVERRIDE DELETE /api/data-sources/:id': ['b injected admin moved', ''],
   'PUT /api/data-sources/:id': ['b injected admin moved', ''],
+  'POST /api/multitable/api-tokens': ['b injected admin moved', ''],
+  'DELETE /api/multitable/api-tokens/:id': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/multitable/api-tokens/:id': ['b injected admin moved', ''],
+  'POST /api/multitable/api-tokens/:id/rotate': ['b injected admin moved', ''],
+  'POST /api/multitable/tokens': ['b injected admin moved', ''],
+  'DELETE /api/multitable/tokens/:id': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/multitable/tokens/:id': ['b injected admin moved', ''],
+  'POST /api/multitable/tokens/:id/rotate': ['b injected admin moved', ''],
   'POST /api/data-sources/:id/connect': ['b injected admin moved', ''],
   'PUT /api/data-sources/:id/credentials': ['b injected admin moved', ''],
   'POST /api/data-sources/:id/disconnect': ['b injected admin moved', ''],
@@ -473,3 +481,86 @@ export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
   'PUT /api/univer-meta/views/:viewId/personal-config': ['b injected admin moved', ''],
   'POST /api/univer-meta/views/:viewId/submit': ['b injected admin moved', ''],
 }
+
+/** Each socket scenario exercises a connection from admission through delivery in realtime-acting-org.db.test.ts. */
+export const REALTIME_CASES = {
+  connections: {
+    family: 'MX-50',
+    rows: [
+      'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(end)',
+      'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(error)',
+      'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(notification)',
+      'listener src/realtime-authz/production.ts createProductionInvalidationListener.onPoolConnection pool.on(connect)',
+      'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function))',
+      'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function)) #2',
+      'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.fail this.schedule((function))',
+      'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.probe this.schedule((function))',
+      'subscription src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.start this.deps.onPoolConnection((function))',
+      'subscription src/realtime-authz/protected-connections.ts ProtectedConnections.constructor this.protection.subscribe((function))',
+      'subscription src/realtime-authz/protection.ts createRealtimeProtection listener.onNotice((function))',
+      'subscription src/realtime-authz/protection.ts createRealtimeProtection listener.onStateChange((function))',
+      'timer-call src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.schedule this.setTimer((function))',
+      'timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.armExpiry this.setTimer((function))',
+      'timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer this.setTimer(tick)',
+      'timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer.tick this.setTimer(tick)',
+      'timer-call src/realtime-authz/protection.ts createRealtimeProtection.schedule setTimer((function))',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(join-comment-inbox)',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(leave-comment-inbox)',
+      'socket src/services/CollabService.ts CollabService.initialize this.io.on(connection)',
+      'socket src/services/CollabService.ts CollabService.initialize this.io.use((function))',
+      'socket src/services/CollabService.ts CollabService.onConnection this.io.on(connection)',
+      'start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)',
+      'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()',
+      'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))',
+    ],
+  },
+  rooms: {
+    family: 'MX-51',
+    rows: [
+      'subscription src/services/CollabService.ts CollabService.setRealtimeProtection connections.onSweep((function))',
+      'port src/index.ts MetaSheetServer.startOnce collabService.setCommentRoomAuthChecker((function))',
+      'port src/index.ts MetaSheetServer.startOnce collabService.setSheetRoomAuthChecker((function))',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(join-comment-record)',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(join-comment-sheet)',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(join-sheet)',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(leave-comment-record)',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(leave-comment-sheet)',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(leave-sheet)',
+      'socket src/services/CollabService.ts CollabService.initialize socket.on(sheet:cursor)',
+      'subscription src/services/CollabService.ts CollabService.setupEventListeners this.eventBus.subscribe(spreadsheet.cell.updated)',
+    ],
+  },
+  documents: {
+    family: 'MX-53',
+    rows: [
+      'subscription src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.setRealtimeProtection connections.onSweep((function))',
+      'delay src/collab/yjs-record-bridge.ts YjsRecordBridge.deferPending setTimeout((function))',
+      'delay src/collab/yjs-record-bridge.ts YjsRecordBridge.deferPending setTimeout((function)) #2',
+      'delay src/collab/yjs-record-bridge.ts YjsRecordBridge.flushNow setTimeout((function))',
+      'delay src/collab/yjs-record-bridge.ts YjsRecordBridge.scheduleFlush setTimeout((function))',
+      'port src/index.ts MetaSheetServer.startOnce yjsBridge.setContributionChecker((function))',
+      'port src/index.ts MetaSheetServer.startOnce yjsWsAdapter.setAuthChecker((function))',
+      'port src/index.ts MetaSheetServer.startOnce yjsWsAdapter.setFieldWriteChecker((function))',
+      'port src/index.ts MetaSheetServer.startOnce yjsWsAdapter.setOfferChecker((function))',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register io.of(/yjs)',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register nsp.on(connection)',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register nsp.use((function))',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(disconnect)',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:message)',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:presence)',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:subscribe)',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:unsubscribe)',
+      'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:update)',
+      'listener src/collab/yjs-sync-service.ts YjsSyncService.publish doc.on(update)',
+      'listener src/collab/yjs-sync-service.ts YjsSyncService.applyRecordValues doc.on(update)',
+      'listener src/collab/yjs-websocket-adapter.ts stageYjsUpdate staging.on(afterTransaction)',
+      'subscription src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.setRealtimeProtection protection.subscribe((function))',
+    ],
+  },
+  broadcast: {
+    family: 'MX-54',
+    rows: [
+      'push src/index.ts MetaSheetServer.createCoreAPI.broadcast this.injector.get(ICollabService).broadcast(event)',
+    ],
+  },
+} as const

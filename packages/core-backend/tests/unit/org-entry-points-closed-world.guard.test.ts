@@ -16,13 +16,13 @@ import http from 'node:http'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
 import { concretePath } from '../org-isolation/entry-points/gate'
-import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg, namedOnTheWire, type Outgoing } from '../org-isolation/entry-points/probes'
+import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg, namedOnTheWire, realtimeCase, type Outgoing } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
 import {
   filesWithRoutes, nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan,
 } from '../org-isolation/entry-points/scan-static'
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
-import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
+import { OPEN_WRITE_CASES, READ_CASES, REALTIME_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
 import { FAMILY_ORG, ORG_OVERRIDES } from '../org-isolation/manifests/org-overrides'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
 import { TRANSPORT_CLEANUP } from '../org-isolation/manifests/transport-cleanup'
@@ -420,6 +420,13 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     expect(Object.keys(OPEN_WRITE_CASES).filter(key => !OPEN_WRITE_PROBES.some(probe => probe.row === key))).toEqual([])
   })
 
+  it('each socket scenario covers exactly its sealed entries', () => {
+    expect(realtimeCase('connections')).toBe('MX-50 connections')
+    expect(realtimeCase('rooms')).toBe('MX-51 rooms')
+    expect(realtimeCase('documents')).toBe('MX-53 documents')
+    expect(realtimeCase('broadcast')).toBe('MX-54 broadcast')
+  })
+
   it('every crossing is a gap or sealed row, named once', () => {
     const keys = CROSSINGS.map(crossing => crossing.row)
     expect(keys.filter(key => !['gap', 'sealed'].includes(byKey.get(key)?.status ?? ''))).toEqual([])
@@ -432,7 +439,8 @@ describe('object-level cases: what is proven, and what is still owed', () => {
    * registered here (their cases come with the AOI slices).
    */
   it('the data rows without an object case are exactly the listed ones', () => {
-    const proven = new Set([...Object.keys(cases), ...CROSSINGS.map(crossing => crossing.row)])
+    const realtime = Object.values(REALTIME_CASES).flatMap(group => [...group.rows])
+    const proven = new Set([...Object.keys(cases), ...CROSSINGS.map(crossing => crossing.row), ...realtime])
     const owed = entryRows()
       .filter(row => (row.status === 'gap' || row.status === 'sealed') && row.owner !== 'AOI' && !proven.has(row.key))
       .map(row => row.key)
@@ -689,6 +697,18 @@ describe('the static scan sees each shape it is meant to see', () => {
     expect(found.nonHttp.map(site => `${site.kind} ${site.callee}`)).toEqual([
       'timer setInterval', 'delay setTimeout', 'queue importQueue.process', 'schedule cron.schedule',
       'subscription messageBus.subscribePattern', 'subscription eventBus.subscribe',
+    ])
+  })
+
+  it('socket handshakes and broadcasts to all connections', () => {
+    const channels = scanText('packages/core-backend/src/channels.ts', `
+      import { Server } from 'socket.io'
+      this.io.use(admit)
+      nsp.use(admit)
+      collabService.broadcast(event, data)
+    `)
+    expect(channels.nonHttp.map(site => `${site.kind} ${site.callee}`)).toEqual([
+      'socket this.io.use', 'socket nsp.use', 'push collabService.broadcast',
     ])
   })
 })

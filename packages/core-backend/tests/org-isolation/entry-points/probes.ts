@@ -13,7 +13,23 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
+import { REALTIME_CASES } from '../manifests/matrix-expectations'
+import { entryRows } from './rows'
 import { rowsOf, type StateQuery } from './state'
+
+/** Socket cases share a live connection across several rows, including the server-side callbacks. */
+export function realtimeCase(name: keyof typeof REALTIME_CASES): string {
+  const { family, rows } = REALTIME_CASES[name]
+  const entries = entryRows().filter(row => row.family === family)
+  const keys = new Set<string>(rows)
+  const target = name === 'broadcast' ? 'close' : 'isolate'
+  if (entries.length !== keys.size || keys.size !== rows.length
+    || entries.some(row => !keys.has(row.key) || row.kind !== 'non-http' || row.status !== 'sealed'
+      || row.target !== target || (row.auth === 'session' && row.org !== 'session'))) {
+    throw new Error(`Realtime case does not match the sealed entries of ${family}`)
+  }
+  return `${family} ${name}`
+}
 
 export type Leak = 'b' | 'injected' | 'admin' | 'moved' | 'token'
 
@@ -68,7 +84,7 @@ const BY_PREFIX: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/api\/spreadsheets\/:id/, 'spreadsheet'],
   [/^\/api\/multitable\/webhooks\/:id/, 'webhook'],
   [/^\/api\/multitable\/dingtalk-groups\/:id/, 'dingtalkGroup'],
-  [/^\/api\/multitable\/api-tokens\/:id/, 'apiToken'],
+  [/^\/api\/multitable\/(?:api-)?tokens\/:id/, 'apiToken'],
   [/^\/api\/approval-template-groups\/:id/, 'templateGroup'],
 ]
 

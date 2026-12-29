@@ -97,6 +97,7 @@ const FIXTURE_ENV: Readonly<Record<string, string>> = (() => {
     RBAC_TOKEN_TRUST: 'false',
     DISABLE_EVENT_BUS: 'true',
     MULTI_ORG_ENABLED: 'true',
+    EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'true',
     // Surfaces that answer "disabled" before they look at the organization would prove nothing.
     DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED: 'true',
   }

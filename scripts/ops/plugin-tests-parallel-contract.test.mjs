@@ -209,6 +209,7 @@ const grantDbFiles = [
   'tests/integration/realtime-authority-read.db.test.ts',
   'tests/integration/realtime-revalidation.db.test.ts',
   'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+  'tests/integration/realtime-acting-org.db.test.ts',
   'tests/integration/server-stop-open-connections.db.test.ts',
   'tests/integration/api-token-issuance-fence.db.test.ts',
   'tests/integration/security-events-schema.db.test.ts',
@@ -258,6 +259,8 @@ const grantDbFiles = [
   'tests/integration/multitable-org-fence-resolvers.db.test.ts',
   // Background work on sheets of two organizations (own scratch database).
   'tests/integration/multitable-org-fence-background.db.test.ts',
+  // Multitable API token organizations (own scratch database).
+  'tests/integration/multitable-api-token-org.db.test.ts',
   // MO-H0 hard-rule scan (own scratch database, all migrations).
   'tests/integration/org-hard-rule-scanner.db.test.ts',
   'tests/integration/org-multitable-bases.db.test.ts',
@@ -486,7 +489,7 @@ function assertParallelWorkflow(doc) {
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
         const openIdReview = '  tests/integration/dingtalk-openid-review.db.test.ts \\\n'
         assert.equal(step.run.split(openIdReview).length - 1, 1, 'The full OpenID review suite must run exactly once')
-        const approvalTail = openIdReview + '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 196\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        const approvalTail = openIdReview + '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 198\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
         assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
         step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.

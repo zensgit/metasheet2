@@ -582,6 +582,8 @@ export function scanText(
         if (PORT_NAME.test(method)) result.nonHttp.push({ kind: 'port', ...here() })
         if (usesSockets && (method === 'on' || method === 'of') && SOCKET_RECEIVER.test(receiver) && head && ts.isStringLiteralLike(head)) {
           result.nonHttp.push({ kind: 'socket', ...here() })
+        } else if (usesSockets && method === 'use' && /(^|\.)(io|nsp|namespace)$/.test(receiver)) {
+          result.nonHttp.push({ kind: 'socket', ...here() })
         } else if (BUS_METHODS.has(method) && BUS_RECEIVER.test(receiver)) {
           result.nonHttp.push({ kind: 'subscription', ...here() })
         } else if (file === 'packages/core-backend/src/index.ts' && START_NAME.test(method)) {
@@ -594,8 +596,8 @@ export function scanText(
           // `listener.onStateChange(…)`, `connections.onSweep(…)`: registered under the method's own name.
           result.nonHttp.push({ kind: 'subscription', ...here() })
         }
-        // Where something is sent to a user or a room: the outbound side of the realtime surface.
-        if (method === 'sendTo' || method === 'broadcastTo') result.nonHttp.push({ kind: 'push', ...here() })
+        // Where something is sent to a user, a room or all connections.
+        if (method === 'sendTo' || method === 'broadcastTo' || method === 'broadcast') result.nonHttp.push({ kind: 'push', ...here() })
       } else if (ts.isElementAccessExpression(target)) {
         const receiver = textOf(target.expression, source)
         if (isRouter(receiver) && node.arguments.length >= 2) {

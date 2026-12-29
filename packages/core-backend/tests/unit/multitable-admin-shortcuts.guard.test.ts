@@ -10,14 +10,14 @@ import { describe, expect, it } from 'vitest'
 import { FAMILIES } from '../org-isolation/manifests/entry-points'
 import { isFnNode, resolveIdentifier } from '../utils/sheet-liveness-route-scan'
 
-type Review = 'platform' | `behind the fence: ${string}` | `open: ${'MO-H3' | 'MO-H6a' | 'MO-H15'} ${string}`
+type Review = 'platform' | `behind the fence: ${string}` | `open: ${'MO-H6a' | 'MO-H15'} ${string}`
 type Inventory = Record<string, Record<string, Review[]>>
 type Counts = Record<string, Record<string, number>>
 
 const behind = (call: string): Review => `behind the fence: ${call}`
 const platform = 'platform'
-const rooms = 'open: MO-H3 MX-51'
-const yjs = 'open: MO-H3 MX-53'
+const rooms = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session organization before role)')
+const yjs = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session or Yjs contribution organization)')
 const approvals = 'open: MO-H6a MX-12'
 const pending = 'open: MO-H6a MX-15'
 const sheet = behind('isSheetInsideFence')
@@ -38,7 +38,7 @@ const recordLink = behind('resolveRecordLinkTargetAuthOnQuery')
 const shortcuts: Inventory = {
   'index.ts': {
     setCommentRoomAuthChecker: [rooms],
-    setCommentTargetReadChecker: [rooms],
+    setCommentTargetReadChecker: [user],
     setAuthChecker: [yjs],
   },
   'multitable/access.ts': {
@@ -192,20 +192,16 @@ const linkSource = behind('requireRecordReadable / resolveSheetCapabilities / re
 const editSheet = behind('resolveSheetCapabilities / requestIncludesSheet')
 const destination = behind('strictDestinationOrg → actingOrgOf → destinations')
 const omissions: Inventory = {
+  // Same method name as ApiTokenService.createToken. This one mints only a bound external session.
+  'auth/strict-dingtalk-entry.ts': { 'createToken → createToken': [behind('StrictTokenMinter → AuthService.createToken → STRICT_SESSION_SID_REQUIRED')] },
   'index.ts': {
-    'setSheetRoomAuthChecker → resolveSheetCapabilitiesForUser': [rooms],
     'setSheetRoomAuthChecker → loadSheetLiveness': [rooms],
-    'setCommentRoomAuthChecker → resolveSheetCapabilitiesForUser': [rooms],
     'setCommentRoomAuthChecker → loadSheetLiveness': [rooms],
-    'setCommentTargetReadChecker → resolveSheetCapabilitiesForUser': [rooms],
-    'setCommentTargetReadChecker → loadSheetLiveness': [rooms],
-    'setAuthChecker → resolveSheetCapabilitiesForUser': [yjs],
+    'setCommentTargetReadChecker → resolveSheetCapabilitiesForUser (conditional)': [compatibility('resolveSessionTenantId')],
+    'setCommentTargetReadChecker → loadSheetLiveness': [user],
     'setAuthChecker → loadSheetLiveness': [yjs],
-    'YjsRecordBridge → assertSheetLive': [behind('actingForSheet → fenceOrgOf')],
-    'loadWriterFieldPermissions → resolveSheetCapabilitiesForUser': [yjs],
-    'YjsRecordBridge → resolveSheetCapabilitiesForUser': [yjs],
+    'YjsRecordBridge → assertSheetLive (conditional)': [compatibility('contributionOrganization')],
     'setFieldWriteChecker → loadSheetLiveness': [yjs],
-    'setFieldWriteChecker → resolveSheetCapabilitiesForUser': [yjs],
   },
   'integration/yida-sheet-source-host.ts': { 'loadFields → loadFieldsForSheet': [readable] },
   'integration/yida-source-reauthorization-host.ts': { 'loadFields → loadFieldsForSheet': [snapshot] },
@@ -355,6 +351,7 @@ const omissions: Inventory = {
     'assembleCreationContext → resolveApprovalRequesterOrgRelations': [approvals],
     'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': [approvals],
   },
+  'services/CollabService.ts': { 'emitSheetPresence → sheetPresenceSnapshot': [compatibility('deliverToRoom → sheetPresenceSnapshot')] },
   'services/ai-bulk-job-service.ts': { 'jobSheetIsLive → loadSheetLiveness': [behind('runGeneratePhase → isSheetInsideFence')] },
   'services/stock-preparation-members.ts': {
     'assertSheetsWritable → deps.resolveWritableSheetIds': [
@@ -1043,8 +1040,8 @@ describe('multitable administrator decisions and optional organization arguments
   })
 
   it('rejects an open review when its family is sealed', () => {
-    const entry = { [sample]: { review: [rooms] } } satisfies Inventory
-    expect(() => checkReviews(entry, { 'MX-51': { ...FAMILIES['MX-51'], status: 'sealed' } })).toThrow('routes/sample.ts review')
+    const entry = { [sample]: { review: [approvals] } } satisfies Inventory
+    expect(() => checkReviews(entry, { 'MX-12': { ...FAMILIES['MX-12'], status: 'sealed' } })).toThrow('routes/sample.ts review')
   })
 
   it('matches the reviewed sites in both directions', () => {

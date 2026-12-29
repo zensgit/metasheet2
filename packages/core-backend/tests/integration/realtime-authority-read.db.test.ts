@@ -9,9 +9,10 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { insertConnectionLoginScope, readStrictLoginInstallation } from '../../src/auth/strict-login-grant-store'
 import { STRICT_LOGIN_GRANT_MIGRATION_NAME, up as strictScopeUp } from '../../src/db/migrations/zzzz20261118120000_strict_login_grant_scope'
+import * as orgMode from '../../src/org/multi-org-mode'
 import { decideRealtimeAdmission } from '../../src/realtime-authz/admission'
 import { createRealtimeAuthorityReader, type AuthorityQuery } from '../../src/realtime-authz/authority-read'
 import {
@@ -266,6 +267,35 @@ describeDb('realtime authority reader on the migrated schema', () => {
 })
 
 describeDb('realtime authority reader when a structure cannot be read', () => {
+  it('requires an active organization and membership on every read of both session classes in strict mode', async () => {
+    const isolated = await isolatedSchema()
+    const strict = vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
+    try {
+      const db = isolated.pool
+      await authorityFixture(db, 'u1')
+      await db.query("CREATE TABLE orgs (org_id text PRIMARY KEY, status text); INSERT INTO orgs VALUES ('o1', 'active')")
+      const ordinary = session('u1', { sid: 's1', tenantId: 'o1' })
+      const external = bindVerifiedSessionClaims({ ...ordinary.claims, sid: 'xs.s1' }, () => 'strict')!
+      const bindings = [ordinary, external, session('u1')]
+      const reader = createRealtimeAuthorityReader({ query: counted(db).query, verifyStrict: async () => true })
+      const states = async () => {
+        const verdicts = await reader.read(bindings)
+        return bindings.map(binding => verdicts.get(bindingKey(binding))?.state)
+      }
+      expect.soft(await states()).toEqual(['allowed', 'allowed', 'denied'])
+      await db.query("UPDATE orgs SET status = 'suspended'")
+      expect.soft(await states()).toEqual(['denied', 'denied', 'denied'])
+      strict.mockReturnValue(false)
+      expect(await states()).toEqual(['allowed', 'allowed', 'allowed'])
+      strict.mockReturnValue(true)
+      await db.query("UPDATE orgs SET status = 'active'; UPDATE user_orgs SET is_active = false")
+      expect(await states()).toEqual(['denied', 'denied', 'denied'])
+    } finally {
+      strict.mockRestore()
+      await isolated.pool.end()
+    }
+  })
+
   it('positive control: the minimal fixture answers allowed', async () => {
     const isolated = await isolatedSchema()
     try {

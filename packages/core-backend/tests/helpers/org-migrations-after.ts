@@ -10,12 +10,14 @@ import * as homeOrganization from '../../src/db/migrations/zzzz20261223220000_or
 import * as bases from '../../src/db/migrations/zzzz20261229230000_org_multitable_bases'
 import * as memberGroups from '../../src/db/migrations/zzzz20261229231000_org_member_groups'
 import * as rootTables from '../../src/db/migrations/zzzz20261229232000_org_root_tables'
+import * as apiTokens from '../../src/db/migrations/zzzz20261229233000_org_api_tokens'
 
 export interface OrgMigration {
   down(db: Kysely<unknown>): Promise<void>
 }
 
 const NEWEST_FIRST: ReadonlyArray<readonly [stamp: string, migration: OrgMigration]> = [
+  ['20261229233000', apiTokens],
   ['20261229232000', rootTables],
   ['20261229231000', memberGroups],
   ['20261229230000', bases],

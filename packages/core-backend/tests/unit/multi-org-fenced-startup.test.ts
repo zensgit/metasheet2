@@ -75,7 +75,7 @@ function get(server: MetaSheetServer, path: string): Promise<{ status: number; b
   })
 }
 
-async function startWith(readLatch: () => Promise<MultiOrgLatch>, extra: { pollMs?: number; exitOnLatch?: (code: number) => void } = {}): Promise<MetaSheetServer> {
+async function startWith(readLatch: () => Promise<MultiOrgLatch>, extra: { pollMs?: number; exitOnLatch?: (code: number) => void; buildCompleteOverride?: boolean } = {}): Promise<MetaSheetServer> {
   const server = new MetaSheetServer({ port: 0, host: '127.0.0.1', manageProcessSignals: false, multiOrg: { readLatch, ...extra } })
   servers.push(server)
   await server.start()
@@ -83,6 +83,18 @@ async function startWith(readLatch: () => Promise<MultiOrgLatch>, extra: { pollM
 }
 
 describe('MO-A2b fenced startup', () => {
+  it('refuses strict mode before starting consumers when realtime revalidation is off', async () => {
+    vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+    vi.stubEnv('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'TRUE')
+    try {
+      await expect(startWith(async () => 'absent', { buildCompleteOverride: true }))
+        .rejects.toThrow('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED')
+      expect(started.calls).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }, 60_000)
+
   it('starts the background consumers when the latch is absent (control)', async () => {
     if (!await canListen()) return
     const server = await startWith(async () => 'absent')

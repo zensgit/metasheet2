@@ -319,7 +319,10 @@ suite('MO-A2b fallback acceptance: latched, switch off, B\'s data from A\'s sess
       ENABLE_BPMN_TIMER_POLLER: 'true',
     })
     const fenced = startReplica('fenced-recorded', { ...recorder(files.fenced), MULTI_ORG_ENABLED: 'false' })
-    const control = startReplica('strict-control', { ...recorder(files.control), MULTI_ORG_ENABLED: 'true', MULTI_ORG_REPLICA_STRICT: 'true' })
+    const control = startReplica('strict-control', {
+      ...recorder(files.control), MULTI_ORG_ENABLED: 'true', MULTI_ORG_REPLICA_STRICT: 'true',
+      EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED: 'true',
+    })
     const [fencedPort, controlPort] = await Promise.all([fenced.port, control.port])
     // A business request on the fenced replica is answered by the fence alone; then both run for 4 s (4 min of timers).
     const business = await call(fencedPort, 'GET', '/api/approval-templates')

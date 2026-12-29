@@ -431,7 +431,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "multitable_ai_bulk_job_rows": {"class":"O-parent","owner":"MO-H16","parent":"job_id -> multitable_ai_bulk_job","note":"chain via multitable_ai_bulk_job"},
   "multitable_ai_bulk_preview_cache": {"class":"O-parent","owner":"MO-H16","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "multitable_ai_usage_ledger": {"class":"O-parent","owner":"MO-H16","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
-  "multitable_api_tokens": {"class":"O-direct","owner":"MO-H3","orgColumn":"org_id (to add)","note":"root table; only creator today, b3 plan org_id"},
+  "multitable_api_tokens": {"class":"O-direct","owner":"MO-H3","orgColumn":"org_id","note":"verified session organization at creation, copied from the old token on rotation"},
   "multitable_attachments": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "multitable_automation_approval_bridges": {"class":"O-parent","owner":"MO-H5","parent":"rule_id -> automation_rules","note":"chain via automation_rules"},
   "multitable_automation_executions": {"class":"O-parent","owner":"MO-H5","parent":"rule_id -> automation_rules","note":"chain via automation_rules"},

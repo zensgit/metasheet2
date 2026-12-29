@@ -2127,11 +2127,14 @@ describeIfDatabase('strict credential chain native lifecycle', () => {
         `UPDATE multitable_api_tokens SET revoked = true, revoked_at = pg_catalog.clock_timestamp() WHERE id = $1`,
         [tokenId],
       )
-      await holder.query('COMMIT')
-      await expect(pending).rejects.toMatchObject({
-        code: 'API_TOKEN_REVOKED_CONCURRENTLY',
-        statusCode: 401,
-      })
+      // The blocked revoke can reject before the holder receives its COMMIT reply.
+      await Promise.all([
+        expect(pending).rejects.toMatchObject({
+          code: 'API_TOKEN_REVOKED_CONCURRENTLY',
+          statusCode: 401,
+        }),
+        holder.query('COMMIT'),
+      ])
       asserted = true
     } catch (error) {
       primary = error
