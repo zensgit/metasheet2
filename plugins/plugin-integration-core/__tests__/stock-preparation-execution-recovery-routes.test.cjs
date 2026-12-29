@@ -23,6 +23,7 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', 'lib')
 const harness = require('./support/stock-preparation-project-sheet-harness.cjs')
+const { createSourceBindingStoreFake } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
 const lockKit = require('./support/stock-preparation-project-write-lock-kit.cjs')
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
 const tableActions = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
@@ -385,6 +386,27 @@ test('RR-PRIVATE the execution list rechecks the same puller and tenant after ap
       assert.ok(!JSON.stringify(response.body).includes(st.executions()[0].id))
     } finally { st.h.restore() }
   }
+})
+
+test('recovery verifies and closes with the requested workspace while governed bindings agree', async () => {
+  const bindings = createSourceBindingStoreFake()
+  const query = { workspaceId: 'recovery_workspace' }
+  const binding = { tenantId: TENANT, actionId: tableActions.PLM_STOCK_PREPARATION_ACTION_ID, externalSystemId: 'current' }
+  bindings.seed(binding)
+  bindings.seed({ ...binding, ...query })
+  const st = await partialWorld({ stockPreparationSourceBindingStore: bindings })
+  try {
+    const executionId = st.executions()[0].id
+    bindings.calls.length = 0
+    const reads = st.source.reads
+    assert.equal((await closeUnverified(st, executionId, { mode: 'inspect' }, { query })).statusCode, 200)
+    assert.equal(st.source.reads, reads)
+    const verified = dataOf(await recover(st, executionId, { mode: 'verify' }, { query }))
+    const closed = dataOf(await recover(st, executionId, { mode: 'close', verifyDigest: verified.report.verifyDigest }, { query }))
+    assert.equal(closed.closed, true)
+    const scopes = bindings.calls.filter(([method]) => method === 'get').map(call => call[3])
+    assert.deepEqual(scopes, [null, query.workspaceId, query.workspaceId], 'only verify and close read PLM')
+  } finally { st.h.restore() }
 })
 
 test('RR-03 recover through the routes: 404 / NOT_UNFINISHED before any lease; verify (report + audited page, no bump); close under the recovery_verify lease, released, THEN bumped recovery_closed; the retry writes only the missing rows', async () => {

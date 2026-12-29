@@ -63,6 +63,7 @@ const path = require('node:path')
 const LIB = path.join(__dirname, '..', 'lib')
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 const { PLM_STOCK_PREPARATION_ACTION_ID } = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
+const { OBJECT_ID: LEDGER_OBJECT_ID, RESOLUTION_ACTIONS } = require(path.join(LIB, 'stock-preparation-confirmation-decisions.cjs'))
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 const {
   BINDING_TABLE,
@@ -98,20 +99,22 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
-function sourceData(systemId) {
+function sourceData(systemId, duplicate) {
+  const partId = duplicate ? `PART-${systemId}` : 'PART-1'
+  const detail = { order_id: 'ORDER-1', part_id: partId, quantity: '2', sort_id: '10' }
   return {
     DN_PDM_PathExAttrInfo: [{ FileCode: PROJECT_NO, Parent_OBJ_ID: 'PATH-1' }],
     DN_PDM_PathInfo: [{ OBJ_ID: 'PATH-1' }],
     DN_PDM_OrderHeadInfo: [{ OBJ_ID: 'ORDER-1', path_id: 'PATH-1' }],
-    DN_PDM_OrderDetailInfo: [{ order_id: 'ORDER-1', part_id: 'PART-1', quantity: '2', sort_id: '10' }],
-    DN_PDM_PartLibraryInfo: [{ OBJ_ID: 'PART-1', IdentityNo: PART_CODE[systemId], IdentityName: 'Assembly', Material: 'Steel', SysVer: 'V1' }],
+    DN_PDM_OrderDetailInfo: duplicate ? [detail, { ...detail, quantity: '3', sort_id: '20' }] : [detail],
+    DN_PDM_PartLibraryInfo: [{ OBJ_ID: partId, IdentityNo: PART_CODE[systemId], IdentityName: 'Assembly', Material: 'Steel', SysVer: 'V1' }],
     DN_PDM_BomHeadInfo: [],
     DN_PDM_BomDetailsInfo: [],
   }
 }
 
-function createSourceAdapter(systemId, reads) {
-  const data = sourceData(systemId)
+function createSourceAdapter(systemId, reads, duplicate) {
+  const data = sourceData(systemId, duplicate)
   return {
     async read(input = {}) {
       reads.push(systemId)
@@ -230,7 +233,7 @@ function inertService(methods) {
   return service
 }
 
-function services({ bindingStore, disabled, reads, created }) {
+function services({ bindingStore, disabled, reads, created, duplicate }) {
   const system = (input = {}) => {
     if (!Object.values(SRC).includes(input.id)) return null
     return {
@@ -246,6 +249,11 @@ function services({ bindingStore, disabled, reads, created }) {
   return {
     // Batch-refresh phase 0 step 1: apply holds the project write lease (fails closed 501 without the lock).
     stockPreparationProjectWriteLock: freshProjectWriteLock(),
+    stockPreparationConfirmationDecisionLease: {
+      async acquire() { return { leaseId: 'lease_1', held: true } },
+      async renew() { return { held: true } },
+      async release() { return true },
+    },
     externalSystemRegistry: {
       ...inertService(['upsertExternalSystem', 'deleteExternalSystem', 'listExternalSystems']),
       async getExternalSystem(input = {}) { return system(input) },
@@ -257,7 +265,7 @@ function services({ bindingStore, disabled, reads, created }) {
     adapterRegistry: {
       createAdapter(found) {
         created.push(found.id)
-        return createSourceAdapter(found.id, reads)
+        return createSourceAdapter(found.id, reads, duplicate)
       },
       listAdapterKinds() { return [] },
     },
@@ -288,7 +296,7 @@ function actionConfig() {
 }
 
 // `bindings`: rows to seed. `store`: 'real' (default), 'none' (not wired), or a replacement object.
-function mount({ bindings = [], disabled = [], store = 'real' } = {}) {
+function mount({ bindings = [], disabled = [], store = 'real', duplicate = false } = {}) {
   const routes = new Map()
   const records = createRecordsApi()
   const db = createBindingDb()
@@ -315,7 +323,7 @@ function mount({ bindings = [], disabled = [], store = 'real' } = {}) {
   }
   httpRoutes.registerIntegrationRoutes({
     context,
-    services: withRefreshGovernance(services({ bindingStore, disabled: new Set(disabled), reads, created })),
+    services: withRefreshGovernance(services({ bindingStore, disabled: new Set(disabled), reads, created, duplicate })),
     logger: { info() {}, warn() {}, error() {} },
   })
   return { routes, records, reads, created }
@@ -323,6 +331,8 @@ function mount({ bindings = [], disabled = [], store = 'real' } = {}) {
 
 const ROUTE = Object.freeze({
   dryRun: '/api/integration/table-actions/:actionId/dry-run',
+  reconcile: '/api/integration/table-actions/:actionId/confirmation-decisions/reconcile',
+  confirm: '/api/integration/stock-preparation/confirmation-decisions/confirm',
   apply: '/api/integration/table-actions/:actionId/apply',
   mvpPersist: '/api/integration/table-actions/:actionId/mvp-persist',
 })
@@ -346,12 +356,12 @@ function createResponse() {
   }
 }
 
-async function call(routes, routePath, { body = {}, query = {}, tenantId = TENANT_ID } = {}) {
+async function call(routes, routePath, { body = {}, query = {}, tenantId = TENANT_ID, user = adminUser(tenantId), params = ACTION_PARAMS } = {}) {
   const handler = routes.get(`POST ${routePath}`)
   assert.ok(handler, `route POST ${routePath} is registered`)
   const res = createResponse()
   try {
-    await handler({ user: adminUser(tenantId), authenticatedTenantId: tenantId, body, query, params: ACTION_PARAMS }, res)
+    await handler({ user, authenticatedTenantId: tenantId, body, query, params }, res)
   } catch (error) {
     res.statusCode = error && error.status ? error.status : 500
     res.body = { ok: false, error: { code: error && error.code ? error.code : 'THREW', message: error && error.message, details: error && error.details ? { ...error.details } : undefined } }
@@ -360,7 +370,7 @@ async function call(routes, routePath, { body = {}, query = {}, tenantId = TENAN
   return res
 }
 
-// THE PANEL'S OWN SHAPES (projectSync.ts): ① and ③ carry the page scope as a query, ③ sends only the
+// THE PANEL'S OWN SHAPES (projectSync.ts): ①–③ carry the page scope as a query, ③ sends only the
 // token, ④ carries no query and hands back the apply's digest.
 const pageQuery = (tenantId = TENANT_ID, workspaceId = WS_PAGE) => ({ tenantId, workspaceId })
 const pull = () => ({ parameters: { projectNo: PROJECT_NO } })
@@ -401,6 +411,57 @@ function assertSplit(res, reason, label) {
   assert.equal(res.statusCode, 409, `${label}: 409 (got ${res.statusCode} ${JSON.stringify(res.body && res.body.error)})`)
   assert.equal(res.body.error.code, SPLIT, `${label}: the typed split code — never NOT_ACTIVE, never a 201`)
   assert.deepEqual({ ...res.body.error.details }, { reason }, `${label}: reason ${reason}`)
+}
+
+// Both databases have a duplicate for the same project. A 201 alone cannot tell which one was queued.
+async function reconcileUsesPreviewAndApplySource() {
+  const user = { id: 'puller', tenantId: TENANT_ID, roles: [], permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'] }
+  const tenant = { externalSystemId: SRC.OLD }
+  const workspace = { workspaceId: WS_PAGE, externalSystemId: SRC.NEW }
+  for (const { bindings, query, expected } of [
+    { bindings: [tenant, workspace], query: pageQuery(), expected: SRC.NEW },
+    { bindings: [tenant, workspace], query: {}, expected: SRC.OLD },
+    { bindings: [tenant], query: pageQuery(), expected: SRC.OLD },
+    { bindings: [workspace], query: {}, expected: SRC.NEW },
+  ]) {
+    const h = mount({ bindings, duplicate: true })
+    const preview = () => call(h.routes, ROUTE.dryRun, { user, query, body: { ...pull(), includeMissingComponents: true } })
+    const held = await preview()
+    assert.equal(held.statusCode, 200)
+    assert.equal(held.body.data.status, 'manual_confirm_required')
+    assert.equal(held.body.data.canApply, true)
+    const reconciled = await call(h.routes, ROUTE.reconcile, { user, query, body: pull() })
+    assert.equal(reconciled.statusCode, 201)
+    const rows = h.records.rows(`sheet_${LEDGER_OBJECT_ID}`)
+    assert.equal(rows.length, 1)
+    const pending = rows[0].data
+    assert.equal(pending.status, 'pending')
+    assert.equal(pending.conflictType, 'duplicate_expanded_key')
+    assert.ok(JSON.parse(pending.rowIdentity).componentSourceId === `PART-${expected}`, 'queued the part from the preview source')
+    assert.deepEqual(h.created, [expected, expected])
+
+    const confirmed = await call(h.routes, ROUTE.confirm, {
+      user, params: {},
+      body: {
+        decisionId: pending.decisionId,
+        inputFingerprint: pending.inputFingerprint,
+        resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS,
+      },
+    })
+    assert.equal(confirmed.statusCode, 200)
+    const ready = await preview()
+    assert.equal(ready.statusCode, 200)
+    assert.equal(ready.body.data.status, 'ready')
+    const applied = await call(h.routes, ROUTE.apply, {
+      user, query, body: { ...pull(), confirm: { dryRunToken: ready.body.data.dryRunToken, acceptDuplicateResolution: true } },
+    })
+    assert.equal(applied.statusCode, 200)
+    assert.equal(applied.body.data.apply.counts.created, 2)
+    const written = writtenPartCodes(h)
+    assert.equal(written.length, 2)
+    assert.ok(written.every(code => code === PART_CODE[expected]), 'wrote only the confirmed part')
+    assert.ok(h.reads.every(id => id === expected), 'no step read another source')
+  }
 }
 
 // ── S1 ───────────────────────────────────────────────────────────────────────────────────────
@@ -566,6 +627,7 @@ async function main() {
   process.env[MVP_PERSIST_GATE] = 'true'
   try {
     await storeListForActionIsScopedAndBounded()
+    await reconcileUsesPreviewAndApplySource()
     await s1NullRowAndWorkbenchRowDisagree()
     await s2TwoWorkspaceRowsNoNullRow()
     await s3StaleSourceDisabledAnswersTheSplitNotNotActive()

@@ -186,7 +186,7 @@ function setPilot(h, enabled) {
   }
 }
 
-function mount({ pilot = true, unwired = false, register = true, consultHook = null, writerActivity, stockPreparationSelectedDispatch, readPlan } = {}) {
+function mount({ pilot = true, unwired = false, register = true, consultHook = null, writerActivity, stockPreparationSelectedDispatch, readPlan, sourceBindingStore } = {}) {
   const source = { data: F.firstPullSource() }
   const adapter = {
     async read(input = {}) {
@@ -201,6 +201,7 @@ function mount({ pilot = true, unwired = false, register = true, consultHook = n
     projectNo: PROJECT,
     switchOn: true,
     writerActivity,
+    sourceBindingStore,
     ...(readPlan ? { configExtras: { stockPreparationTableActions: [{
       actionId: tableActions.PLM_STOCK_PREPARATION_ACTION_ID,
       source: { externalSystemId: 'plm_sql_source_synthetic', kind: 'data-source:sql-readonly', readPlan },
@@ -517,6 +518,24 @@ test('only committed history with the matching source receipt identifies the loc
     }
     receipts.splice(1, 1, source, { ...source })
     assert.deepEqual(dataOf(await history()), priorShape)
+  } finally { st.restore() }
+})
+
+test('only received-line evidence needs the workspace source binding when reading registered snapshots', async () => {
+  const scopes = []
+  const sourceBindingStore = {
+    async get({ workspaceId }) {
+      scopes.push(workspaceId)
+      return null
+    },
+  }
+  const st = mount({ pilot: false, sourceBindingStore })
+  try {
+    const { received, history } = registeredSnapshotFixture(st)
+    const query = { workspaceId: 'received_workspace' }
+    assert.equal((await history({ query })).statusCode, 200)
+    assert.equal((await received({ query })).statusCode, 200)
+    assert.deepEqual(scopes, [null, query.workspaceId])
   } finally { st.restore() }
 })
 
