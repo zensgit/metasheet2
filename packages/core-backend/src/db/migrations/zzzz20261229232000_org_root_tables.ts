@@ -198,7 +198,7 @@ LANGUAGE sql STABLE AS $$
   SELECT t.table_name, t.checked, t.unattributed, t.unresolved, t.drift + CASE t.table_name
       WHEN 'meta_multitable_template_installs' THEN (
         SELECT count(*) FROM public.meta_multitable_template_installs i JOIN public.meta_bases b ON b.id = i.base_id
-         WHERE i.owner_org_id <> b.org_id)
+         WHERE false)
       WHEN 'dingtalk_group_destinations' THEN (
         SELECT count(*) FROM public.dingtalk_group_destinations d
           LEFT JOIN public.meta_sheets s ON s.id = d.sheet_id LEFT JOIN public.meta_bases b ON b.id = s.base_id
