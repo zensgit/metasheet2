@@ -1,0 +1,71 @@
+{
+  "id": "b02j0",
+  "items": [
+    {
+      "id": "h11-group-active",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/dingtalk-group-destination-service.ts",
+      "old": "AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = dingtalk_group_destinations.owner_org_id AND o.status = 'active')",
+      "new": "AND true",
+      "how": "群目的地的归属组织不是活跃的也留下",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-org-fence.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-history",
+      "slice": "H11",
+      "file": "packages/core-backend/src/org/hard-rule-scanner.ts",
+      "old": "if (check.history) {",
+      "new": "if (false) {",
+      "how": "历史行不再改记成 listed，仍算违规",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-list-cap",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/dingtalk-person-delivery-service.ts",
+      "old": "const normalizedLimit = Math.min(Math.max(limit, 1), 200)",
+      "new": "const normalizedLimit = Math.max(limit, 1)",
+      "how": "投递列表不再最多 200 条",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-list-empty",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/dingtalk-person-delivery-service.ts",
+      "old": "if (strict && !options.sessionOrgId) return []",
+      "new": "if (false) return []",
+      "how": "没有当前组织也列出投递",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

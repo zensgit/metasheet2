@@ -1,0 +1,73 @@
+{
+  "id": "b02j1",
+  "items": [
+    {
+      "id": "h11-list-hide",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/dingtalk-person-delivery-service.ts",
+      "old": "...(row.recipient_active === true ? {} : { local_user_email: null, dingtalk_user_id: null, error_message: null })",
+      "new": "...{}",
+      "how": "离开组织的收件人仍返回邮箱、钉钉号和错误原文",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-list-member",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/dingtalk-person-delivery-service.ts",
+      "old": "AND EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = u.id AND m.org_id = ${org})",
+      "new": "AND true",
+      "how": "联用户时不再要求收件人在这个组织",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-list-org",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/dingtalk-person-delivery-service.ts",
+      "old": "WHERE d.automation_rule_id = $1${strict ? ` AND d.org_id = ${org}` : ''}",
+      "new": "WHERE d.automation_rule_id = $1",
+      "how": "列表不再按投递的组织过滤",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-live-conn",
+      "slice": "H11",
+      "file": "packages/core-backend/src/notifications/recipient-resolver.ts",
+      "old": "return isMultiOrgStrict() ? ` AND (${provider} <> 'dingtalk' OR ${dingTalkLiveConnectionSql(connectionId)})` : ''",
+      "new": "return ''",
+      "how": "解析收件人时不再要求钉钉连接仍是活的企业来源",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

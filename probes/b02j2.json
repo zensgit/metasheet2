@@ -1,0 +1,69 @@
+{
+  "id": "b02j2",
+  "items": [
+    {
+      "id": "h11-recipient-empty",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/dingtalk-person-recipient-status.ts",
+      "old": "if (!orgId) return Promise.resolve({ rows: [] })",
+      "new": "if (false) return Promise.resolve({ rows: [] })",
+      "how": "没有组织也去查收件人状态",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-robot",
+      "slice": "H11",
+      "file": "packages/core-backend/src/services/NotificationService.ts",
+      "old": "if (isMultiOrgStrict()) {\n      return { id, status: 'cancelled', metadata: { channel: 'dingtalk', reason: NOTIFICATION_RECIPIENTS_NOT_BOUND_REASON } }",
+      "new": "if (false) {\n      return { id, status: 'cancelled', metadata: { channel: 'dingtalk', reason: NOTIFICATION_RECIPIENTS_NOT_BOUND_REASON } }",
+      "how": "严格模式仍按调用方给的机器人地址发",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-source-join",
+      "slice": "H11",
+      "file": "packages/core-backend/src/org/directory-source-sql.ts",
+      "old": "if (!isMultiOrgStrict()) return ''",
+      "new": "if (true) return ''",
+      "how": "严格模式不再把账号限制在签发它的企业来源上",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-startup-cred",
+      "slice": "H11",
+      "file": "packages/core-backend/src/index.ts",
+      "old": "if (this.multiOrgFence.isStrict() && !isDingTalkIntegrationScopedCredentialsEnabled()) {\n      throw new Error(`Strict multi-organization mode requires ${DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED}=true`)",
+      "new": "if (false) {\n      throw new Error(`Strict multi-organization mode requires ${DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED}=true`)",
+      "how": "严格模式不要求钉钉凭据按组织",
+      "unit": [
+        "tests/unit/multi-org-fenced-startup.test.ts"
+      ],
+      "db": [],
+      "web": []
+    }
+  ]
+}
