@@ -834,11 +834,21 @@ describe('strict organization admission', () => {
     const check = vi.fn(async ({ authenticatedTenantId, sheetId }: { authenticatedTenantId?: string; sheetId: string }) =>
       authenticatedTenantId === 'org-1' && sheetId === 'local')
     s.collab.setSheetRoomAuthChecker(check)
-    s.collab.onConnection(socket => { socket.join('sheet:foreign') })
+    // The connection port takes registered plugin rooms only; the service port asks the room's own check.
+    const refusals: unknown[] = []
+    s.collab.onConnection(socket => {
+      try {
+        socket.join('sheet:foreign')
+      } catch (error) {
+        refusals.push((error as Error).message)
+      }
+    })
     const socket = await connected(s, 'strict:a:9999999999')
+    await until(() => refusals.length === 1)
     await s.collab.join('sheet:other', { userId: 'a' })
     await joinSheet(socket, 'local')
     const rooms = s.collab.getIO()!.sockets.sockets.get(socket.id!)!.rooms
+    expect(refusals).toEqual(['Plugin WebSocket room is not registered'])
     expect(rooms.has('sheet:foreign')).toBe(false)
     expect(rooms.has('sheet:other')).toBe(false)
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'foreign', authenticatedTenantId: 'org-1' }))
