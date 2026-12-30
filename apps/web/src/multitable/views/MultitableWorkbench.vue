@@ -7704,7 +7704,8 @@ function openFillHistory(recordIds: string[]) {
   const sameSession = captureBaseSession()
   const visible = new Set(visiblePageFields.value.map(field => field.id))
   const codeId = manualRowDependentsCodeFieldId.value
-  const positions = new Map(gridTableRef.value?.displayedRecords?.map(({ id }, i) => [id, pageStartIndex.value + i + 1]))
+  const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
+  const positions = new Map<string, number>(displayed?.map(({ id }, i) => [id, pageStartIndex.value + i + 1]))
   const currentRows = new Map(grid.rows.value.map(row => [row.id, row]))
   const targets: FillHistorySession['targets'] = []
   for (const id of recordIds) {

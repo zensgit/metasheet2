@@ -19,23 +19,29 @@ import {
   bindHistoryFields, blankHistoryFields, fillHistoryKeys, historyCandidatesByRecord, historyFieldIds, historyMatch,
   type HistoryFields, type HistorySource, type MatchedHistoryTarget,
 } from './stock-preparation-fill-history'
-import { stockPrepProjectSheetsEnabledForManualRows } from '../multitable/stock-preparation-manual-rows-gate'
+import {
+  readManualRowsProjectTarget, stockPrepProjectSheetsEnabledForManualRows,
+  type ManualRowsHostRegistryRead, type ManualRowsProjectTargetRead,
+} from '../multitable/stock-preparation-manual-rows-gate'
 import { isStockPreparationProjectSheetObjectId } from '../multitable/stock-preparation-project-sheet-grant-contract'
 import { STOCK_PREPARATION_PROJECT_SHEET_PLUGIN } from '../multitable/stock-preparation-project-sheet-schema-clamp'
 import { HandoffRefusal } from '../multitable/stock-preparation-row-handoff'
 
-type Registration = {
+type RegistrationIdentity = {
   sheet_id: string
   project_id: string
   object_id: string
   tenant_id: string | null
   project_no: string | null
+}
+type Registration = RegistrationIdentity & {
   enabled: boolean
   base_id: string
 }
 const maxReadableSheets = 1024
 const pageSize = 1024
 const stagingSuffix = ':integration-core'
+const sandboxObject = /^plm_stock_preparation_sandbox([_-][a-zA-Z0-9_-]+)?$/
 
 // Keep status and ownership checks outside the LEFT JOIN. An archived or
 // mismatched registration must never look like an unregistered shared sheet.
@@ -46,10 +52,10 @@ const registrationSql = `
     JOIN meta_bases b ON b.id=s.base_id AND b.deleted_at IS NULL
     LEFT JOIN integration_stock_prep_project_target t ON t.sheet_id=h.sheet_id
    WHERE h.plugin_name=$1
-     AND (h.object_id='plm_stock_preparation_main' OR h.object_id ~ '^plm_stock_preparation_sandbox([_-][a-zA-Z0-9_-]+)?$')
+     AND (h.object_id='plm_stock_preparation_main' OR h.object_id ~ '${sandboxObject.source}')
      AND (t.sheet_id IS NULL OR (t.object_id=h.object_id AND t.status='active'))`
 
-function bindRegistration(row: Registration) {
+function registrationTenant(row: RegistrationIdentity) {
   const { project_id: projectId, object_id: object, project_no: project } = row
   if (!projectId.trim() || getObjectSheetId(projectId, object) !== row.sheet_id) return null
   // Shared sheets have no project target. Their host staging project is the
@@ -64,21 +70,30 @@ function bindRegistration(row: Registration) {
     !project || !isStockPreparationProjectSheetObjectId(object) ||
     !object.endsWith(createHash('sha256').update(tenantId + ':' + project).digest('hex').slice(0, 24))
   )) return null
-  return { ...row, tenant_id: tenantId, ids: historyFieldIds(projectId, object) }
+  return tenantId
+}
+
+function bindRegistration(row: Registration) {
+  const tenantId = registrationTenant(row)
+  return tenantId ? { ...row, tenant_id: tenantId, ids: historyFieldIds(row.project_id, row.object_id) } : null
 }
 type Registered = NonNullable<ReturnType<typeof bindRegistration>>
 type TargetAccess = Awaited<ReturnType<typeof resolveSheetCapabilitiesForAccess>>
+
+async function isTargetMember(query: QueryFn, access: ResolvedRequestAccess, tenantId: string) {
+  if (!access.userId || (access.authenticatedTenantId && access.authenticatedTenantId !== tenantId)) return false
+  // As in the fill route's governedScope, even a platform admin must be an active member.
+  const { member } = await createTenantPrincipalDirectoryBoundaryV1({ query })
+    .verifyTenantMembership({ userId: access.userId, tenantId })
+  return member
+}
 
 async function targetRegistration(query: QueryFn, sheetId: string, access: ResolvedRequestAccess) {
   if (!access.userId) return null
   const { rows } = await query(`${registrationSql} AND h.sheet_id=$2`, [STOCK_PREPARATION_PROJECT_SHEET_PLUGIN, sheetId])
   if (rows.length !== 1) return null
   const target = bindRegistration(rows[0] as Registration)
-  if (!target || (access.authenticatedTenantId && access.authenticatedTenantId !== target.tenant_id)) return null
-  // As in the fill route's governedScope, even a platform admin must be an active member.
-  const { member } = await createTenantPrincipalDirectoryBoundaryV1({ query })
-    .verifyTenantMembership({ userId: access.userId, tenantId: target.tenant_id })
-  return member ? target : null
+  return target && await isTargetMember(query, access, target.tenant_id) ? target : null
 }
 
 async function readableRegistrations(query: QueryFn, target: Registered, access: ResolvedRequestAccess) {
@@ -106,15 +121,37 @@ async function readableRegistrations(query: QueryFn, target: Registered, access:
   }
 }
 
-/** Display hint only. The preview resolves the selection and all grants again. */
+/** Display hint for the live sheet/base in /context. The preview rechecks everything in its own snapshot. */
 export async function fillHistoryContext(
   query: QueryFn, sheetId: string, access: ResolvedRequestAccess, fields: MultitableField[],
   allowed: Set<string>, permissions: Record<string, MultitableFieldPermission>,
   viewScopes: ReadonlyMap<string, ViewPermissionScope>,
+  registration: { host: ManualRowsHostRegistryRead; target: ManualRowsProjectTargetRead | null },
 ) {
-  const sheet = await targetRegistration(query, sheetId, access)
-  const bound = sheet && bindHistoryFields(sheet.ids, fields, allowed, permissions)
+  const { host } = registration
+  if (!access.userId || host.kind !== 'present' || host.row.pluginName !== STOCK_PREPARATION_PROJECT_SHEET_PLUGIN) return null
+  const { projectId, objectId } = host.row
+  if (typeof projectId !== 'string' || typeof objectId !== 'string' ||
+    (objectId !== 'plm_stock_preparation_main' && !sandboxObject.test(objectId))) return null
+  const bound = bindHistoryFields(historyFieldIds(projectId, objectId), fields, allowed, permissions)
   if (!bound) return null
+  // Manual rows already looked up dedicated projects. Only a matching shared template
+  // may still need a lookup to distinguish a shared sheet from an adopted project.
+  const target = registration.target ?? await readManualRowsProjectTarget(query, sheetId)
+  if (target.kind === 'unreadable' || (target.kind === 'absent' && target.cause !== 'no_row')) return null
+  const identity: RegistrationIdentity = {
+    sheet_id: sheetId, project_id: projectId, object_id: objectId,
+    tenant_id: null, project_no: null,
+  }
+  if (target.kind === 'present') {
+    const { row } = target
+    if (row.sheetId !== sheetId || row.objectId !== objectId || row.status !== 'active' ||
+      typeof row.tenantId !== 'string' || typeof row.projectNo !== 'string') return null
+    identity.tenant_id = row.tenantId
+    identity.project_no = row.projectNo
+  }
+  const tenantId = registrationTenant(identity)
+  if (!tenantId || !await isTargetMember(query, access, tenantId)) return null
   const readOnlyViewIds = [...viewScopes].flatMap(([id, scope]) => scope.canRead && !scope.canWrite ? [id] : [])
   const fieldIds = fillHistoryKeys.map(key => bound[key]).filter((id): id is string => !!id)
   return { fieldIds, ...(readOnlyViewIds.length ? { readOnlyViewIds } : {}) }

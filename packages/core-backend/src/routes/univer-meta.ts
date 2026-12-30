@@ -219,7 +219,7 @@ import {
   mintManualRowCreateExtension,
   namesManualRowParentPair,
   resolveGenericCreateRefusal,
-  resolveManualRowsContextBlock,
+  resolveManualRowsContext,
   STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_CODE,
   STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_MESSAGE,
   StockPrepManualRowParentRefusedError,
@@ -11585,9 +11585,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // it, the id of the row's own 图号 column (`componentCodeFieldId`) when this actor may read that column
       // (`allowedFieldIds` above, the layer-2 ∧ layer-3 read set): the web's self-parent pre-check compares with it.
       let manualRowsBlock: ManualRowsContextBlock | null = null
+      let fillHistory: Awaited<ReturnType<typeof fillHistoryContext>> = null
       if (effectiveSheetId && (capabilities.canCreateRecord === true || capabilities.canEditRecord === true || capabilities.canDeleteRecord === true)) {
         try {
-          manualRowsBlock = await resolveManualRowsContextBlock(
+          const manualContext = await resolveManualRowsContext(
             pool.query.bind(pool),
             effectiveSheetId,
             activeFields,
@@ -11595,6 +11596,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             (manualSheet) => actorCanWriteManualRowParentPair(activeFields, manualSheet, capabilities, fieldScopeMap),
             (fieldId) => allowedFieldIds.has(fieldId),
           )
+          manualRowsBlock = manualContext?.block ?? null
+          if (manualContext && baseRow && capabilities.canRead === true && capabilities.canEditRecord === true) {
+            fillHistory = await fillHistoryContext(pool.query.bind(pool), effectiveSheetId, access, activeFields,
+              allowedFieldIds, fieldPermissions, viewScopeMap, manualContext).catch(() => null)
+          }
         } catch (err) {
           console.error(
             '[univer-meta] load context: manual-rows probe failed; failing closed to unavailable',
@@ -11618,12 +11624,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // (multitable/stock-preparation-bom-relations-context.ts). Every other sheet gets no key and issues no extra
       // query (the stanza pre-check is in memory). A thrown registry read fails closed to no block, values-free log.
       let bomRelationsBlock: BomRelationsContextBlock | null = null
-      let fillHistory: Awaited<ReturnType<typeof fillHistoryContext>> = null
       if (effectiveSheetId && capabilities.canRead === true && fieldsCarryExactStockPreparationStanza(activeFields)) {
-        if (capabilities.canEditRecord) {
-          fillHistory = await fillHistoryContext(pool.query.bind(pool), effectiveSheetId, access, activeFields,
-            allowedFieldIds, fieldPermissions, viewScopeMap).catch(() => null)
-        }
         try {
           bomRelationsBlock = await resolveBomRelationsContextBlock(pool.query.bind(pool), effectiveSheetId, activeFields, allowedFieldIds)
         } catch (err) {
