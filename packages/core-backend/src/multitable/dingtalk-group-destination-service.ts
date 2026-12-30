@@ -313,7 +313,7 @@ export class DingTalkGroupDestinationService {
       )
     }
     const listed = builder.orderBy('created_at', 'desc')
-    const rows = await (isMultiOrgStrict() ? listed.orderBy('id').limit(page.limit + 1).offset(page.offset) : listed).execute()
+    const rows = await listed.execute()
     return rows.map((row) => rowToDestination(row as Parameters<typeof rowToDestination>[0]))
   }
 
