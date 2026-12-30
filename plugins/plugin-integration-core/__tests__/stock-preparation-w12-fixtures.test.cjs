@@ -9,7 +9,7 @@ const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require('../lib/stock-preparat
 
 const FIXTURE_DIRECTORY = path.join(__dirname, 'fixtures', 'stock-preparation', 'w12')
 const FIXTURE_NAMES = Object.freeze(['fields-observed.json', 'pipeline-cases.json', 'shortage-cases.json'])
-const UNAPPROVED = '未核准'
+const PRODUCT_DEFAULT = '产品默认'
 const OBSERVED_COMMIT = '0e4df8e35caf97664ab00b931813279741a1423b'
 const OBSERVED_ORIGIN = 'plugins/plugin-integration-core/lib/stock-preparation-templates.cjs'
 const DECIMAL_PATTERN = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/
@@ -77,7 +77,7 @@ function validateFields(document) {
 function validatePipeline(document) {
   assert.ok(isPlainObject(document), 'pipeline-cases.json must be an object')
   assert.equal(document.status, 'proposed-not-run')
-  assert.equal(document.expectationStatus, UNAPPROVED, 'pipeline expectations must be unapproved')
+  assert.equal(document.expectationStatus, PRODUCT_DEFAULT, 'pipeline expectations must be product defaults')
   assert.ok(Array.isArray(document.cases), 'pipeline cases must be an array')
   assert.equal(document.cases.length, 20, 'the pipeline fixture must contain 20 cases')
 
@@ -86,7 +86,7 @@ function validatePipeline(document) {
     assertRequiredKeys(testCase, ['id', 'pr', 'expectationStatus', 'expected'], at)
     assert.match(testCase.id, /^R[0-9]{2}$/, `${at}.id must be a pipeline case id`)
     assert.ok(['A1', 'A2'].includes(testCase.pr), `${at}.pr is outside the declared task scope`)
-    assert.equal(testCase.expectationStatus, UNAPPROVED, `${at} must be unapproved`)
+    assert.equal(testCase.expectationStatus, PRODUCT_DEFAULT, `${at} must be a product default`)
     assertText(testCase.expected, `${at}.expected`)
 
     if (testCase.mode !== undefined) {
@@ -143,8 +143,8 @@ function validateShortageExpected(expected, at) {
 function validateShortage(document) {
   assert.ok(isPlainObject(document), 'shortage-cases.json must be an object')
   assert.equal(document.schema, 'suggested-synthetic-projection-v1')
-  assert.equal(document.status, 'proposed-not-signed')
-  assert.equal(document.expectationStatus, UNAPPROVED, 'shortage expectations must be unapproved')
+  assert.equal(document.status, 'product-default')
+  assert.equal(document.expectationStatus, PRODUCT_DEFAULT, 'shortage expectations must be product defaults')
   assert.ok(Array.isArray(document.cases), 'shortage cases must be an array')
   assert.equal(document.cases.length, 20, 'the shortage fixture must contain 20 cases')
 
@@ -153,7 +153,7 @@ function validateShortage(document) {
     assertRequiredKeys(testCase, ['id', 'note', 'input', 'expectationStatus', 'expected'], at)
     assert.match(testCase.id, /^S[0-9]{2}$/, `${at}.id must be a shortage case id`)
     assertText(testCase.note, `${at}.note`)
-    assert.equal(testCase.expectationStatus, UNAPPROVED, `${at} must be unapproved`)
+    assert.equal(testCase.expectationStatus, PRODUCT_DEFAULT, `${at} must be a product default`)
     validateShortageExpected(testCase.expected, `${at}.expected`)
 
     const { input, expected } = testCase
@@ -221,7 +221,7 @@ function assertMutationRejected(name, expectedMessage, mutate) {
 
 function main() {
   validateFixtureDirectory()
-  console.log('W12 fixture contract OK: 35 fields, 40 unique cases, explicit unapproved expectations')
+  console.log('W12 fixture contract OK: 35 fields, 40 unique cases, explicit product-default expectations')
 
   assertMutationRejected('missing required field', /35 field definitions/, temporary => {
     const document = readJson(temporary, 'fields-observed.json')

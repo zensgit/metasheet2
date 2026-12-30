@@ -1,6 +1,6 @@
 # A0 备料字段归属、单据关系与缺口样例（草稿）
 
-> 代码基线：`origin/main` `0e4df8e35caf97664ab00b931813279741a1423b`。本页只整理代码事实与合成样例；业务规则和业务预期均未核准。R-06 的通用备料线继续封存（`docs/development/takeover-beiliao-20260821/decision-register.md:32`）。
+> 代码基线：`origin/main` `0e4df8e35caf97664ab00b931813279741a1423b`。本页整理代码事实、缺口计算的产品默认规则和合成样例。缺口计算尚未实现。R-06 的通用备料线继续封存（`docs/development/takeover-beiliao-20260821/decision-register.md:32`）。
 
 ## 字段核对
 
@@ -20,19 +20,23 @@
 
 | 语义 | 当前代码能证明什么 | 尚需验证的业务含义 |
 |---|---|---|
-| **批准明细版本（待验证）** | attempt 保存模板版本、发布定义和摘要表单，指定节点的有效办理记录可推动放行（`packages/core-backend/src/db/migrations/zzzz20261212160000_stock_prep_handoff_flows.ts:6-30`，`packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts:335-360`，`packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts:388-407`）。 | 批准如何绑定不可变的逐行明细版本、改量后哪个版本可继续使用，尚未形成已核准语义。 |
+| **批准明细版本（待验证）** | attempt 保存模板版本、发布定义和摘要表单，指定节点的有效办理记录可推动放行（`packages/core-backend/src/db/migrations/zzzz20261212160000_stock_prep_handoff_flows.ts:6-30`，`packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts:335-360`，`packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts:388-407`）。 | 批准如何绑定不可变的逐行明细版本、改量后哪个版本可继续使用，产品尚未实现。 |
 | **收件方（待验证）** | 审批办理人和抄送对象有组织校验，行通知另存 `recipient`（`packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts:308-323`，`packages/core-backend/src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs.ts:26-31`）。 | 每次业务交付的实际收件方、其与批准明细版本及回执的关系，不能由这些身份字段直接替代。 |
 | **发送尝试（待验证）** | `attempt_no` 记录交接审批阶段轮次，通知有 `pending/sending/sent/failed/not_configured` 状态（`packages/core-backend/src/db/migrations/zzzz20261212160000_stock_prep_handoff_flows.ts:6-25`，`packages/core-backend/src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs.ts:26-31`）。 | 面向某一批准明细版本、某一收件方的一次业务发送及重试边界，尚待定义和验证。 |
 | **回执（待验证）** | 放行可关联审批证据记录；通知的 `sent` 来自传输调用的 `response.ok`，超时未明的 `sending` 会按失败展示以避免盲目重发（`packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts:388-407`，`packages/core-backend/src/multitable/stock-preparation-row-handoff.ts:340-398`）。 | 平台受理、收件方收到、打开、阅读和业务签收须分别取证，现有审批证据或通知状态不等于完整签收回执。 |
 
-## 给计划员和仓库的问题
+## 缺口计算的产品默认规则
 
-| # | 问题（各一句） | 合成小例子 | 答案 |
+这是标准产品的默认规则，适用于所有客户，不需要逐个客户确认。客户的做法不同，以后用配置处理，不改默认规则，也不写客户专用代码。数据不足以算出可靠结果时标为“待核”，不猜数字。
+
+| # | 主题 | 默认规则 | 样例 |
 |---|---|---|---|
-| Q1 | 需求与库存是否应以 ERP 物料内码作为唯一分组身份，图号、名称或版本变化时仍沿用同一内码？ | 合成内码 `MAT-A` 的图号从 `DR-A/V1` 改为 `DR-A/V2`，两行内码不变。 | 待核 |
-| Q2 | 每种物料以哪个单位核算发料，基本、库存和发料单位之间采用哪条已批准换算及其生效日期？ | 合成物料 `MAT-A` 的库存单位是箱、发料单位是件，候选规则为 1 箱 = 12 件。 | 待核 |
-| Q3 | 库存与缺口是否必须按物料内码和仓库分别核算且不得跨仓互抵？ | `MAT-A` 在合成仓 `WH-A`、`WH-B` 各有一笔需求和一笔库存。 | 待核 |
-| Q4 | 可用量按哪个库存快照时点和需求日期认定，在途量到哪一时点才计入可用？ | 当日 09:00 快照有一批现货，另有一批次日到达的在途料，需求日为次日。 | 待核 |
-| Q5 | 可用量若已扣占用，是否还需按本项目或本行再扣一次，其他项目占用又应如何处理？ | 合成库存记录写明可用 70 件、已扣占用 8 件，本次两行属于不同项目。 | 待核 |
-| Q6 | 换算、合计和缺口分别应在哪一步按什么小数位、取整方向或最小发料量取整？ | 两行合成需求分别为 0.1 kg 和 0.2 kg，另一物料的最小发料量为 1 件。 | 待核 |
-| Q7 | 同一备料行改量后是否保持原有 98 行且旧明细版本的批准立即失效并不得继续发送或签收？ | 合成行 `LINE-A` 的 V1 数量 60 已批准，V2 只把数量改为 80，行身份不变。 | 待核 |
+| 1 | 物料 | 按 ERP 物料内码认定同一物料。图号、名称和版本只用于显示。 | S19 |
+| 2 | 单位 | 按发料单位计算，沿用备料行已有的换算结果。缺单位，或库存单位与发料单位不同，标为“待核”。 | S09、S20 |
+| 3 | 仓库 | 每种物料按仓库分别计算，不跨仓互抵。 | S05 |
+| 4 | 可用量 | 只算同一库存快照里的现有可用量。在途量单独显示，不算可用。快照过期或没有库存记录，标为“待核”；记录为零就是零。 | S06、S07、S08、S10 |
+| 5 | 占用 | 使用来源给出的净可用量，已扣过的占用不再扣。多个项目共用同一份库存，只抵扣一次，不替用户排项目先后。 | S01、S10 |
+| 6 | 数量与取整 | 用十进制精确合计，这一步不再取整，也不再加损耗。负数需求标为“待核”。 | S12、S17 |
+| 7 | 改量 | 行身份不变，按新数量重新计算。旧版本只供对照，它的批准不能用于新数量。批准失效这一条尚未实现。 | S01、S02 |
+
+缺口 = max(0, 合计需求 - 净可用量)。范围不完整、租户或账套不一致、同一行或同一库存出现不同数值时，同样标为“待核”（S04、S11、S13、S14、S16、S18）。

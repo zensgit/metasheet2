@@ -1,6 +1,6 @@
 {
   "status": "proposed-not-run",
-  "expectationStatus": "未核准",
+  "expectationStatus": "产品默认",
   "notes": [
     "除特别指定外，源与目标均为合成，目标为空且无历史反馈。A1 的完整全量场景在 A2 合入后还需检查旧桥不写水位。",
     "R01–R06 使用真实只读桥适配器与模拟 HTTP。生成唯一主键、有效时间、合规数量及映射。R09–R11 使用普通可分页适配器。"
@@ -17,7 +17,7 @@
       "done": true,
       "hasMore": false,
       "nextCursor": null,
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "确认读全 19 行，空目标新增 19 行"
     },
     {
@@ -31,7 +31,7 @@
       "done": true,
       "hasMore": false,
       "nextCursor": null,
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "确认读全 20 行，空目标新增 20 行"
     },
     {
@@ -45,7 +45,7 @@
       "done": false,
       "hasMore": true,
       "nextCursor": null,
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "拒绝，写入0，水位不动"
     },
     {
@@ -59,7 +59,7 @@
       "done": true,
       "hasMore": false,
       "nextCursor": null,
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "确认读全 499 行，空目标新增 499 行"
     },
     {
@@ -73,7 +73,7 @@
       "done": true,
       "hasMore": false,
       "nextCursor": null,
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "确认读全 500 行，空目标新增 500 行"
     },
     {
@@ -87,105 +87,105 @@
       "done": false,
       "hasMore": true,
       "nextCursor": null,
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "拒绝，写入0，水位不动"
     },
     {
       "id": "R07",
       "pr": "A1",
       "input": "旧桥上限20，实际21条只回20，done=true，无hasMore，无游标",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "满页缺终止证据，拒绝，目标零写，水位不动"
     },
     {
       "id": "R08",
       "pr": "A1",
       "input": "应用请求20，桥回报应用上限19或漏报",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "拒绝，零目标写入"
     },
     {
       "id": "R09",
       "pr": "A1",
       "input": "支持分页，第一页两行 done=false，有新游标，末页一行 done=true",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "三行恰好写入一次，真末页后才可推进水位"
     },
     {
       "id": "R10",
       "pr": "A1",
       "input": "支持分页，第二页重复给出相同游标且未结束",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "第二页写入前拒绝，运行不成功，水位不进，重试首屏幂等"
     },
     {
       "id": "R11",
       "pr": "A1",
       "input": "普通来源 done=false 无下一页游标",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "拒绝，不将读不全判成成功"
     },
     {
       "id": "R12",
       "pr": "A1",
       "input": "新桥20条，元数据 hasMore=true 与 done=true 矛盾，无法续页",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "拒绝，不写目标、不推进水位"
     },
     {
       "id": "R13",
       "pr": "A1",
       "input": "只读预览限3条，来源共21条",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "仅限量预览，不得作为正式全量完成，目标、反馈、水位均无变化"
     },
     {
       "id": "R14",
       "pr": "A2",
       "input": "旧桥首次增量，未存水位，500行恰好读全的源",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "在源请求前拒绝，不能先写一轮，目标与水位不变"
     },
     {
       "id": "R15",
       "pr": "A2",
       "input": "旧桥增量，已有上次水位且待处理反馈非空",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "入口拒绝，不重发反馈，不修改旧水位，零源请求"
     },
     {
       "id": "R16",
       "pr": "A2",
       "input": "旧桥配置全量，单次请求覆盖为增量",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "仍拒绝，零源请求，不降级"
     },
     {
       "id": "R17",
       "pr": "A2",
       "input": "旧桥全量，19行，含时间字段，连续两次",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "首次新增19，第二次新增0，均不写水位"
     },
     {
       "id": "R18",
       "pr": "A2",
       "input": "支持增量的 SQL 适配器，先一行，再新增一行",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "两次各新增一行，水位按既有规则递进"
     },
     {
       "id": "R19",
       "pr": "A2",
       "input": "旧桥配置省略模式，实际默认解析为增量",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "按实际模式拒绝，不能绕过保护"
     },
     {
       "id": "R20",
       "pr": "A1",
       "input": "旧桥全量，501行只回500，无任何水位字段",
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": "拒绝，零目标写，不得仅靠水位是否更新判断正确"
     }
   ]

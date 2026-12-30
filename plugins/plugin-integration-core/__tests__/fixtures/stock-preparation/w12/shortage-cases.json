@@ -1,9 +1,9 @@
 {
   "schema": "suggested-synthetic-projection-v1",
-  "status": "proposed-not-signed",
-  "expectationStatus": "未核准",
+  "status": "product-default",
+  "expectationStatus": "产品默认",
   "notes": [
-    "合成输入只供独立复核，不是生产 API。数值为十进制文本，应按核准口径在边界转换。",
+    "合成输入只供测试，不是生产 API。数值为十进制文本，应按产品默认规则在边界转换。",
     "未显式提供的租户、账套与库存快照沿用本例顶层范围。fresh、completeScope 由受信任的上游判断，不能由用户端自行声明。",
     "review 返回不携带数值。原因是测试标签，可显式映射到实现的受控错误码。分组结果按键比较，输入顺序不影响结果。"
   ],
@@ -48,7 +48,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -105,7 +105,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -171,7 +171,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -237,7 +237,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "conflicting_line",
@@ -292,7 +292,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -358,7 +358,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -406,7 +406,7 @@
         ],
         "inventory": []
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "missing_stock",
@@ -453,7 +453,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "stale_stock",
@@ -462,7 +462,7 @@
     },
     {
       "id": "S09",
-      "note": "仅有另一种单位的库存，未核准换算",
+      "note": "仅有另一种单位的库存，没有换算关系",
       "input": {
         "tenant": "T1",
         "ledger": "BOOK1",
@@ -500,7 +500,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "unit_mismatch",
@@ -548,7 +548,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -596,7 +596,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "scope_incomplete",
@@ -643,7 +643,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -691,7 +691,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "partial_input",
@@ -739,7 +739,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "scope_mismatch",
@@ -786,7 +786,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -851,7 +851,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "conflicting_stock",
@@ -860,7 +860,7 @@
     },
     {
       "id": "S17",
-      "note": "负数需求未核准，禁止直接冲减",
+      "note": "负数需求不能直接冲减",
       "input": {
         "tenant": "T1",
         "ledger": "BOOK1",
@@ -898,7 +898,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "invalid_quantity",
@@ -946,7 +946,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "scope_mismatch",
@@ -1001,7 +1001,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "ready",
         "lineCount": 2,
@@ -1067,7 +1067,7 @@
           }
         ]
       },
-      "expectationStatus": "未核准",
+      "expectationStatus": "产品默认",
       "expected": {
         "status": "review",
         "reason": "missing_unit",
