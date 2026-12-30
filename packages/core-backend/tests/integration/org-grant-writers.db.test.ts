@@ -406,6 +406,44 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     }
   })
 
+  it.each(grouped)('$actor – $name: refused when the membership ends while the write waits for the person', async (writer) => {
+    await reset(people.local)
+    await writer.before?.(people.local)
+    const before = await stored(people.local)
+    const member = 'UPDATE user_orgs SET is_active = $2 WHERE user_id = $1'
+    const other = await fx.db.connect()
+    try {
+      await other.query('BEGIN')
+      await other.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [people.local])
+      await other.query(member, [people.local, false])
+      const waiting = writer.send(writer.actor, people.local)
+      await untilItWaits(waiting)
+      await other.query('COMMIT')
+      const reply = await waiting
+      expect({ status: reply.status, code: reply.code }, reply.text).toEqual({ status: 404, code: 'NOT_FOUND' })
+      expect({ ...await stored(people.local), version: 0 }).toEqual({ ...before, version: 0 })
+    } finally {
+      await other.query('ROLLBACK')
+      other.release()
+      await q(member, [people.local, true])
+    }
+  })
+
+  it.each([...checked, ...grouped].filter(({ before }) => before))('$actor – $name: the refusal does not say what a member at home elsewhere holds', async (writer) => {
+    await reset(people.guest)
+    const reply = await writer.send(writer.actor, people.guest)
+    expect({ status: reply.status, code: reply.code }, reply.text).toEqual(REFUSED)
+  })
+
+  it('without an organization nobody is given a right', async () => {
+    const { assertGrantTargets, keepGrantTargets } = await import('../../src/org/grant-target')
+    const query = (sql: string, params?: unknown[]) => fx.db.query(sql, params)
+    for (const org of [undefined, null, '']) {
+      expect(await keepGrantTargets(query, org, [people.local, people.homeless])).toEqual([])
+      await expect(assertGrantTargets(query, org, [people.local])).rejects.toMatchObject(REFUSED)
+    }
+  })
+
   it('refuses a batch as a whole when one person is of another organization', async () => {
     for (const path of ['assign', 'unassign']) {
       for (const user of [people.local, people.foreign]) {
