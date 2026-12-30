@@ -365,6 +365,28 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
     expect(legacy.data.data.views[0].config.publicForm.allowedUserIds).toEqual([fx.users.bMember])
   })
 
+  it('names and counts only members in the stored sharing list of a form', async () => {
+    const sheetId = fx.objects.a.ids.sheet!
+    const id = randomUUID()
+    const mixed = randomUUID()
+    const { aMember, bMember } = fx.users
+    await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [mixed, mixed, fx.orgs.a])
+    await fx.db.query('INSERT INTO platform_member_group_members (group_id, user_id) SELECT $1, unnest($2::text[])', [mixed, [aMember, bMember]])
+    mode.strict = false
+    const publicForm = { accessMode: 'dingtalk', allowedUserIds: [aMember, bMember], allowedMemberGroupIds: [mixed, fx.targets.group] }
+    expectOk(await admin('POST', '/api/multitable/views', { id, sheetId, name: 'Form', type: 'form', config: { publicForm } }))
+    const list = async () => {
+      const reply = await admin('GET', `/api/multitable/sheets/${sheetId}/views/${id}/form-share`)
+      expectOk(reply)
+      return [...reply.data.data.allowedUsers, ...reply.data.data.allowedMemberGroups].map(({ subjectId, subtitle }) => [subjectId, subtitle])
+    }
+    const all = await list()
+    expect(all.map(([subject]) => subject)).toEqual([aMember, bMember, mixed, fx.targets.group])
+    expect(all[2]).toEqual([mixed, '2 members'])
+    mode.strict = true
+    expect(await list()).toEqual([all[0], [mixed, '1 member']])
+  })
+
   it('does not restore a removed form recipient while regenerating the share token', async () => {
     const sheetId = fx.objects.a.ids.sheet!
     const id = randomUUID()

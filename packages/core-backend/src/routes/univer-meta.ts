@@ -53,7 +53,7 @@ import { projectFormContextView } from '../multitable/form-context-view-projecti
 import { resolveDateTimeFieldTimeZone, resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { dateTimeMinuteKey, formatDateOnlyValue, formatDateTimeValue } from '../multitable/date-time-wall-clock'
 import { rbacGuard } from '../rbac/rbac'
-import { ACTIVE_ORG_MEMBERS, isActiveMember } from '../org/org-membership'
+import { ACTIVE_ORG_MEMBERS, activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import {
   deriveCapabilities,
   resolveRequestAccess,
@@ -1170,7 +1170,7 @@ async function loadPublicFormAllowedSubjectSummaries(
       ? query(
         `SELECT g.id::text AS id, g.name, g.description, COUNT(m.user_id)::int AS member_count
          FROM platform_member_groups g
-         LEFT JOIN platform_member_group_members m ON m.group_id = g.id
+         LEFT JOIN platform_member_group_members m ON m.group_id = g.id${isMultiOrgStrict() ? ` AND ${activeMemberInOrgSql('m.user_id', 'g.org_id')}` : ''}
          WHERE g.id::text = ANY($1::text[])
          GROUP BY g.id, g.name, g.description`,
         [allowedMemberGroupIds],
