@@ -104,7 +104,7 @@
     "status": 202,
     "body": "{\"ok\":true,\"data\":{\"run\":{\"id\":\"run_snapshot\",\"status\":\"succeeded\"},\"metrics\":{\"rowsRead\":1},\"preview\":null}}",
     "runnerArgs": 1,
-    "runnerInput": "{\"tenantId\":\"tenant-r69-governed\",\"mode\":\"full\",\"cursor\":\"c-1\",\"sampleLimit\":5,\"pipelineId\":\"pipe_snapshot\",\"triggeredBy\":\"api\",\"runAs\":\"user\",\"workspaceId\":null}"
+    "runnerInput": "{\"tenantId\":\"tenant-r69-governed\",\"mode\":\"full\",\"cursor\":\"c-1\",\"sampleLimit\":5,\"pipelineId\":\"pipe_snapshot\",\"triggeredBy\":\"api\",\"runAs\":\"user\",\"operatorId\":\"u_r69_writer\",\"workspaceId\":null}"
   },
   {
     "name": "pipeline dry-run: no principal",
@@ -146,6 +146,6 @@
     "status": 200,
     "body": "{\"ok\":true,\"data\":{\"run\":{\"id\":\"run_snapshot\",\"status\":\"succeeded\"},\"metrics\":{\"rowsRead\":1},\"preview\":{\"records\":[],\"errors\":[]}}}",
     "runnerArgs": 1,
-    "runnerInput": "{\"tenantId\":\"tenant-r69-governed\",\"mode\":\"full\",\"cursor\":\"c-1\",\"sampleLimit\":5,\"pipelineId\":\"pipe_snapshot\",\"triggeredBy\":\"api\",\"dryRun\":true,\"runAs\":\"user\",\"workspaceId\":null}"
+    "runnerInput": "{\"tenantId\":\"tenant-r69-governed\",\"mode\":\"full\",\"cursor\":\"c-1\",\"sampleLimit\":5,\"pipelineId\":\"pipe_snapshot\",\"triggeredBy\":\"api\",\"dryRun\":true,\"runAs\":\"user\",\"operatorId\":\"u_r69_writer\",\"workspaceId\":null}"
   }
 ]

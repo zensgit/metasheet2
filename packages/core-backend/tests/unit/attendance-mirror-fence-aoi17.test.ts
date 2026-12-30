@@ -1554,6 +1554,8 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#4': 'ids', // field structure; its query refuses meta_records
       'multitable/batch-push-service.ts::(top)#1': 'name',
       'multitable/batch-push-service.ts::function loadBatchSources#1': 'withheld',
+      'multitable/plugin-sheet-read-authority.ts::function createPluginSheetReadAuthority#1': 'name',
+      'multitable/plugin-sheet-read-authority.ts::function createPluginSheetReadAuthority#2': 'withheld',
       'multitable/webhook-delivery-authority.ts::function loadReadableFieldIds#1': 'withheld',
       'routes/automation.ts::function answerWithStepsPreview#1': 'name', // the import
       'routes/automation.ts::function answerWithStepsPreview#2': 'hands-on', // buildPatchContext (the row write-back)
