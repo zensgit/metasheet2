@@ -472,7 +472,7 @@ export async function runDeduplicatedIntent(
   }
   // ③ 陈账:删掉,继续往下真做。严格方式不管有没有过窗口都删:旧账的归属跟着旧 Base,库强制之后不许改,
   // 旧 Base 若已在别的组织,④ 的 UPSERT 会被拒,整次安装回滚,再试多少次都一样。新做的这一次记新的一行。
-  if (strict || (prior && rowMatchesScope(prior, scope))) {
+  if (prior && rowMatchesScope(prior, scope)) {
     await ledgerQuery(query, `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE} WHERE scope_digest = $1`, [digest])
   }
 
