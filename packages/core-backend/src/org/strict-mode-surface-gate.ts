@@ -60,13 +60,53 @@ const layersOf = (value: unknown): StackLayer[] | undefined => {
   return Array.isArray(stack) ? stack as StackLayer[] : undefined
 }
 
-function closedPathsServedBy(layers: readonly StackLayer[]): string[] {
+/** `:name` and `*` stand for whatever a request brings: such a path answers a closed one that it can be read as. */
+function answersClosedSurface(path: string): boolean {
+  if (isClosedSurface(path)) return true
+  const parts = path.toLowerCase().split('/').filter(Boolean)
+  return CLOSED_SURFACE_MOUNTS.some((mount) => {
+    for (const [i, wanted] of mount.split('/').filter(Boolean).entries()) {
+      const part = parts[i]
+      if (part?.includes('*')) return true
+      if (part === undefined || !(part.startsWith(':') || part === wanted)) return false
+    }
+    return true
+  })
+}
+
+/** For a pattern somebody wrote as an expression: it answers a closed surface if it takes its mount path or spells it. */
+function closedSurfacesOfPattern(pattern: RegExp, prefix = ''): string[] {
+  const spelled = prefix + pattern.source.replace(/^\^/, '').replace(/\\\//g, '/')
+  return CLOSED_SURFACE_MOUNTS.filter(mount => spelled.includes(mount)
+    || (mount.startsWith(prefix) && pattern.test(mount.slice(prefix.length) || '/')))
+}
+
+/** The paths a router stands at, read back from the pattern Express made of them; undefined for any other expression. */
+function mountPathsOf(pattern: RegExp): string[] | undefined {
+  const made = pattern.source.split('|^').map(source => /^\^?(.+)\\\/\?\(\?=\\\/\|\$\)$/.exec(source)?.[1])
+  const paths = made.map(source => source
+    ?.replace(/\(\?:\\\/\(\[\^\/\]\+\?\)\)/g, '/:any')
+    .replace(/\(\.\*\)/g, '*')
+    .replace(/\\([/.-])/g, '$1'))
+  return paths.every((path): path is string => path !== undefined && /^(?:\/(?::any|[\w.~%@*-]+))+$/.test(path)) ? paths : undefined
+}
+
+/** `at`: the paths the routers around these layers stand at. A route is judged by its whole path, not by theirs. */
+function closedPathsServedBy(layers: readonly StackLayer[], at: readonly string[] = ['']): string[] {
   return layers.flatMap((layer) => {
-    if (layer.route) return [layer.route.path].flat().filter((path): path is string => typeof path === 'string' && isClosedSurface(path))
+    if (layer.route) {
+      return [layer.route.path].flat().flatMap(path => at.flatMap((prefix) => {
+        if (path instanceof RegExp) return closedSurfacesOfPattern(path, prefix)
+        const whole = path === '/' && prefix ? prefix : `${prefix}${String(path)}`
+        return answersClosedSurface(whole) ? [whole] : []
+      }))
+    }
     const nested = layersOf(layer.handle)
     if (!nested) return []
-    // A router without a path of its own says the whole path in its routes. One below a path is taken for all of it.
-    return layer.regexp?.fast_slash ? closedPathsServedBy(nested) : CLOSED_SURFACE_MOUNTS.filter(mount => layer.regexp?.test(mount))
+    if (!layer.regexp || layer.regexp.fast_slash) return closedPathsServedBy(nested, at)
+    const mounts = mountPathsOf(layer.regexp)
+    if (!mounts) return at.flatMap(prefix => closedSurfacesOfPattern(layer.regexp!, prefix))
+    return closedPathsServedBy(nested, at.flatMap(prefix => mounts.map(mount => prefix + mount)))
   })
 }
 
