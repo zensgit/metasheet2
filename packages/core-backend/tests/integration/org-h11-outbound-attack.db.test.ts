@@ -260,8 +260,10 @@ describe.skipIf(!baseUrl)('MO-H11 attack: the delivery views, the waiting queues
       const a2 = { id: randomUUID(), secret: randomUUID(), org: orgA }
       const b2 = { id: randomUUID(), secret: randomUUID(), org: orgB }
       for (const app of [a2, b2]) {
+        // A distinct name: (org_id, provider, name) is unique and the fixture's own integration of
+        // this organization already occupies the org's name.
         await query(`INSERT INTO directory_integrations (id, org_id, provider, name, corp_id, status, config)
-          VALUES ($1, $2, 'dingtalk', $2, upper($2), 'active', $3::jsonb)`,
+          VALUES ($1, $2, 'dingtalk', $2 || '-shared', upper($2), 'active', $3::jsonb)`,
           [app.id, app.org, JSON.stringify({ appKey: shared, appSecret: app.secret, workNotificationAgentId: '1' })])
         const account = await query(`INSERT INTO directory_accounts
           (integration_id, provider, corp_id, external_user_id, union_id, external_key, name, is_active, updated_at)

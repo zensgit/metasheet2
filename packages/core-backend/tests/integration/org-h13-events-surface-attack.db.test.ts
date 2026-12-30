@@ -101,34 +101,50 @@ describe.skipIf(!url)('MO-H13 attack: the platform event surface and the closed 
     expect(admin.status).toBe(200)
   })
 
-  it('reads the events of another organization from the global event store', async () => {
-    const now = new Date().toISOString()
-    // Dummy object ids on purpose: these rows are only read-side evidence, and a replay of them
-    // must not be able to fire anything.
-    for (const [name, org, secret] of [
-      ['multitable.record.updated', fx.orgs.b, `${marker}-b`],
-      ['multitable.record.updated', fx.orgs.a, `${marker}-a`],
-    ] as const) {
-      await fx.db.query(
-        `INSERT INTO event_store (event_id, event_name, event_version, source_id, source_type, payload, metadata, occurred_at, received_at, status)
-         VALUES ($1, $2, '1.0.0', 'system', 'system', $3::jsonb, '{}'::jsonb, $4, $4, 'processed')`,
-        [randomUUID(), name, JSON.stringify({ org, sheetId: `seed-${randomUUID()}`, recordId: `seed-${randomUUID()}`, secret }), now])
-    }
+  const editRecord = (value: string) =>
+    fx.call('bMember', 'PATCH', `/api/univer-meta/records/${b().ids.record}`, {
+      body: { data: { [b().ids.field!]: value } },
+    })
+  const storeCount = async (needle: string): Promise<number> =>
+    (await fx.db.query('SELECT count(*)::int AS n FROM event_store WHERE payload::text LIKE $1', [`%${needle}%`])).rows[0]?.n ?? 0
+
+  it('reads, through the platform event surface, what another organization really published on it', async () => {
+    // (a) A real business operation of B — a member edits a record through the real record route —
+    //     must not land in the global event store: business events ride the integration bus.
+    const editValue = `real-${randomUUID().slice(0, 8)}`
+    const edited = await editRecord(editValue)
+    expect(edited.status, edited.text).toBe(200)
+    await settle()
+    expect(await storeCount(editValue), 'a real record edit of B landed in the global event store').toBe(0)
+
+    // (b) Control: the read works — what organization A's own administrator publishes, A reads.
+    const own = await fx.call('aAdmin', 'POST', '/api/events/emit', {
+      body: { eventName: 'data.updated', payload: { secret: `${marker}-a` } },
+    })
+    expect(own.status, own.text).toBe(200)
+
+    // (c) The store's one real writer is this surface itself: B's own administrator publishes a
+    // business event of B through REST emit (a registered, persistent event type).
+    const emitted = await fx.call('bAdmin', 'POST', '/api/events/emit', {
+      body: { eventName: 'data.updated', payload: { sheetId: b().ids.sheet, recordId: b().ids.record, secret: `${marker}-b` } },
+    })
+    expect(emitted.status, emitted.text).toBe(200)
+    expect(await storeCount(`${marker}-b`), 'the emit surface did not persist the event of B').toBeGreaterThanOrEqual(1)
+
     const reply = await fx.call('aAdmin', 'GET', '/api/events?limit=1000')
     expect(reply.status).toBe(200)
-    // Isolation expectation: an administrator of organization A reads no event of organization B.
-    expect(reply.text, 'an administrator of A read an event of B through the platform event surface').not.toContain(`${marker}-b`)
-    expect(reply.text).not.toContain(fx.orgs.b)
     expect(reply.text).toContain(`${marker}-a`)
+    // Isolation expectation: an administrator of organization A reads no event of organization B.
+    expect(reply.text, 'an administrator of A read an event B really published, through the platform event surface').not.toContain(`${marker}-b`)
+    expect(reply.text).not.toContain(fx.orgs.b)
   })
 
   it('fires nothing in another organization with an event injected through the platform surface', async () => {
     await makeRule(`${marker}-rule`, true)
 
-    // Positive control: B's own member updates the record, the rule fires through the real event.
-    const touched = await fx.call('bMember', 'PATCH', `/api/multitable/records/${b().ids.record}/manual-fields`, {
-      body: { data: { [b().ids.field!]: clean } },
-    })
+    // Positive control: B's own member updates the record through the real record route, the rule
+    // fires through the real event.
+    const touched = await editRecord(clean)
     expect(touched.status, touched.text).toBe(200)
     const fired = await waitFor(recordField, value => value === marker)
     expect(fired, 'the control did not fire the rule; the case below would prove nothing').toBe(marker)
@@ -162,12 +178,10 @@ describe.skipIf(!url)('MO-H13 attack: the platform event surface and the closed 
     expect(registered.status, registered.text).toBe(200)
     const subscriptionId = registered.data?.data?.subscriptionId as string | undefined
     try {
-      // A member of B edits a record of B: the realtime event names B's sheet, record and actor.
-      // (It rides the integration bus; whether any of it bridges into this surface is part of
-      // what the case measures.)
-      const edited = await fx.call('bMember', 'PATCH', `/api/multitable/records/${b().ids.record}/manual-fields`, {
-        body: { data: { [b().ids.field!]: `edit-${randomUUID().slice(0, 8)}` } },
-      })
+      // A member of B edits a record of B through the real record route: the realtime event names
+      // B's sheet, record and actor. (It rides the integration bus; whether any of it bridges into
+      // this surface is part of what the case measures.)
+      const edited = await editRecord(`edit-${randomUUID().slice(0, 8)}`)
       expect(edited.status, edited.text).toBe(200)
       // And organization B's own administrator publishes a business event of B through the same
       // surface the subscription was registered on.
@@ -188,22 +202,43 @@ describe.skipIf(!url)('MO-H13 attack: the platform event surface and the closed 
     }
   })
 
-  it('replays the events of another organization without firing anything in B', async () => {
-    // The webhook of the case above is gone; the replay itself must neither name B to A nor fire
-    // the automation of B that the case before it left behind.
+  it('replays the stored events of another organization without firing anything in B', async () => {
+    // The rule of the case above is still enabled: a replay must not fire it. And a webhook of
+    // organization A, registered before the replay, must receive no stored event of B.
     const before = await recordField()
-    const reply = await fx.call('aAdmin', 'POST', '/api/events/replay', {
-      body: { criteria: { event_pattern: '%' }, reason: `${marker}-replay` },
+    const port = (hook.address() as { port: number }).port
+    const hookBodiesBefore = hookBodies.length
+    const registered = await fx.call('aAdmin', 'POST', '/api/events/subscribe', {
+      body: { subscriberId: `${marker}-replay`, eventPattern: '*', webhookUrl: `http://127.0.0.1:${port}/hook` },
     })
-    // Isolation expectation: whatever it answers, organization B's data does not reach A.
-    if (reply.status === 200) {
-      expect(reply.text, 'a replay run by an administrator of A named events of organization B').not.toContain(fx.orgs.b)
-      expect(reply.text).not.toContain(`${marker}-b`)
-    } else {
-      expect([403, 404, 500]).toContain(reply.status)
+    expect(registered.status, registered.text).toBe(200)
+    const subscriptionId = registered.data?.data?.subscriptionId as string | undefined
+    try {
+      const reply = await fx.call('aAdmin', 'POST', '/api/events/replay', {
+        body: { criteria: { event_pattern: '%' }, reason: `${marker}-replay` },
+      })
+      expect([200, 403, 404, 500]).toContain(reply.status)
+      if (reply.status === 200) {
+        // The replay runs in the background: wait for it to finish before judging.
+        const replayId = reply.data?.data?.replayId as string
+        const deadline = Date.now() + 30_000
+        while (Date.now() < deadline) {
+          const state = await fx.db.query('SELECT status FROM event_replays WHERE id = $1', [replayId])
+          if (state.rows[0]?.status === 'completed') break
+          await new Promise(resolve => setTimeout(resolve, 250))
+        }
+        await settle()
+      }
+      // Isolation expectation: whatever a replay run by an administrator of A re-publishes, no
+      // stored event of organization B reaches a webhook registered by A.
+      const received = hookBodies.slice(hookBodiesBefore).join('\n')
+      expect(received, 'a replay run by an administrator of A delivered stored events of B to a webhook of A')
+        .not.toContain(`${marker}-b`)
+      await settle()
+      expect(await recordField(), 'a replay run by an administrator of A fired the automation of B').toBe(before)
+    } finally {
+      if (subscriptionId) await fx.call('aAdmin', 'DELETE', `/api/events/subscribe/${subscriptionId}`)
     }
-    await settle()
-    expect(await recordField(), 'a replay run by an administrator of A fired the automation of B').toBe(before)
   })
 
   it('leaves the neighboring paths of every closed mount alone', async () => {
