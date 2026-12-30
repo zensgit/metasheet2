@@ -1,0 +1,80 @@
+{
+  "id": "b06j2",
+  "items": [
+    {
+      "id": "h13-slash",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "const written = path.replace(/\\/{2,}/g, '/')",
+      "new": "const written = path",
+      "how": "双斜杠路径不再折成关闭入口",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-web-plugin",
+      "slice": "H13",
+      "file": "apps/web/src/composables/usePlugins.ts",
+      "old": "if (!flags.hasFeature('multiOrgStrict')) return true",
+      "new": "if (true) return true",
+      "how": "严格模式仍放行旧的甘特、审计和设计器页面",
+      "unit": [],
+      "db": [],
+      "web": [
+        "tests/featureFlags.plm.spec.ts",
+        "tests/plm-embed-service.spec.ts"
+      ]
+    },
+    {
+      "id": "h3-auth-member",
+      "slice": "H3",
+      "file": "packages/core-backend/src/realtime-authz/authority-read.ts",
+      "old": "if (!orgId || await readSessionOrgState((sql, params = []) => deps.query(sql, params), binding.userId, orgId) !== 'active') {",
+      "new": "if (false) {",
+      "how": "组织成员资格丢了仍算有权威",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-auth-session",
+      "slice": "H3",
+      "file": "packages/core-backend/src/realtime-authz/authority-read.ts",
+      "old": "if (await deps.verifyStrict(binding) !== true) {",
+      "new": "if (false) {",
+      "how": "会话已不是当前的也不拒绝",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

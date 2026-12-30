@@ -1,0 +1,81 @@
+{
+  "id": "b06j1",
+  "items": [
+    {
+      "id": "h13-plugin-audit",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'plugin-audit-logger'",
+      "new": "'plugin-audit-logger-off'",
+      "how": "审计插件不再按关闭入口拒绝",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-plugin-gantt",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'plugin-view-gantt', ",
+      "new": "",
+      "how": "甘特插件不再按关闭入口拒绝",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-plugin-refuse",
+      "slice": "H13",
+      "file": "packages/core-backend/src/index.ts",
+      "old": "if (refuseClosedSurface(req, res, pluginName)) return",
+      "new": "if (false) return",
+      "how": "插件注册的路径不再走关闭入口",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-ready",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-readiness.ts",
+      "old": "ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0 && closedSurfaces.met",
+      "new": "ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0",
+      "how": "就绪不再看旧入口是否已经关上",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

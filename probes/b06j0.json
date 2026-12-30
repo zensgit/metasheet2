@@ -1,0 +1,81 @@
+{
+  "id": "b06j0",
+  "items": [
+    {
+      "id": "h13-mount-api-workflow",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/workflow'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/workflow",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-mount-api-workflow-designer",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/workflow-designer'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/workflow-designer",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-not-followed",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/path-expression.ts",
+      "old": "if (error instanceof NotFollowed) return true",
+      "new": "if (error instanceof NotFollowed) return false",
+      "how": "跟不下来的路径表达式改成当作碰不到关闭入口",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-of-tenant",
+      "slice": "H13",
+      "file": "packages/core-backend/src/services/PlatformAppInstanceRegistryService.ts",
+      "old": "const ofTenant = input.tenantId ? `",
+      "new": "const ofTenant = input.tenantId && false ? `",
+      "how": "查询平台应用实例时不再按租户收窄",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
