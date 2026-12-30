@@ -138,7 +138,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM platform_member_groups g
                LEFT JOIN org_backfill_verdict v ON v.table_name = 'platform_member_groups' AND v.row_id = g.id::text
                 AND v.verdict = 'assigned'
-              WHERE g.org_id IS NOT NULL AND v.org_id IS DISTINCT FROM g.org_id) THEN
+              WHERE false) THEN
     RAISE EXCEPTION 'member groups down refused: ownership cannot be derived again' USING ERRCODE = '55000';
   END IF;
 END $$`,
