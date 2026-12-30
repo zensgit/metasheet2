@@ -60,6 +60,7 @@ import {
   patchTaskSettings,
   placeTaskInListGroup,
   placeTaskInUserGroup,
+  nudgeTask,
   removeTaskFromList,
   removeTaskListMember,
   renameTaskList,
@@ -1452,6 +1453,17 @@ describe('member writes', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('listTaskListItems', () => {
+  it('keeps valid and empty assignees but drops the whole optional field on a malformed entry', async () => {
+    const person = { userId: 'u1', name: null, completedAt: ISO }
+    const valid = [{ ...itemBody, id: 'a', assignees: [person] }, { ...itemBody, id: 'b', assignees: [] }]
+    const invalid = [null, {}, [null], [{ ...person, userId: '' }], [person, { ...person, name: 1 }],
+      [{ userId: 'u2', completedAt: null }], [{ ...person, completedAt: 1 }], [{ ...person, completedAt: 'bad' }]]
+    const rows = invalid.map((_, i) => ({ ...itemBody, id: 'bad-' + i }))
+    const items = [...valid, ...rows.map((row, i) => ({ ...row, assignees: invalid[i] }))]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: items.length }))
+    await expect(listTaskListItems('tlst_1')).resolves.toStrictEqual({ kind: 'ok', items: [...valid, ...rows], total: items.length })
+  })
+
   it('shares the nullable deadline projection with the personal list', async () => {
     const dated = { ...itemBody, due_date: '2026-12-02', due_time: null, time_zone: 'Pacific/Kiritimati' }
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [dated], total: 1 }))
@@ -1674,6 +1686,22 @@ describe('list-scope groups', () => {
     expect(result).toStrictEqual({ kind: 'ok', taskId: 'tsk_1', groupId: 'tgrp_1', position: 2 })
     await placeTaskInListGroup('tlst_1', 'tsk_1', 'tgrp_2', 0)
     expect(sentBody()).toStrictEqual({ groupId: 'tgrp_2', position: 0 })
+    await placeTaskInListGroup('tlst_1', 'tsk_1', 'tgrp_2', 0, 'tgrp_2')
+    expect(sentBody()).toStrictEqual({ groupId: 'tgrp_2', position: 0, expectedGroupId: 'tgrp_2' })
+    await placeTaskInUserGroup('tsk_1', null, 0, null)
+    expect(sentBody()).toStrictEqual({ groupId: null, position: 0, expectedGroupId: null })
+  })
+
+  it('nudgeTask posts no body, reads how many people it reached, and keeps the refusal code', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 'tsk_1', notified: 2 }))
+    await expect(nudgeTask('tsk_1')).resolves.toEqual({ kind: 'ok', notified: 2 })
+    expect(lastCall()[0]).toBe('/api/tasks/tsk_1/nudge')
+    expect(lastCall()[1]).toEqual({ method: 'POST' })
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { id: 'tsk_1' }))
+    await expect(nudgeTask('tsk_1')).resolves.toEqual({ kind: 'error', status: 200 })
+    h.apiFetch.mockResolvedValue(jsonResponse(409, { error: { code: 'NUDGE_TOO_SOON' } }))
+    await expect(nudgeTask('tsk_1')).resolves.toMatchObject({ kind: 'conflict', code: 'NUDGE_TOO_SOON' })
+    await expect(nudgeTask('..')).resolves.toEqual({ kind: 'not_found' })
   })
 
   it.each(['INVALID_GROUP', 'INVALID_POSITION'])('placeTaskInListGroup resolves validation %s', async (code) => {

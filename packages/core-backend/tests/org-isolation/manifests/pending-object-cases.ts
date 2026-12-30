@@ -208,6 +208,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/tasks',
   'POST /api/tasks/:id/assignees/:userId/replacement',
   'POST /api/tasks/:id/leave',
+  'POST /api/tasks/:id/nudge',
   'PUT /api/task-groups/items/:taskId',
   'PUT /api/task-groups/order',
   'PUT /api/task-lists/:id/group-items/:taskId',

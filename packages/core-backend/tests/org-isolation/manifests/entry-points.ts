@@ -540,6 +540,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'DELETE /api/tasks/:id/followers/:userId',
     ['OVERRIDE DELETE /api/tasks/:id/followers/:userId', { aliasOf: 'DELETE /api/tasks/:id/followers/:userId' }],
     'POST /api/tasks/:id/leave',
+    'POST /api/tasks/:id/nudge',
     'PATCH /api/tasks/:id/parent',
     'GET /api/tasks/:id/parent-candidates',
     'GET /api/tasks/:id/people',
