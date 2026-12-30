@@ -136,9 +136,10 @@ it.each([
 it('checks every person of a sharing list that a restored view brings back', async () => {
   const { applyConfigRevert } = await import('../../src/multitable/config-restore')
   strict.on = true
-  const read = async (sql: string) => ({ rows: sql.includes('FROM meta_views') ? [{}] : [] })
+  // The group exists and is not one of this organization.
+  const read = async (sql: string) => ({ rows: sql.includes('FROM meta_views') || sql.startsWith('SELECT 1 FROM platform_member_groups') ? [{}] : [] })
   await expect(applyConfigRevert(read, {
     id: 'revision', sheet_id: 's1', entity_type: 'view', entity_id: 'v1', action: 'update',
-    before: { config: { publicForm: { allowedMemberGroupIds: ['missing'] } } }, after: {}, changed_keys: ['config'],
+    before: { config: { publicForm: { allowedMemberGroupIds: ['foreign'] } } }, after: {}, changed_keys: ['config'],
   })).rejects.toMatchObject({ code: 'PRINCIPAL_NOT_IN_ORG', status: 422 })
 })

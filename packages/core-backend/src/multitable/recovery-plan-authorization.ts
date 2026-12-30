@@ -1,5 +1,6 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { resolveForeignSheetIdFromProperty, type ExactAnchorPlanAuthContext } from './exact-anchor-recovery-execute'
-import { isPersonSingleRecord, validatePersonValue } from './field-codecs'
+import { isPersonSingleRecord, normalizePersonValue, validatePersonValue } from './field-codecs'
 import { loadFieldsForSheet } from './loaders'
 import { deriveFieldPermissions, isFieldAlwaysReadOnly, isFieldWriteForbidden, type RecordPermissionScope } from './permission-derivation'
 import {
@@ -10,6 +11,7 @@ import {
   loadRowLevelReadDenyEnabled,
   type QueryFn,
 } from './permission-service'
+import { assertPersonCells } from './person-cell-wall'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import {
   fieldsCarryExactStockPreparationStanza,
@@ -52,7 +54,8 @@ export const createRecoveryAuthorizationStabilizer = () =>
  *      sheet own-write scope, and record permission scopes;
  *   3. layer-3 writable field permission for every true changedFieldId (visible ∧ not readOnly ∧ not
  *      always-read-only);
- *   4. native person membership / restrict-group validity for every changed person value;
+ *   4. native person membership / restrict-group validity for every changed person value (in strict mode people who
+ *      have left the organization may stay in it);
  *   5. for every changed forward link: an unambiguous foreign sheet the actor can CURRENTLY read + edit,
  *      and every target record readable (row-deny) + editable (created_by / record scopes).
  */
@@ -130,12 +133,21 @@ export const createRecoveryPlanAuthorization = (
         const value = rw.patch[fid]
         if (value === null || value === undefined) continue
         try {
+          if (isMultiOrgStrict()) {
+            normalizePersonValue(value, fid, isPersonSingleRecord(field.property))
+            continue
+          }
           const allowed = await resolvePersonMemberUserIds(personRestrictGroupIds(field))
           validatePersonValue(value, fid, allowed, isPersonSingleRecord(field.property))
         } catch {
           return false
         }
       }
+    }
+    try {
+      await assertPersonCells(query, sheetId, ctx.revertWrites.map(({ patch }) => ({ data: patch, stored: patch })), fields, resolvePersonMemberUserIds)
+    } catch {
+      return false
     }
 
     // 5. Forward-link foreign authority (read + edit on the CURRENT foreign sheet + target records).

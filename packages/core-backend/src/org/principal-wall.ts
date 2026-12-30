@@ -4,6 +4,8 @@
  * An assignee, a recipient, somebody who is given a right, a person in a cell or in a mention is an active member of the
  * organization the object belongs to; a member group belongs to that organization. The check stands at the write and
  * does not ask who writes. Somebody who does not exist is refused in the same words as somebody of another organization.
+ * What was stored here before (`stored`) and is copied or restored may also name people who have left, and ids that
+ * nobody has any more.
  *
  * In compatibility mode nothing here issues a statement and nothing is refused.
  */
@@ -59,11 +61,35 @@ export async function keepPrincipals(query: ObjectOrgQuery, owner: PrincipalOwne
   return { userIds: userIds.filter(id => users.has(id)), groupIds: groupIds.filter(id => groups.has(id)) }
 }
 
-/** Refuses unless every named person is an active member of the owner's organization and every group belongs to it. */
-export async function assertPrincipals(query: ObjectOrgQuery, owner: PrincipalOwner, named: NamedPrincipals): Promise<void> {
-  if (!isMultiOrgStrict()) return
-  const kept = await keepPrincipals(query, owner, named)
-  if (kept.userIds.length !== (named.userIds ?? []).length || kept.groupIds.length !== (named.groupIds ?? []).length) {
-    throw new PrincipalNotInOrgError()
+/** The named ids that are not here now. The write is refused when one of them was not stored before. */
+function absentIds(named: readonly string[] | undefined, here: readonly string[], stored: readonly string[] | undefined): string[] {
+  const present = new Set(here)
+  const before = new Set(stored)
+  const absent = [...new Set(named)].filter(id => !present.has(id))
+  if (absent.some(id => !before.has(id))) throw new PrincipalNotInOrgError()
+  return absent
+}
+
+/**
+ * Refuses unless every named person is an active member of the owner's organization and every group belongs to it. Of
+ * those in `stored`, people who have left and ids that are gone may stay. Answers who of the named is here now.
+ */
+export async function assertPrincipals(
+  query: ObjectOrgQuery, owner: PrincipalOwner, named: NamedPrincipals, stored: NamedPrincipals = {},
+): Promise<{ userIds: string[]; groupIds: string[] }> {
+  const here = await keepPrincipals(query, owner, named)
+  const users = absentIds(named.userIds, here.userIds, stored.userIds)
+  const groups = absentIds(named.groupIds, here.groupIds, stored.groupIds)
+  // Somebody who leaves keeps an inactive membership. An account without any was never here.
+  if (users.length) {
+    const [org, id] = orgOf(owner)
+    const { rows } = await query(`SELECT 1 FROM users u WHERE u.id = ANY($1::text[])
+      AND NOT EXISTS (SELECT 1 FROM user_orgs uo WHERE uo.user_id = u.id AND uo.org_id = ${org}) LIMIT 1`, [users, id])
+    if (rows.length) throw new PrincipalNotInOrgError()
   }
+  if (groups.length) {
+    const { rows } = await query('SELECT 1 FROM platform_member_groups g WHERE g.id::text = ANY($1::text[]) LIMIT 1', [groups])
+    if (rows.length) throw new PrincipalNotInOrgError()
+  }
+  return here
 }

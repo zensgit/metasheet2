@@ -9702,7 +9702,8 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
       ) as { rows: Array<{ id: string; data: Record<string, unknown> }> }
       const stored = rows.map(row => row.data)
       const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, stored, [], undefined, stored)
-      await assertPersonCells((sql, params = []) => query(sql, params), sheetId, rows, storedFields.filter(field => field.id === fieldId))
+      await assertPersonCells((sql, params = []) => query(sql, params), sheetId, stored.map(data => ({ data, stored: data })),
+        storedFields.filter(field => field.id === fieldId))
       cellParams.push(rows.map(row => row.id))
       checkedCells = ' AND t.id = ANY($4::uuid[])'
     }
@@ -9817,7 +9818,7 @@ async function recreateViewFromConfig(query: TxnQuery, opts: {
   sheetId: string; viewId: string; before: Record<string, unknown>; actorId: string | null; source?: 'mutation' | 'restore'; restoredFromId?: string | null
 }): Promise<void> {
   const { sheetId, viewId, before, actorId } = opts
-  await assertFormSharePrincipals((sql, params = []) => query(sql, params), sheetId, before.config)
+  await assertFormSharePrincipals((sql, params = []) => query(sql, params), sheetId, before.config, { restored: true })
   await assertConfigReferences((sql, params = []) => query(sql, params), sheetId, before, before)
   try {
     await query(
@@ -25030,7 +25031,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       viewId: z.string().min(1).optional(),
       sheetId: z.string().min(1).optional(),
       partialSuccess: z.boolean().optional(),
-      replayPersonCell: z.unknown().optional(),
       changes: z.array(z.object({
         recordId: z.string().min(1),
         fieldId: z.string().min(1),
@@ -25123,9 +25123,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // to apply them. Skipped/denied records are simply never written under it (no oracle change).
       const batchId = randomUUID()
 
-      const replayPersonCell = isMultiOrgStrict() && parsed.data.replayPersonCell === true
       if (parsed.data.partialSuccess === true) {
-        await preflightPartialCellWrites(pool.query.bind(pool), sheetId, changesByRecord, 'rest', replayPersonCell)
+        await preflightPartialCellWrites(pool.query.bind(pool), sheetId, changesByRecord, 'rest')
         const updated: Array<{ recordId: string; version: number }> = []
         const records: Array<{ recordId: string; data: Record<string, unknown> }> = []
         const relatedRecords: Array<{ sheetId: string; recordId: string; data: Record<string, unknown> }> = []
@@ -25138,7 +25137,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             const result = await recordWriteService.patchRecords({
               sheetId,
               changesByRecord: new Map([[recordId, recordChanges]]),
-              replayPersonCell,
               actorId: getRequestActorId(req),
               fields,
               visiblePropertyFields: readableEchoFields,
@@ -25185,7 +25183,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const result = await recordWriteService.patchRecords({
         sheetId,
         changesByRecord,
-        replayPersonCell,
         actorId: getRequestActorId(req),
         fields,
         visiblePropertyFields: readableEchoFields,

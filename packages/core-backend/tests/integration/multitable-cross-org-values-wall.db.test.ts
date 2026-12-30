@@ -193,6 +193,78 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       },
     )
 
+    // The own sheet of a project is deleted with its row. A sheet deleted in the interface keeps it.
+    describe.each([
+      { state: 'gone', refused: false }, { state: 'now of another organization', refused: true },
+    ])('a cell that links to a sheet that is $state', ({ refused }) => {
+      let sheet: string
+      let fieldId: string
+      let cell: Record<string, unknown>
+
+      beforeEach(async () => {
+        const record = randomUUID()
+        sheet = randomUUID()
+        await fx.db.query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, 'Project')", [sheet, owner.base])
+        await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)", [record, sheet])
+        fieldId = await addLinkField('foreignSheetId', { sheet, base: owner.base! })
+        cell = { [fieldId]: [record] }
+      })
+
+      it.each(['bin', 'version history', 'deleted field'] as const)('comes back from the %s', async source => {
+        const textId = owner.field!
+        const recordId = await addRecord(source === 'deleted field' ? {} : { ...cell, [textId]: 'after' })
+        const send = async (path: string, body?: unknown) => fx.call('aAdmin', 'POST', '/api/multitable/' + path, { body })
+        let restore = () => send(`records/${recordId}/restore`)
+        if (source === 'bin') {
+          const removed = await fx.call('aAdmin', 'DELETE', `/api/multitable/records/${recordId}`)
+          expect(removed.status, removed.text).toBe(200)
+        } else if (source === 'version history') {
+          // Only the text differs between the versions.
+          await fx.db.query('UPDATE meta_records SET version = 2 WHERE id = $1', [recordId])
+          await fx.db.query(`INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids, patch, snapshot)
+            VALUES ($1, $2, 1, 'create', 'rest', $3, '{}', $4)`, [owner.sheet, recordId, [textId], { ...cell, [textId]: 'before' }])
+          restore = () => send(`sheets/${owner.sheet}/records/${recordId}/restore`, { targetVersion: 1, expectedVersion: 2 })
+        } else {
+          vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
+          const { rows } = await fx.db.query('DELETE FROM meta_fields WHERE id = $1 RETURNING name, type, property, "order"', [fieldId])
+          const revision = await fx.db.query(`INSERT INTO meta_config_revisions
+            (sheet_id, entity_type, entity_id, action, before, changed_keys, batch_id, actor_id)
+            VALUES ($1, 'field', $2, 'delete', $3, ARRAY['name','type','property','order'], gen_random_uuid(), $4) RETURNING id`,
+          [owner.sheet, fieldId, rows[0], fx.users.aAdmin])
+          const revisionId = revision.rows[0].id
+          await fx.db.query(`INSERT INTO meta_field_value_tombstones (sheet_id, field_id, record_id, value, reason, config_revision_id)
+            VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, recordId, JSON.stringify(cell[fieldId]), revisionId])
+          restore = async () => {
+            const path = `sheets/${owner.sheet}/config-restore`
+            const preview = await send(`${path}-preview`, { revisionId })
+            return send(`${path}-execute`, { revisionId, previewToken: preview.data.data.previewToken, confirm: 'undelete' })
+          }
+        }
+        const { rows: before } = await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [recordId])
+        await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheet])
+        if (refused) await fx.db.query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, 'Other')", [sheet, fx.objects.b.ids.base])
+
+        const reply = await restore()
+        expect(reply.status, reply.text).toBe(refused ? 422 : 200)
+        if (refused) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
+        const text = { bin: { [textId]: 'after' }, 'version history': { [textId]: 'before' }, 'deleted field': {} }[source]
+        expect((await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [recordId])).rows)
+          .toEqual(refused ? before : [{ data: { ...cell, ...text } }])
+        expect((await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])).rows).toEqual([])
+      })
+
+      it('takes no other id with it', async () => {
+        const recordId = await addRecord(cell)
+        await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheet])
+        if (refused) await fx.db.query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, 'Other')", [sheet, fx.objects.b.ids.base])
+        for (const id of [randomUUID(), fx.objects.b.ids.record!]) {
+          const { assertLinkValueReferences } = await import('../../src/multitable/link-value-references')
+          await expect(assertLinkValueReferences(fx.db.query.bind(fx.db), owner.sheet!, [{ [fieldId]: [...cell[fieldId] as string[], id] }], [], recordId, [cell]))
+            .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+        }
+      })
+    })
+
     it('leaves unknown target validation to the record writer', async () => {
       const fieldId = await addLinkField()
       const recordId = await addRecord()
@@ -624,8 +696,11 @@ describe.runIf(baseUrl)('multitable stored references', () => {
 
     it.each([true, false])('restores a batch only after checking its links (allOrNothing=%s)', async allOrNothing => {
       const fieldId = await addLinkField('foreignSheetId', strict ? fx.objects.mover.ids : target)
-      // Another cell of both records names a record that is gone. The restore leaves it alone.
-      const kept = { [await addLinkField('foreignSheetId', fx.objects.mover.ids)]: [randomUUID()] }
+      // Other cells of both records name a record that is gone, and one whose sheet is gone too. The restore leaves them alone.
+      const kept = {
+        [await addLinkField('foreignSheetId', fx.objects.mover.ids)]: [randomUUID()],
+        [await addLinkField('foreignSheetId', { sheet: randomUUID() })]: [randomUUID()],
+      }
       await checkResponse(async linkedId => {
         const recordIds = [randomUUID(), randomUUID()].sort()
         for (const [index, recordId] of recordIds.entries()) {

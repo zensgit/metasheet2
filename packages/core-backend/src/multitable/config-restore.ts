@@ -439,7 +439,7 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   }
   if (isMultiOrgStrict() && rev.entity_type === 'view' && rev.changed_keys.includes('config')) {
     await lockViewOnSheet((sql, args = []) => query(sql, args), rev.sheet_id, rev.entity_id)
-    await assertFormSharePrincipals((sql, args = []) => query(sql, args), rev.sheet_id, before.config)
+    await assertFormSharePrincipals((sql, args = []) => query(sql, args), rev.sheet_id, before.config, { restored: true })
   }
   if (isMultiOrgStrict() && (rev.entity_type === 'view' || rev.entity_type === 'sheet_config')) {
     const changes = Object.fromEntries(rev.changed_keys.map(key => [key, before[key]]))

@@ -24,11 +24,11 @@ export async function missingPermissionSubject(
   return rows.length ? null : { code: 'NOT_FOUND', message: `${kind} not found: ${subjectId}` }
 }
 
-export function assertPermissionSubjects(
-  query: ObjectOrgQuery, owner: PrincipalOwner, subjects: readonly { subjectType: string; subjectId: string }[],
-): Promise<void> {
-  return assertPrincipals(query, owner, {
-    userIds: subjects.filter(row => row.subjectType === 'user').map(row => row.subjectId),
-    groupIds: subjects.filter(row => row.subjectType === 'member-group').map(row => row.subjectId),
-  })
+/** Rights that a copy finds (`stored`) may name people who have left. Answers who of the people and groups is here now. */
+export async function assertPermissionSubjects(
+  query: ObjectOrgQuery, owner: PrincipalOwner, subjects: readonly { subjectType: string; subjectId: string }[], stored = false,
+): Promise<{ userIds: string[]; groupIds: string[] }> {
+  const idsOf = (subjectType: string) => subjects.filter(row => row.subjectType === subjectType).map(row => row.subjectId)
+  const named = { userIds: idsOf('user'), groupIds: idsOf('member-group') }
+  return assertPrincipals(query, owner, named, stored ? named : {})
 }

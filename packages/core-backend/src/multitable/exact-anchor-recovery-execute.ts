@@ -2366,7 +2366,7 @@ async function applyExactAnchorRecoveryAttempt(
       const projected = revertWrites.map(write => write.projectedData)
       const { fields: writtenFields } = await assertLinkValueReferences(query, input.sheetId, projected,
         revertWrites.flatMap(write => write.linkUpdates.map(update => update.fieldId)), undefined, projected)
-      await assertPersonCells(query, input.sheetId, revertWrites.map(write => ({ data: write.patch })), writtenFields)
+      await assertPersonCells(query, input.sheetId, revertWrites.map(({ patch }) => ({ data: patch, stored: patch })), writtenFields)
 
       // Apply — every write revision-emitted + ledger-tagged.
       const op = await mintOperation(query, input.sheetId)

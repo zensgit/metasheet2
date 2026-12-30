@@ -961,7 +961,7 @@ async function copyInsideTransaction(
         throw rowFailure(err, rowIndex, plan.ctx)
       }
     }
-    if (personCells) await assertPersonCells(query, plan.newSheetId, personCells, pending)
+    if (personCells) await assertPersonCells(query, plan.newSheetId, personCells.map(({ data }) => ({ data, stored: data })), pending)
   }
 
   // ⑧ 授权行逐行复制（主体照抄、id remap），逐条 permission create 修订共用 batchId。
@@ -972,12 +972,21 @@ async function copyInsideTransaction(
     ...plan.permissions.view.filter(row => viewIdMap.has(row.view_id)),
     ...plan.permissions.record.filter(row => recordIdMap.has(row.record_id)),
   ]
-  await assertPermissionSubjects(query, { sheetId: plan.newSheetId }, inherited.map(row => ({
+  const here = await assertPermissionSubjects(query, { sheetId: plan.newSheetId }, inherited.map(row => ({
     subjectType: row.subject_type, subjectId: row.subject_id,
-  })))
+  })), true)
+  // Nobody who has left gets a right in the copy. Their rows stay where they take something away: on fields, as 'none'
+  // on records, and on a view that has no other row and would be open to everybody without one.
+  const users = new Set(here.userIds)
+  const groups = new Set(here.groupIds)
+  const isHere = (row: { subject_type: string; subject_id: string }) =>
+    row.subject_type === 'role' || (row.subject_type === 'user' ? users : groups).has(row.subject_id)
+  const sheetRows = plan.permissions.sheet.filter(isHere)
+  const sharedViewIds = new Set(plan.permissions.view.filter(isHere).map(row => row.view_id))
+  const viewRows = plan.permissions.view.filter(row => isHere(row) || !sharedViewIds.has(row.view_id))
   let permissionRowCount = 0
   const bySubject = new Map<string, string[]>()
-  for (const row of plan.permissions.sheet) {
+  for (const row of sheetRows) {
     await query(
       `INSERT INTO spreadsheet_permissions (sheet_id, user_id, subject_type, subject_id, perm_code)
        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
@@ -1024,7 +1033,7 @@ async function copyInsideTransaction(
       actorId: actor.actorId,
     })
   }
-  for (const row of plan.permissions.view) {
+  for (const row of viewRows) {
     const newViewId = viewIdMap.get(row.view_id)
     if (!newViewId) continue
     await query(
@@ -1050,7 +1059,7 @@ async function copyInsideTransaction(
   if (request.withData) {
     for (const row of plan.permissions.record) {
       const newRecordId = recordIdMap.get(row.record_id)
-      if (!newRecordId) continue
+      if (!newRecordId || (row.access_level !== 'none' && !isHere(row))) continue
       await query(
         `INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level, created_by)
          VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (record_id, subject_type, subject_id) DO NOTHING`,
@@ -1105,7 +1114,10 @@ async function copyInsideTransaction(
     sheetId: plan.newSheetId,
     baseId: plan.source.baseId,
     name: plan.targetName,
-    summary: { ...plan.summary, rowCount: newRecordIds.length, recordPermissionRowCount },
+    summary: {
+      ...plan.summary, rowCount: newRecordIds.length, permissionRowCount: sheetRows.length,
+      viewPermissionRowCount: viewRows.length, recordPermissionRowCount,
+    },
     batchId,
     newFieldIds: builtPlans.map((p) => p.newFieldId),
     newRecordIds,

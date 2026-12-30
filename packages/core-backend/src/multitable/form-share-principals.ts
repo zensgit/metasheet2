@@ -4,9 +4,9 @@ import { assertPrincipals } from '../org/principal-wall'
 import { CrossOrgReferenceError } from '../org/reference-wall'
 import { isPlainObject, normalizeJson, normalizeJsonArray } from './field-codecs'
 
-/** Only edits carry over existing names. A creation or restore checks the whole sharing list. */
+/** An edit carries over existing names. In a list that comes back people who have left may stay. A creation checks everybody. */
 export async function assertFormSharePrincipals(
-  query: ObjectOrgQuery, sheetId: string, config: unknown, stored?: { config: unknown } | { viewId: string },
+  query: ObjectOrgQuery, sheetId: string, config: unknown, stored?: { config: unknown } | { viewId: string } | { restored: true },
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
   const form = normalizeJson(config).publicForm
@@ -27,8 +27,9 @@ export async function assertFormSharePrincipals(
   const prior = isPlainObject(previous) ? previous : {}
   const users = new Set(normalizeJsonArray(prior.allowedUserIds))
   const groups = new Set(normalizeJsonArray(prior.allowedMemberGroupIds))
-  await assertPrincipals(query, { sheetId }, {
+  const named = {
     userIds: userIds.filter(id => !users.has(id)),
     groupIds: groupIds.filter(id => !groups.has(id)),
-  })
+  }
+  await assertPrincipals(query, { sheetId }, named, stored && 'restored' in stored ? named : {})
 }

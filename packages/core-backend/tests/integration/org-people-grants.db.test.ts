@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import express from 'express'
+import request from 'supertest'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
 
@@ -133,6 +135,51 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
     expectOk(await local.write(true))
   })
 
+  it.each([true, false])('gives nobody who has left a right in a copy, strict=%s', async strict => {
+    const { base } = fx.objects.a.ids
+    const ids = { sheet: randomUUID(), view: randomUUID(), field: randomUUID(), record: randomUUID() }
+    const shared = { ...ids, view: randomUUID(), record: randomUUID() }
+    await fx.db.query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, 'Rights')", [ids.sheet, base])
+    await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $2, 'Title', 'string')", [ids.field, ids.sheet])
+    await fx.db.query("INSERT INTO meta_views (id, sheet_id, name, type) VALUES ($1, $3, 'closed view', 'grid'), ($2, $3, 'shared view', 'grid')",
+      [ids.view, shared.view, ids.sheet])
+    await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $3, '{}', 1), ($2, $3, '{}', 1)",
+      [ids.record, shared.record, ids.sheet])
+    const { delegate, aMember } = fx.users
+    const group = randomUUID()
+    await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [group, group, fx.orgs.a])
+    for (const [subjectType, subjectId] of [['user', delegate], ['member-group', group]] as const) {
+      for (const scope of ['sheet', 'view', 'field', 'record']) expectOk(await permission(scope, subjectType, subjectId, ids).write())
+      expectOk(await permission('view', subjectType, subjectId, shared).write())
+      expectOk(await admin('PUT', `/api/multitable/sheets/${ids.sheet}/records/${shared.record}/permissions`, { subjectType, subjectId, accessLevel: 'write' }))
+    }
+    for (const scope of ['sheet', 'view']) expectOk(await permission(scope, 'user', aMember, shared).write())
+    await fx.db.query('DELETE FROM platform_member_groups WHERE id = $1', [group])
+    const setMember = (active: boolean) => fx.db.query('UPDATE user_orgs SET is_active = $3 WHERE user_id = $1 AND org_id = $2', [delegate, fx.orgs.a, active])
+    await setMember(false)
+    mode.strict = strict
+    const reply = await admin('POST', `/api/multitable/sheets/${ids.sheet}/copy`, { withData: true, permissionMode: 'inherit' })
+    await setMember(true)
+    expectOk(reply)
+
+    const { sheet, summary } = reply.data.data
+    const { rows } = await fx.db.query(`SELECT 'sheet' AS scope, subject_id AS id FROM spreadsheet_permissions WHERE sheet_id = $1
+      UNION ALL SELECT v.name, p.subject_id FROM meta_view_permissions p JOIN meta_views v ON v.id = p.view_id WHERE v.sheet_id = $1
+      UNION ALL SELECT 'field', subject_id FROM field_permissions WHERE sheet_id = $1
+      UNION ALL SELECT 'record ' || access_level, subject_id FROM record_permissions WHERE sheet_id = $1`, [sheet.id])
+    const holders = (scope: string) => rows.filter(row => row.scope === scope).map(row => row.id).sort()
+    const left = [delegate, group].sort()
+    const everybody = [...left, aMember].sort()
+    expect(holders('sheet')).toEqual(strict ? [aMember] : everybody)
+    expect(holders('shared view')).toEqual(strict ? [aMember] : everybody)
+    expect(holders('record write')).toEqual(strict ? [] : left)
+    // These rows take something away, and a view without any row would be open to everybody who reads the copy.
+    for (const scope of ['closed view', 'field', 'record none']) expect(holders(scope)).toEqual(left)
+    expect(summary).toMatchObject(strict
+      ? { permissionRowCount: 1, viewPermissionRowCount: 3, fieldPermissionRowCount: 2, recordPermissionRowCount: 2 }
+      : { permissionRowCount: 3, viewPermissionRowCount: 5, fieldPermissionRowCount: 2, recordPermissionRowCount: 4 })
+  })
+
   it('rechecks a restored right but permits revocation after the holder leaves', async () => {
     vi.stubEnv('MULTITABLE_ENABLE_PERMISSION_REVERT', 'true')
     const { sheet } = fx.objects.a.ids
@@ -162,9 +209,17 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
 
   it('checks legacy sheet grants and permits revoking an out-of-organization grant', async () => {
     const sheetId = fx.objects.mover.ids.sheet
-    const route = `/api/spreadsheets/${sheetId}/permissions`
     const permission = 'spreadsheet:read'
-    const change = (action: string, userId: string) => admin('POST', `${route}/${action}`, { userId, permission })
+    // The application closes this route in strict mode. Its own check stands behind that.
+    const { spreadsheetPermissionsRouter } = await import('../../src/routes/spreadsheet-permissions')
+    const app = express().use(express.json(), (req, _res, next) => {
+      Object.assign(req, { authenticatedTenantId: fx.orgs.a, user: { id: fx.users.aAdmin, roles: ['admin'] } })
+      next()
+    }, spreadsheetPermissionsRouter())
+    const change = async (action: string, userId: string): Promise<Reply> => {
+      const { status, text, body } = await request(app).post(`/api/spreadsheets/${sheetId}/permissions/${action}`).send({ userId, permission })
+      return { status, text, data: body }
+    }
     const grants = async () => (await fx.db.query(
       'SELECT user_id FROM spreadsheet_permissions WHERE sheet_id = $1 AND perm_code = $2 AND user_id = ANY($3::text[])',
       [sheetId, permission, [fx.users.aMember, fx.users.bMember]],
@@ -230,16 +285,20 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
   })
 
   it.each([
-    ['update', 'aMember'], ['delete', 'aMember'], ['update', 'bMember'], ['delete', 'bMember'],
+    ['update', 'aMember'], ['delete', 'aMember'], ['update', 'moved'], ['delete', 'moved'], ['update', 'bMember'], ['delete', 'bMember'],
   ] as const)('checks the whole sharing list when restoring a view %s naming %s', async (action, user) => {
     if (action === 'delete') vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
     const sheetId = fx.objects.a.ids.sheet!
     const id = randomUUID()
     const views = '/api/multitable/views'
     mode.strict = user === 'aMember'
-    const publicForm = { accessMode: 'dingtalk', allowedUserIds: [fx.users[user]] }
+    const group = randomUUID()
+    await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [group, group, fx.orgs.a])
+    const publicForm = { accessMode: 'dingtalk', allowedUserIds: [fx.users[user]], allowedMemberGroupIds: [group] }
     expectOk(await admin('POST', views, { id, sheetId, name: 'Form', type: 'form', config: { publicForm } }))
     mode.strict = true
+    await fx.db.query('DELETE FROM platform_member_groups WHERE id = $1', [group])
+    if (user === 'moved') await fx.db.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [fx.users.moved, fx.orgs.a])
     if (action === 'delete') expectOk(await admin('DELETE', `${views}/${id}`))
     else expectOk(await admin('PATCH', `${views}/${id}`, { config: { publicForm: { ...publicForm, enabled: true } } }))
     const rows = await fx.db.query('SELECT id FROM meta_config_revisions WHERE entity_id = $1 AND action = $2', [id, action])

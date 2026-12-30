@@ -15,7 +15,7 @@ export interface CheckedCells {
 
 /**
  * Replays and direct cell writes can carry record ids that no longer match the field definition. `stored` holds the cells
- * a replay leaves alone or brings back: a record they name may be gone. No edge is drawn to it.
+ * a replay leaves alone or brings back: a record they name may be gone, and the sheet with it. No edge is drawn to it.
  */
 export async function assertLinkValueReferences(
   query: ObjectOrgQuery,
@@ -71,7 +71,9 @@ export async function assertLinkValueReferences(
     const kept = new Set(stored.flatMap(data => [...links.keys()].flatMap(id => normalizeLinkIds(data[id]))))
     if ([...recordIds].some(id => !live.has(id) && !kept.has(id))) throw new CrossOrgReferenceError()
   }
-  await assertSheetReferences(query, { sheetId }, [...targets])
+  const linked = [...links].flatMap(([id, foreign]) =>
+    foreign.kind === 'resolved' && stored.some(data => normalizeLinkIds(data[id]).length) ? [foreign.sheetId] : [])
+  await assertSheetReferences(query, { sheetId }, [...targets], linked)
   return { fields, live }
 }
 
@@ -96,7 +98,6 @@ export async function preflightPartialCellWrites(
   sheetId: string,
   changes: ReadonlyMap<string, readonly RecordChange[]>,
   source: 'rest' | 'restore',
-  replayPersonCell = false,
 ): Promise<void> {
   if (!isMultiOrgStrict() || changes.size < 2) return
   const records = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
@@ -111,7 +112,7 @@ export async function preflightPartialCellWrites(
       if (change.op === 'unset') delete checked[change.fieldId]
       else checked[change.fieldId] = data[change.fieldId] = change.value
     }
-    return { checked, data, previous: restore || replayPersonCell ? undefined : previous }
+    return restore ? { checked, data, stored: data } : { checked, data, previous }
   })
   const { fields } = await assertLinkValueReferences(query, sheetId, writes.map(write => write.checked), [], undefined,
     restore ? [...snapshots.values()] : [])

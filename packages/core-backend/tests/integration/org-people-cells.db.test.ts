@@ -18,7 +18,10 @@ if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is 
 
 describe.runIf(baseUrl)('people in cells and field settings as a platform administrator', () => {
   let fx: MultiOrgFixture
-  beforeAll(async () => { fx = await createMultiOrgFixture(baseUrl!) }, 600_000)
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(baseUrl!)
+    await fx.moveMover()
+  }, 600_000)
   beforeEach(() => { mode.strict = true })
   afterEach(() => { vi.unstubAllEnvs() })
   afterAll(async () => { await fx?.close() }, 120_000)
@@ -57,11 +60,15 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
   }
   const recordData = async (id: string) => (await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [id])).rows[0]?.data
 
-  describe.each([
-    { strict: true, who: 'bMember', rejected: true },
-    { strict: true, who: 'aMember', rejected: false },
-    { strict: false, who: 'bMember', rejected: false },
-  ] as const)('record writes, strict=$strict person=$who', ({ strict, who, rejected }) => {
+  // Somebody who left (`moved`) cannot be named again, but stays where a value of this organization is copied or restored.
+  const people = [
+    { strict: true, who: 'bMember', rejected: true, stays: false },
+    { strict: true, who: 'moved', rejected: true, stays: true },
+    { strict: true, who: 'aMember', rejected: false, stays: true },
+    { strict: false, who: 'bMember', rejected: false, stays: true },
+  ] as const
+
+  describe.each(people)('record writes, strict=$strict person=$who', ({ strict, who, rejected, stays }) => {
     beforeEach(() => { mode.strict = strict })
     const check = (reply: Reply) => rejected ? refused(reply) : ok(reply)
 
@@ -125,11 +132,13 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       const { sheetId, personId } = await makeSheet()
       await seedRecord(sheetId, { [personId]: [fx.users.aAdmin] })
       await seedRecord(sheetId, { [personId]: [fx.users[who]] })
-      check(await request('POST', `/sheets/${sheetId}/copy`, { withData: true, permissionMode: 'inherit' }))
+      const reply = await request('POST', `/sheets/${sheetId}/copy`, { withData: true, permissionMode: 'inherit' })
+      if (stays) ok(reply)
+      else refused(reply)
       const copies = await fx.db.query(`SELECT r.data -> f.id AS value FROM meta_sheets s
         LEFT JOIN meta_fields f ON f.sheet_id = s.id AND f.type = 'person'
         LEFT JOIN meta_records r ON r.sheet_id = s.id WHERE s.copied_from_sheet_id = $1`, [sheetId])
-      expect(copies.rows.map(row => row.value[0]).sort()).toEqual(rejected ? [] : [fx.users.aAdmin, fx.users[who]].sort())
+      expect(copies.rows.map(row => row.value[0]).sort()).toEqual(stays ? [fx.users.aAdmin, fx.users[who]].sort() : [])
     })
 
     it('checks a complete bin snapshot and retains the trash row on refusal', async () => {
@@ -137,18 +146,20 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       const id = randomUUID()
       const data = { [personId]: [fx.users[who]] }
       await fx.db.query('INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version) VALUES ($1,$2,$3,1)', [id, sheetId, data])
-      check(await request('POST', `/records/${id}/restore`))
-      expect(await recordData(id)).toEqual(rejected ? undefined : data)
-      expect((await fx.db.query('SELECT 1 FROM meta_records_trash WHERE record_id = $1', [id])).rowCount).toBe(rejected ? 1 : 0)
+      const reply = await request('POST', `/records/${id}/restore`)
+      if (stays) ok(reply)
+      else refused(reply)
+      expect(await recordData(id)).toEqual(stays ? data : undefined)
+      expect((await fx.db.query('SELECT 1 FROM meta_records_trash WHERE record_id = $1', [id])).rowCount).toBe(stays ? 0 : 1)
     })
 
-    it('checks the entire replayed cell on grid undo, including a retained id', async () => {
+    it.each([true, false])('keeps a retained person in an edit, also with an option the route does not know (partialSuccess=%s)', async partialSuccess => {
       const { sheetId, personId } = await makeSheet()
-      const before = { [personId]: [fx.users[who]] }
-      const id = await seedRecord(sheetId, before)
       const value = [fx.users[who], fx.users.aAdmin]
-      check(await request('POST', '/patch', { sheetId, replayPersonCell: true, changes: [{ recordId: id, fieldId: personId, value }] }))
-      expect(await recordData(id)).toEqual(rejected ? before : { [personId]: value })
+      const ids = [await seedRecord(sheetId, { [personId]: [fx.users[who]] }), await seedRecord(sheetId, { [personId]: [fx.users[who]] })]
+      const changes = ids.map(recordId => ({ recordId, fieldId: personId, value }))
+      ok(await request('POST', '/patch', { sheetId, partialSuccess, replayPersonCell: true, changes }))
+      for (const id of ids) expect(await recordData(id)).toEqual({ [personId]: value })
     })
   })
 
@@ -189,6 +200,23 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
     expect((await fx.db.query('SELECT 1 FROM meta_records WHERE sheet_id = $1', [sheetId])).rowCount).toBe(0)
   })
 
+  it('lets a replay name who left or is unknown, and asks the roster only about those who are here', async () => {
+    const { assertPersonCells, PersonFieldRestrictionError } = await import('../../src/multitable/person-cell-wall')
+    const { sheetId, personId } = await makeSheet()
+    const { moved, aMember, bMember } = fx.users
+    const cell = (...ids: string[]) => ({ [personId]: ids })
+    const replay = (...ids: string[]) => ({ data: cell(...ids), stored: cell(...ids) })
+    const check = (...writes: Parameters<typeof assertPersonCells>[2]) =>
+      assertPersonCells(fx.db.query.bind(fx.db), sheetId, writes, [{ id: personId, type: 'person' }], async () => new Set([aMember]))
+    const refusal = { code: 'PRINCIPAL_NOT_IN_ORG' }
+    await check(replay(moved, randomUUID(), aMember))
+    await expect(check(replay(moved, fx.users.aAdmin))).rejects.toBeInstanceOf(PersonFieldRestrictionError)
+    await expect(check(replay(moved, bMember))).rejects.toMatchObject(refusal)
+    // Only what the cell itself held before.
+    await expect(check({ data: cell(moved, aMember), stored: cell(aMember) })).rejects.toMatchObject(refusal)
+    await expect(check(replay(moved), { data: cell(moved) })).rejects.toMatchObject(refusal)
+  })
+
   it('checks one distinct person once for 200 records', async () => {
     const { sheetId, personId } = await makeSheet()
     const ids = Array.from({ length: 200 }, () => randomUUID())
@@ -223,11 +251,7 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
     expect(reply, reply.text).toMatchObject({ status: 400, code: 'BATCH_RESULT_FIELD_INVALID' })
   })
 
-  it.each([
-    { strict: true, who: 'bMember', rejected: true },
-    { strict: true, who: 'aMember', rejected: false },
-    { strict: false, who: 'bMember', rejected: false },
-  ] as const)('checks a mapped XLSX person before importing any row, strict=$strict person=$who', async ({ strict, who, rejected }) => {
+  it.each(people)('checks a mapped XLSX person before importing any row, strict=$strict person=$who', async ({ strict, who, rejected }) => {
     mode.strict = strict
     const { sheetId, personId, textId } = await makeSheet()
     const { buildXlsxBuffer } = await import('../../src/multitable/xlsx-service')
@@ -307,11 +331,7 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
     expect(await recordData(recordId)).toEqual({ [personId]: fx.users.bMember })
   })
 
-  describe.each([
-    { strict: true, who: 'bMember', rejected: true },
-    { strict: true, who: 'aMember', rejected: false },
-    { strict: false, who: 'bMember', rejected: false },
-  ] as const)('record replay and plugins, strict=$strict person=$who', ({ strict, who, rejected }) => {
+  describe.each(people)('record replay and plugins, strict=$strict person=$who', ({ strict, who, rejected, stays }) => {
     beforeEach(() => { mode.strict = strict })
 
     it.each(['create', 'patch'])('checks the plugin SDK %s inside its transaction', async kind => {
@@ -353,10 +373,10 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
         : await request('POST', `${path}-execute`, {
             ...body, previewIdentity: ok(await request('POST', `${path}-preview`, previewBody)).previewIdentity,
           })
-      if (rejected) refused(reply)
-      else ok(reply)
-      expect(await recordData(personRecordId)).toEqual(rejected ? live : target)
-      if (batch) expect(await recordData(ids[0]!)).toEqual(rejected ? {} : { [textId]: 'prior' })
+      if (stays) ok(reply)
+      else refused(reply)
+      expect(await recordData(personRecordId)).toEqual(stays ? target : live)
+      if (batch) expect(await recordData(ids[0]!)).toEqual(stays ? { [textId]: 'prior' } : {})
     })
 
     it('checks the stored cells of a column that becomes a person column', async () => {
@@ -390,10 +410,10 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       const path = `/sheets/${sheetId}/config-restore`
       const { previewToken } = ok(await request('POST', `${path}-preview`, { revisionId }))
       const reply = await request('POST', `${path}-execute`, { revisionId, previewToken, confirm: 'undelete' })
-      if (rejected) refused(reply)
-      else ok(reply)
-      expect((await fx.db.query('SELECT 1 FROM meta_fields WHERE id = $1', [fieldId])).rows).toHaveLength(rejected ? 0 : 1)
-      expect(await recordData(recordId)).toEqual(rejected ? {} : { [fieldId]: [fx.users[who]] })
+      if (stays) ok(reply)
+      else refused(reply)
+      expect((await fx.db.query('SELECT 1 FROM meta_fields WHERE id = $1', [fieldId])).rows).toHaveLength(stays ? 1 : 0)
+      expect(await recordData(recordId)).toEqual(stays ? { [fieldId]: [fx.users[who]] } : {})
     })
 
     it('uses the stored source type when undoing a conversion', async () => {
@@ -411,11 +431,11 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
         VALUES ($1, $2, $3, $4, 'retype_convert', $5)`,
       [sheetId, textId, recordId, { k: true, v: [fx.users[who]], post: live[textId] }, convertRevisionId])
       const reply = await request('POST', `/fields/${textId}/retype-undo`, { convertRevisionId, confirm: 'undo-field-type-convert' })
-      if (rejected) refused(reply)
-      else ok(reply)
+      if (stays) ok(reply)
+      else refused(reply)
       expect((await fx.db.query('SELECT type FROM meta_fields WHERE id = $1', [textId])).rows)
-        .toEqual([{ type: rejected ? 'string' : 'person' }])
-      expect(await recordData(recordId)).toEqual(rejected ? live : { [textId]: [fx.users[who]] })
+        .toEqual([{ type: stays ? 'person' : 'string' }])
+      expect(await recordData(recordId)).toEqual(stays ? { [textId]: [fx.users[who]] } : live)
     })
 
     it.each(['checkpoint', 'archive'])('checks projected person cells before committing %s recovery', async source => {
@@ -493,14 +513,32 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
         })
       }
       const result = await recover()
-      expect(result).toMatchObject(rejected ? { ok: false, reason: 'principal-not-in-org' } : { ok: true, applied: { reverts: 1 } })
+      expect(result).toMatchObject(stays ? { ok: true, applied: { reverts: 1 } } : { ok: false, reason: 'principal-not-in-org' })
       if (!result.ok) {
         const { mapApplyRefusal } = await import('../../src/multitable/exact-anchor-recovery-route')
         expect(mapApplyRefusal(result.reason)).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
       }
-      expect(await recordData(recordId)).toEqual(rejected ? live : target)
+      expect(await recordData(recordId)).toEqual(stays ? target : live)
       expect((await fx.db.query('SELECT 1 FROM meta_recovery_token_burns WHERE sheet_id = $1', [sheetId])).rows)
-        .toHaveLength(rejected ? 0 : 1)
+        .toHaveLength(stays ? 1 : 0)
+    })
+
+    it('authorizes a recovery that writes the person', async () => {
+      const { resolveDatabaseRecoverySheetAuthority } = await import('../../src/multitable/recovery-authorization-stability')
+      const { createRecoveryPlanAuthorization } = await import('../../src/multitable/recovery-plan-authorization')
+      const { sheetId, personId, textId } = await makeSheet()
+      const actorId = fx.users.aAdmin
+      const recordId = await seedRecord(sheetId, {})
+      const authorize = createRecoveryPlanAuthorization(sheetId,
+        (query, id) => resolveDatabaseRecoverySheetAuthority(query, id, actorId, { actingOrgId: fx.orgs.a }), async () => true)
+      const allowed = (patch: Record<string, unknown>) => authorize(fx.db.query.bind(fx.db), {
+        mode: 'revert', sheetId, actorId, deleteRecordIds: [],
+        plan: { reverts: [], resurrects: [], deletedAtAnchorLiveNow: [], createdAfterAnchor: [], driftCount: 0, unchangedCount: 0 },
+        revertWrites: [{ recordId, liveVersion: 1, changedFieldIds: Object.keys(patch), patch, projectedData: patch, linkUpdates: [] }],
+      })
+      expect(await allowed({ [textId]: 'prior', [personId]: [fx.users.aAdmin, fx.users[who]] })).toBe(stays)
+      // A cell that is no list of people is refused here too, before its value is looked at.
+      expect(await allowed({ [personId]: fx.users.aAdmin })).toBe(false)
     })
   })
 
@@ -514,14 +552,18 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
   }
 
   describe.each([
-    { strict: true, local: false },
-    { strict: true, local: true },
-    { strict: false, local: false },
-  ])('field settings with strict=$strict, local=$local', ({ strict, local }) => {
+    { strict: true, named: 'foreign' },
+    { strict: true, named: 'gone' },
+    { strict: true, named: 'local' },
+    { strict: false, named: 'foreign' },
+  ] as const)('field settings with strict=$strict, naming what is $named', ({ strict, named }) => {
+    const local = named === 'local'
+    const gone = named === 'gone'
     const blocked = strict && !local
     const check = (reply: Reply) => blocked ? refused(reply) : ok(reply)
-    const user = () => local ? fx.users.aMember : fx.users.bMember
-    const group = () => memberGroup(local ? fx.orgs.a : fx.orgs.b)
+    const user = () => local ? fx.users.aMember : gone ? fx.users.moved : fx.users.bMember
+    const group = async () => gone ? randomUUID() : memberGroup(local ? fx.orgs.a : fx.orgs.b)
+    const stays = !blocked || gone
 
     it.each(['restriction', 'default', 'recipient'])('checks a %s at field creation', async kind => {
       const { sheetId } = await makeSheet()
@@ -550,7 +592,7 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       else if (kind !== 'default') expect(await fieldProperty(id)).toMatchObject(property)
     })
 
-    it('scopes the restriction group even if it contains a local user', async () => {
+    it.skipIf(gone)('scopes the restriction group even if it contains a local user', async () => {
       const { sheetId, personId } = await makeSheet()
       const id = await group()
       await fx.db.query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [id, fx.users.aMember])
@@ -575,10 +617,12 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       const property = kind === 'restriction' ? { restrictToMemberGroupIds: [await group()] } : { defaultValue: [user()] }
       await fx.db.query('UPDATE meta_fields SET property = $2 WHERE id = $1', [personId, property])
       mode.strict = strict
-      check(await request('POST', '/sheets/' + sheetId + '/copy', { withData: false, permissionMode: 'inherit' }))
+      const reply = await request('POST', '/sheets/' + sheetId + '/copy', { withData: false, permissionMode: 'inherit' })
+      if (stays) ok(reply)
+      else refused(reply)
       const copies = await fx.db.query(`SELECT f.property FROM meta_sheets s JOIN meta_fields f ON f.sheet_id = s.id
         WHERE s.copied_from_sheet_id = $1 AND f.type = 'person'`, [sheetId])
-      expect(copies.rows).toEqual(blocked ? [] : [{ property: expect.objectContaining(property) }])
+      expect(copies.rows).toEqual(stays ? [{ property: expect.objectContaining(property) }] : [])
     })
 
     it.each(['undelete', 'revert'])('checks the full field configuration on %s', async action => {
@@ -598,9 +642,11 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       const revisionId = rows[0].id
       const path = '/sheets/' + sheetId + '/config-restore-'
       const { previewToken } = ok(await request('POST', path + 'preview', { revisionId }))
-      check(await request('POST', path + 'execute', { revisionId, previewToken, ...(undelete ? { confirm: 'undelete' } : {}) }))
-      expect(await fieldProperty(id)).toEqual(blocked ? original : property)
-      expect((await fx.db.query('SELECT 1 FROM meta_config_revisions WHERE restored_from_id = $1', [revisionId])).rowCount).toBe(blocked ? 0 : 1)
+      const reply = await request('POST', path + 'execute', { revisionId, previewToken, ...(undelete ? { confirm: 'undelete' } : {}) })
+      if (stays) ok(reply)
+      else refused(reply)
+      expect(await fieldProperty(id)).toEqual(stays ? property : original)
+      expect((await fx.db.query('SELECT 1 FROM meta_config_revisions WHERE restored_from_id = $1', [revisionId])).rowCount).toBe(stays ? 1 : 0)
     })
 
     it.each(['install', 'repair', 'patch', 'overwrite'])('checks plugin field %s', async action => {

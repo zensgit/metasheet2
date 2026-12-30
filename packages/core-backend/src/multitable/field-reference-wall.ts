@@ -25,7 +25,8 @@ function personDefaults(config: Record<string, unknown>): unknown[] {
  * Validate the property that will be stored. Formula writers reuse the resolved edges in the same transaction.
  *
  * `stored` is the property whose ids may be gone: that of the field before this write, or of the field that is copied or
- * comes back. `previous` is the field before an edit, whose people may stay; a copy or a replay checks everybody.
+ * comes back. `previous` is the field before an edit: only people it does not name are checked. In a copy or a replay
+ * people who have left may stay.
  */
 export async function assertFieldReferences(
   query: ObjectOrgQuery, sheetId: string, type: string, property: unknown,
@@ -48,7 +49,11 @@ export async function assertFieldReferences(
     const defaults = [...personDefaults(config), ...personDefaults(normalizeJson(requested))]
     userIds.push(...addedIds(defaults, personDefaults(before)))
   }
-  await assertPrincipals(query, { sheetId }, { userIds, groupIds })
+  const kept = previous ? before : normalizeJson(stored)
+  await assertPrincipals(query, { sheetId }, { userIds, groupIds }, {
+    userIds: referenceIds([...recipients(kept), ...personDefaults(kept)]),
+    groupIds: referenceIds([kept.restrictToMemberGroupIds].flat()),
+  })
   // A field of another type can keep its expression and become a formula again.
   const references = config.expression
     ? await resolveFormulaReferences(query, sheetId, String(config.expression), pending, String(normalizeJson(stored).expression ?? ''))

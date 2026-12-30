@@ -809,10 +809,10 @@ describe('useMultitableGrid', () => {
     expect(grid.error.value).toBeNull()
   })
 
-  it('marks only person cell undo and redo for whole-value validation', async () => {
+  it('sends undo and redo of a person cell as ordinary edits', async () => {
     const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client })
-    grid.fields.value = [{ id: 'owner', name: 'Owner', type: 'person' }, { id: 'title', name: 'Title', type: 'string' }]
-    grid.rows.value = [{ id: 'r1', version: 1, data: { owner: ['first'], title: 'before' } }]
+    grid.fields.value = [{ id: 'owner', name: 'Owner', type: 'person' }]
+    grid.rows.value = [{ id: 'r1', version: 1, data: { owner: ['first'] } }]
     let version = 1
     const write = vi.spyOn(client, 'patchRecords').mockImplementation(async () => ({
       updated: [{ recordId: 'r1', version: ++version }],
@@ -821,10 +821,10 @@ describe('useMultitableGrid', () => {
     await grid.patchCell('r1', 'owner', ['next'], 1)
     await grid.undo()
     await grid.redo()
-    await grid.patchCell('r1', 'title', 'after', 4)
-    await grid.undo()
 
-    expect(write.mock.calls.map(([input]) => input.replayPersonCell)).toEqual([undefined, true, true, undefined, undefined])
+    expect(write.mock.calls.map(([input]) => input)).toEqual([['next'], ['first'], ['next']].map((value, index) => (
+      { changes: [{ recordId: 'r1', fieldId: 'owner', value, expectedVersion: index + 1 }] }
+    )))
   })
 
   it('rejects patchCell when scoped rowActions disallow edits', async () => {

@@ -322,7 +322,6 @@ export interface RecordPatchInput {
    * that doc immediately after would tear out a live editor's state.
    */
   source?: RecordPostCommitContext['source']
-  replayPersonCell?: boolean
   /**
    * R11 restore back-reference (OD-0=(a)): the SOURCE record-version this patch restored from. Set ONLY by
    * the three record-version restore routes (which call patchRecords with source='restore'); threaded onto
@@ -1168,9 +1167,8 @@ export class RecordWriteService {
       if (pending) {
         const { fields: writtenFields } = await assertLinkValueReferences(query, sheetId, pending.map(row => source === 'restore' ? row.afterImage : row.patch),
           pending.flatMap(row => [...row.linkUpdates.keys()]), undefined, pending.map(row => row.previousData))
-        const replay = source === 'restore' || input.replayPersonCell
-        await assertPersonCells(query, sheetId, pending.map(row => ({
-          data: row.patch, previous: replay ? undefined : row.previousData,
+        await assertPersonCells(query, sheetId, pending.map(({ patch, previousData }) => ({
+          data: patch, ...(source === 'restore' ? { stored: patch } : { previous: previousData }),
         })), writtenFields, resolvePersonMemberUserIds)
         for (const row of pending) await writeRow(row)
       }

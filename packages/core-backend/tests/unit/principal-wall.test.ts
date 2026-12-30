@@ -12,18 +12,22 @@ import { assertPrincipals, keepPrincipals, PrincipalNotInOrgError } from '../../
 const asked: Array<{ sql: string; params?: unknown[] }> = []
 let members: string[] = []
 let groups: string[] = []
+/** Accounts and groups that exist and never belonged to the owner's organization. */
+let elsewhere: string[] = []
 const query = async (sql: string, params?: unknown[]): Promise<{ rows: unknown[] }> => {
   asked.push({ sql, params })
-  const known = sql.includes('platform_member_groups') ? groups : members
+  const known = sql.startsWith('SELECT 1 ') ? elsewhere : sql.includes('platform_member_groups') ? groups : members
   return { rows: (params?.[0] as string[]).filter(id => known.includes(id)).map(id => ({ id })) }
 }
 
-beforeEach(() => { asked.length = 0; members = []; groups = [] })
+beforeEach(() => { asked.length = 0; members = []; groups = []; elsewhere = [] })
 afterEach(() => { strict.on = false })
 
 describe('the people an object of an organization may name', () => {
   it('compatibility mode refuses nobody and asks nothing', async () => {
-    await assertPrincipals(query, { sheetId: 's1' }, { userIds: ['anybody'], groupIds: ['any-group'] })
+    const named = { userIds: ['anybody'], groupIds: ['any-group'] }
+    expect(await assertPrincipals(query, { sheetId: 's1' }, named)).toEqual(named)
+    expect(await assertPrincipals(query, { sheetId: 's1' }, named, named)).toEqual(named)
     expect(await keepPrincipals(query, { baseId: 'b1' }, { userIds: ['anybody'] })).toEqual({ userIds: ['anybody'], groupIds: [] })
     expect(asked).toEqual([])
   })
@@ -56,6 +60,37 @@ describe('the people an object of an organization may name', () => {
     groups = ['g2']
     expect(await keepPrincipals(query, { sheetId: 's1' }, { userIds: ['u3', 'u2', 'u1'], groupIds: ['g1', 'g2'] }))
       .toEqual({ userIds: ['u3', 'u1'], groupIds: ['g2'] })
+  })
+
+  it('what was stored may name who left and what is gone, and the answer tells who is here now', async () => {
+    strict.on = true
+    members = ['u1']
+    groups = ['g1']
+    const named = { userIds: ['left', 'u1', 'left'], groupIds: ['g1', 'gone'] }
+    expect(await assertPrincipals(query, { sheetId: 's1' }, named, named)).toEqual({ userIds: ['u1'], groupIds: ['g1'] })
+    expect(asked.slice(2).map(({ params }) => params)).toEqual([[['left'], 's1'], [['gone']]])
+    expect(asked[2].sql).toContain('NOT EXISTS')
+    expect(asked[2].sql).toContain('os.id = $2')
+  })
+
+  it.each(['userIds', 'groupIds'] as const)('of the stored %s none may belong to another organization, and no other id may be added', async kind => {
+    strict.on = true
+    elsewhere = ['foreign']
+    const check = (named: string[], stored: string[]) => assertPrincipals(query, { orgId: 'org-1' }, { [kind]: named }, { [kind]: stored })
+    await expect(check(['left'], ['left', 'other'])).resolves.toEqual({ userIds: [], groupIds: [] })
+    await expect(check(['left', 'foreign'], ['left', 'foreign'])).rejects.toBeInstanceOf(PrincipalNotInOrgError)
+    asked.length = 0
+    await expect(check(['left', 'added'], ['left'])).rejects.toBeInstanceOf(PrincipalNotInOrgError)
+    expect(asked).toHaveLength(1)
+  })
+
+  it('nothing more is asked when everybody stored is still here', async () => {
+    strict.on = true
+    members = ['u1']
+    groups = ['g1']
+    const named = { userIds: ['u1'], groupIds: ['g1'] }
+    expect(await assertPrincipals(query, { sheetId: 's1' }, named, named)).toEqual(named)
+    expect(asked).toHaveLength(2)
   })
 
   it('nobody named, no statement', async () => {
