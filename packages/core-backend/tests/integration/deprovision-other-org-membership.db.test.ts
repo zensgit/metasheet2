@@ -110,6 +110,19 @@ suite('departure from one of several organizations', () => {
     expect(result.run.status).toBe('completed')
     return result.run.id
   }
+  /**
+   * Writes a membership from before strict mode, where a run writes none for somebody who is at home elsewhere, and none
+   * from a connection whose enterprise another organization holds.
+   */
+  async function firstRun(connection: Connection): Promise<string> {
+    const { strict } = mode
+    mode.strict = false
+    try {
+      return await run(connection)
+    } finally {
+      mode.strict = strict
+    }
+  }
   const leave = (connection: Connection, ext: string): Promise<string> => {
     connection.people = connection.people.filter((p) => p.ext !== ext)
     return run(connection)
@@ -227,7 +240,7 @@ suite('departure from one of several organizations', () => {
       if (what !== 'no other membership') await join(userId, other, what !== 'an ended membership elsewhere')
       const connection = await connect(left)
       const ext = await employ(connection, userId)
-      await run(connection)
+      await firstRun(connection)
       for (const status of ['suspended', 'closed']) if (what.includes(status)) await setOrg(other, status)
       const elsewhere = (await activeOrgs(userId)).filter((orgId) => orgId !== left)
 
@@ -262,8 +275,8 @@ suite('departure from one of several organizations', () => {
       const [a, b] = [await connect(await newOrg()), await connect(await newOrg())]
       const userId = await newUser()
       const exts = [await employ(a, userId), await employ(b, userId)]
-      await run(a)
-      await run(b)
+      await firstRun(a)
+      await firstRun(b)
       expect(await activeOrgs(userId)).toEqual([a.orgId, b.orgId].sort())
 
       const holder = new Client({ connectionString: scratch.url })
@@ -296,7 +309,7 @@ suite('departure from one of several organizations', () => {
         if (staysElsewhere) for (const orgId of [left, other]) await join(userId, orgId)
         const connection = await connect(left)
         const ext = await employ(connection, userId)
-        await run(connection)
+        await firstRun(connection)
         await leave(connection, ext)
         const kept = strict && staysElsewhere
         expect(await accountOn(userId)).toBe(kept)
@@ -375,7 +388,7 @@ suite('departure from one of several organizations', () => {
       const connection = await connect(left, corpId)
       const userId = await newUser()
       const ext = await employ(connection, userId)
-      await run(connection)
+      await firstRun(connection)
       await leave(connection, ext)
       await comeBack(connection, ext)
       const { id } = await lastEvent(userId)
@@ -396,12 +409,12 @@ suite('departure from one of several organizations', () => {
       } else {
         const there = await connect(other)
         await employ(there, userId)
-        await run(there)
+        await firstRun(there)
       }
       const connection = await connect(left, undefined, policy)
       const ext = await employ(connection, userId)
       await employ(connection, managerId, true)
-      await run(connection)
+      await firstRun(connection)
       const seats = [await seat(userId, left), await seat(userId, other), await seat(userId, null)]
       await leave(connection, ext)
       const holders = await holdersOf(seats)
@@ -444,7 +457,7 @@ suite('departure from one of several organizations', () => {
       await join(userId, other)
       const connection = await connect(left)
       const ext = await employ(connection, userId)
-      await run(connection)
+      await firstRun(connection)
       expect(await activeOrgs(userId)).toEqual([left, other].sort())
       await setOrg(other, status)
 
@@ -490,7 +503,7 @@ suite('departure from one of several organizations', () => {
       await join(userId, last.orgId)
       for (const connection of [first, last]) {
         const ext = await employ(connection, userId)
-        await run(connection)
+        await firstRun(connection)
         expect(await accountOn(userId)).toBe(true)
         await leave(connection, ext)
       }
