@@ -21,6 +21,7 @@ import { keepPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
 import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
 import { assertFormSharePrincipals } from '../multitable/form-share-principals'
 import { assertPersonCells, PersonFieldRestrictionError } from '../multitable/person-cell-wall'
+import { syncOrganizationPeople } from '../multitable/people-sheet-sync'
 import { assertLinkValueReferences, preflightPartialCellWrites } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
@@ -53,7 +54,7 @@ import { projectFormContextView } from '../multitable/form-context-view-projecti
 import { resolveDateTimeFieldTimeZone, resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { dateTimeMinuteKey, formatDateOnlyValue, formatDateTimeValue } from '../multitable/date-time-wall-clock'
 import { rbacGuard } from '../rbac/rbac'
-import { ACTIVE_ORG_MEMBERS, activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
+import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import {
   deriveCapabilities,
   resolveRequestAccess,
@@ -7714,26 +7715,29 @@ async function ensurePeopleSheetPreset(
   // Only what the sync writes is read: no email, no avatar.
   const orgId = fenceOrgOf(access)
   let userRows: Array<{ id: string; name: string | null }> = []
-  try {
-    const result = orgId === undefined
-      ? await query(
+  if (orgId === undefined) {
+    try {
+      const result = await query(
         `SELECT id, name
        FROM users
        WHERE is_active = TRUE
        ORDER BY created_at ASC, id ASC`,
       )
-      : await query(`SELECT u.id, u.name ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 ORDER BY u.created_at ASC, u.id ASC`, [orgId])
-    userRows = (result.rows as any[]).map((row) => ({
-      id: String(row.id),
-      name: typeof row.name === 'string' ? row.name : null,
-    }))
-  } catch (err: any) {
-    if (orgId !== undefined || !(typeof err?.code === 'string' && err.code === '42P01')) {
-      throw err
+      userRows = (result.rows as any[]).map((row) => ({
+        id: String(row.id),
+        name: typeof row.name === 'string' ? row.name : null,
+      }))
+    } catch (err: any) {
+      if (!(typeof err?.code === 'string' && err.code === '42P01')) {
+        throw err
+      }
     }
   }
 
-  const rewrittenOwners: YjsRecordIncarnation[] = []
+  const rewrittenOwners: YjsRecordIncarnation[] = orgId ? await syncOrganizationPeople(query, {
+    orgId, sheetId: peopleSheetId, userIdFieldId, nameFieldId, retiredFieldIds: [emailFieldId, avatarFieldId],
+    newRecordId: () => buildId('rec').slice(0, 50),
+  }) : []
   if (userRows.length > 0) {
     const existingRecords = await query(
       'SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
