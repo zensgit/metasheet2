@@ -119,4 +119,19 @@ describe('PlatformAppInstanceRegistryService', () => {
     expect(records).toHaveLength(1)
     expect(records[0].appId).toBe('after-sales')
   })
+
+  it.each([
+    ['the apps it names', { appIds: ['after-sales'] }, ['tenant-a', ['after-sales']], 'workspace_id = $1 AND app_id = ANY($2::text[])'],
+    ['no app', { appIds: [] }, ['tenant-a'], 'workspace_id = $1'],
+    ['the apps it names, for one tenant', { appIds: ['after-sales'], tenantId: 'tenant-a' }, ['tenant-a', ['after-sales'], 'tenant-a'],
+      "workspace_id = $1 AND app_id = ANY($2::text[]) AND tenant_id = $3 AND instance_key = 'primary'"],
+    ['no app, for one tenant', { appIds: [], tenantId: 'tenant-a' }, ['tenant-a', 'tenant-a'],
+      "workspace_id = $1 AND tenant_id = $2 AND instance_key = 'primary'"],
+  ])('lists instances under the same conditions with %s', async (_name, input, params, where) => {
+    const queries: Array<{ sql: string; params?: unknown[] }> = []
+    await listPlatformAppInstances(async (sql, given) => { queries.push({ sql, params: given }); return { rows: [] } }, { workspaceId: 'tenant-a', ...input })
+    expect(queries).toHaveLength(1)
+    expect(queries[0].sql.replace(/\s+/g, ' ')).toContain(`FROM platform_app_instances WHERE ${where} ORDER BY app_id ASC, instance_key ASC`)
+    expect(queries[0].params).toEqual(params)
+  })
 })

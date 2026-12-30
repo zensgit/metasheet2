@@ -590,10 +590,16 @@ export const REALTIME_CASES = {
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
   {
     file: 'integration/org-grant-writers.db.test.ts',
-    test: '$actor – $name: nobody outside the organization',
+    test: '$actor – $name: only for a member at home here',
     rows: [
       'POST /api/admin/role-delegation/users/:userId/scopes/:action(assign|unassign)',
       'POST /api/admin/role-delegation/users/:userId/scopes/activation',
+    ],
+  },
+  {
+    file: 'integration/org-grant-writers.db.test.ts',
+    test: '$actor – $name: nobody outside the organization',
+    rows: [
       'POST /api/attendance-admin/users/:userId/roles/assign',
       'POST /api/attendance-admin/users/:userId/roles/unassign',
       'POST /api/attendance-admin/users/batch/roles/assign',
