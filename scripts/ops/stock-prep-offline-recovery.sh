@@ -6,10 +6,16 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/stock-prep-offline-instance.sh"
 
 manifest() {
   (
-    cd "$backup"
-    sha256sum app.dump source.dump uploads.tar attachments.tar database.txt metadata
-    cd "$vault"
-    sha256sum encryption source.password accounts.json sandbox.env packs.json mapping.json
+    cd "$backup" || exit 1
+    for file in app.dump source.dump uploads.tar attachments.tar database.txt metadata; do
+      [[ -f $file ]] || exit 1
+      sha256sum -- "$file" || exit 1
+    done
+    cd "$vault" || exit 1
+    for file in encryption source.password accounts.json sandbox.env packs.json mapping.json; do
+      [[ -f $file ]] || exit 1
+      sha256sum -- "$file" || exit 1
+    done
   )
 }
 seal_backup() {
