@@ -109,6 +109,10 @@ function createStore(opts: StoreOptions = {}) {
 
     // #5861:安装路由现在还会发咨询锁 + 去重账本的读/写。本 suite 不测去重,
     // 用共享的中性实现(锁恒成功、账本恒空)让这些语句不再落到下面的「认不出就抛」。
+    // 严格方式写完账本读回归属:真库由触发器按所装的 Base 填,这里照样按 Base 答。
+    if (normalized.startsWith('INSERT INTO meta_multitable_template_installs') && normalized.endsWith('RETURNING owner_org_id')) {
+      return { rows: [{ owner_org_id: bases.find((base) => base.id === params[5])?.org_id ?? null }], rowCount: 1 }
+    }
     const dedupeSql = handleTemplateInstallDedupeSql(normalized)
     if (dedupeSql) return dedupeSql
     sqlLog.push({ sql: normalized, params })
