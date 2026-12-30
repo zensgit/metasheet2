@@ -974,7 +974,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
         const [failed] = await runs(other)
         failures.push([failed.status, String(failed.error).replaceAll(templateId, '<id>')])
       }
-      expect(failures).toEqual(Array(2).fill(['failed', 'Approval template not found']))
+      expect(failures).toEqual(Array(2).fill(['failed', 'The referenced object is not available in this organization']))
     })
 
     it('hears of the tasks and the end of approvals of the own organization', async () => {
