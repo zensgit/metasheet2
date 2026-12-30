@@ -676,7 +676,8 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           if (verified.connectionId && (input.connectionId !== verified.connectionId
             || input.connectionVersion !== verified.connectionVersion)) return false
           if (verified.settingsOnly && input.connectionVersion !== undefined && input.connectionVersion !== 1) return false
-          // A settings save needs the full current text/number catalogue, including unmapped components.
+          // A settings save reuses the current form-read proof for the registered catalogue and mapping.
+          // Form fields that are writable but intentionally left unmapped do not invalidate that proof.
           // Absence of a required flag still needs an explicit review. A known required field cannot be dropped.
           const age = Date.now() - verified.at
           if (readEnablement() !== 'true' || !formFieldsEnabled() || !savedEnabled() || age < 0
@@ -689,9 +690,6 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             if (field.selection?.mode === 'raw') continue
             const options = typeof field.id === 'string' && verified.optionsByFieldId.get(field.id)
             if (options && (!Array.isArray(field.options) || !field.options.every(value => options.includes(value)))) return false
-          }
-          for (const [key, control] of verified.controlsByFieldId) {
-            if ((control === 'text' || control === 'number') && !config.fieldCatalog.some(field => field?.id === key)) return false
           }
         }
         const candidate = captureInput({
