@@ -1557,11 +1557,11 @@ export interface PluginServices {
     publish(summary: unknown, route: unknown): Promise<import('../core/integration-run-events').IntegrationRunPublishResult>
   }
   /**
-   * Of these people, those who may hear of the organization's business: its active members in strict mode, everybody
-   * without it. For a plugin that finds people by role, because the roles are the deployment's. Exposed to
-   * plugin-after-sales ONLY.
+   * services/after-sales-recipients.ts: of these people, those a message about this project may go to. The host looks up the
+   * organization of the project itself and answers null when that is not the one the message names: then nothing is sent.
+   * Everybody without strict mode. Exposed to plugin-after-sales ONLY.
    */
-  keepOrgMembers?(orgId: string, userIds: readonly string[]): Promise<string[]>
+  keepOrgMembers?(projectId: string, tenantId: string, userIds: readonly string[]): Promise<string[] | null>
   /**
    * S7-1..S7-4 — host→plugin, narrow, org-scoped resolver PORT for the attendance dynamic
    * approval-assignee kinds (直属上级 `direct_manager` / 部门主管 `dept_head` / 多级上级

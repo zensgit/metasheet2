@@ -778,13 +778,25 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   })
 
   // Last: another server object replaces the listeners of the one the requests above go to.
-  it('the host keeps the members of the organization for the messages of the after-sales plugin', async () => {
+  it('the host keeps the members of the organization an after-sales project belongs to, whatever the message says', async () => {
     const { MetaSheetServer } = await import('../../src/index')
     const host = new MetaSheetServer({ port: 0, host: '127.0.0.1' }) as any
     const { keepOrgMembers } = host.createPluginContext({ manifest: { name: 'plugin-after-sales', version: '0.0.0' }, path: '/nonexistent/plugin-after-sales' }).services
+    const { getObjectSheetId } = await import('../../src/multitable/provisioning')
     const named = [people.local, people.foreign, people.homeless]
-    expect(await keepOrgMembers(fx.orgs.a, named)).toEqual([people.local])
-    expect(await keepOrgMembers(undefined, named)).toEqual([])
-    expect(await compatibility(() => keepOrgMembers(fx.orgs.a, named))).toEqual(named)
+    const project = `${fx.orgs.a}:after-sales`
+    expect(await keepOrgMembers(project, fx.orgs.a, named)).toBeNull()
+    const sheet = getObjectSheetId(project, 'serviceTicket')
+    await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheet, fx.objects.a.ids.base])
+    try {
+      expect(await keepOrgMembers(project, fx.orgs.a, named)).toEqual([people.local])
+      expect(await keepOrgMembers(project, fx.orgs.b, named)).toBeNull()
+      expect(await keepOrgMembers(project, '', named)).toBeNull()
+      await fx.db.query('UPDATE meta_sheets SET base_id = $2 WHERE id = $1', [sheet, fx.objects.b.ids.base])
+      expect(await keepOrgMembers(project, fx.orgs.a, named)).toBeNull()
+      expect(await compatibility(() => keepOrgMembers(project, 'another', named))).toEqual(named)
+    } finally {
+      await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheet])
+    }
   })
 })
