@@ -424,6 +424,13 @@ describe('automationStepOutputView', () => {
       .toBe('0 人收到：2 人未绑定钉钉或已停用。成员需要先在目录中绑定钉钉账号，并用钉钉登录一次。')
   })
 
+  it('translates the fixed batch collector errors only in English', () => {
+    expect(automationStepErrorText('加入批次失败', undefined, false)).toBe('Failed to add the row to the batch.')
+    expect(automationStepErrorText('当前步骤不能合并多行', undefined, false)).toBe('This step cannot merge rows.')
+    expect(automationStepErrorText('加入批次失败', undefined, true)).toBe('加入批次失败')
+    expect(automationStepErrorText('当前步骤不能合并多行', undefined, true)).toBe('当前步骤不能合并多行')
+  })
+
   // 客户反馈 2026-10-21 item 1 follow-up: the step error line.
   it('step error text: zh hides the English line under the count sentence; a legacy id-listing error becomes values-free', () => {
     const unreachable = {

@@ -2266,6 +2266,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'timer src/multitable/automation-durable-dispatch-loop.ts processClaimedRow setInterval((function))',
     'timer src/multitable/automation-durable-dispatch-loop.ts startDurableDispatchLoop setInterval((function))',
     'timer src/multitable/automation-scheduler.ts AutomationScheduler.register setInterval((function))',
+    // One server timer for inbox, personal and group DingTalk, and native batch approval.
+    // Both the delivery and the worker-owned push plan belong to the triggering sheet.
     'timer src/multitable/automation-scheduler.ts AutomationScheduler.startBatchWorker setInterval(tick)',
     'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armLongInterval this.armRuleTimer(rule.id)',
     'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer this.armRuleTimer(ruleId)',

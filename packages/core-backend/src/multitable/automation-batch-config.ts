@@ -1,4 +1,5 @@
-import type { AutomationAction, MergeRowsConfig } from './automation-actions'
+import { z } from 'zod'
+import type { AutomationAction, MergeApprovalRowsConfig, MergeRowsConfig } from './automation-actions'
 import { usesStepOutput } from './automation-call-connection'
 import { enumerateRuleActions } from './automation-rule-fingerprint'
 import type { QueryFn } from './permission-service'
@@ -33,14 +34,7 @@ export function batchMessageTitle(config: Record<string, unknown>, ruleName: str
   return '自动化通知'
 }
 
-// Keep the object in storage exactly as entered. Save, simulation and live delivery
-// must agree on omitted defaults, numeric bounds, and malformed opt-ins.
-export function parseMergeRows(config: Record<string, unknown>): Required<MergeRowsConfig> | string {
-  const value = config.mergeRows
-  if (!isObject(value) || Object.keys(value).some((key) => !MERGE_KEYS.has(key))) {
-    return '合并多行只能设置等待时间、最长等待时间和打开的视图。'
-  }
-  if (!Object.hasOwn(value, 'viewId') || !safeBatchPathSegment(value.viewId)) return '请选择合并消息要打开的视图。'
+function parseTiming(value: Record<string, unknown>) {
   const quietSeconds = Object.hasOwn(value, 'quietSeconds') ? value.quietSeconds : 10
   const maxWaitSeconds = Object.hasOwn(value, 'maxWaitSeconds') ? value.maxWaitSeconds : 60
   if (typeof quietSeconds !== 'number' || !Number.isInteger(quietSeconds) || quietSeconds < 2 || quietSeconds > 60) {
@@ -50,6 +44,37 @@ export function parseMergeRows(config: Record<string, unknown>): Required<MergeR
     || maxWaitSeconds < quietSeconds || maxWaitSeconds > 300) {
     return '最长等待时间须为整数，不能短于等待时间，也不能超过 300 秒。'
   }
+  return { quietSeconds, maxWaitSeconds }
+}
+
+const APPROVAL_KEYS = new Set(['templateId', 'quietSeconds', 'maxWaitSeconds'])
+
+export function parseMergeApproval(config: Record<string, unknown>): Required<MergeApprovalRowsConfig> | string {
+  const value = config.mergeRows
+  if (Object.hasOwn(config, 'formDataMapping') || Object.hasOwn(config, 'formData')) {
+    return '合并审批不能设置字段映射或填写表单。'
+  }
+  if (Object.hasOwn(config, 'resultWriteback')) return '合并审批不能设置审批结果回写。'
+  if (Object.keys(config).some(key => key !== 'mergeRows' && key !== 'batchApprovalPin')
+    || !isObject(value) || Object.keys(value).some(key => !APPROVAL_KEYS.has(key))) {
+    return '合并审批只能在合并多行中设置本表流程和等待时间，由规则创建人发起。'
+  }
+  const template = z.string().uuid().safeParse(value.templateId)
+  if (!template.success) return '请选择本表批量下推关联的流程或默认流程。'
+  const timing = parseTiming(value)
+  return typeof timing === 'string' ? timing : { templateId: template.data.toLowerCase(), ...timing }
+}
+
+// Keep the object in storage exactly as entered. Save, simulation and live delivery
+// must agree on omitted defaults, numeric bounds, and malformed opt-ins.
+export function parseMergeRows(config: Record<string, unknown>): Required<MergeRowsConfig> | string {
+  const value = config.mergeRows
+  if (!isObject(value) || Object.keys(value).some((key) => !MERGE_KEYS.has(key))) {
+    return '合并多行只能设置等待时间、最长等待时间和打开的视图。'
+  }
+  if (!Object.hasOwn(value, 'viewId') || !safeBatchPathSegment(value.viewId)) return '请选择合并消息要打开的视图。'
+  const timing = parseTiming(value)
+  if (typeof timing === 'string') return timing
   if (config.publicFormViewId != null && config.publicFormViewId !== '') {
     return '合并消息不能使用公开表单链接。'
   }
@@ -63,7 +88,7 @@ export function parseMergeRows(config: Record<string, unknown>): Required<MergeR
     }
   }
   if (Object.hasOwn(config, 'stepKey')) return '其他步骤不能引用合并消息的发送结果。'
-  return { viewId: value.viewId, quietSeconds, maxWaitSeconds }
+  return { viewId: value.viewId, ...timing }
 }
 
 export function readMergeRowsConfig(config: Record<string, unknown>): Required<MergeRowsConfig> | null {
@@ -87,14 +112,29 @@ export async function validateBatchRule(
   const pair = { type: shape.actionType, config: shape.actionConfig }
   const all = [pair, ...(shape.actions ?? [])]
   const views = new Set<string>()
+  let approval: Required<MergeApprovalRowsConfig> | undefined
   for (const { action, structuralPath } of enumerateRuleActions(all)) {
     if (Object.hasOwn(action, 'mergeRows')) return '请将合并多行设置放在动作配置中。'
     if (!isObject(action.config) || !Object.hasOwn(action.config, 'mergeRows')) continue
-    if (structuralPath.includes('.')) return '只能在最外层的消息动作中合并多行。'
-    if (action.type !== 'send_notification' && action.type !== 'send_dingtalk_person_message') {
-      return '只有站内通知和钉钉个人消息可以合并多行。'
-    }
+    if (structuralPath.includes('.')) return '只能在最外层的动作中合并多行。'
     if (!ROW_TRIGGERS.has(triggerType)) return '合并多行需要由表中仍存在的记录触发。'
+    if (action.type === 'start_approval') {
+      const parsed = parseMergeApproval(action.config)
+      if (typeof parsed === 'string') return parsed
+      if ((shape.actions?.length ?? 0) > 1 || shape.actionType !== 'start_approval'
+        || !pair.config || !Object.hasOwn(pair.config, 'mergeRows')
+        || (shape.actions?.length && (shape.actions[0].type !== 'start_approval'
+          || !isObject(shape.actions[0].config) || !Object.hasOwn(shape.actions[0].config, 'mergeRows')))) {
+        return '合并审批必须是规则中唯一的动作，不能搭配其他步骤。'
+      }
+      if (approval && JSON.stringify(parsed) !== JSON.stringify(approval)) return '请保持合并审批的流程和等待时间设置一致。'
+      approval = parsed
+      continue
+    }
+    if (action.type !== 'send_notification' && action.type !== 'send_dingtalk_person_message'
+      && action.type !== 'send_dingtalk_group_message') {
+      return '只有站内通知、钉钉个人消息、钉钉群消息和发起审批可以合并多行。'
+    }
     const parsed = parseMergeRows(action.config)
     if (typeof parsed === 'string') return parsed
     if (!safeBatchPath(sheetId, parsed.viewId)) return '请选择本表中可打开的视图。'

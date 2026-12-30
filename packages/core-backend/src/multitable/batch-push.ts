@@ -49,7 +49,8 @@ export function planBatchGroups(rows: BatchSource[], fields: BatchField[], group
   return [...groups.values()]
 }
 
-type BatchPlanInput = { id: string; sheetId: string; actorId: string; groupFieldIds: string[]; workflowConfig?: BatchWorkflowConfig }
+export type PlanWorkflow = BatchWorkflowConfig & { automationOwned?: true }
+type BatchPlanInput = { id: string; sheetId: string; actorId: string; groupFieldIds: string[]; workflowConfig?: PlanWorkflow }
 
 function batchSelectionHash(input: BatchPlanInput, recordIds: string[]): string {
   const link = input.workflowConfig?.templateLink
@@ -57,6 +58,10 @@ function batchSelectionHash(input: BatchPlanInput, recordIds: string[]): string 
   // publication, settings revision and business batch. A retry cannot substitute any of them.
   const selection: unknown[] = [input.sheetId, input.actorId, input.groupFieldIds, recordIds]
   if (link) selection.push(link.templateId, link.definitionId, link.version, link.pullBatch?.fieldId, link.pullBatch?.value)
+  // A manual UUID, even from this same actor, can never stand in for a worker plan.
+  if (input.workflowConfig?.automationOwned) {
+    selection.push('automation', input.workflowConfig.templateId, input.workflowConfig.definitionId, input.workflowConfig.resultConfigVersion)
+  }
   return createHash('sha256').update(JSON.stringify(selection)).digest('hex')
 }
 
@@ -71,7 +76,30 @@ export async function createBatchPlan(query: BatchQuery, input: BatchPlanInput, 
   await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-plan:' + input.id])
   const prior = (await query('SELECT actor_id, sheet_id, selection_hash FROM multitable_batch_pushes WHERE id=$1', [input.id])).rows[0] as { actor_id: string; sheet_id: string; selection_hash: string } | undefined
   if (prior) {
-    if (prior.actor_id !== input.actorId || prior.sheet_id !== input.sheetId || prior.selection_hash !== hash) throw new BatchPushError(409, 'BATCH_PLAN_CHANGED', '此批次已保存，不能更换记录或分组方式')
+    const changed = () => new BatchPushError(409, 'BATCH_PLAN_CHANGED', '此批次已保存，不能更换记录或分组方式')
+    if (prior.actor_id !== input.actorId || prior.sheet_id !== input.sheetId) throw changed()
+    const sameSelection = prior.selection_hash === hash
+    if (!input.workflowConfig?.automationOwned) {
+      if (!sameSelection) throw changed()
+      return
+    }
+    if (input.groupFieldIds.length || !rows.length) throw changed()
+    // The worker has rechecked authority and live membership under its lease. Only
+    // refresh the original draft, preserving order, publication and pinned request.
+    const groups = (await query('SELECT id, records, instance_id FROM multitable_batch_push_groups WHERE push_id=$1 FOR UPDATE', [input.id])).rows as BatchGroup[]
+    const group = groups[0]
+    if (groups.length !== 1 || prior.selection_hash !== batchSelectionHash(input, group.records.map(record => record.id))) throw changed()
+    if (sameSelection) {
+      if (group.instance_id || group.records.every((record, i) => record.version === rows[i].version)) return
+    } else {
+      if (group.instance_id || group.records.length <= rows.length) throw changed()
+      const live = new Set(rows.map(row => row.id))
+      const retained = group.records.filter(record => live.has(record.id))
+      if (retained.length !== rows.length || retained.some((record, i) => record.id !== rows[i].id)) throw changed()
+    }
+    const [snapshot] = planBatchGroups(rows, fields, [])
+    await query('UPDATE multitable_batch_push_groups SET records=$2::jsonb,updated_at=now() WHERE id=$1 AND instance_id IS NULL', [group.id, JSON.stringify(snapshot.records)])
+    if (!sameSelection) await query('UPDATE multitable_batch_pushes SET selection_hash=$2 WHERE id=$1', [input.id, hash])
     return
   }
   const groups = planBatchGroups(rows, fields, input.groupFieldIds)
@@ -127,6 +155,7 @@ class AlreadyBound extends Error {}
 
 /** The binding and approval instance COMMIT together. A lost response / process restart cannot duplicate a group. */
 export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, request: BatchRequest | undefined, deps: {
+  automationOwned?: boolean
   authorize: (query: BatchQuery, records: BatchGroup['records'], request: BatchRequest) => Promise<void>
   validateCreated?: (query: BatchQuery, instanceId: string, request: BatchRequest) => Promise<void>
   createApproval: (request: BatchRequest, binding: ApprovalCreateTransactionBinding) => Promise<unknown>
@@ -178,6 +207,9 @@ export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, req
     current = await load()
     if (current.instance_id) return current
     if (error instanceof AlreadyBound) throw new BatchPushError(409, 'BATCH_BUSY', '此组正在下推，请稍后重试')
+    // The worker request is immutable. A previous lease holder cannot clear
+    // its replacement's request on a stale read. Only the batch records errors.
+    if (deps.automationOwned) throw error
     const code = error instanceof BatchPushError ? error.code : 'BATCH_SUBMIT_FAILED'
     const invalidRequest = code === 'BATCH_WORKFLOW_VERSION_CHANGED'
       || [400, 404, 422].includes(error instanceof BatchPushError ? error.status : (error as { statusCode?: number })?.statusCode ?? 0)

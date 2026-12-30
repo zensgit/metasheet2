@@ -1552,6 +1552,8 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#2': 'name',
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#3': 'ids', // readable field ids
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#4': 'ids', // field structure; its query refuses meta_records
+      'multitable/batch-push-service.ts::(top)#1': 'name',
+      'multitable/batch-push-service.ts::function loadBatchSources#1': 'withheld',
       'multitable/plugin-sheet-read-authority.ts::function createPluginSheetReadAuthority#1': 'name',
       'multitable/plugin-sheet-read-authority.ts::function createPluginSheetReadAuthority#2': 'withheld',
       'multitable/webhook-delivery-authority.ts::function loadReadableFieldIds#1': 'withheld',
@@ -1564,8 +1566,6 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       'routes/multitable-ai.ts::post /sheets/:sheetId/ai/shortcut/bulk-commit#1': 'writes',
       'routes/multitable-ai.ts::post /sheets/:sheetId/ai/shortcut/bulk-job/:jobId/commit#1': 'writes',
       'routes/multitable-batch-push.ts::(top)#1': 'name',
-      'routes/multitable-batch-push.ts::(top)#2': 'name', // two names on one import line
-      'routes/multitable-batch-push.ts::function loadBatchSources#1': 'withheld',
       'routes/multitable-batch-push.ts::function resultAuthority#1': 'ids',
       'routes/multitable-batch-push.ts::put /sheets/:sheetId/batch-result-config#1': 'ids',
       'routes/multitable-batch-push.ts::put /sheets/:sheetId/batch-workflow-links#1': 'ids',
