@@ -1,0 +1,195 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { Kysely, PostgresDialect } from 'kysely'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  countUnreadRecordSubscriptionNotifications,
+  insertRecordSubscriptionNotifications,
+  listRecordSubscriptionNotifications,
+  markAllRecordSubscriptionNotificationsRead,
+  markRecordSubscriptionNotificationsRead,
+  notifyRecordSubscribers,
+  notifyRecordSubscribersWithKysely,
+  subscribeRecord,
+} from '../../src/multitable/record-subscription-service'
+import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
+
+const mode = vi.hoisted(() => ({ strict: true }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...await original<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => mode.strict,
+}))
+vi.mock('../../src/integrations/dingtalk/client', async (original) => {
+  const actual = await original<typeof import('../../src/integrations/dingtalk/client')>()
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...actual, ...fakeDingTalkClient(() => new actual.DingTalkBusinessError('test', null)) }
+})
+
+const url = process.env.DATABASE_URL
+if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+
+describe.skipIf(!url)('record subscriptions and notifications by organization', () => {
+  let fx: MultiOrgFixture
+  let watched: { sheetId: string; recordId: string }
+  let local: { sheetId: string; recordId: string }
+  const query = (statement: string, params?: unknown[]) => fx.db.query(statement, params)
+  const inbox = '/api/multitable/record-subscription-notifications'
+  const subscription = (sheet: string, record: string) => `/api/multitable/sheets/${sheet}/records/${record}/subscriptions`
+
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(url!)
+    watched = { sheetId: fx.objects.mover.ids.sheet!, recordId: fx.objects.mover.ids.record! }
+    local = { sheetId: fx.objects.b.ids.sheet!, recordId: fx.objects.b.ids.record! }
+    const route = subscription(watched.sheetId, watched.recordId)
+    expect((await fx.call('moved', 'PUT', route + '/me')).data.data.subscribed).toBe(true)
+    expect((await fx.call('moved', 'GET', route)).data.data.subscribed).toBe(true)
+    await notifyRecordSubscribers(query, { ...watched, eventType: 'record.updated' })
+    expect((await fx.call('moved', 'GET', inbox)).data.data.items).toMatchObject([watched])
+    for (const userId of [fx.users.aAdmin, fx.users.delegate]) await subscribeRecord(query, { ...watched, userId })
+    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [fx.users.delegate])
+    await fx.moveMover()
+  }, 600_000)
+
+  afterAll(async () => {
+    await fx?.close()
+  }, 120_000)
+
+  it.each(['record.updated', 'comment.created'] as const)('delivers %s only to watchers still active on the original sheet', async eventType => {
+    const revisionId = eventType === 'record.updated' ? randomUUID() : null
+    const commentId = eventType === 'comment.created' ? fx.objects.mover.ids.comment! : null
+    const input = { ...watched, eventType, revisionId, commentId }
+    const result = eventType === 'record.updated'
+      ? await notifyRecordSubscribers(query, input)
+      : await notifyRecordSubscribersWithKysely(new Kysely({ dialect: new PostgresDialect({ pool: fx.db }) }), input)
+    expect.soft(result).toEqual({ inserted: 1, userIds: [fx.users.aAdmin] })
+    const rows = await query(`SELECT user_id FROM meta_record_subscription_notifications
+      WHERE revision_id = $1 OR comment_id = $2`, [revisionId, commentId])
+    expect(rows.rows).toEqual([{ user_id: fx.users.aAdmin }])
+  })
+
+  it('checks all explicit recipients in the insert and counts only new rows', async () => {
+    const run = vi.fn(query)
+    const input = {
+      ...watched, eventType: 'notification.sent' as const, idempotencyKey: randomUUID(), message: 'Review',
+      userIds: [fx.users.moved, fx.users.noOrg, fx.users.delegate, fx.users.bAdmin, fx.users.aMember],
+    }
+    expect.soft((await insertRecordSubscriptionNotifications(run, input)).inserted).toBe(1)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect((await insertRecordSubscriptionNotifications(run, input)).inserted).toBe(0)
+    const rows = await query('SELECT user_id FROM meta_record_subscription_notifications WHERE message = $1', [input.message])
+    expect(rows.rows).toEqual([{ user_id: fx.users.aMember }])
+  })
+
+  it('keeps sheetless approval notices tied to the approval organization', async () => {
+    const approvalInstanceId = randomUUID()
+    await query("INSERT INTO approval_instances (id, status, org_id) VALUES ($1, 'pending', $2)", [approvalInstanceId, fx.orgs.a])
+    const input = {
+      userIds: [fx.users.aMember, fx.users.moved], sheetId: '', recordId: '', eventType: 'notification.sent' as const,
+      message: `Review\n/approvals/${approvalInstanceId}`, approvalInstanceId,
+    }
+    const run = vi.fn(query)
+    expect.soft((await insertRecordSubscriptionNotifications(run, input)).inserted).toBe(1)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect((await insertRecordSubscriptionNotifications(run, { ...input, approvalInstanceId: randomUUID() })).inserted).toBe(0)
+    const rows = await query('SELECT sheet_id, record_id, user_id FROM meta_record_subscription_notifications WHERE message = $1', [input.message])
+    expect(rows.rows).toEqual([{ sheet_id: '', record_id: '', user_id: fx.users.aMember }])
+  })
+
+  it('sends a button notice to the recipients who belong to the organization', async () => {
+    const field = randomUUID()
+    const route = `/api/multitable/sheets/${watched.sheetId}/records/${watched.recordId}/fields/${field}/button/run`
+    await query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, 'Notify', 'button', $3, 10)`,
+      [field, watched.sheetId, { actionType: 'send_notification', actionConfig: { userIds: [fx.users.aAdmin, fx.users.bAdmin], message: field } }])
+    expect((await fx.call('aAdmin', 'POST', route, { body: { requestId: randomUUID() } })).status).toBe(200)
+    expect((await query('SELECT user_id FROM meta_record_subscription_notifications WHERE message = $1', [field])).rows)
+      .toEqual([{ user_id: fx.users.aAdmin }])
+  })
+
+  it('refuses writes and hides historical notifications on suspended or missing organizations', async () => {
+    const sheetId = randomUUID()
+    await query('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $1, $2)', [sheetId, fx.orgs.c])
+    await query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $1)', [sheetId])
+    const userId = fx.users.suspended
+    for (const id of [sheetId, 'missing', '']) {
+      const written = await insertRecordSubscriptionNotifications(query, { userIds: [userId], sheetId: id, eventType: 'notification.sent' })
+      expect.soft(written.inserted).toBe(0)
+    }
+    await query(`INSERT INTO meta_record_subscription_notifications (user_id, sheet_id, record_id, event_type)
+      VALUES ($1, $2, '', 'notification.sent')`, [userId, sheetId])
+    for (const access of [{ authenticatedTenantId: fx.orgs.c }, {}]) {
+      const input = { userId, access }
+      expect.soft(await listRecordSubscriptionNotifications(query, input)).toEqual([])
+      expect.soft(await countUnreadRecordSubscriptionNotifications(query, input)).toBe(0)
+      expect.soft(await markAllRecordSubscriptionNotificationsRead(query, input)).toBe(0)
+    }
+  })
+
+  it.each(['moved', 'bAdmin'] as const)('limits subscription management and the inbox to the current organization for %s', async actor => {
+    const foreign = subscription(watched.sheetId, watched.recordId)
+    const missing = subscription(randomUUID(), watched.recordId)
+    const own = subscription(local.sheetId, local.recordId)
+    for (const method of ['PUT', 'GET', 'DELETE']) {
+      const suffix = method === 'GET' ? '' : '/me'
+      const absent = await fx.call(actor, method, missing + suffix)
+      const denied = await fx.call(actor, method, foreign + suffix)
+      expect([denied.status, denied.text]).toEqual([absent.status, absent.text])
+      expect(denied.status).toBeGreaterThanOrEqual(400)
+      expect(denied.status).toBeLessThan(500)
+      const allowed = await fx.call(actor, method, own + suffix)
+      expect(allowed.data.data.subscribed).toBe(method !== 'DELETE')
+    }
+    const userId = fx.users[actor]
+    const add = async (sheet: string, record: string) => (await query(`INSERT INTO meta_record_subscription_notifications
+      (user_id, sheet_id, record_id, event_type) VALUES ($1, $2, $3, 'record.updated') RETURNING id`, [userId, sheet, record])).rows[0].id
+    if (actor === 'bAdmin') await add(watched.sheetId, watched.recordId)
+    const ownId = await add(local.sheetId, local.recordId)
+    await add(local.sheetId, local.recordId)
+    const history = () => query('SELECT id, read_at FROM meta_record_subscription_notifications WHERE sheet_id = $1 AND user_id = $2',
+      [watched.sheetId, userId])
+    const other = (await history()).rows
+    expect(other.length).toBeGreaterThan(0)
+    const list = (filters = '') => fx.call(actor, 'GET', inbox + filters)
+    expect((await list()).data.data.items).toMatchObject([local, local])
+    expect((await list('?recordId=' + local.recordId + '&sheetId=' + local.sheetId)).data.data.items).toHaveLength(2)
+    expect((await fx.call(actor, 'GET', inbox + '/unread-count')).data.data.count).toBe(2)
+    const mark = async (action: string, ids?: string[]) => (await fx.call(actor, 'POST', inbox + '/' + action, { body: { ids } })).data.data.updated
+    expect(await mark('mark-read', [other[0].id])).toBe(0)
+    expect(await mark('mark-read', [ownId])).toBe(1)
+    expect(await mark('mark-all-read')).toBe(1)
+    expect((await history()).rows).toEqual(other)
+    // Historical pointers can disagree: the notification table has no composite record/sheet key.
+    await add(local.sheetId, watched.recordId)
+    for (const [key, id] of Object.entries(watched)) {
+      expect.soft((await list(`?${key}=${id}`)).text).toBe((await list(`?${key}=missing`)).text)
+    }
+  })
+
+  it('preserves the compatibility statement text and order for fan-out and the inbox', async () => {
+    const statements: string[] = []
+    const record = (statement: string) => statements.push(statement.trim().split(/\s+/, 1)[0] + ' ' +
+      createHash('sha256').update(statement).digest('hex').slice(0, 16))
+    const run = (statement: string, params?: unknown[]) => {
+      record(statement)
+      return query(statement, params)
+    }
+    const db = new Kysely({ dialect: new PostgresDialect({ pool: fx.db }), log: ({ query }) => { record(query.sql) } })
+    mode.strict = false
+    try {
+      const input = { ...watched, userId: fx.users.moved, access: { authenticatedTenantId: fx.orgs.b } }
+      expect((await notifyRecordSubscribers(run, { ...watched, eventType: 'record.updated' })).inserted).toBe(3)
+      expect((await notifyRecordSubscribersWithKysely(db, { ...watched, eventType: 'comment.created' })).inserted).toBe(3)
+      const rows = await listRecordSubscriptionNotifications(run, input)
+      expect(rows.length).toBeGreaterThan(0)
+      expect(await countUnreadRecordSubscriptionNotifications(run, input)).toBeGreaterThan(0)
+      expect(await markRecordSubscriptionNotificationsRead(run, { ...input, ids: [rows[0]!.id] })).toBe(1)
+      expect(await markAllRecordSubscriptionNotificationsRead(run, input)).toBeGreaterThan(0)
+      expect(statements).toEqual([
+        'SELECT 72e568cfbc05c7c5', 'INSERT 565d99071104c5cd',
+        'SELECT 6ecaec7fa1a6edeb', 'INSERT 10f9a02fd1c2520c',
+        'SELECT 78e782ef0b2af1d8', 'SELECT 938f71887298d934',
+        'UPDATE b64cb03dec382d5c', 'UPDATE 15f225c0a53af371',
+      ])
+    } finally {
+      mode.strict = true
+    }
+  })
+})

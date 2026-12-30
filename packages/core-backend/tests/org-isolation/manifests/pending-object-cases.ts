@@ -204,20 +204,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/me/notification-endpoints',
   'POST /api/me/notification-endpoints/:id/test',
   // MX-18
-  'DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me',
-  'DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me',
-  'GET /api/multitable/record-subscription-notifications',
-  'GET /api/multitable/record-subscription-notifications/unread-count',
-  'GET /api/univer-meta/record-subscription-notifications',
-  'GET /api/univer-meta/record-subscription-notifications/unread-count',
-  'OVERRIDE DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me',
-  'OVERRIDE DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me',
-  'POST /api/multitable/record-subscription-notifications/mark-all-read',
-  'POST /api/multitable/record-subscription-notifications/mark-read',
-  'POST /api/univer-meta/record-subscription-notifications/mark-all-read',
-  'POST /api/univer-meta/record-subscription-notifications/mark-read',
-  'PUT /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me',
-  'PUT /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me',
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)',
   'timer-call src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker schedule((function))',
@@ -266,10 +252,8 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/univer-meta/sheets/:sheetId/stock-prep-handoffs/:batchId/retry-flow',
   'POST /api/univer-meta/sheets/:sheetId/stock-prep-handoffs/:batchId/rows/:recordId',
   // MX-23
-  'DELETE /api/multitable/webhooks/:id',
-  'OVERRIDE DELETE /api/multitable/webhooks/:id',
-  'PATCH /api/multitable/webhooks/:id',
-  'POST /api/multitable/webhooks',
+  'POST /api/multitable/dingtalk-groups/:id/test-send',
+  // MX-24
   // MX-26
   'GET /api/integration/yida-owner-send/approvals/:grantId',
   'GET /api/integration/yida-owner-send/connections',
@@ -765,8 +749,4 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',
   'timer src/multitable/stock-preparation-handoff-flow.ts startHandoffFlowRecovery setInterval(tick)',
   'timer src/multitable/stock-preparation-row-handoff.ts startHandoffNoticeRecovery setInterval((function))',
-  // MX-68
-  'start src/index.ts MetaSheetServer.startOnce startWebhookRetryScheduler({ leaderOptions: webhookRetryLeaderOptions, intervalMs: resolveWebhookRetrySc...)',
-  'subscription src/multitable/webhook-event-bridge.ts initWebhookEventBridge bus.subscribe(busEvent)',
-  'timer src/services/WebhookRetryScheduler.ts WebhookRetryScheduler.startTickLoop setInterval((function))',
 ]

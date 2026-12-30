@@ -3959,6 +3959,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
             (sql, params) => client.query(sql, params),
             {
               userIds: remindedDirectAssigneeIds,
+              approvalInstanceId: id,
               sheetId: APPROVAL_REMIND_NOTIFICATION_SHEET_ID,
               recordId: APPROVAL_REMIND_NOTIFICATION_RECORD_ID,
               eventType: 'notification.sent',

@@ -495,7 +495,7 @@ export function apiTokensRouter(): Router {
     authenticate,
   )
 
-  router.use(dingTalkGroupPaths, (req, res, next) => {
+  router.use([...webhookPaths, ...dingTalkGroupPaths], (req, res, next) => {
     if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     next()
   })
@@ -600,7 +600,7 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
-    const webhooks = await webhookService.listWebhooks(userId)
+    const webhooks = await webhookService.listWebhooks(userId, ...strictDestinationOrg(req))
     res.json({ ok: true, data: { webhooks } })
   })
 
@@ -623,7 +623,7 @@ export function apiTokensRouter(): Router {
         maxRetries: input.maxRetries,
         retryBaseDelayMs: input.retryBaseDelayMs,
         retryMaxDelayMs: input.retryMaxDelayMs,
-      })
+      }, ...strictDestinationOrg(req))
       res.status(201).json({ ok: true, data: webhook })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -643,7 +643,7 @@ export function apiTokensRouter(): Router {
     }
     try {
       const input = UpdateWebhookSchema.parse(req.body)
-      const existing = await webhookService.getWebhookById(req.params.id)
+      const existing = await webhookService.getWebhookById(req.params.id, ...strictDestinationOrg(req))
       if (!existing) {
         res.status(404).json({ ok: false, error: { code: 'NOT_FOUND' } })
         return
@@ -674,7 +674,7 @@ export function apiTokensRouter(): Router {
         maxRetries: input.maxRetries,
         retryBaseDelayMs: input.retryBaseDelayMs,
         retryMaxDelayMs: input.retryMaxDelayMs,
-      })
+      }, ...strictDestinationOrg(req))
       res.json({ ok: true, data: webhook })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -693,7 +693,7 @@ export function apiTokensRouter(): Router {
       return
     }
     try {
-      await webhookService.deleteWebhook(req.params.id, userId)
+      await webhookService.deleteWebhook(req.params.id, userId, ...strictDestinationOrg(req))
       res.status(204).end()
     } catch (err) {
       logger.error('Failed to delete webhook', err instanceof Error ? err : undefined)
@@ -707,7 +707,7 @@ export function apiTokensRouter(): Router {
       res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED' } })
       return
     }
-    const webhook = await webhookService.getWebhookById(req.params.id)
+    const webhook = await webhookService.getWebhookById(req.params.id, ...strictDestinationOrg(req))
     if (!webhook) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND' } })
       return
@@ -734,7 +734,7 @@ export function apiTokensRouter(): Router {
       return
     }
     const limit = historyLimit(req.query.limit)
-    const deliveries = await webhookService.listDeliveries(req.params.id, limit)
+    const deliveries = await webhookService.listDeliveries(req.params.id, limit, ...strictDestinationOrg(req))
     res.json({ ok: true, data: { deliveries: deliveries.map(toDeliveryListItem) } })
   })
 

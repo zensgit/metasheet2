@@ -2997,6 +2997,8 @@ jobs:
             tests/integration/departed-member-abilities.db.test.ts \
             tests/integration/lost-rights-org.db.test.ts \
             tests/integration/multitable-api-token-org.db.test.ts \
+            tests/integration/multitable-webhook-org.db.test.ts \
+            tests/integration/record-subscription-org.db.test.ts \
             tests/integration/org-hard-rule-scanner.db.test.ts \
             tests/integration/org-multitable-bases.db.test.ts \
             tests/integration/multitable-org-fence-bases.db.test.ts \

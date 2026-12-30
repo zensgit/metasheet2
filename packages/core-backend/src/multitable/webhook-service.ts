@@ -15,7 +15,10 @@
  */
 
 import { createHmac, randomBytes } from 'crypto'
-import { sql, type Kysely } from 'kysely'
+import { CompiledQuery, sql, type Kysely } from 'kysely'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { actingForSheet, fenceOrgOf, isSheetInsideFence, type ObjectOrgQuery } from '../org/object-org'
+import { readSessionOrgState } from '../org/org-membership'
 import { Logger } from '../core/logger'
 import type { Database } from '../db/types'
 import { nowTimestamp, toJsonValue } from '../db/type-helpers'
@@ -273,9 +276,28 @@ export class WebhookService {
 
   // ─── CRUD ────────────────────────────────────────────────────────────
 
+  private readonly query: ObjectOrgQuery = (text, params) => this.db.executeQuery(CompiledQuery.raw(text, params ?? []))
+
+  private webhooksForManagement(authenticatedTenantId?: string) {
+    const rows = this.db.selectFrom('multitable_webhooks')
+    const org = fenceOrgOf({ authenticatedTenantId })
+    if (org === undefined) return rows
+    return rows.where(sql<boolean>`org_id = ${org}
+      AND org_id IN (SELECT org_id FROM orgs WHERE status = 'active')
+      AND (sheet_id IS NULL OR EXISTS (
+        SELECT 1 FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+        WHERE s.id = multitable_webhooks.sheet_id AND b.org_id = multitable_webhooks.org_id
+      ))`)
+  }
+
+  private webhookKey(id: string, authenticatedTenantId?: string) {
+    return isMultiOrgStrict() ? this.webhooksForManagement(authenticatedTenantId).select('id').where('id', '=', id) : id
+  }
+
   async createWebhook(
     userId: string,
     input: WebhookCreateInput,
+    authenticatedTenantId?: string,
   ): Promise<Webhook> {
     if (!input.name || input.name.trim().length === 0) {
       throw new Error('Webhook name is required')
@@ -296,6 +318,10 @@ export class WebhookService {
         throw new Error(`Unknown event type: ${evt}`)
       }
     }
+
+    const org = fenceOrgOf({ authenticatedTenantId })
+    if (org !== undefined && (!org || !await isSheetInsideFence(this.query, sheetId, { authenticatedTenantId })
+      || await readSessionOrgState(this.query, userId, org) !== 'active')) throw new Error('Not authorized')
 
     const id = generateId()
     const now = new Date().toISOString()
@@ -320,6 +346,7 @@ export class WebhookService {
         retry_base_delay_ms: retryBaseDelayMs,
         retry_max_delay_ms: retryMaxDelayMs,
         sheet_id: sheetId,
+        ...(org !== undefined ? { org_id: org } : {}),
       })
       .execute()
 
@@ -343,9 +370,8 @@ export class WebhookService {
     return webhook
   }
 
-  async listWebhooks(userId: string): Promise<Webhook[]> {
-    const rows = await this.db
-      .selectFrom('multitable_webhooks')
+  async listWebhooks(userId: string, authenticatedTenantId?: string): Promise<Webhook[]> {
+    const rows = await this.webhooksForManagement(authenticatedTenantId)
       .selectAll()
       .where('created_by', '=', userId)
       .execute()
@@ -357,9 +383,9 @@ export class WebhookService {
     webhookId: string,
     userId: string,
     input: WebhookUpdateInput,
+    authenticatedTenantId?: string,
   ): Promise<Webhook> {
-    const row = await this.db
-      .selectFrom('multitable_webhooks')
+    const row = await this.webhooksForManagement(authenticatedTenantId)
       .selectAll()
       .where('id', '=', webhookId)
       .executeTakeFirst()
@@ -369,6 +395,7 @@ export class WebhookService {
 
     const updates: Record<string, unknown> = {
       updated_at: nowTimestamp(),
+      ...(isMultiOrgStrict() ? { org_id: authenticatedTenantId } : {}),
     }
 
     // Binding: a not-yet-bound webhook takes the given sheet; the same sheet again is a no-op; a different
@@ -376,6 +403,7 @@ export class WebhookService {
     const requestedSheetId = typeof input.sheetId === 'string' ? input.sheetId.trim() : ''
     if (requestedSheetId) {
       const storedSheetId = typeof row.sheet_id === 'string' && row.sheet_id.length > 0 ? row.sheet_id : null
+      if (!await isSheetInsideFence(this.query, requestedSheetId, { authenticatedTenantId })) throw new Error('Not authorized')
       if (storedSheetId === null) updates.sheet_id = requestedSheetId
       else if (storedSheetId !== requestedSheetId) throw new Error('Webhook sheetId cannot be changed')
     }
@@ -398,12 +426,11 @@ export class WebhookService {
     await this.db
       .updateTable('multitable_webhooks')
       .set(updates as never)
-      .where('id', '=', webhookId)
+      .where('id', '=', this.webhookKey(webhookId, authenticatedTenantId))
       .execute()
 
     // Re-read the updated row
-    const updated = await this.db
-      .selectFrom('multitable_webhooks')
+    const updated = await this.webhooksForManagement(authenticatedTenantId)
       .selectAll()
       .where('id', '=', webhookId)
       .executeTakeFirstOrThrow()
@@ -411,9 +438,8 @@ export class WebhookService {
     return rowToWebhook(updated as Parameters<typeof rowToWebhook>[0])
   }
 
-  async deleteWebhook(webhookId: string, userId: string): Promise<void> {
-    const row = await this.db
-      .selectFrom('multitable_webhooks')
+  async deleteWebhook(webhookId: string, userId: string, authenticatedTenantId?: string): Promise<void> {
+    const row = await this.webhooksForManagement(authenticatedTenantId)
       .selectAll()
       .where('id', '=', webhookId)
       .executeTakeFirst()
@@ -423,15 +449,14 @@ export class WebhookService {
 
     await this.db
       .deleteFrom('multitable_webhooks')
-      .where('id', '=', webhookId)
+      .where('id', '=', this.webhookKey(webhookId, authenticatedTenantId))
       .execute()
 
     logger.info(`Webhook deleted: ${webhookId} by user ${userId}`)
   }
 
-  async getWebhookById(webhookId: string): Promise<Webhook | undefined> {
-    const row = await this.db
-      .selectFrom('multitable_webhooks')
+  async getWebhookById(webhookId: string, authenticatedTenantId?: string): Promise<Webhook | undefined> {
+    const row = await this.webhooksForManagement(authenticatedTenantId)
       .selectAll()
       .where('id', '=', webhookId)
       .executeTakeFirst()
@@ -464,12 +489,14 @@ export class WebhookService {
         ? (payload as { sheetId?: unknown }).sheetId
         : undefined
     if (typeof eventSheetId !== 'string' || eventSheetId.length === 0) return []
-    const rows = await this.db
-      .selectFrom('multitable_webhooks')
+    const org = fenceOrgOf(await actingForSheet(this.query, eventSheetId))
+    if (org === null) return []
+    let candidates = this.db.selectFrom('multitable_webhooks')
       .selectAll()
       .where('active', '=', true)
       .where('sheet_id', '=', eventSheetId)
-      .execute()
+    if (org !== undefined) candidates = candidates.where('org_id', '=', org)
+    const rows = await candidates.execute()
 
     const matching = rows
       .map((r) => rowToWebhook(r as Parameters<typeof rowToWebhook>[0]))
@@ -507,13 +534,19 @@ export class WebhookService {
     return deliveries
   }
 
+  // A worker has no session. The delivery check verifies the stored binding in its own snapshot.
+  private async webhookForDelivery(webhookId: string): Promise<Webhook | undefined> {
+    const row = await this.db.selectFrom('multitable_webhooks').selectAll().where('id', '=', webhookId).executeTakeFirst()
+    return row ? rowToWebhook(row as Parameters<typeof rowToWebhook>[0]) : undefined
+  }
+
   /**
    * Execute a single webhook delivery attempt.
    */
   async executeDelivery(delivery: WebhookDelivery): Promise<void> {
     // Ops switch on: send nothing and leave the row as it is (the retry tick handles it once off).
     if (outboundOpsSwitchOn) return
-    const wh = await this.getWebhookById(delivery.webhookId)
+    const wh = await this.webhookForDelivery(delivery.webhookId)
     if (!wh) {
       await this.db
         .updateTable('multitable_webhook_deliveries')
@@ -879,7 +912,7 @@ export class WebhookService {
     for (const row of claimed) {
       const delivery = rowToDelivery(row as Parameters<typeof rowToDelivery>[0])
 
-      const wh = await this.getWebhookById(delivery.webhookId)
+      const wh = await this.webhookForDelivery(delivery.webhookId)
       if (!wh || !wh.active) {
         await this.db
           .updateTable('multitable_webhook_deliveries')
@@ -911,11 +944,12 @@ export class WebhookService {
   async listDeliveries(
     webhookId: string,
     limit = 50,
+    authenticatedTenantId?: string,
   ): Promise<WebhookDelivery[]> {
     const rows = await this.db
       .selectFrom('multitable_webhook_deliveries')
       .selectAll()
-      .where('webhook_id', '=', webhookId)
+      .where('webhook_id', '=', this.webhookKey(webhookId, authenticatedTenantId))
       .orderBy('created_at', 'desc')
       .limit(limit)
       .execute()

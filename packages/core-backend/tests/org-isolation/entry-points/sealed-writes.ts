@@ -423,7 +423,55 @@ const tokenChange = (rotate: boolean): SealedWrite => ({
   },
 })
 
+const webhookBody = (fx: MultiOrgFixture, set: ObjectSet) => ({
+  name: `${fx.objects[set].marker}-hook`, url: 'https://example.invalid/hook',
+  sheetId: idOf(fx, set, 'sheet'), events: ['record.created'],
+})
+
+const deleteWebhook: SealedWrite = {
+  owner: 'aMember',
+  state: rowsOf('multitable_webhooks', 'id', 'webhook'),
+  shows: rows => rows.length === 0,
+  restore: async fx => {
+    const created = await made(fx, 'aMember', '/api/multitable/webhooks', webhookBody(fx, 'a'))
+    fx.objects.a.ids = { ...fx.objects.a.ids, webhook: created.data.id }
+  },
+}
+
+const subscription = (subscribe: boolean): SealedWrite => ({
+  owner: 'aMember',
+  state: rowsOf('meta_record_subscriptions', 'record_id', 'record'),
+  prepare: async (fx, set) => {
+    const params = [idOf(fx, set, 'sheet'), idOf(fx, set, 'record'), fx.users[creatorOf(set)]]
+    if (subscribe) {
+      await fx.db.query('DELETE FROM meta_record_subscriptions WHERE sheet_id = $1 AND record_id = $2 AND user_id = $3', params)
+    } else {
+      await fx.db.query(`INSERT INTO meta_record_subscriptions (sheet_id, record_id, user_id)
+        VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, params)
+    }
+  },
+  shows: (rows, _sent, fx) => rows.some(row => row.user_id === fx.users.aMember) === subscribe,
+})
+
 export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
+  'POST /api/multitable/webhooks': {
+    owner: 'aMember', body: webhookBody,
+    state: rowsOf('multitable_webhooks', 'sheet_id', 'sheet'),
+    shows: (rows, sent, fx) => rows.some(row => row.org_id === fx.orgs.a && row.name === sent.name),
+  },
+  'PATCH /api/multitable/webhooks/:id': {
+    owner: 'aMember', body: () => ({ name: 'updated webhook' }),
+    state: rowsOf('multitable_webhooks', 'id', 'webhook'),
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  },
+  'DELETE /api/multitable/webhooks/:id': deleteWebhook,
+  'OVERRIDE DELETE /api/multitable/webhooks/:id': deleteWebhook,
+  'PUT /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(true),
+  'DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
+  'OVERRIDE DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
+  'PUT /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(true),
+  'DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
+  'OVERRIDE DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': subscription(false),
   'POST /api/multitable/api-tokens': scopedToken('base'),
   'DELETE /api/multitable/api-tokens/:id': tokenChange(false),
   'OVERRIDE DELETE /api/multitable/api-tokens/:id': tokenChange(false),

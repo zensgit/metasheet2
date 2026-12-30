@@ -448,7 +448,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "multitable_dashboards": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "multitable_record_approval_submissions": {"class":"O-parent","owner":"MO-H7a","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "multitable_webhook_deliveries": {"class":"O-parent","owner":"MO-H16","parent":"webhook_id -> multitable_webhooks","note":"chain via multitable_webhooks"},
-  "multitable_webhooks": {"class":"O-direct","owner":"MO-H16","orgColumn":"org_id (to add)","note":"root table; org from sheet_id per b3 table"},
+  "multitable_webhooks": {"class":"O-direct","owner":"MO-H16","orgColumn":"org_id","note":"verified session organization at creation, shared with the bound sheet"},
   "named_ranges": {"class":"legacy-off","owner":"MO-H13","note":"legacy view/sheet/snapshot surface closed in strict mode (part-d MX-29..31)"},
   "notification_connection_verifications": {"class":"O-parent","owner":"MO-H11","parent":"connection_id,provider -> directory_integrations","note":"verification per integration connection"},
   "notification_test_sends": {"class":"O-direct","owner":"MO-H11","orgColumn":"org_id","note":"existing org_id"},

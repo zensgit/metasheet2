@@ -155,7 +155,7 @@ const ABSENT_IN_OTHER_WORDS: ReadonlyArray<readonly [path: RegExp, answer: Absen
   [/^\/api\/elearning\/admin\/analytics\/.*\/multitable$/, [404, 'not_found']],
 ]
 /** What a row of these slices answers about an object of another organization; undefined for the rows of others. */
-const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H2', 'MO-H14'])
+const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H2', 'MO-H14', 'MO-H16'])
 const absentAnswerOf = (row: EntryRow): AbsentAnswer | undefined =>
   ABSENT_IS_ABSENT.has(row.owner) ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
 /** E-learning says `{ error: CODE }`. */

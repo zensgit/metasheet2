@@ -70,6 +70,11 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.multitable_api_tokens'),
   },
   {
+    id: 'v:V-21.webhook-without-organization', kind: 'sql', owner: 'MO-H16',
+    needs: ['multitable_webhooks.org_id'],
+    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.multitable_webhooks'),
+  },
+  {
     id: 'v:V-35.file-without-organization', kind: 'sql', owner: 'MO-H12', needs: ['files.org_id'],
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.files'),
   },
@@ -158,7 +163,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-18': of('v:V-18.plugin-table-on-shared-base'),
   'V-19': of(fieldProperty),
   'V-20': of('x:multitable_api_tokens.base_ids', 'x:multitable_api_tokens.sheet_ids', 'v:V-20.token-creator', 'v:V-20.token-without-organization'),
-  'V-21': of('x:multitable_webhooks.sheet_id', 'v:V-21.webhook-owner'),
+  'V-21': of('x:multitable_webhooks.sheet_id', 'v:V-21.webhook-owner', 'v:V-21.webhook-without-organization'),
   'V-22': of('json:meta_comments.mentions'),
   'V-23': of(records, 'json:meta_records_trash.data'),
   'V-24': of('p-live:field_permissions.subject_id', 'p-live:record_permissions.subject_id', 'p-live:meta_view_permissions.subject_id',

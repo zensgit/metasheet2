@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'crypto'
-import { sql, type Kysely } from 'kysely'
+import { CompiledQuery, sql, type Kysely } from 'kysely'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { activeMemberInOrgSql } from '../org/org-membership'
 
 export type QueryFn = (
   sql: string,
@@ -46,26 +48,12 @@ export interface NotifyRecordSubscribersInput {
   commentId?: string | null
 }
 
-/**
- * Explicit-recipient INSERT seam (B1-S1 D0-A). Extracted from
- * `notifyRecordSubscribers` so the durable notification write has ONE home that
- * both the watcher path (recipients derived from subscriptions) and the
- * side-effecting button/rule path (recipients supplied + server-validated) share
- * — no parallel INSERT.
- *
- * Faithful SUPERSET of the watcher INSERT: it still carries `revisionId`/
- * `commentId` so re-pointing `notifyRecordSubscribers` to it does NOT regress the
- * watcher rows (record.updated → revision_id; the comment.created path uses the
- * Kysely variant, untouched). `message` is the only NEW column, NULL on the
- * watcher path.
- *
- * RECIPIENTS ARE NOT AUTHORIZED HERE — the caller owns recipient policy (the
- * button route member-filters before dispatch). This seam writes exactly what it
- * is handed.
- */
+/** Callers select recipients. Strict mode rechecks membership when writing each notification. */
 export interface InsertRecordSubscriptionNotificationsInput {
   /** Stable, server-generated event identity. Each recipient gets one durable row per event. */
   idempotencyKey?: string
+  /** Approval links use empty sheet and record ids. Their parent is the instance that emitted the notice. */
+  approvalInstanceId?: string
   userIds: string[]
   sheetId: string
   recordId?: string | null
@@ -76,14 +64,18 @@ export interface InsertRecordSubscriptionNotificationsInput {
   commentId?: string | null
 }
 
+const ACTIVE_SHEETS = `FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
+    JOIN orgs o ON o.org_id = b.org_id AND o.status = 'active'`
+
 export async function insertRecordSubscriptionNotifications(
   query: QueryFn,
   input: InsertRecordSubscriptionNotificationsInput,
-): Promise<{ inserted: number }> {
+): Promise<{ inserted: number; userIds?: string[] }> {
+  const strict = isMultiOrgStrict()
   const userIds = input.userIds
     .map((userId) => (typeof userId === 'string' ? userId.trim() : ''))
     .filter((userId) => userId.length > 0)
-  if (userIds.length === 0) return { inserted: 0 }
+  if (userIds.length === 0) return strict ? { inserted: 0, userIds: [] } : { inserted: 0 }
 
   const recordId = input.recordId ?? ''
   const values = userIds.map((userId) => ({
@@ -100,6 +92,17 @@ export async function insertRecordSubscriptionNotifications(
     message: input.message ?? null,
   }))
 
+  const params = [JSON.stringify(values)]
+  let recipients = ''
+  if (strict) {
+    const approval = input.sheetId === '' && recordId === '' && input.eventType === 'notification.sent' && input.approvalInstanceId
+    if (approval) params.push(approval)
+    const parent = approval
+      ? `FROM approval_instances a JOIN orgs o ON o.org_id = a.org_id AND o.status = 'active' WHERE a.id = $2`
+      : `${ACTIVE_SHEETS} WHERE s.id = item.sheet_id`
+    recipients = ` WHERE EXISTS (SELECT 1 ${parent} AND ${activeMemberInOrgSql('item.user_id', 'o.org_id')})`
+  }
+  const conflict = input.idempotencyKey ? ' ON CONFLICT (id) DO NOTHING' : ''
   const result = await query(
     `INSERT INTO meta_record_subscription_notifications (
        id,
@@ -132,10 +135,14 @@ export async function insertRecordSubscriptionNotifications(
        revision_id text,
        comment_id text,
        message text
-     )${input.idempotencyKey ? ' ON CONFLICT (id) DO NOTHING' : ''}`,
-    [JSON.stringify(values)],
+     )${recipients}${conflict}${strict ? ' RETURNING user_id' : ''}`,
+    params,
   )
 
+  if (strict) {
+    const written = (result.rows as Array<{ user_id: string }>).map(row => row.user_id)
+    return { inserted: written.length, userIds: written }
+  }
   return { inserted: input.idempotencyKey ? result.rowCount ?? userIds.length : userIds.length }
 }
 
@@ -215,10 +222,7 @@ export async function notifyRecordSubscribers(
 
   if (userIds.length === 0) return { inserted: 0, userIds: [] }
 
-  // Re-pointed onto the shared writer seam (B1-S1 D0-A). Watcher events never
-  // carry a `message`, so it stays NULL — revision_id/comment_id round-trip
-  // exactly as before (no regression).
-  const { inserted } = await insertRecordSubscriptionNotifications(query, {
+  const result = await insertRecordSubscriptionNotifications(query, {
     userIds,
     sheetId: input.sheetId,
     recordId: input.recordId,
@@ -228,7 +232,7 @@ export async function notifyRecordSubscribers(
     commentId: input.commentId ?? null,
   })
 
-  return { inserted, userIds }
+  return { inserted: result.inserted, userIds: result.userIds ?? userIds }
 }
 
 export async function notifyRecordSubscribersBestEffort(
@@ -248,6 +252,10 @@ export async function notifyRecordSubscribersWithKysely<DB>(
   db: Kysely<DB>,
   input: NotifyRecordSubscribersInput,
 ): Promise<{ inserted: number; userIds: string[] }> {
+  if (isMultiOrgStrict()) {
+    return notifyRecordSubscribers((text, params) => db.executeQuery(CompiledQuery.raw(text, params)), input)
+  }
+
   const subscriptionRows = await sql<{ user_id: string }>`
     SELECT user_id
     FROM meta_record_subscriptions
@@ -293,7 +301,7 @@ function notificationSheetFilter(params: unknown[], access: OrgBoundAccess = {})
   const orgId = fenceOrgOf(access)
   if (orgId === undefined) return ''
   params.push(orgId)
-  return ` AND sheet_id IN (SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE b.org_id = $${params.length})`
+  return ` AND sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = $${params.length})`
 }
 
 export async function listRecordSubscriptionNotifications(
@@ -311,6 +319,9 @@ export async function listRecordSubscriptionNotifications(
   if (input.recordId) {
     params.push(input.recordId)
     filters.push(`record_id = $${params.length}`)
+    if (isMultiOrgStrict()) {
+      filters.push(`sheet_id IN (SELECT r.sheet_id FROM meta_records r WHERE r.id = $${params.length})`)
+    }
   }
   const result = await query(
     `SELECT id, sheet_id, record_id, user_id, event_type, actor_id, revision_id, comment_id, message, created_at, read_at

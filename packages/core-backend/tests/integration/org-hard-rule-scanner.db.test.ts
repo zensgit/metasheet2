@@ -875,6 +875,17 @@ suite('MO-H0 hard-rule scan', () => {
         },
         expected: { unresolved: 2 },
       },
+      'v:V-21.webhook-without-organization': {
+        bad: async () => {
+          await seeder.insert('multitable_webhooks', { active: true })
+          await seeder.insert('multitable_webhooks', { active: false })
+        },
+        good: async () => {
+          await seeder.insert('multitable_webhooks', { org_id: A, active: true })
+          await seeder.insert('multitable_webhooks', { org_id: A, active: false })
+        },
+        expected: { unresolved: 2 },
+      },
       'v:V-35.file-without-organization': {
         bad: async () => {
           await seeder.insert('files', {})

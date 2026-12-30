@@ -298,6 +298,8 @@ export default defineConfig({
       'tests/integration/lost-rights-org.db.test.ts',
       // Multitable API token organizations (own scratch database).
       'tests/integration/multitable-api-token-org.db.test.ts',
+      'tests/integration/multitable-webhook-org.db.test.ts',
+      'tests/integration/record-subscription-org.db.test.ts',
       // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-hard-rule-scanner.db.test.ts',
       // Multitable base ownership and inherited sheet isolation (own scratch database).

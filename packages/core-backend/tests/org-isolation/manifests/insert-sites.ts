@@ -152,12 +152,15 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   'meta_record_revisions | packages/core-backend/src/multitable/record-history-service.ts | recordRecordRevisionsBatch | 8ff9355a':
     { from: 'parent', owner: 'MO-H1',
       why: 'the column list is built in code and includes sheet_id, the sheet of each record in the batch' },
-  'meta_record_subscription_notifications | packages/core-backend/src/multitable/record-subscription-service.ts | insertRecordSubscriptionNotifications | 7eb7f8bc':
+  'meta_record_subscription_notifications | packages/core-backend/src/multitable/record-subscription-service.ts | insertRecordSubscriptionNotifications | 03cbb951':
     { from: 'input', owner: 'MO-H16',
-      why: 'sheet_id is what the caller passes; approval reminders, batch tasks and completion receipts pass an empty sheet and record id, so their organization is only the approval instance named in the message, see the approval-remind variant in table-classes' },
+      why: 'strict writes require active recipients in the organization of the sheet or, for sheetless approval notices, the approval instance' },
   'meta_record_subscription_notifications | packages/core-backend/src/multitable/record-subscription-service.ts | notifyRecordSubscribersWithKysely | cc48952a':
     { from: 'input', owner: 'MO-H16',
-      why: 'sheet_id of the commented record, passed by CommentService' },
+      why: 'compatibility writes use the sheet_id of the commented record, passed by CommentService' },
+  'multitable_webhooks | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createWebhook | 7db0a743':
+    { from: 'session', owner: 'MO-H16',
+      why: 'strict creation writes the verified session organization after checking the bound sheet. Compatibility omits org_id' },
   'platform_member_groups | packages/core-backend/src/directory/directory-sync.ts | syncProjectedDepartmentMemberGroupsInTransaction | 59d1c07b':
     { from: 'row', owner: 'MO-H14',
       why: 'strict mode writes the organization of the directory being synchronized; compatibility mode leaves it to the fill trigger, which reads the marker in the row' },
@@ -638,7 +641,6 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'multitable_record_approval_submissions | packages/core-backend/src/multitable/record-approval-submission-service.ts | submitRecordApproval.insertClaim | 30d10d83': 'parent:sheet_id',
   'multitable_webhook_deliveries | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createDeliveryRecord | 54247c90': 'parent:webhook_id',
   'multitable_webhook_deliveries | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createDeliveryRecord | 643ca29c': 'parent:webhook_id',
-  'multitable_webhooks | packages/core-backend/src/multitable/webhook-service.ts | WebhookService.createWebhook | cf3b2e25': 'pending-column:MO-H16',
   'notification_connection_verifications | packages/core-backend/src/notifications/verification-evidence.ts | <module> | b910f0c3': 'parent:connection_id,provider',
   'notification_test_sends | packages/core-backend/src/notifications/test-send-service.ts | createNotificationTestSendService.send | f612c7bf': 'column:org_id',
   'oapi_write_audit | packages/core-backend/src/multitable/oapi-write-audit.ts | insertCommittedAuditInTxn | 2e8ad57f': 'parent:token_id',

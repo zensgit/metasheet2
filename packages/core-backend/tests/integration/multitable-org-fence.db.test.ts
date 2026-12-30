@@ -269,7 +269,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       const absent = await check(actor, randomUUID())
       const foreign = await check(actor, sheet!)
       for (const [i, reply] of foreign.entries()) {
-        expect(reply.status).toBe(403)
+        expect(reply.status).toBe(404)
         sameResponse(reply, absent[i]!, actor)
       }
     }
@@ -295,7 +295,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
         const absent = await check(actor, randomUUID())
         const foreign = await check(actor, sheet!)
         for (const [i, reply] of foreign.entries()) {
-          expect(reply.status).toBe(403)
+          expect(reply.status).toBe(404)
           sameResponse(reply, absent[i]!, actor)
         }
       }

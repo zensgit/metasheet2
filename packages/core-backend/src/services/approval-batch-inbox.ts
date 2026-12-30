@@ -64,6 +64,7 @@ export async function notifyBatchPostInbox(query: QueryFn, instanceId: string, s
     await insertRecordSubscriptionNotifications(query, {
       idempotencyKey: JSON.stringify(['batch-post', instanceId, status, row.node_key, row.entry_epoch]),
       userIds: [row.user_id],
+      approvalInstanceId: instanceId,
       sheetId: '',
       recordId: '',
       eventType: 'notification.sent',

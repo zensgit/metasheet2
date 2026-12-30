@@ -135,8 +135,8 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/multitable/views': ['b injected admin moved', ''],
   'GET /api/multitable/views/:viewId/permissions': ['b injected admin moved', ''],
   'GET /api/multitable/views/:viewId/personal-config': ['b injected admin moved', ''],
-  'GET /api/multitable/webhooks': ['b injected admin moved', 'moved'],
-  'GET /api/multitable/webhooks/:id/deliveries': ['b injected admin moved', 'b injected admin moved'],
+  'GET /api/multitable/webhooks': ['b injected admin moved', ''],
+  'GET /api/multitable/webhooks/:id/deliveries': ['b injected admin moved', ''],
   'GET /api/task-lists': ['b injected admin moved', ''],
   'GET /api/task-lists/:id': ['b injected admin moved', ''],
   'GET /api/task-lists/:id/events': ['b injected admin moved', ''],
@@ -489,6 +489,16 @@ export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
   'OVERRIDE DELETE /api/univer-meta/views/:viewId/personal-config': ['b injected admin moved', ''],
   'PUT /api/univer-meta/views/:viewId/personal-config': ['b injected admin moved', ''],
   'POST /api/univer-meta/views/:viewId/submit': ['b injected admin moved', ''],
+  'POST /api/multitable/webhooks': ['b injected admin moved', ''],
+  'PATCH /api/multitable/webhooks/:id': ['b injected admin moved', ''],
+  'DELETE /api/multitable/webhooks/:id': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/multitable/webhooks/:id': ['b injected admin moved', ''],
+  'PUT /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
+  'DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
+  'PUT /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
+  'DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/univer-meta/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
 }
 
 /** Each socket scenario exercises a connection from admission through delivery in realtime-acting-org.db.test.ts. */
@@ -950,3 +960,10 @@ export const SAMPLE_PLUGIN_CASES: Readonly<Record<string, readonly string[]>> = 
   'plugin-test-b': ['GET /api/test/plugins/deny', 'GET /api/test/plugins/ping'],
   'sample-basic': [],
 }
+
+/** Exercised by the delivery and retry cases of multitable-webhook-org.db.test.ts. */
+export const WEBHOOK_DELIVERY_CASES = [
+  'start src/index.ts MetaSheetServer.startOnce startWebhookRetryScheduler({ leaderOptions: webhookRetryLeaderOptions, intervalMs: resolveWebhookRetrySc...)',
+  'subscription src/multitable/webhook-event-bridge.ts initWebhookEventBridge bus.subscribe(busEvent)',
+  'timer src/services/WebhookRetryScheduler.ts WebhookRetryScheduler.startTickLoop setInterval((function))',
+] as const

@@ -521,6 +521,39 @@ const AUDIT_CROSSINGS: readonly Crossing[] = [
   },
 ]
 
+function inboxCrossings(prefix: string): Crossing[] {
+  return ['', '/unread-count', '/mark-read', '/mark-all-read'].map(suffix => {
+    const method = suffix.startsWith('/mark-') ? 'POST' : 'GET'
+    const path = `/api/${prefix}/record-subscription-notifications${suffix}`
+    return {
+      row: `${method} ${path}`,
+      sealedStatus: 200,
+      run: async fx => {
+        const { mover, b } = fx.objects
+        const result = await fx.db.query(`INSERT INTO meta_record_subscription_notifications
+          (sheet_id, record_id, user_id, event_type)
+          VALUES ($1, $2, $5, 'record.updated'), ($3, $4, $5, 'record.updated') RETURNING id, sheet_id`,
+        [mover.ids.sheet, mover.ids.record, b.ids.sheet, b.ids.record, fx.users.moved])
+        const ids = result.rows.map(row => row.id)
+        try {
+          const reply = await fx.call('moved', method, path, { body: method === 'POST' ? { ids } : undefined })
+          const data = reply.data?.data
+          if (method === 'POST') {
+            const read = await fx.db.query(`SELECT sheet_id FROM meta_record_subscription_notifications
+              WHERE id = ANY($1::uuid[]) AND read_at IS NOT NULL`, [ids])
+            return { reply, crossed: data?.updated !== 1 || read.rows.length !== 1 || read.rows[0].sheet_id !== b.ids.sheet }
+          }
+          const crossed = suffix ? data?.count !== 1 : result.rows.some(row =>
+            reply.text.includes(row.id) !== (row.sheet_id === b.ids.sheet))
+          return { reply, crossed }
+        } finally {
+          await fx.db.query('DELETE FROM meta_record_subscription_notifications WHERE id = ANY($1::uuid[])', [ids])
+        }
+      },
+    }
+  })
+}
+
 export const CROSSINGS: readonly Crossing[] = [
   ...['/api/auth/users', '/api/admin/users'].map((path): Crossing => ({
     row: 'GET ' + path,
@@ -530,6 +563,8 @@ export const CROSSINGS: readonly Crossing[] = [
       return { reply, crossed: reply.data?.data?.total !== 0 || reply.data?.data?.items?.length !== 0 }
     },
   })),
+  ...inboxCrossings('multitable'),
+  ...inboxCrossings('univer-meta'),
   {
     row: 'GET /api/admin/roles/:roleId/members',
     sealedStatus: 200,

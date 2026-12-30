@@ -1581,6 +1581,7 @@ export interface MultitableApiTokensTable {
 
 export interface MultitableWebhooksTable {
   id: string
+  org_id: string | null
   name: string
   url: string
   secret: string | null

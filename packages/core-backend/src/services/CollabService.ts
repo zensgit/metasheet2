@@ -8,7 +8,6 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { baselineRealtimeProtection, type AdmitResult, type ProtectionEvent, type RealtimeProtection } from '../realtime-authz/protection'
 import { realtimeHandshakeError, type ProtectedConnections, type ProtectedSocket } from '../realtime-authz/protected-connections'
 import type { RealtimeSessionBinding } from '../realtime-authz/session-binding'
-import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertPluginRoom } from './plugin-websocket-rooms'
 
 export function buildAuthenticatedUserRoom(userId: string): string {
