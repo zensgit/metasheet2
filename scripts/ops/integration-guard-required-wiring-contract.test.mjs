@@ -461,11 +461,11 @@ const TERMINAL_RUN_EXACT = "node scripts/ops/integration-guard-assert-branch.mjs
 // its own constant, so mutating one workflow reds that workflow's own pin only (门级排他).
 // Captured the house way: `JSON.stringify(step.run)` dumped from a python3+PyYAML parse of the
 // current workflow files and pasted verbatim, never hand-typed.
-const CONTRACT_RUN_EXACT = "set -euo pipefail\nMIN_CONTRACT_TESTS=62\nif ! contract_out=\"$(node --test scripts/ops/integration-guard-required-wiring-contract.test.mjs 2>&1)\"; then\n  printf '%s\\n' \"$contract_out\"\n  echo \"integration-guard contract: node --test exited non-zero (output above)\" >&2\n  exit 1\nfi\nprintf '%s\\n' \"$contract_out\"\ncontract_tests=\"$(printf '%s\\n' \"$contract_out\" | grep -Eo 'tests [0-9]+$' | tail -n 1 | grep -Eo '[0-9]+$' || true)\"\nif [ -z \"$contract_tests\" ]; then\n  echo \"integration-guard contract: no 'tests <N>' summary line found — refusing to report green\" >&2\n  exit 1\nfi\nif [ \"$contract_tests\" -lt \"$MIN_CONTRACT_TESTS\" ]; then\n  echo \"integration-guard contract: only $contract_tests subtests ran, expected at least $MIN_CONTRACT_TESTS — an import-time abort in one of the extracted .mjs modules collapses this contract into a passing 1-subtest file\" >&2\n  exit 1\nfi\necho \"integration-guard contract: $contract_tests subtests ran (floor $MIN_CONTRACT_TESTS).\"\n"
+const CONTRACT_RUN_EXACT = "set -euo pipefail\nMIN_CONTRACT_TESTS=67\nif ! contract_out=\"$(node --test scripts/ops/integration-guard-required-wiring-contract.test.mjs 2>&1)\"; then\n  printf '%s\\n' \"$contract_out\"\n  echo \"integration-guard contract: node --test exited non-zero (output above)\" >&2\n  exit 1\nfi\nprintf '%s\\n' \"$contract_out\"\ncontract_tests=\"$(printf '%s\\n' \"$contract_out\" | grep -Eo 'tests [0-9]+$' | tail -n 1 | grep -Eo '[0-9]+$' || true)\"\nif [ -z \"$contract_tests\" ]; then\n  echo \"integration-guard contract: no 'tests <N>' summary line found — refusing to report green\" >&2\n  exit 1\nfi\nif [ \"$contract_tests\" -lt \"$MIN_CONTRACT_TESTS\" ]; then\n  echo \"integration-guard contract: only $contract_tests subtests ran, expected at least $MIN_CONTRACT_TESTS — an import-time abort in one of the extracted .mjs modules collapses this contract into a passing 1-subtest file\" >&2\n  exit 1\nfi\necho \"integration-guard contract: $contract_tests subtests ran (floor $MIN_CONTRACT_TESTS).\"\n"
 
 // The floor value the pinned block above declares. Pin 15 asserts this is the number both workflow
 // copies actually carry AND that it still tracks the tests this file really declares.
-const CONTRACT_MIN_TESTS = 62
+const CONTRACT_MIN_TESTS = 67
 
 // How far the floor may lag the declared test count before it must be bumped in BOTH workflows.
 // A floor left far below the real count would let a large deletion of tests pass unnoticed; a floor
@@ -2370,5 +2370,58 @@ test('the pinned Bridge Agent step runs all three contract files as whole-file n
       `the pinned Bridge block must FAIL when ${label} — a zero exit here is a green required ` +
         `context over Bridge Agent tests that failed or did not run. stdout: ${r.stdout}`,
     )
+  }
+})
+
+// Binding is a standalone Node suite. Run it before classification so a tools-only PR
+// cannot skip it, and check its actual upstream inputs against the main push filter.
+const BINDING_RUN_EXACT = "set -euo pipefail\nnode --test scripts/ops/stock-preparation-derive-target-binding.test.mjs | awk '\n  { print }\n  ($1 == \"#\" || $1 == \"ℹ\") && $2 ~ /^(tests|pass|fail|cancelled|skipped|todo)$/ {\n    if (NF != 3 || $3 !~ /^[0-9]+$/ || ++seen[$2] != 1) invalid = 1\n    count[$2] = $3\n  }\n  END {\n    if (invalid || length(seen) != 6 || count[\"tests\"] < 20 || count[\"pass\"] != count[\"tests\"] ||\n        count[\"fail\"] || count[\"cancelled\"] || count[\"skipped\"] || count[\"todo\"]) {\n      print \"target binding: expected at least 20 passing tests and no skips or todos\" > \"/dev/stderr\"\n      exit 1\n    }\n  }\n'\n"
+
+test('target binding runs unconditionally before diff resolution and covers all binding inputs on main', () => {
+  const job = requireJob()
+  const step = stepById(job, 'target-binding')
+  assert.ok(step, 'missing target-binding step')
+  assert.deepEqual(Object.keys(step).sort(), ['id', 'name', 'run', 'shell'])
+  assert.equal(step.shell, 'bash')
+  assert.equal(step.run, BINDING_RUN_EXACT)
+  const steps = stepsOf(job)
+  assert.ok(steps.indexOf(step) < steps.indexOf(stepById(job, RESOLVE_DIFF_STEP_ID)))
+
+  const { push } = onBlock()
+  assert.deepEqual(push.branches, ['main'])
+  for (const path of [
+    'scripts/ops/stock-preparation-derive-target-binding.mjs',
+    'scripts/ops/stock-preparation-derive-target-binding.test.mjs',
+    'packages/core-backend/src/multitable/provisioning.ts',
+    'plugins/plugin-integration-core/lib/stock-preparation-target-provisioning.cjs',
+    'plugins/plugin-integration-core/lib/stock-preparation-customer-pack-catalog.cjs',
+    'plugins/plugin-integration-core/lib/stock-preparation-customer-pack.cjs',
+    'plugins/plugin-integration-core/lib/stock-preparation-extension-namespace.cjs',
+    'plugins/plugin-integration-core/lib/stock-preparation-templates.cjs',
+    'plugins/plugin-integration-core/app.manifest.json',
+  ]) {
+    assert.equal(classify([path]), true, `missing binding dependency: ${path}`)
+  }
+})
+
+test('target binding fails on a failing child, missing summary, collapsed run, skip or todo', () => {
+  for (const summary of [FLOOR_TAP_SUMMARY, FLOOR_SPEC_SUMMARY]) {
+    const run = (stdout, exitCode = 0) => runPinnedFloorBlock({ stdout, exitCode, block: BINDING_RUN_EXACT })
+    assert.equal(run(summary(20)).status, 0)
+    assert.equal(run(summary(21)).status, 0)
+    assert.notEqual(run(summary(20), 1).status, 0)
+    for (const bad of [
+      '', summary(0), summary(1), summary(19),
+      summary(20).replace('tests 20', 'tests unknown'),
+      summary(20).replace('pass 20', 'pass 19'),
+      summary(20).replace('skipped 0', 'skipped 1'),
+      summary(20).replace('todo 0', 'todo 1'),
+      summary(20).replace('fail 0', 'fail 1'),
+      summary(20).replace('cancelled 0', 'cancelled 1'),
+      summary(21).replace('pass 21', 'pass 20').replace('skipped 0', 'skipped 1'),
+      summary(21).replace('pass 21', 'pass 20').replace('todo 0', 'todo 1'),
+    ]) {
+      assert.notEqual(run(bad).status, 0, `accepted an incomplete binding run: ${bad}`)
+    }
   }
 })

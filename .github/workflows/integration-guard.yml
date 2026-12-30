@@ -259,6 +259,7 @@ on:
       - 'apps/web/src/services/integration/yidaSendBudget.ts'
       - 'apps/web/src/services/integration/yidaSetupMapping.ts'
       - 'apps/web/src/services/integration/yidaTargetSettings.ts'
+      - 'apps/web/tests/StockPreparationInstallView.spec.ts'
       - 'apps/web/tests/StockPreparationProjectBoard.spec.ts'
       - 'apps/web/src/multitable/components/MetaMaterialChangeRules.vue'
       - 'apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue'
@@ -332,6 +333,7 @@ on:
       - 'packages/core-backend/src/integration/yida-source-reauthorization-host.ts'
       - 'packages/core-backend/src/middleware/correlation.ts'
       - 'packages/core-backend/src/multitable/automation-run-values.ts'
+      - 'packages/core-backend/src/multitable/provisioning.ts'
       - 'packages/core-backend/src/routes/integration-yida-owner.ts'
       - 'packages/core-backend/tests/integration/automation-live-authority-realdb.test.ts'
       - 'packages/core-backend/tests/integration/automation-synthetic-preview-browser-realdb.test.ts'
@@ -513,6 +515,8 @@ on:
       - 'scripts/ops/integration-guard-noop.sh'
       - 'scripts/ops/integration-guard-run-web-specs.sh'
       - 'scripts/ops/integration-guard-required-wiring-contract.test.mjs'
+      - 'scripts/ops/stock-preparation-derive-target-binding.mjs'
+      - 'scripts/ops/stock-preparation-derive-target-binding.test.mjs'
       - 'scripts/ops/run-stock-preparation-yida-browser-ci.mjs'
       - 'scripts/ops/stock-preparation-yida-browser-ci.test.mjs'
       - 'scripts/ops/stock-preparation-yida-browser-ci-workflow.test.mjs'
@@ -643,6 +647,28 @@ jobs:
           fi
           echo "bridge-agent contracts: $bridge_tests tests ran (floor $MIN_BRIDGE_CONTRACT_TESTS)."
 
+      # Check the tool without installing dependencies. Count passes as well as tests
+      # so a skipped field check or an import-time exit cannot turn this step green.
+      - name: Verify stock preparation target binding
+        id: target-binding
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test scripts/ops/stock-preparation-derive-target-binding.test.mjs | awk '
+            { print }
+            ($1 == "#" || $1 == "ℹ") && $2 ~ /^(tests|pass|fail|cancelled|skipped|todo)$/ {
+              if (NF != 3 || $3 !~ /^[0-9]+$/ || ++seen[$2] != 1) invalid = 1
+              count[$2] = $3
+            }
+            END {
+              if (invalid || length(seen) != 6 || count["tests"] < 20 || count["pass"] != count["tests"] ||
+                  count["fail"] || count["cancelled"] || count["skipped"] || count["todo"]) {
+                print "target binding: expected at least 20 passing tests and no skips or todos" > "/dev/stderr"
+                exit 1
+              }
+            }
+          '
+
       # #4614 P2 fix: this used to be piped straight into the classifier step
       # (`resolve-diff | classify`), where a shell `pipefail` mechanism claim was made about how a
       # resolve-diff failure would be observed — but `classify.mjs` still runs to completion on the
@@ -706,7 +732,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          MIN_CONTRACT_TESTS=62
+          MIN_CONTRACT_TESTS=67
           if ! contract_out="$(node --test scripts/ops/integration-guard-required-wiring-contract.test.mjs 2>&1)"; then
             printf '%s\n' "$contract_out"
             echo "integration-guard contract: node --test exited non-zero (output above)" >&2
