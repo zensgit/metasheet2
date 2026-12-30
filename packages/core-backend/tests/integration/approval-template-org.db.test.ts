@@ -745,6 +745,37 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     expect(await stored(fx.orgs.b)).toEqual(before)
   })
 
+  it('gives the same answer to the letter for one id before and after the other organization has a template with it', async () => {
+    const [id, theirs] = [randomUUID(), fx.objects.b.ids.approvalTemplate!]
+    const version = await versionOf(theirs)
+    const asks: Array<readonly [method: string, route: string, body?: unknown]> = [
+      ['GET', `${root}/${id}`], ['PATCH', `${root}/${id}`, { name: 'changed' }], ['POST', `${root}/${id}/publish`, { policy: { allowRevoke: false } }],
+      ['POST', `${root}/${id}/clone`], ['POST', `${root}/${id}/archive`], ['GET', `${root}/${id}/usage`], ['GET', `${root}/${id}/versions`],
+      ['GET', `${root}/${id}/versions/${version}`], ['DELETE', `${root}/${id}/group`],
+      ['POST', '/api/approvals', { templateId: id, formData: { reason: 'x' } }],
+    ]
+    const answers = async () => {
+      const all: Array<{ status: number; text: string }> = []
+      for (const actor of ['aMember', 'aAdmin'] as const) {
+        for (const [method, route, body] of asks) {
+          const { status, text } = await fx.call(actor, method, route, { body })
+          all.push({ status, text })
+        }
+      }
+      return all
+    }
+    const nobodys = await answers()
+    const copied = await fx.db.query(`INSERT INTO approval_templates SELECT (jsonb_populate_record(t, jsonb_build_object(
+      'id', $2::text, 'key', 'raw-' || $2::text, 'status', 'draft', 'latest_version_id', NULL, 'active_version_id', NULL))).*
+      FROM approval_templates t WHERE t.id = $1 RETURNING org_id`, [theirs, id])
+    expect(copied.rows).toEqual([{ org_id: fx.orgs.b }])
+    try {
+      expect(await answers()).toEqual(nobodys)
+    } finally {
+      await fx.db.query('DELETE FROM approval_templates WHERE id = $1', [id])
+    }
+  })
+
   it('lists, counts and groups the templates of the acting organization and the system ones', async () => {
     const [mine, theirs] = [fx.objects.a.ids.approvalTemplate!, fx.objects.b.ids.approvalTemplate!]
     await ok('aMember', 'PATCH', `${root}/${mine}`, { category: 'category of a' })
