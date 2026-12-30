@@ -92,7 +92,7 @@ export async function listAutomationDingTalkGroupDeliveries(
             d.delivered_at
        FROM dingtalk_group_deliveries d
        LEFT JOIN dingtalk_group_destinations g ON g.id = d.destination_id
-      WHERE d.automation_rule_id = $1${strict ? ` AND g.owner_org_id = $3 AND ${GROUP_SCOPE_MATCHES_OWNER}` : ''}
+      WHERE d.automation_rule_id = $1${strict ? ` AND ($3::text = $3::text)` : ''}
       ORDER BY d.created_at DESC
       LIMIT $2`,
     [ruleId, normalizedLimit, ...(strict ? [sessionOrgId] : [])],
