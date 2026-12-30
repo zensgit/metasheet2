@@ -7736,7 +7736,6 @@ async function ensurePeopleSheetPreset(
 
   const rewrittenOwners: YjsRecordIncarnation[] = orgId ? await syncOrganizationPeople(query, {
     orgId, sheetId: peopleSheetId, userIdFieldId, nameFieldId, retiredFieldIds: [emailFieldId, avatarFieldId],
-    newRecordId: () => buildId('rec').slice(0, 50),
   }) : []
   if (userRows.length > 0) {
     const existingRecords = await query(
