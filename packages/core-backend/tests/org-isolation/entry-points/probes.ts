@@ -664,7 +664,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'POST /api/admin/directory/local/accounts',
-    sealedStatus: 404,
+    sealedStatus: 422,
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'POST', '/api/admin/directory/local/accounts',
         { body: { localUserId: fx.targets.users.localAccount, name: 'taken-in-by-a' } })

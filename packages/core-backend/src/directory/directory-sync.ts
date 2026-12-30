@@ -13,7 +13,7 @@ import { readDirectoryIdentityVerification, type DirectoryIdentityVerification }
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket } from '../auth/access-presets'
-import { AccountLinkRefusedError } from '../auth/account-link-refusal'
+import { AccountLinkRefusedError, accountsGivenNewSignIn, type StoredSignInIdentity } from '../auth/account-link-refusal'
 import { recordInvite } from '../auth/invite-ledger'
 import { issueInviteToken } from '../auth/invite-tokens'
 import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
@@ -85,6 +85,7 @@ import {
   isDirectoryPendingActivationEnabled,
 } from '../auth/user-activation'
 import { LoginAliasClaimError, claimNonEmptyLoginAliasesOrThrow } from '../auth/login-alias-service'
+import { normalizeLoginIdentifier } from '../auth/login-identifier'
 import { SimpleCronExpression } from '../services/SchedulerService'
 import {
   captureApprovalDepartureManagerContexts,
@@ -320,13 +321,7 @@ type DirectoryLinkedAccountByUserRow = {
   directory_account_id: string
 }
 
-type DirectoryIdentityByUserRow = {
-  local_user_id: string
-  external_key: string
-  provider_union_id: string | null
-  provider_open_id: string | null
-  corp_id: string | null
-}
+type DirectoryIdentityByUserRow = StoredSignInIdentity
 
 type DirectoryReviewRecommendationResult = {
   recommendations: DirectoryBindingRecommendation[]
@@ -980,6 +975,14 @@ export function evaluateDirectoryAutoAdmissionEligibility(options: {
     inScope: true,
     missingEmail: !normalizeText(options.email),
   }
+}
+
+/**
+ * Whether an admission makes an account that waits for activation. In strict mode always: the identity stored with a new
+ * account is a way to sign in, and it is the owner who says yes to it, by activating the account.
+ */
+function admissionWaitsForActivation(): boolean {
+  return isMultiOrgStrict() || isDirectoryPendingActivationEnabled()
 }
 
 /**
@@ -4813,8 +4816,8 @@ export async function syncDirectoryIntegration(
                     })
                 const cleanMobile = sanitizeDirectoryAdmissionMobile(account.mobile)
                 // T1 pending mode: unusable hash, no temp password, no invite/onboarding packet.
-                // Default-off path keeps temporary password + invite semantics for activated users.
-                const pendingMode = isDirectoryPendingActivationEnabled()
+                // Default-off path (compatibility mode only) keeps temporary password + invite semantics for activated users.
+                const pendingMode = admissionWaitsForActivation()
                 let generatedPassword: string | null = null
                 let passwordHash: string
                 const passwordHashStartedAtMs = Date.now()
@@ -6374,6 +6377,9 @@ export async function batchBindDirectoryAccounts(
 
   if (normalizedEntries.length === 0) throw new DirectoryValidationError('bindings are required')
 
+  const refs = normalizedEntries.map((entry) => entry.localUserRef)
+  const candidates = oncePerConnection((integrationId) => loadBindingCandidates(refs, integrationId))
+
   // DT-HARDEN-04: per-item isolation — see DirectoryAccountBatchOutcome.
   const outcome: DirectoryAccountBatchOutcome = { succeeded: [], failed: [], failedErrors: [] }
   for (const entry of normalizedEntries) {
@@ -6382,7 +6388,7 @@ export async function batchBindDirectoryAccounts(
         localUserRef: entry.localUserRef,
         adminUserId: input.adminUserId,
         enableDingTalkGrant: entry.enableDingTalkGrant,
-      }))
+      }, candidates))
     } catch (error) {
       outcome.failed.push(directoryBatchFailure(entry.accountId, error, 'Failed to bind directory account'))
       outcome.failedErrors.push(error)
@@ -6404,6 +6410,7 @@ export async function batchBindDirectoryAccounts(
  */
 async function assertDirectoryAccountEligibleForBatchAdmission(
   account: Pick<DirectoryBindingTargetAccountRow, 'id' | 'integration_id' | 'email' | 'mobile'>,
+  sameContact?: PerConnection<ContactRow[]>,
 ): Promise<void> {
   const linkResult = await query<{ link_status: string | null; local_user_id: string | null }>(
     `SELECT link_status, local_user_id
@@ -6421,18 +6428,19 @@ async function assertDirectoryAccountEligibleForBatchAdmission(
   const normalizedMobile = normalizeText(account.mobile)
   if (!normalizedEmail && !normalizedMobile) return
 
-  const params: unknown[] = [normalizedEmail, normalizedMobile]
-  const members = await integrationPeopleCondition(account.integration_id, params)
-  const matchResult = await query<{ id: string }>(
+  const matchResult = sameContact ? {
+    rows: (await sameContact(account.integration_id)).filter((user) =>
+      (normalizedEmail !== '' && user.email?.toLowerCase() === normalizedEmail) || (normalizedMobile !== '' && user.mobile === normalizedMobile)),
+  } : await query<{ id: string }>(
     `SELECT id
      FROM users
      WHERE COALESCE(is_active, TRUE) = TRUE
        AND (
          ($1::text <> '' AND lower(email) = $1::text)
          OR ($2::text <> '' AND mobile = $2::text)
-       )${members}
+       )
      LIMIT 1`,
-    params,
+    [normalizedEmail, normalizedMobile],
   )
   if (matchResult.rows.length > 0) {
     throw new DirectoryConflictError('A local user with this email or mobile already exists; confirm the recommended binding instead of admitting a new account')
@@ -6448,12 +6456,13 @@ export async function batchAdmitDirectoryAccountUsers(
   if (normalizedIds.length === 0) throw new DirectoryValidationError('accountIds are required')
   if (!normalizedAdminUserId) throw new DirectoryValidationError('adminUserId is required')
 
+  const sameContact = oncePerConnection((integrationId) => loadMembersWithContactOf(normalizedIds, integrationId))
   const outcome: DirectoryAccountBatchAdmissionOutcome = { succeeded: [], failed: [], failedErrors: [] }
   for (const accountId of normalizedIds) {
     try {
       const account = await loadDirectoryBindingTargetAccount(accountId)
       if (!account) throw new DirectoryNotFoundError('Directory account not found')
-      await assertDirectoryAccountEligibleForBatchAdmission(account)
+      await assertDirectoryAccountEligibleForBatchAdmission(account, sameContact)
       const fallbackName = normalizeText(account.external_user_id) || account.id
       const admissionName = normalizeText(account.name).length >= 2 ? account.name : fallbackName
       outcome.succeeded.push(await admitDirectoryAccountUser(account.id, {
@@ -6513,6 +6522,51 @@ async function integrationPeopleCondition(integrationId: string, params: unknown
   return orgPeopleCondition({ actingOrgId: await resolveDirectoryAccountOrgId({ query }, integrationId) }, 'users.id', params)
 }
 
+/** What the items of a batch look up about a connection. */
+type PerConnection<T> = (integrationId: string) => Promise<T>
+
+/**
+ * Strict mode: the look-up of a batch, made for all of its items when the first of a connection needs it; a failed one is
+ * made again for the next item. Each item is checked again in its own transaction. Compatibility mode has none: every
+ * item asks by itself, as before.
+ */
+function oncePerConnection<T>(read: PerConnection<T>): PerConnection<T> | undefined {
+  if (!isMultiOrgStrict()) return undefined
+  const known = new Map<string, T>()
+  return async (integrationId) => {
+    if (!known.has(integrationId)) known.set(integrationId, await read(integrationId))
+    return known.get(integrationId) as T
+  }
+}
+
+/** The members of the connection's organization whom one of `refs` may mean, as `resolveDirectoryBindingUser` reads one. */
+async function loadBindingCandidates(refs: readonly string[], integrationId: string): Promise<DirectoryBindingUserRow[]> {
+  const params: unknown[] = [refs, refs.map((ref) => ref.toLowerCase()), refs.map(normalizeMobileIdentifier)]
+  const members = await integrationPeopleCondition(integrationId, params)
+  return (await query<DirectoryBindingUserRow>(
+    `SELECT id, email, username, mobile, name, COALESCE(role, 'user') AS role, COALESCE(is_active, TRUE) AS is_active
+       FROM users
+      WHERE (id = ANY($1::text[]) OR LOWER(email) = ANY($2::text[]) OR LOWER(username) = ANY($2::text[])
+             OR regexp_replace(mobile, '\\s+', '', 'g') = ANY($3::text[]))${members}`,
+    params,
+  )).rows
+}
+
+type ContactRow = { email: string | null; mobile: string | null }
+
+/** The e-mail addresses and phones of the active members of the connection's organization that one of the accounts has too. */
+async function loadMembersWithContactOf(accountIds: readonly string[], integrationId: string): Promise<ContactRow[]> {
+  const params: unknown[] = [integrationId, accountIds.map((id) => id.toLowerCase())]
+  const members = await integrationPeopleCondition(integrationId, params)
+  return (await query<ContactRow>(
+    `WITH asked AS (SELECT lower(btrim(a.email)) AS email, btrim(a.mobile) AS mobile FROM directory_accounts a
+                     WHERE a.integration_id = $1::uuid AND a.id::text = ANY($2::text[]))
+     SELECT email, mobile FROM users
+      WHERE (lower(email) IN (SELECT email FROM asked) OR mobile IN (SELECT mobile FROM asked))${members}`,
+    params,
+  )).rows
+}
+
 /**
  * Strict mode: a list shows the local user of a suggestion only while that is a member of the connection's
  * organization. A confirmed link stays visible.
@@ -6537,22 +6591,16 @@ async function assertExistingAccountLinkable(
     `SELECT 1 FROM user_home_org h WHERE h.user_id = $1 AND h.org_id = $2 AND ${activeMemberInOrgSql('h.user_id', 'h.org_id')}`,
     [userId, orgId],
   )
-  if (atHome.rows.length === 0) throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+  if (atHome.rows.length === 0) throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
   const { privilegeClass } = await assessSecurityActionPrivilege({
     query: async (sql, params) => ({ rowCount: null, ...await client.query(sql, params) }),
   }, userId)
   if (privilegeClass !== 'standard') throw new AccountLinkRefusedError('LINK_TARGET_PRIVILEGED')
-  const stored = await client.query(
-    `SELECT i.local_user_id, i.external_key, i.provider_union_id, i.provider_open_id, i.corp_id, g.enabled
-       FROM user_external_identities i
-       LEFT JOIN user_external_auth_grants g ON g.provider = i.provider AND g.local_user_id = i.local_user_id
-      WHERE i.provider = $1 AND i.local_user_id = $2`,
-    [account.provider, userId],
-  )
-  const identity = stored.rows[0] as (DirectoryIdentityByUserRow & { enabled: boolean | null }) | undefined
-  if (!identity || !doesExternalIdentityMatchAccount(identity, account) || (link.enablesGrant && identity.enabled !== true)) {
-    throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
-  }
+  const toConfirm = await accountsGivenNewSignIn(client, {
+    provider: account.provider, userIds: [userId], permission: link.enablesGrant,
+    isSameIdentity: (stored) => doesExternalIdentityMatchAccount(stored, account),
+  })
+  if (toConfirm.length > 0) throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
 }
 
 /**
@@ -6724,7 +6772,7 @@ async function applyDirectoryAccountBindInTransaction(
      * Default false preserves W4-PRE-1b membership maintenance for normal bind/admit.
      */
     skipUserOrgMembership?: boolean
-    /** The account was created in this transaction: the identity stored with it is its owner's first way in. */
+    /** The account was created in this transaction. */
     targetIsNew?: boolean
   },
 ): Promise<void> {
@@ -6763,7 +6811,9 @@ async function applyDirectoryAccountBindInTransaction(
   if (strict && !await isDirectoryAdmitting(client, orgId, [account.integration_id])) {
     throw new DirectoryConflictError(DIRECTORY_NOT_ADMITTING)
   }
-  const keepsIdentity = strict && !targetIsNew
+  // The identity is stored without a confirmation only with an account that is made here and waits for activation: its
+  // owner takes it over by activating it. Every other account keeps the identity it has.
+  const keepsIdentity = strict && !(targetIsNew && skipUserOrgMembership)
   if (keepsIdentity) {
     await assertExistingAccountLinkable(client, {
       userId: localUser.id, orgId, account,
@@ -7001,9 +7051,9 @@ async function createDirectoryAdmittedUserInTransaction(
   role: 'user'
 }> {
   const userId = crypto.randomUUID()
-  // T1: pending-create runtime is default OFF. When enabled, admit creates pending users
-  // (is_active=false, no active user_orgs, grant off). When off, preserve pre-T1 behavior.
-  const pendingMode = isDirectoryPendingActivationEnabled()
+  // T1: pending-create runtime is default OFF. When enabled, and always in strict mode, admit creates
+  // pending users (is_active=false, no active user_orgs, grant off). When off, preserve pre-T1 behavior.
+  const pendingMode = admissionWaitsForActivation()
   const enableDingTalkGrant = pendingMode ? false : options.enableDingTalkGrant
   const isActive = pendingMode ? false : true
   const activationStatus = pendingMode ? 'pending_activation' : 'activated'
@@ -7073,6 +7123,13 @@ async function createDirectoryAdmittedUserInTransaction(
     if (existingMobileResult.rows.length > 0) {
       throw new DirectoryConflictError('User with this mobile already exists')
     }
+  }
+
+  if (isMultiOrgStrict()) {
+    // The account claims its login names when it is activated. One that is taken is refused now, where somebody sees it.
+    const names = [options.email, options.username, options.mobile].map(normalizeLoginIdentifier).filter((name) => name !== null)
+    const taken = await client.query('SELECT 1 FROM user_login_aliases WHERE normalized_value = ANY($1::text[]) LIMIT 1', [names])
+    if (taken.rows.length > 0) throw new LoginAliasClaimError('ALIAS_CONFLICT')
   }
 
   let expectedPriorLocalUserId = options.expectedPriorLocalUserId
@@ -7519,15 +7576,24 @@ export async function getDirectoryAccountSummary(accountId: string): Promise<Dir
   return row ? summarizeDirectoryAccount(row) : null
 }
 
-async function resolveDirectoryBindingUser(localUserRef: string, integrationId: string): Promise<DirectoryBindingUserRow | null> {
+async function resolveDirectoryBindingUser(
+  localUserRef: string,
+  integrationId: string,
+  candidates?: PerConnection<DirectoryBindingUserRow[]>,
+): Promise<DirectoryBindingUserRow | null> {
   const ref = normalizeText(localUserRef)
   if (!ref) return null
   const normalizedRef = ref.toLowerCase()
   const normalizedMobile = normalizeMobileIdentifier(ref)
   const params: unknown[] = [ref, normalizedRef, normalizedMobile]
-  const members = await integrationPeopleCondition(integrationId, params)
+  const members = candidates ? '' : await integrationPeopleCondition(integrationId, params)
 
-  const result = await query<DirectoryBindingUserRow>(
+  const result = candidates ? {
+    rows: (await candidates(integrationId)).filter((row) => row.id === ref
+      || row.email?.toLowerCase() === normalizedRef
+      || row.username?.toLowerCase() === normalizedRef
+      || (row.mobile !== null && normalizeMobileIdentifier(row.mobile) === normalizedMobile)),
+  } : await query<DirectoryBindingUserRow>(
     `SELECT id,
             email,
             username,
@@ -7757,6 +7823,8 @@ export async function listDirectoryIntegrationDepartments(
 export async function bindDirectoryAccount(
   directoryAccountId: string,
   input: DirectoryAccountBindInput,
+  /** Of a batch: the members its items may mean. */
+  candidates?: PerConnection<DirectoryBindingUserRow[]>,
 ): Promise<DirectoryAccountMutationResult> {
   const normalizedAccountId = normalizeText(directoryAccountId)
   const normalizedLocalUserRef = normalizeText(input.localUserRef)
@@ -7778,9 +7846,9 @@ export async function bindDirectoryAccount(
   }
   assertDirectoryAccountCanEnableDingTalkGrant(account, enableDingTalkGrant)
 
-  const localUser = await resolveDirectoryBindingUser(normalizedLocalUserRef, account.integration_id)
+  const localUser = await resolveDirectoryBindingUser(normalizedLocalUserRef, account.integration_id, candidates)
   if (!localUser) {
-    if (isMultiOrgStrict()) throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+    if (isMultiOrgStrict()) throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
     throw new DirectoryNotFoundError('Local user not found')
   }
   const expectedPriorLocalUserId = previousLinkedUser?.local_user_id ?? null
@@ -7842,7 +7910,7 @@ export async function admitDirectoryAccountUser(
   const cleanUsername = sanitizeDirectoryAdmissionUsername(input.username)
   const cleanMobile = sanitizeDirectoryAdmissionMobile(input.mobile)
   const requestedPassword = normalizeText(input.password)
-  const pendingMode = isDirectoryPendingActivationEnabled()
+  const pendingMode = admissionWaitsForActivation()
   // Pending create: never grant DingTalk login; credentials deferred to T3 activate.
   const enableDingTalkGrant = pendingMode ? false : input.enableDingTalkGrant !== false
 

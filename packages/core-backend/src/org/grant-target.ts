@@ -7,20 +7,17 @@
  * A platform administrator on the platform's own surfaces does not come here.
  *
  * Somebody of another organization, somebody without a home organization and somebody who does not exist are refused in
- * the same words. In compatibility mode nothing here issues a statement and nothing is refused.
+ * the same words: as not found where the path names them, as a wrong reference where the body does. In compatibility mode
+ * nothing here issues a statement and nothing is refused.
  */
 import type { Response } from 'express'
 import { jsonError } from '../util/response'
 import { isMultiOrgStrict } from './multi-org-mode'
 import type { OrgQuery } from './org-membership'
+import { PrincipalNotInOrgError } from './principal-refusal'
 
-export const GRANT_TARGET_OUTSIDE_ORG = 'GRANT_TARGET_OUTSIDE_ORG'
-
+/** The route that was asked answers it, see {@link sendIfGrantTargetOutsideOrg}. */
 export class GrantTargetOutsideOrgError extends Error {
-  readonly code = GRANT_TARGET_OUTSIDE_ORG
-  readonly status = 403
-  /** The error handlers of plugins read this name. */
-  readonly statusCode = this.status
   constructor() {
     super('Rights are given and taken only for people whose home organization is the acting organization')
     this.name = 'GrantTargetOutsideOrgError'
@@ -81,9 +78,15 @@ export async function hasGroupScope(query: OrgQuery, orgId: string, userId: stri
   return rows.length > 0
 }
 
-/** Answers the refusal; false when the error is something else. */
-export function sendIfGrantTargetOutsideOrg(res: Response, error: unknown): boolean {
+/** Answers the refusal, by where the request names the person; false when the error is something else. */
+export function sendIfGrantTargetOutsideOrg(res: Response, error: unknown, named: 'path' | 'body'): boolean {
   if (!(error instanceof GrantTargetOutsideOrgError)) return false
-  jsonError(res, error.status, error.code, error.message)
+  if (named === 'path') jsonError(res, 404, 'NOT_FOUND', 'User not found')
+  else sendPrincipalNotInOrg(res, 'person or member group')
   return true
+}
+
+export function sendPrincipalNotInOrg(res: Response, named: string): void {
+  const refusal = new PrincipalNotInOrgError(named)
+  jsonError(res, refusal.statusCode, refusal.code, refusal.message)
 }
