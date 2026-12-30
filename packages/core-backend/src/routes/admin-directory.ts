@@ -83,6 +83,7 @@ import {
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { query, transaction } from '../db/pg'
 import { listDirectorySourcesSnapshot, readReadinessSnapshot } from '../org/readiness'
+import { readClosedSurfaces } from '../org/strict-mode-surface-gate'
 import { HardRuleScanBusyError, HardRuleScanCancelledError, runHardRuleScan } from '../org/hard-rule-scan-run'
 import {
   actingOrgPreferredDingTalkIntegration, integrationInActingOrg, ownedByActingOrg, requireDirectoryActingOrg, userInActingOrg,
@@ -756,7 +757,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions & {
     try {
       const activePlugins = Array.from(options.pluginStatus ?? [])
         .filter(([, state]) => state.status === 'active').map(([name]) => name)
-      const report = await readReadinessSnapshot(transaction, activePlugins)
+      const report = await readReadinessSnapshot(transaction, activePlugins, readClosedSurfaces(req.app))
       if (req.query?.scan !== 'hard-rules') {
         jsonOk(res, report)
         return

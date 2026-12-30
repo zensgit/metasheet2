@@ -12,6 +12,7 @@ import { isPlmEnabled } from '../../src/config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../../src/directory/deprovision-flag'
 import { readDingTalkAllowedCorpIds } from '../../src/integrations/dingtalk/runtime-policy'
 import { readStrictModeReadiness } from '../../src/org/strict-mode-readiness'
+import { readClosedSurfaces } from '../../src/org/strict-mode-surface-gate'
 import { isOrgPinEnabled } from '../../src/services/approval-instance-readability'
 import { isMetricsStreamEnabled } from '../../src/services/metrics-stream-flag'
 
@@ -57,6 +58,9 @@ function satisfy(): void {
   process.env.ENABLE_PLM = 'false'
 }
 
+/** What a server with the gate in front of everything says. */
+const closed = { ...readClosedSurfaces(undefined), gateMounted: true, met: true }
+
 const item = async (key: string) => (await readStrictModeReadiness(reads())).switches.find(entry => entry.key === key)!
 
 describe('MO-S1 readiness: switches', () => {
@@ -81,16 +85,24 @@ describe('MO-S1 readiness: switches', () => {
   it('is ready on the exact literals and not ready with nothing set', async () => {
     expect((await readStrictModeReadiness(reads())).ready).toBe(false)
     satisfy()
-    const report = await readStrictModeReadiness(reads())
+    const report = await readStrictModeReadiness(reads(), true, [], closed)
     expect(report.switches.filter(entry => !entry.met)).toEqual([])
     expect(report.ready).toBe(true)
+  })
+
+  it('is not ready while nobody looked at the closed surfaces, or something ahead of the gate serves one', async () => {
+    satisfy()
+    const unseen = await readStrictModeReadiness(reads())
+    expect(unseen).toMatchObject({ ready: false, closedSurfaces: { gateMounted: false, met: false } })
+    const open = { ...closed, servedBeforeGate: ['/api/views'], met: false }
+    expect(await readStrictModeReadiness(reads(), true, [], open)).toMatchObject({ ready: false, closedSurfaces: open })
   })
 
   it.each(Object.keys(SAMPLE_PLUGIN_CASES))('an active %s blocks strict mode', async name => {
     satisfy()
     const normal = ['plugin-attendance', 'plugin-integration-core']
-    expect(await readStrictModeReadiness(reads(), true, normal)).toMatchObject({ ready: true, pluginsToDisable: [] })
-    const report = await readStrictModeReadiness(reads(), true, [...normal, name])
+    expect(await readStrictModeReadiness(reads(), true, normal, closed)).toMatchObject({ ready: true, pluginsToDisable: [] })
+    const report = await readStrictModeReadiness(reads(), true, [...normal, name], closed)
     expect(report.ready).toBe(false)
     expect(report.activePlugins).toEqual([...normal, name].sort())
     expect(report.pluginsToDisable).toEqual([name])
@@ -219,7 +231,7 @@ describe('MO-S1 readiness: sign-in applications and platform administrators', ()
     it(`the environment's application, ${name}: ${resolves ? 'resolves' : 'blocks'}`, async () => {
       satisfy()
       process.env.DINGTALK_APP_KEY = 'env-app'
-      const report = await readStrictModeReadiness(reads({ connections: { 'env-app': connections }, bound }))
+      const report = await readStrictModeReadiness(reads({ connections: { 'env-app': connections }, bound }), true, [], closed)
       expect(report.loginSource).toEqual({ webSelection: none, environment: resolves ? resolved : unresolved, met: resolves })
       expect(report.ready).toBe(resolves)
       expect(JSON.stringify(report)).not.toMatch(/corp-a|org-a|c1|env-app/)
@@ -235,7 +247,7 @@ describe('MO-S1 readiness: sign-in applications and platform administrators', ()
   for (const [name, row, connections, resolves] of web) {
     it(`the saved web application ${name}: ${resolves ? 'resolves' : 'blocks'}, with no environment application`, async () => {
       satisfy()
-      const report = await readStrictModeReadiness(reads({ saved: row, connections: { 'web-app': connections }, bound: true }))
+      const report = await readStrictModeReadiness(reads({ saved: row, connections: { 'web-app': connections }, bound: true }), true, [], closed)
       expect(report.loginSource).toEqual({ webSelection: resolves ? resolved : unresolved, environment: none, met: resolves })
       expect(report.ready).toBe(resolves)
       expect(JSON.stringify(report)).not.toMatch(/corp-a|org-a|web-app|example\.test/)
@@ -305,7 +317,7 @@ describe('MO-S1 readiness: sign-in applications and platform administrators', ()
 
   it('counts platform administrators without an organization without blocking on them', async () => {
     satisfy()
-    const report = await readStrictModeReadiness(reads({ admins: '2' }))
+    const report = await readStrictModeReadiness(reads({ admins: '2' }), true, [], closed)
     expect(report.platformAdministratorsWithoutOrganization).toBe(2)
     expect(report.ready).toBe(true)
   })

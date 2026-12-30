@@ -176,9 +176,10 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
         {
           workspaceId: tenantId,
           appIds: apps.map((item) => item.id),
+          // The registry looks up the workspace. Its tenant is a separate column.
+          ...(orgId ? { tenantId: orgId } : {}),
         },
       )
-      // The registry looks up the workspace. Its tenant is a separate column.
       const instanceByAppId = new Map(instances
         .filter(item => !orgId || item.tenantId === orgId)
         .map(item => [item.appId, item]))

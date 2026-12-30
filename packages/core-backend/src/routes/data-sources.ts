@@ -17,6 +17,7 @@ import { z } from 'zod'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { rbacGuard } from '../rbac/rbac'
+import { listPage, pageOf } from '../util/response'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
 import {
@@ -223,6 +224,10 @@ function testCauseMessage(cause: unknown, fallback: string): string | undefined 
 
 // Zod schemas for request validation
 const ConnectionConfigSchema = z.record(z.union([z.string(), z.number(), z.boolean()]))
+
+/** How many connections one request about their health may ask in strict mode. */
+const HEALTH_PAGE_SIZE = 20
+
 
 const DataSourceCreateSchema = z.object({
   id: z.string().min(1, 'ID is required'),
@@ -531,7 +536,9 @@ export function dataSourcesRouter(): Router {
       const manager = getManager()
       const actor = resolveActor(req)
       // Platform admins can manage all sources in scope, owners only their own.
-      const sources = manager.listDataSources({ actor })
+      const page = listPage(req.query)
+      const visible = manager.listDataSources({ actor })
+      const { rows: sources, hasMore } = isMultiOrgStrict() ? pageOf(visible.slice(page.offset), page) : { rows: visible, hasMore: undefined }
       // ONE grouped count for the whole page (never one query per row). The
       // integer is management metadata like `connected`/`ownerId`: it says HOW
       // MANY integration bindings point here, never WHICH ones.
@@ -545,12 +552,13 @@ export function dataSourcesRouter(): Router {
       // consumer that treats an `items` entry as a usable source can receive one. Same visibility
       // as `items` (stored owner, or platform admin). Omitted when empty: for every caller with
       // nothing to see, the body stays byte-identical to what it was before this field existed.
-      const loadFailed = manager.listLoadFailedDataSources({ actor })
+      const loadFailed = manager.listLoadFailedDataSources({ actor }).slice(0, isMultiOrgStrict() ? page.limit : undefined)
       return res.json({
         ok: true,
         data: {
           items,
-          total: items.length,
+          total: visible.length,
+          ...(hasMore === undefined ? {} : { hasMore }),
           ...(loadFailed.length > 0 ? { loadFailed } : {})
         }
       })
@@ -585,7 +593,9 @@ export function dataSourcesRouter(): Router {
 
       const manager = getManager()
       // Health has the same visibility as the listing.
-      const healthMap = await manager.healthCheck({ actor: resolveActor(req) })
+      // Strict mode: every answer waits for connections of others' making, so one request asks a few, all at once.
+      const page = isMultiOrgStrict() ? listPage(req.query, HEALTH_PAGE_SIZE) : undefined
+      const healthMap = await manager.healthCheck({ actor: resolveActor(req) }, page)
 
       const health: Array<{
         id: string
