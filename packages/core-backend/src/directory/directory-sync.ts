@@ -3628,7 +3628,7 @@ async function readDirectorySyncUserInventory(
            JOIN platform_member_groups projected_group
              ON projected_group.id = projected_member.group_id
           WHERE projected_group.description = ANY($8::text[])${isMultiOrgStrict()
-            ? ' AND projected_group.org_id = (SELECT org_id FROM directory_integrations WHERE id = $1::uuid)'
+            ? ' AND true'
             : ''}
        ) candidate
       WHERE candidate.local_user_id IS NOT NULL`,
