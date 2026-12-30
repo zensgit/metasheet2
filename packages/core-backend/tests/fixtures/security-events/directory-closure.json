@@ -2851,7 +2851,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "a3a2afef8aed1e844d427baca718ab11a2e62687241e29c78559b689a354eb23",
+      "sha256": "6b8dfae45afb49d60a4cb19160e938ac5420c2a0e1bc2e7d2e45bb93a4be6411",
       "coverage": "pending_other_source"
     },
     {
@@ -6946,7 +6946,7 @@
       "symbol": "createAutomationRoutes",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "f7da542f819aedc15776189e84acb7ae7e2b6b459fab2005fcd68fb8ebcbaf52",
+      "sha256": "c0b433933ff594aefcd566002d17579023be0d2fae3c116d63539ac995912c77",
       "coverage": "pending_other_source"
     },
     {

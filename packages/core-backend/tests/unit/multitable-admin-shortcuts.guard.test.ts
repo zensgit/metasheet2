@@ -359,8 +359,6 @@ const omissions: Inventory = {
   },
   'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': [approvals] },
   'services/ApprovalProductService.ts': {
-    'resolveAndFreezeFieldDerivedAssignees → resolveApprovalRequesterOrgRelations': [approvals],
-    'assembleCreationContext → resolveApprovalRequesterOrgRelations': [approvals],
     'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': [approvals],
   },
   'services/CollabService.ts': { 'emitSheetPresence → sheetPresenceSnapshot': [compatibility('deliverToRoom → sheetPresenceSnapshot')] },
