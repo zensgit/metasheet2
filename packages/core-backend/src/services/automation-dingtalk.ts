@@ -16,6 +16,17 @@ import {
   readDingTalkIntegrationScopedMessageTuple,
   readDingTalkMessageConfigFromRuntime,
 } from '../integrations/dingtalk/work-notification-settings'
+import {
+  buildDingTalkMarkdown,
+  buildSignedDingTalkWebhookUrl,
+  normalizeDingTalkRobotSecret,
+  normalizeDingTalkRobotWebhookUrl,
+  validateDingTalkRobotResponse,
+} from '../integrations/dingtalk/robot'
+import {
+  decryptDingTalkDestinationSecret,
+  decryptDingTalkDestinationWebhookUrl,
+} from '../multitable/dingtalk-group-destinations'
 import type { QueryFn } from '../multitable/permission-service'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 
@@ -73,4 +84,65 @@ export function sendDingTalkPersonBatch(
     credentials.messageConfig,
     { fetchFn },
   )
+}
+
+export interface DingTalkDestinationRow {
+  id: string
+  name: string
+  webhook_url: string
+  secret: string | null
+  enabled: boolean
+}
+
+// DT-HARDEN-03: decrypt stored destinations before validation and signing.
+export function resolveDingTalkGroupWebhook(destination: DingTalkDestinationRow) {
+  return {
+    webhookUrl: normalizeDingTalkRobotWebhookUrl(decryptDingTalkDestinationWebhookUrl(destination.webhook_url)),
+    secret: normalizeDingTalkRobotSecret(decryptDingTalkDestinationSecret(destination.secret)),
+  }
+}
+
+// Unlike send_webhook, each DingTalk robot request has a fixed timeout.
+export const DINGTALK_GROUP_TIMEOUT_MS = 5_000
+
+/** One signed request. Callers own the intent and receipt and never retry inside this send. */
+export async function sendDingTalkGroupMarkdown(
+  webhook: ReturnType<typeof resolveDingTalkGroupWebhook>,
+  title: string,
+  content: string,
+  signal: AbortSignal,
+  onAttempt: () => void,
+  fetchFn?: typeof fetch,
+) {
+  const signedWebhookUrl = buildSignedDingTalkWebhookUrl(webhook.webhookUrl, webhook.secret)
+  onAttempt()
+  const response = await (fetchFn ?? globalThis.fetch)(signedWebhookUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'MetaSheet-Automation-DingTalk/1.0',
+    },
+    body: JSON.stringify(buildDingTalkMarkdown(title, content)),
+    signal,
+  })
+  const parsed: unknown = await response.json().catch(() => null)
+  const status = response.status
+  const responseBody = parsed ? JSON.stringify(parsed) : response.statusText || null
+  if (!response.ok) {
+    return {
+      status, responseBody, errorMessage: `DingTalk request failed with HTTP ${status}`,
+      refused: status >= 400 && status < 500 && status !== 408,
+    }
+  }
+  try {
+    validateDingTalkRobotResponse(parsed)
+  } catch (err) {
+    // A malformed 2xx response is ambiguous. Only a real robot error code is a refusal.
+    const code = (parsed as { errcode?: unknown } | null)?.errcode
+    return {
+      status, responseBody, errorMessage: err instanceof Error ? err.message : String(err),
+      refused: typeof code === 'number' && Number.isInteger(code) && code !== 0,
+    }
+  }
+  return { status, responseBody, errorMessage: null, refused: false }
 }

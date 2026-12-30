@@ -1,0 +1,16 @@
+# Only added by the synthetic, isolated rehearsal commands.
+services:
+  backend:
+    env_file:
+      - path: ${LAB_STATE:?required}/sandbox.env
+        format: raw
+    environment:
+      OFFLINE_CASE: ${LAB_CASE:?required}
+      OFFLINE_DIR: /instance
+      OFFLINE_TENANT: default
+      OFFLINE_API: http://127.0.0.1:8900/api
+      MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED: ${LAB_PROJECTS:?required}
+      MULTITABLE_STOCK_PREP_PROJECT_SHEET_GRANT_ROLE_IDS: stock-prep_frontline,stock-prep_puller
+    volumes:
+      - ${LAB_STATE:?required}:/instance:${LAB_ACCESS:-ro}
+      - ${LAB_TOOLS:?required}:/offline:ro

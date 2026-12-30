@@ -1,6 +1,6 @@
 /**
  * BATCH ROWS: a per-request narrowing of GET /view and GET /sheets/:sheetId/view-aggregate to the records of one
- * approval batch or one recipient's automation delivery.
+ * approval batch or one personal or group automation delivery.
  *
  * Sheet, row, column and view filters still apply. The link carries an opaque id, never a record list.
  * Refusals share one answer. Only automation deliveries can lose rows and report that with a flag.
@@ -12,9 +12,9 @@ import { BatchPushError, type BatchQuery } from './batch-push'
 import type { BatchHandlerResults, BatchPost } from './batch-results'
 import { linkedProject } from './batch-workflow-selection'
 import { tryResolveView, type MultitableViewConfig } from './loaders'
-import { deriveViewPermissions } from './permission-derivation'
+import { deriveRecordPermissions, deriveViewPermissions } from './permission-derivation'
 import {
-  loadDeniedRecordIds, loadRowLevelReadDenyEnabled, loadRuleDeniedTrashRecordIds,
+  loadDeniedRecordIds, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, loadRuleDeniedTrashRecordIds,
   loadViewPermissionScopeMap, resolveSheetCapabilitiesForAccess,
 } from './permission-service'
 import { loadDatabaseFreshRecoveryAccess } from './recovery-authorization-stability'
@@ -60,11 +60,14 @@ async function readableAutomationRows(query: BatchQuery, input: AutomationReader
   if (!view || view.sheetId !== sheetId) return null
   const scopes = await loadViewPermissionScopeMap(query, [viewId], userId)
   if (!deriveViewPermissions([view], authority.capabilities, scopes)[viewId]?.canAccess) return null
-  const hidden = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
-    ? await loadDeniedRecordIds(query, sheetId, userId, recordIds) : new Set<string>()
+  const respectDeny = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
+  // The grid's scope map evaluates explicit, conditional and projection denials
+  // against the exact stored ids, including ids that a query parser would trim.
+  const grants = respectDeny ? await loadRecordPermissionScopeMap(query, sheetId, [...recordIds], userId) : undefined
   const live = new Set((await query('SELECT id FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds]))
     .rows.map(row => (row as { id: string }).id))
-  return { authority, view, ids: recordIds.filter(id => live.has(id) && !hidden.has(id)) }
+  const ids = recordIds.filter(id => live.has(id) && deriveRecordPermissions(id, authority.capabilities, grants, respectDeny).canRead)
+  return { authority, view, ids }
 }
 
 export async function loadReadableAutomationRows(
@@ -73,22 +76,29 @@ export async function loadReadableAutomationRows(
   return (await readableAutomationRows(query, input, input.recordIds))?.ids ?? null
 }
 
-/** Read on the grid/aggregate transaction. The live FK stays null even if a deleted id is reused. */
+/** Read on the grid/aggregate transaction. A group's destination is not a user.
+ * Only a delivery created for a group can be opened by another session user.
+ * The live FK stays null even if a deleted id is reused. */
 export async function loadAutomationBatchRows(
   query: BatchQuery, input: AutomationReader & { deliveryId: string },
 ): Promise<AutomationBatchRows | null> {
   const members = (await query(
-    `SELECT r.live_record_id
+    `SELECT r.live_record_id, b.action_type
        FROM meta_automation_batch_deliveries d
        JOIN meta_automation_batches b ON b.id=d.batch_id
        JOIN meta_automation_batch_delivery_rows r ON r.delivery_id=d.id
-      WHERE d.id=$1 AND d.recipient_id=$2 AND b.sheet_id=$3 AND d.view_id=$4
+      WHERE d.id=$1 AND b.sheet_id=$3 AND d.view_id=$4
+        AND ((b.action_type IN ('send_notification','send_dingtalk_person_message')
+              AND d.recipient_id=$2 AND d.destination_id IS NULL)
+          OR (b.action_type='send_dingtalk_group_message'
+              AND d.destination_id IS NOT NULL AND d.recipient_id IS NULL))
         AND d.status IN ('attempted','sent','unknown') AND d.expires_at > statement_timestamp()
       ORDER BY r.record_id`,
     [input.deliveryId, input.userId, input.sheetId, input.viewId],
-  )).rows as Array<{ live_record_id: string | null }>
+  )).rows as Array<{ live_record_id: string | null; action_type: string }>
   if (!members.length) return null
   const available = await readableAutomationRows(query, input, members.flatMap(row => row.live_record_id ?? []))
+  if (members[0].action_type === 'send_dingtalk_group_message' && !available?.ids.length) return null
   return available && { ...available, partial: available.ids.length < members.length }
 }
 

@@ -70,7 +70,12 @@
           :data-log-id="log.id"
           @click="toggleExpand(log.id)"
         >
-          <div class="meta-log-viewer__log-summary">
+          <button
+            type="button"
+            class="meta-log-viewer__log-summary"
+            :aria-expanded="expandedId === log.id"
+            @click.stop="toggleExpand(log.id)"
+          >
             <span class="meta-log-viewer__log-time">{{ formatTime(log.triggeredAt) }}</span>
             <span
               class="meta-log-viewer__badge"
@@ -79,7 +84,7 @@
             >{{ logStatusLabel(log.status) }}</span>
             <span class="meta-log-viewer__log-trigger" data-field="triggeredBy">{{ triggeredByText(log.triggeredBy) }}</span>
             <span class="meta-log-viewer__log-duration">{{ log.duration ?? '-' }}ms</span>
-          </div>
+          </button>
           <div v-if="expandedId === log.id && log.steps" class="meta-log-viewer__log-detail" data-detail="true">
             <div class="meta-log-viewer__support-actions">
               <MtButton
@@ -177,6 +182,7 @@ import { formatBusinessTimestamp } from '../utils/business-timezone'
 import type { MultitableApiClient } from '../api/client'
 import {
   automationActionTypeLabel,
+  automationBatchStepText,
   automationLabel,
   automationStatusLabel,
   automationStepErrorText,
@@ -271,6 +277,10 @@ function conditionBranchView(step: AutomationStepResult, stepIndex: number): Con
 }
 
 function stepOutputView(step: AutomationStepResult, stepIndex = 0): AutomationStepOutputView {
+  if (step.actionType === 'send_notification' || step.actionType === 'send_dingtalk_person_message') {
+    const batch = automationBatchStepText(step.output, isZh.value)
+    if (batch) return { reason: redactString(batch), output: null }
+  }
   // R-69 1b-iii: run_integration_job reads as a values-free sentence (outcome + reason); its output JSON is never
   // rendered raw (each unit's scopeKey carries the tenant id). The per-project lines come from rijStepView().
   const rij = rijStepView(step)
@@ -510,7 +520,20 @@ watch(
 
 .meta-log-viewer__log-item:hover { background: #f8fafc; }
 
-.meta-log-viewer__log-summary { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.meta-log-viewer__log-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.meta-log-viewer__log-summary:focus-visible { outline: 2px solid var(--ms-color-primary); outline-offset: 2px; }
 .meta-log-viewer__log-time { color: #64748b; min-width: 140px; }
 .meta-log-viewer__log-trigger { color: #475569; }
 .meta-log-viewer__log-duration { margin-left: auto; color: #94a3b8; }
@@ -556,7 +579,17 @@ watch(
 .meta-log-viewer__step-type { color: #475569; }
 .meta-log-viewer__step-dur { color: #94a3b8; margin-left: auto; }
 .meta-log-viewer__step-error { width: 100%; padding: 4px 8px; background: #fef2f2; color: #dc2626; border-radius: 4px; font-size: 11px; }
-.meta-log-viewer__step-reason { width: 100%; padding: 4px 8px; background: #f1f5f9; color: #334155; border-radius: 4px; font-size: 12px; }
+.meta-log-viewer__step-reason {
+  width: 100%;
+  padding: var(--ms-space-1) var(--ms-space-2);
+  background: var(--ms-bg-page);
+  color: var(--ms-text-1);
+  border-radius: var(--ms-radius-sm);
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .meta-log-viewer__branch-steps { width: 100%; margin: 0; padding: 4px 8px; list-style: none; background: #f8fafc; border-radius: 4px; }
 .meta-log-viewer__branch-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 0; }
 .meta-log-viewer__step-output { width: 100%; padding: 4px 8px; background: #f8fafc; color: #475569; border-radius: 4px; font-size: 11px; word-break: break-all; }

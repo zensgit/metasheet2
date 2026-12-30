@@ -58,6 +58,7 @@ const shortcuts: Inventory = {
   },
   'multitable/batch-config-capture.ts': { captureIncludedBatchWorkflow: [base, sheet, snapshot] },
   'multitable/batch-posts.ts': { postIsComplete: [sheet, snapshot] },
+  'multitable/batch-push-service.ts': { loadBatchSources: [sheet, snapshot] },
   'multitable/batch-rows.ts': { readableAutomationRows: [snapshot], loadBatchRowIds: [sheet, snapshot] },
   'multitable/batch-workflow-selection.ts': {
     linkedProject: [behind('fenceOrgOf / isSheetInsideFence')],
@@ -125,7 +126,6 @@ const shortcuts: Inventory = {
   },
   'routes/dashboard.ts': { loadChartRecords: [behind('requireSheetRead')] },
   'routes/multitable-batch-push.ts': {
-    loadBatchSources: [sheet, snapshot],
     'POST /batch-push-context/:instanceId/results → preWriteGuard': [behind('resultAuthority → loadBatchSources')],
     'GET /batch-push-context/:instanceId': [approvals, sheet, behind('loadBatchSources')],
   },
@@ -214,6 +214,7 @@ const omissions: Inventory = {
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteAuthority (conditional)': [behind('resolveCrossBaseWriteTarget → sheetsInsideFence')],
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteTarget (conditional)': [behind('actingForSheet → sheetsInsideFence')],
   },
+  'multitable/batch-push-service.ts': { 'loadBatchSources → loadDatabaseFreshRecoveryAccess': [compatibility('loadDatabaseFreshRecoveryAccess')] },
   'multitable/automation-service.ts': {
     'crossBaseWriteTargetResolver → resolveCrossBaseWriteTarget': [behind('actingForSheet → sheetsInsideFence')],
     'retryExecution → ruleSheetLive': [behind('canReadSheet → isSheetInsideFence')],
@@ -286,7 +287,6 @@ const omissions: Inventory = {
     'POST /sheets/:sheetId/ai/shortcut/bulk-preview → loadSheetLiveness': [readable],
     'bulkPreviewSheetIsLive → loadSheetLiveness': [readable],
   },
-  'routes/multitable-batch-push.ts': { 'loadBatchSources → loadDatabaseFreshRecoveryAccess': [compatibility('loadDatabaseFreshRecoveryAccess')] },
   'routes/multitable-copy-sheet.ts': {
     'gateCopySource → loadSheetRow': [resolved],
     'POST /sheets/:sheetId/copy → loadFieldsForSheet': [behind('executeCopySheet → resolveCopyTargetWritable')],
