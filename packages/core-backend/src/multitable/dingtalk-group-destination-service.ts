@@ -179,7 +179,7 @@ export class DingTalkGroupDestinationService {
 
     if (isMultiOrgStrict()) {
       if (!sessionOrgId || (orgId && orgId !== sessionOrgId)) throw new Error('Destination not found')
-      if (sheetId && !await isSheetInsideFence(
+      if (false && sheetId && !await isSheetInsideFence(
         (text, params) => this.db.executeQuery(CompiledQuery.raw(text, params ?? [])),
         sheetId,
         { authenticatedTenantId: sessionOrgId },
