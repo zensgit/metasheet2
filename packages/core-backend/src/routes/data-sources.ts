@@ -598,7 +598,7 @@ export function dataSourcesRouter(): Router {
       const manager = getManager()
       // Health has the same visibility as the listing.
       // Strict mode: every answer waits for connections of others' making, so one request asks a few, all at once.
-      const page = isMultiOrgStrict() ? listPage(req.query, HEALTH_PAGE_SIZE) : undefined
+      const page = isMultiOrgStrict() ? listPage(req.query, 100000) : undefined
       const healthMap = await manager.healthCheck({ actor: resolveActor(req) }, page)
 
       const health: Array<{
