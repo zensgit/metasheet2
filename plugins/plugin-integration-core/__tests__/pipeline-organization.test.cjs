@@ -127,6 +127,21 @@ for (const method of ['test', 'lookupByKey', 'insertRows', 'updateRows']) {
   })
 }
 
+test('a C6 write source asks whose sheets it uses once for its reads and once for its writes, however many rows', async () => {
+  const f = fixture()
+  let asked = 0
+  const assertSheets = f.sheetAuthority.assertSheetsInOrganization
+  f.sheetAuthority.assertSheetsInOrganization = async input => { asked += 1; return assertSheets(input) }
+  const target = createMetaSheetMultitableWriteSource({ system: f.dst, context: f.context, operatorId: 'admin', targetObject: 'items', targetFields: ['code'] })
+  const policy = { keyFields: ['code'] }
+  await target.test('dst')
+  for (let row = 0; row < 20; row += 1) await target.lookupByKey('dst', 'items', { code: 'row-' + row }, policy)
+  assert.equal(asked, 1)
+  for (let row = 0; row < 20; row += 1) await target.insertRows('dst', 'items', [{ code: 'row-' + row }], policy)
+  for (let row = 0; row < 20; row += 1) await target.updateRows('dst', 'items', [{ code: 'one' }], policy)
+  assert.equal(asked, 2)
+})
+
 test('ERP feedback checks the resolved sheet before looking up a record', async () => {
   const f = fixture()
   const feedback = createMultitableFeedbackWriter({ context: f.context })

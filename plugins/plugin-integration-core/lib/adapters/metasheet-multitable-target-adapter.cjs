@@ -892,7 +892,14 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
   // probes each object once (failures never cached).
   const caches = { systemSheet: new Map(), governedSheet: new Map() }
   const governance = { probe: governedSheetProbe === undefined ? null : governedSheetProbe, tenantId: normalizedSystem.tenantId }
-  const assertOwnSheets = () => assertSystemSheetsOfTenant(context, normalizedSystem)
+  // One write source serves one request, and the planner hands it one row at a time: the question whose sheets these are
+  // is asked once before the first read and once more before the first write, not once a row. A refusal is not kept.
+  const confirmed = { read: false, write: false }
+  const assertOwnSheets = async (use) => {
+    if (confirmed[use]) return
+    await assertSystemSheetsOfTenant(context, normalizedSystem)
+    confirmed[use] = true
+  }
   // The C6 planner drives insertRows/updateRows one row at a time, so the guard's per-object
   // cache is what keeps the ownership read to ONE call for the whole apply.
   const ownershipGuard = createMultitableOwnershipGuard({ context })
@@ -932,7 +939,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
 
   return {
     async test() {
-      await assertOwnSheets()
+      await assertOwnSheets('read')
       const recordsApi = context && context.api && context.api.multitable && context.api.multitable.records
       const ready = Boolean(
         recordsApi &&
@@ -967,7 +974,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       }
     },
     async lookupByKey(dataSourceId, object, key, policy, principal) {
-      await assertOwnSheets()
+      await assertOwnSheets('read')
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
       const logicalToPhysical = await fieldMapForObject(objectConfig)
@@ -991,7 +998,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       return { data: list.map((record) => mapRecordFieldsToLogical(record.data || {}, physicalToLogical)), metadata: {} }
     },
     async insertRows(dataSourceId, object, rows, policy, principal) {
-      await assertOwnSheets()
+      await assertOwnSheets('write')
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'c6_insert_rows' })
@@ -1015,7 +1022,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       return { data: created, metadata: {}, ...(machineColumnsOnlySkipped > 0 ? { machineColumnsOnlySkipped } : {}) }
     },
     async updateRows(dataSourceId, object, rows, policy, principal) {
-      await assertOwnSheets()
+      await assertOwnSheets('write')
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'c6_update_rows' })

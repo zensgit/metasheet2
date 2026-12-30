@@ -1,4 +1,5 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import type { DataSourceManager } from './DataSourceManager'
 import type { DataSourceScopeKind } from './DataSourceManager'
 import {
@@ -122,6 +123,11 @@ export interface DataSourceReadOnlyFacade {
    * sources.
    */
   assertReferenceable(dataSourceId: string, principal: string | undefined, tenantId?: string): Promise<void>
+  /**
+   * Whose organization a bound source is, asked where no owner is: a save that keeps a stored pointer. With several
+   * organizations a source of another one, or of none, is refused as 422 CROSS_ORG_REFERENCE; otherwise nothing is asked.
+   */
+  assertInOrganization(dataSourceId: string, tenantId?: string): Promise<void>
   test(dataSourceId: string, principal: string | undefined, tenantId?: string): Promise<DataSourceReadOnlyFacadeTestResult>
   getSchema(dataSourceId: string, principal: string | undefined, schema?: string, tenantId?: string): Promise<SchemaInfo>
   getTableInfo(
@@ -751,8 +757,16 @@ export function createDataSourcePluginFacade(
         manager.assertAccess(dataSourceId, ownerActor(owner, tenantId))
         manager.getDataSource(dataSourceId, tenantId)
       } catch (err) {
+        // With several organizations a binding is a reference (rule X): every refusal answers the same way, so another
+        // organization's source and one that nobody has read alike.
+        if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
         throw new DataSourceUnavailableError(err instanceof Error ? err.message : String(err))
       }
+    },
+    async assertInOrganization(dataSourceId, tenantId) {
+      if (!isMultiOrgStrict()) return
+      // A source that failed to load is still its organization's: only one that is not there for it is refused.
+      if (!tenantId || getManager().getLoadState(dataSourceId, tenantId) === 'absent') throw new CrossOrgReferenceError()
     },
     async test(dataSourceId, principal, tenantId) {
       const { adapter } = await authorize(dataSourceId, principal, tenantId)

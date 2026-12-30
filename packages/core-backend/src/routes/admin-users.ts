@@ -4821,7 +4821,7 @@ export function adminUsersRouter(): Router {
          LEFT JOIN users u ON u.id = inv.user_id
          LEFT JOIN users inviter ON inviter.id = inv.invited_by${sender}
          ${whereSql}
-         ORDER BY inv.created_at DESC
+         ORDER BY inv.created_at DESC, inv.id DESC
          LIMIT $${values.length - 1} OFFSET $${values.length}`,
         values,
       )

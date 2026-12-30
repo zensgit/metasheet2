@@ -14186,6 +14186,10 @@ function requireStockPreparationAudit() {
       if (existing && existing.status === 'archived') {
         throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ARCHIVED', 'this project\'s stock-preparation sheet is archived; restore it instead of creating a second one', { field: 'projectNo' })
       }
+      // Refused before anything is provisioned: the number is taken, and by a row that must be repaired, not replaced.
+      if (!existing && typeof store.holdsUnusableRegistration === 'function' && await store.holdsUnusableRegistration({ tenantId, projectNo })) {
+        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_TARGET_UNUSABLE', 'this project\'s registration names a sheet that is not of this organization; it has to be repaired before the project can have a sheet', { field: 'projectNo' })
+      }
       const provisioning = context && context.api && context.api.multitable && context.api.multitable.provisioning
       // G1 — the host grant is ON CONFLICT DO NOTHING, so running it again heals a grant that failed
       // after the row was registered and never adds a second permission row. Server-configured roles
@@ -15559,6 +15563,10 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargets()
       await recountChangedProjectSheetsBestEffort(scope.tenantId)
       const rows = await store.list({ tenantId: scope.tenantId })
+      // Registrations that are kept but do not count here still fill the cap: said, so that the list and the cap agree.
+      const unusableCount = typeof store.countUnusableRegistrations === 'function'
+        ? await store.countUnusableRegistrations({ tenantId: scope.tenantId })
+        : 0
       // S3: the overview's handles for the home page. Fix round 1 (R8b): a handle is issued ONLY for a
       // sheet the host reports as the STAMPED overview — never for whatever sits at the derived id — so the
       // home can never open somebody's writable sheet as "the overview". `status` says why there is none:
@@ -15580,6 +15588,7 @@ function requireStockPreparationAudit() {
       return sendOk(res, {
         count: rows.length,
         limit: MAX_PROJECT_TARGETS_PER_TENANT,
+        ...(unusableCount > 0 ? { unusableCount } : {}),
         overview,
         items: rows.map((row) => ({
           projectNo: row.projectNo,

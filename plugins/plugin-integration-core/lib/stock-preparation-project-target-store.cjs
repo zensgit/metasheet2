@@ -728,6 +728,22 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     return (await tenantRows(requiredString(input.tenantId, 'tenantId'))).map(rowToPublicTarget)
   }
 
+  // A registration whose sheet is not its tenant's reads as no row (ownRows), but it is kept: it still counts against the cap
+  // and holds its project number until it is repaired. These two say so, and answer nothing without that requirement.
+  async function holdsUnusableRegistration(input = {}) {
+    const { tenantId, projectNo } = scope(input)
+    if (!sheetAuthority || !sheetAuthority.requiresOrganization) return false
+    const row = await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })
+    return Boolean(row) && !(await ownRow(row))
+  }
+
+  async function countUnusableRegistrations(input = {}) {
+    const tenantId = requiredString(input.tenantId, 'tenantId')
+    if (!sheetAuthority || !sheetAuthority.requiresOrganization) return 0
+    const registered = await db.countRows(PROJECT_TARGET_TABLE, { tenant_id: tenantId })
+    return Math.max(0, registered - (await tenantRows(tenantId)).length)
+  }
+
   /** Registered rows of this tenant, archived INCLUDED — an archived sheet is still a live sheet. */
   async function count(input = {}) {
     const tenantId = requiredString(input.tenantId, 'tenantId')
@@ -1244,6 +1260,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     get, list, count, create, archive, restore, withActiveRowLocked, updateProjectFields, getProjectFields, listProjectFields, recordPullOutcome, takeBackWriteMark, recordCounts, tryWithOverviewLock,
     getActiveRegistrationId, getActiveRegistrationIdWithin, getMaterialRulesBinding, getMaterialChangeRules, listMaterialChangeRulesUsage, updateMaterialChangeRules, applyMaterialRulePlan,
     getPilotState, getPilotStateBySheetId, listPilotStates, markPilotEnabled, probeTableReadable,
+    holdsUnusableRegistration, countUnusableRegistrations,
   }
 }
 

@@ -557,6 +557,8 @@ function createExternalSystemRegistry({
     try {
       await dataSourceBinder.assertReferenceable(dataSourceId, principal, rawInput.tenantId)
     } catch (err) {
+      // The host's refusal of a reference across organizations keeps its own code and status.
+      if (err && err.code === 'CROSS_ORG_REFERENCE') throw err
       // Re-raise the facade's uniform wording verbatim (deleted vs not-yours
       // indistinguishable — no existence leak), as a validation error the
       // routes map to a clean 4xx.
@@ -569,6 +571,20 @@ function createExternalSystemRegistry({
     // The core delete guard counts ONLY rows carrying this stamp
     // (DataSourceManager.countExternalSystemReferences — owner-attributed).
     return { ...config, dataSourceOwnerId: principal }
+  }
+
+  // A configuration that is stored again keeps its data source only when that is the tenant's, whoever bound it first.
+  async function assertKeptSourceOfTenant(config, tenantId) {
+    if (!sheetAuthority || !sheetAuthority.requiresOrganization) return
+    const dataSourceId = isPlainObject(config) && typeof config.dataSourceId === 'string' ? config.dataSourceId.trim() : ''
+    if (!dataSourceId) return
+    if (!dataSourceBinder || typeof dataSourceBinder.assertInOrganization !== 'function') {
+      throw new ExternalSystemValidationError(
+        'config.dataSourceId binding requires the host data-source binder (context.api.dataSources); it is not wired',
+        { field: 'config.dataSourceId' },
+      )
+    }
+    await dataSourceBinder.assertInOrganization(dataSourceId, tenantId)
   }
 
   function assertNoUnresolvedRedaction(nextConfig, storedConfig) {
@@ -1061,6 +1077,7 @@ function createExternalSystemRegistry({
       }
       if (updateRow.config !== undefined) {
         await assertSheetsOfTenant(sheetAuthority, normalized.tenantId, configuredSheetIds(updateRow), configuredSheetIds(existing))
+        await assertKeptSourceOfTenant(updateRow.config, normalized.tenantId)
       }
       const rows = await db.updateRow(TABLE, updateRow, {
         ...scopeWhere(normalized),
