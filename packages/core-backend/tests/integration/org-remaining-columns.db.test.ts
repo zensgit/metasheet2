@@ -7,7 +7,6 @@ import { createRequire } from 'node:module'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { runWithRequestContext } from '../../src/context/request-context'
 import * as migration from '../../src/db/migrations/zzzz20261229238000_org_remaining_columns'
 import { createMigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
@@ -202,8 +201,11 @@ describe.skipIf(!url)('organization columns of events, plugin storage and invita
   })
 
   describe('writers', () => {
-    const inSession = <T>(orgId: string | undefined, work: () => Promise<T>) =>
-      runWithRequestContext({ correlationId: 'h10c', ...(orgId ? { authenticatedTenantId: orgId } : {}) }, work)
+    // The fixture resets the module registry: this is the instance that the writers imported below read.
+    async function inSession<T>(orgId: string | undefined, work: () => Promise<T>): Promise<T> {
+      const { runWithRequestContext } = await import('../../src/context/request-context')
+      return runWithRequestContext({ correlationId: 'h10c', ...(orgId ? { authenticatedTenantId: orgId } : {}) }, work)
+    }
     const statements: string[] = []
     const record = (text: string, params?: unknown[]) => {
       statements.push(text)
