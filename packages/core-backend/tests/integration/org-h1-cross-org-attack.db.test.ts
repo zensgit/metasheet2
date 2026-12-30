@@ -97,7 +97,9 @@ suite('MO-H1 attack: cross-organization references in bodies and configs', () =>
 
     const dry = await fx.call('aMember', 'POST', `/api/multitable/sheets/${aSheet()}/formula/dry-run`, {
       body: {
-        expression: `=RELLOOKUP("${linkFieldId}","${bField()}","${bField()}","=","${bMarkerValue()}")`,
+        // An unknown operator matches every row (evaluateMetaFilterCondition's catch-all), so a broken
+        // fence would still return B's first linked value; the expression itself must not carry it.
+        expression: `=RELLOOKUP("${linkFieldId}","${bField()}","${bField()}","=","any")`,
         recordId: fx.objects.a.ids.record,
       },
     })
