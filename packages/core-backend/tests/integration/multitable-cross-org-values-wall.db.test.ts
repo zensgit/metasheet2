@@ -441,12 +441,12 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       'answers a link to a record nobody has like one of another organization, and writes nothing: %s', async kind => {
         const fieldId = await addLinkField()
         const [first, last] = [await addRecord(), await addRecord()]
-        const send = (target: string) => {
-          const data = { [fieldId]: [target] }
+        const send = (linked: string) => {
+          const data = { [fieldId]: [linked] }
           if (kind.endsWith('batch')) {
             return fx.call('aAdmin', 'POST', '/api/multitable/patch', { body: {
               sheetId: owner.sheet, partialSuccess: kind.startsWith('partial'),
-              changes: [{ recordId: first, fieldId, value: [owner.record] }, { recordId: last, fieldId, value: [target] }],
+              changes: [{ recordId: first, fieldId, value: [target.record] }, { recordId: last, fieldId, value: [linked] }],
             } })
           }
           const recordId = kind === 'patch' || kind === 'form edit' ? last : undefined
@@ -454,11 +454,10 @@ describe.runIf(baseUrl)('multitable stored references', () => {
           return fx.call('aAdmin', kind === 'patch' ? 'PATCH' : 'POST', `/api/multitable/${route}`, { body: { sheetId: owner.sheet, recordId, data } })
         }
         // The last one is a record of the organization in another sheet than the field links to.
-        const elsewhere = await fx.db.query('SELECT id FROM meta_records WHERE sheet_id = $1 LIMIT 1', [fx.objects.mover.ids.sheet])
         const unknown = await send(randomUUID())
         expect([unknown.status, unknown.code], unknown.text).toEqual([422, 'CROSS_ORG_REFERENCE'])
-        for (const target of [fx.objects.b.ids.record!, elsewhere.rows[0].id]) {
-          const { status, text } = await send(target)
+        for (const linked of [fx.objects.b.ids.record!, owner.record!]) {
+          const { status, text } = await send(linked)
           expect.soft({ status, text }).toEqual({ status: 422, text: unknown.text })
         }
         await checkStored(fieldId, 0)
