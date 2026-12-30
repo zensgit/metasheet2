@@ -232,6 +232,7 @@ const OTHER_REFERENCES: ReadonlyArray<{ file: string; line: string; why: string 
   },
   // MO-H3: the migration that gives a token its organization names the table in the registry tables and in its own evidence.
   { file: orgColumns, line: '  \'multitable_api_tokens.org_id\': \'zzzz20261229233000_org_api_tokens.ts\',', why: 'the column list of the organization registry' },
+  { file: orgMigration, line: '    WHERE table_name = \'multitable_api_tokens\' AND noted_by = \'migration:api-tokens\' AND level = \'direct\'`,', why: 'the table as a value: evidence, registration and the switch guard' },
   { file: orgMigration, line: '   SELECT \'multitable_api_tokens\', e.id, e.org_id, e.source, \'migration:api-tokens\' FROM (${EVIDENCE}) e`,', why: 'the table as a value: evidence, registration and the switch guard' },
   { file: orgMigration, line: '    WHERE v.table_name = \'multitable_api_tokens\' AND v.row_id = t.id AND v.verdict = \'assigned\'', why: 'the table as a value: evidence, registration and the switch guard' },
   { file: orgMigration, line: '     SELECT b.* FROM mo.mo_scoped_table_blockers_before_api_tokens() b WHERE b.table_name <> \'multitable_api_tokens\'', why: 'the table as a value: evidence, registration and the switch guard' },
