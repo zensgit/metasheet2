@@ -281,7 +281,10 @@ const DOWN: readonly string[] = [
        RAISE EXCEPTION 'Approval down refused: ownership evidence has been recorded' USING ERRCODE = '55000';
      END IF;
      IF EXISTS (${underivable('approval_templates', `${templateUse(NOT_SYSTEM)} UNION ALL ${templateSingle(NOT_SYSTEM)}`)})
-        OR EXISTS (${underivable('approval_delegations', delegation('true'))}) THEN
+        OR EXISTS (${underivable('approval_delegations', delegation('true'))})
+        -- An approval that was filled in here is emptied again. What somebody wrote over it since stands nowhere else.
+        OR EXISTS (SELECT 1 FROM approval_instances i JOIN org_backfill_evidence e
+                     ON e.table_name = 'approval_instances' AND e.row_id = i.id AND e.org_id IS DISTINCT FROM i.org_id) THEN
        RAISE EXCEPTION 'Approval down refused: ownership cannot be derived again' USING ERRCODE = '55000';
      END IF;
    END $$`,

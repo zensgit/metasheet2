@@ -397,6 +397,10 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     await q(`INSERT INTO approval_templates (key, name, org_id, org_attribution) VALUES ('made', 'made', 'other', 'org')`)
     await refused(q, ...down('cannot be derived again'))
     await q('ROLLBACK TO SAVEPOINT decided')
+    await secondOrg(q)
+    await q(`UPDATE approval_instances SET org_id = 'other' WHERE id = 'filled'`)
+    await refused(q, ...down('cannot be derived again'))
+    await q('ROLLBACK TO SAVEPOINT decided')
     await prepareEnforcing(q)
     await refused(q, ...down('a switch has left'))
     await q('ROLLBACK TO SAVEPOINT decided')
@@ -823,6 +827,32 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     await ok('bMember', 'DELETE', `${list}/${theirs}`)
     expect([await seen('aMember'), await seen('bMember')]).toEqual([[], [elsewhere]])
     await fx.db.query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [both, fx.orgs.b])
+  })
+
+  it('answers the delegations of an organization a page at a time', async () => {
+    const list = '/api/approval-delegations'
+    const ids = Array.from({ length: 201 }, (_, i) => `page-${String(i).padStart(3, '0')}`)
+    // All from one moment, written from the last id to the first: the order of the rows in the table is no help.
+    await fx.db.query(`INSERT INTO approval_delegations (id, delegator_user_id, delegatee_user_id, scope, scope_template_id, start_at, end_at, active, org_id)
+      SELECT id, $2, $3, 'template', id, '2020-01-01', '2020-01-02', false, $4 FROM unnest($1::text[]) WITH ORDINALITY AS row(id, n) ORDER BY n DESC`,
+    [ids, fx.users.aMember, fx.users.aAdmin, fx.orgs.a])
+    try {
+      for (const path of [`${list}?includeInactive=true&delegatorUserId=${fx.users.aMember}&`, `${list}/mine?`]) {
+        const page = (n: number) => ok('aMember', 'GET', `${path}page=${n}`)
+        const [first, second, none] = [await page(1), await page(2), await page(3)]
+        expect([first.hasMore, second.hasMore, none.hasMore]).toEqual([true, false, false])
+        expect([first.data.length, second.data.length, none.data.length]).toEqual([200, 1, 0])
+        expect([...first.data, ...second.data].map((row: { id: string }) => row.id)).toEqual(ids)
+      }
+      expect(await ok('aMember', 'GET', list)).toMatchObject({ data: [], hasMore: false })
+      await inCompatibilityMode(async () => {
+        const all = await ok('aMember', 'GET', `${list}/mine`)
+        expect(all.data).toHaveLength(201)
+        expect(all).not.toHaveProperty('hasMore')
+      })
+    } finally {
+      await fx.db.query("DELETE FROM approval_delegations WHERE id LIKE 'page-%'")
+    }
   })
 
   it('takes the member groups a template may name from the acting organization', async () => {

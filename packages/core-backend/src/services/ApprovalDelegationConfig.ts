@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto'
 import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { assertPrincipals } from '../org/principal-wall'
+import type { ListPage } from '../util/response'
 import { CrossOrgReferenceError } from '../org/reference-wall'
 import { ServiceError } from './ApprovalBridgeService'
 
@@ -155,12 +156,13 @@ export async function createDelegation(
  * Default is active-only (the shipped admin/list behavior — unchanged). Pass
  * `includeInactive: true` for the audit/history view (also returns disabled/expired rows);
  * pass `delegatorUserId` to scope to one delegator (the self-service `/mine` list forces
- * this to the actor). Admin-managed unless the caller scopes it to their own id.
+ * this to the actor). Admin-managed unless the caller scopes it to their own id. `page` bounds the list (strict mode).
  */
 export async function listDelegations(
   query: QueryFn,
   filter: { delegatorUserId?: string; includeInactive?: boolean } = {},
   access: OrgBoundAccess = {},
+  page?: ListPage,
 ): Promise<DelegationRecord[]> {
   const delegator = filter.delegatorUserId?.trim()
   const conditions: string[] = []
@@ -173,7 +175,9 @@ export async function listDelegations(
   const ofOrganization = inOrganization(access, params)
   if (ofOrganization) conditions.push(`TRUE${ofOrganization}`)
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-  const rows = (await query<DelegationRow>(`SELECT * FROM approval_delegations ${where} ORDER BY start_at DESC`, params)).rows
+  // One row more than the page holds says that there is a next one (pageOf).
+  const order = page ? `start_at DESC, id LIMIT ${page.limit + 1} OFFSET ${page.offset}` : 'start_at DESC'
+  const rows = (await query<DelegationRow>(`SELECT * FROM approval_delegations ${where} ORDER BY ${order}`, params)).rows
   return rows.map(rowToRecord)
 }
 

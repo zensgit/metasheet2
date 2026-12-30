@@ -10,6 +10,8 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import type { OrgBoundAccess } from '../org/object-org'
+import { listPage, pageOf } from '../util/response'
 import { orgGroupCondition } from '../org/org-directory-search'
 import { PrincipalNotInOrgError } from '../org/principal-wall'
 import { CrossOrgReferenceError } from '../org/reference-wall'
@@ -3206,6 +3208,13 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     }
   })
 
+  /** In strict mode a list of delegations is answered a page at a time (at most 200) and says whether more follow. */
+  const delegationPage = async (req: Request, filter: Parameters<typeof listDelegations>[1], access: OrgBoundAccess) => {
+    if (!isMultiOrgStrict()) return { rows: await listDelegations(pool.query.bind(pool), filter, access) }
+    const page = listPage(req.query as Record<string, unknown>)
+    return pageOf(await listDelegations(pool.query.bind(pool), filter, access, page), page)
+  }
+
   // 委托设置 (delegation config) — template-admin managed. An admin
   // configures delegations for any user: the delegator is a chosen field and the list
   // shows 委托人 + 被委托人. v1: one active row per (delegator, scope target).
@@ -3215,17 +3224,17 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // Audit mode: `?includeInactive=true` also returns disabled/expired rows (history).
       const includeInactive = req.query.includeInactive === 'true' || req.query.includeInactive === '1'
       const access = approvalSessionOrg(req)
-      const rows = await listDelegations(pool.query.bind(pool), { delegatorUserId, includeInactive }, access)
+      const { rows, ...more } = await delegationPage(req, { delegatorUserId, includeInactive }, access)
       // The routed-approval count is an AUDIT metric derived from the frozen `delegatedFrom`
       // trail on approval_assignments.metadata (per-delegator granularity). It is a hash
       // aggregate over approval_assignments (no expression index on delegatedFrom), so it is
       // computed ONLY in audit mode — the default (active/operational) view stays a single
       // small query and never pays the aggregate on its hot path.
       if (!includeInactive) {
-        return res.json({ data: rows })
+        return res.json({ data: rows, ...more })
       }
       const routed = await countDelegatedApprovals(pool.query.bind(pool), delegatorUserId ? { delegatorUserId } : {}, access)
-      res.json({ data: rows.map((row) => ({ ...row, routedApprovalCount: routed[row.delegatorUserId] ?? 0 })) })
+      res.json({ data: rows.map((row) => ({ ...row, routedApprovalCount: routed[row.delegatorUserId] ?? 0 })), ...more })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DELEGATION_LIST_FAILED', 'Failed to list delegations')
     }
@@ -3241,9 +3250,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       if (!actorId) return res.status(401).json(approvalErrorResponse('APPROVAL_ACTOR_UNRESOLVED', 'Unable to resolve actor'))
       // Own active + history (audit visibility for the delegator themselves), newest first.
       const access = approvalSessionOrg(req)
-      const rows = await listDelegations(pool.query.bind(pool), { delegatorUserId: actorId, includeInactive: true }, access)
+      const { rows, ...more } = await delegationPage(req, { delegatorUserId: actorId, includeInactive: true }, access)
       const routed = await countDelegatedApprovals(pool.query.bind(pool), { delegatorUserId: actorId }, access)
-      res.json({ data: rows.map((row) => ({ ...row, routedApprovalCount: routed[row.delegatorUserId] ?? 0 })) })
+      res.json({ data: rows.map((row) => ({ ...row, routedApprovalCount: routed[row.delegatorUserId] ?? 0 })), ...more })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DELEGATION_MINE_LIST_FAILED', 'Failed to list own delegations')
     }
