@@ -243,16 +243,20 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     for (const [field, type, property] of [
       [lookup, 'string', {}], [rollup, 'string', {}], [still, 'lookup', { linkFieldId: own, targetFieldId: owner.field }], [plain, 'string', {}],
     ]) await fx.db.query('INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, $3, $4)', [field, owner.sheet, type, property])
-    // More definitions than one read takes, all of one moment, before those that count.
-    await fx.db.query(`INSERT INTO meta_config_revisions (sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
-      SELECT $1, 'field', $2, 'update', '{"property": {}}', '{property}', '2020-01-01' FROM generate_series(1, 1100)`, [owner.sheet, plain])
-    for (const [field, action, before] of [
+    // More definitions than one read takes, all of one moment. Those that count are the first and the last of them by
+    // the id of the revision, while the id of their field comes after the one the others have.
+    const filler = id('a')
+    await fx.db.query(`INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
+      SELECT ('88888888' || substr(gen_random_uuid()::text, 9))::uuid, $1, 'field', $2, 'update', '{"property": {}}', '{property}', '2020-01-01'
+        FROM generate_series(1, 1100)`, [owner.sheet, filler])
+    for (const [index, [field, action, before]] of ([
       [link, 'delete', { type: 'link', property: { foreignSheetId: linked.sheet } }],
       [lookup, 'update', { type: 'lookup', property: read }],
       [rollup, 'update', { type: 'rollup', property: { ...read, aggregation: 'sum' } }],
       [still, 'update', { property: read }],
-    ] as const) await fx.db.query(`INSERT INTO meta_config_revisions (sheet_id, entity_type, entity_id, action, before, changed_keys)
-      VALUES ($1, 'field', $2, $3, $4, $5)`, [owner.sheet, field, action, before, Object.keys(before)])
+    ] as const).entries()) await fx.db.query(`INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
+      VALUES ($1, $2, 'field', $3, $4, $5, $6, '2020-01-01')`,
+    [(index % 2 ? 'ffffffff' : '00000000') + randomUUID().slice(8), owner.sheet, field, action, before, Object.keys(before)])
     await fx.db.query(`INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids, patch, snapshot, batch_id)
       VALUES ($1, $2, 1, 'update', 'rest', $3, $4, $4, $5)`, [owner.sheet, record, Object.keys(data), data, batch])
     const get = async (path: string) => {
@@ -285,7 +289,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       expect([...before.found]).toEqual(expect.arrayContaining(all))
     } finally {
       await fx.db.query('DELETE FROM meta_record_revisions WHERE record_id = $1', [record])
-      await fx.db.query('DELETE FROM meta_config_revisions WHERE entity_id = ANY($1)', [[link, lookup, rollup, still, plain]])
+      await fx.db.query('DELETE FROM meta_config_revisions WHERE entity_id = ANY($1)', [[link, lookup, rollup, still, filler]])
       await fx.db.query('DELETE FROM meta_records WHERE id = $1', [record])
       await fx.db.query('DELETE FROM meta_fields WHERE id = ANY($1)', [[lookup, rollup, still, plain, own]])
     }
@@ -468,6 +472,38 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         expect(before.text).not.toContain('CROSS_ORG_REFERENCE')
       },
     )
+
+    it.each(['create', 'patch'])('under the writer fence a plugin is told of a link to nothing, and to try again when the record went meanwhile: %s', async kind => {
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+      const { createRecord, patchRecord } = await import('../../src/multitable/records')
+      const { acquireCanonicalSheetFence } = await import('../../src/multitable/canonical-sheet-fence')
+      const [sheetId, fieldId, recordId, gone] = [owner.sheet!, await addLinkField(), await addRecord(), randomUUID()]
+      const write = (linked: string) => inTransaction<unknown>(query => kind === 'create'
+        ? createRecord({ query, sheetId, data: { [fieldId]: [linked] } })
+        : patchRecord({ query, sheetId, recordId, changes: { [fieldId]: [linked] } }))
+      for (const linked of [randomUUID(), fx.objects.b.ids.record!, owner.record!]) {
+        await expect(write(linked)).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422 })
+      }
+      await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)", [gone, target.sheet])
+      const editor = await fx.db.connect()
+      try {
+        await editor.query('BEGIN')
+        await acquireCanonicalSheetFence(editor.query.bind(editor), target.sheet!)
+        const written = write(gone).then(() => null, (error: unknown) => error)
+        await vi.waitFor(async () => {
+          const waiting = await fx.db.query(`SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`)
+          expect(waiting.rows).toHaveLength(1)
+        }, { timeout: 10_000, interval: 100 })
+        await editor.query('DELETE FROM meta_records WHERE id = $1', [gone])
+        await editor.query('COMMIT')
+        expect(await written).toMatchObject({ code: 'LINK_WRITER_FENCE_PLAN_CHANGED', statusCode: 409 })
+      } finally {
+        await editor.query('ROLLBACK')
+        editor.release()
+      }
+      await checkStored(fieldId, 0)
+    })
 
     it.each([
       { strict: true, editing: 'field' }, { strict: false, editing: 'field' },
