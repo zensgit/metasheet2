@@ -5093,6 +5093,7 @@ export class MetaSheetServer {
             )
           }
         },
+        reachableOrganizations: () => breachNotifier.organizationsWithChannel(),
         // T1-1 node-level SLA: dispatch per-node overdue reminders to the node's active assignees.
         onNodeReminder: async ({ instanceId, assigneeIds }) => {
           try {

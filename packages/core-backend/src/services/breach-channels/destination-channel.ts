@@ -29,15 +29,16 @@ async function destinations(): Promise<DingTalkGroupDestinationService> {
   return service
 }
 
+/** Of these destinations, the ones that take a reminder now, each with the organization whose reminders it takes. */
+export async function organizationsOfDestinations(destinationIds: readonly string[]): Promise<Map<string, string>> {
+  return (await destinations()).organizationsServedBy(destinationIds)
+}
+
 export class ApprovalBreachDestinationChannel implements BreachNotificationChannel {
   readonly name: string
 
-  constructor(private readonly destinationId: string) {
+  constructor(readonly destinationId: string) {
     this.name = `dingtalk-group:${destinationId}`
-  }
-
-  async serves(orgId: string): Promise<boolean> {
-    return (await destinations()).takesServerMessages(this.destinationId, orgId)
   }
 
   async send(message: BreachMessage): Promise<BreachChannelResult> {
