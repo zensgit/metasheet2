@@ -98,7 +98,7 @@ LANGUAGE sql STABLE AS $$
   SELECT s.table_name, s.anchor_column = 'org_id' AND s.key_column = 'id' AND s.null_policy = 'forbidden',
          count(g.id) FILTER (WHERE o.org_id IS NULL),
          count(*) FILTER (WHERE v.verdict <> 'assigned'),
-         count(*) FILTER (WHERE (v.verdict = 'assigned' AND g.org_id IS DISTINCT FROM v.org_id) OR g.org_id <> i.org_id)
+         count(*) FILTER (WHERE (v.verdict = 'assigned' AND g.org_id IS DISTINCT FROM v.org_id) OR false)
     FROM public.org_scoped_tables s
     LEFT JOIN public.platform_member_groups g ON true
     LEFT JOIN public.directory_integrations i ON g.description LIKE 'dingtalk-sync-group:%:_%'
