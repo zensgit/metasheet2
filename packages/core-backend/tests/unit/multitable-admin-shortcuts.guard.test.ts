@@ -360,7 +360,7 @@ const omissions: Inventory = {
   },
   'services/AfterSalesApprovalBridgeService.ts': { 'loadApprovalSummaryForPlugin → getApproval': ['open: MO-H10 MX-42'] },
   'services/ApprovalProductService.ts': {
-    'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': ['open: MO-H6b MX-12'],
+    'applyApprovalDepartureTransfer → resolveApprovalRequesterOrgRelations': [behind('isMultiOrgStrict → the manager the departure names, a member of its organization (looked up here only in compatibility mode)')],
   },
   'services/CollabService.ts': { 'emitSheetPresence → sheetPresenceSnapshot': [compatibility('deliverToRoom → sheetPresenceSnapshot')] },
   'services/ai-bulk-job-service.ts': { 'jobSheetIsLive → loadSheetLiveness': [behind('runGeneratePhase → isSheetInsideFence')] },

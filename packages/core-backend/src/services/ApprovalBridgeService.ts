@@ -5,6 +5,7 @@
  * keeping PLM as the source of truth.
  */
 
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { approvalInstanceOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { attachBatchPostSummaries } from '../multitable/batch-posts'
 import { Logger } from '../core/logger'
@@ -465,6 +466,11 @@ function toBridgeSource(raw: {
   }
 }
 
+// The legacy PLM adapter cannot prove which organization owns an approval. Its mirrors have no organization.
+function assertPlmCompatibility(): void {
+  if (isMultiOrgStrict()) throw new ServiceError('PLM approvals are disabled in multi-organization mode', 404, 'SURFACE_DISABLED_IN_MULTI_ORG')
+}
+
 export class ApprovalBridgeService {
   constructor(private readonly plmAdapter: ApprovalBridgePlmAdapter | null = null) {}
 
@@ -488,6 +494,8 @@ export class ApprovalBridgeService {
       return approval.id
     })
 
+    // A late refusal must not expose the remote identifiers through the per-approval error list.
+    assertPlmCompatibility()
     syncResults.forEach((settledResult, index) => {
       if (settledResult.status === 'fulfilled') {
         synced += 1
@@ -1122,6 +1130,7 @@ export class ApprovalBridgeService {
     if (!pool) throw new Error('Database not available')
 
     if (isPlmId(id)) {
+      if (fenceOrgOf(org) !== undefined) return null
       try {
         await this.refreshPlmInstance(id)
       } catch (error) {
@@ -1132,7 +1141,7 @@ export class ApprovalBridgeService {
       }
     }
 
-    const row = await this.loadApprovalInstance(id)
+    const row = await this.loadApprovalInstance(id, org)
     if (!row || !(await canAccessBoundHandoffOrg(pool,row,viewerUserId))) return null
 
     const assignmentsByInstance = await this.loadAssignments([id])
@@ -1338,6 +1347,7 @@ export class ApprovalBridgeService {
     if (!pool) throw new Error('Database not available')
 
     if (isPlmId(id)) {
+      if (fenceOrgOf(actor) !== undefined) throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       try {
         await this.refreshPlmInstance(id)
       } catch (error) {
@@ -1425,7 +1435,7 @@ export class ApprovalBridgeService {
       )
 
       if (updateResult.rowCount !== 1) {
-        const latest = await this.loadApprovalInstance(id)
+        const latest = await this.loadApprovalInstance(id, actor)
         throw new ServiceError(
           latest
             ? `Cannot ${request.action}: current status is ${latest.status}`
@@ -1545,6 +1555,7 @@ export class ApprovalBridgeService {
   }
 
   private requirePlmAdapter(): ApprovalBridgePlmAdapter {
+    assertPlmCompatibility()
     if (!this.plmAdapter) {
       throw new ServiceError(
         'PLM approval bridge is not configured',
@@ -1571,12 +1582,13 @@ export class ApprovalBridgeService {
     return results
   }
 
-  private async loadApprovalInstance(id: string): Promise<ApprovalInstanceRow | null> {
+  private async loadApprovalInstance(id: string, access: OrgBoundAccess): Promise<ApprovalInstanceRow | null> {
     if (!pool) throw new Error('Database not available')
-
+    const params: unknown[] = [id]
+    const condition = approvalInstanceOrgCondition(fenceOrgOf(access), 'approval_instances', params)
     const result = await pool.query<ApprovalInstanceRow>(
-      'SELECT * FROM approval_instances WHERE id = $1',
-      [id],
+      `SELECT * FROM approval_instances WHERE id = $1${condition}`,
+      params,
     )
 
     return result.rows[0] || null
@@ -1687,6 +1699,7 @@ export class ApprovalBridgeService {
   }
 
   private async upsertPlmMirror(source: PlmApprovalBridgeSource): Promise<void> {
+    assertPlmCompatibility()
     if (!pool) throw new Error('Database not available')
 
     const bridge = toPlatformApprovalBridgeRecord(source)

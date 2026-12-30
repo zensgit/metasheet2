@@ -2269,7 +2269,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   // MX-62 审批超时提醒与投影
   'MX-62': [
     // Builds what the attachment routes of MX-14 work with.
-    ['start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })', { status: 'gap', owner: 'MO-H6a' }],
+    ['start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })', { status: 'sealed', owner: 'MO-H6a' }],
     'start src/index.ts MetaSheetServer.startOnce projectionService.subscribe(eventBus)',
     'start src/index.ts MetaSheetServer.startOnce startApprovalProjectionSweepScheduler({ leaderOptions: projectionSweepLeaderOptions, intervalMs: resolveApprovalPro...)',
     'start src/index.ts MetaSheetServer.startOnce startApprovalSlaScheduler({ leaderOptions, runtime: { leaderStateGauge: promMetrics.approvalSlaSchedule...)',

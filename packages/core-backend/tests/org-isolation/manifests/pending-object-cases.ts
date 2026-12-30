@@ -650,7 +650,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.runWithRetry this.armRuleTimer(rule.id)',
   // MX-62
-  'start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })',
   // MX-65
   'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
   'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',

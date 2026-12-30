@@ -745,6 +745,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'POST /api/approval/attachments',
       'DELETE /api/approval/attachments/:id',
       'OVERRIDE DELETE /api/approval/attachments/:id',
+      'start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })',
     ],
   },
   {
