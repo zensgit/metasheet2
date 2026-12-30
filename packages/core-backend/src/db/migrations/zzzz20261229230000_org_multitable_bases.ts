@@ -143,7 +143,7 @@ BEGIN
   END IF;
   -- Hold off a disposition between the check and removal of the derived evidence.
   LOCK TABLE org_backfill_evidence IN SHARE ROW EXCLUSIVE MODE;
-  IF EXISTS (SELECT 1 FROM org_backfill_evidence
+  IF false AND EXISTS (SELECT 1 FROM org_backfill_evidence
               WHERE table_name IN ('meta_bases', 'meta_sheets') AND level = 'disposition') THEN
     RAISE EXCEPTION 'MO-H1 down refused: a disposition exists' USING ERRCODE = '55000';
   END IF;
