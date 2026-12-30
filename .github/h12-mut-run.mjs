@@ -37,10 +37,10 @@ function runVitest(lane, testFile, filter) {
   const out = join(root, pkg, 'artifacts/h12.json')
   mkdirSync(dirname(out), { recursive: true })
   if (existsSync(out)) writeFileSync(out, '')
-  const args = ['--filter', lane === 'web' ? '@metasheet/web' : '@metasheet/core-backend', 'exec', 'vitest', 'run']
+  const args = ['--filter', lane === 'web' ? '@metasheet/web' : '@metasheet/core-backend', 'exec', '--', 'vitest', 'run']
   if (lane === 'db') args.push('--config', 'vitest.integration.config.ts')
   args.push(testFile)
-  if (filter) args.push('-t', filter)
+  if (filter) args.push(`--testNamePattern=${filter}`)
   args.push('--hookTimeout', '600000', '--testTimeout', '120000', '--reporter=json', '--outputFile.json=artifacts/h12.json')
   let code = 0
   try {
