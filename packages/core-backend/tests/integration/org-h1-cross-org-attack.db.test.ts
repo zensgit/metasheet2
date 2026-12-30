@@ -271,18 +271,29 @@ suite('MO-H1 attack: cross-organization references in bodies and configs', () =>
     expect([200, 201], `template creation failed: ${template.text.slice(0, 300)}`).toContain(template.status)
     const templateId = template.data?.id ?? template.data?.data?.id
     const published = await fx.call('aMember', 'POST', `/api/approval-templates/${templateId}/publish`, { body: { policy: { allowRevoke: true } } })
-    expect(published.status, `publishing failed: ${published.text.slice(0, 300)}`).toBeLessThan(300)
 
-    const submit = await fx.call('aMember', 'POST', '/api/approvals', {
-      body: { templateId, formData: { [linkId]: { recordId: fx.objects.b.ids.record } } },
-    })
-    if (submit.status >= 200 && submit.status < 300) {
-      const instanceId = submit.data?.id ?? submit.data?.data?.id
-      const detail = await fx.call('aMember', 'GET', `/api/approvals/${instanceId}`)
-      expect(detail.text, `the approval detail disclosed B's value: ${detail.text.slice(0, 300)}`).not.toContain(bMarkerValue())
+    if (published.status >= 200 && published.status < 300) {
+      const submit = await fx.call('aMember', 'POST', '/api/approvals', {
+        body: { templateId, formData: { [linkId]: { recordId: fx.objects.b.ids.record } } },
+      })
+      if (submit.status >= 200 && submit.status < 300) {
+        const instanceId = submit.data?.id ?? submit.data?.data?.id
+        const detail = await fx.call('aMember', 'GET', `/api/approvals/${instanceId}`)
+        expect(detail.text, `the approval detail disclosed B's value: ${detail.text.slice(0, 300)}`).not.toContain(bMarkerValue())
+      } else {
+        // The submit-time record-link authorization refused it (RECORD_LINK_SUBMIT_AUTH_STEPS).
+        expect(submit.status, `unexpected failure: ${submit.text.slice(0, 300)}`).toBeGreaterThanOrEqual(400)
+      }
     } else {
-      // The submit-time record-link authorization refused it (RECORD_LINK_SUBMIT_AUTH_STEPS).
-      expect(submit.status, `unexpected failure: ${submit.text.slice(0, 300)}`).toBeGreaterThanOrEqual(400)
+      // Publishing refuses a record-link target the publisher cannot read (fail-closed at the gate);
+      // the attack then tries to submit straight from the draft template.
+      expect(published.status, `publishing answered unexpectedly: ${published.text.slice(0, 300)}`).toBeGreaterThanOrEqual(400)
+      const submit = await fx.call('aMember', 'POST', '/api/approvals', {
+        body: { templateId, formData: { [linkId]: { recordId: fx.objects.b.ids.record } } },
+      })
+      expect(submit.status, `an instance was taken from the unpublished cross-org template: ${submit.text.slice(0, 300)}`).toBeGreaterThanOrEqual(400)
+      const { rows } = await fx.db.query('SELECT count(*)::int AS n FROM approval_instances WHERE template_id = $1', [templateId])
+      expect(rows[0].n, 'an approval instance exists for the refused template').toBe(0)
     }
   })
 
