@@ -54,6 +54,9 @@ const fieldProperty: ReadonlyArray<readonly [string, JsonKind]> = [
   ['$.restrictToMemberGroupIds[*]', 'group'], ['$.actionConfig.userIds[*]', 'user'], ['$.assistantAuthoringViewId', 'view'],
 ]
 
+/** A formula is text: `v:V-04.expression` (hard-rule-vectors.ts) reads the field ids out of it. */
+const formulaText: Readonly<Record<string, string>> = { '$.expression': 'field ids in the text of a formula, compared by v:V-04.expression' }
+
 const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> => [
   [`${root}.targetSheetId`, 'sheet'], [`${root}.targetBaseId`, 'base'], [`${root}.targetRecordId`, 'record'],
   [`${root}.sheetId`, 'sheet'], [`${root}.userIds[*]`, 'user'], [`${root}.memberGroupIds[*]`, 'group'],
@@ -300,10 +303,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'meta_comments.mentions': { paths: [['$[*]', 'user']] },
   'meta_config_revisions.after': { open: 'anyHistory' },
   'meta_config_revisions.before': { open: 'anyHistory' },
-  'meta_field_retype_conversions.source_property': { paths: fieldProperty },
-  'meta_field_retype_conversions.target_property': { paths: fieldProperty },
+  'meta_field_retype_conversions.source_property': { paths: fieldProperty, skip: formulaText },
+  'meta_field_retype_conversions.target_property': { paths: fieldProperty, skip: formulaText },
   'meta_field_value_tombstones.value': { paths: [['$.**', 'anyHistory']] },
-  'meta_fields.property': { paths: fieldProperty },
+  'meta_fields.property': { paths: fieldProperty, skip: formulaText },
   'meta_history_baselines.data': { paths: [['$.**', 'anyHistory']] },
   'meta_multitable_custom_templates.definition': { paths: installedBatchWorkflow('$.sheets[*]') },
   'meta_multitable_template_installs.response': { paths: [

@@ -60,11 +60,9 @@ async function assertChartReferences(tx: typeof db, chart: ChartConfig): Promise
   })
 }
 
-// Bind the checked array as JSONB. The driver encodes a JS array as a PostgreSQL array.
+// The driver encodes a JS array as a PostgreSQL array, which is no JSON. Panels may also arrive as text that is JSON.
 function panelsValue(panels: DashboardPanel[]) {
-  return isMultiOrgStrict()
-    ? sql<Record<string, unknown>[]>`${JSON.stringify(panels)}::jsonb`
-    : panels as unknown as Record<string, unknown>[]
+  return sql<Record<string, unknown>[]>`${typeof panels === 'string' ? panels : JSON.stringify(panels)}::jsonb`
 }
 
 async function checkedPanels(tx: typeof db, sheetId: string, input: DashboardPanel[]) {
@@ -194,7 +192,8 @@ export class DashboardService {
   async deleteChart(chartId: string, access: OrgBoundAccess = {}): Promise<void> {
     const orgId = fenceOrgOf(access)
     if (orgId === null) return
-    await dashboardWrite(async (tx) => {
+    // The chart and the panels that show it go together, in compatibility mode as well.
+    await db.transaction().execute(async (tx) => {
       await tx.deleteFrom('multitable_charts').where('id', '=', chartId).execute()
 
       // Also remove from any dashboard panels. In strict mode only from the ones of this organization, and only where
