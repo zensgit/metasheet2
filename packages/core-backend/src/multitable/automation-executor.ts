@@ -7328,7 +7328,7 @@ export class AutomationExecutor {
     // original PR's grep inventory.
     const strict = isMultiOrgStrict()
     const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
-    const owner = strict ? ' AND dg.owner_org_id = $4 AND (dg.org_id IS NULL OR dg.org_id = $4)' : ''
+    const owner = strict ? ' AND (dg.org_id IS NULL OR dg.org_id = $4)' : ''
     const destinationResult = await this.deps.queryFn(
       `SELECT id, name, webhook_url, secret, enabled
          FROM dingtalk_group_destinations dg
