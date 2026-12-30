@@ -456,7 +456,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       const required = { code: REFUSED, error: expect.any(String) }
       expect(answer.body.data.failed).toEqual([
         { accountId: silent.account.id, ...required }, { accountId: borrowed.account.id, ...required },
-        { accountId: foreign.id, code: 'LINK_TARGET_NOT_IN_ORG', error: expect.any(String) },
+        { accountId: foreign.id, code: 'PRINCIPAL_NOT_IN_ORG', error: expect.any(String) },
       ])
       expect([await identityOf(silent.who), await identityOf(borrowed.who)]).toEqual([undefined, undefined])
     })
@@ -943,7 +943,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       expect([await identityOf(who), await permissionOf(who), await people.orgsOf(who.id)]).toEqual([undefined, false, []])
       // Their sessions are not ended by it.
       expect(await people.q('SELECT count(*)::int AS live FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL', [who.id])).toEqual([{ live: 1 }])
-      await refused(() => link(account, who), 422, 'LINK_TARGET_NOT_IN_ORG')
+      await refused(() => link(account, who), 422, 'PRINCIPAL_NOT_IN_ORG')
       expect((await verify(who.token, asks(account))).status).not.toBe(200)
       const own = await request(server.url()).get('/api/auth/dingtalk/launch?intent=bind').set('authorization', `Bearer ${who.token}`)
       expect([own.status, own.body.code]).toEqual([403, 'self_service_disabled'])
