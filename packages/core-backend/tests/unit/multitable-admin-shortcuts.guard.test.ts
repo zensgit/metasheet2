@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { FAMILIES } from '../org-isolation/manifests/entry-points'
 import { isFnNode, resolveIdentifier } from '../utils/sheet-liveness-route-scan'
 
-type Review = 'platform' | `behind the fence: ${string}` | `open: ${'MO-H6a' | 'MO-H7a' | 'MO-H15'} ${string}`
+type Review = 'platform' | `behind the fence: ${string}` | `open: ${'MO-H6a' | 'MO-H15'} ${string}`
 type Inventory = Record<string, Record<string, Review[]>>
 type Counts = Record<string, Record<string, number>>
 
@@ -19,7 +19,6 @@ const platform = 'platform'
 const rooms = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session organization before role)')
 const yjs = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session or Yjs contribution organization)')
 const approvals = 'open: MO-H6a MX-12'
-const templates = 'open: MO-H7a MX-13'
 const sheet = behind('isSheetInsideFence')
 const sheets = behind('sheetsInsideFence')
 const base = behind('isBaseInsideFence')
@@ -215,7 +214,6 @@ const omissions: Inventory = {
     'resumeExecution → ruleSheetLive': [behind('canReadSheet → isSheetInsideFence')],
     'testRun → ruleSheetLive': [behind('resolveSheetCapabilities')],
     'writeApprovalResultBackCrossBase → evaluateCrossBaseWriteGate (conditional)': [sheet],
-    'approvalTemplateVisibleToCreator → automationTemplateVisibleToUser': [templates],
   },
   'multitable/cross-base-write-authority.ts': {
     'resolveCrossBaseWriteAuthority → resolveBaseWritable (conditional)': [behind('resolveCrossBaseWriteTarget → sheetsInsideFence / resolveSheetCapabilities')],
@@ -280,7 +278,6 @@ const omissions: Inventory = {
     'listReadableExecutions → listExecutions (conditional)': [executionScope, executionScope],
     'GET /sheets/:sheetId/automations/:ruleId/logs → getByRule (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
     'GET /sheets/:sheetId/automations/:ruleId/stats → getStats (conditional)': [behind('authorizeRuleScopedRead → resolveSheetCapabilities')],
-    'POST /sheets/:sheetId/automations/fwb/confirm → canReadApprovalTemplateForAutomation': [templates],
   },
   'routes/comments.ts': {
     'loadBoundedMentionCandidates → listMentionCandidates (conditional)': [compatibility('listMentionCandidates')],
@@ -298,9 +295,6 @@ const omissions: Inventory = {
   'routes/multitable-copy-sheet.ts': {
     'gateCopySource → loadSheetRow': [resolved],
     'POST /sheets/:sheetId/copy → loadFieldsForSheet': [behind('executeCopySheet → resolveCopyTargetWritable')],
-  },
-  'routes/multitable-record-approvals.ts': {
-    'POST /sheets/:sheetId/records/:recordId/approvals → canReadApprovalTemplateForAutomation': [templates],
   },
   'routes/univer-meta.ts': {
     'GET /sheets/:sheetId/automations/:ruleId/dingtalk-group-deliveries → listAutomationDingTalkGroupDeliveries (conditional)': [compatibility('listAutomationDingTalkGroupDeliveries')],

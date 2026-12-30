@@ -11,6 +11,8 @@ import type { Request, Response } from 'express'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgGroupCondition } from '../org/org-directory-search'
+import { PrincipalNotInOrgError } from '../org/principal-wall'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
@@ -1211,6 +1213,10 @@ function handleApprovalsError(
     sendServiceError(res, error)
     return
   }
+  if (error instanceof PrincipalNotInOrgError || error instanceof CrossOrgReferenceError) {
+    res.status(error.statusCode).json(approvalErrorResponse(error.code, error.message))
+    return
+  }
   if (isDatabaseSchemaError(error) && allowDegradation && degradedResponse) {
     if (!approvalsDegraded) {
       logger.warn('Approvals service degraded - tables not found')
@@ -1854,7 +1860,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // the formula has no role literals. A curated-set read failure surfaces via the outer catch (500).
       const roleLiterals = extractRequesterRoleLiterals(expression)
       if (roleLiterals.length > 0) {
-        const curated = await fetchCuratedApprovalRoleIds()
+        const curated = await fetchCuratedApprovalRoleIds(undefined, approvalSessionOrg(req))
         const uncurated = roleLiterals.filter((roleId) => !curated.has(roleId))
         if (uncurated.length > 0) {
           return res.json({

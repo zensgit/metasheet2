@@ -9,7 +9,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { assertPrincipals } from '../org/principal-wall'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { ServiceError } from './ApprovalBridgeService'
 
 type QueryFn = <Row>(text: string, params?: unknown[]) => Promise<{ rows: Row[] }>
@@ -70,6 +72,17 @@ function inOrganization(access: OrgBoundAccess, params: unknown[]): string {
   return ` AND org_id = $${params.length}`
 }
 
+/** In strict mode people are active members of the organization of the access, and a template is its own or a system one. */
+async function assertInOrganization(query: QueryFn, access: OrgBoundAccess, userIds: string[], templateId: string | null): Promise<void> {
+  const org = fenceOrgOf(access)
+  if (org === undefined) return
+  await assertPrincipals(query, { orgId: org ?? '' }, { userIds })
+  if (!templateId) return
+  const params: unknown[] = [templateId]
+  const { rows } = await query(`SELECT 1 FROM approval_templates WHERE id::text = lower($1)${approvalTemplateOrgCondition(access, params)}`, params)
+  if (rows.length === 0) throw new CrossOrgReferenceError()
+}
+
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505'
 }
@@ -107,6 +120,7 @@ export async function createDelegation(
   if (end.getTime() <= start.getTime()) {
     throw new ServiceError('endAt must be after startAt', 400, 'VALIDATION_ERROR')
   }
+  await assertInOrganization(query, access, [delegator, delegatee], scopeTemplateId)
 
   const id = randomUUID()
   try {
@@ -304,6 +318,12 @@ export async function updateDelegation(
   const end = new Date(patch.endAt ?? toIso(existing.end_at))
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) throw new ServiceError('startAt and endAt must be valid dates', 400, 'VALIDATION_ERROR')
   if (end.getTime() <= start.getTime()) throw new ServiceError('endAt must be after startAt', 400, 'VALIDATION_ERROR')
+  // What stays as it is may have left: the delegation can still be ended.
+  await assertInOrganization(
+    query, access,
+    delegatee === existing.delegatee_user_id ? [] : [delegatee],
+    scopeTemplateId === existing.scope_template_id ? null : scopeTemplateId,
+  )
 
   const active = patch.active ?? existing.active
   try {

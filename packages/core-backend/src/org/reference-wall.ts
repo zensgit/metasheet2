@@ -34,11 +34,13 @@ const BASES_BESIDE = 'SELECT b.id FROM meta_bases b WHERE b.id = ANY($1::text[])
 export type ReferenceOwner = { readonly sheetId: string } | { readonly baseId: string }
 
 async function assertBeside(
-  query: ObjectOrgQuery, statement: string, table: string, owner: ReferenceOwner, ids: readonly string[], stored: readonly string[],
+  query: ObjectOrgQuery, statement: string, table: string, owner: ReferenceOwner | { readonly orgId: string },
+  ids: readonly string[], stored: readonly string[],
 ): Promise<void> {
   const wanted = [...new Set(ids)]
   if (!isMultiOrgStrict() || wanted.length === 0) return
-  const [org, id] = 'sheetId' in owner ? [ORG_OF_SHEET, owner.sheetId] : [ORG_OF_BASE, owner.baseId]
+  const [org, id] = 'orgId' in owner ? ['$2::text', owner.orgId]
+    : 'sheetId' in owner ? [ORG_OF_SHEET, owner.sheetId] : [ORG_OF_BASE, owner.baseId]
   const { rows } = await query(statement + org, [wanted, id])
   if (rows.length === wanted.length) return
   const beside = new Set((rows as Array<{ id: string }>).map(row => row.id))
@@ -50,7 +52,7 @@ async function assertBeside(
 
 /** Refuses unless every sheet (deleted ones included) belongs to the organization of the owner, or is gone and was in `stored`. */
 export function assertSheetReferences(
-  query: ObjectOrgQuery, owner: ReferenceOwner, sheetIds: readonly string[], stored: readonly string[] = [],
+  query: ObjectOrgQuery, owner: ReferenceOwner | { readonly orgId: string }, sheetIds: readonly string[], stored: readonly string[] = [],
 ): Promise<void> {
   return assertBeside(query, SHEETS_BESIDE, 'meta_sheets', owner, sheetIds, stored)
 }

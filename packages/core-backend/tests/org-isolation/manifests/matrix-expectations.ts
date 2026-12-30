@@ -40,7 +40,7 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/approvals/:id/comments': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/:id/comments/mention-candidates': ['b injected admin moved', ''],
   'GET /api/approvals/:id/history': ['b injected admin moved', 'admin moved'],
-  'GET /api/approvals/form-drafts/:templateId': ['b injected admin moved', 'b injected admin moved'],
+  'GET /api/approvals/form-drafts/:templateId': ['b injected admin moved', ''],
   'GET /api/approvals/metrics/instances/:instanceId': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/pending': ['b injected admin moved', 'admin moved'],
   'GET /api/comments': ['b injected admin moved', ''],
@@ -794,6 +794,40 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     test: 'keeps the attendance notices of a suspended organization on every channel until it is active again',
     rows: [
       'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
+    ],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'is entered only for people and templates of the organization',
+    rows: ['POST /api/approval-delegations', 'PATCH /api/approval-delegations/:id', 'POST /api/approval-delegations/mine'],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'tests a condition against the roles of its own organization',
+    rows: ['POST /api/approval-templates/formula-condition/dry-run'],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'keeps no draft for a template of the other organization',
+    rows: [
+      'GET /api/approvals/form-drafts',
+      'DELETE /api/approvals/form-drafts/:templateId',
+      'OVERRIDE DELETE /api/approvals/form-drafts/:templateId',
+      'PUT /api/approvals/form-drafts/:templateId',
+    ],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'offers the records of a sheet of the own organization only',
+    rows: ['GET /api/approvals/record-link-options'],
+  },
+  {
+    file: 'integration/approval-principals-org.db.test.ts',
+    test: 'starts an approval from a record with a template of the same organization only, and tells that record of its end',
+    rows: [
+      'POST /api/multitable/sheets/:sheetId/records/:recordId/approvals',
+      'start src/index.ts MetaSheetServer.startOnce subscribeRecordApprovalCompletionBus(eventBus)',
+      'subscription src/multitable/record-approval-submission-service.ts subscribeRecordApprovalCompletionBus eventBus.subscribe(eventType)',
     ],
   },
   {

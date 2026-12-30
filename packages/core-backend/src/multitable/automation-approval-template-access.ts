@@ -1,8 +1,9 @@
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   applyTemplateVisibilityFilter,
   type ApprovalTemplateVisibilityActor,
 } from '../services/ApprovalProductService'
-import type { OrgBoundAccess } from '../org/object-org'
+import { actingForSheet, approvalTemplateOrgCondition, type OrgBoundAccess } from '../org/object-org'
 import {
   hasPermissionCode,
 } from './automation-approval-bridge-service'
@@ -39,6 +40,15 @@ export async function automationUserHasApprovalRead(
   } catch {
     return false
   }
+}
+
+/** Does this approval template belong to the organization of the sheet, or to everybody? Asked in strict mode only. */
+export async function approvalTemplateInSheetOrg(query: QueryFn, templateId: string, sheetId: string): Promise<boolean> {
+  if (!isMultiOrgStrict()) return true
+  const params: unknown[] = [templateId]
+  const inside = approvalTemplateOrgCondition(await actingForSheet(query, sheetId), params)
+  const { rows } = await query(`SELECT 1 FROM approval_templates WHERE id::text = lower($1)${inside}`, params)
+  return rows.length > 0
 }
 
 /** One user's template-visibility actor plus the `approvals:read` verdict from the SAME code fetch. */
@@ -157,6 +167,7 @@ export async function loadReadableApprovalTemplateNames(
   query: QueryFn,
   templateIds: Array<string | null | undefined>,
   userId: string | null | undefined,
+  org: OrgBoundAccess = {},
 ): Promise<Map<string, string>> {
   const names = new Map<string, string>()
   const ids = [
@@ -175,7 +186,9 @@ export async function loadReadableApprovalTemplateNames(
 
   const conditions: string[] = ['lower(id::text) = ANY($1::text[])']
   const params: unknown[] = [ids]
-  applyTemplateVisibilityFilter(conditions, params, 2, reader.actor)
+  applyTemplateVisibilityFilter(conditions, params, 2, {
+    ...reader.actor, authenticatedTenantId: org.authenticatedTenantId, actingOrgId: org.actingOrgId,
+  })
   const result = await query(
     `SELECT id::text AS id, name FROM approval_templates WHERE ${conditions.join(' AND ')}`,
     params,

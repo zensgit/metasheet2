@@ -1859,7 +1859,7 @@ export class AutomationService {
           if (!actor || !hasPermissionCode(actor.permissions, 'approvals:read')) return false
           const conditions = ['id = $1']
           const params: unknown[] = [templateId]
-          applyTemplateVisibilityFilter(conditions, params, 2, actor)
+          applyTemplateVisibilityFilter(conditions, params, 2, { ...actor, ...org })
           const visible = await transactionQuery(
             `SELECT id FROM approval_templates
               WHERE ${conditions.join(' AND ')}
@@ -2172,6 +2172,7 @@ export class AutomationService {
 
     // T1-3: approval.completed rules validate templateId/outcomes/actions/conditions + creator permission.
     const approvalCompletedError = await this.validateApprovalCompletedRuleAtSave(
+      sheetId,
       input.triggerType,
       (input.triggerConfig ?? null) as Record<string, unknown> | null,
       input.actionType,
@@ -2196,6 +2197,7 @@ export class AutomationService {
     if (fwbSaveError) throw new AutomationRuleValidationError(fwbSaveError)
 
     const approvalTaskCreatedError = await this.validateApprovalTaskCreatedRuleAtSave(
+      sheetId,
       input.triggerType,
       (input.triggerConfig ?? null) as Record<string, unknown> | null,
       input.actionType,
@@ -2724,6 +2726,7 @@ export class AutomationService {
       if (cardPlacementError) throw new AutomationRuleValidationError(cardPlacementError)
       if (nextTriggerType === APPROVAL_COMPLETED_TRIGGER || nextTriggerType === APPROVAL_TASK_CREATED_TRIGGER) {
         const approvalCompletedError = await this.validateApprovalCompletedRuleAtSave(
+          sheetId,
           nextTriggerType,
           nextTriggerConfig,
           nextActionType,
@@ -2733,6 +2736,7 @@ export class AutomationService {
         )
         if (approvalCompletedError) throw new AutomationRuleValidationError(approvalCompletedError)
         const approvalTaskCreatedError = await this.validateApprovalTaskCreatedRuleAtSave(
+          sheetId,
           nextTriggerType,
           nextTriggerConfig,
           nextActionType,
@@ -4527,6 +4531,7 @@ export class AutomationService {
    * Q6 optional outcomes filter; Q8 conditions evaluate record data this trigger lacks — reject non-empty.
    */
   private async validateApprovalCompletedRuleAtSave(
+    sheetId: string,
     triggerType: string,
     triggerConfig: Record<string, unknown> | null,
     actionType: string,
@@ -4573,7 +4578,7 @@ export class AutomationService {
     if (!(await this.approvalCompletedCreatorAuthorized(createdBy))) {
       return 'approval.completed rules require the creator to hold approvals:read for the configured template'
     }
-    if (!(await this.approvalTemplateVisibleToCreator(templateId, createdBy))) {
+    if (!(await this.approvalTemplateVisibleToCreator(templateId, createdBy, sheetId))) {
       return 'trigger_config.templateId must reference an approval template visible to the rule creator'
     }
     return null
@@ -4586,6 +4591,7 @@ export class AutomationService {
    * legs (approvals:read + template visibility) checked at save AND re-checked at fire.
    */
   private async validateApprovalTaskCreatedRuleAtSave(
+    sheetId: string,
     triggerType: string,
     triggerConfig: Record<string, unknown> | null,
     actionType: string,
@@ -4621,7 +4627,7 @@ export class AutomationService {
     if (!(await this.approvalCompletedCreatorAuthorized(createdBy))) {
       return 'approval.task_created rules require the creator to hold approvals:read for the configured template'
     }
-    if (!(await this.approvalTemplateVisibleToCreator(templateId, createdBy))) {
+    if (!(await this.approvalTemplateVisibleToCreator(templateId, createdBy, sheetId))) {
       return 'trigger_config.templateId must reference an approval template visible to the rule creator'
     }
     return null
@@ -4639,10 +4645,11 @@ export class AutomationService {
    * either point, so the visibility actor is REBUILT FROM TRUSTED DB STATE (users.role/department/is_admin
    * + user_roles ids/names + RBAC permission codes) and evaluated through the SAME
    * applyTemplateVisibilityFilter predicate the template list/detail routes enforce. Fail-closed on any
-   * lookup error and on a missing/inactive creator.
+   * lookup error and on a missing/inactive creator. In strict mode the creator sees with the rule: the templates of the
+   * organization of its sheet.
    */
-  private async approvalTemplateVisibleToCreator(templateId: string, createdBy: string | null): Promise<boolean> {
-    return automationTemplateVisibleToUser(this.queryFn, templateId, createdBy)
+  private async approvalTemplateVisibleToCreator(templateId: string, createdBy: string | null, sheetId: string): Promise<boolean> {
+    return automationTemplateVisibleToUser(this.queryFn, templateId, createdBy, await actingForSheet(this.queryFn, sheetId))
   }
 
   private rejectInboundWebhook(ruleId: string, reason: InboundWebhookRejectReason): InboundWebhookDispatchResult {
@@ -5634,7 +5641,7 @@ export class AutomationService {
         logger.warn(`approval.completed rule ${rule.id} skipped: creator lacks approvals:read at fire time`)
         continue
       }
-      if (!(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by))) {
+      if (!(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by, rule.sheet_id))) {
         logger.warn(`approval.completed rule ${rule.id} skipped: template ${templateId} not visible to creator at fire time`)
         continue
       }
@@ -5705,7 +5712,7 @@ export class AutomationService {
         logger.warn(`approval.task_created rule ${rule.id} skipped: creator lacks approvals:read at fire time`)
         continue
       }
-      if (!(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by))) {
+      if (!(await this.approvalTemplateVisibleToCreator(templateId, rule.created_by, rule.sheet_id))) {
         logger.warn(`approval.task_created rule ${rule.id} skipped: template ${templateId} not visible to creator at fire time`)
         continue
       }

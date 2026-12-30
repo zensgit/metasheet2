@@ -135,7 +135,7 @@ export function createMultitableRecordApprovalRoutes(
       }
 
       // 3) template readability (existing multitable-side gate) + published
-      const templateReadable = await canReadApprovalTemplateForAutomation(query, templateId, access.userId)
+      const templateReadable = await canReadApprovalTemplateForAutomation(query, templateId, access.userId, access)
       if (!templateReadable) {
         return fail(res, 403, RECORD_APPROVAL_ERROR_CODES.templateForbidden, 'Approval template is not readable')
       }
@@ -271,6 +271,7 @@ export function createMultitableRecordApprovalRoutes(
         // same pair the POST path enforces. Never `req.user`/`x-tenant-id` — the id comes from the read
         // gate's own resolved access.
         viewerUserId: access.userId,
+        viewerOrg: access,
         limit,
       })
 

@@ -35,6 +35,7 @@ const approvalGraph: ReadonlyArray<readonly [string, JsonKind]> = [
   ['$.nodes[*].config.assigneeSources[*].groupIds[*]', 'group'],
   ['$.nodes[*].config.assigneeSources[*].scope.userIds[*]', 'user'],
   ['$.nodes[*].config.emptyAssigneeFallback.userIds[*]', 'user'],
+  ['$.nodes[*].config.timeout.transferToUserId', 'user'],
   // CC targets are users, roles or member groups by targetType; a role id matches nothing (the catalog is global).
   ['$.nodes[*].config.targetIds[*]', 'any'],
 ]
@@ -168,6 +169,8 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'approval_template_versions.form_schema': { paths: [
     ['$.fields[*].props.baseId', 'base'], ['$.fields[*].props.sheetId', 'sheet'],
     ['$.fields[*].defaultValue.**', 'any'], ['$.fields[*].columns[*].defaultValue.**', 'any'],
+    ['$.fields[*].props.defaultUserIds[*]', 'user'], ['$.fields[*].columns[*].props.defaultUserIds[*]', 'user'],
+    ['$.fields[*].props.defaultDepartmentIds[*]', 'department'],
   ] },
   'approval_templates.visibility_scope': { paths: [['$.ids[*]', 'any']] },
   'audit_logs.action_details': { open: 'anyHistory' },

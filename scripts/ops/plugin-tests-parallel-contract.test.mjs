@@ -271,8 +271,9 @@ const grantDbFiles = [
   'tests/integration/multitable-api-token-org.db.test.ts',
   'tests/integration/multitable-webhook-org.db.test.ts',
   'tests/integration/record-subscription-org.db.test.ts',
-  // Approval templates, starts and delegations of two organizations (own scratch databases).
+  // Approval templates, starts and delegations of two organizations, and whom they may name (own scratch databases).
   'tests/integration/approval-template-org.db.test.ts',
+  'tests/integration/approval-principals-org.db.test.ts',
   // MO-H0 hard-rule scan (own scratch database, all migrations).
   'tests/integration/org-hard-rule-scanner.db.test.ts',
   'tests/integration/org-multitable-bases.db.test.ts',

@@ -1,6 +1,7 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
 import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { orgPeopleCondition } from '../org/org-directory-search'
+import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
 import { orgRoleCondition } from '../org/role-home-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
@@ -168,6 +169,7 @@ import { resolveApprovalRequesterRoleIds } from './ApprovalRequesterRoles'
 import { isApprovalTemplateManager } from './approval-actor-roles'
 import { fetchCuratedApprovalRoleIds, fetchCuratedApprovalMemberGroupIds, fetchMemberGroupSnapshot } from './approval-directory'
 import { resolveActiveDelegationMap } from './ApprovalDelegations'
+import { assertApprovalTemplateNames, keepApprovalCopies, loadApprovalSeatHolders, type ApprovalSeatHolders } from './approval-org-principals'
 import type {
   ApprovalAssignmentDTO,
   ApprovalAssignmentRow,
@@ -440,6 +442,7 @@ export type TemplateRow = {
   status: 'draft' | 'published' | 'archived'
   active_version_id: string | null
   latest_version_id: string | null
+  org_id?: string | null
   org_attribution?: 'org' | 'system' | 'legacy'
   created_at: Date
   updated_at: Date
@@ -718,11 +721,9 @@ const CANCEL_ROUND_SEAT_RESOLUTION_REASONS: ReadonlySet<CancelRoundSeatIneligibi
  * NEW CODE — implementer erratum: `CANCEL_ROUND_SEAT_INELIGIBLE` is not registered in the lock's
  * §14.3 table; registered in this slice's design MD §3.1 and flagged for owner.
  *
- * NOT IN THIS SLICE (「仍在该组织单元」, the org half of G3): no `user_orgs` seat-eligibility
- * predicate exists ANYWHERE in this repo today, so adding one is NEW behaviour, not parity with the
- * normal path — an owner call, and `approval_instances.org_id` is nullable so its NULL semantics
- * must be defined first. Recorded OPEN in the design MD §3.4 and the verification MD, not silently
- * skipped.
+ * 「仍在该组织单元」 (the org half of G3) holds in strict mode: whoever is no active member of the
+ * organization of the original document counts as `inactive`, and without an organization everybody
+ * does. In compatibility mode it stays OPEN (design MD §3.4 and the verification MD).
  */
 async function assertCancelRoundSeatsEligibleInTxn(
   client: ApprovalDbClient,
@@ -732,6 +733,7 @@ async function assertCancelRoundSeatsEligibleInTxn(
   // ONE exit for `CANCEL_ROUND_SEAT_INELIGIBLE`. Defaulted so the other call sites (and every test that
   // exercises the qualification half alone) are unchanged.
   unseatable: CancelRoundUnseatableRows = { count: 0, reasons: new Set() },
+  owner: { orgId: string } = { orgId: '' },
 ): Promise<void> {
   const reasons = new Set<CancelRoundSeatIneligibilityReason>(unseatable.reasons)
   let ineligibleCount = unseatable.count
@@ -751,6 +753,7 @@ async function assertCancelRoundSeatsEligibleInTxn(
       [ids],
     )
     const byId = new Map(directory.rows.map((row) => [row.id, row]))
+    const members = await keepPrincipals(client.query.bind(client), owner, { userIds: ids })
     for (const id of ids) {
       const row = byId.get(id)
       if (!row) {
@@ -759,12 +762,12 @@ async function assertCancelRoundSeatsEligibleInTxn(
         continue
       }
       const denial = evaluateUserAuthenticationGate(row)
-      if (!denial) continue
+      if (!denial && members.userIds.includes(id)) continue
       ineligibleCount += 1
       reasons.add(
-        denial.code === ACCOUNT_PENDING_ACTIVATION_CODE
+        denial?.code === ACCOUNT_PENDING_ACTIVATION_CODE
           ? 'pending_activation'
-          : denial.code === ACCOUNT_ACTIVATION_INVALID_CODE
+          : denial?.code === ACCOUNT_ACTIVATION_INVALID_CODE
             ? 'activation_invalid'
             : 'inactive',
       )
@@ -6314,6 +6317,11 @@ function buildApprovalAssignmentResolver(options: {
    * Omitted on paths with no runtime graph in scope (none today — every call site below has one).
    */
   getEffectiveSamePersonPolicy?: (nodeKey: string) => SamePersonPolicy | undefined
+  /**
+   * LATE-BOUND like `getPriorNodeApprovers`: who can take a seat of this approval (`loadApprovalSeatHolders`), read when a
+   * step is reached and not when the approval started. Undefined in compatibility mode.
+   */
+  getSeatHolders?: () => ApprovalSeatHolders | undefined
 }): ApprovalGraphAssignmentResolver {
   return ({ nodeKey, sourceStep, config }) => resolveApprovalAssignees({
     nodeKey,
@@ -6324,6 +6332,7 @@ function buildApprovalAssignmentResolver(options: {
     requesterSnapshot: options.requesterSnapshot,
     priorNodeApprovers: options.getPriorNodeApprovers?.(),
     getEffectiveSamePersonPolicy: options.getEffectiveSamePersonPolicy,
+    seatHolders: options.getSeatHolders?.(),
   })
 }
 
@@ -7075,6 +7084,9 @@ export class ApprovalProductService {
       validateHandlerNodePlacement(approvalGraph)
       validateApprovalTypePlacement(approvalGraph)
       validateConditionBranchRules(approvalGraph, formSchema)
+      await assertApprovalTemplateNames(
+        client.query.bind(client), template.org_id, { graph: approvalGraph, form: formSchema }, { templateId },
+      )
 
       const maxVersionResult = await client.query<{ max_version: string }>(
         `SELECT COALESCE(MAX(version), 0)::text AS max_version
@@ -7151,6 +7163,7 @@ export class ApprovalProductService {
       const client: ApprovalDbClient = await pool.connect()
       cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
+      await assertApprovalTemplateNames(client.query.bind(client), org, { visibility: visibilityScope })
 
       const templateResult = await client.query<TemplateRow>(
         org === undefined ? `INSERT INTO approval_templates (key, name, description, category, visibility_scope, sla_hours, status)
@@ -7226,6 +7239,10 @@ export class ApprovalProductService {
 
       let template = await this.lockTemplateForChange(client, id, access)
       await this.assertTemplateRevision(client, template, request.expectedRevision)
+      await assertApprovalTemplateNames(
+        client.query.bind(client), template.org_id, { visibility: metadataPatch.visibilityScope },
+        { visibility: readTemplateVisibilityScope(template.visibility_scope) },
+      )
 
       if (Object.keys(metadataPatch).length > 0) {
         const setClauses: string[] = []
@@ -7436,7 +7453,7 @@ export class ApprovalProductService {
       // we fetch the curated set (one read, on this transaction client) and reject any uncurated literal at
       // publish. Independent of any picker, so an author can never publish a route on an admin/system role.
       const curatedRoleIds = runtimeGraphUsesRequesterAttribute(approvalGraph, 'role')
-        ? await fetchCuratedApprovalRoleIds(client.query.bind(client))
+        ? await fetchCuratedApprovalRoleIds(client.query.bind(client), request)
         : null
       validateApprovalConditionFormulasAgainstFormSchema(approvalGraph, formSchema, STORED_GRAPH_CONTEXT, curatedRoleIds)
       validateNonScalarFieldsNotUsedInConditions(approvalGraph, formSchema, STORED_GRAPH_CONTEXT)
@@ -7492,6 +7509,10 @@ export class ApprovalProductService {
       if (policy.autoApproval?.mergeAdjacentApprover !== true) {
         assertNoParallelDynamicAssigneeConflicts(approvalGraph)
       }
+      const visibility = readTemplateVisibilityScope(template.visibility_scope)
+      await assertApprovalTemplateNames(
+        client.query.bind(client), template.org_id, { graph: approvalGraph, form: formSchema, visibility }, { templateId: id, visibility },
+      )
       const runtimeGraph = buildRuntimeGraph(approvalGraph, policy)
 
       const publishedDefinitionResult = await client.query<PublishedDefinitionRow>(
@@ -7774,6 +7795,10 @@ export class ApprovalProductService {
     validateHandlerNodePlacement(approvalGraph)
     validateApprovalTypePlacement(approvalGraph)
     validateConditionBranchRules(approvalGraph, formSchema)
+    const visibility = readTemplateVisibilityScope(source.template.visibility_scope)
+    await assertApprovalTemplateNames(
+      pool.query.bind(pool), org, { graph: approvalGraph, form: formSchema, visibility }, { templateId: id, visibility },
+    )
 
     const newName = `${source.template.name} (副本)`
 
@@ -7798,7 +7823,7 @@ export class ApprovalProductService {
             newName,
             source.template.description,
             source.template.category ?? null,
-            JSON.stringify(readTemplateVisibilityScope(source.template.visibility_scope)),
+            JSON.stringify(visibility),
             ...(org === undefined ? [] : [org]),
           ],
         )
@@ -8147,6 +8172,7 @@ export class ApprovalProductService {
   private async resolveAndFreezeFieldDerivedAssignees(
     sources: ReturnType<typeof collectRuntimeGraphFieldDerivedSources>,
     formData: Record<string, unknown>,
+    access: OrgBoundAccess,
   ): Promise<Record<string, string[]>> {
     if (!pool) throw new Error('Database not available')
 
@@ -8183,6 +8209,7 @@ export class ApprovalProductService {
           await resolveApprovalRequesterOrgRelations(anchorId, pool.query.bind(pool), {
             includeManagerChain: needs.includeManagerChain,
             includeDeptHeadChain: needs.includeDeptHeadChain,
+            orgId: fenceOrgOf(access) ?? undefined,
           }),
         )
       } catch (error) {
@@ -8228,14 +8255,15 @@ export class ApprovalProductService {
    * any instance/assignment insert; a failed scope read is a retryable 503 (fail-closed,
    * mirroring APPROVAL_REQUESTER_ORG_UNRESOLVED — an unverifiable choice must never freeze).
    *
-   * Scope semantics (§K2, verbatim): `company` accepts any ACTIVE local user; `members`
+   * Scope semantics (§K2, verbatim): `company` accepts any ACTIVE local user (in strict mode, for every
+   * scope, an active member of the approval's organization); `members`
    * accepts only ids in the configured list (still active-checked — company is the widest
    * scope and members/role only narrow it); `role` accepts only ids holding a configured
    * role at create time, read FRESH from `user_roles`. That role read deliberately does NOT
    * reuse `resolveApprovalRequesterRoleIds`: that helper INNER-JOINs `roles` on
    * `approval_usable = true`, a curation flag governing the `requester.role` ROUTING
    * predicate — importing it here would silently fail every choice scoped to a non-curated
-   * role. K2's role scope is plain role membership, in strict mode of an active member of the approval's organization.
+   * role. K2's role scope is plain role membership.
    */
   private async validateAndFreezeRequesterChoices(
     payload: Record<string, string[]> | undefined,
@@ -8293,9 +8321,10 @@ export class ApprovalProductService {
     let activeIds = new Set<string>()
     if (allChosenIds.size > 0) {
       try {
+        const params: unknown[] = [[...allChosenIds]]
         const activeResult = await pool.query<{ id: string }>(
-          `SELECT id FROM users WHERE id = ANY($1::varchar[]) AND is_active = TRUE`,
-          [[...allChosenIds]],
+          `SELECT id FROM users WHERE id = ANY($1::varchar[]) AND is_active = TRUE${orgPeopleCondition(access, 'id', params)}`,
+          params,
         )
         activeIds = new Set(activeResult.rows.map((row) => row.id))
       } catch (error) {
@@ -8386,6 +8415,7 @@ export class ApprovalProductService {
     formData: Record<string, unknown>,
     requesterId: string,
     fieldDerivedSources: ReturnType<typeof collectRuntimeGraphFieldDerivedSources>,
+    access: OrgBoundAccess,
   ): Promise<void> {
     if (!pool) throw new Error('Database not available')
     const routedFieldIds = new Set(
@@ -8442,12 +8472,12 @@ export class ApprovalProductService {
       )
     }
 
-    const ids = [...new Set(values.flatMap((entry) => entry.ids))]
+    const params: unknown[] = [[...new Set(values.flatMap((entry) => entry.ids))]]
     let activeResult: { rows: Array<{ id: string }> }
     try {
       activeResult = await pool.query<{ id: string }>(
-        `SELECT id FROM users WHERE id = ANY($1::varchar[]) AND is_active = TRUE`,
-        [ids],
+        `SELECT id FROM users WHERE id = ANY($1::varchar[]) AND is_active = TRUE${orgPeopleCondition(access, 'id', params)}`,
+        params,
       )
     } catch {
       throw new ServiceError(
@@ -8651,6 +8681,7 @@ export class ApprovalProductService {
       normalizedFormData,
       effectiveRequester.userId,
       fieldDerivedSources,
+      actor,
     )
     const needsManagerChain = runtimeGraphUsesManagerChain(runtimeGraph)
     // Lock-1 §K4 — separate opt-in gate for the department-head chain (a different snapshot field,
@@ -8677,6 +8708,7 @@ export class ApprovalProductService {
         includeManagerChain: needsManagerChain,
         includeDeptHeadChain: needsDeptHeadChain,
         ...(needsDepartmentDirectory ? { includeDepartmentFieldContext: true } : {}),
+        orgId: fenceOrgOf(actor) ?? undefined,
       })
     } catch (error) {
       orgReadFailed = true
@@ -8841,6 +8873,7 @@ export class ApprovalProductService {
       frozenFieldDerivedAssigneeIds = await this.resolveAndFreezeFieldDerivedAssignees(
         fieldDerivedSources,
         normalizedFormData,
+        actor,
       )
     }
 
@@ -8874,7 +8907,7 @@ export class ApprovalProductService {
     const memberGroupIds = collectApprovalGraphMemberGroupIds(runtimeGraph)
     let frozenGroupMemberIds: Record<string, string[]> | undefined
     if (memberGroupIds.size > 0) {
-      frozenGroupMemberIds = await fetchMemberGroupSnapshot(memberGroupIds, pool.query.bind(pool))
+      frozenGroupMemberIds = await fetchMemberGroupSnapshot(memberGroupIds, pool.query.bind(pool), actor)
     }
 
     // Delegation (委托) — freeze the active delegator->delegatee map (scoped to this
@@ -8942,10 +8975,14 @@ export class ApprovalProductService {
     // the attributable decider is not re-materialized from an unpersisted round either — the
     // fail-closed arm, never a silent wrong approver). Route previews show the honest
     // EMPTY_ASSIGNEES marker for such nodes (the §K2 pre-choice precedent).
+    const seatHolders = await loadApprovalSeatHolders(pool.query.bind(pool), actor, runtimeGraph, {
+      formSnapshot: normalizedFormData, requesterSnapshot,
+    })
     const assignmentResolver = buildApprovalAssignmentResolver({
       formSchema,
       formSnapshot: normalizedFormData,
       requesterSnapshot,
+      getSeatHolders: () => seatHolders,
       // Lock-4 F4-C — see buildApprovalAssignmentResolver's doc comment; identical provider shape
       // at every assignmentResolver call site in this file.
       getEffectiveSamePersonPolicy: (nodeKey) => getEffectiveAutoApprovalPolicy(runtimeGraph, nodeKey)?.policy.samePersonPolicy,
@@ -9023,6 +9060,10 @@ export class ApprovalProductService {
       sampleRequester?: { userId: string; userName?: string }
     } = {},
   ): Promise<ApprovalRoutePreviewResult> {
+    // In strict mode the sample requester is a member like the requester of an approval.
+    if (options.sampleRequester && pool) {
+      await assertPrincipals(pool.query.bind(pool), { orgId: fenceOrgOf(actor) ?? '' }, { userIds: [options.sampleRequester.userId] })
+    }
     const { runtimeGraph, executor } = await this.assembleCreationContext(request, actor, {
       whitelistFormDataToSchema: true,
       previewSource: 'draft',
@@ -10112,7 +10153,7 @@ export class ApprovalProductService {
       await assertCancelRoundSeatsEligibleInTxn(client, approverIds, {
         count: unseatableRowCount,
         reasons: unseatableReasons,
-      })
+      }, { orgId: original.org_id ?? '' })
 
       if (approverIds.length === 0) {
         if (humanApproverIds.length > 0) {
@@ -10945,10 +10986,14 @@ export class ApprovalProductService {
       const jumpPriorNodeApprovers = jumpReferencedPriorNodeKeys.size > 0
         ? await this.loadPriorNodeApproverDeciders(client, id, jumpReferencedPriorNodeKeys)
         : undefined
+      const jumpSeatHolders = await loadApprovalSeatHolders(client.query.bind(client), { actingOrgId: instance.org_id ?? undefined }, runtimeGraph, {
+        formSnapshot, requesterSnapshot, priorNodeApprovers: jumpPriorNodeApprovers,
+      })
       const assignmentResolver = buildApprovalAssignmentResolver({
         formSnapshot,
         requesterSnapshot,
         getPriorNodeApprovers: () => jumpPriorNodeApprovers,
+        getSeatHolders: () => jumpSeatHolders,
         getEffectiveSamePersonPolicy: (nodeKey) => getEffectiveAutoApprovalPolicy(runtimeGraph, nodeKey)?.policy.samePersonPolicy,
       })
       const designatedFallbackEligibility = readApprovalDesignatedFallbackEligibilitySnapshot(
@@ -11114,9 +11159,10 @@ export class ApprovalProductService {
       throw new ServiceError('fromUserId and toUserId must be different', 400, 'VALIDATION_ERROR')
     }
 
+    const targetParams: unknown[] = [toUserId]
     const targetUser = await pool.query<{ id: string }>(
-      `SELECT id FROM users WHERE id = $1 AND COALESCE(is_active, TRUE) = TRUE LIMIT 1`,
-      [toUserId],
+      `SELECT id FROM users WHERE id = $1 AND COALESCE(is_active, TRUE) = TRUE${orgPeopleCondition(actor, 'id', targetParams)} LIMIT 1`,
+      targetParams,
     )
     if (targetUser.rows.length === 0) {
       throw new ServiceError('Target user is not active', 400, 'APPROVAL_REASSIGN_TARGET_INVALID')
@@ -11130,6 +11176,8 @@ export class ApprovalProductService {
       throw new ServiceError('Bulk reassign supports at most 200 instances per request', 400, 'VALIDATION_ERROR')
     }
 
+    // In strict mode only the approvals of the acting organization, which the target is a member of.
+    const org = fenceOrgOf(actor)
     let candidateIds = explicitIds
     if (!hasExplicitInstanceIds) {
       const candidates = await pool.query<{ instance_id: string }>(
@@ -11140,10 +11188,11 @@ export class ApprovalProductService {
             AND a.assignee_id = $1
             AND a.is_active = TRUE
             AND i.status = 'pending'
-            AND COALESCE(i.source_system, 'platform') = 'platform'
+            AND COALESCE(i.source_system, 'platform') = 'platform'${org === undefined ? '' : `
+            AND i.org_id = $2`}
           ORDER BY a.instance_id ASC
           LIMIT 200`,
-        [fromUserId],
+        [fromUserId, ...(org === undefined ? [] : [org])],
       )
       // P26: discovery excludes unauthorized attendance rows (published_definition_id is not a filter).
       candidateIds = await filterBulkReassignDiscoveryForAttendance(
@@ -11176,7 +11225,8 @@ export class ApprovalProductService {
           [instanceId],
         )
         const instance = instanceResult.rows[0]
-        if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
+        if (!instance || (org !== undefined && (instance.org_id ?? '') !== org)
+          || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
           await cleanup.rollback()
           skip(instanceId, 'not-found')
           continue
@@ -11650,7 +11700,10 @@ export class ApprovalProductService {
           continue
         }
 
-        if (!resolvedManagerId) {
+        // In strict mode a manager who is no member of the approval's organization is none for it.
+        const manager = resolvedManagerId ? [resolvedManagerId] : []
+        if (!resolvedManagerId
+          || (await keepPrincipals(client.query.bind(client), { orgId: instance.org_id ?? '' }, { userIds: manager })).userIds.length === 0) {
           // OD-L4-9(a) fail-closed default: LEAVE the assignment(s) in place. One audit row per seat
           // (`outcome: 'no_manager_resolved'`) + an operator warning; fromVersion === toVersion and
           // fromStatus === toStatus record that nothing moved. Never auto-approve, drop, or escalate.
@@ -11985,10 +12038,14 @@ export class ApprovalProductService {
       const timeoutPriorNodeApprovers = timeoutReferencedPriorNodeKeys.size > 0
         ? await this.loadPriorNodeApproverDeciders(client, id, timeoutReferencedPriorNodeKeys)
         : undefined
+      const timeoutSeatHolders = await loadApprovalSeatHolders(client.query.bind(client), { actingOrgId: instance.org_id ?? undefined }, runtimeGraph, {
+        formSnapshot, requesterSnapshot, priorNodeApprovers: timeoutPriorNodeApprovers,
+      })
       const assignmentResolver = buildApprovalAssignmentResolver({
         formSnapshot,
         requesterSnapshot,
         getPriorNodeApprovers: () => timeoutPriorNodeApprovers,
+        getSeatHolders: () => timeoutSeatHolders,
         getEffectiveSamePersonPolicy: (nodeKey) => getEffectiveAutoApprovalPolicy(runtimeGraph, nodeKey)?.policy.samePersonPolicy,
       })
       const designatedFallbackEligibility = readApprovalDesignatedFallbackEligibilitySnapshot(
@@ -12016,6 +12073,9 @@ export class ApprovalProductService {
         const targetUserId = timeoutConfig.transferToUserId?.trim()
         if (!targetUserId) {
           return await consumeAndSkip('skipped_invalid_config', 'transfer_target_missing')
+        }
+        if (timeoutSeatHolders && !timeoutSeatHolders.userIds.has(targetUserId)) {
+          return await consumeAndSkip('skipped_invalid_config', 'transfer_target_not_a_member')
         }
         // MUTATION (nodeEntryEpoch §4·B): timeout transfer hands the node over WITHIN the same round.
         // Read the current epoch BEFORE the node-wide deactivate below (afterwards the node is empty)
@@ -12387,10 +12447,13 @@ export class ApprovalProductService {
       // because the executor is constructed here, earlier than that point. Stays undefined when
       // the graph carries no such source (OPT-IN — zero extra reads for unrelated approvals).
       let priorNodeApprovers: Record<string, string[]> | undefined
+      // Populated right after it, because an earlier decider has to be a member too.
+      let seatHolders: ApprovalSeatHolders | undefined
       const assignmentResolver = buildApprovalAssignmentResolver({
         formSnapshot,
         requesterSnapshot,
         getPriorNodeApprovers: () => priorNodeApprovers,
+        getSeatHolders: () => seatHolders,
         getEffectiveSamePersonPolicy: (nodeKey) => getEffectiveAutoApprovalPolicy(runtimeGraph, nodeKey)?.policy.samePersonPolicy,
       })
       const designatedFallbackEligibility = readApprovalDesignatedFallbackEligibilitySnapshot(
@@ -12488,6 +12551,9 @@ export class ApprovalProductService {
           : undefined
         priorNodeApprovers = await this.loadPriorNodeApproverDeciders(client, id, referencedPriorNodeKeys, inFlightApprove)
       }
+      seatHolders = await loadApprovalSeatHolders(client.query.bind(client), { actingOrgId: instance.org_id ?? undefined }, runtimeGraph, {
+        formSnapshot, requesterSnapshot, priorNodeApprovers,
+      })
 
       // Lock-7 L7-C / OD-L7-3(a): `fieldWrites` is meaningful ONLY on a `handle` submission at a
       // handler node (the sole ratified write surface). On any OTHER action a present `fieldWrites`
@@ -12847,6 +12913,7 @@ export class ApprovalProductService {
         if (!currentNodeKey) {
           throw new ServiceError('Approval does not have an active node', 409, APPROVAL_ERROR_CODES.INVALID_STATUS_TRANSITION)
         }
+        await assertPrincipals(client.query.bind(client), { orgId: instance.org_id ?? '' }, { userIds: [request.targetUserId] })
         // MUTATION (nodeEntryEpoch §4·B): manual transfer keeps the SAME round. Read the node's
         // current epoch BEFORE deactivating the actor's seat (a single-approver node would be EMPTY at
         // the read otherwise) and stamp the handed-to assignee with it; NEVER bump node_activation_seq.
@@ -12924,6 +12991,7 @@ export class ApprovalProductService {
         if (targetUserIds.length === 0) {
           throw new ServiceError('targetUserIds is required for add_sign', 400, 'VALIDATION_ERROR')
         }
+        await assertPrincipals(client.query.bind(client), { orgId: instance.org_id ?? '' }, { userIds: targetUserIds })
         // INV-6 (parallel-region safety): `before`-mode add_sign has no
         // node-internal ordered queue in v1, so refuse it inside a parallel
         // region rather than silently misrouting the new approver to the wrong
@@ -15554,7 +15622,7 @@ export class ApprovalProductService {
         })
       }
     }
-    for (const event of ccEvents) {
+    for (const event of await keepApprovalCopies(client.query.bind(client), instanceId, ccEvents)) {
       await this.insertApprovalRecord(client, instanceId, {
         action: 'cc',
         actorId: 'system',

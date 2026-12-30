@@ -29,11 +29,12 @@ const PULLER = 'stock-prep_puller'
 const PASSWORD = 'Zz9!grantSecret'
 
 async function compatibility<T>(work: () => Promise<T>): Promise<T> {
+  const { strict } = mode
   mode.strict = false
   try {
     return await work()
   } finally {
-    mode.strict = true
+    mode.strict = strict
   }
 }
 
@@ -589,7 +590,8 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
         },
       } })
       expect(template.status, template.text).toBe(201)
-      const published = await fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } })
+      // As one that was published before the organizations were separated: it may name anybody.
+      const published = await compatibility(() => fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/publish`, { body: { policy: { allowRevoke: true } } }))
       expect(published.status, published.text).toBe(200)
       return fx.call('aMember', 'POST', '/api/approvals', { body: { templateId: template.data.id, formData: { reason: 'r' }, ...(requesterChoices ? { requesterChoices } : {}) } })
     }

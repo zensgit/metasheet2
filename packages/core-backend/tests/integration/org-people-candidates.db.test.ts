@@ -650,17 +650,20 @@ suite('People and member groups offered to the session organization', () => {
     try {
       for (const actor of ['bMember', 'bAdmin'] as const) {
         for (const author of [true, false]) {
-          const preview = async (id: string) => {
-            const reply = author
-              ? await fx.call(actor, 'POST', `/api/approval-templates/${templateId}/route-preview`, { body: { sampleFormData: {}, sampleRequesterChoices: { chosen: [id] } } })
-              : await fx.call(actor, 'POST', '/api/approvals/preview', { body: { templateId, formData: {}, requesterChoices: { chosen: [id] } } })
+          const preview = (id: string) => author
+            ? fx.call(actor, 'POST', `/api/approval-templates/${templateId}/route-preview`, { body: { sampleFormData: {}, sampleRequesterChoices: { chosen: [id] } } })
+            : fx.call(actor, 'POST', '/api/approvals/preview', { body: { templateId, formData: {}, requesterChoices: { chosen: [id] } } })
+          const shown = async (id: string) => {
+            const reply = await preview(id)
             expect(reply.status, reply.text).toBe(200)
             return reply.data.route[0].assignees[0].name
           }
-          expect(await preview(foreign)).toBe(foreign)
-          expect(await preview(local)).toBe(`Label ${local}`)
+          const [refused, unknown] = [await preview(foreign), await preview(randomUUID())]
+          expect([refused.status, refused.code]).toEqual([422, 'APPROVAL_REQUESTER_CHOICE_OUT_OF_SCOPE'])
+          expect(refused.text).toBe(unknown.text)
+          expect(await shown(local)).toBe(`Label ${local}`)
           await compatibility(async () => {
-            expect(await preview(foreign)).toBe(`Label ${foreign}`)
+            expect(await shown(foreign)).toBe(`Label ${foreign}`)
           })
         }
       }
