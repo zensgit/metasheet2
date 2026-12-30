@@ -79,7 +79,9 @@ export function mirrorWallCases(get: () => MultiOrgFixture, setStrict: (strict: 
         trigger: { type: 'record.created', config: {} }, actions: [action],
       }, { sheetId: source.sheet, recordId: source.record, actorId: users.aAdmin, data: {} })
       const step = execution.steps[0]
-      if (refused) expect.soft(step, action.type).toMatchObject({ status: 'failed', error: 'The referenced object is not available in this organization' })
+      if (refused) expect.soft(step, action.type).toMatchObject({
+        status: 'failed', error: `Cross-base write target sheet ${target.sheet} is missing or soft-deleted (no resolvable base)`,
+      })
       else expect(step?.status, step?.error).toBe('success')
     }
     const records = await db.query('SELECT id, version FROM meta_records WHERE sheet_id = $1', [target.sheet])

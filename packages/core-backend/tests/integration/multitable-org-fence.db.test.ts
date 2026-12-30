@@ -126,15 +126,31 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       ['rule-deleted', aMember, 'deleted', fx.orgs.a],
     ]) {
       await fx.db.query(`INSERT INTO dingtalk_person_deliveries
-        (id, local_user_id, dingtalk_user_id, source_type, subject, content, success, automation_rule_id, org_id)
-        VALUES ($1, $2, 'account', 'automation', 'T', 'B', true, $3, $4)`, [id, recipient, rule, org])
+        (id, local_user_id, dingtalk_user_id, source_type, subject, content, success, automation_rule_id, org_id, response_body, error_message)
+        VALUES ($1, $2, 'account', 'automation', 'T', 'B', true, $3, $4, 'reply for account', 'refused for account')`, [id, recipient, rule, org])
     }
     // A link that is left from a connection of the other organization.
     const account = fx.targets.directoryAccounts[1]
     await fx.db.query("INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status) VALUES ($1, $2, 'linked')", [account, bAdmin])
     try {
       const shown = await deliveries()
-      expect.soft([...shown.keys()].sort()).toEqual(['foreign', 'old', 'own', 'unknown'])
+      // One that does not say whose it is, is shown to nobody.
+      expect.soft([...shown.keys()].sort()).toEqual(['foreign', 'own', 'unknown'])
+      const { email } = (await fx.db.query('SELECT email FROM users WHERE id = $1', [bAdmin])).rows[0]
+      const contact = { dingtalkUserId: 'account', localUserSubtitle: email, errorMessage: 'refused for account' }
+      expect.soft(shown.get('own')).toMatchObject(contact)
+      for (const row of shown.values()) expect.soft(row, row.id).not.toHaveProperty('responseBody')
+      // Who left, or whose account is switched off: the name of the earlier message stays, the ways to reach them do not.
+      for (const [change, back, isActive] of [
+        ['UPDATE user_orgs SET is_active = false WHERE user_id = $1', 'UPDATE user_orgs SET is_active = true WHERE user_id = $1', true],
+        ['UPDATE users SET is_active = false WHERE id = $1', 'UPDATE users SET is_active = true WHERE id = $1', false],
+      ] as const) {
+        await fx.db.query(change, [bAdmin])
+        const left = (await deliveries()).get('own')
+        await fx.db.query(back, [bAdmin])
+        expect.soft(left, change).toMatchObject({ localUserLabel: bAdmin, localUserExists: true, localUserIsActive: isActive, status: 'success' })
+        for (const field of Object.keys(contact)) expect.soft(left, change).not.toHaveProperty(field)
+      }
       expect.soft(shown.get('own')).toMatchObject({ localUserLabel: bAdmin, localUserExists: true, localUserDingTalkLinked: false })
       const withoutIds = ({ id: _id, localUserId: _user, createdAt: _at, ...rest }: any) => rest
       expect.soft(withoutIds(shown.get('foreign'))).toEqual(withoutIds(shown.get('unknown')))
@@ -148,7 +164,9 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       vi.stubEnv('MULTI_ORG_ENABLED', 'false')
       const everything = await deliveries()
       expect([...everything.keys()].sort()).toEqual(['elsewhere', 'foreign', 'old', 'own', 'unknown'])
-      expect(everything.get('foreign')).toMatchObject({ localUserLabel: aMember, dingtalkUserId: 'account' })
+      expect(everything.get('foreign')).toMatchObject({
+        localUserLabel: aMember, dingtalkUserId: 'account', responseBody: 'reply for account', errorMessage: 'refused for account',
+      })
       expect(everything.get('own')).toMatchObject({ localUserDingTalkLinked: true })
     } finally {
       vi.unstubAllEnvs()

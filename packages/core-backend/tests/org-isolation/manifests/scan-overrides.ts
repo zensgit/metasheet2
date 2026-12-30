@@ -155,7 +155,14 @@ export const SCAN_ORG_COLUMNS: Readonly<Record<string, string>> = {
  * ruling, so no slice will attribute it. The scan lists such rows instead of counting them unresolved. A column that is
  * merely not filled yet does not belong here.
  */
+// An event of the platform, and one from before the column. New ones of the second kind are counted by themselves after
+// the switch (v:V-44.legacy-audit-after-switch).
+const auditEvents: ScanOrgless = { column: 'org_attribution', values: ['platform', 'legacy'] }
+
 export const SCAN_ORGLESS_ROWS: Readonly<Record<string, ScanOrgless>> = {
+  audit_logs: auditEvents,
+  audit_logs_archive: auditEvents,
+  operation_audit_logs: auditEvents,
   // PLM mirrors never get an organization: the ruled constraint is `org_id IS NOT NULL OR id LIKE 'plm:%'`
   // (migration zzzz20260821100000). One that uses a template uses a system one: an organization's template with an
   // instance of none is the conflict ADR v5 B.3 shape 3b refuses at the isolation switch.
@@ -189,6 +196,7 @@ export const SCAN_ORG_THROUGH: Readonly<Record<string, ScanOrgThrough>> = {
 /** Organization columns that are a reference a row may not have, rather than the row's own organization. */
 export const SCAN_OPTIONAL_ORG_COLUMNS: Readonly<Record<string, string>> = {
   'approval_metrics.sla_calendar_org_id': 'set only for a service level counted on a business calendar',
+  'dingtalk_person_deliveries.org_id': 'history: a message sent before the column, with neither its rule nor its record left, says nobody; strict mode shows it to nobody, and enforcement refuses a new one without',
 }
 
 const ownKey = 'the column is the key of the row itself'

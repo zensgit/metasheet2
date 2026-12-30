@@ -220,7 +220,7 @@ export class DashboardService {
         if (filtered.length !== panels.length) {
           await tx
             .updateTable('multitable_dashboards')
-            .set({ panels: await checkedPanels(tx, dash.sheet_id, filtered) })
+            .set({ panels: panelsValue(filtered) })
             .where('id', '=', dash.id)
             .execute()
         }

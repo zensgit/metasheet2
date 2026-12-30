@@ -122,7 +122,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
           const { AutomationService } = await import('../../src/multitable/automation-service')
           const service = new AutomationService(new EventBus(), db, (sql, params) => fx.db.query(sql, params))
           await expect(service['applyResultWritebackPatch'](sheetId, recordId, data, {
-            lockActorId: actor, chainActorId: actor, realtimeActorId: actor, automationDepth: 1,
+            sourceSheetId: sheetId, lockActorId: actor, chainActorId: actor, realtimeActorId: actor, automationDepth: 1,
             lockedMessage: 'locked', onMissing: 'throw',
           })).resolves.toBe(true)
         }
@@ -328,7 +328,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       const file = buildXlsxBuffer(xlsx, { sheetName: 'Rows', headers: ['Name', fieldId], rows: [[marker, ''], ['second', target.record!]] })
       const app = express()
       app.use((req, _res, next) => {
-        Object.assign(req, { user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] } })
+        Object.assign(req, {
+          user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] }, authenticatedTenantId: fx.orgs.a,
+        })
         next()
       })
       app.use(univerMetaRouter())
@@ -398,7 +400,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       if (strict) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
     })
 
-    it('rechecks the remaining panels when deleting a chart and rolls back the deletion on refusal', async () => {
+    it('takes a deleted chart out of the panels and leaves the others as they are, whatever they refer to', async () => {
       const id = randomUUID()
       const dash = randomUUID()
       const keep = { id: 'keep', chartId: (other ? target : owner).chart }
@@ -408,14 +410,12 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         [dash, owner.sheet, JSON.stringify(panels)])
       const reply = await fx.call('aAdmin', 'DELETE', `/api/multitable/sheets/${owner.sheet}/charts/${id}`)
       // In compatibility mode the deletion commits before the panel rewrite fails.
-      expect(reply.status, reply.text).toBe(!strict ? 500 : refused ? 422 : 204)
-      if (refused) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
-      expect((await fx.db.query('SELECT id FROM multitable_charts WHERE id = $1', [id])).rows).toEqual(refused ? [{ id }] : [])
-      expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [dash])).rows)
-        .toEqual([{ panels: strict && !refused ? [keep] : panels }])
+      expect(reply.status, reply.text).toBe(strict ? 204 : 500)
+      expect((await fx.db.query('SELECT id FROM multitable_charts WHERE id = $1', [id])).rows).toEqual([])
+      expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [dash])).rows).toEqual([{ panels: strict ? [keep] : panels }])
     })
 
-    it.runIf(strict)('does not rewrite another sheet’s dashboard when deleting a chart', async () => {
+    it.runIf(strict)('rewrites another sheet’s dashboard when deleting a chart only inside the organization', async () => {
       const id = randomUUID()
       const dash = randomUUID()
       const panels = [{ id: 'remove', chartId: id }]
@@ -423,10 +423,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       await fx.db.query('INSERT INTO multitable_dashboards (id, name, sheet_id, panels) VALUES ($1, $1, $2, $3)',
         [dash, target.sheet, JSON.stringify(panels)])
       const reply = await fx.call('aAdmin', 'DELETE', `/api/multitable/sheets/${owner.sheet}/charts/${id}`)
-      expect(reply.status, reply.text).toBe(422)
-      expect(reply.code).toBe('CROSS_ORG_REFERENCE')
-      expect((await fx.db.query('SELECT id FROM multitable_charts WHERE id = $1', [id])).rows).toEqual([{ id }])
-      expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [dash])).rows).toEqual([{ panels }])
+      expect(reply.status, reply.text).toBe(204)
+      expect((await fx.db.query('SELECT id FROM multitable_charts WHERE id = $1', [id])).rows).toEqual([])
+      expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [dash])).rows).toEqual([{ panels: other ? panels : [] }])
     })
 
     it(other ? 'rechecks a trash target that lost its base' : 'restores a self-link before the record exists again', async () => {

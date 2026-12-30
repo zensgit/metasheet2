@@ -69,6 +69,16 @@ describe.skipIf(!url)('strict mode HTTP surfaces', () => {
     })
   })
 
+  it('reports from the running server that every closed surface stands behind the gate', async () => {
+    const { data } = await fx.call('aAdmin', 'GET', '/api/admin/directory/sources/readiness')
+    const { closedSurfaces } = data.data.strictMode
+    expect(closedSurfaces).toMatchObject({ gateMounted: true, servedBeforeGate: [], met: true })
+    // The mounts it names are those of the closed rows, no more and no fewer.
+    const mountOf = (path: string) => closedSurfaces.mounts.find((mount: string) => path === mount || path.startsWith(mount + '/'))
+    expect(closed.filter(row => !mountOf(row.path!)).map(row => row.key)).toEqual([])
+    expect(closedSurfaces.mounts.filter((mount: string) => !closed.some(row => mountOf(row.path!) === mount))).toEqual([])
+  })
+
   it('advertises the gate only in strict mode', async () => {
     expect((await fx.call('aMember', 'GET', '/api/auth/me')).data.data.features.multiOrgStrict).toBe(true)
   })
@@ -173,6 +183,43 @@ describe.skipIf(!url)('strict mode HTTP surfaces', () => {
       expect(await name()).toBe('restored')
     } finally {
       vi.unstubAllEnvs()
+    }
+  })
+
+  it('refuses to deploy a change and to roll one back without touching the change, its snapshot or the view', async () => {
+    const [before, after, change] = [randomUUID(), randomUUID(), randomUUID()]
+    for (const [id, name, parent] of [[before, 'rolled back', null], [after, 'deployed', before]] as const) {
+      await fx.db.query('INSERT INTO snapshots (id, view_id, name, created_by, parent_snapshot_id) VALUES ($1, $2, $3, $4, $5)',
+        [id, view, name, fx.users.bMember, parent])
+      await fx.db.query(`INSERT INTO snapshot_items (snapshot_id, item_type, item_id, data)
+        VALUES ($1, 'view', $2, to_jsonb($3::text))`, [id, view, JSON.stringify({ name })])
+    }
+    await fx.db.query(`INSERT INTO change_requests (id, snapshot_id, title, change_type, target_environment, status, requested_by)
+      VALUES ($1, $2, 'change', 'config', 'staging', 'approved', $3)`, [change, after, fx.users.bMember])
+    const state = async () => (await fx.db.query(`SELECT (SELECT to_jsonb(v) FROM views v WHERE v.id = $1) AS view,
+        (SELECT to_jsonb(c) FROM change_requests c WHERE c.id = $2) AS change,
+        (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM snapshots s WHERE s.view_id = $1) AS snapshots,
+        (SELECT count(*)::int FROM snapshot_restore_log l WHERE l.snapshot_id = ANY($3)) AS restores,
+        (SELECT count(*)::int FROM change_history h WHERE h.entity_id = $2) AS history`, [view, change, [before, after]])).rows[0]
+    const steps = [['deploy', {}, 'deployed'], ['rollback', { reason: 'wrong' }, 'rolled_back']] as const
+    try {
+      for (const [step, body, status] of steps) {
+        const ask = () => fx.call('aAdmin', 'POST', `/api/changes/${change}/${step}`, { body })
+        const kept = await state()
+        vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+        const refused = await ask()
+        expect.soft([refused.status, refused.code], step).toEqual(disabled)
+        expect.soft(await state(), step).toEqual(kept)
+        // The same request does all of it in compatibility mode, so there was something to refuse.
+        vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+        const reply = await ask()
+        expect(reply.status, reply.text).toBe(200)
+        const done = await state()
+        expect([done.change.status, done.view.name]).toEqual([status, step === 'deploy' ? 'deployed' : 'rolled back'])
+      }
+    } finally {
+      vi.unstubAllEnvs()
+      await fx.db.query('UPDATE views SET name = $2, config = $3 WHERE id = $1', [view, fx.objects.b.marker, {}])
     }
   })
 

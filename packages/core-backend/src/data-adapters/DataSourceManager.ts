@@ -420,7 +420,7 @@ function normalizeTenantId(value: unknown): string | null {
  * them in `scopes`. Both the load-failure snapshot and the re-seal's stale check go through this
  * one function, so "the row changed since it failed to load" is a like-for-like comparison.
  */
-function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'workspace_id' | 'tenant_id' | 'tenant_backfilled' | 'scope_kind'>): {
+function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'workspace_id' | 'tenant_id' | 'tenant_backfilled' | 'tenant_before' | 'scope_kind'>): {
   ownerId: string | null
   workspaceId: string | null
   tenantId: string | null
@@ -431,7 +431,10 @@ function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'work
     workspaceId: record.workspace_id ?? null,
     // Older databases do not have these columns. Treat absent or
     // malformed scope metadata as the narrowest legacy posture.
-    tenantId: !isMultiOrgStrict() && record.tenant_backfilled ? null : normalizeTenantId(record.tenant_id),
+    // Compatibility mode goes on with the tenant that the backfill replaced.
+    tenantId: normalizeTenantId(
+      !isMultiOrgStrict() && (record.tenant_backfilled || typeof record.tenant_before === 'string') ? record.tenant_before : record.tenant_id,
+    ),
     scopeKind: isDataSourceScopeKind(record.scope_kind) ? record.scope_kind : 'legacy_private',
   }
 }
@@ -453,6 +456,7 @@ interface DataSourceRecord {
   workspace_id: string | null
   tenant_id?: string | null
   tenant_backfilled?: boolean
+  tenant_before?: string | null
   scope_kind?: string | null
   is_active: boolean
   auto_connect: boolean
@@ -2237,24 +2241,12 @@ export class DataSourceManager extends EventEmitter {
     return sources
   }
 
-  async healthCheck(filter?: { ownerId?: string; actor?: DataSourceActor }): Promise<Map<string, {
+  async healthCheck(filter?: { ownerId?: string; actor?: DataSourceActor }, page?: { limit: number; offset: number }): Promise<Map<string, {
     connected: boolean
     responsive: boolean
     latency?: number
   }>> {
-    const health = new Map<string, {
-      connected: boolean
-      responsive: boolean
-      latency?: number
-    }>()
-
-    for (const [id, adapter] of this.adapters) {
-      // A0.1: health is a read surface too; keep it scoped with list/get so
-      // fixing the /health route shadow does not leak cross-owner source ids.
-      if (!this.scopePermitsListing(id, filter)) {
-        continue
-      }
-
+    const check = async (adapter: BaseDataAdapter) => {
       const startTime = Date.now()
       const connected = adapter.isConnected()
       let responsive = false
@@ -2267,13 +2259,18 @@ export class DataSourceManager extends EventEmitter {
         }
       }
 
-      health.set(id, {
-        connected,
-        responsive,
-        latency: connected ? Date.now() - startTime : undefined
-      })
+      return { connected, responsive, latency: connected ? Date.now() - startTime : undefined }
     }
 
+    // A0.1: health is a read surface too; keep it scoped with list/get so
+    // fixing the /health route shadow does not leak cross-owner source ids.
+    const listed = [...this.adapters].filter(([id]) => this.scopePermitsListing(id, filter))
+    if (page) {
+      const asked = listed.slice(page.offset, page.offset + page.limit)
+      return new Map(await Promise.all(asked.map(async ([id, adapter]) => [id, await check(adapter)] as const)))
+    }
+    const health = new Map<string, Awaited<ReturnType<typeof check>>>()
+    for (const [id, adapter] of listed) health.set(id, await check(adapter))
     return health
   }
 

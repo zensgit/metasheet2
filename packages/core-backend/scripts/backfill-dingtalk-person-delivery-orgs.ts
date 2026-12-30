@@ -1,6 +1,8 @@
 /**
- * Names the organization of the recorded DingTalk personal deliveries: that of the base their rule is on, else that of
- * the base their record is on. A delivery with neither left stays empty and is counted.
+ * Names the organization of the recorded DingTalk personal deliveries that name none: that of the base their rule is on,
+ * else that of the base their record is on, else the only organization there is. A delivery with none of these stays empty
+ * and is counted. One that names an organization keeps it, whatever its rule says today: it went out for that one. Where
+ * the two disagree it is counted as conflicting, for somebody to look at.
  *
  * From packages/core-backend:
  *   tsx scripts/backfill-dingtalk-person-delivery-orgs.ts [--apply]
@@ -13,19 +15,22 @@ import { Pool } from 'pg'
 const APPLY = `, changed AS (
     UPDATE dingtalk_person_deliveries d SET org_id = r.target
       FROM resolved r
-     WHERE d.id = r.id AND r.target IS NOT NULL AND d.org_id IS DISTINCT FROM r.target
+     WHERE d.id = r.id AND r.target IS NOT NULL AND d.org_id IS NULL
     RETURNING d.id
   )`
+
+interface BackfillTotals { eligible: number; updated: number; conflicting: number; unresolved: number }
 
 export async function backfillDingTalkPersonDeliveryOrgs(
   pool: Pool,
   { apply = false, batchSize = 250 }: { apply?: boolean; batchSize?: number } = {},
-): Promise<{ eligible: number; updated: number; unresolved: number }> {
+): Promise<BackfillTotals> {
   const statement = `WITH batch AS (
     SELECT id, org_id, automation_rule_id, record_id FROM dingtalk_person_deliveries
      WHERE ($1::text IS NULL OR id > $1) ORDER BY id LIMIT $2
   ), resolved AS (
-    SELECT d.id, d.org_id, COALESCE(rule_base.org_id, record_base.org_id) AS target
+    SELECT d.id, d.org_id, COALESCE(rule_base.org_id, record_base.org_id,
+        (SELECT min(org_id) FROM orgs HAVING count(*) = 1)) AS target
       FROM batch d
       LEFT JOIN automation_rules rule ON rule.id = d.automation_rule_id
       LEFT JOIN meta_sheets rule_sheet ON rule_sheet.id = rule.sheet_id
@@ -35,14 +40,15 @@ export async function backfillDingTalkPersonDeliveryOrgs(
       LEFT JOIN meta_bases record_base ON record_base.id = record_sheet.base_id
   )${apply ? APPLY : ''}
   SELECT (SELECT max(id) FROM batch) AS cursor,
-         count(*) FILTER (WHERE target IS NOT NULL AND org_id IS DISTINCT FROM target)::int AS eligible,
+         count(*) FILTER (WHERE target IS NOT NULL AND org_id IS NULL)::int AS eligible,
+         count(*) FILTER (WHERE org_id <> target)::int AS conflicting,
          count(*) FILTER (WHERE target IS NULL AND org_id IS NULL)::int AS unresolved,
          ${apply ? '(SELECT count(*)::int FROM changed)' : '0'} AS updated
     FROM resolved`
-  const totals = { eligible: 0, updated: 0, unresolved: 0 }
+  const totals: BackfillTotals = { eligible: 0, updated: 0, conflicting: 0, unresolved: 0 }
   let cursor: string | null = null
   for (;;) {
-    const { rows } = await pool.query<{ cursor: string | null; eligible: number; updated: number; unresolved: number }>(
+    const { rows } = await pool.query<BackfillTotals & { cursor: string | null }>(
       statement, [cursor, batchSize],
     )
     const row = rows[0]!
@@ -50,6 +56,7 @@ export async function backfillDingTalkPersonDeliveryOrgs(
     cursor = row.cursor
     totals.eligible += row.eligible
     totals.updated += row.updated
+    totals.conflicting += row.conflicting
     totals.unresolved += row.unresolved
   }
 }

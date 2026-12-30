@@ -390,7 +390,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "meta_link_tombstones": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "meta_links": {"class":"O-parent","owner":"MO-H1","parent":"record_id -> meta_records","note":"chain via meta_records"},
   "meta_multitable_custom_templates": {"class":"O-direct","owner":"MO-H14","orgColumn":"tenant_id","note":"tenant_id nullable; null = org-less namespace, read by IS NOT DISTINCT FROM (custom-template-store.ts:460-468); visibility predicate :420"},
-  "meta_multitable_template_installs": {"class":"O-direct","owner":"MO-H14","orgColumn":"tenant_id","note":"root table; tenant_id nullable namespace, b3 table"},
+  "meta_multitable_template_installs": {"class":"O-direct","owner":"MO-H14","orgColumn":"owner_org_id","note":"root table; owned by the organization of the installed base, tenant_id is a part of the deduplication key"},
   "meta_record_history_operation_members": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "meta_record_history_operations": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "meta_record_history_snapshot_members": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},

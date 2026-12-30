@@ -639,7 +639,7 @@ describe('RecordWriteService', () => {
     try {
       await expect(service.patchRecords(buildTestInput({ fieldById, changesByRecord })))
         .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
-      const checks = tx.mock.calls.filter(([sql]) => sql.includes('b.org_id ='))
+      const checks = tx.mock.calls.filter(([sql]) => sql.includes('WHERE s.id = ANY($1::text[]) AND b.org_id ='))
       expect(checks.map(([, params]) => params)).toEqual(removed ? [] : [[['sheet2', 'sheet3'], 'sheet1']])
       expect(tx.mock.calls.filter(([sql]) => sql.includes('SELECT id FROM meta_records WHERE sheet_id'))).toHaveLength(3)
       expect(tx.mock.calls.some(([sql]) => sql.includes('UPDATE meta_records'))).toBe(false)

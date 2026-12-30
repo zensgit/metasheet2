@@ -137,4 +137,5 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'audit_logs.org_id': 'zzzz20261229235000_audit_files_org.ts',
   'audit_logs_archive.org_id': 'zzzz20261229235000_audit_files_org.ts',
   'files.org_id': 'zzzz20261229235000_audit_files_org.ts',
+  'meta_multitable_template_installs.owner_org_id': 'zzzz20261229232000_org_root_tables.ts',
 })

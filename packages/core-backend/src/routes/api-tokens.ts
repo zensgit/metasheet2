@@ -3,6 +3,7 @@
  */
 
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { listPage, pageOf } from '../util/response'
 import { membershipAtHomeSql, namedOrgId } from '../org/org-membership-at-home'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isSheetInsideFence } from '../org/object-org'
@@ -270,15 +271,19 @@ async function requireWebhookSheetAccess(req: Request, res: Response, userId: st
   return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true })
 }
 
+/** Strict mode: nothing of another organization is there, whoever asks. So this comes before any question about roles. */
+function refuseForeignOrg(res: Response, orgId: string): boolean {
+  if (!isMultiOrgStrict() || !orgId || orgId === actingOrgOf(res.req)) return false
+  res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Destination not found' } })
+  return true
+}
+
 async function requireOrgMemberAccess(res: Response, userId: string, orgId: string): Promise<boolean> {
   if (!orgId) {
     res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'orgId is required' } })
     return false
   }
-  if (isMultiOrgStrict() && orgId !== actingOrgOf(res.req)) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
-    return false
-  }
+  if (refuseForeignOrg(res, orgId)) return false
   // W4-PRE-1b item E (owner CHANGES_REQUESTED on the W4 re-ratify PR #4522, 2026-07-21): same
   // shape/same finding as attendance-admin.ts's `canReadAttendanceDirectoryReadiness` — a
   // deactivated platform account (`users.is_active=false`) must not keep DingTalk-group-
@@ -302,6 +307,7 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
 // Managing an organization's groups needs the administrator role AND an active membership of that
 // organization, platform administrators included (the rule of attendance-admin.ts resolveAttendanceAdminUserScope).
 async function requireOrgAdminAccess(req: Request, res: Response, userId: string, orgId: string): Promise<boolean> {
+  if (refuseForeignOrg(res, orgId)) return false
   if (!isAdminRequest(req)) {
     res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Admin role required' } })
     return false
@@ -413,7 +419,9 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     code = 'AUTHENTICATION_CHANGED'
   } else if (message === 'Destination not found' || message === 'Token not found' || message === 'Webhook not found') {
     status = 404
-  } else if (message === 'Not authorized') {
+    // Strict mode: the word for "there is no such object", whatever was asked of it.
+    if (isMultiOrgStrict()) code = 'NOT_FOUND'
+  } else if (message === 'Not authorized' || message === 'Not authorized to revoke this token' || message === 'Not authorized to rotate this token') {
     status = 403
     code = 'FORBIDDEN'
   } else if (message === 'Webhook sheetId cannot be changed') {
@@ -500,6 +508,12 @@ export function apiTokensRouter(): Router {
     }
     const org = tokenSessionOrg(req, res)
     if (org === null) return
+    if (isMultiOrgStrict()) {
+      const page = listPage(req.query)
+      const { rows: tokens, hasMore } = pageOf(await apiTokenService.listTokens(userId, org, page), page)
+      res.json({ ok: true, data: { tokens, hasMore } })
+      return
+    }
     const tokens = await apiTokenService.listTokens(userId, org)
     res.json({ ok: true, data: { tokens } })
   })
@@ -735,9 +749,14 @@ export function apiTokensRouter(): Router {
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
-    const destinations = await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
+    const strict = isMultiOrgStrict()
+    const page = listPage(req.query)
+    const listed = strict
+      ? await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined, actingOrgOf(req) ?? undefined, page)
+      : await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined)
+    const { rows: destinations, hasMore } = strict ? pageOf(listed, page) : { rows: listed, hasMore: undefined }
     const filtered = orgId ? destinations.filter((destination) => destination.orgId === orgId || destination.scope === 'private') : destinations
-    res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse) } })
+    res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse), ...(hasMore === undefined ? {} : { hasMore }) } })
   })
 
   router.post('/api/multitable/dingtalk-groups', async (req: Request, res: Response) => {

@@ -2072,11 +2072,12 @@ async function validateLookupRollupConfig(
     return `外表不匹配：Link 字段指向 ${linkCfg.foreignSheetId}，配置为 ${config.foreignSheetId}`
   }
 
+  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) throw new CrossOrgReferenceError()
   const targetRes = await query(
     'SELECT id FROM meta_fields WHERE sheet_id = $1 AND id = $2',
     [linkCfg.foreignSheetId, config.targetFieldId],
   )
-  if (targetRes.rows.length === 0 || (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId))) {
+  if (targetRes.rows.length === 0) {
     return `外表字段不存在：${config.targetFieldId}（sheetId=${linkCfg.foreignSheetId}）`
   }
 
@@ -2178,17 +2179,14 @@ async function validateLinkFieldConfig(
   // No foreign sheet in the payload → nothing to validate (e.g. an incomplete draft). The authoritative
   // compat gate lives at the call sites; this internal guard is defensive.
   if (!linkCfg) return null
-  if (isAssignmentResultsStorageId(linkCfg.foreignSheetId) || isAssignmentResultsStorageId(linkCfg.foreignBaseId)
-    || (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId))) {
+  if (isAssignmentResultsStorageId(linkCfg.foreignSheetId) || isAssignmentResultsStorageId(linkCfg.foreignBaseId)) {
     return '链接字段目标不可用'
   }
+  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) throw new CrossOrgReferenceError()
 
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
   const foreignSheet = await loadSheetRowShared(query, linkCfg.foreignSheetId)
-  if (!foreignSheet) {
-    if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
-    return null
-  }
+  if (!foreignSheet) return null
 
   const sourceBaseId = sourceSheet?.baseId ?? null
   // ②b §2: disambiguated names. `actualForeignBaseId` = the foreign sheet's real base; `claimed` =
@@ -24784,11 +24782,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!forwardFieldId || !sheetA) {
         return res.status(422).json({ ok: false, error: { code: 'NOT_A_MIRROR_FIELD', message: 'Field is not a mirror-side twoWay link' } })
       }
+      if (isMultiOrgStrict() && !await isSheetInsideFence(q, sheetA, access)) throw new CrossOrgReferenceError()
       const forwardFieldRes = await q('SELECT id, type, property FROM meta_fields WHERE id = $1 AND sheet_id = $2', [forwardFieldId, sheetA])
       const forwardFieldRow = forwardFieldRes.rows[0] as { id?: unknown; type?: unknown; property?: unknown } | undefined
       const forwardCfg = forwardFieldRow && String(forwardFieldRow.type) === 'link' ? parseLinkFieldConfig(forwardFieldRow.property) : null
-      if (!forwardCfg || (isMultiOrgStrict() && !await isSheetInsideFence(q, sheetA, access))
-        || forwardCfg.twoWay !== true || forwardCfg.mirrorFieldId !== mirrorFieldId || forwardCfg.foreignSheetId !== sheetB) {
+      if (!forwardCfg || forwardCfg.twoWay !== true || forwardCfg.mirrorFieldId !== mirrorFieldId || forwardCfg.foreignSheetId !== sheetB) {
         return res.status(422).json({ ok: false, error: { code: 'MIRROR_PAIRING_INVALID', message: 'Mirror field is not paired to a matching forward link' } })
       }
       const basesRes = await q('SELECT id, base_id FROM meta_sheets WHERE id = ANY($1::text[])', [[sheetA, sheetB]])

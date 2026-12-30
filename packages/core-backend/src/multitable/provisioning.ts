@@ -686,7 +686,7 @@ export async function ensureFields(
          name = EXCLUDED.name,
          type = EXCLUDED.type,
          property = EXCLUDED.property,
-         "order" = EXCLUDED."order"${isMultiOrgStrict() ? ' WHERE meta_fields.sheet_id = EXCLUDED.sheet_id' : ''}`
+         "order" = EXCLUDED."order"${strict ? ' WHERE meta_fields.sheet_id = EXCLUDED.sheet_id' : ''}`
 
     if (overwriteMode !== 'overwrite') {
       const existing = await input.query(
@@ -735,7 +735,7 @@ export async function ensureFields(
 
     // A conflicting id must not redirect an upsert to a field owned by a different sheet.
     if (strict) {
-      conflictClause += ' WHERE meta_fields.sheet_id = EXCLUDED.sheet_id RETURNING id'
+      conflictClause += ' RETURNING id'
       await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), fields)
     }
     const written = await input.query(

@@ -32,8 +32,8 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     const { ensureObject, ensureMissingObjectFields, getObjectFieldId, getObjectSheetId, patchObjectFieldProperty } =
       await import('../../src/multitable/provisioning')
     const fixture = get()
-    const { db, objects } = fixture
-    const projectId = randomUUID()
+    const { db, objects, orgs } = fixture
+    const projectId = `${orgs.a}:${randomUUID()}`
     const objectId = 'tasks'
     const sheetId = getObjectSheetId(projectId, objectId)
     const fieldId = getObjectFieldId(projectId, objectId, 'link')
@@ -109,7 +109,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
   it('additive provisioning and preserve skip discarded descriptors', async () => {
     const { ensureObject, ensureMissingObjectFields, getObjectFieldId, ensureFields } = await import('../../src/multitable/provisioning')
     const fixture = get()
-    const projectId = randomUUID()
+    const projectId = `${fixture.orgs.a}:${randomUUID()}`
     const objectId = 'tasks'
     const field = { id: 'task', type: 'string' as const, name: 'Task' }
     const proposed = { ...field, type: 'link' as const, property: { foreignSheetId: fixture.objects.b.ids.sheet } }
@@ -139,7 +139,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     }
     property.foreignSheetId = buildTemplateWouldCreate(template, { baseId, baseName: 'Project' }).sheets[1]!.id
     const installed = await transaction(fixture, query => installMultitableTemplate({
-      query, orgId: fixture.orgs.a, baseId, ownerId: fixture.users.aAdmin, templateId: template.id, template,
+      query, access: { authenticatedTenantId: fixture.orgs.a }, baseId, ownerId: fixture.users.aAdmin, templateId: template.id, template,
     }))
     expect(installed.fields[0]?.property).toEqual({ foreignSheetId: installed.sheets[1]?.id })
     const base = await fixture.db.query('SELECT org_id FROM meta_bases WHERE id = $1', [baseId])
@@ -153,7 +153,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     const property = { datasheetId: fixture.objects[target].ids.sheet }
     setStrict(strict)
     const result = transaction(fixture, query => installMultitableTemplate({
-      query, orgId: fixture.orgs.a, baseId, ownerId: fixture.users.aAdmin, templateId: 'project',
+      query, access: { authenticatedTenantId: fixture.orgs.a }, baseId, ownerId: fixture.users.aAdmin, templateId: 'project',
       template: {
         id: 'project', name: 'Project', icon: 'table', color: '', category: '', description: '',
         sheets: [{ id: 'tasks', name: 'Tasks', views: [], fields: [{ id: 'link', name: 'Link', type: 'link', property }] }],
@@ -182,7 +182,8 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
       body: { withData: false, permissionMode: 'inherit' },
     })
     if (refused) {
-      expect(reply, reply.text).toMatchObject(httpRefusal)
+      // Asked before any reference is: whoever copies must read all of the source, and nobody here reads its link.
+      expect(reply, reply.text).toMatchObject({ status: 403, code: 'COPY_SOURCE_NOT_FULLY_READABLE' })
       expect((await db.query('SELECT id FROM meta_sheets WHERE copied_from_sheet_id = $1', [source])).rows).toHaveLength(0)
       return
     }
