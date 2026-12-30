@@ -324,12 +324,37 @@ suite('multitable API token organizations', () => {
         for (const id of ['missing', old]) {
           const del = await api().delete(`${main}/${id}`).set('Authorization', bearer)
           const rotate = await api().post(`${alias}/${id}/rotate`).set('Authorization', bearer)
-          expect.soft([del.status, del.body?.error]).toEqual([404, { code: 'REVOKE_FAILED', message: 'Token not found' }])
-          expect.soft([rotate.status, rotate.body?.error]).toEqual([404, { code: 'ROTATE_FAILED', message: 'Token not found' }])
+          expect.soft([del.status, del.body?.error]).toEqual([404, { code: 'NOT_FOUND', message: 'Token not found' }])
+          expect.soft([rotate.status, rotate.body?.error]).toEqual([404, { code: 'NOT_FOUND', message: 'Token not found' }])
         }
       }
       expect((await stored(old)).revoked).toBe(false)
       expect((await stored(current)).org_id).toBe('other')
+      // Somebody else of the same organization: the token is there, and not theirs.
+      const colleague = session('admin-b', 'other')
+      for (const refused of [api().delete(`${main}/${current}`), api().post(`${alias}/${current}/rotate`)]) {
+        const reply = await refused.set('Authorization', colleague)
+        expect([reply.status, reply.body.error.code]).toEqual([403, 'FORBIDDEN'])
+      }
+      expect((await stored(current)).revoked).toBe(false)
+    })
+
+    it('lists tokens a page at a time, newest first, without their hashes', async () => {
+      const bearer = session('admin-b', 'other')
+      await pool.query(`INSERT INTO multitable_api_tokens (id, name, token_hash, token_prefix, scopes, created_by, created_at, revoked, org_id)
+        SELECT 'paged-' || lpad(n::text, 3, '0'), 'paged', 'hash-of-' || n, 'mst_page', '["records:read"]', 'admin-b',
+               '2020-01-01'::timestamptz + n * interval '1 minute', false, 'other' FROM generate_series(1, 201) n`)
+      try {
+        const page = async (query = '') => (await api().get(main + query).set('Authorization', bearer).expect(200)).body.data
+        const first = await page()
+        expect([first.tokens.length, first.hasMore, first.tokens[0].id]).toEqual([200, true, 'paged-201'])
+        expect((await page('?pageSize=100000')).tokens.length).toBe(200)
+        const rest = await page('?page=2')
+        expect([rest.tokens.map((t: { id: string }) => t.id), rest.hasMore]).toEqual([['paged-001'], false])
+        expect(JSON.stringify([first, rest])).not.toMatch(/hash-of-|tokenHash/)
+      } finally {
+        await pool.query("DELETE FROM multitable_api_tokens WHERE name = 'paged'")
+      }
     })
 
     it('requires a session organization at the service boundary, including for unscoped tokens', async () => {

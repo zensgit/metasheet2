@@ -66,6 +66,7 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       calls: sent.mock.calls.length,
     }
   }
+  const SEEDED = ['home', 'bound', 'legacy', 'conflict', 'created', 'no-evidence', 'unregistered']
   let before: Awaited<ReturnType<typeof destinationRights>>
   let takeBack: () => Promise<void>
   let apply: () => Promise<void>
@@ -85,7 +86,7 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     await query(`INSERT INTO data_sources (id, name, type, config, owner_id, tenant_id) VALUES
       ('home', 'home', 'postgres', '{}', $1, null), ('bound', 'bound', 'postgres', '{}', 'unknown', ''),
       ('legacy', 'legacy', 'postgres', '{}', 'unknown', null), ('conflict', 'conflict', 'postgres', '{}', $1, $2),
-      ('created', 'created', 'postgres', '{}', 'unknown', null),
+      ('created', 'created', 'postgres', '{}', 'unknown', null), ('unregistered', 'unregistered', 'postgres', '{}', $1, 'no-such-org'),
       ('no-evidence', 'no-evidence', 'postgres', '{}', 'unknown', null)`, [aMember, a])
     await query("INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ('12345678', $1, 'test')", [a])
     await query(`INSERT INTO audit_logs (event_type, event_category, action, resource_type, resource_id, user_id)
@@ -116,7 +117,7 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
   it('applies only settled home and binding evidence, and attributes installs by base', async () => {
     const rows = await query(`SELECT d.id, d.tenant_id, v.verdict FROM data_sources d
       LEFT JOIN org_backfill_verdict v ON v.table_name = 'data_sources' AND v.row_id = d.id
-      WHERE d.id IN ('home','bound','legacy','conflict','created','no-evidence') ORDER BY d.id`)
+      WHERE d.id IN ('home','bound','legacy','conflict','created','no-evidence','unregistered') ORDER BY d.id`)
     expect(rows.rows).toEqual([
       { id: 'bound', tenant_id: fx.orgs.b, verdict: 'assigned' },
       { id: 'conflict', tenant_id: fx.orgs.a, verdict: 'conflict' },
@@ -124,10 +125,12 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       { id: 'home', tenant_id: fx.orgs.a, verdict: 'assigned' },
       { id: 'legacy', tenant_id: fx.orgs.b, verdict: 'assigned' },
       { id: 'no-evidence', tenant_id: null, verdict: null },
+      { id: 'unregistered', tenant_id: fx.orgs.a, verdict: 'assigned' },
     ])
     expect(await blockers('data_sources')).toMatchObject({ checked: true, unresolved: '1', unattributed: '1' })
-    expect((await query("SELECT tenant_id FROM meta_multitable_template_installs WHERE scope_digest = 'installed'")).rows)
-      .toEqual([{ tenant_id: fx.orgs.b }])
+    // The tenant is a part of the key the install is found by. Whose it is follows from the base.
+    expect((await query("SELECT tenant_id, owner_org_id FROM meta_multitable_template_installs WHERE scope_digest = 'installed'")).rows)
+      .toEqual([{ tenant_id: fx.orgs.a, owner_org_id: fx.orgs.b }])
   })
 
   it('runs beside a system that is being saved with its connection', async () => {
@@ -154,12 +157,19 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
   it('gives up when another transaction keeps a table', () => expectMigrationGivesUp(db, migration, 'data_sources'), 60_000)
 
   it('goes back only while the organization it gave a source can be derived again', async () => {
-    const owners = async (trx: Kysely<unknown>) => (await sql`SELECT id, tenant_id, tenant_backfilled FROM data_sources
-      WHERE id IN ('home', 'bound', 'legacy', 'conflict', 'created', 'no-evidence') ORDER BY id`.execute(trx)).rows
+    const owners = async (trx: Kysely<unknown>) => (await sql`SELECT id, tenant_id, tenant_backfilled, tenant_before FROM data_sources
+      WHERE id = ANY(${SEEDED}::text[]) ORDER BY id`.execute(trx)).rows
     await db.transaction().execute(async trx => {
       await sql`SAVEPOINT applied`.execute(trx)
       const settled = await owners(trx)
       await migration.down(trx)
+      expect((await sql`SELECT id, tenant_id FROM data_sources WHERE id = ANY(${SEEDED}::text[]) ORDER BY id`.execute(trx)).rows).toEqual([
+        { id: 'bound', tenant_id: '' }, { id: 'conflict', tenant_id: fx.orgs.a }, { id: 'created', tenant_id: null },
+        { id: 'home', tenant_id: null }, { id: 'legacy', tenant_id: null }, { id: 'no-evidence', tenant_id: null },
+        { id: 'unregistered', tenant_id: 'no-such-org' },
+      ])
+      expect((await sql`SELECT tenant_id FROM meta_multitable_template_installs WHERE scope_digest = 'installed'`.execute(trx)).rows)
+        .toEqual([{ tenant_id: fx.orgs.a }])
       await migration.up(trx)
       expect(await owners(trx)).toEqual(settled)
       await sql`ROLLBACK TO applied`.execute(trx)
@@ -201,6 +211,11 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       const facade = createDataSourcePluginFacade(() => manager)
       const binding = { principal: fx.users.aMember, tenantId: fx.orgs.b, runAs: 'owner' as const }
       await expect(facade.resolveConnectionRegistration('home', binding)).resolves.toMatchObject({ tenantId: null })
+      // So does a source whose tenant was replaced: it goes on with the one it had.
+      expect(manager.getScope('unregistered')?.tenantId).toBe('no-such-org')
+      await query("UPDATE data_sources SET tenant_id = 'no-such-org', name = 'saved again' WHERE id = 'unregistered'")
+      expect((await query("SELECT tenant_id, tenant_before FROM data_sources WHERE id = 'unregistered'")).rows)
+        .toEqual([{ tenant_id: fx.orgs.a, tenant_before: 'no-such-org' }])
       await expect(facade.resolveConnectionRegistration('home', { ...binding, runAs: 'service', tenantId: fx.orgs.a }))
         .rejects.toThrow('not found')
     } finally { mode.strict = true }
@@ -297,6 +312,38 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
         await query(`UPDATE dingtalk_group_destinations SET ${scope} = $1 WHERE id = $2`, [own, id])
       }
     }
+  })
+
+  it('hands out destinations and sources a page at a time, and asks a few connections at once', async () => {
+    const { a } = fx.orgs
+    const user = fx.users.aMember
+    await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by)
+      SELECT 'paged-' || n, 'paged', 'fake', $1 FROM generate_series(1, 201) n`, [user])
+    try {
+      const page = async (route: string) => {
+        const { data } = await fx.call('aMember', 'GET', '/api/multitable/dingtalk-groups' + route)
+        return [data.data.destinations.length, data.data.hasMore]
+      }
+      expect(await page('')).toEqual([200, true])
+      expect(await page('?pageSize=9999')).toEqual([200, true])
+      expect((await page('?page=2'))[1]).toBe(false)
+    } finally { await query("DELETE FROM dingtalk_group_destinations WHERE name = 'paged'") }
+
+    const manager = new DataSourceManager()
+    let asked = 0
+    let most = 0
+    const adapter = {
+      isConnected: () => true,
+      testConnection: async () => { asked += 1; most = Math.max(most, asked); await new Promise(next => setTimeout(next, 20)); asked -= 1; return true },
+    }
+    const inside = manager as unknown as { adapters: Map<string, unknown>; scopes: Map<string, unknown> }
+    for (let n = 0; n < 45; n += 1) {
+      inside.adapters.set('s' + n, adapter)
+      inside.scopes.set('s' + n, { ownerId: user, workspaceId: null, tenantId: a, scopeKind: 'private' })
+    }
+    const actor = { userId: user, tenantId: a }
+    expect([...(await manager.healthCheck({ actor }, { limit: 20, offset: 40 })).keys()]).toEqual(['s40', 's41', 's42', 's43', 's44'])
+    expect(most).toBe(5)
   })
 
   it('refuses a rule outside the destination organization as missing even for the private creator', async () => {
@@ -440,9 +487,9 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       await client.query('BEGIN')
       await client.query(`INSERT INTO meta_multitable_template_installs
         (scope_digest, tenant_id, actor_id, template_id, base_id, sheet_ids, response)
-        VALUES ($1, $2, $3, $4, $5, ARRAY[$6::text], '{}')`,
-      [digest, a, scope.actorId, scope.templateId, fx.objects.b.ids.base, fx.objects.b.ids.sheet])
-      await client.query("UPDATE meta_multitable_template_installs SET installed_at = now() - interval '1 day' WHERE scope_digest = 'installed'")
+        VALUES ($1, $2, $3, $4, $5, ARRAY[$6::text], '{}'), ('expired', $7, $3, $4, $5, ARRAY[$6::text], '{}')`,
+      [digest, a, scope.actorId, scope.templateId, fx.objects.b.ids.base, fx.objects.b.ids.sheet, b])
+      await client.query("UPDATE meta_multitable_template_installs SET installed_at = now() - interval '1 day' WHERE scope_digest = 'expired'")
       const fresh = { baseId: fx.objects.a.ids.base!, sheetIds: [fx.objects.a.ids.sheet!], body: { installed: true } }
       await expect(runDeduplicatedTemplateInstall({
         scope: { ...scope, templateId: 'foreign-base' }, query: (statement, params) => client.query(statement, params),
@@ -451,17 +498,50 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       const run = () => runDeduplicatedTemplateInstall({
         scope, query: (statement, params) => client.query(statement, params), install: async () => fresh,
       })
+      const rows = async () => (await client.query(`SELECT scope_digest = $1 AS own, tenant_id, owner_org_id
+        FROM meta_multitable_template_installs WHERE scope_digest IN ($1, 'expired') ORDER BY 1`, [digest])).rows
+      const foreign = { own: false, tenant_id: b, owner_org_id: b }
+      // The same intent once made a base that belongs to another organization by now: carried out again, once.
+      expect(await rows()).toEqual([foreign, { own: true, tenant_id: a, owner_org_id: b }])
       expect(await run()).toMatchObject({ replayed: false, baseId: fresh.baseId })
+      expect(await rows()).toEqual([foreign, { own: true, tenant_id: a, owner_org_id: a }])
       expect(await run()).toMatchObject({ replayed: true, body: fresh.body })
-      await client.query('UPDATE meta_multitable_template_installs SET tenant_id = $1 WHERE scope_digest = $2', [b, digest])
-      expect(await run()).toMatchObject({ replayed: false })
-      expect((await client.query('SELECT tenant_id FROM meta_multitable_template_installs WHERE scope_digest IN ($1, $2)', [digest, 'installed'])).rows)
-        .toEqual([{ tenant_id: b }, { tenant_id: b }])
+      expect(await run()).toMatchObject({ replayed: true, body: fresh.body })
     } finally {
       await client.query('ROLLBACK')
       client.release()
     }
   })
+
+  it('knows an install again after the migration, after the way back, and on every further try', async () => {
+    const { ids } = fx.objects.a
+    const install = vi.fn(async () => ({ baseId: ids.base!, sheetIds: [ids.sheet!], body: { installed: true } }))
+    // Before organizations a session may have named no tenant, or one that is not the organization of the base.
+    const run = (tenantId: string | null) => runDeduplicatedTemplateInstall({
+      scope: { tenantId, actorId: fx.users.aMember, templateId: 'known-again', workspaceId: null, baseName: null }, query, install,
+    })
+    const tenants = [null, 'no-such-org', fx.orgs.a]
+    const all = async () => { for (const tenant of tenants) expect(await run(tenant)).toMatchObject({ body: { installed: true } }) }
+    mode.strict = false
+    try {
+      await takeBack()
+      await all()
+      expect(install).toHaveBeenCalledTimes(3)
+      await all()
+      await apply()
+      await all()
+      await all()
+      await takeBack()
+      await all()
+      expect(install).toHaveBeenCalledTimes(3)
+    } finally {
+      if (!(await query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'data_sources' AND column_name = 'tenant_before'`)).rowCount) await apply()
+      mode.strict = true
+    }
+    expect(await run(fx.orgs.a)).toMatchObject({ replayed: true })
+    expect(install).toHaveBeenCalledTimes(3)
+    await query("DELETE FROM meta_multitable_template_installs WHERE template_id = 'known-again'")
+  }, 60_000)
 
   it('moves the destination of a sheet and an install along with a base that is assigned anew', async () => {
     const { a, b } = fx.orgs
@@ -474,7 +554,7 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
       VALUES ('moved', $1, $2, 'template', 'moved', '{}')`, [a, user])
     const state = async () => {
       const { rows } = await query(`SELECT (SELECT owner_org_id FROM dingtalk_group_destinations WHERE id = 'moved') AS destination,
-        (SELECT tenant_id FROM meta_multitable_template_installs WHERE scope_digest = 'moved') AS install`)
+        (SELECT owner_org_id FROM meta_multitable_template_installs WHERE scope_digest = 'moved') AS install`)
       return [rows[0]?.destination, rows[0]?.install,
         (await blockers('dingtalk_group_destinations'))?.drift, (await blockers('meta_multitable_template_installs'))?.drift]
     }
@@ -517,7 +597,7 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     ]) await expect(query(statement)).rejects.toMatchObject({ code: '23502' })
     for (const statement of [
       "UPDATE data_sources SET tenant_id = NULL WHERE id = 'home'",
-      "UPDATE meta_multitable_template_installs SET tenant_id = NULL WHERE scope_digest = 'installed'",
+      "UPDATE meta_multitable_template_installs SET owner_org_id = NULL WHERE scope_digest = 'installed'",
       "UPDATE meta_multitable_custom_templates SET tenant_id = NULL WHERE id = 'unscoped'",
       "UPDATE dingtalk_group_destinations SET owner_org_id = NULL WHERE id = 'sheet'",
     ]) await expect(query(statement)).rejects.toMatchObject({ code: '23514' })

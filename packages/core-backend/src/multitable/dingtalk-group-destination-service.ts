@@ -6,6 +6,7 @@ import { nowTimestamp } from '../db/type-helpers'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isSheetInsideFence } from '../org/object-org'
+import type { ListPage } from '../util/response'
 import {
   buildDingTalkMarkdown,
   buildSignedDingTalkWebhookUrl,
@@ -233,7 +234,10 @@ export class DingTalkGroupDestinationService {
     return isMultiOrgStrict() ? this.destinations(actingOrgId).select('id').where('id', '=', id) : id
   }
 
-  async listDestinations(userId: string, sheetId?: string, orgId?: string, sessionOrgId?: string): Promise<DingTalkGroupDestination[]> {
+  /** In strict mode one page, and one more row than it holds where there are more. */
+  async listDestinations(
+    userId: string, sheetId?: string, orgId?: string, sessionOrgId?: string, page: ListPage = { limit: 200, offset: 0 },
+  ): Promise<DingTalkGroupDestination[]> {
     const normalizedSheetId = typeof sheetId === 'string' && sheetId.trim() ? sheetId.trim() : ''
     const normalizedOrgId = namedOrgId(orgId) ?? ''
     let builder = this.destinations(sessionOrgId).selectAll()
@@ -308,7 +312,8 @@ export class DingTalkGroupDestinationService {
         ]),
       )
     }
-    const rows = await builder.orderBy('created_at', 'desc').execute()
+    const listed = builder.orderBy('created_at', 'desc')
+    const rows = await (isMultiOrgStrict() ? listed.orderBy('id').limit(page.limit + 1).offset(page.offset) : listed).execute()
     return rows.map((row) => rowToDestination(row as Parameters<typeof rowToDestination>[0]))
   }
 

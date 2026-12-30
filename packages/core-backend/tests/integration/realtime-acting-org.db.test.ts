@@ -82,7 +82,7 @@ suite('realtime acting organization', () => {
     mode.strict = true
     await db.query("UPDATE user_orgs SET is_active = true WHERE user_id = 'memberB' AND NOT is_active")
     await db.query("UPDATE orgs SET status = 'active' WHERE org_id = 'other' AND status = 'suspended'")
-    await db.query("UPDATE meta_sheets SET base_id = 'bb' WHERE id = 'sb' AND base_id <> 'bb'")
+    await db.query("UPDATE meta_sheets SET base_id = 'bb' WHERE id = 'sb' AND base_id IS DISTINCT FROM 'bb'")
   })
 
   afterAll(async () => {
@@ -244,6 +244,63 @@ suite('realtime acting organization', () => {
       await until(() => received.every(list => list.length === 1))
       await settle()
       expect(refused).toEqual([[], []])
+    })
+
+    it('a comment that waits while the person moves to another organization is not told there', async () => {
+      const { ICommentService } = await import('../../src/di/identifiers')
+      const { buildCommentInboxRoom } = await import('../../src/services/commentRooms')
+      const { authService } = await import('../../src/auth/AuthService')
+      const comments = server['injector'].get(ICommentService)
+      const inbox = async (client: Socket) => {
+        client.emit('join-comment-inbox')
+        await once(client, 'joined-comment-inbox')
+        return ['comment:activity', 'comment:mention'].map(event => collect(client, event))
+      }
+      const before = await connect('memberB')
+      const staying = await inbox(await connect('peerB'))
+      const gone = await inbox(before)
+
+      // Holds what is sent to a room, as an earlier delivery that has not ended would.
+      const queues = (collab as unknown as { roomDeliveryQueues: Map<string, Promise<void>> }).roomDeliveryQueues
+      let release = () => {}
+      const held = new Promise<void>(done => { release = done })
+      for (const user of ['memberB', 'peerB']) for (const room of [user, buildCommentInboxRoom({ userId: user })]) queues.set(room, held)
+      const token = tokens.get('memberB')!
+      try {
+        await comments.createComment({ spreadsheetId: 'sb', rowId: 'rb', authorId: 'adminA', content: 'waits', mentions: ['memberB', 'peerB'] })
+        before.close()
+        await db.query("UPDATE user_orgs SET org_id = 'default' WHERE user_id = 'memberB'")
+        const { rows: [user] } = await db.query("SELECT id, name, role, email, permissions, created_at, updated_at FROM users WHERE id = 'memberB'")
+        tokens.set('memberB', authService.createToken({ ...user, tenantId: 'default' }))
+        const received = await inbox(await connect('memberB'))
+        release()
+        await until(() => staying.every(list => list.length === 1))
+        await settle()
+        expect(received).toEqual([[], []])
+        expect(gone).toEqual([[], []])
+        // What happens in the organization the person belongs to by now arrives on the same connection.
+        await comments.createComment({ spreadsheetId: 'sa', rowId: 'ra', authorId: 'adminA', content: 'here', mentions: ['memberB'] })
+        await until(() => received.every(list => list.length === 1))
+      } finally {
+        release()
+        tokens.set('memberB', token)
+        await db.query("UPDATE user_orgs SET org_id = 'other' WHERE user_id = 'memberB'")
+      }
+    })
+
+    it('tells nobody of a comment on a sheet that belongs to nobody, and keeps the comment', async () => {
+      const { ICommentService } = await import('../../src/di/identifiers')
+      const client = await connect('memberB')
+      client.emit('join-comment-inbox')
+      await once(client, 'joined-comment-inbox')
+      const received = ['comment:activity', 'comment:mention'].map(event => collect(client, event))
+      await db.query("UPDATE meta_sheets SET base_id = NULL WHERE id = 'sb'")
+      const comment = await server['injector'].get(ICommentService).createComment({
+        spreadsheetId: 'sb', rowId: 'rb', authorId: 'peerB', content: 'nobody', mentions: ['memberB'],
+      })
+      await settle()
+      expect(comment.id).toBeTruthy()
+      expect(received).toEqual([[], []])
     })
 
     it('keeps presence and cursor clears within the organization after a sheet moves', async () => {

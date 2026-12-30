@@ -13,6 +13,7 @@ import { isSessionRenewalBusyError, lockUserAccessShared } from '../auth/user-ac
 import { basesInsideFence, fenceOrgOf, sheetsInsideFence, type ObjectOrgQuery } from '../org/object-org'
 import type { Database } from '../db/types'
 import { nowTimestamp, toJsonValue } from '../db/type-helpers'
+import type { ListPage } from '../util/response'
 import type {
   ApiToken,
   ApiTokenCreateInput,
@@ -282,10 +283,26 @@ export class ApiTokenService {
   }
 
   /**
-   * List all tokens belonging to a user (non-revoked). Token hashes are redacted.
+   * List all tokens belonging to a user (non-revoked). Token hashes are redacted; in strict mode they are not read
+   * either, and it is one page, newest first, with one more row than the page holds where there are more.
    */
-  async listTokens(userId: string, authenticatedTenantId?: string): Promise<Omit<ApiToken, 'tokenHash'>[]> {
-    const rows = await this.tokensForManagement(managementOrg(authenticatedTenantId))
+  async listTokens(userId: string, authenticatedTenantId?: string, page?: ListPage): Promise<Omit<ApiToken, 'tokenHash'>[]> {
+    const org = managementOrg(authenticatedTenantId)
+    if (page && org !== undefined) {
+      const rows = await this.db.selectFrom('multitable_api_tokens')
+        .select(['id', 'name', 'token_prefix', 'scopes', 'base_ids', 'sheet_ids', 'created_by', 'created_at', 'last_used_at', 'expires_at', 'revoked', 'revoked_at'])
+        .where('org_id', '=', org)
+        .where('created_by', '=', userId)
+        .where('revoked', '=', false)
+        .orderBy('created_at', 'desc').orderBy('id')
+        .limit(page.limit + 1).offset(page.offset)
+        .execute()
+      return rows.map((row) => {
+        const { tokenHash: _none, ...rest } = rowToToken({ ...row, token_hash: '' } as Parameters<typeof rowToToken>[0])
+        return rest
+      })
+    }
+    const rows = await this.tokensForManagement(org)
       .where('created_by', '=', userId)
       .where('revoked', '=', false)
       .execute()
