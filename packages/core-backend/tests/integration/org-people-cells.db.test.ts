@@ -359,6 +359,21 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       if (batch) expect(await recordData(ids[0]!)).toEqual(rejected ? {} : { [textId]: 'prior' })
     })
 
+    it('checks the stored cells of a column that becomes a person column', async () => {
+      const { sheetId, textId, personId } = await makeSheet()
+      const person = fx.users[who]
+      await fx.db.query("UPDATE meta_fields SET type = 'attachment' WHERE id = $1", [textId])
+      await seedRecord(sheetId, { [textId]: [fx.users.aAdmin], [personId]: [person] })
+      await seedRecord(sheetId, { [textId]: person })
+      const reply = await request('PATCH', '/fields/' + textId, { type: 'person' })
+      if (rejected) refused(reply)
+      else ok(reply)
+      expect((await fx.db.query('SELECT type FROM meta_fields WHERE id = $1', [textId])).rows)
+        .toEqual([{ type: rejected ? 'attachment' : 'person' }])
+      // A person column stays editable while a cell names somebody who left.
+      ok(await request('PATCH', '/fields/' + personId, { type: 'person', name: 'Owner' }))
+    })
+
     it('checks captured cells before undeleting a person field', async () => {
       vi.stubEnv('MULTITABLE_ENABLE_CONFIG_UNDELETE', 'true')
       const { sheetId } = await makeSheet()

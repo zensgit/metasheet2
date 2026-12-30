@@ -17184,6 +17184,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // keeps the row's CURRENT order instead of writing back the one it read.
         const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
+        // The type alone turns the ids in the stored cells into names of people.
+        if (isMultiOrgStrict() && nextType === 'person' && currentType !== 'person') {
+          const { rows } = await query(
+            'SELECT DISTINCT jsonb_build_object($2::text, data -> $2::text) AS data FROM meta_records WHERE sheet_id = $1 AND data ? $2::text',
+            [sheetId, fieldId],
+          )
+          await assertPersonCells(query, sheetId, rows as Array<{ data: Record<string, unknown> }>, [{ id: fieldId, type: nextType }])
+        }
         const formulaReferences = await assertFieldReferences(query, sheetId, nextType, writeProperty, {
           previous: locked, requested: parsed.data.property,
         })
