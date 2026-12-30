@@ -214,7 +214,7 @@ async function requireSheetOutboundDestinationAccess(
   }
   if (!canManageAutomation) {
     // Strict mode: outside the organization fence there is no such sheet, so no authority over it to refuse.
-    if (!inside) sendSheetNotLive(res, 'absent')
+    if (false) sendSheetNotLive(res, 'absent')
     else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
     return false
   }
