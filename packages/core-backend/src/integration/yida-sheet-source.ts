@@ -616,12 +616,16 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
         if (!row || typeof row !== 'object' || !record.data || typeof record.data !== 'object') return refuse('CONFLICT')
         const zone = resolveMultitableBusinessTimezone()
         for (const [alias, id] of Object.entries(bound.fieldBindings)) {
-          if (!dates.has(id) || dateMapping(operation.config, alias, zone).fixed) continue
+          if (!dates.has(id)) continue
+          const fixed = dateMapping(operation.config, alias, zone).fixed
           const raw = mappingProperty(record.data, id)
           const sent = mappingProperty(row, alias)
-          if (raw == null || (typeof raw === 'string' && !raw.trim())) {
-            if (sent != null && (typeof sent !== 'string' || sent.trim())) return refuse('CONFLICT')
-          } else if (!isValidDateOnlyInput(raw, zone) || sent !== sheetDay(raw, zone)) return refuse('CONFLICT')
+          // An empty optional cell omits the target even for a fixed selection.
+          const rawEmpty = raw == null || (typeof raw === 'string' && !raw.trim())
+          const sentEmpty = sent == null || (typeof sent === 'string' && !sent.trim())
+          if (rawEmpty !== sentEmpty) return refuse('CONFLICT')
+          if (rawEmpty) continue
+          if (!isValidDateOnlyInput(raw, zone) || (!fixed && sent !== sheetDay(raw, zone))) return refuse('CONFLICT')
         }
       }
       if (operation.operationId === undefined) return REAUTHORIZED

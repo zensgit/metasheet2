@@ -124,6 +124,31 @@ describe('reauthorizeYidaSourceBinding (D21, §7.2 checks 1-4 on the caller trx)
     expect(await check(2)).toEqual({ authorized: true })
   })
 
+  it('checks presence both ways for optional dates mapped to a fixed option', async () => {
+    const config = { fieldMap: [{ source: 'day', target: 'due' }],
+      fieldCatalog: [{ id: 'due', required: false, selection: { mode: 'fixed', values: ['holiday'] } }] }
+    const dated = binding({ fieldBindings: { lineId: F.line, day: F.desc }, fieldDependencies: { due: [F.desc] } })
+    const check = (current: unknown, previous: unknown) => {
+      const { dependencies } = harness({ locked: { record: {
+        recordId: dated.recordId, sheetId: dated.sheetId, data: { [F.line]: dated.keyValue, [F.desc]: current }, deletedAt: null,
+      } } })
+      const selectedRow = { lineId: dated.keyValue, ...(previous == null ? {} : { day: previous }) }
+      return reauthorizeYidaSourceBinding(trx, actor, dated, {
+        ...dependencies, loadFields: async () => fields.map(field => field.id === F.desc ? { ...field, type: 'date' } : field),
+      }, {
+        fixedOwnerId: actor.actorId, config, selectedRow,
+        source: { rowsText: JSON.stringify([selectedRow]), sourceBinding: { records: [{ recordId: dated.recordId }] } },
+      })
+    }
+    for (const blank of [undefined, null, '', '  ']) {
+      expect(await check(blank, '2026-09-18')).toEqual(refused('CONFLICT'))
+      expect(await check('2026-09-18', blank)).toEqual(refused('CONFLICT'))
+      expect(await check(blank, undefined)).toEqual({ authorized: true })
+    }
+    expect(await check('2026-09-19', '2026-09-18')).toEqual({ authorized: true })
+    expect(await check('invalid', '2026-09-18')).toEqual(refused('CONFLICT'))
+  })
+
   it('check 1 (registry): no row, an archived row or a row naming another sheet refuses REGISTRY before any protocol lock', async () => {
     for (const registry of [null, { sheetId: 'sheet_bound', status: 'archived' }, { sheetId: 'sheet_other', status: 'active' }]) {
       const { verdict, calls } = await verdictOf({ registry })

@@ -23,6 +23,7 @@
 import { apiFetch } from '../../../utils/api'
 import { buildQuerySuffix, type IntegrationScope } from '../workbench'
 import { parseStockPreparationConfirmResponse } from './confirmApi'
+import { captureStockPrepSession, readHandoffPage } from './privateRead'
 
 /**
  * THE MULTITABLE DEEP-LINK HANDLE, and the claim it does not make.
@@ -163,7 +164,7 @@ export async function readStockPreparationProjectBoard(
 ): Promise<StockPreparationProjectBoard> {
   const query = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   const path = `${BOARD_BASE}/projects/${encodeURIComponent(scope.projectNo)}/board${query}`
-  const response = await apiFetch(path, options)
+  const response = await apiFetch(path, { ...options, assertSession: captureStockPrepSession().assertSession })
   const board = await parseStockPreparationConfirmResponse<StockPreparationProjectBoard>(response)
   if (board && response.headers?.get('X-Stock-Prep-Board-Assistant') === '1') {
     return { ...board, assistantEnabled: true }
@@ -172,7 +173,7 @@ export async function readStockPreparationProjectBoard(
 }
 
 /**
- * THE HANDOFF CURSOR, or null when this deployment does not have one.
+ * The handoff cursor, null for an absent route or chain, and undefined on timeout.
  *
  * `null` means exactly one thing to the page — "do not render 通知下一步" — and it is returned for
  * the three ways that can be true, all of which are correct deployment states rather than faults:
@@ -184,17 +185,18 @@ export async function readStockPreparationProjectBoard(
  */
 export async function readStockPreparationHandoff(
   scope: IntegrationScope & { projectNo: string },
-): Promise<StockPreparationHandoffCursor | null> {
+): Promise<StockPreparationHandoffCursor | null | undefined> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     projectNo: scope.projectNo,
   })
-  const response = await apiFetch(`${BOARD_BASE}/handoff${query}`)
-  if (response.status === 404 || response.status === 501) return null
-  const cursor = await parseStockPreparationConfirmResponse<StockPreparationHandoffCursor>(response)
-  if (!cursor || cursor.configured !== true) return null
-  return cursor
+  return readHandoffPage(`${BOARD_BASE}/handoff${query}`, async response => {
+    if (response.status === 404 || response.status === 501) return null
+    const cursor = await parseStockPreparationConfirmResponse<StockPreparationHandoffCursor>(response)
+    if (!cursor || cursor.configured !== true) return null
+    return cursor
+  })
 }
 
 // 通知下一步's POST IS DELIBERATELY NOT IN THIS MODULE.

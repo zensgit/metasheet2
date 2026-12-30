@@ -766,9 +766,13 @@ async function installProjectSheetCustomerPacks({
         optionMode = String(existing.packVersion) === String(pack.packVersion) ? 'repair' : 'replace'
         if (optionMode === 'repair' && await packColumnsPresent({ provisioning, projectId, objectId, pack })) {
           try {
-            const pending = await pendingPackOptionFields({ provisioning, projectId, pack, optionMode })
+            const skippedOptionFields = []
+            const pending = await pendingPackOptionFields({ provisioning, projectId, pack, optionMode, skippedOptionFields })
             if (pending.size === 0) {
-              outcomes.push({ packId: pack.packId, packVersion: pack.packVersion, outcome: 'already_installed', createdFieldCount: 0, stampedFieldCount: 0 })
+              outcomes.push({
+                packId: pack.packId, packVersion: pack.packVersion, outcome: 'already_installed', createdFieldCount: 0, stampedFieldCount: 0,
+                ...(skippedOptionFields.length ? { skippedOptionFields } : {}),
+              })
               continue
             }
           } catch (error) {
@@ -804,6 +808,7 @@ async function installProjectSheetCustomerPacks({
       outcome: mode === 'reinstall' ? 'reinstalled' : 'installed',
       createdFieldCount: Array.isArray(summary && summary.createdFields) ? summary.createdFields.length : 0,
       stampedFieldCount: Array.isArray(summary && summary.stampedExistingFields) ? summary.stampedExistingFields.length : 0,
+      ...(summary?.skippedOptionFields ? { skippedOptionFields: summary.skippedOptionFields } : {}),
     })
   }
   return {
