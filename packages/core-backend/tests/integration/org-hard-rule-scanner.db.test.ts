@@ -842,6 +842,11 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await formulas(A) },
         expected: { violations: 2 },
       },
+      'v:V-04.expression-of-conversion': {
+        bad: async () => { await conversions(B) },
+        good: async () => { await conversions(A) },
+        expected: { violations: 2 },
+      },
       'v:V-18.plugin-table-on-shared-base': {
         bad: async () => { await pluginSheet(B) },
         good: async () => { await pluginSheet('default') },
@@ -938,6 +943,17 @@ suite('MO-H0 hard-rule scan', () => {
       for (const [id, expression] of [['fld_h0-sum', '={fld_h0-named}+1+{fld_h0-gone}'], ['fld_h0-rel', '=RELCOUNTIF("fld_h0-gone", "fld_h0-named", "is", 1)']] as const) {
         await seeder.insert('meta_fields', { id, sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression }) })
         if (recorded) await seeder.insert('formula_dependencies', { sheet_id: sheet, field_id: id, depends_on_field_id: 'fld_h0-named', depends_on_sheet_id: sheet })
+      }
+    }
+    /** Two conversions of a field of A, from and to a formula that names a field of `org`; text of another type names none. */
+    async function conversions(org: string): Promise<void> {
+      const sheet = await object('meta_sheets', A)
+      await seeder.row('meta_fields', org, { id: 'fld_h0-named', type: 'string', property: '{}' })
+      const formula = ['formula', JSON.stringify({ expression: '={fld_h0-named}+{fld_h0-gone}' })] as const
+      const text = ['string', JSON.stringify({ expression: '={fld_h0-named}' })] as const
+      for (const [source, target] of [[formula, text], [text, formula]]) {
+        await seeder.insert('meta_field_retype_conversions', { convert_revision_id: randomUUID(), sheet_id: sheet, field_id: 'fld_h0-converted', record_count: 0,
+          source_type: source[0], source_property: source[1], target_type: target[0], target_property: target[1] })
       }
     }
     /** A chart of `h0-sheet-one` showing a view of `sheet`. */
