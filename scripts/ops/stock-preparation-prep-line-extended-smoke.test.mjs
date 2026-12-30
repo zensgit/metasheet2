@@ -637,6 +637,7 @@ const REGISTERED_STOCK_PREP_ROUTES = Object.freeze([
   `POST ${SP}/inventory/refresh`,
   `GET ${SP}/default-warehouse`,
   `PUT ${SP}/default-warehouse`,
+  `GET ${SP}/shortage`,
 ])
 
 // The registered routes this smoke deliberately does NOT exercise, pinned by name alongside where
@@ -779,6 +780,8 @@ const SMOKE_UNCOVERED_STOCK_PREP_ROUTES = Object.freeze([
   // stock-preparation-default-warehouse-routes.test.cjs
   `GET ${SP}/default-warehouse`,
   `PUT ${SP}/default-warehouse`,
+  // stock-preparation-org-shortage.test.cjs
+  `GET ${SP}/shortage`,
 ])
 
 function registeredStockPrepRoutes() {

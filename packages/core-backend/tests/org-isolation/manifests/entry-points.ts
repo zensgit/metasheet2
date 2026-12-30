@@ -1688,6 +1688,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/integration/stock-preparation/sandbox-target/readiness',
     'POST /api/integration/stock-preparation/schema-mapping-copilot/confirm',
     'POST /api/integration/stock-preparation/schema-mapping-copilot/propose',
+    'GET /api/integration/stock-preparation/shortage',
     'GET /api/integration/stock-preparation/snapshot-batches',
     'GET /api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/changes',
     'GET /api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/diff',

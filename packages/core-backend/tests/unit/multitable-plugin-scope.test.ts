@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { MultitableAPI } from '../../src/types/plugin'
 import {
   MultitableObjectScopeError,
   MultitableProjectNamespaceError,
@@ -106,6 +107,7 @@ describe('multitable plugin scope helper', () => {
       { sheetId: 'sheet_empty', changedAt: null },
     ])
     expect(query.mock.calls[0][0]).toContain('r.project_id = $1 AND r.sheet_id = ANY($2::text[])')
+    expect(query.mock.calls[0][0]).not.toContain('version_sum')
     expect(query.mock.calls[0][1]).toEqual([input.projectId, input.sheetIds])
     await expect(readSheetChangeTimes(query, { ...input, sheetIds: [] })).resolves.toEqual([])
     expect(query).toHaveBeenCalledTimes(1)
@@ -120,6 +122,32 @@ describe('multitable plugin scope helper', () => {
     expect(delegate).toHaveBeenCalledTimes(1)
     expect(createPluginScopedMultitableApi({ provisioning: {}, records: {} } as any, 'plugin-after-sales').records.readSheetChangeTimes)
       .toBeUndefined()
+  })
+
+  it('reads live row counts and exact version sums with the timestamp only on request', async () => {
+    const query = vi.fn(async (_sql: string, _params?: unknown[]) => ({
+      rows: [
+        { sheet_id: 'a', changed_at: '2026-12-20T00:00:00Z', row_count: 5000000, version_sum: '9007199254740993' },
+        { sheet_id: 'empty', changed_at: null, row_count: 0, version_sum: '0' },
+      ],
+    }))
+    const input = { projectId: 'tenant_a:integration-core', sheetIds: ['a', 'empty', 'other'], includeRowStats: true }
+    const host = {
+      provisioning: {},
+      records: { readSheetChangeTimes: (args: typeof input) => readSheetChangeTimes(query, args) },
+    }
+    const scoped = createPluginScopedMultitableApi(host as MultitableAPI, 'plugin-integration-core')
+    await expect(scoped.records.readSheetChangeTimes!(input)).resolves.toEqual([
+      { sheetId: 'a', changedAt: '2026-12-20T00:00:00.000Z', rowCount: 5000000, versionSum: '9007199254740993' },
+      { sheetId: 'empty', changedAt: null, rowCount: 0, versionSum: '0' },
+    ])
+    expect(query).toHaveBeenCalledTimes(1)
+    const [sql, params] = query.mock.calls[0]
+    expect(params).toEqual([input.projectId, input.sheetIds])
+    expect(sql).toContain('r.project_id = $1 AND r.sheet_id = ANY($2::text[])')
+    expect(sql).toMatch(/count\(\*\).*row_count/i)
+    expect(sql).toMatch(/coalesce\(sum\(m.version\), 0\)::text AS version_sum/i)
+    expect(sql).toContain('FROM meta_records m WHERE m.sheet_id = r.sheet_id')
   })
 
   it('isSheetOwnedByProject asks the registry for the (sheet, project) PAIR, never for the owner', async () => {

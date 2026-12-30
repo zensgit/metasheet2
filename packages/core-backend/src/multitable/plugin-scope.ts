@@ -282,30 +282,39 @@ export async function isSheetOwnedByProject(
   return (result.rows as unknown[]).length > 0
 }
 
+type SheetChangeInput = Parameters<NonNullable<MultitableAPI['records']['readSheetChangeTimes']>>[0]
+
 /**
  * When did the rows of these sheets last change (written, or moved to the recycle bin)? For a reader that keeps
- * numbers about a sheet and must know whether they are old. Two index probes per sheet, however many rows it has
+ * numbers about a sheet and must know whether they are old. By default, two index probes per sheet
  * (`idx_meta_records_sheet_updated`, `idx_meta_records_trash_sheet_deleted`). Only sheets registered to
  * `projectId` are answered; `changedAt` is null for a sheet that never had a row.
  * A row RESTORED from the recycle bin keeps its old `updated_at`, so a restore is not seen here.
  */
 export async function readSheetChangeTimes(
   query: MultitableScopeQueryFn,
-  input: { projectId: string; sheetIds: string[] },
-): Promise<Array<{ sheetId: string; changedAt: string | null }>> {
+  input: SheetChangeInput,
+) {
   if (input.sheetIds.length === 0) return []
+  const stats = input.includeRowStats === true
   const result = await query(
     `SELECT r.sheet_id, GREATEST(
        (SELECT max(m.updated_at) FROM meta_records m WHERE m.sheet_id = r.sheet_id),
        (SELECT max(t.deleted_at) FROM meta_records_trash t WHERE t.sheet_id = r.sheet_id)
-     ) AS changed_at
+     ) AS changed_at${stats ? ', s.row_count, s.version_sum' : ''}
      FROM plugin_multitable_object_registry r
+     ${stats ? `CROSS JOIN LATERAL (
+       SELECT count(*)::int AS row_count, coalesce(sum(m.version), 0)::text AS version_sum
+       FROM meta_records m WHERE m.sheet_id = r.sheet_id
+     ) s` : ''}
      WHERE r.project_id = $1 AND r.sheet_id = ANY($2::text[])`,
     [input.projectId, input.sheetIds],
   )
-  return (result.rows as Array<{ sheet_id: string; changed_at: Date | string | null }>).map((row) => ({
+  type Row = { sheet_id: string; changed_at: Date | string | null; row_count?: number; version_sum?: string }
+  return (result.rows as Row[]).map((row) => ({
     sheetId: row.sheet_id,
     changedAt: row.changed_at === null ? null : new Date(row.changed_at).toISOString(),
+    ...(stats ? { rowCount: row.row_count, versionSum: row.version_sum } : {}),
   }))
 }
 
@@ -1168,10 +1177,13 @@ export function createPluginScopedMultitableApi(
       // The namespace check is on the project; the host's query answers only for sheets registered to that project.
       ...(typeof multitable.records?.readSheetChangeTimes === 'function'
         ? {
-            readSheetChangeTimes: async (input: { projectId: string; sheetIds: string[] }) => {
+            readSheetChangeTimes: async (input: SheetChangeInput) => {
               const projectId = input.projectId
               assertProjectIdAllowedForPlugin(pluginName, projectId)
-              return multitable.records.readSheetChangeTimes!({ projectId, sheetIds: input.sheetIds })
+              return multitable.records.readSheetChangeTimes!({
+                projectId, sheetIds: input.sheetIds,
+                ...(input.includeRowStats === true ? { includeRowStats: true } : {}),
+              })
             },
           }
         : {}),

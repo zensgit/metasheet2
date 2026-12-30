@@ -197,4 +197,4 @@ function calculateStockPreparationShortage(input) {
   return { status: 'partial', lineCount, groups }
 }
 
-module.exports = { calculateStockPreparationShortage, shortageReviewReason: firstReason }
+module.exports = { calculateStockPreparationShortage, shortageReviewReason: firstReason, shortageQuantity: quantity }

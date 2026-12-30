@@ -738,6 +738,13 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: null,
   }),
   Object.freeze({
+    capability: 'shortage.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/shortage',
+    control: null,
+  }),
+  Object.freeze({
     capability: 'inventory.status',
     code: PLATFORM_ADMIN_GATE,
     method: 'GET',
