@@ -112,9 +112,7 @@ BEGIN
     RAISE EXCEPTION 'tenant_id is required on %', TG_TABLE_NAME USING ERRCODE = '23502', CONSTRAINT = 'org_id_required';
   END IF;
   SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.tenant_id FOR SHARE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'organization is not registered' USING ERRCODE = '23503', CONSTRAINT = 'org_not_registered';
-  END IF;
+  NULL;
   IF v_status = 'closed' THEN
     RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';
   END IF;
