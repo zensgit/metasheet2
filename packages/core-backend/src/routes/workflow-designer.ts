@@ -88,7 +88,11 @@ async function ensureWorkflowEngineReady() {
   }
 
   if (!workflowEngineReady) {
-    workflowEngineReady = workflowEngine.initialize()
+    // Reset once on the shared attempt, before any waiter sees the rejection.
+    workflowEngineReady = workflowEngine.initialize().catch((error: unknown) => {
+      workflowEngineReady = null
+      throw error
+    })
   }
 
   await workflowEngineReady

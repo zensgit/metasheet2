@@ -202,7 +202,9 @@ function assertReviewUnitCase() {
     previousLines: [previous, { ...previous, pathKey: null }],
     currentLines: [{ ...current, pathKey: '/moved' }],
   })
-  assert.deepEqual(planBomSnapshotDiffForReview(ambiguous), planBomSnapshotDiff(ambiguous))
+  const held = planBomSnapshotDiffForReview(ambiguous)
+  assert.deepEqual(held.evidence.result.byChangeType, { missing_path_key: 1, added: 1, removed: 1 })
+  assert.equal(held.evidence.result.heldCount, 3)
 }
 
 function assertReviewSpecifications() {
@@ -280,8 +282,17 @@ function assertReviewSpecifications() {
   // Discarding malformed paths can leave a seemingly unique move for an ambiguous identity.
   const moved = { ...after, pathKey: '/moved' }
   const duplicate = { ...before, pathKey: '/duplicate' }
-  assertNoAnnotation([before, duplicate, duplicate], [moved])
-  assertNoAnnotation([before], [moved, { ...after, pathKey: null }])
+  for (const [previousLines, currentLines, held] of [
+    [[before, duplicate, duplicate], [moved], CHANGE_TYPES.DUPLICATE_PATH_KEY],
+    [[before], [moved, { ...after, pathKey: null }], CHANGE_TYPES.MISSING_PATH_KEY],
+  ]) {
+    const input = baseInput({ previousLines, currentLines })
+    assert.deepEqual(planBomSnapshotDiff(input).evidence.result.byChangeType, { [held]: 1, path_changed: 1 })
+    for (const compareSpecs of [true, false]) {
+      const review = planBomSnapshotDiffForReview(input, { compareSpecs })
+      assert.deepEqual(review.evidence.result.byChangeType, { [held]: 1, added: 1, removed: 1 })
+    }
+  }
   // A different drawing's path error does not prevent a known move from being compared.
   const unrelated = { ...before, childDrawingNo: 'other', pathKey: '' }
   const mixed = planBomSnapshotDiffForReview(baseInput({ previousLines: [before, unrelated], currentLines: [moved] }))

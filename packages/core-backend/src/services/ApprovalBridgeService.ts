@@ -42,6 +42,7 @@ import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled,
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
 import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 import { approvalMineOutcomeUnseenConditionSql } from './approval-mine-outcome-predicate'
+import { insertApprovalRecordWithNotice } from './approval-personal-enqueue'
 import {
   collectActiveNodeKeys,
   redactHiddenFormFields,
@@ -1437,7 +1438,7 @@ export class ApprovalBridgeService {
         [id],
       )
 
-      await client.query(
+      await insertApprovalRecordWithNotice(client, id,
         `INSERT INTO approval_records
          (instance_id, action, actor_id, actor_name, comment, from_status, to_status, from_version, to_version, metadata, ip_address, user_agent)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
@@ -1455,6 +1456,7 @@ export class ApprovalBridgeService {
           actor.ip || null,
           actor.userAgent || null,
         ],
+        instance.source_system === 'platform',
       )
 
       await client.query('COMMIT')

@@ -1,4 +1,4 @@
-# Test 03-live-env-check.ps1 under Windows PowerShell 5.1 with a MOCK pm2 (no real pm2 runs).
+﻿# Test 03-live-env-check.ps1 under Windows PowerShell 5.1 with a MOCK pm2 (no real pm2 runs).
 # Derived from the R85 harness (release-p2/install-pack/test/test-live-env.ps1): cases 1-15 and mutants
 # M1-M7 are kept, with expected lines updated for the v2 suffix (kind= gate= verdict=), the new state
 # words (blank, literal-false) and the LIVEENV_GATE line. Cases 16-19 and mutants M8-M13 are new.
@@ -176,6 +176,80 @@ $o4 = Run $script $r3 $homeEmpty $classbKeys
 Show 'case 4 (no pm2.pid)' $o4
 Check 'case4' $o4 @('LIVEENV_RESULT keys=5 status=incomplete reason=no_daemon') @()
 if (-not (Invoked $r3)) { $pass++ } else { $fail++; '  FAIL case4: pm2 was invoked without a daemon' }
+
+# Case 4b: exercise the real home selection, process checks and command with synthetic Windows facts.
+$sourceDir = Split-Path -Parent (Resolve-Path -LiteralPath $script).Path
+Copy-Item -LiteralPath (Join-Path $sourceDir 'P3-Pm2Resolution.ps1') -Destination $base
+$runtimeProbe = Join-Path $base 'runtime-probe.ps1'
+$runtimeSource = [IO.File]::ReadAllText($script)
+$runtimeMocks = @'
+function Test-P3RpcPipe { return $caseName -ne 'missingPipe' }
+function Get-ScheduledTask($TaskName) {
+  if ($TaskName -ne 'MetaSheet-PM2' -or $caseName -eq 'missingTask') { return }
+  $task = @{ State = 'Running'; Principal = @{ UserId = $me } }
+  $task
+  if ($caseName -eq 'multipleTasks') { $task }
+}
+function Get-CimInstance($ClassName, $Filter) {
+  @{ CommandLine = 'node "pm2\bin\pm2-runtime"'; ProcessId = 41 }
+  $parent = if ($caseName -eq 'wrongParent') { 42 } else { 41 }
+  @{ CommandLine = 'node backend'; ProcessId = $fixturePid; ParentProcessId = $parent }
+  if ($caseName -eq 'stray') { @{ CommandLine = 'node pm2\lib\Daemon.js'; ProcessId = 43 } }
+}
+function Get-OwnerIsCurrent($proc, $me) {
+  if ($caseName -eq 'wrongOwner' -and $proc.ProcessId -eq 41) { return 'false' }
+  return 'true'
+}
+'@
+$defaultPids = Join-Path $base '.pm2\pids'
+New-Item -ItemType Directory -Force -Path $defaultPids | Out-Null
+[IO.File]::WriteAllText((Join-Path $defaultPids 'another-app-0.pid'), '1234', $utf8)
+$runtimeHome = Join-Path $base '.pm2-runtime'
+foreach ($dir in @('pids', 'logs', 'modules')) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $runtimeHome $dir) | Out-Null
+}
+[IO.File]::WriteAllText((Join-Path $runtimeHome 'module_conf.json'), '{}', $utf8)
+[IO.File]::WriteAllText((Join-Path $runtimeHome 'pids\metasheet-backend-0.pid'), [string]$dummy.Id, $utf8)
+foreach ($caseName in @('ok','implicit','missingTask','multipleTasks','wrongParent','wrongOwner','missingPipe','stray','wrongApp','wrongRoot')) {
+  $entry = 'packages\core-backend\dist\src\index.js'
+  $caseRoot = Join-Path $base $caseName
+  $execPath = Join-Path $caseRoot $entry
+  New-Item -ItemType Directory -Path (Split-Path -Parent $execPath) -Force | Out-Null
+  [IO.File]::WriteAllText($execPath, '// fixture')
+  if ($caseName -eq 'wrongRoot') { $execPath = Join-Path (Join-Path $base 'ok') $entry }
+  $reportedPid = if ($caseName -eq 'wrongApp') { $dummy.Id + 1 } else { $dummy.Id }
+  $jlist = '[{"name":"metasheet-backend","pid":' + $reportedPid +
+    ',"pm2_env":{"PATH":"fixture","status":"online","TASKS_ENABLED":"true","pm_cwd":' + (J $caseRoot) +
+    ',"pm_exec_path":' + (J $execPath) + '}}]'
+  $root = New-Root $caseName $jlist $false $null $null 0 $false $true
+  $setup = '$caseName = "' + $caseName + '"' + [Environment]::NewLine + '$env:USERPROFILE = $PSScriptRoot'
+  $setup += [Environment]::NewLine + '$fixturePid = ' + $dummy.Id
+  $probe = $runtimeSource.Replace('$keyList = @()', ($setup + [Environment]::NewLine + $runtimeMocks + [Environment]::NewLine + '$keyList = @()'))
+  [IO.File]::WriteAllText($runtimeProbe, $probe, $utf8bom)
+  $chosen = if ($caseName -eq 'implicit') { '' } else { $runtimeHome }
+  $out = Run $runtimeProbe $root $chosen @('-Keys', 'TASKS_ENABLED')
+  if ($caseName -in @('ok','implicit')) {
+    Check $caseName $out @((L 'TASKS_ENABLED' 'literal-true' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'on'),
+      'LIVEENV_RESULT keys=1 status=complete') @()
+    if ($lastExit -ne 0 -or -not (Invoked $root)) { $fail++; '  FAIL runtime jlist' }
+    if ($caseName -eq 'ok') {
+      # The restart helper must leave a backend without a daemon alone, although its target is verified.
+      Copy-Item -LiteralPath (Join-Path $sourceDir 'Restart-P3BackendForSignoff.ps1') -Destination $base
+      Copy-Item -LiteralPath $runtimeProbe -Destination (Join-Path $base '03-live-env-check.ps1')
+      $restartOut = @(Run (Join-Path $base 'Restart-P3BackendForSignoff.ps1') $root $chosen @())
+      if ($lastExit -eq 2 -and $restartOut.Count -eq 1 -and $restartOut[0] -ceq 'P3_SIGNOFF_RESTART status=STOP reason=scheduled_backend') {
+        $pass++
+      } else { $fail++; '  FAIL runtime restart result' }
+    }
+  } elseif ($caseName -in @('wrongApp','wrongRoot')) {
+    Check $caseName $out @('LIVEENV_RESULT keys=1 status=incomplete reason=backend_target_unconfirmed',
+      (L 'TASKS_ENABLED' 'unknown' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'unknown')) @()
+    if ($lastExit -ne 2 -or -not (Invoked $root)) { $fail++; '  FAIL runtime target' }
+  } else {
+    Check $caseName $out @('LIVEENV_RESULT keys=1 status=incomplete reason=no_daemon') @()
+    if ((Invoked $root) -or $lastExit -ne 2) { $fail++; '  FAIL runtime guard' }
+  }
+}
 
 # ---------- Case 5: pm2 exits 1 ----------
 $r5 = New-Root 'root5' $j1 $false $null "X=1`n" 1 $false $true
@@ -739,7 +813,7 @@ if ($Mutants) {
     @('M1 ignore the pm2_env.env bag', '$bags += , $pm2Env[''env'']', '$null = 0', 'r2'),
     @('M2 case-sensitive key match', '[string]::Equals([string]$bk, $name, [System.StringComparison]::OrdinalIgnoreCase)', '[string]::Equals([string]$bk, $name, [System.StringComparison]::Ordinal)', 'r2'),
     @('M3 ConvertFrom-Json instead of JavaScriptSerializer', '$parsed = $ser.DeserializeObject($text.Substring($m.Index, $end - $m.Index + 1))', '$parsed = ($text.Substring($m.Index, $end - $m.Index + 1) | ConvertFrom-Json)', 'r1'),
-    @('M4 no daemon guard', 'if (-not $daemonAlive) { $resultLine = ''no_daemon'' }', 'if ($false) { }', 'r3'),
+    @('M4 no daemon guard', 'if (-not $daemonAlive -and $runtimeAppPid -le 0) { $resultLine = ''no_daemon'' }', 'if ($false) { }', 'r3'),
     @('M5 files only (old method)', 'if ($readState -eq ''ok'') {', 'if ($false) {', 'r1'),
     @('M6 no PATH canary', 'if ($visible) { $pm2Env = $cand', 'if ($true) { $pm2Env = $cand', 'r15'),
     @('M7 no start-script folders', 'if (-not $alreadyPresent) { $toolPath.Insert(0, $dir) }', '$null = $alreadyPresent', 'r14', 'resolver'),

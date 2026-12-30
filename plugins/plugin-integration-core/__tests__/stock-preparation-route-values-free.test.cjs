@@ -23,7 +23,8 @@
 //        actually reached on many routes (not vacuous).
 //   V-6  typed refusals are unchanged: on every stock-prep route, the wrapped answer for 400 / 401 / 403 / 404 /
 //        409 / 422 / 501 / typed-500 / class-named / data-source-message errors deep-equals what the plain
-//        `sendError` answers for the same error.
+//        `sendError` answers for the same error. The two archive routes additionally close the code
+//        and discard untrusted text and details even on a typed refusal.
 //   V-7  the typed predicate never throws.
 //
 // Synthetic values only.
@@ -296,7 +297,7 @@ test('V-5 a handler dependency throwing: an admin request against services and h
 })
 
 // ── V-6 ────────────────────────────────────────────────────────────────────────────────────────────
-test('V-6 typed refusals are unchanged on every stock-prep / table-action route: the wrapped answer deep-equals the plain sendError answer', async () => {
+test('V-6 typed refusals match sendError except for the two archives, which close host codes, text and details', async () => {
   const { HttpRouteError } = httpRoutes
   class SpvfThingNotFoundError extends Error { constructor(message) { super(message); this.name = 'SpvfThingNotFoundError' } }
   class SpvfThingConflictError extends Error { constructor(message) { super(message); this.name = 'SpvfThingConflictError' } }
@@ -316,13 +317,20 @@ test('V-6 typed refusals are unchanged on every stock-prep / table-action route:
   const definitions = registeredRouteDefinitions()
   const mounted = mountAll()
   const routes = stockPreparationRoutes(mounted, definitions).filter((route) => !STOCK_PREPARATION_S3_VALUES_FREE_HANDLERS.has(route.handlerName))
+  const archives = ['tableActionMvpPersist', 'stockPreparationMvpSyncPersist']
+  assert.equal(routes.filter(route => archives.includes(route.handlerName)).length, 2)
   for (const [status, makeError] of typed) {
     const today = plainAnswer(makeError())
     assert.equal(today.status, status, `fixture ${today.body.error.code} answers ${status} today`)
     for (const route of routes) {
       const res = await invoke(route, throwingRequest(makeError))
       assert.equal(res.statusCode, today.status, `${route.key} ${today.body.error.code}`)
-      assert.deepEqual(JSON.parse(JSON.stringify(res.body)), today.body, `${route.key} ${today.body.error.code}`)
+      let expected = today.body
+      if (archives.includes(route.handlerName) && today.body.error.code !== 'UNAUTHENTICATED') {
+        const code = ['FORBIDDEN', 'DATA_SOURCE_NOT_FOUND'].includes(today.body.error.code) ? today.body.error.code : 'UNLISTED'
+        expected = { ok: false, error: { code, message: FIXED_MESSAGE, details: {} } }
+      }
+      assert.deepEqual(JSON.parse(JSON.stringify(res.body)), expected, `${route.key} ${today.body.error.code}`)
     }
   }
 })

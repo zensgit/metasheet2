@@ -260,6 +260,39 @@ describe('R1-A3-b BPMN HTTP-task route provenance', () => {
     )
   })
 
+  test('designer deploys share a failed initialization and retry once on the next request', async () => {
+    routeState.loadWorkflowDraft.mockResolvedValue(draft())
+    let rejectInit!: (error: Error) => void
+    routeState.initialize.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectInit = reject }))
+    pinned.setApp(await buildWorkflowDesignerApp())
+    const deploy = () => request(pinned.url()).post('/api/workflow-designer/workflows/wf_1/deploy').send({})
+    const pending = Promise.all([deploy(), deploy()])
+    await vi.waitFor(() => expect(routeState.loadWorkflowDraft).toHaveBeenCalledTimes(2))
+    rejectInit(new Error('Engine unavailable'))
+    expect((await pending).map(response => response.status)).toEqual([500, 500])
+    expect(routeState.initialize).toHaveBeenCalledTimes(1)
+    expect(routeState.deployProcess).not.toHaveBeenCalled()
+    expect(routeState.dbExecute).not.toHaveBeenCalled()
+
+    expect((await deploy()).status).toBe(200)
+    expect((await deploy()).status).toBe(200)
+    expect(routeState.initialize).toHaveBeenCalledTimes(2)
+    expect(routeState.deployProcess).toHaveBeenCalledTimes(2)
+  })
+
+  test('designer deploy distinguishes failed access reads from a genuine denial', async () => {
+    routeState.loadWorkflowDraft
+      .mockRejectedValueOnce(new Error('Draft read failed'))
+      .mockResolvedValueOnce(draft({ createdBy: 'another-user' }))
+    pinned.setApp(await buildWorkflowDesignerApp())
+    const deploy = () => request(pinned.url()).post('/api/workflow-designer/workflows/wf_1/deploy').send({})
+    expect((await deploy()).status).toBe(500)
+    expect((await deploy()).status).toBe(403)
+    expect(routeState.initialize).not.toHaveBeenCalled()
+    expect(routeState.deployProcess).not.toHaveBeenCalled()
+    expect(routeState.dbExecute).not.toHaveBeenCalled()
+  })
+
   test('workflow-designer deploy forwards stored BPMN XML only and never request-supplied policy', async () => {
     routeState.loadWorkflowDraft.mockResolvedValue(draft())
     const app = await buildWorkflowDesignerApp()

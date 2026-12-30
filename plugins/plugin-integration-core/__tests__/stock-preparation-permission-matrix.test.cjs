@@ -465,7 +465,7 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   // on the same switch-off 404 (gate first, switch second, body third). The PUT carries one whitelisted
   // key so a switch-ON mount (M-12) is a real 200 rather than a 422 about an empty patch.
   'projectFields.read': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
-  'projectFields.update': () => ({ params: { projectNo: PROJECT_NO }, body: { note: 'synthetic note' } }),
+  'projectFields.update': () => ({ params: { projectNo: PROJECT_NO }, body: { note: 'synthetic note', expected: { note: null }, expectedRegistrationVersion: '0'.repeat(64) } }),
   'projectOverview.refresh': () => ({ body: {} }),
   // S3 fix round 1 (R6): the PULL-tier overview ensure — an empty body, like the create.
   'projectOverview.ensure': () => ({ body: {} }),
@@ -2789,7 +2789,7 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
     // ACTIVE row (200, the row stays active — a fields update is not a lifecycle transition), and the
     // overview refresh over an empty registry (200: the sheet is created, zero rows projected).
     'projectFields.read': { method: 'GET', path: '/api/integration/stock-preparation/projects/:projectNo/target/project-fields', params: { projectNo: PROJECT_NO }, okStatuses: [200] },
-    'projectFields.update': { method: 'PATCH', path: '/api/integration/stock-preparation/projects/:projectNo/target/project-fields', params: { projectNo: PROJECT_NO }, body: { note: 'synthetic note' }, seed: 'active', flips: false, okStatuses: [200] },
+    'projectFields.update': { method: 'PATCH', path: '/api/integration/stock-preparation/projects/:projectNo/target/project-fields', ...REQUEST_BY_CAPABILITY['projectFields.update'](), seed: 'active', flips: false, okStatuses: [200] },
     // Fix round 1 (R6): the refresh projects into an EXISTING overview (ensured first, on a host that
     // declares the stamp) — 200 over an empty registry; the ensure creates it (PULL), 200.
     'projectOverview.refresh': { method: 'POST', path: '/api/integration/stock-preparation/project-overview/refresh', params: {}, body: {}, stampingHost: true, overviewFirst: true, okStatuses: [200] },
@@ -2823,6 +2823,10 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
       const harness = projectSheetHarness.mountProjectSheetRoutes({ tenantId: TENANT_ID, projectNo: PROJECT_NO, switchOn: true, stampsSystemKind: shape.stampingHost === true })
       try {
         if (shape.seed) harness.seedRegistryRow(PROJECT_NO, { archived: shape.seed === 'archived' })
+        if (capabilityId === 'projectFields.update') {
+          const snapshot = await harness.projectTargetStore.getProjectFields({ tenantId: TENANT_ID, projectNo: PROJECT_NO })
+          shape.body.expectedRegistrationVersion = snapshot.registrationVersion
+        }
         if (capabilityId.startsWith('projectTarget.materialChangeRules')) {
           Object.assign(harness.registryRows()[0], { material_change_rules: null, material_change_rules_version: 0, material_change_rules_history: [] })
         }

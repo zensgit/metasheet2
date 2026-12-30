@@ -368,7 +368,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
         return rows[0]
       }
       const current = rows[0]
-      const read = await readYidaSelectedRow(req, current, sheet, action.recordId, action.version)
+      const read = await readYidaSelectedRow(req, current, sheet, action.recordId, action.version, current.config)
       if (!read) return { matched: false, draft: null }
       if (!read.binding || !read.sourceDigest || read.binding.records.length !== 1) fail('CONFLICT')
       const draft = await prepare({ targetRef: current.targetRef, config: current.config, allocation: { mode: 'original' },

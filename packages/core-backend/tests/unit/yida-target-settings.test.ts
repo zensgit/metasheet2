@@ -342,6 +342,9 @@ describe('YiDa target settings v2 choice catalogue', () => {
     expect(await f.post('save', body(2))).toEqual(conflict('YIDA_SETTING_CHANGED'))
     expect(await f.post('state', { ...scope, expectedVersion: 2, enabled: false })).toEqual(conflict('YIDA_SETTING_CHANGED'))
     expect(await f.post('draft', { ...scope, version: 2, recordId: 'record' })).toEqual(conflict())
+    expect(await f.post('draft', { ...scope, recordId: 'record' })).toMatchObject({
+      status: 409, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_REFRESH_REQUIRED', message: '请刷新页面后重试。' } },
+    })
     // The operator can still store a complete mapping when its connection is no longer available.
     f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONNECTION_REVOKED'))
     expect(await f.post('save', body(1))).toMatchObject({ status: 200, reason: undefined,

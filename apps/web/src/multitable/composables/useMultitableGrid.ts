@@ -2207,7 +2207,7 @@ export function useMultitableGrid(opts: {
       const rowsStillBound = sameBinding(rowsIdentityAtCall, rowsIdentity)
       if (!rowsStillBound) return null
       const committedVersion = (result.updated ?? []).find((update) => update.recordId === recordId)?.version
-      if (typeof committedVersion === 'number' && committedVersion > expectedVersion) {
+      if (committedVersion === expectedVersion + 1) {
         turns.advanced.set(expectedVersion, { to: committedVersion, write })
         ownVersions.set(recordId, (ownVersions.get(recordId) ?? new Map<number, number>()).set(expectedVersion, committedVersion))
         if (replay) replay.edit.version = committedVersion
@@ -2233,7 +2233,10 @@ export function useMultitableGrid(opts: {
           between.push(next.write)
         }
         if (reached !== expectedVersion) live.version = liveVersion
-        else for (const earlier of between) live.data[earlier.fieldId] = earlier.value
+        else {
+          for (const earlier of between) live.data[earlier.fieldId] = earlier.value
+          live.version = partialRecordVersion(expectedVersion, committedVersion)
+        }
       }
       showWaiting()
       // A waiting write of this cell now rolls back to this write's value, which is stored (one made with the record
@@ -2735,11 +2738,17 @@ export function useMultitableGrid(opts: {
     }
   }
 
+  // A partial answer cannot account for changes in skipped versions. Keep the
+  // older version for comparisons until the whole row is read again.
+  function partialRecordVersion(current: number, version?: number) {
+    return typeof version === 'number' && version <= current + 1 ? version : current
+  }
+
   function applyPatchResult(result?: PatchResult) {
     if (!result) return
     for (const update of result.updated ?? []) {
       const row = rows.value.find((record) => record.id === update.recordId)
-      if (row) row.version = update.version
+      if (row) row.version = partialRecordVersion(row.version, update.version)
     }
     for (const record of result.records ?? []) {
       const row = rows.value.find((item) => item.id === record.recordId)
@@ -2921,7 +2930,7 @@ export function useMultitableGrid(opts: {
     const current = nextRows[index]
     nextRows[index] = {
       ...current,
-      version: typeof options.version === 'number' ? options.version : current.version,
+      version: partialRecordVersion(current.version, options.version),
       data: {
         ...current.data,
         ...options.patch,

@@ -243,6 +243,7 @@ export function defineStockPreparationManualRowsRealDbCases(): void {
           multitable,
           database: pluginContext.api.database,
         },
+        services: { stockPreparationProjectWriterActivity: pluginContext.services?.stockPreparationProjectWriterActivity },
         storage: observedStorage,
         config: {
           stockPreparationTableActions: [actionConfig],

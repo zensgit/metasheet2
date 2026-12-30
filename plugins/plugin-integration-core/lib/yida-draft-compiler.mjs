@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
-import { buildYidaStaticPlan, parseYidaStaticRows, RAW_KEY_SOURCES, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
+import { buildYidaStaticPlan, parseYidaStaticRows, RAW_KEY_SOURCES, resolveYidaSelection, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
   YIDA_SOURCE_IDENTITY_ALGORITHM, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError } from './stock-preparation-yida-allocation.mjs'
 
@@ -179,8 +179,11 @@ function text(value, max = 128) {
 function parseSourceBinding(value, sourceRows) {
   const versioned = Object.hasOwn(value ?? {}, 'profileVersion')
   const profiled = Object.hasOwn(value ?? {}, 'profileDigest')
-  exactRecord(value, profiled ? [...BINDING_KEYS, 'profileVersion', 'profileDigest']
-    : versioned ? [...BINDING_KEYS, 'profileVersion'] : BINDING_KEYS)
+  const keys = profiled ? [...BINDING_KEYS, 'profileVersion', 'profileDigest']
+    : versioned ? [...BINDING_KEYS, 'profileVersion'] : BINDING_KEYS
+  const dated = Object.hasOwn(value ?? {}, 'dateAliases')
+  exactRecord(value, [...keys, ...(profiled && Object.hasOwn(value, 'rawDates') ? ['rawDates'] : []),
+    ...(dated ? ['dateAliases'] : [])])
   if (versioned && (!Number.isSafeInteger(value.profileVersion) || value.profileVersion < 1)) fail('INPUT')
   if (profiled && (typeof value.profileDigest !== 'string' || !/^[0-9a-f]{64}$/.test(value.profileDigest))) fail('INPUT')
   const sheetId = text(value.sheetId), keyFieldId = text(value.keyFieldId)
@@ -192,6 +195,9 @@ function parseSourceBinding(value, sourceRows) {
     fieldIds.add(fieldId)
     fieldBindings[alias] = fieldId
   }
+  if (dated && (!Array.isArray(value.dateAliases) || !value.dateAliases.length
+    || new Set(value.dateAliases).size !== value.dateAliases.length
+    || value.dateAliases.some(alias => typeof alias !== 'string' || !Object.hasOwn(fieldBindings, alias)))) fail('INPUT')
   const keyAlias = Object.keys(fieldBindings).find(alias => fieldBindings[alias] === keyFieldId)
   if (keyAlias === undefined) fail('INPUT')
   if (!Array.isArray(value.records) || value.records.length !== sourceRows.length) fail('INPUT')
@@ -212,7 +218,30 @@ function parseSourceBinding(value, sourceRows) {
   if (new Set(records.map(record => record.projectNo)).size !== 1) fail('INPUT')
   // keyAlias is the planner column the key field is bound to (unique: field ids are unique per binding); the preset
   // hook below compares rowIdOf's source column with it. It never enters a row spec or a digest.
-  return { sheetId, keyFieldId, keyAlias, fieldBindings, records }
+  return { sheetId, keyFieldId, keyAlias, fieldBindings, records, dateAliases: dated ? value.dateAliases : undefined }
+}
+
+// Only the sealed source retains the original date cells for history. The host's profileDigest
+// already covers the raw record. Never copy these cells into the planner or per-row binding.
+function validateRawDates(dates, binding, rows, config, allocation) {
+  if (config.version !== 2 || config.intent !== 'create' || allocation.mode !== 'original' || rows.length !== 1
+    || !dates || typeof dates !== 'object' || Array.isArray(dates) || !Object.keys(dates).length) fail('INPUT')
+  for (const [alias, raw] of Object.entries(dates)) {
+    const day = rows[0][alias]
+    const mapping = config.fieldMap.find(entry => entry.source === alias)
+    if (!Object.hasOwn(binding.fieldBindings, alias) || !Object.hasOwn(rows[0], alias)
+      || alias === binding.keyAlias || config.businessKey.includes(alias)
+      || mapping?.type !== 'string'
+      || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !new Date(day).toISOString().startsWith(day)) fail('INPUT')
+    if (typeof raw === 'string' ? !raw.trim() || raw.length > 4096 || raw === day || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(raw)
+      : !Number.isInteger(raw) || Math.abs(raw) > 8.64e15) fail('INPUT')
+    // Even when a caller supplies a projection directly, a matching raw option must
+    // never be silently replaced by a different rule for the projected day.
+    const field = config.fieldCatalog.find(entry => entry.id === mapping.target)
+    if ((!field.selection || field.selection.mode === 'map') && resolveYidaSelection(field, raw) !== undefined) {
+      fail(ROW_PROBLEM.SOURCE_OPTION_UNMAPPED)
+    }
+  }
 }
 
 // Which real field ids each target field depends on: direct sources, copy primaries, concat parts, through
@@ -322,7 +351,12 @@ function compile(input, versions, purpose = 'local') {
   try {
     bounded(input, INPUT_BUDGET)
     const hasBinding = Boolean(input) && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'sourceBinding')
-    exactRecord(input, hasBinding ? ['config', 'rowsText', 'allocation', 'sourceBinding'] : ['config', 'rowsText', 'allocation'])
+    const marked = purpose === 'replay' && !hasBinding && Object.hasOwn(input ?? {}, 'projectionVersion')
+    exactRecord(input, ['config', 'rowsText', 'allocation', ...(hasBinding ? ['sourceBinding'] : marked ? ['projectionVersion'] : [])])
+    if (marked && input.projectionVersion !== 1) fail('INPUT')
+    // Only a prepared send must avoid reuse of unconverted sheet timestamps.
+    // Registration examples keep their original source and plan for rollback.
+    const projection = !hasBinding && (purpose === 'prepare' || marked) ? { projectionVersion: 1 } : {}
     if (typeof input.rowsText !== 'string') fail('INPUT')
     const owned = deepCloneFrozenCanonical(input)
     if (!versions.includes(owned.config?.version)) fail('CONFIG')
@@ -349,6 +383,9 @@ function compile(input, versions, purpose = 'local') {
       sourceOnly && hasBinding ? owned.sourceBinding : undefined)
     const problem = assertValidPlan(plan, config, purpose)
     const binding = projectedBinding ?? (hasBinding ? parseSourceBinding(owned.sourceBinding, sourceRows) : null)
+    if (binding && Object.hasOwn(owned.sourceBinding, 'rawDates')) {
+      validateRawDates(owned.sourceBinding.rawDates, binding, sourceRows, config, allocation)
+    }
     // The persistent send entry refuses a generated field on an unbound row, whatever its template (addendum
     // 2026-11-06; row problem SOURCE_UNBOUND, its own kind since slice YE). A binding covers every row of a draft or
     // none, so this is per draft. Main's R-71 ⑦.4 core (#6777) admits the `generated` transform, so this check is
@@ -370,10 +407,10 @@ function compile(input, versions, purpose = 'local') {
     // rows' project and key cells are compared only below, in payloads that the refused rows do not have: whether this
     // is their only problem is not known then, and the answer stays PLAN.
     if (problem) fail(binding && presetParts.length ? 'PLAN' : problem)
-    const source = { config, rowsText: owned.rowsText, allocation, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
+    const source = { config, rowsText: owned.rowsText, allocation, ...projection, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
     const { locator, locatorDigest, keyDefinition, keyDefinitionDigest } = targetDefinition(config)
-    // A bound row adds its two digests and its per-row binding (§7.2); an unbound row's spec is byte-identical
-    // to the pre-binding shape, so every stored unbound plan_digest and every v2 golden stays as it was.
+    // A bound row adds its two digests and its per-row binding (§7.2). The unbound projection
+    // version distinguishes operations while preserving the original business keys and payloads.
     const rowSpecs = plan.rows.map(row => {
       const bound = binding ? bindRow(binding, origins[row.index], fieldDependencies) : null
       // 「同码必同身份」: a bound row's material code is minted from its own rowIdOf and projectOf cells, and its creation
@@ -404,23 +441,27 @@ function compile(input, versions, purpose = 'local') {
         ...(bound ?? {}),
       }
     })
-    // R-71 ⑦.3 (B2): only a v3 plan carries the mapping marker, so the digest covers the mapping
-    // version while every v2 digest input (and so every stored v2 plan_digest) stays byte-identical.
+    // Several days can map to one option. Keep the source days in the operation reuse
+    // check only. Snapshots without date aliases replay with their original digest.
+    const datesByRow = binding?.dateAliases && sourceRows.map(row => Object.fromEntries(
+      binding.dateAliases.map(alias => [alias, Object.hasOwn(row, alias) ? row[alias] : null])))
+    // R-71 ⑦.3 (B2): only a v3 plan carries the mapping marker.
     // The key definition and row specs stay version-independent: a v3 draft of a v2 layout keeps
     // the slot's key definition and each row's business key digest (the create fence).
     // A bound row's entry also carries its two binding digests, so a re-read of the same records under
     // the same mapping reuses the operation while a changed binding is a new operation.
     const planDigest = hashCanonical({
-      version: 1, kind: 'yida-local-plan', locator, keyDefinition, intent: config.intent,
+      version: 1, kind: 'yida-local-plan', locator, keyDefinition, intent: config.intent, ...projection,
       // The profile revision invalidates operation reuse. It never changes a row's source
       // binding, business identity or payload. The encrypted source retains it for replay.
       ...(Object.hasOwn(owned.sourceBinding ?? {}, 'profileVersion') ? { profileVersion: owned.sourceBinding.profileVersion } : {}),
       ...(Object.hasOwn(owned.sourceBinding ?? {}, 'profileDigest') ? { profileDigest: owned.sourceBinding.profileDigest } : {}),
       ...(config.version === 3 ? { mapping: 3 } : {}),
       ...(legacyRounding ? { quantityRounding: 'legacy-1dp' } : {}),
-      rows: rowSpecs.map(({ businessKeyDigest, payloadDigest, sourceRecordDigest, creationIdentityDigest }) => ({
+      rows: rowSpecs.map(({ index, businessKeyDigest, payloadDigest, sourceRecordDigest, creationIdentityDigest }) => ({
         businessKeyDigest, payloadDigest,
         ...(sourceRecordDigest === undefined ? {} : { sourceRecordDigest, creationIdentityDigest }),
+        ...(datesByRow ? { dates: datesByRow[origins[index].sourceIndex] } : {}),
       })).sort((left, right) => compareCodePoints(left.businessKeyDigest, right.businessKeyDigest)),
     })
     const result = { source, locator, locatorDigest, keyDefinition, keyDefinitionDigest, planDigest, plan, rowSpecs }
@@ -440,8 +481,9 @@ export function compileYidaDraft(input) {
 
 // The store also persists initialization examples. An unbound v2 source-only example
 // can seal the target's layout, but never becomes a sendable row.
-export function compileYidaStoredDraft(input) {
-  return compile(input, [2, 3], 'store')
+export function compileYidaStoredDraft(input, { replay = false, registration = false } = {}) {
+  if (registration) return compile(input, [2], 'registration')
+  return compile(input, [2, 3], replay ? 'replay' : 'prepare')
 }
 
 // The send path requires server bindings for generated fields and source-only identities.

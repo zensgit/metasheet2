@@ -305,7 +305,7 @@ export async function createYidaOwnerHttpRealdbFixture(options: { initialization
     if (options.initialization) {
       initializationRuntime = createInitialization({ database, security,
         readFormFieldsEnablement: () => options.connectionTest ? 'true' : 'false',
-        hasVerifiedFormRead: (actor, input) => probeRuntime?.hasVerifiedFormRead(actor, input) === true,
+        hasVerifiedFormRead: (actor, input, missing) => probeRuntime?.hasVerifiedFormRead(actor, input, false, missing) === true,
         ...(options.multiTarget ? { readMultiTargetEnablement: () => multiTargetEnablement } : {}) })
       initializationRegistration = await initializationRuntime.createPluginCapability().activate(createInitializationBinding({ security: pluginSecurity }))
     }

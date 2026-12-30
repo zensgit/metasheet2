@@ -162,7 +162,7 @@ const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{1
 const deliveryStates: readonly YidaOwnerDeliveryStatus[] = ['prepared', 'dispatching', 'acknowledged', 'outcome_unknown', 'not_sent']
 const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze({
   UNAUTHORIZED: [401], NOT_FOUND: [404],
-  YIDA_OWNER_HTTP_INPUT: [400, 413, 415], YIDA_OWNER_HTTP_DENIED: [403], YIDA_OWNER_HTTP_UNAVAILABLE: [503],
+  YIDA_OWNER_HTTP_INPUT: [400, 413, 415], YIDA_OWNER_HTTP_REFRESH_REQUIRED: [409], YIDA_OWNER_HTTP_DENIED: [403], YIDA_OWNER_HTTP_UNAVAILABLE: [503],
   YIDA_OWNER_RUNTIME_INPUT: [400], YIDA_OWNER_RUNTIME_DISABLED: [403], YIDA_OWNER_RUNTIME_INACTIVE: [503],
   YIDA_OWNER_RUNTIME_UNAVAILABLE: [503], YIDA_OWNER_RUNTIME_CANCELLED: [409],
   YIDA_SEND_APPROVAL_INPUT: [400], YIDA_SEND_APPROVAL_NOT_FOUND: [404], YIDA_SEND_APPROVAL_CONFLICT: [409],
@@ -186,7 +186,7 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_INITIALIZATION_CONNECTION_REVOKED: [409], YIDA_INITIALIZATION_FORM_READ_REQUIRED: [409],
   YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: [503], YIDA_CONNECTION_TEST_DISABLED: [403],
   YIDA_SHEET_SOURCE_INPUT: [400], YIDA_SHEET_SOURCE_DENIED: [403], YIDA_SHEET_SOURCE_NOT_FOUND: [404],
-  YIDA_SHEET_SOURCE_LIMIT: [422], YIDA_SHEET_SOURCE_UNSUPPORTED: [422], YIDA_SHEET_SOURCE_UNAVAILABLE: [503],
+  YIDA_SHEET_SOURCE_DATE_MAPPING: [422], YIDA_SHEET_SOURCE_LIMIT: [422], YIDA_SHEET_SOURCE_UNSUPPORTED: [422], YIDA_SHEET_SOURCE_UNAVAILABLE: [503],
 })
 export class YidaOwnerClientError extends Error {
   readonly code: string
@@ -502,7 +502,8 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         if (envelope.ok !== response.ok) invalid()
       } catch { current(); controller.abort(); throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID') }
       if (!response.ok) {
-        const error = object(envelope.error, ['code'])
+        const error = object(envelope.error, ['code'], ['message'])
+        if (Object.hasOwn(error, 'message') && (error.code !== 'YIDA_OWNER_HTTP_REFRESH_REQUIRED' || error.message !== '请刷新页面后重试。')) invalid()
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
         // An editor refusal leaves the form in this session. Session changes still dispose
         // the client, and the server authorizes every new request separately.

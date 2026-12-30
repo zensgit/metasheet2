@@ -695,6 +695,53 @@ describe('list placements', () => {
     expect(await orgState(orgId)).toBe(before)
   })
 
+  it('groups|expected group: a placement naming the group the page showed is 409 once the task has left it, and writes nothing; without the key, or with the right group, it is placed', async () => {
+    const { listId, owner, group, A, B, X, orgId } = await visibleFixture('exp')
+    const defaultId = await defaultGroupOf(listId)
+    const target = await seedListGroup(orgId, listId, '已复核', 2)
+    // The page still shows A in `group`; a colleague moves it to `target`.
+    expect((await place(listId, A, owner.bearer, { groupId: target, position: 0 })).status).toBe(200)
+    const before = await orgState(orgId)
+    // A position no longer in range answers the same: the task is gone from the group first.
+    for (const position of [0, 9]) {
+      const stale = await place(listId, A, owner.bearer, { groupId: group, position, expectedGroupId: group })
+      expect(stale.status).toBe(409)
+      expect(stale.body).toEqual({ error: { code: 'TASK_GROUP_CHANGED' } })
+    }
+    // `null` is the default group: A left that one too.
+    expect((await place(listId, A, owner.bearer, { groupId: null, position: 0, expectedGroupId: null })).status).toBe(409)
+    for (const expectedGroupId of ['bad id', 5, {}]) {
+      const invalid = await place(listId, A, owner.bearer, { groupId: group, position: 0, expectedGroupId })
+      expect(invalid.status).toBe(422)
+      expect(invalid.body).toEqual({ error: { code: 'INVALID_GROUP' } })
+    }
+    expect(await orgState(orgId)).toBe(before)
+
+    // X has no row, so it is in the default group, under either name.
+    expect((await place(listId, X, owner.bearer, { groupId: null, position: 0, expectedGroupId: null })).status).toBe(200)
+    expect((await place(listId, X, owner.bearer, { groupId: null, position: 0, expectedGroupId: defaultId })).status).toBe(200)
+    expect((await place(listId, X, owner.bearer, { groupId: group, position: 0, expectedGroupId: defaultId })).status).toBe(200)
+    expect((await place(listId, B, owner.bearer, { groupId: group, position: 0, expectedGroupId: group })).status).toBe(200)
+    expect((await stored(group)).slice(0, 2)).toEqual([[B, 0], [X, 1]])
+    // An older page sends no key and is answered as before.
+    expect((await place(listId, A, owner.bearer, { groupId: group, position: 0 })).status).toBe(200)
+  })
+
+  it('groups|personal expected group: before the default group has a row, null names it', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('pexp', stamp)
+    const me = await actor('pexp', stamp, orgId)
+    const taskId = await newTask(orgId, me.userId, [me.userId])
+    const put = (body: object) => app().put(`/api/task-groups/items/${taskId}`).set(auth(me.bearer)).send(body)
+    const first = await put({ groupId: null, position: 0, expectedGroupId: null })
+    expect(first.status).toBe(200)
+    const other = await seedUserGroup(orgId, me.userId, '其他', 1, false)
+    expect((await put({ groupId: other, position: 0, expectedGroupId: first.body.groupId })).status).toBe(200)
+    const stale = await put({ groupId: null, position: 0, expectedGroupId: null })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toEqual({ error: { code: 'TASK_GROUP_CHANGED' } })
+  })
+
   it('groups|move: a move between groups deletes the row in the source group without rewriting it and writes group_changed { listId, fromGroupId, toGroupId } at the new row\'s instant; a reorder and a row-less task placed in the default group write no event; another list\'s groups and personal groups holding the task are untouched', async () => {
     const stamp = stampOf()
     const orgId = orgOf('mv', stamp)
