@@ -14479,6 +14479,7 @@ function requireStockPreparationAudit() {
       const overviewOutcome = await ensureProjectOverviewBestEffort({ audit, tenantId, projectId: targetProjectId, actor })
       await updateProjectOverviewRowBestEffort(tenantId, projectNo, { recount: true })
       const handles = projectSheetViewHandles({ provisioning, projectId: targetProjectId, objectId: registered.objectId })
+      const skippedOptionFields = [...new Set((packs?.packs || []).flatMap(pack => pack.skippedOptionFields || []))]
       return sendOk(res, {
         projectNo,
         status: registered.status,
@@ -14494,13 +14495,14 @@ function requireStockPreparationAudit() {
           granted: grant.granted,
           alreadyGranted: grant.alreadyGranted,
         },
-        // S2: what the customer-pack carry-over did, as counts (values-free).
+        // Counts and ids of columns whose existing options were kept.
         customerPacks: {
           planned: packs ? packs.packs.length : 0,
           installed: packs ? packs.installedPackCount : 0,
           reinstalled: packs ? packs.reinstalledPackCount : 0,
           alreadyInstalled: packs ? packs.alreadyInstalledPackCount : 0,
           notInCatalog: packs ? packs.notInCatalogPackCount : 0,
+          ...(skippedOptionFields.length ? { skippedOptionFields } : {}),
         },
         ...(provisioned ? { todoView: { created: provisioned.todoView.created === true, skipped: provisioned.todoView.skipped || null } } : {}),
         // G1 field defect (R67): the contract option sets the create leg wrote onto the sheet (counts only).

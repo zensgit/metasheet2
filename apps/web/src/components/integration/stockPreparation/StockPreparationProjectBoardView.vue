@@ -1185,7 +1185,7 @@ let loadGeneration = 0
 // A background refresh belongs to the current opening. Leaving and reopening the same number starts another.
 const projectOpening = ref(0)
 const board = ref<StockPreparationProjectBoard | null>(null)
-const handoff = ref<StockPreparationHandoffCursor | null>(null)
+const handoff = ref<StockPreparationHandoffCursor | null | undefined>(null)
 const handoffNotice = ref<string>('')
 const handoffRefresh = ref<'idle' | 'reading' | 'failed' | 'reopen'>('idle')
 const exportEmptyNotice = ref(false)
@@ -1242,9 +1242,11 @@ watch([openedProjectNo, () => props.projectNo, () => props.scope.tenantId, () =>
 function boardSessionSignature(): string {
   try {
     const session = readAuthSessionSignature()
-    if (session === 'invalid') return 'invalid'
+    const browserScope = readStockPrepBrowserScope()
+    if (session === 'invalid' || browserScope === null) return 'invalid'
     return JSON.stringify([
       session,
+      browserScope,
       localStorage.getItem('user_permissions'),
       localStorage.getItem('user_roles'),
     ])
@@ -1751,6 +1753,7 @@ const archiveText = computed<StockPrepPlainEntry>(() => {
 const turnText = computed<string>(() => {
   if (handoffRefresh.value === 'reopen') return bi('请重新打开项目，核对交接状态。', 'Reopen the project to check the handoff status.')
   const cursor = handoff.value
+  if (cursor === undefined) return bi('暂时读不到交接状态。', 'Handoff status is temporarily unavailable.')
   if (!cursor) return bi('这台系统没有设置流转顺序', 'No handoff order is set up on this system')
   if (cursor.completed) return bi('已经走完最后一步', 'The last step is done')
   const step = cursor.currentStepKey ?? ''
@@ -2187,7 +2190,7 @@ async function loadDirectory(): Promise<void> {
       if (home && next.deletedRecentProjectNos?.length) recentProjects.value = readStockPrepRecentProjects(props.scope)
     }
   } catch (error) {
-    if (mine === directoryGeneration) {
+    if (mine === directoryGeneration && !checkBoardSession()) {
       directory.value = null
       directoryErrorCode.value = error instanceof StockPreparationConfirmApiError ? error.code : null
     }
@@ -2303,15 +2306,14 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     return
   }
   await run(async () => {
-    // The handoff route may not exist on this deployment. `null` means "render no button", and only
-    // an absent/unconfigured route produces it — a real failure still surfaces as an error code.
+    // A timed-out or absent handoff leaves the board available without a turn.
     const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
     if (stale()) return
     const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
     if (stale()) return
     board.value = next
     handoff.value = nextHandoff
-  })
+  }, 'read', () => !stale())
   if (!stale()) boardAnsweredFor.value = target
 }
 
@@ -2601,7 +2603,7 @@ function onNextStepAction(): void {
 /** Somebody else moved this step first; the server's compare-and-set refused the press (409). */
 const HANDOFF_STEP_MISMATCH_CODE = 'STOCK_PREPARATION_HANDOFF_STEP_MISMATCH'
 
-function applyHandoffRefresh(previous: StockPreparationHandoffCursor | null, next: StockPreparationHandoffCursor | null): void {
+function applyHandoffRefresh(previous: typeof handoff.value, next: typeof handoff.value): void {
   if (handoffRefresh.value === 'reopen') return
   if (previous && next && (previous.projectNo !== next.projectNo
     || (previous.expectedTargetId ?? null) !== (next.expectedTargetId ?? null))) {
