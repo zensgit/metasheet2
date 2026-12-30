@@ -119,15 +119,28 @@ function offsetFromCursor(cursor) {
   return Number.isInteger(numeric) && numeric >= 0 ? numeric : 0
 }
 
-function nextCursorFrom(result, offset, limit, recordCount) {
+function explicitCursorFrom(result, { includeEcho = true } = {}) {
   const metadata = result.metadata || {}
-  const explicit = firstDefined(
+  return firstDefined(
     metadata.nextCursor,
     metadata.next_cursor,
-    metadata.cursor,
+    includeEcho ? metadata.cursor : null,
     getPath(result.raw, 'nextCursor'),
     getPath(result.raw, 'pagination.nextCursor'),
   )
+}
+
+// A stated end rules out an echoed cursor, but an explicit next cursor still means more data.
+function treeIsPartial(result) {
+  const flag = String(result.metadata.hasMore ?? '').trim().toLowerCase()
+  if (['true', '1', 'y', 'yes'].includes(flag)) return true
+  const endStated = ['false', '0', 'n', 'no'].includes(flag)
+  return Boolean(explicitCursorFrom(result, { includeEcho: !endStated }))
+}
+
+function nextCursorFrom(result, offset, limit, recordCount) {
+  const metadata = result.metadata || {}
+  const explicit = explicitCursorFrom(result)
   if (explicit) return String(explicit)
   const total = Number(firstDefined(metadata.totalCount, metadata.total, metadata.count))
   if (Number.isFinite(total) && offset + recordCount < total) return String(offset + limit)
@@ -422,6 +435,9 @@ function createYuantusPlmWrapperAdapter({ system, plmClient, context, logger } =
           source: 'plm-wrapper',
           productId: String(productId),
           count: records.length,
+          // The whole tree is in hand here, so the end is known even when the last page is full,
+          // unless the PLM itself says that it sent only a part.
+          ...(treeMode ? { hasMore: nextCursor !== null || treeIsPartial(queryResult) } : {}),
         },
       })
     }

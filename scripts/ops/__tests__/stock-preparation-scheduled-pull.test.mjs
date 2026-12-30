@@ -1125,6 +1125,22 @@ test('409 STOCK_PREPARATION_PROJECT_ABSENT is a skip, not a failure, and the scr
   assert.equal(lines[1].summary.failed, 0)
 })
 
+test('an archive between preview and apply counts as a skip', async () => {
+  const { result, requests } = await withMockFetch(
+    ({ url }) => url.includes('/dry-run')
+      ? { json: { ok: true, data: { status: 'ready', canApply: true, dryRunToken: 'synthetic', revision: 'rev_1', counts: {} } } }
+      : { status: 409, json: { ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_ARCHIVED' } } },
+    () => runMain(['--apply'], BASE_ENV),
+  )
+  assert.equal(requests.length, 2)
+  assert.equal(result.code, 0)
+  const lines = jsonLines(result.stdout)
+  assert.equal(lines[0].phase, 'apply')
+  assert.equal(lines[0].action, 'skipped_project_sheet_archived')
+  assert.equal(lines[1].summary.skippedProjectSheetArchived, 1)
+  assert.equal(lines[1].summary.failed, 0)
+})
+
 test('409 STOCK_PREPARATION_PROJECT_ARCHIVED is a skip, not a failure', async () => {
   const { result } = await withMockFetch(
     () => ({ status: 409, json: { ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_ARCHIVED' } } }),

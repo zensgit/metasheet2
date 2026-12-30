@@ -50,7 +50,7 @@ const PINNED_SCRIPTS = Object.freeze({
   readonly: Object.freeze({
     // Opens a SqlClient connection; runs the /health probe and the /query SELECT.
     file: 'bridge-agent-readonly.ps1',
-    sha256: '7e656b54af23fd16981356828d8eb15c0be03f9c40f5110892ee801ab2713a91',
+    sha256: 'c40bbbf3c50bf9b0c23591bc20a2418da96d4874cbde5a911231f518aa62d01d',
     overrideVar: 'BRIDGE_AGENT_CONTRACT_TEST_ONLY_READONLY_PS1',
   }),
   driverSmoke: Object.freeze({
@@ -116,8 +116,9 @@ function lfNormalizedSha256(bytes) {
   return createHash('sha256').update(lfNormalized(bytes)).digest('hex');
 }
 
-async function readScript() {
-  return readFile(scriptUnderTest('readonly'), 'utf8');
+async function readScript(key = 'readonly') {
+  // Text checks see the first statement as PowerShell does. The digest still covers the BOM.
+  return (await readFile(scriptUnderTest(key), 'utf8')).replace(/^\uFEFF/, '');
 }
 
 async function readConfig() {
@@ -147,6 +148,23 @@ for (const [key, spec] of Object.entries(PINNED_SCRIPTS)) {
     );
   });
 }
+
+test('Windows PowerShell 5.1 needs a UTF-8 BOM for non-ASCII ops scripts', async () => {
+  const exceptions = new Map([
+    ['multitable-onprem-deploy-launcher.ps1', 'Em dash in a comment only'],
+    ['multitable-onprem-s6a-artifact-root-acl.ps1', 'Em dashes in help and comments only'],
+    ['stock-preparation-onprem-acceptance.ps1', 'Decorative punctuation in comments and the PASS banner'],
+  ]);
+  const dir = new URL('./', import.meta.url);
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  for (const name of await readdir(dir)) {
+    if (!/\.ps1$/i.test(name)) continue;
+    const bytes = await readFile(new URL(name, dir));
+    if (bytes.subarray(0, 3).equals(bom) || !bytes.some(byte => byte > 0x7f)) continue;
+    assert.ok(exceptions.get(name), name + ' needs a UTF-8 BOM or a documented exception');
+    assert.doesNotMatch(bytes.toString('utf8'), /[^\x00-\x7f—→─]/u, name + ' exceeds its punctuation exception');
+  }
+});
 
 test('digest normalization drops only a CR that directly precedes an LF, and keeps a byte-order mark', () => {
   const bom = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -248,7 +266,7 @@ const ASSEMBLY_NAME_ONLY_ADD_TYPE = /^Add-Type[ \t]+-AssemblyName[ \t]+[A-Za-z_]
 
 for (const [key, spec] of Object.entries(PINNED_SCRIPTS)) {
   test(`${spec.file} loads no second code file`, async () => {
-    const script = await readFile(scriptUnderTest(key), 'utf8');
+    const script = await readScript(key);
 
     for (const [form, pattern] of SECOND_FILE_LOADERS) {
       assert.doesNotMatch(
@@ -461,24 +479,22 @@ test('readonly bridge: the one .CommandText = line and the one .CommandType = li
 // the `$sql =` / `$sql +=` lines of the query builder (exact case). Catches a
 // change written on those exact lines: another health-check literal, another
 // argument at the /query call site, a third call spelled `Invoke-BridgeSqlQuery`,
-// or new text on the two builder lines. Does not see the lines in between:
-// the builder's return line, `$querySpec` before the call, `$source`,
+// or new text on the two builder lines. Also checks the lookahead and response
+// markers. Does not see the builder's return line, later changes to `$querySpec`, `$source`,
 // `$columns` and `$whereClauses` that feed the builder line, or the `$Sql`
 // parameter inside Invoke-BridgeSqlQuery; nor a call or variable spelled in
 // another letter case.
 test('readonly bridge: the lines naming Invoke-BridgeSqlQuery and the $sql = / $sql += lines match their pinned text', async () => {
   const script = await readScript();
 
-  const invokeBridgeSqlQueryLines = script
-    .split(/\r\n|\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.includes('Invoke-BridgeSqlQuery'));
+  const lines = script.split(/\r?\n/).map((line) => line.trim());
+  const invokeBridgeSqlQueryLines = lines.filter((line) => line.includes('Invoke-BridgeSqlQuery'));
   assert.deepEqual(
     invokeBridgeSqlQueryLines,
     [
       'function Invoke-BridgeSqlQuery {',
       "[void](Invoke-BridgeSqlQuery -Config $Config -Sql 'SELECT 1 AS ok')",
-      '$rows = Invoke-BridgeSqlQuery -Config $Config -Sql $querySpec.Sql -Parameters $querySpec.Parameters',
+      '$rows = @(Invoke-BridgeSqlQuery -Config $Config -Sql $querySpec.Sql -Parameters $querySpec.Parameters)',
     ],
     `expected exactly one function definition and two call sites, with the health check passing the literal ` +
       `'SELECT 1 AS ok' and the query route passing $querySpec.Sql unchanged, found: ${JSON.stringify(invokeBridgeSqlQueryLines)}`,
@@ -497,6 +513,19 @@ test('readonly bridge: the lines naming Invoke-BridgeSqlQuery and the $sql = / $
     ["$sql += \" WHERE \" + ($whereClauses -join ' AND ')"],
     `expected exactly one $sql append, built only from the parameterized WHERE clause list, found: ${JSON.stringify(sqlAppends)}`,
   );
+
+  // Look ahead within the same filtered query. Only the requested rows may leave the agent.
+  for (const line of [
+    '$querySpec = New-ObjectQuerySql -ObjectConfig $objectConfig -Limit ($limit + 1) -Filters $filters',
+    '$hasMore = $rows.Count -gt $limit',
+    'records = @($rows | Select-Object -First $limit)',
+    'limit = $limit',
+    'nextCursor = $null',
+    'hasMore = $hasMore',
+    'done = -not $hasMore',
+  ]) {
+    assert.ok(lines.includes(line), `Missing bounded query contract: ${line}`);
+  }
 });
 
 // Refuses the substrings SqlCommand, SqlDataAdapter and sqlcmd in any letter

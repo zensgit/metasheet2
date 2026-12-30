@@ -53,7 +53,7 @@ export function deliverySize(items: readonly YidaDelivery[]) {
 // The server answers these only while drafting, after reading the row with the user's current rights.
 // The user has to correct that row, so its name stays.
 const rowDataErrors: Readonly<Record<string, string>> = {
-  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。看不出是哪一列时，请先刷新页面。',
+  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请补充对应关系或修改备料表中的值。除查重用的项目号外，也可在目标设置中改用「原样写入」。已选原样写入时，请检查长度和特殊字符。看不出是哪一列时，请先刷新页面。',
   YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的字段在备料表中是空的，请填写后重新预览。看不出是哪一列时，请先刷新页面，并检查当前视图里隐藏的列。',
 }
 
@@ -79,6 +79,13 @@ function rowDataMessage(item: YidaDelivery, code: string, readCell?: YidaCellLoo
     return issue.code === 'FIELD_REQUIRED' || (issue.code === 'KEY_MISSING' && !config.emptyKeyFields.includes(source))
   }))
   if (!matches.length) return
+  if (!empty) {
+    const raw = matches.find(([source]) => {
+      const target = config.fieldMap.find(entry => entry.source === source)?.target
+      return config.fieldCatalog.find(field => field.id === target)?.selection?.mode === 'raw'
+    })
+    if (raw) return `从当前页面的数据看，${raw[1]}的值无法原样写入。请检查是否超过 128 个字符、首尾有空格或含控制字符，修改后重新预览。`
+  }
   const list = matches.slice(0, 3).map(([source, name]) => {
     if (empty) return name
     const value = String(row[source])
@@ -88,7 +95,7 @@ function rowDataMessage(item: YidaDelivery, code: string, readCell?: YidaCellLoo
   const subject = `从当前页面的数据看，${list}${matches.length > 3 ? `等 ${matches.length} 列` : ''}`
   return empty
     ? `${subject}是空的，推送到这个目标时${matches.length > 1 ? '都' : ''}不能为空。请填写后重新预览。如果表里已经填了，请先刷新页面。`
-    : `${subject}没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。如果这一行刚更新过，请先刷新页面。`
+    : `${subject}没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。除查重用的项目号外，也可改用「原样写入」。如果这一行刚更新过，请先刷新页面。`
 }
 
 function markFailure(item: YidaDelivery, error: unknown, props: DeliveryProps) {

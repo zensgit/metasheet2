@@ -51,12 +51,23 @@ const {
   passGovernedCheckpoint,
   tagGovernedFailure,
 } = require('./governed-entry-checkpoint.cjs')
+const { assertSourcePageComplete } = require('./source-page-completeness.cjs')
 
 class PipelineRunnerError extends Error {
   constructor(message, details = {}) {
     super(message)
     this.name = 'PipelineRunnerError'
     this.details = details
+  }
+}
+
+const SOURCE_INCREMENTAL_UNSUPPORTED = 'SOURCE_INCREMENTAL_UNSUPPORTED'
+
+class SourceIncrementalUnsupportedError extends Error {
+  constructor() {
+    super(`${SOURCE_INCREMENTAL_UNSUPPORTED}: the legacy read-only bridge does not support incremental reads. Set the pipeline mode to full.`)
+    this.name = 'SourceIncrementalUnsupportedError'
+    this.code = SOURCE_INCREMENTAL_UNSUPPORTED
   }
 }
 
@@ -1409,8 +1420,12 @@ function createPipelineRunner(deps = {}) {
     // T-77: pending ERP feedback — re-sent (feedback only) before the first page, registered after each send. Declared
     // outside the try so a failed run still reports what its ledger did.
     const pendingErpFeedback = dryRun ? null : createPendingErpFeedbackLedger({ context, getRun: () => run })
+    const isLegacyBridge = context.sourceSystem.kind === 'bridge:legacy-sql-readonly'
 
     try {
+      if (isLegacyBridge && mode === 'incremental' && !dryRun && !Array.isArray(input.sourceRecords)) {
+        throw new SourceIncrementalUnsupportedError()
+      }
       const watermarkConfig = resolveWatermarkConfig(context.pipeline, {
         requireTiebreaker: shouldRequireWatermarkTiebreaker(context, mode),
       })
@@ -1430,6 +1445,7 @@ function createPipelineRunner(deps = {}) {
         max: MAX_RUN_PAGES,
       })
       let cursor = input.cursor || null
+      const seenCursors = new Set(cursor ? [String(cursor).trim()] : [])
       let page = 0
       let lastSuccessfulWatermark = null
       let exitedNormally = false
@@ -1474,6 +1490,11 @@ function createPipelineRunner(deps = {}) {
               filters: sourceReadOptions.filters,
               options: sourceReadOptions.options,
             })
+        // Before transform and write: at the loop's exit below, a short read is already in the target.
+        // A dry run writes nothing and may be a sample; supplied records are not a source page.
+        if (!dryRun && !Array.isArray(input.sourceRecords)) {
+          assertSourcePageComplete(readResult, { page, requestedLimit: effectiveBatchSize, seenCursors })
+        }
         enterStage('transform')
         const cleanRecords = []
         const records = remainingDryRunSamples === null
@@ -1598,9 +1619,10 @@ function createPipelineRunner(deps = {}) {
           break
         }
         cursor = readResult.nextCursor
+        seenCursors.add(String(cursor).trim())
       }
       const maxPagesReached = !exitedNormally && page >= maxPages
-      const watermarkMayAdvance = !dryRun && metrics.rowsFailed === 0 && !maxPagesReached
+      const watermarkMayAdvance = !isLegacyBridge && !dryRun && metrics.rowsFailed === 0 && !maxPagesReached
 
       if (watermarkMayAdvance && lastSuccessfulWatermark) {
         enterStage('write')
@@ -1659,7 +1681,11 @@ function createPipelineRunner(deps = {}) {
         run = await runLogger.finishRun(run, metrics, 'failed', {
           provenanceEvents,
           errorSummary: error.message || String(error),
-          details: { ...buildProvenanceDetails(), ...(pendingErpFeedback ? pendingErpFeedback.details() : {}) },
+          details: {
+            ...buildProvenanceDetails(),
+            ...(pendingErpFeedback ? pendingErpFeedback.details() : {}),
+            ...(isLegacyBridge ? { watermarkAdvanced: false } : {}),
+          },
         })
         // R-69 1c: one summary for this failed run, after finishRun returned; the class only, never the message.
         notifyFinishedRun(run, context, 'failed', metrics, triggeredBy, governedErrorClassOf(error))

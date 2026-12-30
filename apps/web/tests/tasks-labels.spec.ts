@@ -555,6 +555,7 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   groupsHiddenBySearch: [2],
   groupsHiddenByDueFilter: [2],
   listTruncated: [100, 250],
+  batchRemaining: [2],
 }
 
 describe('labels — every value is in its own language', () => {

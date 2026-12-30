@@ -2,9 +2,11 @@ import { shallowRef } from 'vue'
 import { isNavigationFailure, NavigationFailureType, type RouteLocationNormalized, type Router } from 'vue-router'
 import { readAuthSessionSignature } from '../composables/authPrincipal'
 import { onTodoSessionChange } from '../todo/session'
+import type { TaskStatusFilter } from './tasksApi'
 
 type ListSort = 'list' | 'due'
-type Origin = { href: string, listId: string, signature: string, sort: ListSort, keepOnCancel?: boolean }
+export type TaskListReturnState = { sort: ListSort, search: string, status: TaskStatusFilter }
+type Origin = TaskListReturnState & { href: string, listId: string, signature: string, keepOnCancel?: boolean }
 
 let pending: Origin | null = null
 const hop = shallowRef<Origin | null>(null)
@@ -59,18 +61,26 @@ export function installTaskListReturn(router: Router): () => void {
   }
 }
 
-export function rememberTaskListOrigin(href: string, listId: string, sort: ListSort = 'list'): void {
-  pending = { href, listId, sort, signature: readAuthSessionSignature() }
+export function rememberTaskListOrigin(
+  href: string,
+  listId: string,
+  sort: ListSort = 'list',
+  search = '',
+  status: TaskStatusFilter = 'all',
+): void {
+  pending = { href, listId, sort, search, status, signature: readAuthSessionSignature() }
 }
 
 export function keepTaskListOrigin(fullPath: string): void {
   if (hop.value && taskListOrigin(fullPath)) hop.value.keepOnCancel = true
 }
 
-export function takeTaskListSort(listId: string): ListSort {
+export function takeTaskListState(listId: string): TaskListReturnState {
   const current = returning
   returning = null
-  return current && current.listId === listId && sameSession(current) ? current.sort : 'list'
+  return current && current.listId === listId && sameSession(current)
+    ? { sort: current.sort, search: current.search, status: current.status }
+    : { sort: 'list', search: '', status: 'all' }
 }
 
 export function taskListOrigin(fullPath: string | undefined): string | null {

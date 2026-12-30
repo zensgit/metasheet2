@@ -348,6 +348,7 @@ export function tasksRouter(): Router | null {
       }
       const result = await completeTask({
         orgId: org, actorId: actorId(req), taskId: req.params.id, pending: req.body?.pending,
+        wholeTaskConfirmed: req.body?.wholeTaskConfirmed,
       })
       res.json(result)
     } catch (err) {
@@ -363,7 +364,9 @@ export function tasksRouter(): Router | null {
         return
       }
       const scope = req.body && typeof req.body === 'object' && (req.body as { scope?: unknown }).scope === 'all' ? 'all' : 'self'
-      const result = await reopenTask({ orgId: org, actorId: actorId(req), taskId: req.params.id, scope })
+      const result = await reopenTask({
+        orgId: org, actorId: actorId(req), taskId: req.params.id, scope, wholeTaskConfirmed: req.body?.wholeTaskConfirmed,
+      })
       res.json(result)
     } catch (err) {
       sendError(res, err)

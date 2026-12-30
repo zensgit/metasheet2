@@ -208,6 +208,8 @@ Select-String -LiteralPath $envFile -Pattern '^\s*ENABLE_SCHEDULER_LEADER_LOCK\s
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Restore-Backup.ps1" -EnvFile $envFile -PgBin $pgbin -Backup "$backup\metasheet.dump"
 ```
 
+远程执行或由程序代为执行时，没有地方输入密码，脚本会停下来，不改动任何数据库。最好换到服务器上的普通 PowerShell 窗口里运行。实在不行，让管理员在运行恢复的那个 Windows 账户下创建 `%APPDATA%\postgresql\pgpass.conf`，写入一行 `主机:端口:*:postgres:密码`，星号照写，密码里的冒号和反斜杠前面要加一个反斜杠。只允许这个账户读取，恢复试完立即删除。密码不要写进命令、聊天或问题单。
+
 | 最后看到 | 意思 | 怎么办 |
 |---|---|---|
 | `试恢复成功` | 每张表的行数、数据库里的函数和设置都和现在一样 | 继续。记下用了多久，真要退回时也要等这么久 |

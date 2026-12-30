@@ -556,6 +556,9 @@ async function main() {
     /^SELECT \* FROM "integration_pipelines" WHERE "id" = \$1 AND "status" = \$2 LIMIT 1 FOR UPDATE$/,
   )
   assert.deepEqual(mockDb6b_lock.calls[0].params, ['p1', 'approved'])
+  await db6b_lock.selectOneForUpdate('integration_pipelines', { id: 'p1' }, { nowait: true })
+  assert.equal(mockDb6b_lock.calls[1].sql, 'SELECT * FROM "integration_pipelines" WHERE "id" = $1 LIMIT 1 FOR UPDATE NOWAIT')
+  assert.deepEqual(mockDb6b_lock.calls[1].params, ['p1'])
 
   // selectOneForKeyShare renders the KEY SHARE clause — not FOR SHARE, not FOR UPDATE — and is
   // otherwise byte-identical in shape to selectOneForUpdate (whitelist, quoting, parameters).

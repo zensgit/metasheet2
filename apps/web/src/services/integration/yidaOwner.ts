@@ -1,6 +1,6 @@
 import { onAuthPrincipalChange, readAuthSessionSignature, readStoredToken, TOKEN_KEYS } from '../../composables/authPrincipal'
 import { EXPLICIT_SESSION_ORG_KEY } from '../../utils/explicitSessionOrg'
-import { registrationRows, targetConfig, yidaSettingReason, type YidaSettingReason, type YidaTargetConfig,
+import { registrationRows, targetConfig, yidaClosedReasons, yidaSettingReason, type YidaClosedReason, type YidaSettingReason, type YidaTargetConfig,
   type YidaTargetDraftInput, type YidaTargetSave, type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from './yidaSendBudget'
 import { membershipRefused, YIDA_MEMBERSHIP_REQUIRED, YIDA_ROLE_HEADERS } from './yidaOwnerActivity'
@@ -249,8 +249,13 @@ function targetList(value: unknown): readonly YidaOwnerTarget[] {
   if (new Set(targets.map(item => item.targetRef)).size !== targets.length) invalid()
   return Object.freeze(targets)
 }
-function targetSetting(value: unknown, expectedSheet: string): YidaTargetSetting {
-  const row = object(value, ['sheetId', 'targetRef', 'version', 'name', 'enabled', 'config', 'columns', 'connectionId'], ['viewId'])
+function targetSetting(value: unknown, expectedSheet: string, saving = false): YidaTargetSetting {
+  const row = object(value, ['sheetId', 'targetRef', 'version', 'name', 'enabled', 'config', 'columns', 'connectionId'],
+    ['viewId', 'closedReason', ...(saving ? ['notice'] : [])])
+  const { closedReason, notice } = row
+  if (Object.hasOwn(row, 'closedReason') && (typeof closedReason !== 'string' || !Object.hasOwn(yidaClosedReasons, closedReason)
+    || row.enabled !== false)) invalid()
+  if (Object.hasOwn(row, 'notice') && (notice !== 'CREDENTIAL_MISMATCH' || closedReason !== undefined)) invalid()
   const config = targetConfig(row.config)
   const sheetId = canonical(row.sheetId)
   if (!config || sheetId !== expectedSheet || Array.from(canonical(row.name)).length > 64) invalid()
@@ -260,11 +265,14 @@ function targetSetting(value: unknown, expectedSheet: string): YidaTargetSetting
     || columns.some(col => col.source === 'idempotencyKey' || !config.fieldMap.some(entry => entry.source === col.source))) invalid()
   return Object.freeze({ sheetId, targetRef: uuid(row.targetRef), version: integer(row.version, 1, 2147483647),
     name: canonical(row.name), enabled: boolean(row.enabled), config, columns, connectionId: uuid(row.connectionId),
+    ...(closedReason ? { closedReason: closedReason as YidaClosedReason } : {}),
+    ...(notice ? { notice: 'CREDENTIAL_MISMATCH' as const } : {}),
     ...(Object.prototype.hasOwnProperty.call(row, 'viewId') ? { viewId: canonical(row.viewId) } : {}) })
 }
-function changedSetting(value: unknown, body: YidaTargetState): YidaTargetSetting {
-  const setting = targetSetting(value, body.sheetId)
-  if (setting.targetRef !== body.targetRef || setting.enabled !== body.enabled || setting.version !== body.expectedVersion + 1) invalid()
+function changedSetting(value: unknown, body: YidaTargetState, saving = false): YidaTargetSetting {
+  const setting = targetSetting(value, body.sheetId, saving)
+  if (setting.targetRef !== body.targetRef || setting.version !== body.expectedVersion + 1
+    || (setting.enabled !== body.enabled && !(saving && setting.closedReason))) invalid()
   return setting
 }
 function historyScope(row: Row): HistoryScope {
@@ -419,7 +427,7 @@ function submission(value: unknown, grantId: string): YidaOwnerSubmission {
 /** Captured session only. All actions are explicit; no retries, cookies, scope
  * headers, external origins, logs or persisted payload/command keys. Disposing
  * also rejects late responses even if the transport ignores AbortSignal. */
-export function createYidaOwnerClient(options: { onInvalidated?: (code?: string) => void } = {}) {
+export function createYidaOwnerClient(options: { onInvalidated?: (code?: string) => void; retainEditor?: (code: string) => boolean } = {}) {
   const token = readStoredToken(), signature = readAuthSessionSignature()
   if (!token || token.length > 16384 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(token)
     || signature === 'invalid' || token !== readStoredToken()) throw new YidaOwnerClientError('UNAUTHORIZED')
@@ -496,12 +504,14 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       if (!response.ok) {
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
-        if (membershipRefused(response)) {
-          invalidate(YIDA_MEMBERSHIP_REQUIRED)
-          throw new YidaOwnerClientError(YIDA_MEMBERSHIP_REQUIRED)
+        // An editor refusal leaves the form in this session. Session changes still dispose
+        // the client, and the server authorizes every new request separately.
+        const code = membershipRefused(response) ? YIDA_MEMBERSHIP_REQUIRED : error.code
+        if (code === YIDA_MEMBERSHIP_REQUIRED || code === 'YIDA_OWNER_HTTP_DENIED' || code === 'YIDA_INITIALIZATION_DENIED') {
+          const editing = (path === '/target-settings/save' || path === '/targets') && options.retainEditor?.(code)
+          if (!editing) invalidate(code)
         }
-        if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED') invalidate(error.code)
-        throw new YidaOwnerClientError(error.code, yidaSettingReason(error.code, response.headers))
+        throw new YidaOwnerClientError(code, yidaSettingReason(code, response.headers))
       }
       if (response.status !== status) invalid()
       const result = parse(envelope.data)
@@ -567,14 +577,17 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
     },
     saveSetting(input: YidaTargetSave, signal?: AbortSignal): Promise<YidaTargetSetting> {
       const body = checkedInput(() => {
-        const { expectedVersion, confirmRequired, ...base } = object(input, ['sheetId', 'targetRef', 'name', 'enabled', 'config',
-          'columns', 'connectionId', 'expectedVersion', 'confirmRequired'], ['viewId'])
+        const { expectedVersion, confirmRequired, reread, ...base } = object(input, ['sheetId', 'targetRef', 'name', 'enabled', 'config',
+          'columns', 'connectionId', 'expectedVersion', 'confirmRequired'], ['viewId', 'reread'])
         if (confirmRequired !== true) invalid()
+        if (Object.hasOwn(input, 'reread') && reread !== 'retry' && reread !== 'failed' && reread !== 'changed') invalid()
         const { version: _version, ...setting } = targetSetting({ ...base, version: 1 }, canonical(base.sheetId))
-        return { ...setting, expectedVersion: integer(expectedVersion, 0, 2147483646), confirmRequired: true }
+        return { ...setting, expectedVersion: integer(expectedVersion, 0, 2147483646), confirmRequired: true,
+          ...(reread ? { reread } : {}) }
       })
       return request('/target-settings/save', 'POST', 200, value => {
-        const setting = changedSetting(value, body)
+        const setting = changedSetting(value, body, true)
+        if ((body.reread === 'failed' || body.reread === 'changed') && !setting.closedReason) invalid()
         if (setting.connectionId !== body.connectionId || setting.name !== body.name || setting.viewId !== body.viewId
           || setting.config.target.appType !== body.config.target.appType || setting.config.target.formUuid !== body.config.target.formUuid) invalid()
         return setting

@@ -1907,14 +1907,15 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
   })
 
   it.each([
-    ['my open part', 'u1', [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }], { pending: { version: 3, completionMode: 'all' } }],
-    ['a creator without a part', 'u7', [{ userId: 'u2', completedAt: null }], null],
-    ['an unknown viewer', null, [{ userId: 'u1', completedAt: null }], null],
+    ['my open part', 'u1', [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }], { pending: { version: 3, completionMode: 'all' }, wholeTaskConfirmed: false }],
+    ['a creator without a part', 'u7', [{ userId: 'u2', completedAt: null }], { wholeTaskConfirmed: true }],
+    ['an unknown viewer', null, [{ userId: 'u1', completedAt: null }], { wholeTaskConfirmed: false }],
   ])('completing states what was on screen only for %s', async (_name, viewer, assignees, sent) => {
     h_.getCurrentUserId.mockResolvedValue(viewer)
     h_.detailReply.mockImplementation((id: string) => jsonResponse(200, detailBody({ id, createdBy: 'u7', assignees, completionMode: viewer === 'u7' ? 'any' : 'all' })))
     const el = await mountAt('/tasks/t1')
     await click(el, 'tasks-detail-complete-button')
+    if (viewer === 'u7') await click(el, 'tasks-detail-complete-confirm-yes')
     const [[, init]] = requests('POST', '/api/tasks/t1/complete')
     expect(init?.body === undefined ? null : JSON.parse(init.body)).toEqual(sent)
   })
@@ -1927,7 +1928,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(text(el, 'tasks-action-error')).toBe(TASKS_ZH.completeChanged)
     expect(detailReads()).toBe(2)
     await click(el, 'tasks-detail-complete-button')
-    expect(JSON.parse(requests('POST', '/api/tasks/t1/complete')[1][1]!.body!)).toEqual({ pending: { version: 3, completionMode: 'any' } })
+    expect(JSON.parse(requests('POST', '/api/tasks/t1/complete')[1][1]!.body!)).toEqual({ pending: { version: 3, completionMode: 'any' }, wholeTaskConfirmed: false })
     expect(shown(el, 'tasks-action-error')).toBeNull()
   })
 
@@ -4592,6 +4593,32 @@ describe('package 1b — the people picker on the detail page', () => {
     expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
   })
 
+  it('counts only new assignees waiting in the batch leave prompt', async () => {
+    const first = deferred<Response>()
+    h_.assigneeReply.mockReturnValueOnce(first.promise)
+    h_.peopleSearchReply.mockImplementation(() => found([
+      { id: 'u7', name: '赵六', canUseTasks: true },
+      { id: 'u2', name: '李四', canUseTasks: true },
+      { id: 'u8', name: '钱七', canUseTasks: true },
+      { id: 'u9', name: '孙八', canUseTasks: true },
+    ]))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-pick-assignee')
+    await searchFor(el, '赵')
+    for (const id of ['u7', 'u2', 'u8', 'u9']) tick(el, id)
+    await flush()
+    await click(el, 'task-people-picker-confirm')
+    const leave = go('/tasks')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('还有 2 人没添加')
+    await click(el, 'tasks-description-continue')
+    await leave
+    first.resolve(jsonResponse(422, { error: { code: 'LIMIT' } }))
+    await flush(30)
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：赵六')
+    expect(unloadPrevented()).toBe(false)
+  })
+
   it.each([false, true])('omits existing assignees from a stopped batch (also added someone new: %s)', async (addNew) => {
     h_.peopleSearchReply.mockImplementation(() => found([
       { id: 'u2', name: '李四', canUseTasks: true },
@@ -5432,6 +5459,139 @@ describe('package 1b — account switches on the detail page', () => {
 
   const addBodies = (kind: MemberKind) => requests('POST', ADD_PATH[kind]).map(([, init]) => init?.body)
   const followerTexts = (el: HTMLElement) => shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent?.trim() ?? '')
+
+  it.each(['assignee', 'follower'] as const)('pauses a %s batch at the leave prompt and resumes on stay', async (kind) => {
+    const first = holdFirstAdd(kind)
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, kind)
+    await click(el, 'task-people-picker-confirm')
+    expect(unloadPrevented()).toBe(true)
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('还有 1 人没添加')
+    expect(text(el, 'tasks-description-leave')).toContain('1 人正在添加')
+    expect(text(el, 'tasks-description-continue')).toBe('留下')
+    expect(text(el, 'tasks-description-discard')).toBe('离开')
+    first.resolve(addedU7(kind))
+    await flush(30)
+    expect(addBodies(kind)).toEqual(['{"userId":"u7"}'])
+    expect(text(el, 'tasks-description-leave')).not.toContain('正在添加')
+    expect(unloadPrevented()).toBe(true)
+    await click(el, 'tasks-description-continue')
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(addBodies(kind)).toEqual(['{"userId":"u7"}', '{"userId":"u8"}'])
+    expect(unloadPrevented()).toBe(false)
+  })
+
+  it.each([[true, false], [true, true], [false, false]])('ends the leave prompt when the last add answers (ok %s, draft %s)', async (ok, draft) => {
+    const last = deferred<Response>()
+    h_.assigneeReply.mockImplementationOnce(() => addedU7('assignee')).mockImplementationOnce(() => last.promise)
+    const el = await mountAt('/tasks/t1')
+    if (draft) typeComment(el, 'also unsaved')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush(30)
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('1 人正在添加')
+    last.resolve(ok ? addedU7('assignee') : jsonResponse(500, {}))
+    await flush(30)
+    // A draft still has its question, and a failure is shown on the page.
+    expect(router!.currentRoute.value.path).toBe(ok && !draft ? '/tasks' : '/tasks/t1')
+    if (draft) expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+    else expect(shown(el, 'tasks-description-leave')).toBeNull()
+  })
+
+  it.each(['assignee', 'follower'] as const)('leaves once the last new %s was added, although a member follows in the pick', async (kind) => {
+    const first = holdFirstAdd(kind)
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, kind)
+    // u8 joins elsewhere before the confirm, so only u7 is new.
+    const known = kind === 'assignee' ? 'u2' : 'u5'
+    h_.peopleSearchReply.mockImplementation(() => jsonResponse(200, {
+      items: [{ id: known, name: '老成员', detail: 'm***@example.test', canUseTasks: true }], hasMore: false, requiresQuery: false, limit: 20,
+    }))
+    tickPerson(el, 'u8')
+    await searchFor(el, '老')
+    tickPerson(el, known)
+    await flush()
+    await click(el, 'task-people-picker-confirm')
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('1 人正在添加')
+    first.resolve(addedU7(kind))
+    await flush(30)
+    expect(addBodies(kind)).toEqual(['{"userId":"u7"}', `{"userId":"${known}"}`])
+    expect(router!.currentRoute.value.path).toBe('/tasks')
+  })
+
+  it('stays when the last add answers during an unfinished input method entry', async () => {
+    const last = deferred<Response>()
+    h_.assigneeReply.mockImplementationOnce(() => addedU7('assignee')).mockImplementationOnce(() => last.promise)
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush(30)
+    await click(el, 'tasks-detail-back-link')
+    await flush(30)
+    const input = must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    input.focus()
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    input.value = 'ni'
+    input.dispatchEvent(new Event('input'))
+    last.resolve(addedU7('assignee'))
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+  })
+
+  it.each(['before', 'after'] as const)('stops a batch on confirmed leave %s the first response', async (when) => {
+    const first = holdFirstAdd('assignee')
+    const el = await mountAt('/tasks/t1')
+    typeComment(el, 'also unsaved')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    const leave = go('/tasks/t2')
+    await flush(30)
+    expect(shownAll(el, 'tasks-description-leave')).toHaveLength(1)
+    expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+    expect(text(el, 'tasks-description-leave')).toContain('还有 1 人没添加')
+    if (when === 'after') {
+      first.resolve(addedU7('assignee'))
+      await flush(30)
+    }
+    await click(el, 'tasks-description-discard')
+    await leave
+    if (when === 'before') first.resolve(addedU7('assignee'))
+    await flush(30)
+    expect(addBodies('assignee')).toEqual(['{"userId":"u7"}'])
+    expect(router!.currentRoute.value.path).toBe('/tasks/t2')
+    expect(unloadPrevented()).toBe(false)
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+  })
+
+  it.each(['account', 'org', 'unmount'])('drops a waiting batch and its leave guard on %s', async (change) => {
+    const first = holdFirstAdd('follower')
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, 'follower')
+    await click(el, 'task-people-picker-confirm')
+    const leave = go('/tasks')
+    await flush(30)
+    must(el, 'tasks-description-leave')
+    if (change === 'unmount') {
+      app!.unmount()
+      app = null
+    } else {
+      signInHere(change === 'account' ? TOKEN_B : fakeToken({ sub: 'u1', tenantId: 'other' }))
+    }
+    await leave
+    expect(unloadPrevented()).toBe(false)
+    first.resolve(addedU7('follower'))
+    await flush(30)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(addBodies('follower')).toEqual(['{"userId":"u7"}'])
+  })
 
   it.each(['task', 'account', 'picker', 'id'] as const)('clears a stopped batch on a new %s', async (change) => {
     const el = await mountAt('/tasks/t1')

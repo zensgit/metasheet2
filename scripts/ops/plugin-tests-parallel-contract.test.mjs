@@ -438,6 +438,12 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'contracts' && step.id === 'integration-guard-contract') {
+        // Normalize only the reviewed floor change for comparison with the frozen serial step.
+        const reviewed = '\nMIN_CONTRACT_TESTS=67\n'
+        assert.equal(step.run.split(reviewed).length - 1, 1, 'Require the reviewed Integration Guard floor exactly once')
+        step.run = step.run.replace(reviewed, '\nMIN_CONTRACT_TESTS=62\n')
+      }
       if (suite === 'unit' && step.name === 'Run elearning V0.1 unit canaries') {
         const addition = '  tests/unit/elearning-gradebook-routes.test.ts \\\n'
         const predecessor = '  tests/unit/elearning-manual-grading-migration-contract.test.ts \\\n'
@@ -464,12 +470,14 @@ function assertParallelWorkflow(doc) {
         // with the sign-off doc pin) move it 192 -> 205. Whole-envelope check 5 (top-level-only code and
         // invalid JSON fail; 17 per shell runner + 6 pins) moves it 205 -> 208. Exact server 404 bytes (broken
         // UTF-8 and a different message fail; 18 per shell runner + 6 pins) moves it 208 -> 211.
-        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=211\n'
+        const reviewed = '\nEXPECTED_OPS_TESTS_COUNT=212\n'
         assert.equal(step.run.split(reviewed).length - 1, 1, 'The scripts/ops subtest count must be the reviewed exact count, once')
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
-        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 188\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        const openIdReview = '  tests/integration/dingtalk-openid-review.db.test.ts \\\n'
+        assert.equal(step.run.split(openIdReview).length - 1, 1, 'The full OpenID review suite must run exactly once')
+        const approvalTail = openIdReview + '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 189\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
         assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
         step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
@@ -791,6 +799,21 @@ test('all 129 original steps retain their commands, conditions and required-gate
   assertParallelWorkflow(parseYamlDocument(workflow))
 })
 
+test('Integration Guard floor rejects the old count, duplicate declarations and changes to the command', () => {
+  const doc = parseYamlDocument(workflow)
+  assert.doesNotThrow(() => assertParallelWorkflow(doc))
+  for (const replacement of [
+    'MIN_CONTRACT_TESTS=62',
+    'MIN_CONTRACT_TESTS=67\nMIN_CONTRACT_TESTS=67',
+    'MIN_CONTRACT_TESTS=67\nexit 0',
+  ]) {
+    const candidate = structuredClone(doc)
+    const step = candidate.jobs.contracts.steps.find(step => step.id === 'integration-guard-contract')
+    step.run = step.run.replace('MIN_CONTRACT_TESTS=67', replacement)
+    assert.throws(() => assertParallelWorkflow(candidate))
+  }
+})
+
 test('multitable mocked API additive step rejects missing, duplicate, changed, incomplete and misplaced wiring', () => {
   const doc = parseYamlDocument(workflow)
   assert.doesNotThrow(() => assertParallelWorkflow(doc))
@@ -900,6 +923,7 @@ for (const file of [
   'tests/integration/admin-user-batch-birth-transaction.db.test.ts',
   'tests/integration/admin-user-single-birth-transaction.db.test.ts',
   'tests/integration/directory-member-comparison.db.test.ts',
+  'tests/integration/dingtalk-openid-review.db.test.ts',
 ]) test(`${file} has exact whole-file ownership and exclusion`, () => {
   const doc = parseYamlDocument(workflow)
   const occurrences = Object.entries(doc.jobs).flatMap(([job, config]) => (config.steps ?? []).flatMap(step =>

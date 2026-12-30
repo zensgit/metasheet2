@@ -2005,11 +2005,11 @@ function guardedChangeHooks(registration, auditWithin, recheckAccess, checkWhole
       },
     } : {}),
     ...(checkWholePlanTargetWithin ? {
-      async checkWholePlanTargetWithin(trx, records) {
+      async checkWholePlanTargetWithin(trx, records, quantities) {
         if (!lockedTrx || lockedTrx !== trx) {
           throw new StockPreparationRefreshDecisionError(501, REFRESH_DECISION_ERROR_CODES.STORE_UNAVAILABLE, 'the target check requires the locked registration', { reason: 'registration_lock' })
         }
-        const refusal = await checkWholePlanTargetWithin(trx, records)
+        const refusal = await checkWholePlanTargetWithin(trx, records, quantities)
         if (!refusal) checkedTrx = trx
         return refusal
       },

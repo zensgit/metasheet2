@@ -3,12 +3,13 @@ import database from './db.cjs'
 import credentialMaterials from './yida-credential-material-store.cjs'
 import reconciliation from './yida-reconciliation-store.cjs'
 import { compileYidaDraft } from './yida-draft-plan.mjs'
-import { compileYidaTargetDefinition } from './yida-draft-compiler.mjs'
+import { compileYidaTargetDefinition, yidaRawProjectConflict } from './yida-draft-compiler.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import {
   createInternalYidaAdditionalTargetTransactionWriter, createInternalYidaApprovedTargetTransactionLister,
   createInternalYidaApprovedTargetTransactionReader, createInternalYidaApprovedTargetTransactionWriter,
   createInternalYidaBindingVerifier, createInternalYidaTargetReanchorWriter, effectiveYidaExecutionIdentity,
+  isYidaTargetMaterialUnavailable,
 } from './yida-approved-target-store.mjs'
 
 // Private persistence composition only. The host must first establish actual
@@ -182,7 +183,8 @@ export function createYidaInitializationBinding(options) {
             } catch (error) { closed(error) }
           },
           // #7251. The saved connection is supplied only by the host's tenant-scoped
-          // resolver. Compare against the authenticated target, revealing a boolean only.
+          // resolver. The host can distinguish blockers from an advisory difference.
+          // Never identify a particular credential field (including the executor).
           async verifyTargetConnectionInTransaction(rawTrx, input) {
             try {
               const proposed = record(input, ['targetRef', 'config', 'material', 'organizationId'], 'organizationId')
@@ -190,14 +192,19 @@ export function createYidaInitializationBinding(options) {
               if (Object.hasOwn(proposed, 'organizationId')) id(proposed.organizationId)
               const material = captureMaterial(proposed.material)
               let definition
-              try { definition = compileYidaTargetDefinition(proposed.config) } catch { return false }
-              const { target, current, reviewed } = await currentTarget(crud(rawTrx), proposed.targetRef)
-              return target.target_ref === proposed.targetRef && target.locator_digest === definition.locatorDigest
-                && target.key_definition_digest === definition.keyDefinitionDigest
-                && Object.hasOwn(reviewed, 'organizationId') === Object.hasOwn(proposed, 'organizationId')
-                && reviewed.organizationId === proposed.organizationId
-                && Object.keys(material).every(key => current[key] === material[key])
-            } catch (error) { closed(error) }
+              try { definition = compileYidaTargetDefinition(proposed.config) } catch { return 'INPUT' }
+              const { target, current, reviewed, checked } = await currentTarget(crud(rawTrx), proposed.targetRef)
+              if (target.target_ref !== proposed.targetRef) fail('UNAVAILABLE')
+              if (target.locator_digest !== definition.locatorDigest) return 'APP_MISMATCH'
+              if (target.key_definition_digest !== definition.keyDefinitionDigest
+                || yidaRawProjectConflict(checked.compiled.source, definition.rawFields)) return 'KEY_MISMATCH'
+              if (Object.hasOwn(reviewed, 'organizationId') !== Object.hasOwn(proposed, 'organizationId')
+                || reviewed.organizationId !== proposed.organizationId) return 'ORGANIZATION_MISMATCH'
+              return Object.keys(material).every(key => current[key] === material[key]) ? true : 'CREDENTIAL_MISMATCH'
+            } catch (error) {
+              if (isYidaTargetMaterialUnavailable(error)) return 'TARGET_UNAVAILABLE'
+              closed(error)
+            }
           },
           // currentTarget authenticates every immutable link, including a replayed command
           // that is no longer the head. Never require the saved connection to still exist on replay.

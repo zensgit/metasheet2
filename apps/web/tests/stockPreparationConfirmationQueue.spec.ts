@@ -845,6 +845,45 @@ describe('2026-09-10: export failure names the actual reason, not the generic wr
     }
   })
 
+  it('does not download a response that belongs to a browser scope replaced while export was in flight', async () => {
+    const previousToken = localStorage.getItem('auth_token')
+    const previousTenant = localStorage.getItem('tenantId')
+    const previousWorkspace = localStorage.getItem('workspaceId')
+    localStorage.setItem('auth_token', 'stock-prep-export-session-a')
+    localStorage.setItem('tenantId', 'stock-prep-export-tenant-a')
+    localStorage.setItem('workspaceId', 'stock-prep-export-workspace-a')
+    let resolveExport!: (response: Response) => void
+    const pendingExport = new Promise<Response>((resolve) => { resolveExport = resolve })
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const path = String(url)
+      if (path.includes('/operator/projects')) return ok(directoryPayload())
+      if (path.includes('/confirmation-decisions')) return ok(queuePayload())
+      if (path.includes('/prep-lines/export')) return pendingExport
+      return ok({})
+    })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      mount()
+      await flush()
+      ;(q('stock-prep-confirmation-export') as HTMLButtonElement).click()
+      await nextTick()
+      localStorage.setItem('tenantId', 'stock-prep-export-tenant-b')
+      localStorage.setItem('workspaceId', 'stock-prep-export-workspace-b')
+      resolveExport(new Response('workbook', { status: 200 }))
+      await flush()
+      expect(click, 'a workbook from the previous account must never reach the download trigger').not.toHaveBeenCalled()
+      expect(q('stock-prep-confirmation-error'), 'a session handoff is stale work, not a new export failure').toBeNull()
+    } finally {
+      click.mockRestore()
+      if (previousToken === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previousToken)
+      if (previousTenant === null) localStorage.removeItem('tenantId')
+      else localStorage.setItem('tenantId', previousTenant)
+      if (previousWorkspace === null) localStorage.removeItem('workspaceId')
+      else localStorage.setItem('workspaceId', previousWorkspace)
+    }
+  })
+
   it('every export tenant-wall code has its own Chinese sentence and a next step, and none is the generic', () => {
     for (const code of STOCK_PREP_EXPORT_TENANT_WALL_CODES) {
       const plain = stockPrepErrorPlain(code)

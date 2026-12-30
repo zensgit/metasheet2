@@ -7,6 +7,8 @@
 // write, external DB write, raw SQL, stored procedure, or K3 path.
 
 const { scrubSecretStringValue } = require('./payload-redaction.cjs')
+const { MAX_READ_LIMIT } = require('./contracts.cjs')
+const { storableQuantity, toDecimal, multiplyDecimals, decimalText } = require('./stock-preparation-quantity.cjs')
 const {
   applyExtFieldMapping,
   isNormalizedExtFieldMapping,
@@ -37,9 +39,11 @@ const LARGE_BOM_BOUNDED_ERROR_TYPES = Object.freeze([
 // for the interactive path, take the background job", and routing a broken cursor there would tell
 // an operator to retry a read that will truncate again. It is a failed read, and it says so.
 const READ_CURSOR_BROKEN_ERROR_TYPE = 'read_cursor_broken'
+const READ_PAGE_INCOMPLETE_ERROR_TYPE = 'read_page_incomplete'
 const INCOMPLETE_READ_ERROR_TYPES = Object.freeze([
   ...LARGE_BOM_BOUNDED_ERROR_TYPES,
   READ_CURSOR_BROKEN_ERROR_TYPE,
+  READ_PAGE_INCOMPLETE_ERROR_TYPE,
 ])
 // A READ THAT ANSWERED SOMETHING ELSE (R67 ③ fix rounds 1–2). Every read this module issues is an
 // equality read, and a source that applied — or did not say it skipped — its filter must not return a
@@ -95,7 +99,8 @@ const STRUCTURED_READ_ERROR_TYPES = Object.freeze([
 //      CHILD and is then re-rooted by the subtree produces a DIFFERENT key, so the conflict planner
 //      cannot group them and the whole sub-assembly lands twice with two different totals. So the
 //      registry holds every componentSourceId this run has expanded, roots and children alike, and a
-//      subtree root that is already in it is skipped and counted. Two BOM heads on one `part_id` (a
+//      subtree root that is already in it is skipped and counted. For multiple remaining candidates
+//      we also resolve descendants before emitting any folder root. Two BOM heads on one `part_id` (a
 //      measured customer shape) collapse to ONE root for the same reason.
 //   3. THE READ BUDGET REALLY EXISTS. `maxReadCount`/`maxElapsedMs` are OPTIONAL on the expansion
 //      and unset on the measured deployment, and `maxPages` counts pages WITHIN one `readAll`, not
@@ -104,7 +109,7 @@ const STRUCTURED_READ_ERROR_TYPES = Object.freeze([
 //      three structural bounds below are hard CEILINGS the normalizer refuses to exceed rather than
 //      advisory defaults.
 //
-// The three overrun/loop conditions are GLOBAL errors, never rowErrors: the conflict planner's
+// Overruns, cycles and unexpanded skipped roots are GLOBAL errors, never rowErrors: the conflict planner's
 // `missingFromPlmPolicy` is pinned to `mark_inactive`, so a HALF-DISCOVERED root set that "succeeds"
 // would mark the missing half of last pull's rows invalid. A global error means status `failed` and
 // `canApply: false`, which is the only safe posture for a truncated traversal.
@@ -112,6 +117,7 @@ const STRUCTURED_READ_ERROR_TYPES = Object.freeze([
 const SUBTREE_CYCLE_DETECTED_ERROR_TYPE = 'subtree_cycle_detected'
 const SUBTREE_NODE_LIMIT_EXCEEDED_ERROR_TYPE = 'subtree_node_limit_exceeded'
 const SUBTREE_ROOT_LIMIT_EXCEEDED_ERROR_TYPE = 'subtree_root_limit_exceeded'
+const SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE = 'subtree_root_not_expanded'
 // Deliberately NOT part of `LARGE_BOM_BOUNDED_ERROR_TYPES`, for the same reason
 // `READ_CURSOR_BROKEN_ERROR_TYPE` is not: those four mean "this BOM is too big for the interactive
 // path, take the background job". A folder traversal that hit its own structural ceiling will hit
@@ -121,6 +127,7 @@ const PROJECT_SUBTREE_ERROR_TYPES = Object.freeze([
   SUBTREE_CYCLE_DETECTED_ERROR_TYPE,
   SUBTREE_NODE_LIMIT_EXCEEDED_ERROR_TYPE,
   SUBTREE_ROOT_LIMIT_EXCEEDED_ERROR_TYPE,
+  SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE,
 ])
 
 // Structural bounds on the folder traversal. `DEFAULT_*` is what an enabling plan gets when it says
@@ -491,8 +498,8 @@ const PLM_STOCK_PREPARATION_BOM_READ_PLAN = Object.freeze({
     // `partExAttr` slot (preset semanticExpectations `part-spec`). Pinning either here would encode
     // ONE customer's dictionary row — the same refusal the preset applies to bomDetail quantity.
     //
-    // So the plan DECLARES the two roles and defaults them to ABSENT. Undeclared => the expansion
-    // row simply carries no `spec` / `createTime` key (graceful absence), never a guessed column.
+    // Neither source column is guessed. Without specField the row can still derive its spec from
+    // the declared name, and sibling deduplication keeps using the original unsplit name.
   },
   bomHead: {
     object: 'DN_PDM_BomHeadInfo',
@@ -717,6 +724,10 @@ function assertReadBudget(options, readStats, object) {
       maxReadCount: options.maxReadCount,
     })
   }
+  assertElapsedBudget(options, object)
+}
+
+function assertElapsedBudget(options, object) {
   if (options.maxElapsedMs !== undefined && options.now() - options.startedAtMs > options.maxElapsedMs) {
     throw new StockPreparationBomExpansionError('PLM read exceeded maxElapsedMs', {
       code: 'read_time_limit_exceeded',
@@ -740,6 +751,7 @@ async function readAll(adapter, object, filters, options, readStats) {
 // are budget-checked when the walk claims them, in walk order, by the same `assertReadBudget`).
 async function readPages(adapter, object, normalizedFilters, options, stats, beforePage) {
   const rows = []
+  const cursors = new Set()
   let cursor
   for (let page = 0; ; page += 1) {
     if (page >= options.maxPages) {
@@ -776,6 +788,28 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
     }
     const records = isPlainObject(result) && Array.isArray(result.records) ? result.records : []
     stat.count = records.length
+    // SQL honours the normalized read limit and gives a cursor on every full page. Bridge
+    // clamps again and must report its applied limit. Count BEFORE local filtering or dedupe.
+    const metadata = result?.metadata
+    const bridge = options.sourceKind === 'bridge:legacy-sql-readonly' || stat.source === 'bridge:legacy-sql-readonly'
+    const limit = metadata?.limit === undefined && !bridge ? Math.min(input.limit, MAX_READ_LIMIT) : metadata?.limit
+    const next = result?.nextCursor
+    const claimsMore = result?.done !== true && Boolean(next)
+    const canContinue = claimsMore && typeof next === 'string' && next.trim() !== '' && !cursors.has(next)
+    // A legacy done:true proves nothing at the bound. Only an explicit negative lookahead
+    // can finish a full page without a continuation. A larger job cannot repair this read.
+    const invalidBound = !Number.isInteger(limit) || limit < 1 || limit > input.limit || records.length > limit
+    const provenEnd = metadata?.hasMore === false && result.done !== false
+    const needsNextPage = metadata?.hasMore === true || (records.length === limit && !provenEnd)
+    if (invalidBound || (needsNextPage && !canContinue)) {
+      stat.status = 'failed'
+      stat.errorCode = READ_PAGE_INCOMPLETE_ERROR_TYPE
+      throw new StockPreparationBomExpansionError('Cannot confirm that all BOM rows were read', {
+        code: READ_PAGE_INCOMPLETE_ERROR_TYPE,
+        object,
+        page,
+      })
+    }
     // ROW SELF-VALIDATION (see READ_ROW_MISMATCH_ERROR_TYPE), for EVERY read kind, by `sameFilterValue`:
     //   * the source DECLARED it did not apply the filter (`filtersApplied === false` — a legal
     //     whole-table answer; `bridge:legacy-sql-readonly` is the only adapter that says so): its
@@ -798,21 +832,18 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
         })
       }
     }
-    // COMPLETE-BATCH CHECK, opt-in. `done === false` with no `nextCursor` is the source saying the
-    // batch is unfinished and refusing to say where to resume — §9.1's 断游标. Gated on
-    // `requireCompleteBatch` so an unarmed deployment keeps the exact loop it had: the common fixture
-    // shape `{ records: [...] }` leaves `done` UNDEFINED and must keep terminating normally, which is
-    // why the test is `=== false` and not falsy.
-    if (options.requireCompleteBatch === true
-      && isPlainObject(result) && result.done === false && !result.nextCursor) {
+    // The stricter source check also refuses an explicitly unfinished SHORT page.
+    if (options.requireCompleteBatch === true && result?.done === false && !canContinue) {
       throw new StockPreparationBomExpansionError('PLM read stopped on a broken cursor', {
         code: READ_CURSOR_BROKEN_ERROR_TYPE,
         object,
         page,
       })
     }
-    if (!isPlainObject(result) || result.done === true || !result.nextCursor) break
-    cursor = result.nextCursor
+    // A short page that repeats its cursor still claims more. Read on to the page bound, never call it complete.
+    if (!claimsMore) break
+    cursors.add(next)
+    cursor = next
   }
   return rows
 }
@@ -1219,7 +1250,7 @@ function matchesByField(rows, field, value) {
   return rows.filter((row) => toKey(readField(row, field)) === key)
 }
 
-function parseQuantity(value, context) {
+function parseQuantity(value, context, parentProduct) {
   // Hold-not-zero: a SQL NULL or blank/whitespace-only string is an ABSENT
   // quantity, not a measured one — Number(null) === 0 and Number('') === 0
   // are both finite, so without this guard an absent source quantity would
@@ -1227,8 +1258,12 @@ function parseQuantity(value, context) {
   // (see totalQuantity below). Force it through the same invalid_quantity
   // path a garbled ('not-a-number') value already takes instead. A STATED
   // numeric 0 (isBlank(0) is false) is a real measured zero and stays valid.
-  const numeric = isBlank(value) ? NaN : Number(value)
-  if (!Number.isFinite(numeric)) {
+  const numeric = isBlank(value) ? null : storableQuantity(value)
+  // Round only the number stored on this row. Its children need the whole path's
+  // decimal product, just as the snapshot comparison rebuilds it from designQty.
+  const product = parentProduct && numeric !== null ? multiplyDecimals(parentProduct, toDecimal(numeric)) : undefined
+  const total = product ? storableQuantity(decimalText(product)) : numeric
+  if (total === null) {
     return {
       ok: false,
       error: {
@@ -1239,7 +1274,7 @@ function parseQuantity(value, context) {
       },
     }
   }
-  return { ok: true, value: numeric }
+  return { ok: true, value: numeric, total, product }
 }
 
 function isActiveBomHead(row, activeField) {
@@ -1266,7 +1301,8 @@ function isActiveBomHead(row, activeField) {
 //      413-450)。
 //   2. 同父去重 `iterHandle` 669-700 —— 同一父件之下,key =
 //      父组件图号 + 当前组件图号 + 名称及规格 + 材质,首条胜出。老系统的注释写明了为什么要带
-//      名称和材质:标准件图号一样,只按图号去重会把不同的标准件合并掉。
+//      名称和材质:标准件图号一样,只按图号去重会把不同的标准件合并掉。本实现还比较本层
+//      用量,部署声明了独立规格列时也比较展开行的实际规格(见 siblingDedupeKey)。
 //   3. 名称/规格切分 `fillBasicStockInfo` 762-770 —— identityName 按**第一个空格**切两段,
 //      前段是名称、后段是规格;切不开则名称=全串、规格空。
 //
@@ -1615,9 +1651,17 @@ function splitNameAndSpec(value) {
   return { componentName: value.slice(0, index), spec: value.slice(index + 1) }
 }
 
+// 声明的独立规格列优先。空值按老系统从名称及规格派生,不猜测其它源列。
+function resolvePartSpec(nameAndSpec, declaredSpec) {
+  if (!isBlank(declaredSpec)) return declaredSpec
+  const derivedSpec = splitNameAndSpec(nameAndSpec).spec
+  return isBlank(derivedSpec) ? undefined : derivedSpec
+}
+
 /**
  * 老系统 `iterHandle` 686-693 的同父去重键:父组件图号 + 当前组件图号 + 名称及规格 + 材质,
- * **外加一项老系统没有的:本层用量**。
+ * 另比本层用量。名称及规格保留未切分原串。若规格另列,还要比较实际规格,否则同图号的
+ * 不同标准件会连同子树被合并。未声明独立列时沿用原键,来源零件 ID 仍不参与同父去重。
  *
  * 用 JSON 数组而不是老系统的字符串拼接:拼接会让 ('AB','C') 和 ('A','BC') 撞成同一个键。
  * 这个键 **只在展开层用**,不进幂等键 —— 幂等键 {projectNo, componentSourceId, parentSourceId,
@@ -1627,17 +1671,19 @@ function splitNameAndSpec(value) {
  * 老系统那四样一致就合并,首条胜出 —— 同一父件下两条明细指着同一个零件、用量却一个 1 一个 2 时,
  * 它静悄悄取了第一条的用量。这条管线上,那种形状今天会走到 `duplicate_expanded_key` 的
  * manual_confirm(冲突规划器的 fail-closed 挂起,人来裁),而「按老系统合并」会把这个挂起
- * **消掉** —— 那是把一道已有的守卫放松。所以:四样一致 **且用量也一致** 才合并(真正的重复,
- * 例如两条 active bomHead 指着同一条明细);用量不一致的仍然两行入库,仍然被挂起给人看。
+ * **消掉** —— 那是把一道已有的守卫放松。所以:上述内容一致 **且用量也一致** 才合并(真正的重复,
+ * 例如两条 active bomHead 指着同一条明细);用量不一致的同键行仍交给规划器挂起。
  */
-function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, material, rawQuantity }) {
-  return JSON.stringify([
+function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, material, rawQuantity, spec }) {
+  const key = [
     toKey(parentComponentCode),
     toKey(componentCode),
     toKey(nameAndSpec),
     toKey(material),
     rawQuantity === undefined ? null : String(rawQuantity),
-  ])
+  ]
+  if (spec !== undefined) key.push(String(spec))
+  return JSON.stringify(key)
 }
 
 // These columns are an explicit source contract. Order, material and quantity cannot identify a mounting position.
@@ -1999,28 +2045,14 @@ function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQ
     totalQuantity,
     active,
   }
-  // DECLARED-OR-ABSENT (see PLM_STOCK_PREPARATION_BOM_READ_PLAN.part): 规格 and the material
-  // creation time are emitted ONLY when the deployment's read plan declared the slot AND the
-  // source row actually carried a value. Same conditional-key discipline as `sortLine`, so a plan
-  // that declares neither produces a byte-identical row to the pre-change one — no empty key.
-  const spec = readField(partRow, 'Spec')
   // F1c — 名称及规格, the customer's own column (老系统 StockInfo.nameAndStandard). Carried
   // VERBATIM and only when the source row had one, so a part library with no name still produces
   // no key. The planner maps it onto the customer pack's `ext_nameAndSpec` where that pack
   // declares the column; on a pack-less deployment it simply travels no further.
   const nameAndSpec = readField(partRow, 'IdentityName')
   if (!isBlank(nameAndSpec)) row.nameAndSpec = nameAndSpec
-  if (!isBlank(spec)) {
-    // A DECLARED 规格 column always wins: it is the deployment's own column, measured, while the
-    // split below is derived from the name cell.
-    row.spec = spec
-  } else {
-    // 老系统口径: 规格 is the tail of 名称及规格 after the first space. This is NOT a guessed
-    // COLUMN (the "declared or absent" rule for `readPlan.part.specField` is untouched) — it is a
-    // derivation from the DECLARED name column, and a name with no space still yields no key.
-    const derivedSpec = splitNameAndSpec(nameAndSpec).spec
-    if (!isBlank(derivedSpec)) row.spec = derivedSpec
-  }
+  const spec = resolvePartSpec(nameAndSpec, readField(partRow, 'Spec'))
+  if (spec !== undefined) row.spec = spec
   const createTime = readField(partRow, 'Createtime')
   if (!isBlank(createTime)) row.createTime = createTime
   const designUnit = readField(partRow, 'DesignUnit')
@@ -2169,6 +2201,7 @@ async function walkPlmProjectBom(input, run) {
   // (`enabled: false` => 订单行全部当根,即 F1c 之前的行为)。
   const rootSelection = normalizeRootSelection(input.rootSelection)
   const options = {
+    sourceKind: plan.sourceKind,
     pageLimit: positiveInteger(input.pageLimit, 'pageLimit', DEFAULT_PAGE_LIMIT),
     maxPages: positiveInteger(input.maxPages, 'maxPages', DEFAULT_MAX_PAGES),
     maxDepth: nonNegativeInteger(input.maxDepth, 'maxDepth', DEFAULT_MAX_DEPTH),
@@ -2182,8 +2215,7 @@ async function walkPlmProjectBom(input, run) {
     maxElapsedMs: optionalPositiveInteger(input.maxElapsedMs, 'maxElapsedMs'),
     startedAtMs: Number.isFinite(input.startedAtMs) ? Number(input.startedAtMs) : Date.now(),
     now: typeof input.now === 'function' ? input.now : Date.now,
-    // Opt-in, and only the B2a seam opts in. Default `false` keeps every existing caller — every
-    // fixture, every demo, every dormant deployment — on the loop it already had.
+    // B2a and the first-pull source check additionally reject broken short pages.
     requireCompleteBatch: input.requireCompleteBatch === true,
     // D-C. Configuration may move this within reach of the ceiling and no further — see
     // ROW_ERROR_LIMIT's header. The enforcement lives HERE, in the only place that reads the cap, so
@@ -2299,14 +2331,27 @@ async function walkPlmProjectBom(input, run) {
     }
     return filters
   }
+  // 预读与正式遍历按同一组源列去重,本层用量均已过 parseQuantity('1' 与 1 相同)。
+  function siblingKeyForPart(parentComponentCode, partRow, rawQuantity) {
+    const nameAndSpec = readField(partRow, plan.part.nameField)
+    return siblingDedupeKey({
+      parentComponentCode,
+      componentCode: readField(partRow, plan.part.codeField),
+      nameAndSpec,
+      material: readField(partRow, plan.part.materialField),
+      rawQuantity,
+      spec: plan.part.specField ? resolvePartSpec(nameAndSpec, readField(partRow, plan.part.specField)) : undefined,
+    })
+  }
   // A node the walk is going to descend into, described by exactly what `expandChildren` reads off
   // its row: the component id and version (its bomHead filter), its 图号 (the parent half of its
-  // children's dedupe key), its depth (the max_depth refusal) and its path (the cycle refusal).
-  function nodeInfoOf(row, pathTokens, position) {
+  // children's dedupe key), its total (quantity checks), depth (max_depth) and path (cycle checks).
+  function nodeInfoOf(row, pathTokens, position, product) {
     return {
       componentSourceId: row.componentSourceId,
       sourceVersion: row.sourceVersion,
       componentCode: row.componentCode,
+      product,
       depth: row.depth,
       pathTokens,
       position,
@@ -2350,7 +2395,7 @@ async function walkPlmProjectBom(input, run) {
   // cycle refusal would stop the run), then — in detail order, after `chainStart`, against `keys` —
   // the node read-ahead of each child the walk will actually descend into. A dedupe-collapsed, missing
   // or ambiguous part gets none, which is what keeps a run with no global error waste-free.
-  function readAheadSiblings(info, details, keys, chainStart, position) {
+  function readAheadSiblings(info, details, keys, chainStart, position, graph) {
     const nextDepth = info.depth + 1
     const parts = []
     const nodes = []
@@ -2365,10 +2410,17 @@ async function walkPlmProjectBom(input, run) {
         field: plan.bomDetail.quantityField,
         depth: nextDepth,
         relation: 'child',
-      })
+      }, info.product)
       if (!qty.ok) continue
+      // A folder graph can reach the same part from several siblings. Share one part read
+      // and leave descent to the first visit, which also checks ancestry.
+      if (graph && (graph.parts.has(childSourceId) || graph.pending.has(childSourceId))) continue
       const part = readEngine.prefetch(plan.part.object, { [plan.part.idField]: childSourceId }, position.concat(index, 0))
       if (!part) break
+      if (graph) {
+        graph.pending.set(childSourceId, part)
+        continue
+      }
       parts[index] = part
       chain = chain.then(async () => {
         if (!live) return null
@@ -2383,13 +2435,7 @@ async function walkPlmProjectBom(input, run) {
         const partRow = candidates[0]
         const relation = plan.bomDetail.relationshipIdField ? relationshipIdentity(detail, plan.bomDetail) : null
         if (plan.bomDetail.relationshipIdField && !relation) return null
-        const dedupeKey = relation ? relation.config : siblingDedupeKey({
-          parentComponentCode: info.componentCode,
-          componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
-          nameAndSpec: plan.part.nameField ? readField(partRow, plan.part.nameField) : undefined,
-          material: plan.part.materialField ? readField(partRow, plan.part.materialField) : undefined,
-          rawQuantity: qty.value,
-        })
+        const dedupeKey = relation ? relation.config : siblingKeyForPart(info.componentCode, partRow, qty.value)
         if (keys.has(dedupeKey)) return null
         keys.add(dedupeKey)
         const componentSourceId = toKey(readField(partRow, plan.part.idField))
@@ -2398,6 +2444,7 @@ async function walkPlmProjectBom(input, run) {
           componentSourceId,
           sourceVersion: plan.part.versionField ? readField(partRow, plan.part.versionField) : undefined,
           componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
+          product: qty.product,
           depth: nextDepth,
           pathTokens: info.pathTokens.concat(childSourceId),
           position: position.concat(index, 1),
@@ -2413,14 +2460,15 @@ async function walkPlmProjectBom(input, run) {
   }
   // The sibling set of a node that had no read-ahead (or whose head's read-ahead produced none): the
   // walk starts it itself, against `siblingKeys` as the walk holds it at this point.
-  function readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys) {
+  function readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys, graph, product) {
     const nodePosition = ahead ? ahead.position : [2, walkStartedPositions++]
     return readAheadSiblings(
-      nodeInfoOf(parentRow, pathTokens, nodePosition),
+      nodeInfoOf(parentRow, pathTokens, nodePosition, product),
       details,
       new Set(siblingKeys),
       undefined,
       nodePosition.concat(1, headIndex, 1),
+      graph,
     )
   }
   // The order module's two fan-outs: every order head's detail list, then every order line's part.
@@ -2453,6 +2501,7 @@ async function walkPlmProjectBom(input, run) {
         componentSourceId,
         sourceVersion: candidate.sourceVersion,
         componentCode: candidate.componentCode,
+        product: toDecimal(candidate.rawQuantity),
         depth: 0,
         pathTokens: candidate.pathTokens,
         position: [1, candidateIndex],
@@ -2619,10 +2668,16 @@ async function walkPlmProjectBom(input, run) {
   // Batch-refresh step 2b: which way the LAST `readPart` went, for the demand recorder only (a read
   // that returns `undefined` is either a missing or an ambiguous part, and the evidence names which).
   let lastPartOutcome
-  async function readPart(componentSourceId, depth, locus = {}, entry) {
+  async function readPart(componentSourceId, depth, locus = {}, entry, graph) {
     lastPartOutcome = undefined
-    const matches = await read(plan.part.object, { [plan.part.idField]: componentSourceId }, entry)
-    const candidates = matchesByField(matches, plan.part.idField, componentSourceId)
+    let candidates = graph?.parts.get(componentSourceId)
+    if (!candidates) {
+      const matches = await read(plan.part.object, { [plan.part.idField]: componentSourceId }, entry)
+      candidates = matchesByField(matches, plan.part.idField, componentSourceId)
+      graph?.parts.set(componentSourceId, candidates)
+    }
+    // A missing or ambiguous part makes no edge. Report it only on the real path(s) below.
+    if (graph?.indexing) return candidates.length === 1 ? candidates[0] : undefined
     if (candidates.length > 1) {
       lastPartOutcome = 'part_ambiguous'
       addRowError({ type: 'ambiguous_component', field: plan.part.idField, depth })
@@ -2644,10 +2699,16 @@ async function walkPlmProjectBom(input, run) {
     return row
   }
 
-  async function expandChildren(parentRow, pathTokens, ahead, parentRelationshipConfigs = []) {
+  async function expandChildren(parentRow, pathTokens, ahead, parentRelationshipConfigs = [], graph, product) {
     if (errors.length > 0) return
     const parentSourceId = parentRow.componentSourceId
     const nextDepth = parentRow.depth + 1
+    const node = graph?.nodes.get(parentSourceId)
+    const indexing = graph?.indexing
+    // The folder index only checks individual edges. Demand is known on replay.
+    if (!indexing && parentRow.depth === 0) product = toDecimal(parentRow.totalQuantity)
+    const replay = node && !indexing
+    if (replay) assertElapsedBudget(options, plan.bomHead.object)
     // F1c 同父去重 (老系统 iterHandle 686-693). ONE set PER PARENT, declared here rather than per
     // BOM head on purpose: 老系统 dedupes the parent's WHOLE child list, which it gets by
     // `parentId` — i.e. across every BOM head that named this parent. That is also exactly the
@@ -2655,14 +2716,13 @@ async function walkPlmProjectBom(input, run) {
     // 自承): the second head's identical child now collapses into the first head's row instead of
     // producing a second row the conflict planner cannot even see as related.
     //
-    // 去重掉的子件连同它的子树一起不展开 —— 老系统也是这样(重复节点整个不进 `iterHandle`),
-    // 而且它的子树会在胜出的那条兄弟下面原样展开一遍。
+    // 老系统的重复节点整个不进 `iterHandle`。只展开首条的子树,因此要在去重前区分规格。
     const siblingKeys = new Set()
     const siblingRelationshipIds = new Set()
     const headFilters = bomHeadFiltersFor(parentSourceId, parentRow.sourceVersion)
     let heads
     try {
-      heads = (await read(plan.bomHead.object, headFilters, ahead && ahead.head)).filter((head) => isActiveBomHead(head, plan.bomHead.activeField))
+      heads = replay ? node.heads : (await read(plan.bomHead.object, headFilters, ahead && ahead.head)).filter((head) => isActiveBomHead(head, plan.bomHead.activeField))
     } catch (err) {
       addReadError(err, plan.bomHead.object)
       return
@@ -2671,6 +2731,7 @@ async function walkPlmProjectBom(input, run) {
       addGlobalError('max_depth_exceeded', { maxDepth: options.maxDepth, parentDepth: parentRow.depth })
       return
     }
+    if (indexing) node.heads = heads
     // R67 ③ — what this node's read-ahead issued off this very head read: one slot per active head, in
     // this order, each `{ detail, siblings }` (`undefined` where there is none).
     //
@@ -2686,18 +2747,19 @@ async function walkPlmProjectBom(input, run) {
       if (errors.length > 0) return
       const bomId = readField(head, plan.bomHead.bomIdField)
       if (isBlank(bomId)) {
-        addRowError({ type: 'missing_bom_id', field: plan.bomHead.bomIdField, depth: parentRow.depth })
+        if (!indexing) addRowError({ type: 'missing_bom_id', field: plan.bomHead.bomIdField, depth: parentRow.depth })
         continue
       }
       let details
       try {
-        details = await read(plan.bomDetail.object, { [plan.bomDetail.bomParentField]: bomId }, headAhead && headAhead.detail)
+        details = replay ? node.details[headIndex] : await read(plan.bomDetail.object, { [plan.bomDetail.bomParentField]: bomId }, headAhead && headAhead.detail)
       } catch (err) {
         addReadError(err, plan.bomDetail.object)
         return
       }
+      if (indexing) node.details[headIndex] = details
       if (details.length === 0) {
-        addRowError({
+        if (!indexing) addRowError({
           type: 'missing_child_bom',
           field: plan.bomDetail.bomParentField,
           depth: nextDepth,
@@ -2708,9 +2770,9 @@ async function walkPlmProjectBom(input, run) {
       // when there were none — started now, against `siblingKeys` as the walk holds it at this point
       // (every earlier head's children already deduped), which is what the walk will test against.
       let siblingAheads
-      if (readAhead) {
+      if (readAhead && !replay) {
         siblingAheads = (headAhead && await headAhead.siblings)
-          || readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys)
+          || readAheadSiblingsFromWalk(parentRow, pathTokens, ahead, headIndex, details, siblingKeys, graph, product)
       }
       for (const [detailIndex, detail] of details.entries()) {
         if (errors.length > 0) return
@@ -2725,7 +2787,7 @@ async function walkPlmProjectBom(input, run) {
         }
         const childSourceId = toKey(readField(detail, plan.bomDetail.componentIdField))
         if (childSourceId === null) {
-          addRowError({ type: 'missing_component_source_id', field: plan.bomDetail.componentIdField, depth: nextDepth })
+          if (!indexing) addRowError({ type: 'missing_component_source_id', field: plan.bomDetail.componentIdField, depth: nextDepth })
           continue
         }
         if (pathTokens.includes(childSourceId)) {
@@ -2736,9 +2798,9 @@ async function walkPlmProjectBom(input, run) {
           field: plan.bomDetail.quantityField,
           depth: nextDepth,
           relation: 'child',
-        })
+        }, product)
         if (!qty.ok) {
-          addRowError(qty.error)
+          if (!indexing) addRowError(qty.error)
           continue
         }
         const childTokens = pathTokens.concat(childSourceId)
@@ -2746,26 +2808,28 @@ async function walkPlmProjectBom(input, run) {
           parentSourceId,
           bomId,
           path: makePath(childTokens),
-        }, siblingAheads && siblingAheads.part(detailIndex))
+        }, graph ? graph.pending.get(childSourceId) : siblingAheads && siblingAheads.part(detailIndex), graph)
         if (!partRow) continue
-        // 键取的是老系统那四样,读的是 PART 行(图号/名称及规格/材质)+ 父件图号 —— 和老系统
-        // `info.getParentComponentCode()+info.getComponentCode()+info.getNameAndStandard()+
-        // info.getMaterialId()` 同一组值。名称及规格用的是 **未切分** 的原串,所以两个同图号、
-        // 不同名称的标准件不会被合并(老系统那行注释说的就是这件事)。
-        const dedupeKey = siblingDedupeKey({
-          parentComponentCode: parentRow.componentCode,
-          componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
-          nameAndSpec: plan.part.nameField ? readField(partRow, plan.part.nameField) : undefined,
-          material: plan.part.materialField ? readField(partRow, plan.part.materialField) : undefined,
-          // 本层用量,已经过 parseQuantity(hold-not-zero),所以这里比的是解析后的数,而不是
-          // 驱动给的 '1' / 1 两种形状。
-          rawQuantity: qty.value,
-        })
-        if (!relation && siblingKeys.has(dedupeKey)) {
-          duplicateSiblingsCollapsed += 1
+        if (!relation) {
+          const dedupeKey = siblingKeyForPart(parentRow.componentCode, partRow, qty.value)
+          if (siblingKeys.has(dedupeKey)) {
+            if (!indexing) duplicateSiblingsCollapsed += 1
+            continue
+          }
+          siblingKeys.add(dedupeKey)
+        }
+        if (indexing) {
+          // Only a detail that survives all checks and sibling deduplication produces a child.
+          // Each accepted edge requires at least one row in addition to the root.
+          graph.edgeCount += 1
+          if (rows.length + graph.edgeCount >= options.maxRows) {
+            addGlobalError('max_rows_exceeded', { maxRows: options.maxRows })
+            return
+          }
+          graph.children.add(childSourceId)
+          await indexPart(graph, childSourceId, partRow, childTokens)
           continue
         }
-        if (!relation) siblingKeys.add(dedupeKey)
         const configs = relation ? [...parentRelationshipConfigs, relation.config] : undefined
         const rowResult = rowFromPart(plan, {
           projectNo,
@@ -2775,7 +2839,7 @@ async function walkPlmProjectBom(input, run) {
           depth: nextDepth,
           partRow,
           rawQuantity: qty.value,
-          totalQuantity: parentRow.totalQuantity * qty.value,
+          totalQuantity: qty.total,
           active: true,
           sortLine: plan.bomDetail.sortField ? readField(detail, plan.bomDetail.sortField) : undefined,
           extFieldMapping,
@@ -2786,9 +2850,41 @@ async function walkPlmProjectBom(input, run) {
         }
         if (rowResult.extErrors) rowResult.extErrors.forEach(addRowError)
         if (!pushRow(rowResult.row)) return
-        await expandChildren(rowResult.row, childTokens, siblingAheads ? await siblingAheads.node(detailIndex) : undefined, configs)
+        await expandChildren(rowResult.row, childTokens, siblingAheads ? await siblingAheads.node(detailIndex) : undefined,
+          configs, graph, qty.product)
       }
     }
+  }
+
+  // Cache source answers once per part. Only the walk from retained roots records row errors,
+  // missing-component paths and duplicate counts, once for every occurrence of a shared part.
+  async function indexPart(graph, componentSourceId, partRow, pathTokens) {
+    // expandChildren checks the current ancestry for cycles before this lookup.
+    if (graph.nodes.has(componentSourceId)) return
+    if (rows.length + graph.nodes.size >= options.maxRows) {
+      addGlobalError('max_rows_exceeded', { maxRows: options.maxRows })
+      return
+    }
+    graph.nodes.set(componentSourceId, { details: [] })
+    await expandChildren({
+      componentSourceId, depth: pathTokens.length - 1,
+      componentCode: readField(partRow, plan.part.codeField),
+      sourceVersion: readField(partRow, plan.part.versionField),
+    }, pathTokens, undefined, [], graph)
+  }
+
+  async function indexSubtreeCandidates(candidates) {
+    const graph = {
+      indexing: true, edgeCount: 0, parts: new Map(), pending: new Map(), nodes: new Map(), children: new Set(),
+    }
+    for (const id of candidates) {
+      if (errors.length) break
+      if (graph.nodes.has(id)) continue
+      const partRow = await readPart(id, 0, {}, undefined, graph)
+      if (partRow) await indexPart(graph, id, partRow, [id])
+    }
+    graph.indexing = false
+    return graph
   }
 
   /**
@@ -3096,9 +3192,15 @@ async function walkPlmProjectBom(input, run) {
       const discovered = await discoverSubtreeRoots(seedPathIds, subtree, subtreeCounters)
       if (discovered) {
         subtreeCounters.rootsDiscovered = discovered.length
+        const candidates = discovered.filter((id) => !expandedComponentIds.has(id))
+        const graph = candidates.length > 1 ? await indexSubtreeCandidates(candidates) : undefined
+        // If a missing child is itself a candidate, count both probes but retain its first
+        // concrete parent path in the missing-component list, as in a parent-first walk.
+        // The source order is kept otherwise: it decides which of two equal siblings stays.
+        if (graph) discovered.sort((a, b) => Number(graph.nodes.has(b)) - Number(graph.nodes.has(a)))
         for (const rootSourceId of discovered) {
           if (errors.length > 0) break
-          if (expandedComponentIds.has(rootSourceId)) {
+          if (expandedComponentIds.has(rootSourceId) || graph?.children.has(rootSourceId)) {
             if (demand) demand.subtreeRoot(rootSourceId, subtreeRootNodeIds.get(rootSourceId), true)
             subtreeCounters.rootsSkippedAlreadyExpanded += 1
             continue
@@ -3115,7 +3217,7 @@ async function walkPlmProjectBom(input, run) {
             parentSourceId: null,
             bomId: null,
             path: makePath(pathTokens),
-          })
+          }, undefined, graph)
           if (!partRow) {
             if (demand) demand.subtreeRootPart(lastPartOutcome)
             continue
@@ -3146,18 +3248,21 @@ async function walkPlmProjectBom(input, run) {
           const pushed = pushRow(rowResult.row)
           if (demand) demand.subtreeRootRow(pushed)
           if (!pushed) break
-          expandedComponentIds.add(rowResult.componentSourceId)
           subtreeCounters.rootsExpanded += 1
           subtreeCounters.rootQuantitySource.subtreeDefault += 1
           const rowsBefore = rows.length
-          await expandChildren(rowResult.row, pathTokens)
+          await expandChildren(rowResult.row, pathTokens, undefined, [], graph)
           // A root whose head SysVer does not match its part's SysVer gets NO children, because
-          // `expandChildren` re-reads bomHead filtered by the part's version. Counted rather than
+          // `expandChildren` reads bomHead filtered by the part's version. Counted rather than
           // silent, so "we pulled six bare roots" is a number in evidence and not a surprise.
           if (rows.length === rowsBefore) subtreeCounters.rootsWithoutChildren += 1
-          for (let index = rowsBefore; index < rows.length; index += 1) {
-            expandedComponentIds.add(rows[index].componentSourceId)
-          }
+        }
+        // The index sees individual edges. A cumulative quantity can still reject a path
+        // during replay. Only after every parent has run can we rule out another valid path.
+        if (graph && errors.length === 0) {
+          const unexpanded = new Set(candidates.filter((id) => graph.children.has(id)))
+          for (const row of rows) unexpanded.delete(row.componentSourceId)
+          if (unexpanded.size > 0) addGlobalError(SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE)
         }
       }
     } catch (err) {
@@ -3389,10 +3494,12 @@ module.exports = {
   ROW_ERROR_LIMIT,
   ROW_ERROR_LIMIT_CEILING,
   READ_CURSOR_BROKEN_ERROR_TYPE,
+  READ_PAGE_INCOMPLETE_ERROR_TYPE,
   READ_ROW_MISMATCH_ERROR_TYPE,
   SUBTREE_CYCLE_DETECTED_ERROR_TYPE,
   SUBTREE_NODE_LIMIT_EXCEEDED_ERROR_TYPE,
   SUBTREE_ROOT_LIMIT_EXCEEDED_ERROR_TYPE,
+  SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE,
   PROJECT_SUBTREE_ERROR_TYPES,
   PROJECT_SUBTREE_LIMITS,
   SUBTREE_ROOT_DEFAULT_QUANTITY,

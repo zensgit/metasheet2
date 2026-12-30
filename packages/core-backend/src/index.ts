@@ -54,6 +54,7 @@ import type {
 } from './types/plugin'
 import type { User } from './auth/AuthService'
 import { poolManager } from './integration/db/connection-pool'
+import { pgClientCleanup } from './db/pg-client-cleanup'
 import { reconcileOrphanedBulkJobs } from './services/ai-bulk-job-service'
 import type { AiUsageQueryFn } from './services/ai-usage-ledger'
 // 列映射副驾 (schema-mapping copilot): the ONE governed AI boundary. Injected into
@@ -463,7 +464,7 @@ import { meNotificationPreferencesRouter } from './routes/me-notification-prefer
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
 import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
-import { stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
+import { assertUnleasedPluginProjectWritable, stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
@@ -1554,7 +1555,7 @@ export class MetaSheetServer {
                     : undefined,
                 }
               }
-              // FIRST statement of the write transaction: the fence's FOR SHARE is held until COMMIT.
+              if (writeFence === undefined) await assertUnleasedPluginProjectWritable(txQuery, sheetId)
               await assertPluginWriteFence(txQuery, writeFence)
               return createMultitableRecord({
                 query: txQuery,
@@ -1618,6 +1619,7 @@ export class MetaSheetServer {
               // Prepare the YiDa condition under the registry lock. patchRecord takes the platform
               // writer fences before the returned check locks authority rows.
               if (writeCondition !== undefined) await txQuery('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+              if (writeFence === undefined) await assertUnleasedPluginProjectWritable(txQuery, sheetId)
               await assertPluginWriteFence(txQuery, writeFence)
               const assertWriteCondition = await prepareYidaIssueConfirmWriteCondition(txQuery, writeCondition, {
                 sheetId,
@@ -1651,6 +1653,7 @@ export class MetaSheetServer {
                     : undefined,
                 }
               }
+              await assertUnleasedPluginProjectWritable(txQuery, sheetId)
               return deleteMultitableRecord({
                 query: txQuery,
                 sheetId,
@@ -3735,13 +3738,17 @@ export class MetaSheetServer {
                   batchLimit?: number
                 }) => {
                   const client = await poolManager.get().getInternalPool().connect()
+                  const cleanup = pgClientCleanup({
+                    query: sql => client.query(sql, []),
+                    release: client.release.bind(client),
+                  })
                   try {
                     return await dispatchAttendanceResultEventOutboxV1(client, {
                       emit: options.emit,
                       batchLimit: options.batchLimit,
-                    })
+                    }, cleanup.rollback)
                   } finally {
-                    client.release()
+                    cleanup.release()
                   }
                 },
                 // W4C-2 P1-1 fix (#4612 verdict second gate round; amendment section 1.7 "No

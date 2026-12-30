@@ -6947,7 +6947,15 @@ async function testTableActionRoutesSupportExplicitBridgeSource() {
       createAdapter(system, deps) {
         calls.push(['createAdapter', system, deps])
         adapterCalls.push({ system, deps })
-        return createTableActionSourceAdapter(tableActionPlmData(), calls)
+        const source = createTableActionSourceAdapter(tableActionPlmData(), calls)
+        // The Bridge adapter always reports the limit that the agent applied.
+        return {
+          ...source,
+          async read(input) {
+            const page = await source.read(input)
+            return { ...page, metadata: { ...page.metadata, limit: input.limit } }
+          },
+        }
       },
     },
   })

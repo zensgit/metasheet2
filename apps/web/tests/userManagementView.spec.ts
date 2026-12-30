@@ -2663,6 +2663,66 @@ describe('UserManagementView', () => {
     expect(createdBlobParts.join('')).not.toMatch(/review@example|lost@example/)
   })
 
+  it('fails closed for a populated OpenID column when the review capability is absent', async () => {
+    await mountMembers()
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    findButtonByText(container!, '批量导入').click()
+    await flushUi()
+    await uploadCsv('batch-import-file', '姓名,邮箱,钉钉 OpenID\n示例,only@example.test,Imported-next', 'old.csv')
+    expect(container!.textContent).toContain('钉钉身份复核未开启')
+    expect(container!.querySelector('[data-testid="openid-reviews"]')).toBeNull()
+    expect(findButtonByText(container!, '确认导入').disabled).toBe(true)
+    expect(apiFetchMock.mock.calls.some(([, init]) => String(init?.body).includes('Imported-next'))).toBe(false)
+  })
+
+  it.each(['batch-import-file', 'reimport-file'])('isolates OpenID rows from ordinary writes via %s', async testId => {
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (String(input) === '/api/admin/access-presets') {
+        return Promise.resolve(createJsonResponse({ ok: true, data: {
+          items: [], capabilities: { explicitNamespaceAdmission: true, dingTalkOpenIdReview: true },
+        } }))
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    if (testId === 'batch-import-file') {
+      findButtonByText(container!, '邀请用户').click()
+      await flushUi()
+      findButtonByText(container!, '批量导入').click()
+      await flushUi()
+      findButtonByText(container!, '下载 CSV 模板').click()
+      await flushUi(20)
+      expect(createdBlobParts.join('')).toContain('钉钉 OpenID')
+    } else {
+      findButtonByText(container!, '导入更新').click()
+      await flushUi()
+    }
+    await uploadCsv(testId, 'email,openId,钉钉 OpenID\nonly@example.test,Duplicate-next,Imported-next', 'duplicate.csv')
+    expect(container!.textContent).toContain('用户 ID 列重复')
+    await uploadCsv(testId, 'email,roleId,钉钉 OpenID\nonly@example.test,admin,Imported-next', 'review.csv')
+    expect(container!.textContent).not.toContain('用户 ID 列重复')
+    expect(container!.querySelector('[data-testid="openid-reviews"]')?.textContent).toContain('only@example.test')
+    expect(container!.textContent).not.toContain('Imported-next')
+    expect(findButtonByText(container!, testId === 'batch-import-file' ? '确认导入' : '预览差异').disabled).toBe(true)
+    await uploadCsv(testId, 'userId,email,department,钉钉 OpenID\nuser-1,,,Imported-next\n,ALPHA@example.com,更新部门,', 'mixed.csv')
+    const reviews = container!.querySelector('[data-testid="openid-reviews"]')
+    expect(reviews?.textContent?.match(/同一成员或 OpenID 在表内重复/g)).toHaveLength(2)
+    expect(reviews?.querySelector('button')).toBeNull()
+    expect(findButtonByText(container!, testId === 'batch-import-file' ? '确认导入' : '预览差异').disabled).toBe(true)
+    const before = apiFetchMock.mock.calls.length
+    await uploadCsv(testId, 'userId,email,钉钉 OpenID\n,offpage@example.test,Imported-next\noffpage-id,,', 'unknown.csv')
+    const unresolved = container!.querySelector('[data-testid="openid-reviews"]')
+    expect(unresolved?.textContent?.match(/请补齐邮箱或用户 ID/g)).toHaveLength(2)
+    expect(unresolved?.querySelector('button')).toBeNull()
+    expect(findButtonByText(container!, testId === 'batch-import-file' ? '确认导入' : '预览差异').disabled).toBe(true)
+    expect(apiFetchMock.mock.calls).toHaveLength(before)
+    await uploadCsv(testId, 'email,钉钉 OpenID\nnormal@example.test,', 'regular.csv')
+    expect(container!.querySelector('[data-testid="openid-reviews"]')).toBeNull()
+    expect(apiFetchMock.mock.calls.some(([, init]) => String(init?.body).includes('Imported-next'))).toBe(false)
+  })
+
   it('submits extended workbook fields through the confirmed account creation flow', async () => {
     await mountMembers()
     findButtonByText(container!, '邀请用户').click()

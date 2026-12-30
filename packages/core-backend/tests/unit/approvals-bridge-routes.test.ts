@@ -3,9 +3,10 @@ import request from 'supertest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { usePinnedServer } from '../utils/pinned-server'
+import { failingPgTransaction } from '../utils/pg-rollback'
 
 import type { ApprovalBridgePlmAdapter } from '../../src/services/approval-bridge-types'
-import { APPROVAL_LIST_SCOPE_NO_MATCH } from '../../src/services/ApprovalBridgeService'
+import { APPROVAL_LIST_SCOPE_NO_MATCH, ApprovalBridgeService } from '../../src/services/ApprovalBridgeService'
 
 type ApprovalFixture = {
   id: string
@@ -876,6 +877,26 @@ function seedActorSeatForDefaultTab(instanceId: string, assigneeId = 'test-user'
 describe('approval bridge routes', () => {
   beforeEach(() => {
     routeState.reset()
+  })
+
+  it.each([false, true])('preserves the local action failure (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    routeState.pool.connect.mockResolvedValueOnce(tx.client)
+    const service = new ApprovalBridgeService()
+    await expect(service.dispatchAction('local-1', { action: 'approve' }, { userId: 'actor' }))
+      .rejects.toBe(tx.original)
+    tx.expectCleanup()
+  })
+
+  it.each([false, true])('reports the original mirror failure (rollback fails: %s)', async (rollbackFails) => {
+    const tx = failingPgTransaction(rollbackFails)
+    routeState.pool.connect.mockResolvedValueOnce(tx.client)
+    const service = new ApprovalBridgeService(createPlmAdapterMock())
+    await expect(service.syncPlmApprovals()).resolves.toEqual({
+      synced: 0, errors: [{ externalId: 'eco-1', error: tx.original.message }],
+    })
+    expect(routeState.pool.query).toHaveBeenCalledTimes(rollbackFails ? 0 : 1)
+    tx.expectCleanup()
   })
 
   it('syncs PLM approvals on unified list reads', async () => {

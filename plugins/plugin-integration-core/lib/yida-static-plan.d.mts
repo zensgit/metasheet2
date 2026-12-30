@@ -23,13 +23,15 @@ export type YidaStaticV1Config =
   | (YidaStaticBaseConfig & { intent: 'update'; instanceIdField: string })
 export type YidaProtocolControl = 'text' | 'number' | 'select' | 'radio' | 'multiSelect' | 'checkbox'
 export type YidaSelection =
+  | { mode: 'raw' }
   | { mode: 'fixed'; values: string[] }
   | { mode: 'map'; entries: { from: string; values: string[] }[] }
 type YidaScalarCatalogEntry = { id: string; control: 'text' | 'number'; required: boolean; options?: never; selection?: never }
 type YidaLegacyCatalogEntry = YidaScalarCatalogEntry
   | { id: string; control: 'select' | 'radio'; required: boolean; options: string[]; selection?: never }
 export type YidaProtocolCatalogEntry = YidaScalarCatalogEntry
-  | { id: string; control: 'select' | 'radio' | 'multiSelect' | 'checkbox'; required: boolean; options: string[]; selection?: YidaSelection }
+  | ({ id: string; control: 'select' | 'radio' | 'multiSelect' | 'checkbox'; required: boolean }
+    & ({ options: string[]; selection?: YidaSelection } | { options?: never; selection: { mode: 'raw' } }))
 export interface YidaProtocolBaseConfig<CatalogEntry = YidaProtocolCatalogEntry> {
   version: 2
   kind: 'yida-form-protocol-static'
@@ -214,8 +216,9 @@ export interface YidaGeneratedLayout {
 export function yidaGeneratedLayout(config: unknown): YidaGeneratedLayout | null
 /** Explicit configs require unique decoded JSON keys and raw decimal fidelity; v1 keeps its finite Number domain. Omitted config retains legacy parsing. */
 export function parseYidaStaticRows(text: string, config?: YidaStaticConfig): YidaStaticRow[]
+export const RAW_KEY_SOURCES: ReadonlySet<string>
 export function resolveYidaSelection(field: YidaProtocolCatalogEntry, value: unknown): string | string[] | undefined
-/** A validated v2 config with a selection (fixed / map) or a multi-choice field: its payload values are not its row values. */
+/** Replay the source for any v2 selection (raw / fixed / map) or multi-choice field. */
 export function yidaUsesSelectionMapping(config: YidaStaticConfig): boolean
 export function buildYidaStaticPlan(input: { config: unknown; rows: unknown }): YidaStaticPlan
 /** A validated v2 create config with idempotencyKey reserved for the server-side identity only. */

@@ -30,8 +30,9 @@ const FORM_FIELDS = 'https://api.dingtalk.com/v1.0/yida/forms/formFields'
 const actor = Object.freeze({ actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null })
 const commandId = '00000000-0000-4000-8000-000000000001'
 const form = () => ({ appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-01', systemToken: 'synthetic-system-token', userId: 'synthetic-user' })
+const pair = { appKey: 'synthetic-app', appSecret: 'synthetic-secret' }
 const input = (overrides: Row = {}): YidaConnectionTestInput => ({ commandId, mode: 'candidate',
-  material: { appKey: 'synthetic-app', appSecret: 'synthetic-secret' }, form: form(), ...overrides } as YidaConnectionTestInput)
+  material: { ...pair }, form: form(), ...overrides } as YidaConnectionTestInput)
 const tokenResponse = () => new Response(JSON.stringify({ accessToken: 'synthetic-access-token', expireIn: 7200 }), { status: 200 })
 const definitionsResponse = () => new Response(JSON.stringify({ success: true, result: [
   { fieldId: 'textField_proj01', label: '项目号', componentName: 'TextField', behavior: 'NORMAL' },
@@ -131,10 +132,24 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
   it('carries the options of a choice field as a frozen copy; a receipt without them (older plugin) still parses', async () => {
     const definition = (props?: Row) => ({ fieldId: 'selectField_a', label: '状态', componentName: 'SelectField', behavior: 'NORMAL', ...(props ? { props } : {}) })
     const field = { fieldId: 'selectField_a', label: '状态', componentName: 'SelectField', parentId: null }
-    const f = await active({ respondDefinitions: () => Response.json({ success: true, result: [definition({ dataSource: [{ text: '甲', value: '甲' }, { value: '乙' }] })] }) })
+    const f = await active({ savedEnablement: 'true',
+      respondDefinitions: () => Response.json({ success: true, result: [definition({ dataSource: [{ text: '甲', value: '甲' }, { value: '乙' }] })] }) })
     const read = (await f.runtime.test(actor, input())).formRead
     expect(read).toEqual({ outcome: 'ok', fields: [{ ...field, options: ['甲', '乙'] }] })
     expect(Object.isFrozen(read?.fields[0].options)).toBe(true)
+    const { appType, formUuid, systemToken, userId } = form()
+    const matches = (extra: Row) => f.runtime.hasVerifiedFormRead(actor, {
+      commandId, material: { ...pair, systemToken, userId }, attestation: {},
+      draft: { config: { target: { appType, formUuid }, fieldMap: [{ target: field.fieldId, type: 'string' }],
+        fieldCatalog: [{ id: field.fieldId, control: 'select', ...extra }] } },
+    }, true)
+    expect(matches({ options: ['乙', '甲'] })).toBe(true)
+    expect(matches({ options: ['甲', '丙'] })).toBe(false)
+    expect(matches({})).toBe(false)
+    const selection = { mode: 'raw' }
+    expect(matches({ selection })).toBe(true)
+    expect(matches({ selection, options: ['甲', '丙'] })).toBe(true)
+    expect(matches({ selection, control: 'radio' })).toBe(false)
     const older = await active({ respondDefinitions: () => Response.json({ success: true, result: [definition()] }) })
     const [plain] = (await older.runtime.test(actor, input())).formRead!.fields
     expect(plain).toEqual(field)
@@ -158,7 +173,7 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
 
     const { appType, formUuid, systemToken, userId } = form()
     const verify = (fieldMap: Row[], fieldCatalog: Row[], settings = false) => f.runtime.hasVerifiedFormRead(actor, {
-      commandId, material: { ...input().material, systemToken, userId },
+      commandId, material: { ...pair, systemToken, userId },
       draft: { config: { target: { appType, formUuid }, fieldMap, fieldCatalog } }, attestation: {},
     }, settings)
     const fieldMap = supported.map(([target, , control]) => ({ target, type: control === 'number' ? 'number' : 'string' }))

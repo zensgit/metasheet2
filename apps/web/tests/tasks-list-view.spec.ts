@@ -677,7 +677,7 @@ describe('TasksView create / complete / reopen mutations', () => {
     completeButton.click()
     await flush()
 
-    expect(h.completeTask).toHaveBeenCalledWith('t1')
+    expect(h.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: false })
     expect(h.listTasks).toHaveBeenCalledTimes(2)
     expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(shown(el, 'tasks-action-error')).toBeNull()
@@ -698,7 +698,7 @@ describe('TasksView create / complete / reopen mutations', () => {
     h.listTasks.mockResolvedValue({ kind: 'ok', items: [{ ...row, status: 'done' }] })
     shown(el, 'tasks-complete-button')!.click()
     await flush()
-    expect(h.completeTask).toHaveBeenCalledWith(row.id)
+    expect(h.completeTask).toHaveBeenCalledWith(row.id, { wholeTaskConfirmed: false })
     expect(shown(el, 'tasks-reopen-button')).not.toBeNull()
     expect(shown(el, 'tasks-list-item-link')?.textContent).toBe(row.title)
     expect(shown(el, 'tasks-list-item-due')?.textContent).toBe(row.due_date)
@@ -716,7 +716,7 @@ describe('TasksView create / complete / reopen mutations', () => {
     reopenButton.click()
     await flush()
 
-    expect(h.reopenTask).toHaveBeenCalledWith('t2', 'self')
+    expect(h.reopenTask).toHaveBeenCalledWith('t2', 'self', undefined, false)
     expect(h.listTasks).toHaveBeenCalledTimes(2)
     expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(shown(el, 'tasks-action-error')).toBeNull()
@@ -1017,7 +1017,7 @@ describe('TasksView resets a stale orgMissingFromAction when a later action succ
     const completeButton = shown(el, 'tasks-complete-button') as HTMLButtonElement
     completeButton.click()
     await flush()
-    expect(h.completeTask).toHaveBeenCalledWith('t1')
+    expect(h.completeTask).toHaveBeenCalledWith('t1', { wholeTaskConfirmed: false })
 
     const reopenButton = shown(el, 'tasks-reopen-button') as HTMLButtonElement
     reopenButton.click()
@@ -1046,7 +1046,7 @@ describe('TasksView resets a stale orgMissingFromAction when a later action succ
     const reopenButton = shown(el, 'tasks-reopen-button') as HTMLButtonElement
     reopenButton.click()
     await flush()
-    expect(h.reopenTask).toHaveBeenCalledWith('t2', 'self')
+    expect(h.reopenTask).toHaveBeenCalledWith('t2', 'self', undefined, false)
 
     const completeButton = shown(el, 'tasks-complete-button') as HTMLButtonElement
     completeButton.click()

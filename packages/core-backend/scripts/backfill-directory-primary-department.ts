@@ -28,6 +28,7 @@
  *     [--dry-run] [--integration=<uuid>]
  */
 import pg from 'pg'
+import { pgClientCleanup } from '../src/db/pg-client-cleanup'
 import {
   isDirectoryPrimaryDepartmentFromOrderEnabled,
   resolveDirectoryPrimaryDepartmentId,
@@ -143,6 +144,7 @@ export async function runPrimaryDepartmentBackfill(
     // a crash between them would leave the account with two primaries or none, and the
     // approval resolver would then pick by chance.
     const client = await pool.connect()
+    const cleanup = pgClientCleanup(client)
     try {
       await client.query('BEGIN')
       for (const row of updates) {
@@ -155,10 +157,10 @@ export async function runPrimaryDepartmentBackfill(
       }
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK')
+      await cleanup.rollbackAfterError()
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
   }
 

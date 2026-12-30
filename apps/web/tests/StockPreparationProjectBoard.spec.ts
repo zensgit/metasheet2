@@ -1273,6 +1273,7 @@ describe('项目备料页 — the operator project board', () => {
 
   const todoView = 'syn-todo-view'
   const todoTarget = {
+    targetId: 'syn-registration',
     status: 'active', sheetId: SHEET_ID, viewId: VIEW_ID, todoViewId: todoView,
     rowCount: null, activeRowCount: null, rowCountBounded: null, lastPulledAt: null,
     lastPullOutcome: null, archivedAt: null, may: { create: false, archive: false, restore: false },
@@ -2293,6 +2294,42 @@ describe('项目备料页 — the operator project board', () => {
     expect(next.textContent).toContain('管理员')
     expect(banner.textContent, 'retrying cannot change a tenant-wall refusal').not.toContain('稍后再点一次')
     expect(banner.textContent, 'and nothing was being saved').not.toContain('没有保存成功')
+  })
+
+  it('does not download a response that belongs to a browser scope replaced while export was in flight', async () => {
+    const previousToken = localStorage.getItem('auth_token')
+    const previousTenant = localStorage.getItem('tenantId')
+    const previousWorkspace = localStorage.getItem('workspaceId')
+    localStorage.setItem('auth_token', 'stock-prep-export-session-a')
+    localStorage.setItem('tenantId', 'stock-prep-export-tenant-a')
+    localStorage.setItem('workspaceId', 'stock-prep-export-workspace-a')
+    let resolveExport!: (response: Response) => void
+    const pendingExport = new Promise<Response>((resolve) => { resolveExport = resolve })
+    const routed = h.apiFetch.getMockImplementation()!
+    h.apiFetch.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (String(path).includes('/prep-lines/export')) return pendingExport
+      return routed(path, ...rest)
+    })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      const root = await mountBoard()
+      ;(root.querySelector('[data-testid="stock-prep-project-board-export"]') as HTMLButtonElement).click()
+      await nextTick()
+      localStorage.setItem('tenantId', 'stock-prep-export-tenant-b')
+      localStorage.setItem('workspaceId', 'stock-prep-export-workspace-b')
+      resolveExport(new Response('workbook', { status: 200 }))
+      await flush()
+      expect(click, 'a workbook from the previous account must never reach the download trigger').not.toHaveBeenCalled()
+      expect(root.querySelector('[data-testid="stock-prep-project-board-error"]'), 'a session handoff is stale work, not a new export failure').toBeNull()
+    } finally {
+      click.mockRestore()
+      if (previousToken === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previousToken)
+      if (previousTenant === null) localStorage.removeItem('tenantId')
+      else localStorage.setItem('tenantId', previousTenant)
+      if (previousWorkspace === null) localStorage.removeItem('workspaceId')
+      else localStorage.setItem('workspaceId', previousWorkspace)
+    }
   })
 
   it('B-14: …and only says "find an administrator" when the caller truly cannot pull', async () => {

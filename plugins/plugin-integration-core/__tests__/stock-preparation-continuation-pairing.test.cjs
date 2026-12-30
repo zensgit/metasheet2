@@ -410,4 +410,19 @@ test('holdFingerprint: same content => same fingerprint; any body or confirmabil
   assert.notEqual(holdFingerprint(hold), holdFingerprint({ ...hold, evidenceFingerprint: 'f' }))
 })
 
+test('a binary total on the old branch does not change the seven-item comparison', () => {
+  const pairs = pairStory().pairs.slice(0, 2)
+  Object.assign(pairs[0].oldRow, { rawQuantity: 3, totalQuantity: 3 })
+  pairs[0].newRow.totalQuantity = 3
+  Object.assign(pairs[1].oldRow, { rawQuantity: 0.1, totalQuantity: 3 * 0.1 })
+  Object.assign(pairs[1].newRow, { rawQuantity: 0.1, totalQuantity: 3 * 0.1 })
+  const compare = () => compareSevenItems({ pairs, templateFields: TEMPLATE_FIELDS })
+  const previous = compare()
+  pairs[1].newRow.totalQuantity = 0.3
+  assert.equal(compare().outcome, 'match')
+  assert.equal(compare().comparisonFingerprint, previous.comparisonFingerprint)
+  pairs[1].newRow.totalQuantity = 0.29999999999999993
+  assert.deepEqual(compare().differingFields, ['totalQuantity'])
+})
+
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-continuation-pairing.test.cjs', tests)

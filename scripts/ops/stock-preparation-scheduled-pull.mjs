@@ -700,6 +700,9 @@ export async function pullOneProject({ apiBase, token, tenantId, projectNo, appl
   }
   if (!apply.ok || apply.parseError || !apply.json || apply.json.ok !== true) {
     const code = errorCodeOf(apply)
+    if (apply.httpStatus === 409 && code === 'STOCK_PREPARATION_PROJECT_ARCHIVED') {
+      return { ...record, action: 'skipped_project_sheet_archived', phase: 'apply', note: 'the project sheet was archived before the apply; nothing was written', durationMs: Date.now() - startedAt }
+    }
     // PR-7 (R-62 ②): the project became suspended between the preview and the apply (a computation in between
     // opened a hold). The server refuses before any write (`details.partial: false` by construction), so this is
     // the same skip as a suspended preview — exit code unaffected. Only the integer hold count is copied.

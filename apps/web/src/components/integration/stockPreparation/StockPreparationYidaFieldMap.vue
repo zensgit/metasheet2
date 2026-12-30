@@ -110,7 +110,7 @@ type="button" class="ym__preview" data-testid="sp-target-preview-example"
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { MetaField } from '../../../multitable/types'
-import { STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField } from '../../../services/integration/yidaSetupMapping'
+import { dropRawForProject, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField } from '../../../services/integration/yidaSetupMapping'
 import StockPreparationYidaOptions from './StockPreparationYidaOptions.vue'
 import { autoMatchYidaRows, inferYidaSource, isYidaChoice, sourceColumnType, yidaChoiceIssue, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
@@ -185,9 +185,9 @@ function conflicting(row: YidaSheetMapping) {
     || mapped.value.some(other => other !== row && other.source === row.source)
 }
 function setColumn(row: YidaSheetMapping, id: string) {
-  if (row.fieldId !== id) delete row.selection
+  if (row.fieldId !== id && row.selection?.mode !== 'raw') delete row.selection
   row.fieldId = id
-  if (props.primary) row.source = inferYidaSource(row, props.fields)
+  if (props.primary) { row.source = inferYidaSource(row, props.fields); dropRawForProject(row) }
   message.value = ''
 }
 function chooseColumn(row: YidaSheetMapping, event: Event) {
@@ -234,7 +234,7 @@ function example(row: YidaSheetMapping) {
     if (yidaChoiceIssue(row, identity(row))) return '待核对选项'
     if (row.selection?.mode === 'fixed') return row.selection.values.join('、')
     if (row.selection?.mode === 'map') return '已配置 ' + row.selection.entries.length + ' 条对应'
-    return '按' + sourceLabel(row) + '原值匹配'
+    if (!row.selection) return '按' + sourceLabel(row) + '原值匹配'
   }
   const key = props.primary ? row.source : inferYidaSource(row, props.fields)
   return samples[key] ?? (numeric(row) ? '5' : '示例文本')

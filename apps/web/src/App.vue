@@ -367,7 +367,7 @@
             <router-link to="/settings" class="nav-link" role="menuitem">{{ navLabels.mySessions }}</router-link>
           </div>
           <div class="shell-nav-menu__group" role="group">
-            <button class="nav-link nav-link--button" type="button" role="menuitem" @click="logout">{{ navLabels.signOut }}</button>
+            <button class="nav-link nav-link--button" type="button" role="menuitem" :disabled="logoutPhase === 'pending'" @click="logout">{{ navLabels.signOut }}</button>
           </div>
           <!-- The language choice. Not a menu item, so it sits in the footer, after the actions:
                it is the least-used control here, since the app already follows the browser. The
@@ -392,7 +392,8 @@
     </nav>
     <!-- CI trigger: lockfile update -->
     <main class="app-main">
-      <p v-if="signingOut" role="status">{{ isZh ? '正在退出登录…' : 'Signing out…' }}</p>
+      <p v-if="logoutPhase === 'pending'" role="status">{{ isZh ? '正在退出登录…' : 'Signing out…' }}</p>
+      <a v-else-if="logoutPhase === 'done'" href="/login">{{ isZh ? '返回登录页' : 'Return to sign in' }}</a>
       <!-- Epoch counts identity changes only. The token and session signature are not part of the key. -->
       <router-view v-else :key="route.name === 'approval-create' ? approvalCreateIdentityEpoch + ':' + route.path : undefined" />
     </main>
@@ -432,6 +433,7 @@ import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
 import { resolveAccountAvatarTone, resolveAccountInitial } from './utils/accountAvatar'
 import { truncateAccountIdentity } from './utils/accountIdentityDisplay'
+import { finishServerLogout, setExplicitLogout } from './utils/logout'
 import type { ShellRecentPageSource } from './utils/shellRecentItems'
 import {
   SHELL_RECENT_DATA_FACTORY_PAGE_ID,
@@ -457,9 +459,9 @@ const { accountDisplayChange, clearToken, getAccessSnapshot, getToken, hasPermis
 const { locale, isZh, setLocale } = useLocale()
 setMultitableApiErrorLocaleResolver(() => isZh.value)
 
-const signingOut = ref(false)
+const logoutPhase = ref<'idle' | 'pending' | 'done'>('idle')
 const showNav = computed(() => {
-  return !signingOut.value && route.meta?.hideNavbar !== true
+  return logoutPhase.value === 'idle' && route.meta?.hideNavbar !== true
 })
 
 useDirectorySearchViewport()
@@ -895,8 +897,9 @@ const accountAvatarToneClass = computed(() => (
 ))
 
 async function logout(): Promise<void> {
-  if (signingOut.value) return
-  signingOut.value = true
+  if (logoutPhase.value !== 'idle') return
+  logoutPhase.value = 'pending'
+  setExplicitLogout(true)
   const token = getToken()
   clearToken()
   try {
@@ -905,27 +908,17 @@ async function logout(): Promise<void> {
     // Ignore local session cleanup failures; logout should still leave the view.
   }
   if (token) {
-    let deadline: number | undefined
-    try {
-      // WebKit can cancel even a keepalive POST on navigation. Bound the wait when offline.
-      const request = fetch(`${getApiBase()}/api/auth/logout`, {
-        method: 'POST',
-        keepalive: true,
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      })
-      await Promise.race([
-        request,
-        new Promise<void>(resolve => { deadline = window.setTimeout(resolve, 2000) }),
-      ])
-    } catch {
-      // Local sign-out must still finish when the server is unreachable.
-    } finally {
-      window.clearTimeout(deadline)
-    }
+    await finishServerLogout(() => fetch(`${getApiBase()}/api/auth/logout`, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }))
   }
   window.location.assign('/login')
+  // If navigation is blocked, offer a retry without remounting private views.
+  logoutPhase.value = 'done'
 }
 
 function onLocaleChange(event: Event): void {

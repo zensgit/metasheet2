@@ -15,6 +15,8 @@ const {
   normalizeStockPreparationTemplate,
 } = require('./stock-preparation-templates.cjs')
 const { planReparentedPrepFields } = require('./stock-preparation-reparented-prep-fields.cjs')
+const { __internals: { makeIdempotencyKey } } = require('./stock-preparation-bom-expansion.cjs')
+const { isRounding, isRoundedTotal } = require('./stock-preparation-quantity.cjs')
 const { isTenantExtensionField } = require('./stock-preparation-extension-namespace.cjs')
 // 父组件图号 / 父组件名称 for the WORKING SHEET. The expansion row carries the parent only as an
 // OBJ_ID (`parentSourceId`), so the readable parent columns have to be resolved by an in-batch
@@ -561,6 +563,30 @@ function groupByKey(rows) {
     keyed.set(key, group)
   }
   return { keyed, missing }
+}
+
+// Reproduce the old demand on this exact installation, including named edges.
+// The new source alone cannot distinguish a rounding correction from a reduction.
+function quantityPathKeys(key) {
+  let position
+  try { position = JSON.parse(key) } catch { return [] }
+  const { projectNo, path, relationshipConfigs } = position || {}
+  if (!Array.isArray(path) || path.length < 2 || (relationshipConfigs && !Array.isArray(relationshipConfigs))) return []
+  const keys = path.map((id, i) => makeIdempotencyKey(projectNo, id, path[i - 1], path.slice(0, i + 1),
+    i && relationshipConfigs ? relationshipConfigs.slice(0, i) : undefined))
+  return keys.at(-1) === key ? keys : []
+}
+
+function isQuantityCorrection(before, after, key, existingByKey, expandedByKey) {
+  if (!existingByKey || before === after || !Number.isFinite(before) || !Number.isFinite(after) || !isRounding(before, after)) return false
+  const factors = quantityPathKeys(key).map(position => {
+    const group = existingByKey.get(position)
+    if (group?.length !== 1 || group[0][EXISTING_ROW_AMBIGUOUS_FIELDS] || group[0].active === false) return null
+    const next = expandedByKey?.get(position)
+    if (expandedByKey && (next?.length !== 1 || next[0].rawQuantity !== group[0].rawQuantity)) return null
+    return group[0].rawQuantity
+  })
+  return isRoundedTotal(before, after, factors)
 }
 
 function comparableValue(value) {
@@ -2050,6 +2076,8 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         expandedByKey: expanded.keyed,
         resolvedByKey: carryTargets,
         canCarryFrom: (row) => !isForeignExistingRow(row) && (row[EXISTING_ROW_RECORD_REF]?.version ?? 0) > 0,
+        // Match the in-place identity check on the split name, including absent intake values.
+        nameUnchanged: (previous, next) => changedFields(next, previous, ['componentName'], templateFields).length === 0,
       })
     : null
   for (const [key, dormantKey] of inactiveMatches) {
@@ -2177,6 +2205,13 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     }
 
     const refreshChanges = strategy.refreshPlmSystemFields ? changedFields(row, existingRow, plmFields, templateFields) : []
+    // A canonical production window bounds actual writes. Leave a legacy total
+    // alone if correcting its last digits would be the only reason to write.
+    if (input.targetObjectId === STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.objectId
+      && refreshChanges.length === 1 && refreshChanges[0] === 'totalQuantity'
+      && isQuantityCorrection(existingRow.totalQuantity, row.totalQuantity, key, existing.keyed, expanded.keyed)) {
+      refreshChanges.pop()
+    }
     // Step 4, design §6.7 (pilot projects only): a change in a content-trigger field suspends the whole
     // pull; the decision itself stays what the planner computed (the suspension dominates). PR-3a (O-3,
     // TD-13): detected REGARDLESS of `conflictStrategy.refreshPlmSystemFields` — with the strategy off a
@@ -2462,6 +2497,8 @@ module.exports = {
     duplicateResolvedKey,
     fieldMapForTemplate,
     groupByKey,
+    quantityPathKeys,
+    isQuantityCorrection,
     isForeignExistingRow,
     normalizeStrategy,
     normalizeIsoTime,

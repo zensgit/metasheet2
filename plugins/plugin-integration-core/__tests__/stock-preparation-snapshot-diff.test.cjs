@@ -18,6 +18,7 @@ const {
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-snapshot-diff.cjs'))
 
 const { planBomSnapshotSyncRun } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-sync-run-plan.cjs'))
+const { mapExpansionRowsToSnapshotLines } = require('../lib/stock-preparation-expansion-snapshot-mapper.cjs')
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
@@ -287,7 +288,41 @@ function assertReviewSpecifications() {
   assert.deepEqual(mixed.evidence.result.byChangeType, { missing_path_key: 1, path_changed: 1, spec_changed: 1 })
 }
 
+function assertReviewDecimalRollups() {
+  function lines(snapshotBatchId, totalQuantity, changes = {}) {
+    return mapExpansionRowsToSnapshotLines([
+      { componentSourceId: 'R', componentCode: 'root', path: '["R"]', depth: 0, rawQuantity: 3, totalQuantity: 3 },
+      { componentSourceId: 'C', componentCode: 'child', parentSourceId: 'R', path: '["R","C"]', depth: 1,
+        sourceVersion: 'A', material: 'steel', rawQuantity: 0.1, totalQuantity, ...changes },
+    ], { snapshotBatchId }).lines
+  }
+  const pair = baseInput({
+    previousLines: lines('batch_previous', 3 * 0.1),
+    currentLines: lines('batch_current', 0.3),
+  })
+  const reviewCounts = changes => planBomSnapshotDiffForReview({ ...pair, ...changes }).evidence.result.byChangeType
+  assert.deepEqual(reviewCounts(), {})
+  assert.deepEqual(planBomSnapshotDiffForReview(pair).evidence.result.byDiffType, { unchanged: 2 })
+  assert.deepEqual(planBomSnapshotDiff(pair).evidence.result.byChangeType, { source_fingerprint_changed: 1 }, 'sync replay')
+  assert.deepEqual(reviewCounts({ currentLines: lines('batch_current', 0.3, { sourceFingerprint: 'opaque' }) }),
+    { source_fingerprint_changed: 1 })
+  assert.deepEqual(reviewCounts({ currentLines: lines('batch_current', 0.3, { material: 'brass' }) }),
+    { material_changed: 1, source_fingerprint_changed: 1 })
+  assert.deepEqual(reviewCounts({ currentLines: lines('batch_current', 0.3000000000000001) }),
+    { quantity_changed: 1, source_fingerprint_changed: 1 }, 'a nearby total outside the two products stays visible')
+  const position = {
+    sourceRelationship: { id: 'edge', config: 'left' },
+    idempotencyKey: JSON.stringify({ projectNo: 'P', componentSourceId: 'C', parentSourceId: 'R',
+      path: ['R', 'C'], relationshipConfigs: ['left'] }),
+  }
+  assert.deepEqual(reviewCounts({
+    previousLines: lines('batch_previous', 3 * 0.1, position),
+    currentLines: lines('batch_current', 0.3, position),
+  }), { source_fingerprint_changed: 1 }, 'the archived position cannot prove the relationship id')
+}
+
 function main() {
+  assertReviewDecimalRollups()
   assertReviewRollups()
   assertReviewSpecifications()
   assertReviewUnitCase()

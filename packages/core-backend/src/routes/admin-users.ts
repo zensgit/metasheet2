@@ -96,6 +96,8 @@ import {
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { readOrgMembershipHistory } from '../directory/org-membership-history'
 import { localMemberProfileEnabled } from '../directory/local-member-profile-flag'
+import { openIdReviewEnabled } from '../auth/dingtalk-openid-review'
+import { handleOpenIdReview } from './admin-dingtalk-openid-review'
 import { isLocalMemberProfileTenant, listLocalProfileDepartments } from '../directory/local-member-profile'
 import {
   classifyRecoveryConflict,
@@ -3078,6 +3080,11 @@ async function auditActivateSuccess(
 export function adminUsersRouter(): Router {
   const r = Router()
   registerAdminUserRecycleRoutes(r)
+  if (openIdReviewEnabled()) {
+    r.post('/api/admin/users/dingtalk-openid/review', readOnlyAuthorizationJwtAuth, async (req: Request, res: Response) => {
+      if (await ensurePlatformAdmin(req, res)) return handleOpenIdReview(req, res)
+    })
+  }
 
   const authorizationOperationFailure = (res: Response, error: unknown, commit: boolean) => {
     if (error instanceof AuthorizationOperationError || error instanceof AuthorizationOperationInvalid || error instanceof OperationAdmissionConflict || error instanceof AuthorizationOperationFenceUnavailable || error instanceof AuthorizationInputContractError) {
@@ -4604,7 +4611,7 @@ export function adminUsersRouter(): Router {
 
     return jsonOk(res, {
       items,
-      capabilities: { explicitNamespaceAdmission: true },
+      capabilities: { explicitNamespaceAdmission: true, ...(openIdReviewEnabled() ? { dingTalkOpenIdReview: true } : {}) },
       actorId: adminUserId,
     })
   })

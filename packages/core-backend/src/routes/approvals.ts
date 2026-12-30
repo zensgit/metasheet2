@@ -12,6 +12,7 @@ import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
 import { pool, query, transaction } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { readOnlyAuthorizationJwtAuth } from '../auth/jwt-middleware'
 import { assertInboxAccess, readInboxDecision } from '../services/approval-inbox-decision'
 import { parseInboxDecision } from '../services/inbox-decision-input'
@@ -3803,6 +3804,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // then answers 500 before anything is written, never after the remind has committed.
       const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
+      const cleanup = pgClientCleanup(client)
       try {
         await client.query('BEGIN')
 
@@ -3822,7 +3824,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
 
         if (instanceResult.rows.length === 0) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
@@ -3846,7 +3848,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         const isRequester = requesterId != null && requesterId === userId
 
         if (!isRequester && !hasActPerm) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(403).json(
             approvalErrorResponse(
               'APPROVAL_REMIND_FORBIDDEN',
@@ -3856,7 +3858,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         }
 
         if (instance.status !== 'pending') {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(400).json(
             approvalErrorResponse(
               'APPROVAL_REMIND_STATUS_INVALID',
@@ -3880,7 +3882,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
 
         if (recentResult.rows.length > 0) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           const lastAt = recentResult.rows[0].occurred_at
           const lastIso = lastAt instanceof Date ? lastAt.toISOString() : String(lastAt)
           return res.status(429).json({
@@ -3989,10 +3991,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           },
         })
       } catch (innerError) {
-        await client.query('ROLLBACK')
+        await cleanup.rollbackAfterError()
         throw innerError
       } finally {
-        client.release()
+        cleanup.release()
       }
     } catch (error) {
       handleApprovalsError(
@@ -4536,10 +4538,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // while this one holds the instance row lock; a failed read lands in the outer catch (500).
       const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
-      // Set by the settlement-parity branch below, which hands the connection back BEFORE the
-      // shared settlement path takes its own one. Guards the inner catch and the `finally` against
-      // touching a released client (a second `release()` throws).
-      let clientReleased = false
+      const cleanup = pgClientCleanup(client)
       try {
         await client.query('BEGIN')
 
@@ -4551,7 +4550,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
 
         if (instanceResult.rows.length === 0) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
@@ -4559,16 +4558,16 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
         const instance = instanceResult.rows[0]
         if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
         }
         if (instance.version !== requestedVersion) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(409).json(approvalVersionConflictResponse(instance.version))
         }
 
         if (instance.status !== 'pending') {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(400).json(
             approvalErrorResponse(
               'APPROVAL_STATUS_INVALID',
@@ -4586,7 +4585,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         try {
           await assertAttendanceCentralMutationFailClosed(client, instance)
         } catch (error) {
-          await client.query('ROLLBACK')
+          await cleanup.rollbackAfterError()
           const fields = attendanceCentralApprovalErrorToServiceFields(error)
           if (fields) {
             return res.status(fields.statusCode).json(
@@ -4601,7 +4600,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // rather than a rolled-back write. See `resolveLegacyDecisionSeat`.
         const seat = await resolveLegacyDecisionSeat(client, instance, userId, actorRoles)
         if (!seat.allowed) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           // EXISTING code, reused verbatim from `ApprovalProductService.dispatchAction`'s gate
           // (403 `APPROVAL_ASSIGNMENT_REQUIRED`) — no new error code is minted here. The envelope
           // is this route's own `{ ok: false, error }` shape, unchanged, and the message is
@@ -4662,9 +4661,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // simultaneous callers are admitted is the order PostgreSQL grants the row lock, so which
         // of them gets the 200 and which gets the 409 is not determined by who called first.
         if (seat.seatGated) {
-          await client.query('ROLLBACK')
-          client.release()
-          clientReleased = true
+          await cleanup.rollback()
+          cleanup.release()
           let settled: { status: string; version: number }
           try {
             settled = await settleLegacyDecisionThroughSharedPath(
@@ -4792,14 +4790,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           },
         })
       } catch (innerError) {
-        if (!clientReleased) {
-          await client.query('ROLLBACK')
-        }
+        await cleanup.rollbackAfterError()
         throw innerError
       } finally {
-        if (!clientReleased) {
-          client.release()
-        }
+        cleanup.release()
       }
     } catch (error) {
       // Lock §14.3 outlet #7 — this catch does NOT call `handleApprovalsError` (unlike almost
@@ -4867,10 +4861,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // while this one holds the instance row lock; a failed read lands in the outer catch (500).
       const actorRoles = await resolveApprovalActorRoles(req)
       const client = await pool.connect()
-      // Set by the settlement-parity branch below, which hands the connection back BEFORE the
-      // shared settlement path takes its own one. Guards the inner catch and the `finally` against
-      // touching a released client (a second `release()` throws).
-      let clientReleased = false
+      const cleanup = pgClientCleanup(client)
       try {
         await client.query('BEGIN')
 
@@ -4882,7 +4873,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
 
         if (instanceResult.rows.length === 0) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
@@ -4890,16 +4881,16 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
         const instance = instanceResult.rows[0]
         if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
         }
         if (instance.version !== requestedVersion) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(409).json(approvalVersionConflictResponse(instance.version))
         }
 
         if (instance.status !== 'pending') {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           return res.status(400).json(
             approvalErrorResponse(
               'APPROVAL_STATUS_INVALID',
@@ -4917,7 +4908,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         try {
           await assertAttendanceCentralMutationFailClosed(client, instance)
         } catch (error) {
-          await client.query('ROLLBACK')
+          await cleanup.rollbackAfterError()
           const fields = attendanceCentralApprovalErrorToServiceFields(error)
           if (fields) {
             return res.status(fields.statusCode).json(
@@ -4932,7 +4923,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // rather than a rolled-back write. See `resolveLegacyDecisionSeat`.
         const seat = await resolveLegacyDecisionSeat(client, instance, userId, actorRoles)
         if (!seat.allowed) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           // EXISTING code, reused verbatim from `ApprovalProductService.dispatchAction`'s gate
           // (403 `APPROVAL_ASSIGNMENT_REQUIRED`) — no new error code is minted here. The envelope
           // is this route's own `{ ok: false, error }` shape, unchanged, and the message is
@@ -4993,9 +4984,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // simultaneous callers are admitted is the order PostgreSQL grants the row lock, so which
         // of them gets the 200 and which gets the 409 is not determined by who called first.
         if (seat.seatGated) {
-          await client.query('ROLLBACK')
-          client.release()
-          clientReleased = true
+          await cleanup.rollback()
+          cleanup.release()
           let settled: { status: string; version: number }
           try {
             settled = await settleLegacyDecisionThroughSharedPath(
@@ -5128,14 +5118,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           },
         })
       } catch (innerError) {
-        if (!clientReleased) {
-          await client.query('ROLLBACK')
-        }
+        await cleanup.rollbackAfterError()
         throw innerError
       } finally {
-        if (!clientReleased) {
-          client.release()
-        }
+        cleanup.release()
       }
     } catch (error) {
       // Lock §14.3 outlet #7′ — same rationale as the `/approve` catch above: this catch does not

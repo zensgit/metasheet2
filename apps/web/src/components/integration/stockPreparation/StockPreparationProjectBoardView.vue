@@ -748,14 +748,14 @@
         class="sp-board__lifecycle"
         role="group"
         data-testid="stock-prep-project-target-lifecycle-prompt"
-        :data-action="lifecyclePrompt"
+        :data-action="lifecyclePrompt.action"
       >
         <p class="sp-board__hint">
-          {{ lifecyclePrompt === 'archive'
+          {{ lifecyclePrompt.action === 'archive'
             ? bi(targetPlain('confirm_archive').zh, targetPlain('confirm_archive').en)
             : bi(targetPlain('confirm_restore').zh, targetPlain('confirm_restore').en) }}
         </p>
-        <p v-if="lifecyclePrompt === 'archive'" class="sp-board__hint" data-testid="stock-prep-project-target-lifecycle-remove-vs-archive">
+        <p v-if="lifecyclePrompt.action === 'archive'" class="sp-board__hint" data-testid="stock-prep-project-target-lifecycle-remove-vs-archive">
           {{ bi(targetPlain('remove_vs_archive').zh, targetPlain('remove_vs_archive').en) }}
         </p>
         <label class="sp-board__lifecycle-field">
@@ -779,7 +779,7 @@
           :disabled="lifecycleBusy || !lifecycleTypedMatches"
           @click="confirmLifecycle"
         >
-          {{ lifecyclePrompt === 'archive'
+          {{ lifecyclePrompt.action === 'archive'
             ? bi(targetPlain('confirm_archive_action').zh, targetPlain('confirm_archive_action').en)
             : bi(targetPlain('confirm_restore_action').zh, targetPlain('confirm_restore_action').en) }}
         </button>
@@ -947,6 +947,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { provideWorkbenchDrafts } from './workbenchDrafts'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPreparationProjectSyncPanel from './StockPreparationProjectSyncPanel.vue'
 import StockPreparationOperatorHome from './StockPreparationOperatorHome.vue'
@@ -2066,7 +2067,7 @@ watch(posture, (value) => {
   recentProjects.value = readStockPrepRecentProjects(props.scope)
 })
 
-async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read'): Promise<void> {
+async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read', isCurrent: () => boolean = () => true): Promise<void> {
   busy.value = true
   errorCode.value = null
   errorReason.value = null
@@ -2074,6 +2075,7 @@ async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read'):
   try {
     await work()
   } catch (error) {
+    if (!isCurrent()) return
     const code = (error as { code?: unknown })?.code
     // PR-7: the clamped reason token (StockPreparationConfirmApiError.reason) — already lower_snake or null.
     const reason = (error as { reason?: unknown })?.reason
@@ -2613,13 +2615,29 @@ async function exportMaterials(): Promise<void> {
   const projectNo = board.value?.projectNo
   if (!projectNo || board.value?.pullProgressUnread) return
   exportEmptyNotice.value = false
+  const exportSignature = () => {
+    const browserScope = readStockPrepBrowserScope()
+    if (browserScope === null) return null
+    return JSON.stringify([boardSessionSignature(), browserScope, props.scope])
+  }
+  const requestedSession = exportSignature()
+  const sameSession = () => requestedSession !== null && exportSignature() === requestedSession
   // A DOWNLOAD, which the workbench's write vocabulary already covers correctly ("that did not
   // save" is wrong, but this table's export entries say what actually happened).
   await run(async () => {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo })
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo }, () => {
+      if (!sameSession()) {
+        checkBoardSession()
+        throw new Error('session changed')
+      }
+    })
+    if (!sameSession()) {
+      checkBoardSession()
+      return
+    }
     triggerExportDownload(result.blob, result.filename)
     exportEmptyNotice.value = result.activeRowCount === 0
-  }, 'write')
+  }, 'write', sameSession)
 }
 
 /** The same client-side trigger #5437 uses: a Blob object URL + a synthetic `<a download>` click,
@@ -2988,7 +3006,7 @@ const canRestoreTarget = computed<boolean>(() => {
   return Boolean(state && state.status === 'archived' && state.may.restore && holdsLifecycleCapability('projectTarget.restore'))
 })
 
-const lifecyclePrompt = ref<StockPrepProjectLifecycleAction | null>(null)
+const lifecyclePrompt = ref<{ action: StockPrepProjectLifecycleAction; targetId: string | null } | null>(null)
 const lifecycleTyped = ref('')
 const lifecycleBusy = ref(false)
 const lifecycleNotice = ref<StockPrepProjectLifecycleOutcome | null>(null)
@@ -2997,7 +3015,7 @@ watch(() => props.projectTargetApi, resetLifecycle, { flush: 'sync' })
 const lifecycleTypedMatches = computed<boolean>(() => stockPrepProjectNumbersMatch(openedProjectNo.value, lifecycleTyped.value))
 
 function openLifecyclePrompt(action: StockPrepProjectLifecycleAction): void {
-  lifecyclePrompt.value = action
+  lifecyclePrompt.value = { action, targetId: projectTarget.value?.targetId ?? null }
   lifecycleTyped.value = ''
   lifecycleNotice.value = null
 }
@@ -3015,9 +3033,10 @@ function resetLifecycle(): void {
 }
 
 async function confirmLifecycle(): Promise<void> {
-  const action = lifecyclePrompt.value
+  const prompt = lifecyclePrompt.value
   const projectNo = openedProjectNo.value
-  if (!action || !projectNo || lifecycleBusy.value || checkBoardSession()) return
+  if (!prompt || !projectNo || lifecycleBusy.value || checkBoardSession()) return
+  const { action, targetId } = prompt
   // Archiving closes the editors in 表设置.
   if (action === 'archive' && !confirmRuleLeave(projectNo)) return
   const ticket = ++lifecycleGeneration
@@ -3028,7 +3047,7 @@ async function confirmLifecycle(): Promise<void> {
       targetApi: projectTargetClient(),
       canPull: holdsLifecycleCapability(action === 'archive' ? 'projectTarget.archive' : 'projectTarget.restore'),
       isCurrent: current,
-    }, action, projectNo, lifecycleTyped.value)
+    }, action, projectNo, lifecycleTyped.value, targetId)
     if (!current()) return
     lifecycleNotice.value = outcome
     if (outcome.kind === 'done') {

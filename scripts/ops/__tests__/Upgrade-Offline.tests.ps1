@@ -44,9 +44,17 @@ function Expect-Success([string]$Name, [string[]]$Arguments) {
 function Get-State { Get-Content -LiteralPath (Join-Path $kit 'upgrade-state.json') -Raw -Encoding UTF8 | ConvertFrom-Json }
 function Get-Apply { return @('-Step', 'Apply', '-PlanId', (Get-State).id) }
 # What PM2 lists: the process that answers on the port, started from the given site.
-function Set-Pm2([string]$Root, [string]$Entry = 'packages\core-backend\dist\src\index.js') {
-  $script = (Join-Path $Root $Entry).Replace('\', '\\')
-  [IO.File]::WriteAllText((Join-Path $fixture 'bin\jlist.json'), "[{`"pid`":$($server.Id),`"name`":`"metasheet-backend`",`"pm2_env`":{`"status`":`"online`",`"pm_exec_path`":`"$script`"}}]")
+function Set-Pm2([string]$Root, [string]$Entry = 'packages\core-backend\dist\src\index.js', [string]$NodeVersion) {
+  $backend = @{ status = 'online'; pm_exec_path = (Join-Path $Root $Entry) }
+  if ($NodeVersion) { $backend.node_version = $NodeVersion }
+  $apps = @(
+    if ($NodeVersion) {
+      # Same entry point, but this process does not own the port.
+      @{ pid = $PID; name = 'metasheet-backend'; pm2_env = @{ status = 'online'; pm_exec_path = $backend.pm_exec_path; node_version = '22.9.0' } }
+    }
+    @{ pid = $server.Id; name = 'metasheet-backend'; pm2_env = $backend }
+  )
+  [IO.File]::WriteAllText((Join-Path $fixture 'bin\jlist.json'), (ConvertTo-Json -InputObject $apps -Depth 3 -Compress))
 }
 function New-Kit {
   if (Test-Path -LiteralPath $kit) { Remove-Item -LiteralPath $kit -Recurse -Force }
@@ -57,7 +65,8 @@ try {
   foreach ($dir in (Join-Path $kit 'R0-YiDa'), $site, (Split-Path $config), (Join-Path $fixture 'bin')) { [void][IO.Directory]::CreateDirectory($dir) }
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Upgrade-Offline.ps1') -Destination $kit
   Write-Text $config "TEST=1`nREDIS_PORT=6379`nPORT=$port`n"
-  Write-Text (Join-Path $kit 'Prepare-Offline.ps1') "param([string]`$RootDir) if (`$env:npm_config_offline -ne 'true') { exit 3 }"
+  $prepared = Join-Path $fixture 'prepared'
+  Write-Text (Join-Path $kit 'Prepare-Offline.ps1') "param([string]`$RootDir) [IO.File]::WriteAllText('$prepared', '1'); if (`$env:npm_config_offline -ne 'true') { exit 3 }"
   Write-Text (Join-Path $kit 'R0-migrations.json') "{`"gitCommit`":`"$commit`",`"freshCount`":3,`"pendingFrom`":{`"aaaaaaaaaa`":[`"m2`",`"m3`"],`"bbbbbbbbbb`":[`"m3`"]},`"freshMigrations`":[`"m1`",`"m2`",`"m3`"]}"
   Write-Text (Join-Path $kit "$stem.zip") 'synthetic'
   Write-Text (Join-Path $fixture 'plan.cjs') @'
@@ -99,6 +108,17 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   foreach ($i in 1..50) { if (@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue).Count) { break }; Start-Sleep -Milliseconds 200 }
 
   Reset-Site $old @('m1')
+  $stub = Join-Path $fixture 'bin\node.cmd'
+  [IO.File]::WriteAllText($stub, "@echo v24.14.0`r`n")
+  $wrong = Invoke-Step $plan
+  Remove-Item -LiteralPath $stub
+  $message = $wrong.Text -replace '\s', ''
+  if ($wrong.Code -eq 0 -or $message -notmatch 'v24\.14\.0' -or $message -notmatch 'Node\.js20' -or $message -notmatch 'PATH.*-StepPlan') {
+    throw "missing Node version or recovery instructions: $($wrong.Text)"
+  }
+  if ((Test-Path -LiteralPath (Join-Path $kit 'upgrade.lock')) -or (Test-Path -LiteralPath $prepared) -or (Get-Calls).Count) {
+    throw 'a wrong Node version must stop before locking, preparing or running the installer'
+  }
   Expect-Refusal 'apply before a plan' @('-Step', 'Apply', '-PlanId', 'dddddddd')
   Expect-Refusal 'verify before a plan' @('-Step', 'Verify')
   Expect-Refusal 'a plan without the site' @('-Step', 'Plan')
@@ -116,10 +136,18 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   Expect-Refusal 'a port on which another site answers' $plan
   Set-Pm2 $site 'tools\other.js'
   Expect-Refusal 'a port on which another program of this site answers' $plan
+  Set-Pm2 $site -NodeVersion 'unknown'
+  $text = Expect-Success 'plan with an unreadable PM2 Node version' $plan
+  if ($text -match 'Node\.js|unknown') { throw "unexpected PM2 version: $text" }
   Set-Pm2 $site
 
   $text = Expect-Success 'plan' $plan
+  if ($text -match 'Node\.js') { throw "PM2 did not supply a version for the listener: $text" }
   $first = Get-Apply
+  [IO.File]::WriteAllText($stub, "@echo v20.19.0`r`n@exit /b 1`r`n")
+  Expect-Refusal 'node version probe failed' $plan
+  Remove-Item -LiteralPath $stub
+  if ((Get-State).id -ne $first[3]) { throw 'the failed Node check discarded a previous plan' }
   if ($text -notmatch ('-Step Apply -PlanId ' + $first[3])) { throw 'plan does not show the next command' }
   if ((Get-Calls)[-1] -ne ('plan', $site, $config, $port, 'False' -join '|')) { throw "unexpected installer call: $((Get-Calls)[-1])" }
   Expect-Refusal 'apply without the id' @('-Step', 'Apply')
@@ -143,9 +171,13 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   Expect-Refusal 'a plan with an id' ($plan + @('-PlanId', $first[3]))
   Expect-Refusal 'apply after that command' $first
 
-  [void](Expect-Success 'plan with the YiDa switches on' $plan)
+  Set-Pm2 $site -NodeVersion '24.14.0'
+  $text = (Expect-Success 'plan with the YiDa switches on and a Node 24 backend' $plan) -replace '\s', ''
+  if ($text -notmatch '24\.14\.0' -or $text -notmatch 'Node\.js20' -or $text -match '22\.9\.0') { throw "expected a warning for the listener: $text" }
   $first = Get-Apply
-  [void](Expect-Success 'plan again with the YiDa switches off' ($plan + '-NoYidaPush'))
+  Set-Pm2 $site -NodeVersion 'v20.19.0'
+  $text = (Expect-Success 'plan again with the YiDa switches off and a Node 20 backend' ($plan + '-NoYidaPush')) -replace '\s', ''
+  if ($text -notmatch 'v20\.19\.0' -or $text -match 'Node\.js20|22\.9\.0') { throw "expected the listener version without a warning: $text" }
   Expect-Refusal 'apply of the plan that was replaced' $first
   [void](Expect-Success 'apply with the YiDa switches off' (Get-Apply))
   if ((Get-Calls)[-1] -ne ('apply', $site, $config, $port, 'True' -join '|')) { throw "the YiDa choice was lost: $((Get-Calls)[-1])" }

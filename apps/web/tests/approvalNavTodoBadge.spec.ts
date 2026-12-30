@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { TOKEN_KEYS } from '../src/composables/authPrincipal'
+import { notifyTasksChanged } from '../src/tasks/tasksBadgeBus'
 
 // P1b slice 1 — the app-level 待办 badge on the top-nav 审批中心 entry.
 // B-2 (todo-center-design-lock v2.14 §4/判据 B) — the badge now reads the todo-center's own
@@ -1053,6 +1054,284 @@ describe('app-level approval todo badge', () => {
     // new read — so the badge's "nothing rendered" state is provably the vote against 42, not a
     // coincidence of an unrelated empty read.
     expect(getTodoCountSpy).toHaveBeenCalledTimes(1)
+  })
+
+  function sessionJwt(actor: string, tenantId: string): string {
+    const payload = btoa(JSON.stringify({ sub: actor, userId: actor, tenantId, exp: 4_000_000_000 }))
+    return `e30.${payload}.sig`
+  }
+
+  function stubHealthyTotals(): void {
+    getTodoCountSpy.mockImplementation(async ({ sources }) => ({
+      count: 8,
+      sources: Object.fromEntries(sources.map((source: string) => [source, 'ok'])),
+    }))
+  }
+
+  async function openWorkMenu(root: HTMLElement, mobile: boolean): Promise<void> {
+    if (mobile) {
+      root.querySelector<HTMLButtonElement>('.nav-burger')!.click()
+      await flushUi()
+    }
+    await toggleMenu(root)
+  }
+
+  function reminderFooter(root: HTMLElement): HTMLElement {
+    return root.querySelector('[data-testid="nav-work-center-reminder"]') as HTMLElement
+  }
+
+  it.each([
+    { failure: 'count', mobile: false, isZh: true, text: '提醒暂不可用' },
+    { failure: 'count', mobile: true, isZh: true, text: '提醒暂不可用' },
+    { failure: 'settings', mobile: false, isZh: false, text: 'Reminder unavailable' },
+    { failure: 'settings', mobile: true, isZh: false, text: 'Reminder unavailable' },
+  ])('shows the reminder failure instead of an empty row ($failure, mobile: $mobile, zh: $isZh)', async ({ failure, mobile, isZh, text }) => {
+    platformSession(true)
+    mocks.isZh = isZh
+    stubHealthyTotals()
+    if (failure === 'count') {
+      fetchPendingCountSpy.mockResolvedValue({ kind: 'error', status: 500 })
+      getTaskSettingsSpy.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    } else {
+      fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 3 })
+      getTaskSettingsSpy.mockResolvedValue({ kind: 'error', status: 503 })
+    }
+    if (mobile) {
+      vi.stubGlobal('matchMedia', (query: string) =>
+        Object.assign(new EventTarget(), { matches: query === '(max-width: 768px)' }))
+    }
+    try {
+      const root = await mountApp()
+      await openWorkMenu(root, mobile)
+      const footer = reminderFooter(root)
+      expect(footer.style.display).toBe('')
+      expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')?.textContent).toBe(text)
+      expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
+      if (failure === 'count') expect(footer.textContent).not.toMatch(/\d/)
+      expect((footer.querySelector('[data-testid="tasks-todo-badge"]') as HTMLElement).style.display).toBe('none')
+    } finally {
+      if (mobile) vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows a settings failure on a phone even when the count is zero', async () => {
+    platformSession(true)
+    stubHealthyTotals()
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 0 })
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'error', status: 500 })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      Object.assign(new EventTarget(), { matches: query === '(max-width: 768px)' }))
+    try {
+      const root = await mountApp()
+      await openWorkMenu(root, true)
+      const footer = reminderFooter(root)
+      expect(footer.style.display).toBe('')
+      expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')?.textContent).toBe('提醒暂不可用')
+      expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps a turned-off reminder hidden', async () => {
+    platformSession(true)
+    stubHealthyTotals()
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 0, badgeScope: 'off' })
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'error', status: 500 })
+    const root = await mountApp()
+    await toggleMenu(root)
+    const footer = reminderFooter(root)
+    expect(footer.style.display).toBe('none')
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')).toBeNull()
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
+  })
+
+  it('does not show a reminder failure before the first open read settles', async () => {
+    platformSession(true)
+    stubHealthyTotals()
+    let opened = false
+    let resolveCount!: (value: unknown) => void
+    let resolveSettings!: (value: unknown) => void
+    fetchPendingCountSpy.mockImplementation(() => opened
+      ? new Promise((resolve) => { resolveCount = resolve })
+      : Promise.resolve({ kind: 'ok', count: 4 }))
+    getTaskSettingsSpy.mockImplementation(() => new Promise((resolve) => { resolveSettings = resolve }))
+    const root = await mountApp()
+    opened = true
+    await toggleMenu(root)
+    const footer = reminderFooter(root)
+    expect(footer.textContent ?? '').not.toContain('提醒暂不可用')
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')).toBeNull()
+    resolveCount({ kind: 'error', status: 500 })
+    resolveSettings({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    await flushUi()
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')?.textContent).toBe('提醒暂不可用')
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
+    expect(footer.textContent).not.toContain('4')
+    expect(footer.querySelector('[data-testid="tasks-todo-badge"]')?.getAttribute('data-count')).toBe('')
+  })
+
+  it('drops the previous reminder number when a later refresh fails, then shows the new range', async () => {
+    vi.useFakeTimers()
+    platformSession(true)
+    stubHealthyTotals()
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 4 })
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(reminderFooter(root).textContent).toContain('仅逾期')
+    expect(reminderFooter(root).textContent).toContain('4')
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'error', status: 500 })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushUi()
+    const failed = reminderFooter(root)
+    expect(failed.style.display).toBe('')
+    expect(failed.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')?.textContent).toBe('提醒暂不可用')
+    expect(failed.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
+    expect(failed.textContent).not.toContain('4')
+    expect(failed.querySelector('[data-testid="tasks-todo-badge"]')?.getAttribute('data-count')).toBe('')
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 1 })
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue_or_today' } })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushUi()
+    const restored = reminderFooter(root)
+    expect(restored.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')).toBeNull()
+    expect(restored.textContent).toContain('今天到期')
+    expect(restored.textContent).toContain('1')
+    expect(restored.querySelector('[data-testid="nav-work-center-reminder-link"]')?.getAttribute('href')).toBe('/todo?due=due_now')
+  })
+
+  it('replaces the reminder label when a later settings read fails and keeps the new count', async () => {
+    vi.useFakeTimers()
+    platformSession(true)
+    stubHealthyTotals()
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 4 })
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    const root = await mountApp()
+    await toggleMenu(root)
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 6 })
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'error', status: 500 })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushUi()
+    const footer = reminderFooter(root)
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')?.textContent).toBe('提醒暂不可用')
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
+    expect(footer.textContent).not.toContain('仅逾期')
+    expect(footer.querySelector('[data-testid="tasks-todo-badge"]')?.getAttribute('data-count')).toBe('6')
+    expect(footer.textContent).not.toContain('4')
+  })
+
+  it('drops a late reminder after an account switch and shows the new read', async () => {
+    vi.useFakeTimers()
+    platformSession(true)
+    stubHealthyTotals()
+    let phase: 'first' | 'hold' | 'next' = 'first'
+    let releaseCount!: (value: unknown) => void
+    let releaseSettings!: (value: unknown) => void
+    fetchPendingCountSpy.mockImplementation(() => {
+      if (phase === 'hold') return new Promise((resolve) => { releaseCount = resolve })
+      if (phase === 'next') return Promise.resolve({ kind: 'error', status: 500 })
+      return Promise.resolve({ kind: 'ok', count: 4 })
+    })
+    getTaskSettingsSpy.mockImplementation(() => {
+      if (phase === 'hold') return new Promise((resolve) => { releaseSettings = resolve })
+      if (phase === 'next') return Promise.resolve({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+      return Promise.resolve({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(reminderFooter(root).textContent).toContain('4')
+    phase = 'hold'
+    await vi.advanceTimersByTimeAsync(60_000)
+    phase = 'next'
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer-b')
+    window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0], newValue: 'viewer-b' }))
+    await flushUi()
+    releaseCount({ kind: 'ok', count: 99 })
+    releaseSettings({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    await flushUi()
+    await toggleMenu(root)
+    const footer = reminderFooter(root)
+    expect(footer.textContent).not.toContain('99')
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-unavailable"]')?.textContent).toBe('提醒暂不可用')
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
+  })
+
+  it('drops a late reminder after an organization switch and shows the new range', async () => {
+    vi.useFakeTimers()
+    platformSession(true)
+    localStorage.setItem(TOKEN_KEYS[0], sessionJwt('actor-a', 'org-1'))
+    localStorage.setItem('jwt', sessionJwt('actor-a', 'org-1'))
+    stubHealthyTotals()
+    let phase: 'first' | 'hold' | 'next' = 'first'
+    let releaseCount!: (value: unknown) => void
+    let releaseSettings!: (value: unknown) => void
+    fetchPendingCountSpy.mockImplementation(() => {
+      if (phase === 'hold') return new Promise((resolve) => { releaseCount = resolve })
+      if (phase === 'next') return Promise.resolve({ kind: 'ok', count: 2 })
+      return Promise.resolve({ kind: 'ok', count: 4 })
+    })
+    getTaskSettingsSpy.mockImplementation(() => {
+      if (phase === 'hold') return new Promise((resolve) => { releaseSettings = resolve })
+      if (phase === 'next') return Promise.resolve({ kind: 'ok', settings: { badgeScope: 'overdue_or_today' } })
+      return Promise.resolve({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(reminderFooter(root).textContent).toContain('仅逾期')
+    phase = 'hold'
+    await vi.advanceTimersByTimeAsync(60_000)
+    phase = 'next'
+    const next = sessionJwt('actor-a', 'org-2')
+    localStorage.setItem(TOKEN_KEYS[0], next)
+    localStorage.setItem('jwt', next)
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    notifyAuthPrincipalChange()
+    await flushUi()
+    releaseCount({ kind: 'ok', count: 99 })
+    releaseSettings({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    await flushUi()
+    await toggleMenu(root)
+    const footer = reminderFooter(root)
+    expect(footer.textContent).not.toContain('99')
+    expect(footer.textContent).not.toContain('仅逾期')
+    expect(footer.textContent).toContain('今天到期')
+    expect(footer.textContent).toContain('2')
+    expect(footer.querySelector('[data-testid="nav-work-center-reminder-link"]')?.getAttribute('href')).toBe('/todo?due=due_now')
+  })
+
+  it('drops a late reminder after leaving and keeps no timer or listener', async () => {
+    vi.useFakeTimers()
+    platformSession(true)
+    stubHealthyTotals()
+    let releaseCount!: (value: unknown) => void
+    let releaseSettings!: (value: unknown) => void
+    let opened = false
+    fetchPendingCountSpy.mockImplementation(() => opened
+      ? new Promise((resolve) => { releaseCount = resolve })
+      : Promise.resolve({ kind: 'ok', count: 4 }))
+    getTaskSettingsSpy.mockImplementation(() => new Promise((resolve) => { releaseSettings = resolve }))
+    const root = await mountApp()
+    opened = true
+    await toggleMenu(root)
+    const pendingCalls = fetchPendingCountSpy.mock.calls.length
+    const todoCalls = getTodoCountSpy.mock.calls.length
+    expect(typeof releaseCount).toBe('function')
+    app?.unmount()
+    app = null
+    container?.remove()
+    container = null
+    releaseCount({ kind: 'ok', count: 99 })
+    releaseSettings({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    window.dispatchEvent(new Event('focus'))
+    notifyTasksChanged()
+    await flushUi()
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(fetchPendingCountSpy).toHaveBeenCalledTimes(pendingCalls)
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(todoCalls)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(root.textContent).not.toContain('99')
+    expect(root.querySelector('[data-testid="nav-work-center-reminder-link"]')).toBeNull()
   })
 })
 

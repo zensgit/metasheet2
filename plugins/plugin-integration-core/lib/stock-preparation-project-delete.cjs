@@ -4,7 +4,8 @@ const { createHash, randomBytes, randomUUID, timingSafeEqual } = require('node:c
 const { performance } = require('node:perf_hooks')
 const { createDb } = require('./db.cjs')
 const { deriveStockPreparationBaseId } = require('./stock-preparation-own-base.cjs')
-const { PROJECT_OVERVIEW_LOCK_PREFIX } = require('./stock-preparation-project-target-store.cjs')
+const { PROJECT_OVERVIEW_LOCK_PREFIX, PROJECT_TARGET_TABLE } = require('./stock-preparation-project-target-store.cjs')
+const { PROJECT_WRITE_LOCK_TABLE, sheetWriteScopeKey } = require('./stock-preparation-project-write-lock.cjs')
 const { lockProjectActivity, projectBusy } = require('./stock-preparation-project-delete-activity.cjs')
 const { planSheets, deleteSheets, existsProjectRoot, discoverProjectDeleteSheetScope } = require('./stock-preparation-project-delete-sheets.cjs')
 const { planBusiness, deleteBusiness, businessDeleteFenceKeys } = require('./stock-preparation-project-delete-business.cjs')
@@ -71,6 +72,12 @@ async function lockData(tx, scope) {
   await tx.query('SELECT id FROM meta_bases WHERE id = $1 FOR SHARE NOWAIT', [deriveStockPreparationBaseId(scope.tenantId)])
   const sheets = await discoverProjectDeleteSheetScope(tx, scope)
   await tx.query(fence, [[...sheets.map(id => 'sheet:' + id), ...businessDeleteFenceKeys(scope, sheets), ...runtimeFenceKeys(scope, sheets)]])
+  // A writer can still hold a row lock after its lease expires. Pin the rows we may bump
+  // or delete before taking sheet and record locks, in the same order as archive.
+  await tx.query(`SELECT scope_key FROM ${PROJECT_WRITE_LOCK_TABLE}
+    WHERE scope_key = ANY($1::text[]) ORDER BY scope_key FOR UPDATE NOWAIT`, [sheets.map(sheetWriteScopeKey)])
+  await tx.query(`SELECT id FROM ${PROJECT_TARGET_TABLE}
+    WHERE tenant_id = $1 AND project_no = $2 FOR UPDATE NOWAIT`, [scope.tenantId, scope.projectNo])
   // The following inventory gets a fresh READ COMMITTED snapshot after the writer keys have
   // been acquired. Prior commits are included; in-flight writers refused the try-lock.
 }

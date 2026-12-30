@@ -6,6 +6,8 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { createBridgeAgentReadonlyAdapter } = require('../lib/adapters/bridge-agent-readonly-adapter.cjs')
+const { createDataSourceSqlReadonlySourceAdapter } = require('../lib/adapters/data-source-sql-readonly-source-adapter.cjs')
 const { buildStockPreparationFillViewDescriptor } = require('../lib/stock-preparation-target-provisioning.cjs')
 const { withoutReadPhaseClock } = require('./support/dry-run-read-phase-clock.cjs')
 
@@ -13,10 +15,12 @@ const {
   PLM_STOCK_PREPARATION_ACTION_ID,
   StockPreparationTableActionError,
   applyStockPreparationAction: rawApplyStockPreparationAction,
+  stockPreparationSourceContentDigest,
   assertStockPrepApplySandboxAllowed,
   resolveStockPrepApplySandboxPolicy,
   createStockPreparationTableActionRegistry,
   dryRunStockPreparationAction: rawDryRunStockPreparationAction,
+  largeBomBackgroundExpansionCaps,
   normalizeStockPreparationActionConfig,
   createTargetScopedRecordsApi,
   __internals: tableActionInternals,
@@ -28,6 +32,7 @@ const {
 const projectWriteLockHarness = require(path.join(__dirname, 'support', 'stock-preparation-project-write-lock-kit.cjs')).createLibWriteLockHarness()
 const applyStockPreparationAction = projectWriteLockHarness.wrapApply(rawApplyStockPreparationAction)
 const dryRunStockPreparationAction = projectWriteLockHarness.wrapDryRun(rawDryRunStockPreparationAction)
+const largeBomJobs = require('../lib/stock-preparation-large-bom-jobs.cjs')
 
 // A hand-forged token must also carry a CURRENT plan-generation binding (bumped the way an applicable
 // preview would) to get past the binding check — so the forgery tests below still prove what they always
@@ -42,7 +47,10 @@ const {
 const {
   PLM_STOCK_PREPARATION_BOM_READ_PLAN,
   ROW_ERROR_LIMIT_CEILING,
+  expandPlmProjectBom,
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-bom-expansion.cjs'))
+const { planBomSnapshotSyncRun } = require('../lib/stock-preparation-sync-run-plan.cjs')
+const { projectReceivedSnapshot } = require('../lib/stock-preparation-snapshot-reads.cjs')
 const {
   DECISIONS,
   __internals: plannerInternals,
@@ -180,6 +188,7 @@ function createSourceAdapter(data = basePlmData()) {
           records,
           done: offset + records.length >= matches.length,
           nextCursor: offset + records.length < matches.length ? String(offset + records.length) : null,
+          metadata: { limit, hasMore: offset + records.length < matches.length },
         }
       },
     },
@@ -342,6 +351,105 @@ async function testDryRunUsesPhysicalTargetFieldMapForExistingRowFilter() {
     'canonical target bindings with physical ids filter existing rows by the physical project field',
   )
   assert.equal(JSON.stringify(dryRun.evidence).includes('P-001'), false, 'field-map dry-run evidence hides project value')
+}
+
+async function testBridgePageMustBeCompleteBeforePreviewAndApply() {
+  const kind = 'bridge:legacy-sql-readonly'
+  const data = childBomPlmData()
+  for (let i = 2; i <= 21; i++) {
+    const id = `C${i}`
+    data.DN_PDM_PartLibraryInfo.push({ OBJ_ID: id, IdentityNo: id, SysVer: 'V1' })
+    data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: id, Bom_ExAttr1: 1 })
+  }
+  const source = createSourceAdapter(data).adapter
+  const detailOffsets = []
+  const sql = createDataSourceSqlReadonlySourceAdapter({
+    system: { kind: 'data-source:sql-readonly', config: { dataSourceId: 'synthetic' } },
+    context: { api: { dataSources: {
+      test: assert.fail, getSchema: assert.fail, getTableInfo: assert.fail,
+      async select(_id, object, { where, limit, offset }) {
+        if (object === 'DN_PDM_BomDetailsInfo') detailOffsets.push(offset)
+        const page = await source.read({ object, filters: where, limit, cursor: offset })
+        return { data: page.records }
+      },
+    } } },
+  })
+  function bridge(legacy) {
+    return createBridgeAgentReadonlyAdapter({
+      system: { id: 'bridge_source', kind },
+      fetchImpl: async (url, { body }) => {
+        const { filters, limit } = JSON.parse(body)
+        const { records, done } = await source.read({ object: new URL(url).pathname.split('/').pop(), filters, limit })
+        const page = { records, limit, nextCursor: null, filtersApplied: true,
+          ...(legacy ? { done: true } : { done, hasMore: !done }) }
+        return { ok: true, text: async () => JSON.stringify(page) }
+      },
+    })
+  }
+  function fixture(sourceAdapter, readConcurrency = 4) {
+    const target = createRecordsApi()
+    const action = baseAction({ readConcurrency })
+    if (sourceAdapter === sql) action.pageLimit = 21
+    else action.source.kind = kind
+    const input = {
+      action, parameters: { projectNo: 'P-001' }, sourceAdapter,
+      recordsApi: target.recordsApi, tokenStore: createMemoryStorage(), includeMissingComponents: true,
+    }
+    return {
+      target,
+      preview: () => dryRunStockPreparationAction(input),
+      apply: (dryRunToken) => applyStockPreparationAction({ ...input, dryRunToken, sandboxPolicy: SANDBOX_POLICY, permission: 'write' }),
+      tokens: input.tokenStore.map,
+    }
+  }
+  const complete = fixture(sql)
+  const preview = await complete.preview()
+  assert.equal(preview.status, 'ready')
+  assert.equal((await complete.apply(preview.dryRunToken)).status, 'succeeded')
+  assert.equal(complete.target.rows.length, 22)
+  assert.deepEqual(detailOffsets, [0, 21, 0, 21], 'SQL reads past an exact full page on both preview and apply')
+
+  async function refused(legacy, width) {
+    const pull = fixture(bridge(legacy), width)
+    const result = await pull.preview()
+    if (result.dryRunToken) await pull.apply(result.dryRunToken)
+    assert.equal(pull.target.rows.length, 0, 'a capped answer must never reach the sheet')
+    assert.equal(result.status, 'failed')
+    assert.equal(result.largeBom, false)
+    assert.equal(result.canApply, false)
+    assert.equal(result.dryRunToken, null)
+    assert.equal(result.counts.add, 0)
+    assert.equal(pull.target.calls.length, 0, 'no planning against a truncated expansion')
+    assert.equal(pull.tokens.size, 0)
+    assert.deepEqual(result.evidence.expansion.errorTypes, ['read_page_incomplete'])
+    assert.equal(/P-001|PART-A|BOM-A/.test(JSON.stringify(result)), false)
+  }
+  for (const width of [1, 4]) {
+    await refused(true, width)
+    await refused(false, width)
+  }
+
+  const extra = data.DN_PDM_BomDetailsInfo.pop()
+  await refused(true, 4) // Even an exact 20 is ambiguous on the old agent.
+  const exact = fixture(bridge(false))
+  const ready = await exact.preview()
+  assert.equal(ready.status, 'ready')
+  assert.equal((await exact.apply(ready.dryRunToken)).status, 'succeeded')
+  assert.equal(exact.target.rows.length, 21)
+
+  // The source can grow between the preview and the in-lease recomputation.
+  const changed = fixture(bridge(false))
+  const token = (await changed.preview()).dryRunToken
+  data.DN_PDM_BomDetailsInfo.push(extra)
+  await assert.rejects(() => changed.apply(token), { status: 409, code: 'STOCK_PREP_READ_PAGE_INCOMPLETE', details: { partial: false } })
+  assert.equal(changed.target.rows.length, 0)
+  assert.equal(changed.tokens.size, 0)
+
+  data.DN_PDM_OrderDetailInfo.unshift({ order_id: 'ORDER-1', part_id: 'UNRESOLVED', quantity: '1' })
+  const mixed = await fixture(bridge(false)).preview()
+  assert.deepEqual(mixed.evidence.expansion.errorTypes, ['missing_component', 'read_page_incomplete'])
+  assert.equal(mixed.missingComponents, undefined, 'never offer a partial list of missing parts')
+  assert.equal(JSON.stringify(mixed).includes('UNRESOLVED'), false)
 }
 
 async function testBridgeSourceKindRequiresExplicitMatchingReadPlanAndCanDryRun() {
@@ -1350,14 +1458,14 @@ async function testTargetScopedApiForwardsTheHostFilterValueListDeclaration() {
   assert.equal('supportsFilterValueLists' in denying, false, 'an explicit false is not forwarded as true')
 }
 
-function createReparentedPullFixture(configureUpperBom) {
+function quantityData(root, child) {
   const data = childBomPlmData()
-  data.DN_PDM_PartLibraryInfo.push(
-    { OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Nut', Material: 'Iron', SysVer: 'V1' },
-    { OBJ_ID: 'PART-D', IdentityNo: 'D-001', IdentityName: 'Washer', Material: 'Iron', SysVer: 'V1' },
-    { OBJ_ID: 'PART-UP', IdentityNo: 'UP-001', IdentityName: 'Upper assembly', Material: 'Steel', SysVer: 'V1' },
-  )
-  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: 'PART-C', Bom_ExAttr1: '1' })
+  data.DN_PDM_OrderDetailInfo[0].quantity = root
+  data.DN_PDM_BomDetailsInfo[0].Bom_ExAttr1 = child
+  return data
+}
+
+function createPullFixture(data) {
   const records = createRecordsApi()
   const options = {
     action: baseAction(),
@@ -1368,6 +1476,8 @@ function createReparentedPullFixture(configureUpperBom) {
   }
   return {
     records,
+    options,
+    source: data,
     preview: () => dryRunStockPreparationAction(options),
     apply: (dryRun, extra = {}) => applyStockPreparationAction({
       ...options,
@@ -1376,6 +1486,188 @@ function createReparentedPullFixture(configureUpperBom) {
       dryRunToken: dryRun.dryRunToken,
       ...extra,
     }),
+  }
+}
+
+async function testDecimalQuantitiesOnPull() {
+  // An already exact product keeps the pre-fix preview revision and source digest.
+  const exact = createPullFixture(quantityData('2.50000', '0.40'))
+  const preview = await exact.preview()
+  assert.equal(preview.revision, 'c8d1691f7352bed3bc0c05b402f1529dedf72e97397d7cfc7920ea7b281f3f68')
+  const applied = await exact.apply(preview)
+  assert.equal(stockPreparationSourceContentDigest(applied.sourceContentRevision), '00d3f796688d3c4a9f14fcc579f1ca26')
+
+  const outcomes = []
+  for (const data of [quantityData('100', '0.29'), quantityData('100000001', '100000001')]) {
+    const pull = createPullFixture(data)
+    const dry = await pull.preview()
+    const result = await pull.apply(dry, { acceptManualConfirmHold: true })
+    const expansionResult = await expandPlmProjectBom({ projectNo: 'P-001', sourceAdapter: createSourceAdapter(data).adapter })
+    const { snapshotLines } = planBomSnapshotSyncRun({
+      permission: 'admin', projectId: 'P', snapshotBatchId: 'B', snapshotVersion: 1,
+      syncRunId: 'R', sourceSystem: 'S', expansionResult,
+    })
+    const lines = new Map(snapshotLines.map(line => [line.snapshotLineId, line]))
+    const received = projectReceivedSnapshot({ lines }).rows.map(row => row.receivedQuantity)
+    const written = pull.records.rows.map(row => row.data.totalQuantity)
+    outcomes.push([dry.status, result.status, result.apply.counts.held, written, received])
+    if (dry.counts.manual_confirm) assert.ok(dry.evidence.plan.conflictTypes.includes('invalid_quantity'))
+  }
+  assert.deepEqual(outcomes, [
+    ['ready', 'succeeded', 0, [100, 29], [100, 29]],
+    ['manual_confirm_required', 'partial', 1, [100000001], [100000001]],
+  ])
+}
+
+function threeLevelBom(root, child, leaf) {
+  const data = quantityData(root, child)
+  data.DN_PDM_PartLibraryInfo.push({ OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Pin', SysVer: 'V1' })
+  data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-B', bom_id: 'BOM-B', SysVer: 'V1', bom_able: true })
+  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-B', part_id: 'PART-C', Bom_ExAttr1: leaf })
+  return data
+}
+
+async function testWholePathQuantitiesOnPull() {
+  const { projectSnapshotChanges } = require('../lib/stock-preparation-snapshot-reads.cjs')
+  const { exportStockPreparationPrepLines } = require('../lib/stock-preparation-prep-line-export.cjs')
+  const data = threeLevelBom('1.00000001', '1.00000001', '7000000000000000')
+  const pull = createPullFixture(data)
+  assert.equal((await pull.apply(await pull.preview())).status, 'succeeded')
+  async function snapshot(snapshotVersion) {
+    const expansionResult = await expandPlmProjectBom({
+      projectNo: 'P-001', sourceAdapter: pull.options.sourceAdapter, readConcurrency: 4,
+    })
+    const batch = { projectId: 'P', projectNo: 'P-001', snapshotBatchId: 'B' + snapshotVersion, snapshotVersion }
+    const { snapshotLines } = planBomSnapshotSyncRun({
+      ...batch, permission: 'admin', syncRunId: 'R' + snapshotVersion, sourceSystem: 'S', expansionResult,
+    })
+    return { ...batch, lines: new Map(snapshotLines.map(line => [line.snapshotLineId, line])) }
+  }
+  const batch = await snapshot(1)
+  assert.deepEqual(projectSnapshotChanges(await snapshot(2), batch).details.rows, [])
+  assert.equal((await pull.preview()).counts.skip, 3)
+  // A version change makes both totals visible without changing the quantities.
+  data.DN_PDM_PartLibraryInfo[2].SysVer = 'V2'
+  const [comparison] = projectSnapshotChanges(await snapshot(2), batch).details.rows
+  assert.deepEqual(comparison.changes, ['versionChanged'])
+  const sheet = pull.records.rows.find(row => row.data.componentCode === 'C-001')
+  const printed = await exportStockPreparationPrepLines({
+    recordsApi: pull.options.recordsApi, target: pull.options.action.target, projectNo: 'P-001', permission: 'admin',
+  })
+  const received = projectReceivedSnapshot(batch).rows.find(row => row.componentCode === 'C-001')
+  const exported = printed.rows.at(-1)[printed.headers.indexOf('总数量')]
+  // The stored parent rounds to 1.00000002. Multiplying that rounded value loses one whole unit.
+  const expected = 7000000140000001
+  assert.equal(sheet.data.totalQuantity, expected)
+  assert.equal(received.receivedQuantity, expected)
+  assert.deepEqual([comparison.beforeQuantity, comparison.afterQuantity], [expected, expected])
+  assert.equal(exported, expected)
+}
+
+async function testReparentedWholePathRounding() {
+  // The old pull could use binary multiplication or round the decimal product at each parent.
+  const binary = 1.00000001 * 1.00000001
+  for (const [parent, leaf] of [[binary, binary * 7], [1.00000002, 7.00000014]]) {
+    const data = threeLevelBom('1.00000001', '1.00000001', '7')
+    const pull = createPullFixture(data)
+    await pull.apply(await pull.preview())
+    const [, assembly, pin] = pull.records.rows
+    assembly.data.totalQuantity = parent
+    pin.data.totalQuantity = leaf
+    pin.data.leadTimeDays = 4
+
+    data.DN_PDM_PartLibraryInfo.push({ OBJ_ID: 'UP', IdentityNo: 'UP', IdentityName: 'Upper', SysVer: 'V1' })
+    data.DN_PDM_OrderDetailInfo[0].part_id = 'UP'
+    data.DN_PDM_BomHeadInfo.push({ part_id: 'UP', bom_id: 'BOM-UP', SysVer: 'V1', bom_able: true })
+    data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-UP', part_id: 'PART-A', Bom_ExAttr1: '1' })
+    const full = await pull.preview()
+    assert.equal(full.status, 'ready')
+    assert.equal((await pull.apply(full)).status, 'succeeded')
+    const successor = pull.records.rows.find(({ data }) => data.active && data.componentSourceId === 'PART-C')
+    assert.equal(successor.data.totalQuantity, 7.000000140000001)
+    assert.equal(successor.data.leadTimeDays, 4)
+  }
+
+  // A standalone order for exactly 1.00000002 is different. The new demand only
+  // looks the same at B because its total was rounded. C really changed.
+  const data = threeLevelBom('1.00000002', '1.00000001', '7')
+  const [order] = data.DN_PDM_OrderDetailInfo
+  order.part_id = 'PART-B'
+  const pull = createPullFixture(data)
+  await pull.apply(await pull.preview())
+  const [, pin] = pull.records.rows
+  assert.equal(pin.data.totalQuantity, 7.00000014)
+  pin.data.leadTimeDays = 4
+  Object.assign(order, { part_id: 'PART-A', quantity: '1.00000001' })
+  const changed = await pull.preview()
+  assert.equal(changed.status, 'manual_confirm_required')
+  assert.ok(changed.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+  await pull.apply(changed, { acceptManualConfirmHold: true })
+  assert.equal(pin.data.active, true)
+  assert.equal(pin.data.leadTimeDays, 4)
+}
+
+async function testRoundingWindow() {
+  const data = threeLevelBom('3', '0.1', '1')
+  const pull = createPullFixture(data)
+  await pull.apply(await pull.preview())
+  for (const row of pull.records.rows.slice(1)) row.data.totalQuantity = 3 * 0.1
+  pull.options.action.target.objectId = PROD_CANONICAL_OBJECT_ID
+  const preview = await pull.preview()
+  assert.equal(preview.counts.skip, 3)
+  const applied = await pull.apply(preview, { sandboxPolicy: undefined, productionPolicy: x6ProductionPolicy(1), now: X6_PROD_NOW })
+  assert.equal(applied.status, 'succeeded')
+  assert.equal(applied.apply.counts.updated, 0)
+  pull.records.rows[2].data.parentComponentName = 'old assembly name'
+  assert.equal((await pull.preview()).counts.update, 1)
+}
+
+async function testLegacyQuantityUpdatesOnce() {
+  const pull = createPullFixture(quantityData('100', '0.29'))
+  await pull.apply(await pull.preview())
+  const child = pull.records.rows[1].data
+  child.totalQuantity = 100 * 0.29
+  child.leadTimeDays = 4
+  const dry = await pull.preview()
+  assert.equal(dry.status, 'ready')
+  assert.equal(dry.counts.update, 1)
+  assert.equal((await pull.apply(dry)).apply.counts.updated, 1)
+  const corrected = pull.records.rows[1].data
+  assert.equal(corrected.totalQuantity, 29)
+  assert.equal(corrected.leadTimeDays, 4)
+  assert.equal(JSON.parse(corrected.lastPlmConflictSummary).type, 'plm_system_refresh')
+  assert.equal((await pull.preview()).counts.skip, 2)
+}
+
+async function testReparentedPullRecognizesOnlyReproducibleRounding() {
+  for (const stored of [100 * 0.29, 29.000000000000004]) {
+    const fixture = createReparentedPullFixture(undefined, quantityData('100', '0.29'))
+    const { bolts } = await fillChildAssembly(fixture)
+    bolts.data.totalQuantity = stored
+    fixture.pullFromUpperAssembly()
+    const dry = await fixture.preview()
+    if (stored !== 100 * 0.29) {
+      assert.equal(dry.status, 'manual_confirm_required')
+      assert.ok(dry.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+      continue
+    }
+    assert.equal(dry.status, 'ready')
+    await fixture.apply(dry)
+    const successor = fixture.records.rows.find(row => row.data.active && row.data.componentSourceId === 'PART-B')
+    assert.equal(successor.data.totalQuantity, 29)
+    assert.equal(successor.data.leadTimeDays, 4)
+  }
+}
+
+function createReparentedPullFixture(configureUpperBom, data = childBomPlmData()) {
+  data.DN_PDM_PartLibraryInfo.push(
+    { OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Nut', Material: 'Iron', SysVer: 'V1' },
+    { OBJ_ID: 'PART-D', IdentityNo: 'D-001', IdentityName: 'Washer', Material: 'Iron', SysVer: 'V1' },
+    { OBJ_ID: 'PART-UP', IdentityNo: 'UP-001', IdentityName: 'Upper assembly', Material: 'Steel', SysVer: 'V1' },
+  )
+  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: 'PART-C', Bom_ExAttr1: '1' })
+  return {
+    ...createPullFixture(data),
     pullFromUpperAssembly() {
       data.DN_PDM_OrderDetailInfo[0].part_id = 'PART-UP'
       data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-UP', bom_id: 'BOM-UP', SysVer: 'V1', bom_able: true })
@@ -1420,6 +1712,246 @@ function reparentedPullFillViewRows(fixture) {
   })
   const filters = Object.fromEntries(view.filterInfo.conditions.map(({ fieldId, value }) => [fieldId, value]))
   return fixture.records.recordsApi.queryRecords({ sheetId: 'sheet_stock', filters })
+}
+
+// Use the same source and target as a full pull. Only the interactive row limit changes.
+async function startBoundedPull(options) {
+  const { parameters, sourceAdapter, recordsApi } = options
+  const action = normalizeStockPreparationActionConfig({ ...options.action, maxRows: 1 })
+  assert.equal((await dryRunStockPreparationAction({ ...options, action })).status, 'large_bom_bounded')
+  const scope = {
+    storage: { ...createMemoryStorage(), durable: true },
+    tenantId: 'synthetic-tenant', workspaceId: 'synthetic-workspace', principal: 'synthetic-user',
+  }
+  const { jobId } = await projectWriteLockHarness.wrapLargeExpansionStart(largeBomJobs.createLargeBomBackgroundExpansionJob)({
+    ...scope, action, parameters,
+  })
+  const job = { ...scope, jobId, actionId: action.actionId }
+  const expanded = await largeBomJobs.runLargeBomBackgroundExpansionJob({
+    ...job, sourceAdapter, expansionOptions: { ...largeBomBackgroundExpansionCaps(action), readPlan: action.source.readPlan },
+  })
+  assert.equal(expanded.status, 'completed')
+  return {
+    async plan() {
+      const existingRows = await tableActionInternals.readExistingStockPreparationRows(recordsApi, action.target, parameters.projectNo)
+      return projectWriteLockHarness.wrapLargePlan(largeBomJobs.planLargeBomBackgroundExpansionJob)({ ...job, existingRows })
+    },
+    approve: (extra = {}) => projectWriteLockHarness.wrapLargeApprove(largeBomJobs.createLargeBomCheckpointApplyJob)({
+      ...job, permission: 'write', ...extra,
+    }),
+    chunk: (applyJobId) => projectWriteLockHarness.wrapLargeChunk(largeBomJobs.runLargeBomCheckpointApplyJobChunk)({
+      ...job, applyJobId, recordsApi, maxDecisionsPerChunk: 1,
+    }),
+  }
+}
+
+async function assertReparentRefused(pull, records) {
+  const before = clone(records.rows)
+  const calls = records.calls.length
+  await assert.rejects(pull.plan(), (error) => {
+    assert.equal(error.status, 409)
+    assert.equal(error.code, 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED')
+    assert.deepEqual(error.details, { partial: false })
+    assert.doesNotMatch(error.message, /P-001|PART-|synthetic-|2026-12-30/)
+    return true
+  })
+  await assert.rejects(pull.approve({ acceptManualConfirmHold: true }), { code: 'LARGE_BOM_PLAN_ARTIFACT_NOT_AUTHORITATIVE' })
+  assert.equal(records.calls.slice(calls).some(([name]) => name === 'createRecord' || name === 'patchRecord'), false)
+  assert.deepEqual(records.rows, before)
+}
+
+async function testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue() {
+  const data = childBomPlmData()
+  const order = data.DN_PDM_OrderDetailInfo[0]
+  Object.assign(order, { part_id: 'PART-B', quantity: '6' })
+  const records = createRecordsApi()
+  const options = {
+    action: baseAction(), parameters: { projectNo: 'P-001' }, tokenStore: createMemoryStorage(),
+    sourceAdapter: createSourceAdapter(data).adapter, recordsApi: records.recordsApi,
+  }
+  async function fullPull() {
+    const preview = await dryRunStockPreparationAction(options)
+    assert.equal(preview.status, 'ready')
+    await applyStockPreparationAction({ ...options, sandboxPolicy: SANDBOX_POLICY, permission: 'write', dryRunToken: preview.dryRunToken })
+  }
+  await fullPull()
+  const [old] = records.rows
+  assert.equal(old.data.totalQuantity, 6)
+  const changes = { leadTimeDays: 7, demandDate: '2026-12-30' }
+  await records.recordsApi.patchRecord({ sheetId: old.sheetId, recordId: old.id, changes })
+  Object.assign(order, { part_id: 'PART-A', quantity: '2' })
+  await assertReparentRefused(await startBoundedPull(options), records)
+  assert.equal(old.data.active, true)
+
+  await fullPull()
+  const visible = await reparentedPullFillViewRows({ records })
+  const successor = visible.find(({ data }) => data.componentSourceId === 'PART-B')
+  assert.equal(old.data.active, false)
+  assert.equal(successor.data.totalQuantity, 6)
+  assert.equal(successor.data.leadTimeDays, changes.leadTimeDays)
+  assert.equal(successor.data.demandDate, changes.demandDate)
+}
+
+async function testPreparedFolderRootBecomesAChild() {
+  const data = threeLevelBom('1', '1', '2')
+  data.DN_PDM_OrderHeadInfo = []
+  data.DN_PDM_OrderDetailInfo = []
+  for (const head of data.DN_PDM_BomHeadInfo) head.path_id = 'PATH-1'
+  const parent = data.DN_PDM_BomHeadInfo.shift()
+  const pull = createPullFixture(data)
+  pull.options.action.source.readPlan = {
+    ...PLM_STOCK_PREPARATION_BOM_READ_PLAN,
+    maxReadCount: 200,
+    projectSubtree: { pathInfo: { parentIdField: 'Parent_OBJ_ID' }, bomHead: { pathIdField: 'path_id' } },
+  }
+  const first = await pull.preview()
+  assert.equal(first.status, 'ready')
+  assert.equal((await pull.apply(first)).apply.counts.created, 2)
+  const [old] = pull.records.rows
+  assert.deepEqual(JSON.parse(old.data.path), ['PART-B'])
+  const changes = { leadTimeDays: 4, demandDate: '2028-02-29' }
+  await pull.records.recordsApi.patchRecord({ sheetId: old.sheetId, recordId: old.id, changes })
+
+  // B is still listed first in the folder, now also reachable under A with unchanged demand.
+  data.DN_PDM_BomHeadInfo.push(parent)
+  await assertReparentRefused(await startBoundedPull(pull.options), pull.records)
+  assert.equal(old.data.active, true)
+
+  const full = await pull.preview()
+  assert.equal(full.status, 'ready')
+  assert.equal((await pull.apply(full)).status, 'succeeded')
+  assert.equal(old.data.active, false)
+  const active = pull.records.rows.filter(({ data }) => data.active && data.componentSourceId === 'PART-B')
+  assert.equal(active.length, 1)
+  const [successor] = active
+  assert.deepEqual(JSON.parse(successor.data.path), ['PART-A', 'PART-B'])
+  assert.equal(successor.data.leadTimeDays, changes.leadTimeDays)
+  assert.equal(successor.data.demandDate, changes.demandDate)
+}
+
+async function testPreparedDuplicateFolderBranch() {
+  // Two explicit orders reproduce the five positions written by a child-first folder pull.
+  const data = threeLevelBom('1', '3', '4')
+  data.DN_PDM_OrderDetailInfo.unshift({ order_id: 'ORDER-1', part_id: 'PART-B', quantity: '1' })
+  for (const head of data.DN_PDM_BomHeadInfo) head.path_id = 'PATH-1'
+  data.DN_PDM_BomHeadInfo.reverse()
+  const { options, records, preview, apply } = createPullFixture(data)
+  options.action.source.readPlan = {
+    ...PLM_STOCK_PREPARATION_BOM_READ_PLAN,
+    maxReadCount: 200,
+    projectSubtree: { pathInfo: { parentIdField: 'Parent_OBJ_ID' }, bomHead: { pathIdField: 'path_id' } },
+  }
+  assert.equal((await apply(await preview())).apply.counts.created, 5)
+  const [duplicate, kept] = records.rows.filter(({ data }) => data.componentSourceId === 'PART-C')
+  assert.deepEqual(JSON.parse(duplicate.data.path), ['PART-B', 'PART-C'])
+  assert.deepEqual(JSON.parse(kept.data.path), ['PART-A', 'PART-B', 'PART-C'])
+  const setStatus = (row, stockPreparationStatus) => records.recordsApi.patchRecord({
+    sheetId: row.sheetId, recordId: row.id, changes: { stockPreparationStatus },
+  })
+
+  data.DN_PDM_OrderHeadInfo = []
+  const pull = await startBoundedPull(options)
+  const clean = await pull.plan()
+  assert.equal(clean.planEvidence.counts.inactive, 2)
+  await setStatus(duplicate, 'synthetic-ready')
+  const before = clone(records.rows)
+  const refusal = { code: 'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED', status: 409, details: { partial: false } }
+  const scan = (plan, approved) => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+    options.recordsApi, options.action.target, options.parameters.projectNo,
+    { limit: 2, prepCheck: largeBomJobs.largeBomPrepCheck(plan, approved) },
+  )
+  await assert.rejects(pull.approve(await scan(clean)), refusal)
+  await assert.rejects(pull.approve(), { code: 'LARGE_BOM_PLAN_ARTIFACT_NOT_AUTHORITATIVE' })
+  await assert.rejects(pull.plan(), refusal)
+  assert.deepEqual(records.rows, before)
+
+  await setStatus(kept, duplicate.data.stockPreparationStatus)
+  await assert.rejects(pull.plan(), refusal)
+  await setStatus(duplicate, null)
+  const retry = await startBoundedPull(options)
+  const repaired = await retry.plan()
+  const approved = await retry.approve(await scan(repaired))
+  const firstChunk = await scan(repaired, approved)
+  firstChunk.assertPlanFits(approved.plan)
+  let result = approved
+  for (let i = 0; i < approved.totalDecisions && result.status !== 'succeeded'; i++) result = await retry.chunk(approved.jobId)
+  assert.equal(result.status, 'succeeded')
+  assert.equal(result.counts.inactive, 2)
+  assert.equal(result.counts.created, 0)
+  assert.equal(duplicate.data.active, false)
+  assert.equal(kept.data.active, true)
+  assert.equal(kept.data.stockPreparationStatus, 'synthetic-ready')
+  assert.equal(records.rows.filter(({ data }) => data.active).length, 3)
+}
+
+function testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne() {
+  const { hasReparentedPrepFields } = require('../lib/stock-preparation-reparented-prep-fields.cjs')
+  const row = (path) => ({ projectNo: 'P-001', componentSourceId: path.at(-1), path: JSON.stringify(path), idempotencyKey: path.join('/') })
+  const old = { ...row(['PART-A', 'PART-B']), active: true, leadTimeDays: 7 }
+  const refused = (path) => hasReparentedPrepFields([old], [row(path)], new Set([old.idempotencyKey]))
+  assert.equal(refused(['PART-Z', 'PART-A', 'PART-B']), true)
+  // The same part under an unrelated parent is a removal and an addition, as in a full pull.
+  assert.equal(refused(['PART-Z', 'PART-Y', 'PART-B']), false)
+  assert.equal(refused(['PART-Z', 'PART-A', 'PART-C']), false)
+}
+
+async function testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch() {
+  for (const entry of [
+    null,
+    { leadTimeDays: 0 },
+    { demandDate: '2026-12-30' },
+    { materialType: 'metal' },
+    { blankType: 'bar' },
+    { stockPreparationStatus: 'ready' },
+  ]) {
+    const { records, options, preview, apply, pullFromUpperAssembly } = createReparentedPullFixture()
+    await apply(await preview())
+    const child = records.rows.find(({ data }) => data.componentSourceId === 'PART-B')
+    const patch = (changes) => records.recordsApi.patchRecord({ sheetId: child.sheetId, recordId: child.id, changes })
+    await patch({ materialType: '  ', blankType: null, stockPreparationStatus: '', demandDate: null, notes: 'unrelated' })
+    pullFromUpperAssembly()
+    const pull = await startBoundedPull(options)
+    const planned = await pull.plan()
+    assert.equal(planned.planEvidence.counts.add, 5) // Includes an unrelated new sibling.
+    if (entry) {
+      // Only the grandchild is filled. Refusing a re-plan must invalidate the earlier clean plan.
+      await patch(entry)
+      await assertReparentRefused(pull, records)
+      continue
+    }
+    const approved = await pull.approve()
+    let result = approved
+    for (let i = 0; i < approved.totalDecisions; i += 1) result = await pull.chunk(approved.jobId)
+    assert.equal(result.status, 'succeeded')
+    assert.equal(result.counts.created, 5)
+    assert.equal(result.counts.inactive, 3)
+    assert.equal(child.data.active, false)
+  }
+}
+
+async function testRenamedMovedPartWithLegacyRoundingKeepsItsEntries() {
+  const fixture = createReparentedPullFixture(undefined, quantityData('100', '0.29'))
+  await fixture.apply(await fixture.preview())
+  const bolts = fixture.records.rows.find(({ data }) => data.componentSourceId === 'PART-B')
+  bolts.data.totalQuantity = 100 * 0.29
+  fixture.pullFromUpperAssembly()
+  fixture.source.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B').IdentityName = 'Valve'
+
+  // The renamed child alone is filled after a clean background plan.
+  const pull = await startBoundedPull(fixture.options)
+  const planned = await pull.plan()
+  assert.equal(planned.planEvidence.counts.inactive, 3)
+  await fixture.records.recordsApi.patchRecord({
+    sheetId: bolts.sheetId, recordId: bolts.id, changes: { leadTimeDays: 4 },
+  })
+  await assertReparentRefused(pull, fixture.records)
+
+  const preview = await fixture.preview()
+  assert.equal(preview.counts.manual_confirm, 2, 'the renamed child and its assembly both wait for review')
+  assert.ok(preview.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+  await fixture.apply(preview, { acceptManualConfirmHold: true })
+  const visible = (await reparentedPullFillViewRows(fixture)).filter(({ data }) => data.componentSourceId === 'PART-B')
+  assert.deepEqual(visible.map(({ id, data }) => [id, data.componentName, data.leadTimeDays]), [[bolts.id, 'Bolt', 4]])
 }
 
 async function testReparentedPullPreservesPrepValuesInFillView() {
@@ -1571,6 +2103,9 @@ async function testReparentedPullHoldsChangedBom() {
 
 async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
   for (const [label, change] of [
+    ['child rename', (data) => {
+      data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B').IdentityName = 'Valve'
+    }],
     ['child quantity', (data) => {
       data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').Bom_ExAttr1 = '99'
     }],
@@ -1592,7 +2127,8 @@ async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
     assert.equal(dryRun.status, 'manual_confirm_required', label)
     assert.equal(dryRun.counts.manual_confirm, 2, label)
     assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'), label)
-    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    await assert.rejects(() => fixture.apply(dryRun), refusedWith('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'), label)
+    await fixture.apply(await fixture.preview(), { acceptManualConfirmHold: true })
 
     for (const original of [assembly, bolts]) {
       const positions = fixture.records.rows.filter((row) => row.data.componentSourceId === original.data.componentSourceId)
@@ -1600,6 +2136,8 @@ async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
     }
     assert.equal(assembly.data.stockPreparationStatus, 'synthetic-assembly-ready', label)
     assert.equal(bolts.data.stockPreparationStatus, 'synthetic-ready', label)
+    assert.equal(bolts.data.demandDate, '2028-02-29', label)
+    assert.equal(bolts.data.leadTimeDays, 4, label)
     const successor = fixture.records.rows.find((row) => row.id !== nuts.id && row.data.componentSourceId === 'PART-C')
     assert.equal(nuts.data.active, false, label)
     assert.equal(successor.data.blankType, 'synthetic-sheet', label)
@@ -1608,6 +2146,46 @@ async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
     const retry = await fixture.preview()
     assert.equal(retry.counts.manual_confirm, 2, label)
     assert.equal(retry.counts.add, 0, label)
+  }
+}
+
+async function testReparentedPullUsesSameNameRuleAsInPlaceRefresh() {
+  for (const [label, before, after, changed] of [
+    ['case only', 'Bolt', 'bolt', true],
+    ['whitespace in name', 'Bolt', 'Bolt\t', true],
+    ['space after name', 'Bolt', 'Bolt ', false],
+    ['specification only', 'Bolt M8', 'Bolt M10', false],
+    ['rename with same specification', 'Bolt M8', 'Valve M8', true],
+    ['empty historical name', '', 'Bolt', true],
+    ['missing historical name', undefined, 'Bolt', true],
+    ['omitted incoming name', 'Bolt', undefined, false],
+    ['explicit null', 'Bolt', null, true],
+    ['both names empty', '', '', false],
+    ['string template', '2002', 2002, false],
+  ]) {
+    const fixture = createReparentedPullFixture()
+    // Make the renamed part a grandchild so both levels of the subtree check must agree.
+    fixture.source.DN_PDM_BomHeadInfo.push({ part_id: 'PART-C', bom_id: 'BOM-C', SysVer: 'V1', bom_able: true })
+    fixture.source.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').bom_pid = 'BOM-C'
+    const part = fixture.source.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B')
+    part.IdentityName = before
+    const { bolts } = await fillChildAssembly(fixture)
+    part.IdentityName = after
+    const inPlace = await fixture.preview()
+    assert.equal(inPlace.evidence.plan.identityChanges?.changedFieldCounts.componentName ?? 0, changed ? 1 : 0, label)
+
+    fixture.pullFromUpperAssembly()
+    const moved = await fixture.preview()
+    assert.equal(moved.status, changed ? 'manual_confirm_required' : 'ready', label)
+    assert.equal(moved.counts.manual_confirm, changed ? 3 : 0, label)
+    assert.equal(moved.counts.inactive, changed ? 0 : 3, label)
+    if (!changed) {
+      await fixture.apply(moved)
+      const successor = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+      assert.equal(successor.data.stockPreparationStatus, 'synthetic-ready', label)
+      assert.equal(successor.data.demandDate, '2028-02-29', label)
+      assert.equal(successor.data.leadTimeDays, 4, label)
+    }
   }
 }
 
@@ -1806,8 +2384,21 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 }
 
 async function main() {
+  await testDecimalQuantitiesOnPull()
+  await testWholePathQuantitiesOnPull()
+  await testReparentedWholePathRounding()
+  await testRoundingWindow()
+  await testLegacyQuantityUpdatesOnce()
+  await testReparentedPullRecognizesOnlyReproducibleRounding()
+  await testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue()
+  await testPreparedFolderRootBecomesAChild()
+  await testPreparedDuplicateFolderBranch()
+  testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne()
+  await testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch()
+  await testRenamedMovedPartWithLegacyRoundingKeepsItsEntries()
   await testExistingInactiveRowsRequireSeparateRepair()
   await testReparentedPullHoldsAssemblyWhenChildContentChanges()
+  await testReparentedPullUsesSameNameRuleAsInPlaceRefresh()
   await testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved()
   await testReparentedPullKeepsRemovedPreparedChildWhenAssemblyVersionChanges()
   await testReparentedPullHoldsChangedBom()
@@ -1825,6 +2416,7 @@ async function main() {
   await testDryRunRequiresAllowlistedParametersAndStoresToken()
   await testDryRunUsesPhysicalTargetFieldMapForExistingRowFilter()
   await testBridgeSourceKindRequiresExplicitMatchingReadPlanAndCanDryRun()
+  await testBridgePageMustBeCompleteBeforePreviewAndApply()
   await testTargetFieldMapIncompleteFailsBeforeReads()
   await testApplyRequiresTokenRecomputesAndScopesTarget()
   await testSavedKeepMultipleRowsPolicyRequiresFreshReviewAndAppliesResolvedRows()
@@ -1849,6 +2441,7 @@ async function main() {
   testExtensionFieldIdsEnforceNamespaceShapeAndPackMembershipIsOneLayerOut()
   await testRootSelectionIsReachableFromTheActionConfig()
   await testCollapsedSiblingCountReachesDryRunEvidence()
+  await testSeparateSiblingSpecsSurvivePullAndRepair()
   await testRetiredParentPackColumnsDoNotReachTheInteractiveChain()
   // X4 — canonical order for the hashed arrays (222/r34 revision churn -> apply 409).
   await testDryRunRevisionIsBlindToExpandedRowOrder()
@@ -1878,6 +2471,7 @@ async function main() {
   await testForeignRowsThatAreAllInactiveDoNotBlockThePull()
   await testSameProjectAndEmptySheetStayAllowed()
   await testForeignScanMirrorsTheExistingRowsTruncationPolicy()
+  await testApplyLeavesRoomForAShortFinalPage()
   await testForeignActiveReadsLikeTheFillViewAndProjectNoIsRawEquality()
 
   console.log('stock-preparation-table-actions.test.cjs OK')
@@ -2473,6 +3067,66 @@ async function testCollapsedSiblingCountReachesDryRunEvidence() {
     plannedAt: '2026-09-11T09:00:00.000Z',
   })
   assert.equal('duplicateSiblingsCollapsed' in clean.evidence.expansion, false)
+}
+
+async function testSeparateSiblingSpecsSurvivePullAndRepair() {
+  const action = baseAction()
+  const plan = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  action.source.readPlan = { ...plan, part: { ...plan.part, specField: 'Specification' } }
+  const data = childBomPlmData()
+  const bolt = data.DN_PDM_PartLibraryInfo[1]
+  bolt.Specification = 'M8'
+  data.DN_PDM_PartLibraryInfo.push(
+    { ...bolt, OBJ_ID: 'PART-D', Specification: 'M10' },
+    { OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Nut', SysVer: 'V1' },
+  )
+  data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-B', bom_id: 'BOM-B', SysVer: 'V1', bom_able: true })
+  const details = data.DN_PDM_BomDetailsInfo
+  details.unshift({ ...details[0], part_id: 'PART-D' })
+  details.push({ bom_pid: 'BOM-B', part_id: 'PART-C', Bom_ExAttr1: '4' })
+
+  async function pull(existing) {
+    const records = createRecordsApi({ existing })
+    const input = {
+      action, parameters: { projectNo: 'P-001' }, sourceAdapter: createSourceAdapter(data).adapter,
+      recordsApi: records.recordsApi, tokenStore: createMemoryStorage(),
+    }
+    const preview = await dryRunStockPreparationAction(input)
+    assert.equal(preview.status, 'ready')
+    assert.equal(preview.counts.add, 4 - existing.length)
+    assert.equal(preview.counts.skip, existing.length)
+    assert.equal(preview.counts.manual_confirm, 0)
+    const result = await applyStockPreparationAction({
+      ...input, dryRunToken: preview.dryRunToken, sandboxPolicy: SANDBOX_POLICY, permission: 'write',
+    })
+    assert.equal(result.status, 'succeeded')
+    assert.equal(result.apply.counts.created, preview.counts.add)
+    assert.equal(result.apply.counts.held, 0)
+    const rows = records.rows.map((record) => record.data)
+    assert.equal(rows.length, 4)
+    assert.equal(new Set(rows.map((row) => row.idempotencyKey)).size, 4)
+    for (const [id, spec] of [[bolt.OBJ_ID, 'M8'], ['PART-D', 'M10']]) {
+      const row = rows.find((entry) => entry.componentSourceId === id)
+      assert.ok(row && row.componentSpec === spec && row.rawQuantity === 3 && row.totalQuantity === 6)
+    }
+    assert.ok(rows.some((row) => row.parentSourceId === bolt.OBJ_ID && row.rawQuantity === 4 && row.totalQuantity === 24))
+    return records
+  }
+
+  for (const previousSize of [2, 3]) {
+    const fresh = await pull([])
+    // The old walk kept only the first sibling and its descendants.
+    const previous = fresh.rows.filter(({ data: row }) => previousSize === 2
+      ? !row.parentSourceId || row.componentSpec === 'M10'
+      : row.componentSpec !== 'M10')
+    assert.equal(previous.length, previousSize)
+    const repaired = await pull(previous)
+    const again = await x4DryRun({ action, plmData: data, recordsApi: repaired.recordsApi })
+    assert.equal(again.counts.skip, 4)
+    assert.equal(again.counts.add, 0)
+    assert.equal(again.counts.manual_confirm, 0)
+    details.reverse()
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4078,6 +4732,42 @@ async function testForeignScanMirrorsTheExistingRowsTruncationPolicy() {
   )
   // Complete scan of the same rows -> no throw.
   await guard(own.recordsApi, target, 'P-001')
+}
+
+async function testApplyLeavesRoomForAShortFinalPage() {
+  // Inactive history from another project appears only in the unfiltered read.
+  // It arrives after preview without changing the project revision.
+  async function prepare(total, existing) {
+    const records = createRecordsApi({ existing })
+    const request = {
+      action: baseAction(), parameters: { projectNo: 'P-001' }, sourceAdapter: createSourceAdapter().adapter,
+      recordsApi: records.recordsApi, tokenStore: createMemoryStorage(),
+    }
+    const preview = await dryRunStockPreparationAction(request)
+    assert.equal(preview.status, 'ready')
+    const history = Array(total - existing.length).fill({ data: { projectNo: 'P-777', active: false } })
+    const sheet = records.rows.concat(history)
+    const query = records.recordsApi.queryRecords
+    records.recordsApi.queryRecords = async input => Object.keys(input.filters || {}).length
+      ? query(input)
+      : sheet.slice(input.offset, input.offset + input.limit)
+    const apply = () => applyStockPreparationAction({
+      ...request, dryRunToken: preview.dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY,
+    })
+    return { records, apply, counts: preview.counts }
+  }
+
+  const full = await prepare(99_999, x4ExistingRecords().slice(1, 2))
+  assert.equal(full.counts.add, 1)
+  assert.equal(full.counts.inactive, 1, 'retiring a row does not free space')
+  await assert.rejects(full.apply, { status: 422, code: 'TABLE_ACTION_CAPACITY_EXCEEDED', details: { partial: false } })
+  assertNoWrites(full.records, 'refuse before either the create or the retirement')
+
+  const fits = await prepare(99_998, [])
+  assert.equal((await fits.apply()).apply.counts.created, 1)
+  const update = await prepare(99_999, x4ExistingRecords({ 'PART-A': { totalQuantity: 1 } }).slice(0, 1))
+  assert.equal(update.counts.add, 0)
+  assert.equal((await update.apply()).apply.counts.updated, 1, 'an update needs no new row')
 }
 
 // S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test

@@ -59,6 +59,7 @@
 import type { FieldValidationError } from './field-validation'
 import { humanWriteLockKindOfProperty, stripHumanWriteLockKey } from './human-write-lock'
 import { fieldsCarryExactStockPreparationStanza, resolvePlmKeyFieldIds } from './plm-row-delete-guard'
+import { PluginWriteFenceError, PLUGIN_WRITE_FENCE_CODES } from './plugin-write-fence'
 import { getObjectFieldId } from './provisioning'
 import { normalizeProperty } from './record-duplicate-guard'
 import { isStockPreparationOverviewSheetIdCandidate } from './stock-preparation-overview-contract'
@@ -158,9 +159,17 @@ export async function readManualRowsHostRegistry(query: ManualRowsQueryFn, sheet
 }
 
 /** The plugin registry: 42P01 = not registered (absent); every other error = unreadable. Classified by SQLSTATE. */
-export async function readManualRowsProjectTarget(query: ManualRowsQueryFn, sheetId: string): Promise<ManualRowsProjectTargetRead> {
+export async function readManualRowsProjectTarget(
+  query: ManualRowsQueryFn,
+  sheetId: string,
+  mode: 'read' | 'write' = 'read',
+): Promise<ManualRowsProjectTargetRead> {
   try {
-    const result = await query(MANUAL_ROWS_PROJECT_TARGET_SQL, [sheetId])
+    // Pin the registration until the manual write commits. Archive/restore take FOR UPDATE, which
+    // KEY SHARE blocks; a plain UPDATE of the row (a count or pull stamp) is not blocked by it.
+    // We can already hold sheet/record locks, so never wait here for a registration-first writer.
+    const sql = mode === 'write' ? `${MANUAL_ROWS_PROJECT_TARGET_SQL} FOR KEY SHARE NOWAIT` : MANUAL_ROWS_PROJECT_TARGET_SQL
+    const result = await query(sql, [sheetId])
     const row = (Array.isArray(result?.rows) ? result.rows[0] : undefined) as Record<string, unknown> | undefined
     if (!row) return Object.freeze({ kind: 'absent' as const, cause: 'no_row' as const })
     return Object.freeze({
@@ -179,6 +188,24 @@ export function isManualRowsProjectSheetHost(read: ManualRowsHostRegistryRead): 
   return read.kind === 'present'
     && read.row.pluginName === STOCK_PREPARATION_PROJECT_SHEET_PLUGIN
     && isStockPreparationProjectSheetObjectId(read.row.objectId)
+}
+
+/** Configured plugin writers can outlive their preflight. Pin the current status through this record write. */
+export async function assertUnleasedPluginProjectWritable(query: ManualRowsQueryFn, sheetId: string): Promise<void> {
+  if (!isStockPreparationOverviewSheetIdCandidate(sheetId)) return
+  const host = await readManualRowsHostRegistry(query, sheetId)
+  if (host.kind === 'unreadable') throw new PluginWriteFenceError(503, PLUGIN_WRITE_FENCE_CODES.UNAVAILABLE, 'the sheet registration could not be checked')
+  if (!isManualRowsProjectSheetHost(host)) return
+  const target = await readManualRowsProjectTarget(query, sheetId, 'write')
+  if (target.kind === 'unreadable' && target.sqlState === '55P03') {
+    throw new PluginWriteFenceError(409, PLUGIN_WRITE_FENCE_CODES.REJECTED, 'the project registration is busy, retry the write')
+  }
+  if (target.kind === 'unreadable' || (target.kind === 'absent' && target.cause === 'table_missing')) {
+    throw new PluginWriteFenceError(503, PLUGIN_WRITE_FENCE_CODES.UNAVAILABLE, 'the project registration could not be checked')
+  }
+  if (target.kind === 'present' && target.row.status !== 'active') {
+    throw new PluginWriteFenceError(409, 'STOCK_PREPARATION_PROJECT_ARCHIVED', 'restore the project before writing to its sheet')
+  }
 }
 
 // ── the derived column ids ───────────────────────────────────────────────────────────────────────────
@@ -438,7 +465,7 @@ export const STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_CODE = 'STOCK_PREP_MANUAL_FIE
 export const STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_MESSAGE =
   '这个入口只修改人工补充行的图号、名称、规格、材料、用量、总用量，以及父组件图号和父组件名称（这两列要一起提交）；其他列请照常编辑。'
 
-export type ManualRowsRefusalReason = ManualRowsUnavailableReason | 'not_project_sheet' | 'disabled' | 'not_manual_row'
+export type ManualRowsRefusalReason = ManualRowsUnavailableReason | 'not_project_sheet' | 'disabled' | 'not_manual_row' | 'registration_busy'
 
 /**
  * zh, shown as-is by the web (ADR §3.1's table; the two route-only reasons are this slice's). These are the sentences
@@ -452,6 +479,7 @@ export const MANUAL_ROWS_REFUSAL_MESSAGES: Readonly<Record<ManualRowsRefusalReas
   contract_mismatch: '本表结构与备料模板不一致，暂时不能新增行；请联系管理员核对本表。',
   registry_unreadable: '暂时读不到项目登记信息，请稍后重试；仍不行请联系管理员。',
   not_project_sheet: '这张表不是已登记的备料项目表，不能使用人工补充行。',
+  registration_busy: '本项目正在处理其他操作，这次没有保存，请稍后再保存一次。',
   not_manual_row: '这一行不是人工补充行，不能用这个入口修改；请照常编辑。',
 })
 
@@ -486,6 +514,13 @@ export class StockPrepManualRowsRefusedError extends Error {
   body(): { ok: false; error: { code: string; message: string; details: { reason: ManualRowsRefusalReason } } } {
     return { ok: false, error: { code: this.code, message: this.message, details: { reason: this.reason } } }
   }
+}
+
+/** A lock held by another transaction is a retryable 409: nothing was written. A 5xx would tell the page it is unsure. */
+async function lockManualRowsProjectTarget(query: ManualRowsQueryFn, sheetId: string): Promise<ManualRowsProjectTargetRead> {
+  const target = await readManualRowsProjectTarget(query, sheetId, 'write')
+  if (target.kind === 'unreadable' && target.sqlState === '55P03') throw new StockPrepManualRowsRefusedError('registration_busy')
+  return target
 }
 
 /** Refuses unless the verdict allows; returns the sheet otherwise. */
@@ -816,7 +851,7 @@ export async function assertManualRowCreateInTransaction(
   if (host.kind === 'present' && (host.row.projectId !== extension.hostProjectId || host.row.objectId !== extension.hostObjectId)) {
     throw new StockPrepManualRowsRefusedError('contract_mismatch')
   }
-  const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, extension.sheetId) : null
+  const target = isManualRowsProjectSheetHost(host) ? await lockManualRowsProjectTarget(query, extension.sheetId) : null
   const sheet = assertManualRowsAllowed(evaluateManualRowsGate({ sheetId: extension.sheetId, fields: fieldRows, host, target, mode: 'create', submittedFieldIds }))
   if (sheet.projectNo === null) throw new StockPrepManualRowsRefusedError('contract_mismatch')
   const { copySource } = extension
@@ -872,7 +907,7 @@ export async function assertManualRowEditInTransaction(
   if (host.kind === 'present' && (host.row.projectId !== sheet.hostProjectId || host.row.objectId !== sheet.hostObjectId)) {
     throw new StockPrepManualRowsRefusedError('contract_mismatch')
   }
-  const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, sheet.sheetId) : null
+  const target = isManualRowsProjectSheetHost(host) ? await lockManualRowsProjectTarget(query, sheet.sheetId) : null
   const fresh = assertManualRowsAllowed(evaluateManualRowsGate({
     sheetId: sheet.sheetId,
     fields: (Array.isArray(fieldRes?.rows) ? fieldRes.rows : []) as Array<{ id?: unknown; property?: unknown }>,

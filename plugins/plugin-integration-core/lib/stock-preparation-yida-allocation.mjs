@@ -133,7 +133,9 @@ function normalizeRuleFields(descriptors, config, mode) {
   const projectEntries = config.fieldMap.filter((entry) => entry.source === projectField)
   const quantityEntries = config.fieldMap.filter((entry) => entry.source === quantityField)
   if (!projectEntries.length || !quantityEntries.length
-    || projectEntries.some((entry) => entry.type !== 'string')
+    // A custom source name can still supply the project used by reconciliation.
+    || projectEntries.some((entry) => entry.type !== 'string'
+      || (config.version === 2 && config.fieldCatalog.find((field) => field.id === entry.target)?.selection?.mode === 'raw'))
     || quantityEntries.some((entry) => entry.type !== 'number')) {
     throw new YidaAllocationError('YIDA_ALLOCATION_FIELDS_INVALID')
   }

@@ -112,6 +112,7 @@ describe('App guest bootstrap', () => {
       }
     })
     window.localStorage.clear()
+    window.sessionStorage.clear()
     globalThis.fetch = vi.fn(async () => new Response('{}', { status: 200 })) as typeof fetch
     Object.defineProperty(window, 'location', {
       value: originalLocation,
@@ -132,6 +133,7 @@ describe('App guest bootstrap', () => {
       writable: true,
       configurable: true,
     })
+    vi.useRealTimers()
     vi.clearAllMocks()
   })
 
@@ -249,12 +251,13 @@ describe('App guest bootstrap', () => {
       await flushUi()
       expect(assign).not.toHaveBeenCalled()
       expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(window.sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
       expect(container.querySelector('main input, .app-nav')).toBeNull()
       expect(container.querySelector('[role="status"]')?.textContent).toContain('正在退出登录')
       expect(globalThis.fetch).toHaveBeenCalledTimes(1)
       expect(vi.mocked(globalThis.fetch).mock.calls[0][0]).toBe('https://api.example.com/api/auth/logout')
       if (outcome === 'stalled') {
-        await vi.advanceTimersByTimeAsync(1999)
+        await vi.advanceTimersByTimeAsync(2999)
         expect(assign).not.toHaveBeenCalled()
         await vi.advanceTimersByTimeAsync(1)
       } else {
@@ -262,6 +265,10 @@ describe('App guest bootstrap', () => {
         await flushUi()
       }
       expect(assign).toHaveBeenCalledWith('/login')
+      expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe(outcome === 'completed' ? null : '1')
+      // A blocked navigation must allow a retry without remounting the old account.
+      expect(container.querySelector('main input, .app-nav')).toBeNull()
+      expect(container.querySelector('main a')?.getAttribute('href')).toBe('/login')
       if (outcome === 'stalled') finish()
       await vi.advanceTimersByTimeAsync(2000)
       expect(assign).toHaveBeenCalledTimes(1)
@@ -366,6 +373,58 @@ describe('App guest bootstrap', () => {
       expect(window.localStorage.getItem(key)).toBeNull()
     }
     expect(assign).toHaveBeenCalledWith('/login')
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
+    expect(window.sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
+  })
+
+  it('sends one request and redirects with a notice marker after a three-second timeout', async () => {
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: {
+        ...originalLocation,
+        assign,
+        href: 'https://app.example.com/attendance',
+        origin: 'https://app.example.com',
+        pathname: '/attendance',
+        search: '',
+        hash: '',
+      },
+      writable: true,
+      configurable: true,
+    })
+    window.localStorage.setItem('auth_token', 'session-token')
+    vi.mocked(globalThis.fetch).mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/auth/logout')) return new Promise<Response>(() => {})
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container: mounted } = mountApprovalEditor()
+    await flushUi()
+    vi.useFakeTimers()
+
+    const signOutButton = Array.from(mounted.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('退出登录'))!
+    signOutButton.click()
+    signOutButton.click()
+    await flushUi()
+
+    expect(window.localStorage.getItem('auth_token')).toBeNull()
+    expect(mocks.clearStoredAuthState).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(globalThis.fetch).mock.calls.filter(([input]) => (
+      String(input).endsWith('/api/auth/logout')
+    ))).toHaveLength(1)
+    expect(assign).not.toHaveBeenCalled()
+
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe('1')
+    expect(window.sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
+
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(assign).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await flushUi()
+
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe('1')
+    expect(assign).toHaveBeenCalledWith('/login')
+    expect(signOutButton.disabled).toBe(false)
   })
 })
 

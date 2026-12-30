@@ -186,7 +186,7 @@ function setPilot(h, enabled) {
   }
 }
 
-function mount({ pilot = true, unwired = false, register = true, consultHook = null, writerActivity, stockPreparationSelectedDispatch, readPlan } = {}) {
+function mount({ pilot = true, unwired = false, register = true, consultHook = null, writerActivity, stockPreparationSelectedDispatch, readPlan, sourceBindingStore } = {}) {
   const source = { data: F.firstPullSource() }
   const adapter = {
     async read(input = {}) {
@@ -201,6 +201,7 @@ function mount({ pilot = true, unwired = false, register = true, consultHook = n
     projectNo: PROJECT,
     switchOn: true,
     writerActivity,
+    sourceBindingStore,
     ...(readPlan ? { configExtras: { stockPreparationTableActions: [{
       actionId: tableActions.PLM_STOCK_PREPARATION_ACTION_ID,
       source: { externalSystemId: 'plm_sql_source_synthetic', kind: 'data-source:sql-readonly', readPlan },
@@ -517,6 +518,24 @@ test('only committed history with the matching source receipt identifies the loc
     }
     receipts.splice(1, 1, source, { ...source })
     assert.deepEqual(dataOf(await history()), priorShape)
+  } finally { st.restore() }
+})
+
+test('only received-line evidence needs the workspace source binding when reading registered snapshots', async () => {
+  const scopes = []
+  const sourceBindingStore = {
+    async get({ workspaceId }) {
+      scopes.push(workspaceId)
+      return null
+    },
+  }
+  const st = mount({ pilot: false, sourceBindingStore })
+  try {
+    const { received, history } = registeredSnapshotFixture(st)
+    const query = { workspaceId: 'received_workspace' }
+    assert.equal((await history({ query })).statusCode, 200)
+    assert.equal((await received({ query })).statusCode, 200)
+    assert.deepEqual(scopes, [null, query.workspaceId])
   } finally { st.restore() }
 })
 
@@ -3968,6 +3987,70 @@ test('a flag-off replica holds project activity until a written-plan GET has sto
     if (previous === undefined) delete process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED
     else process.env.STOCK_PREPARATION_PROJECT_DELETE_ENABLED = previous
   }
+})
+
+test('an archived quantity accepts only the reproducible correction, with or without pilot review', async () => {
+  for (const pilot of [true, false]) {
+    const st = mount()
+    try {
+      const read = partBUsage => {
+        st.source.data = changedSource({ partBUsage })
+        st.source.data.DN_PDM_OrderDetailInfo[0].quantity = 3
+      }
+      read(0.1)
+      await firstPull(st)
+      st.sheet.personEdits('PART-B', { totalQuantity: 3 * 0.1 })
+      const { id: registration_id, tenant_id, project_no, sheet_id } = st.registryRow()
+      st.env.db.tables.get('integration_stock_prep_selected_source').set('snapshot', {
+        tenant_id, project_no, sheet_id, registration_id,
+      })
+      setPilot(st.h, pilot)
+      // Even the same pair of stored totals can mean a real reduction.
+      read(0.09999999999999999)
+      const changed = dataOf(await st.dryRun())
+      expectReductionReview(pilot ? await confirm(st, (await boundConfirmBody(st)).body) : await st.apply(changed.dryRunToken))
+      read(0.1)
+      const dry = dataOf(await st.dryRun())
+      assert.equal(dry.status, 'ready')
+      dataOf(await st.apply(dry.dryRunToken))
+      assert.equal(cellOf(st.sheet.byComponent('PART-B'), 'totalQuantity'), 0.3)
+      assert.equal(st.openHolds().length, 0)
+
+      read(0.09999999999999998)
+      const less = dataOf(await st.dryRun())
+      assert.equal(less.status, pilot ? 'suspended' : 'ready')
+      expectReductionReview(pilot ? await confirm(st, (await boundConfirmBody(st)).body) : await st.apply(less.dryRunToken))
+      assert.equal(cellOf(st.sheet.byComponent('PART-B'), 'totalQuantity'), 0.3)
+    } finally { st.restore() }
+  }
+})
+
+test('confirming a pre-upgrade quantity hold checks the old factors on the bound sheet', async () => {
+  const st = mount()
+  try {
+    st.source.data = changedSource({ partBUsage: 0.1 })
+    st.source.data.DN_PDM_OrderDetailInfo[0].quantity = 3
+    await firstPull(st)
+    const { id: registration_id, tenant_id, project_no, sheet_id } = st.registryRow()
+    st.env.db.tables.get('integration_stock_prep_selected_source').set('snapshot', {
+      tenant_id, project_no, sheet_id, registration_id,
+    })
+    st.sheet.personEdits('PART-B', { totalQuantity: 3 * 0.1 })
+    const row = st.sheet.byComponent('PART-B')
+    const hold = {
+      kind: 'content_change', confirmable: false, notConfirmableReason: 'needs_step5',
+      subject: { keyDigest: 'a'.repeat(64) },
+      detail: { key: cellOf(row, 'idempotencyKey'), recordId: row.id, recordVersion: row.version,
+        reason: 'plm_system_refresh', fields: { totalQuantity: { before: 3 * 0.1, after: 0.3 } } },
+    }
+    hold.fingerprint = pairing.holdFingerprint(hold)
+    await reconcileWith(st, [hold], { sourceContentDigest: 'b'.repeat(64) })
+    const { body } = await boundConfirmBody(st)
+    st.sheet.personEdits('PART-B', { rawQuantity: 0.10000000000000002 })
+    expectReductionReview(await confirm(st, body))
+    st.sheet.personEdits('PART-B', { rawQuantity: 0.1 })
+    assert.equal((await confirm(st, body)).statusCode, 201)
+  } finally { st.restore() }
 })
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-change-plan-routes.test.cjs', tests)

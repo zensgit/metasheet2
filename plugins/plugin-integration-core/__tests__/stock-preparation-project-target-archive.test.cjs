@@ -112,9 +112,9 @@ const PULLER = Object.freeze({ id: 'u_s4_pull', tenantId: TENANT, permissions: [
 const WORKBENCH_ADMIN = Object.freeze({ id: 'u_s4_wb', tenantId: TENANT, permissions: [STOCK_PREP_ADMIN] })
 const PLATFORM_ADMIN = Object.freeze({ id: 'u_s4_admin', tenantId: TENANT, roles: ['admin'], permissions: ['integration:admin'] })
 
-const confirm = (projectNo = PROJECT) => ({ confirmProjectNo: projectNo })
-const archive = (h, user, projectNo = PROJECT, body = confirm(projectNo)) => projectSheet.call(h.routes, 'POST', ARCHIVE_PATH, { user, params: { projectNo }, body })
-const restore = (h, user, projectNo = PROJECT, body = confirm(projectNo)) => projectSheet.call(h.routes, 'POST', RESTORE_PATH, { user, params: { projectNo }, body })
+const confirm = (h, projectNo) => ({ confirmProjectNo: projectNo, expectedTargetId: h.registryRows().find(row => row.project_no === projectNo)?.id ?? 'missing' })
+const archive = (h, user, projectNo = PROJECT, body = confirm(h, projectNo)) => projectSheet.call(h.routes, 'POST', ARCHIVE_PATH, { user, params: { projectNo }, body })
+const restore = (h, user, projectNo = PROJECT, body = confirm(h, projectNo)) => projectSheet.call(h.routes, 'POST', RESTORE_PATH, { user, params: { projectNo }, body })
 const getTarget = (h, user, projectNo = PROJECT) => projectSheet.call(h.routes, 'GET', TARGET_PATH, { user, params: { projectNo }, query: { tenantId: TENANT } })
 const dryRun = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', DRY_RUN_PATH, { user, params: { actionId: ACTION_ID }, body: { parameters: { projectNo } }, query: { tenantId: TENANT } })
 
@@ -220,7 +220,7 @@ test('A-03 the typed confirmation: mismatch / missing / folded / prefix / non-st
     assert.deepEqual(h.auditAppends, [])
     assert.deepEqual(h.registryRows().map((row) => row.status), ['active', 'active'])
     // The same trim the path value gets: surrounding whitespace is not a mismatch.
-    const trimmed = await archive(h, PULLER, PROJECT, { confirmProjectNo: ` ${PROJECT} ` })
+    const trimmed = await archive(h, PULLER, PROJECT, { ...confirm(h, PROJECT), confirmProjectNo: ` ${PROJECT} ` })
     assert.equal(trimmed.statusCode, 200, JSON.stringify(trimmed.body))
     assert.deepEqual(h.registryRows().map((row) => row.status), ['archived', 'active'], 'only the confirmed project moved')
   } finally { h.restore() }
@@ -254,10 +254,12 @@ test('A-04 archive changes the registry row and writes one audit row — no host
     assert.equal(snapshotObject(h, objectId), sheetBefore, 'the sheet is exactly as it was')
     // GET target still names the same sheet; the floor can still open it, only a puller may restore.
     const asPuller = await getTarget(h, PULLER)
+    assert.equal(asPuller.body.data.targetId, row.id)
     assert.equal(asPuller.body.data.status, 'archived')
     assert.equal(asPuller.body.data.sheetId, sheetId)
     assert.deepEqual(asPuller.body.data.may, { create: false, archive: false, restore: true })
     const asFloor = await getTarget(h, FLOOR)
+    assert.ok(!('targetId' in asFloor.body.data))
     assert.equal(asFloor.body.data.sheetId, sheetId)
     assert.equal(typeof asFloor.body.data.viewId, 'string', 'the floor keeps the deep link')
     assert.deepEqual(asFloor.body.data.may, { create: false, archive: false, restore: false })
@@ -315,6 +317,67 @@ test('A-06 restore: archived → active on the SAME sheet, one audit row, and th
   } finally { h.restore() }
 })
 
+test('A-11 a confirmation cannot follow a project number onto a new registration, even on the same sheet', async () => {
+  const h = mount()
+  try {
+    const create = () => projectSheet.call(h.routes, 'POST', TARGET_PATH, { user: WORKBENCH_ADMIN, params: { projectNo: PROJECT }, body: {} })
+    const read = async () => (await getTarget(h, PULLER)).body.data
+    // As on the wire, a GET that omits the handle can only supply the old, number-only confirmation.
+    const confirmed = (target) => ({ confirmProjectNo: target.projectNo, ...(target.targetId && { expectedTargetId: target.targetId }) })
+    assert.equal((await create()).statusCode, 201)
+    const oldActive = await read()
+    assert.equal((await archive(h, PULLER, PROJECT, confirmed(oldActive))).statusCode, 200)
+    const oldArchived = await read()
+
+    // Permanent deletion removes the registration and its sheet. Recreating derives the same sheet id.
+    h.registryRows().splice(0)
+    h.provisioning.objects.clear()
+    assert.equal((await create()).statusCode, 201)
+    const fresh = await read()
+    assert.equal(fresh.sheetId, oldActive.sheetId)
+
+    for (const [run, prior] of [[archive, oldActive], [restore, oldArchived]]) {
+      const before = { ...h.registryRows()[0] }
+      assert.equal(before.status, prior.status)
+      const auditCount = h.auditAppends.length
+      const key = h.projectWriteLock.scopeKeyFor(fresh.sheetId)
+      const observation = await h.projectWriteLock.observeGeneration(key)
+      const refused = await run(h, PULLER, PROJECT, confirmed(prior))
+      assert.equal(refused.statusCode, 409)
+      assert.deepEqual(await h.projectWriteLock.observeGeneration(key), observation, 'a stale prompt must not invalidate the replacement’s plans')
+      assert.equal(fresh.targetId, h.registryRows()[0].id)
+      assert.notEqual(fresh.targetId, prior.targetId)
+      assert.equal(refused.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
+      assert.deepEqual({ ...refused.body.error.details }, { field: 'expectedTargetId' })
+      for (const value of [TENANT, PROJECT, prior.targetId, fresh.targetId, fresh.sheetId]) {
+        assert.ok(!JSON.stringify(refused.body).includes(value), 'a refusal must not echo any handle or project value')
+      }
+      assert.deepEqual(h.registryRows()[0], before)
+      assert.equal(h.auditAppends.length, auditCount)
+      if (run === archive) assert.equal((await dryRun(h)).statusCode, 200, 'the new registration remains pullable')
+      assert.equal((await run(h, PULLER, PROJECT, confirmed(await read()))).statusCode, 200, 'reopening permits the transition')
+    }
+  } finally { h.restore() }
+})
+
+test('A-12 old pages and malformed registration handles cannot confirm by project number alone', async () => {
+  for (const run of [archive, restore]) {
+    const h = mount()
+    try {
+      h.seedRegistryRow(PROJECT, { archived: run === restore })
+      for (const extra of [{}, { expectedTargetId: '' }, { expectedTargetId: ' ' }, { expectedTargetId: 1 }]) {
+        const res = await run(h, PULLER, PROJECT, { confirmProjectNo: PROJECT, ...extra })
+        assert.equal(res.statusCode, 409)
+        assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+        assert.match(res.body.error.message, /reload/i)
+        assert.match(res.body.error.message, /刷新页面.*重新打开项目/)
+      }
+      assert.deepEqual(h.db.calls, [])
+      assert.deepEqual(h.auditAppends, [])
+    } finally { h.restore() }
+  }
+})
+
 test('A-07 the 200 cap counts archived rows: a new create is 409 LIMIT; archiving frees nothing; restore at the cap is not re-checked', async () => {
   const h = mount()
   try {
@@ -358,7 +421,7 @@ async function seedPlannedExpansionJob(h, { jobId, target, projectNo = PROJECT }
     actionSnapshot: { actionId: ACTION_ID, source: { externalSystemId: 'plm_sql_source_synthetic', kind: 'data-source:sql-readonly' }, target },
     sourceKind: 'data-source:sql-readonly',
     artifactRevision: 'artifact-1',
-    artifact: { revision: 'artifact-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
+    artifact: { version: 1, revision: 'artifact-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
     planRevision: 'plan-1',
     planArtifact: { revision: 'plan-1', artifactRevision: 'artifact-1', plan: { revision: 'plan-1', decisions: [], plannedAt: at }, existingRowCount: 0, plannedAt: at },
     progress: { rowsExpanded: 0, readCount: 0, frontierRemaining: 0, completedChunks: 1 },
@@ -539,8 +602,14 @@ test('A-08 the §6 route table on one archived project: every write row refuses 
 
     // RESTORE → the same lane is open again (positive control for every 409 above).
     assert.equal((await restore(h, PULLER)).statusCode, 200)
-    const planned = await projectSheet.call(h.routes, 'POST', PLAN_PATH, { user: PLATFORM_ADMIN, params: jobParams('job-s4-plan'), body: {}, query: { tenantId: TENANT } })
-    assert.equal(planned.statusCode, 200, `the plan runs again after restore: ${JSON.stringify(planned.body)}`)
+    // Both lifecycle leases advanced the epoch. A fresh expansion can plan, the old one is stale.
+    const plan = jobId => projectSheet.call(h.routes, 'POST', PLAN_PATH, { user: PLATFORM_ADMIN, params: jobParams(jobId), body: {}, query: { tenantId: TENANT } })
+    const stale = await plan('job-s4-plan')
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.body.error.code, 'STOCK_PREP_PROJECT_PLAN_SUPERSEDED')
+    assert.equal(stale.body.error.details.reason, 'expansion_stale')
+    await seedPlannedExpansionJob(h, { jobId: 'job-s4-restored', target: projectTarget })
+    assert.equal((await plan('job-s4-restored')).statusCode, 200)
     assert.equal((await dryRun(h)).statusCode, 200)
   } finally {
     h.restore()
@@ -607,6 +676,147 @@ test('A-10 (fix round 1) the create-replay race: an archive after the unlocked r
     assert.equal(archived.statusCode, 200, `the archive then goes through: ${JSON.stringify(archived.body)}`)
     assert.equal(h.registryRows()[0].status, 'archived')
     assert.deepEqual(h.auditAppends.map((entry) => entry.action), ['project_target_grant', 'project_target_archive'], 'the heal finished (and was audited) before the archive')
+  } finally { h.restore() }
+})
+
+const expireLease = (h, scopeKey, time = 0) => h.lockDb.updateRow(swlLockLib.PROJECT_WRITE_LOCK_TABLE,
+  { lease_expires_at: new Date(time).toISOString() }, { scope_key: scopeKey })
+
+test('A-11 archive and restore refuse a live or grace-period writer, then take over an abandoned lease', async () => {
+  for (const run of [archive, restore]) {
+    const h = mount()
+    try {
+      const { sheetId } = h.seedRegistryRow(PROJECT, { archived: run === restore })
+      const key = h.projectWriteLock.scopeKeyFor(sheetId)
+      await h.projectWriteLock.acquire(key, { purpose: 'large_apply_chunk', tenantId: TENANT })
+      for (const inGrace of [false, true]) {
+        if (inGrace) await expireLease(h, key, Date.now() - 1000)
+        const res = await run(h, PULLER)
+        assert.equal(res.statusCode, 409)
+        assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+        assert.ok(![PROJECT, TENANT, sheetId].some(value => JSON.stringify(res.body).includes(value)))
+        assert.equal(h.registryRows()[0].status, run === restore ? 'archived' : 'active')
+        assert.equal(h.auditAppends.length, 0)
+      }
+      await expireLease(h, key)
+      assert.equal((await run(h, PULLER)).statusCode, 200)
+      const state = await h.projectWriteLock.readState(key)
+      assert.equal(state.lastInterruptedPurpose, 'large_apply_chunk')
+      assert.equal(state.leaseHeld, false)
+      assert.equal(h.auditAppends.length, 1)
+    } finally { h.restore() }
+  }
+})
+
+test('A-12 archive and restore fail closed without the write lock service', async () => {
+  const h = mount({ serviceExtras: { stockPreparationProjectWriteLock: null } })
+  try {
+    h.seedRegistryRow(PROJECT)
+    h.seedRegistryRow(OTHER_PROJECT, { archived: true })
+    for (const [run, no] of [[archive, PROJECT], [restore, OTHER_PROJECT]]) {
+      const res = await run(h, PULLER, no)
+      assert.equal(res.statusCode, 501)
+      assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCK_UNAVAILABLE')
+    }
+    assert.deepEqual(h.registryRows().map(row => row.status), ['active', 'archived'])
+    assert.equal(h.auditAppends.length, 0)
+  } finally { h.restore() }
+})
+
+test('A-13 a lifecycle lease taken over while waiting for the tenant lock cannot change the registry', async () => {
+  const h = mount()
+  try {
+    const { sheetId } = h.seedRegistryRow(PROJECT)
+    const key = h.projectWriteLock.scopeKeyFor(sheetId)
+    const transaction = h.db.transaction
+    h.db.transaction = fn => transaction(async trx => {
+      const take = trx.advisoryXactLock
+      trx.advisoryXactLock = async name => {
+        await expireLease(h, key)
+        await h.projectWriteLock.acquire(key, { purpose: 'small_apply', tenantId: TENANT })
+        await take(name)
+      }
+      return fn(trx)
+    })
+    const res = await archive(h, PULLER)
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LEASE_LOST')
+    assert.equal(h.registryRows()[0].status, 'active')
+    assert.equal(h.auditAppends.length, 0)
+    assert.equal((await h.projectWriteLock.readState(key)).leasePurpose, 'small_apply')
+  } finally { h.restore() }
+})
+
+test('A-14 carry rechecks the project after acquiring the lease, before reading or patching records', async () => {
+  const h = mount()
+  try {
+    const { sheetId, objectId } = h.seedRegistryRow(PROJECT)
+    const componentSourceId = 'component'
+    const key = step => JSON.stringify({ projectNo: PROJECT, componentSourceId, parentSourceId: null, path: [step, componentSourceId] })
+    const decision = {
+      decision: 'carry_via_confirm', idempotencyKey: key('new'), sourceIdempotencyKey: key('old'),
+      componentSourceId, carryKey: 'component_source_id', manualRowReattach: 'propose_confirm',
+      carryFields: ['notes'], writeVia: 'k2_confirm', requiresConfirm: true, carry: true,
+    }
+    for (const [step, active] of [['old', false], ['new', true]]) {
+      const row = { projectNo: PROJECT, componentSourceId, active, idempotencyKey: key(step) }
+      if (!active) row.notes = 'synthetic'
+      const data = Object.fromEntries(Object.entries(row).map(([field, value]) => [h.provisioning.getFieldId(h.staging, objectId, field), value]))
+      await h.records.createRecord({ sheetId, data })
+    }
+    h.records.calls.length = 0
+    h.lockDb.pauses.selectOne = async () => {
+      delete h.lockDb.pauses.selectOne
+      assert.equal((await archive(h, PULLER)).statusCode, 200)
+    }
+    const carry = () => projectSheet.call(h.routes, 'POST', CARRY_PATH, { user: PLATFORM_ADMIN, body: { decision } })
+    const res = await carry()
+    assert.equal(h.registryRows()[0].status, 'archived')
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.equal(h.records.calls.length, 0)
+    assert.equal((await h.projectWriteLock.readState(h.projectWriteLock.scopeKeyFor(sheetId))).leaseHeld, false)
+    assert.equal((await restore(h, PULLER)).statusCode, 200)
+    assert.equal((await carry()).statusCode, 200)
+    assert.equal(h.records.calls.filter(([op]) => op === 'patchRecord').length, 1)
+  } finally { h.restore() }
+})
+
+test('A-15 manual writer blocks the registration after the lease row is pinned; timeout is busy and releases the lease', async () => {
+  const h = mount()
+  try {
+    const { sheetId } = h.seedRegistryRow(PROJECT)
+    const readLocked = h.db.selectOneForUpdate
+    const order = []
+    h.db.selectOneForUpdate = async (table, where) => {
+      order.push(table)
+      if (table === projectSheet.PROJECT_TARGET_TABLE) throw Object.assign(new Error('synthetic timeout'), { code: '55P03' })
+      return readLocked(table, where)
+    }
+    const res = await archive(h, PULLER)
+    assert.deepEqual(order, [swlLockLib.PROJECT_WRITE_LOCK_TABLE, projectSheet.PROJECT_TARGET_TABLE])
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+    assert.equal(h.registryRows()[0].status, 'active')
+    assert.equal(h.auditAppends.length, 0)
+    assert.equal((await h.projectWriteLock.readState(h.projectWriteLock.scopeKeyFor(sheetId))).leaseHeld, false)
+  } finally { h.restore() }
+})
+
+test('A-16 selected dispatch excludes only its own project sheet', async () => {
+  const h = mount()
+  try {
+    const { sheetId } = h.seedRegistryRow(PROJECT)
+    h.seedRegistryRow(OTHER_PROJECT)
+    const { withSelectedDispatchWriteFence } = require('../lib/stock-preparation-selected-dispatch-service.cjs')
+    const dispatch = withSelectedDispatchWriteFence(h.projectWriteLock, fence => fence)
+    await dispatch({ ctx: { scope: { tenantId: TENANT, sheetId } }, operationId: 'synthetic' }, async () => {
+      const busy = await archive(h, PULLER)
+      assert.equal(busy.statusCode, 409)
+      assert.equal(busy.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+      assert.equal((await archive(h, PULLER, OTHER_PROJECT)).statusCode, 200)
+    })
+    assert.deepEqual(h.registryRows().map(row => row.status), ['active', 'archived'])
   } finally { h.restore() }
 })
 
@@ -699,7 +909,7 @@ test('A-09 confirm 裁决: archived → 409 ARCHIVED with the ledger untouched; 
     const readBack = await projectSheet.call(m.routes, 'GET', VALUE_ENTRY_PATH, { user: FLOOR, query: { decisionId: DECISION_ID } })
     assert.equal(readBack.statusCode, 200, JSON.stringify(readBack.body))
     // RESTORE (the store's own transition) → the very same confirm goes through.
-    await m.store.restore({ tenantId: TENANT, projectNo: PROJECT, actorId: PULLER.id })
+    await m.store.restore({ tenantId: TENANT, projectNo: PROJECT, expectedTargetId: 'seed-ledger', actorId: PULLER.id })
     const after = await confirmDecision(m)
     assert.equal(after.statusCode, 200, JSON.stringify(after.body))
     assert.equal(ledgerStatus(m), STATUSES.CONFIRMED)

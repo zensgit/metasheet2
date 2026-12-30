@@ -88,6 +88,7 @@ vi.mock('../src/stores/featureFlags', () => ({
 }))
 
 vi.mock('../src/utils/api', () => ({
+  getApiBase: () => window.location.origin,
   apiFetch: mocks.apiFetch,
   clearStoredAuthState: mocks.clearStoredAuthState,
 }))
@@ -106,12 +107,14 @@ describe('LoginView', () => {
 
   beforeEach(async () => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     window.localStorage.setItem('metasheet_locale', 'en')
     vi.clearAllMocks()
     LoginViewComponent = (await import('../src/views/LoginView.vue')).default as Component
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     if (app) app.unmount()
     if (container) container.remove()
     app = null
@@ -139,6 +142,37 @@ describe('LoginView', () => {
 
     expect(window.localStorage.getItem('metasheet_locale')).toBe('zh-CN')
     expect(container.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.placeholder).toBe('邮箱、手机号或登录名')
+  })
+
+  it('shows the unconfirmed logout notice in both languages only once', async () => {
+    window.sessionStorage.setItem('metasheet_logout_unconfirmed', '1')
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(LoginViewComponent)
+    app.mount(container)
+    await flushUi()
+
+    const switcher = container.querySelector<HTMLSelectElement>('[data-testid="locale-switcher"]')!
+    switcher.value = 'en'
+    switcher.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    const notice = container.querySelector('[data-testid="logout-unconfirmed"]')
+    expect(notice?.textContent).toBe('You are signed out on this device, but the server did not confirm sign-out. On a shared computer, change your password or ask an administrator to end your sessions.')
+    expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
+
+    switcher.value = 'zh-CN'
+    switcher.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(container.querySelector('[data-testid="logout-unconfirmed"]')?.textContent).toBe('已退出本设备的登录，但服务器未确认退出。如果使用的是共用电脑，请修改密码，或请管理员结束您的会话。')
+
+    app.unmount()
+    container.remove()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(LoginViewComponent)
+    app.mount(container)
+    await flushUi()
+    expect(container.querySelector('[data-testid="logout-unconfirmed"]')).toBeNull()
   })
 
   it.each([
@@ -182,6 +216,39 @@ describe('LoginView', () => {
     expect(mocks.clearStoredAuthState).not.toHaveBeenCalled()
     expect(window.localStorage.getItem('auth_token')).toBe('existing-token')
     expect(mocks.routerReplace).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 403, 503, 0])('uses the current session probe status %i without probing again', async (status) => {
+    const { useAuth } = await import('../src/composables/useAuth')
+    const auth = useAuth()
+    auth.setToken('stored-session')
+    const fetchSession = vi.fn(async (url: string) => {
+      if (url.includes('/api/auth/dev-token')) return new Response(null, { status: 401 })
+      if (!status) throw new TypeError('offline')
+      return Response.json({ success: false }, { status })
+    })
+    vi.stubGlobal('fetch', fetchSession)
+    await auth.bootstrapSession()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(LoginViewComponent)
+    app.mount(container)
+    await flushUi()
+
+    const switcher = container.querySelector<HTMLSelectElement>('[data-testid="locale-switcher"]')!
+    for (const locale of ['en', 'zh-CN']) {
+      switcher.value = locale
+      switcher.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      const denied = locale === 'en' ? 'Contact your administrator' : '请联系管理员'
+      const retry = locale === 'en' ? 'Refresh the page' : '刷新页面'
+      expect(container.textContent?.includes(denied)).toBe(status === 403)
+      expect(container.textContent?.includes(retry)).toBe(status === 503 || status === 0)
+    }
+    expect(fetchSession.mock.calls.filter(([url]) => url.endsWith('/api/auth/me'))).toHaveLength(1)
+    expect(auth.getToken()).toBe(status === 401 ? null : 'stored-session')
+    auth.setToken('another-session')
+    expect(auth.isSessionForbidden()).toBe(false)
   })
 
   it('hydrates from the login response and skips a separate auth/me probe', async () => {
@@ -586,8 +653,61 @@ describe('LoginView', () => {
       document.querySelectorAll('script[data-dingtalk-jsapi]').forEach(node => node.remove())
     })
 
+    it.each([401, 403, 503])('shows the access message only for a container refusal (%i)', async (status) => {
+      setContainer()
+      const { useLocale } = await import('../src/composables/useLocale')
+      useLocale().setLocale('zh-CN')
+      mocks.apiFetch
+        .mockResolvedValueOnce(Response.json({ success: true, data: { available: true, corpId: 'ding-corp' } }))
+        .mockResolvedValueOnce(Response.json({ success: false, error: 'private detail' }, { status }))
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      app = createApp(LoginViewComponent)
+      app.mount(container)
+      await flushUi(20)
+      expect(mocks.apiFetch.mock.calls[1]?.[0]).toBe('/api/auth/login/dingtalk/container')
+      expect(container.querySelector('[role="alert"]')?.textContent ?? '').toBe(
+        status === 403 ? '此账号无权访问 MetaSheet，请联系管理员。' : '',
+      )
+      expect(container.textContent).not.toContain('private detail')
+      expect(mocks.routerReplace).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('waits for a click after sign-out (server confirmed %s)', async (confirmed) => {
+      setContainer()
+      const { setExplicitLogout } = await import('../src/utils/logout')
+      setExplicitLogout(true)
+      if (!confirmed) sessionStorage.setItem('metasheet_logout_unconfirmed', '1')
+      mocks.apiFetch.mockImplementation(async (path: string) => {
+        if (path.endsWith('?probe=1')) return Response.json({ success: true, data: { available: true } })
+        return Response.json({ success: true, data: { url: '#dingtalk' } })
+      })
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      app = createApp(LoginViewComponent)
+      app.mount(container)
+      await flushUi(20)
+      expect(mocks.apiFetch.mock.calls.map(([path]) => path)).toEqual(['/api/auth/dingtalk/launch?probe=1'])
+      expect(!!container.querySelector('[data-testid="logout-unconfirmed"]')).toBe(!confirmed)
+      expect(sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
+      expect(localStorage.getItem('metasheet_explicit_logout')).toBeNull()
+      const button = container.querySelector<HTMLButtonElement>('.login-dingtalk')!
+      expect(button.disabled).toBe(false)
+      button.click()
+      await flushUi(8)
+      expect(mocks.apiFetch.mock.calls[1]?.[0]).toBe('/api/auth/dingtalk/launch')
+      expect(window.location.hash).toBe('#dingtalk')
+      window.history.replaceState(null, '', window.location.pathname)
+      const { useAuth } = await import('../src/composables/useAuth')
+      useAuth().setToken('manual-login')
+      expect(sessionStorage.getItem('metasheet_explicit_logout')).toBeNull()
+    })
+
     it('auto-logs-in inside a container: calls /container, sets token, navigates home', async () => {
       setContainer(true)
+      const { setExplicitLogout } = await import('../src/utils/logout')
+      setExplicitLogout(true)
+      window.sessionStorage.clear() // Fresh DingTalk WebView.
       // Self-contained mock (a prior test's mockImplementation persists past
       // vi.clearAllMocks, which resets call history but not the implementation).
       mocks.apiFetch.mockImplementation(async (path: string) => {

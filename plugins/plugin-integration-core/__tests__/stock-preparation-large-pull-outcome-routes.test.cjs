@@ -18,6 +18,12 @@
 //   LP-14..15  resuming old checkpoints across skips
 //   LP-16  the notice about held rows stays until a complete preview or a write says otherwise, in both lanes
 //   LP-17  a batch of held rows only is not an unfinished write
+//   LP-18..22  the whole pull must fit below the last full page before its first write
+//   LP-23  holds alone do not waive the capacity check
+//   LP-24  a moved part filled after planning still stops the pull before any write
+//   LP-25..26  on resume, count an unconfirmed ADD only once if the sheet proves it landed
+//   LP-27..29  archive and a writer race in either order, on both lanes
+//   LP-30  an unreadable registration fails closed before the token is spent
 //
 // Synthetic values only.
 
@@ -85,6 +91,8 @@ async function world({ lines, handoff }, run) {
     mark: (at = new Date(0)) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: UNFINISHED[0], code: UNFINISHED[1], at }),
     stored: ({ applyJobId }) => [...h.context.storage.values()].find((job) => job.jobId === applyJobId),
     apply: ({ dryRunToken }) => call('POST', '/api/integration/table-actions/:actionId/apply', { body: { parameters: { projectNo: PROJECT }, confirm: { dryRunToken } } }),
+    archive: () => call('POST', '/api/integration/stock-preparation/projects/:projectNo/target/archive', { user: COLLEAGUE, body: { confirmProjectNo: PROJECT, expectedTargetId: w.row().id } }),
+    restore: () => call('POST', '/api/integration/stock-preparation/projects/:projectNo/target/restore', { user: COLLEAGUE, body: { confirmProjectNo: PROJECT, expectedTargetId: w.row().id } }),
     async dryRun(user) { return ok(await call('POST', '/api/integration/table-actions/:actionId/dry-run', { user, body: { parameters: { projectNo: PROJECT } } })) },
     async plan(user) {
       const { jobId } = ok(await call('POST', JOBS_PATH, { user, body: { parameters: { projectNo: PROJECT } } }), 202)
@@ -119,6 +127,19 @@ async function world({ lines, handoff }, run) {
   }
   // The harness does not store a patch; the overview is patched, so this suite needs it stored.
   const live = []
+  w.live = live
+  w.source = source.adapter
+  w.seedHistory = (count, activeCount = 0, projectNo = PROJECT) => {
+    const { sheet_id: sheetId, object_id: objectId } = w.row()
+    const field = (key) => h.provisioning.getFieldId(h.staging, objectId, key)
+    const project = field('projectNo')
+    const key = field('idempotencyKey')
+    const active = field('active')
+    for (let i = 0; i < count; i += 1) {
+      const id = `old_${live.length}`
+      live.push({ id, sheetId, version: 1, data: { [project]: projectNo, [key]: id, [active]: i < activeCount } })
+    }
+  }
   h.records.createRecord = async (input) => {
     h.records.calls.push(['createRecord', input.sheetId])
     if (w.onCreate) await w.onCreate(input)
@@ -126,7 +147,8 @@ async function world({ lines, handoff }, run) {
     return harness.clone(live.at(-1))
   }
   h.records.queryRecords = async ({ sheetId, filters = {}, offset = 0, limit } = {}) => {
-    const found = live.filter((entry) => entry.sheetId === sheetId && Object.entries(filters).every(([key, value]) => entry.data[key] === value))
+    const wanted = Object.entries(filters)
+    const found = live.filter((entry) => entry.sheetId === sheetId && wanted.every(([key, value]) => entry.data[key] === value))
     return harness.clone(found.slice(offset, limit ? offset + limit : undefined))
   }
   const overviewSheet = (projectId) => h.provisioning.sheetIdOf(projectId, OVERVIEW_OBJECT)
@@ -574,6 +596,299 @@ test('LP-17 a batch of held rows only does not mark the write as unfinished', as
     assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
     assert.equal(w.creates(), 0)
     assert.deepEqual(w.lastPull(), HELD)
+  })
+})
+
+function assertCapacityRefusal(w, res) {
+  assert.equal(res.statusCode, 422)
+  assert.equal(res.body.error.code, 'TABLE_ACTION_CAPACITY_EXCEEDED')
+  assert.deepEqual(harness.clone(res.body.error.details), { partial: false })
+  assert.equal(w.h.records.calls.some(([name]) => name === 'createRecord' || name === 'patchRecord'), false)
+  assert.deepEqual(w.lastPull(), ['previewed', null])
+}
+
+test('LP-18 approval refuses 99,900 + 101 before the first 100 adds can strand 24,975 active rows', async () => {
+  await world({ lines: numbered(101) }, async (w) => {
+    w.seedHistory(99_900, 24_975)
+    const { jobId, counts } = await w.plan(PULLER)
+    assert.deepEqual([counts.add, counts.inactive, counts.skip], [101, 24_975, 74_925])
+    assertCapacityRefusal(w, await w.call('POST', `${JOBS_PATH}/:jobId/apply-jobs`, { params: { jobId } }))
+    assert.equal([...w.h.context.storage.keys()].some(key => key.startsWith('stock-preparation:large-bom:apply:')), false)
+  })
+})
+
+test('LP-19 approval counts late inactive rows outside the project and refuses exactly 100,000', async () => {
+  await world({ lines: numbered(101) }, async (w) => {
+    const { jobId } = await w.plan(PULLER)
+    w.seedHistory(99_899, 0, 'OTHER')
+    assertCapacityRefusal(w, await w.call('POST', `${JOBS_PATH}/:jobId/apply-jobs`, { params: { jobId } }))
+    const retry = await w.call('POST', `${JOBS_PATH}/:jobId/apply-jobs`, { params: { jobId } })
+    assert.equal(retry.body.error.code, 'LARGE_BOM_PLAN_ARTIFACT_NOT_AUTHORITATIVE')
+  })
+})
+
+test('LP-20 growth after approval refuses the whole plan before batch one, leaving the checkpoint untouched', async () => {
+  await world({ lines: numbered(101) }, async (w) => {
+    const job = await w.approve(PULLER)
+    const before = harness.clone(w.stored(job))
+    w.seedHistory(99_899)
+    assertCapacityRefusal(w, await w.batch(job, PULLER))
+    assert.deepEqual(harness.clone(w.stored(job)), before)
+  })
+})
+
+test('LP-21 a pull ending at 99,999 can resume without counting the first 100 writes twice', async () => {
+  await world({ lines: numbered(101) }, async (w) => {
+    w.seedHistory(99_898, 0, 'OTHER')
+    const job = await w.approve(PULLER)
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
+    assert.equal(w.creates(), 100)
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'succeeded')
+    assert.equal(w.creates(), 101)
+    assert.deepEqual(w.lastPull(), ['applied', null])
+
+    w.lines = numbered(100)
+    const fewer = await w.approve(PULLER)
+    assert.deepEqual([fewer.counts.add, fewer.counts.inactive], [0, 1])
+    assert.equal((await w.batch(fewer, PULLER)).body.data.status, 'succeeded', 'an inactivation needs no new row')
+    assert.equal(w.creates(), 101)
+  })
+})
+
+test('LP-22 a stop midway through the first chunk can resume even with zero completed chunks', async () => {
+  await world({ lines: numbered(2) }, async (w) => {
+    const job = await w.approve(PULLER)
+    w.seedHistory(99_997, 0, 'OTHER')
+    w.onCreate = () => {
+      if (w.creates() === 2) throw Object.assign(new Error('stop'), { code: 'PLUGIN_WRITE_FENCE_UNAVAILABLE' })
+    }
+    assert.equal((await w.batch(job, PULLER)).statusCode, 503)
+    assert.deepEqual(w.stored(job).checkpoint, { nextDecisionIndex: 1, completedChunks: 0 })
+    const resumed = (await w.batch(job, PULLER)).body.data
+    assert.equal(resumed.status, 'succeeded')
+    assert.equal(resumed.counts.created, 2)
+  })
+})
+
+test('LP-23 a batch of holds does not waive the capacity check before the first add', async () => {
+  const pairs = numbered(100).flatMap(part => [part, part])
+  await world({ lines: [...pairs, '0101'] }, async w => {
+    const { jobId } = await w.plan(PULLER)
+    const approved = await w.call('POST', `${JOBS_PATH}/:jobId/apply-jobs`, { params: { jobId }, body: { confirm: { acceptManualConfirmHold: true } } })
+    const job = { jobId, applyJobId: approved.body.data.jobId }
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
+    const before = harness.clone(w.stored(job))
+    assert.equal(before.counts.held, 100)
+    w.seedHistory(99_999, 0, 'OTHER')
+    const refused = await w.batch(job, PULLER)
+    assert.equal(refused.body.error.code, 'TABLE_ACTION_CAPACITY_EXCEEDED')
+    assert.equal(w.creates(), 0)
+    assert.deepEqual(harness.clone(w.stored(job)), before)
+    assert.deepEqual(w.lastPull(), HELD)
+  })
+})
+
+test('LP-24 a renamed predecessor filled after planning stops approval or the first write', async () => {
+  await world({ lines: ['0001'] }, async w => {
+    await w.finish(await w.approve(PULLER), PULLER)
+    const { sheet_id: sheetId, object_id: objectId } = w.row()
+    const old = w.live.find(row => row.sheetId === sheetId)
+    const field = w.h.provisioning.getFieldId(w.h.staging, objectId, 'leadTimeDays')
+    const read = w.source.read
+    w.lines = ['0002']
+    w.source.read = async input => {
+      if (input.filters.part_id === 'PART-0002') return { records: [{ part_id: 'PART-0002', bom_id: 'B', SysVer: 'V1', bom_able: true }] }
+      if (input.filters.bom_pid === 'B') return { records: [{ bom_pid: 'B', part_id: 'PART-0001', Bom_ExAttr1: 1 }] }
+      if (input.filters.OBJ_ID === 'PART-0001') return { records: [{ OBJ_ID: 'PART-0001', IdentityNo: 'SYN-0001', IdentityName: 'Renamed', SysVer: 'V1' }] }
+      return read(input)
+    }
+    const { jobId, counts } = await w.plan(PULLER)
+    assert.deepEqual([counts.add, counts.inactive], [2, 1])
+    const approve = () => w.call('POST', `${JOBS_PATH}/:jobId/apply-jobs`, { params: { jobId } })
+    const refusal = 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED'
+    old.data[field] = 0
+    assert.equal((await approve()).body.error.code, refusal)
+    delete old.data[field]
+    assert.equal((await approve()).body.error.code, 'LARGE_BOM_PLAN_ARTIFACT_NOT_AUTHORITATIVE')
+
+    const job = await w.approve(PULLER)
+    const before = harness.clone(w.stored(job))
+    old.data[field] = 4
+    assert.equal((await w.batch(job, PULLER)).body.error.code, refusal)
+    assert.deepEqual(harness.clone(w.stored(job)), before)
+    assert.equal(w.creates(), 1)
+    assert.equal(w.h.records.calls.some(([name]) => name === 'patchRecord'), false)
+    assert.equal(old.data[field], 4)
+  })
+})
+
+test('LP-25 a lost first ADD reply does not count the landed row twice on resume', async () => {
+  await world({ lines: numbered(2) }, async w => {
+    w.seedHistory(99_997, 0, 'OTHER')
+    const job = await w.approve(PULLER)
+    assert.equal(job.counts.add, 2)
+    const create = w.h.records.createRecord
+    w.h.records.createRecord = async input => {
+      await create(input)
+      w.h.records.createRecord = create
+      throw Object.assign(new Error('lost reply'), { code: 'PLUGIN_WRITE_FENCE_UNAVAILABLE' })
+    }
+    assert.equal((await w.batch(job, PULLER)).statusCode, 503)
+    const stopped = w.stored(job)
+    assert.equal(stopped.counts.created, 0)
+    assert.equal(stopped.checkpoint.nextDecisionIndex, 0)
+    const { sheet_id: sheetId, object_id: objectId } = w.row()
+    const key = w.h.provisioning.getFieldId(w.h.staging, objectId, 'idempotencyKey')
+    assert.equal(w.creates(), 1)
+    const resumed = await w.finish(job, PULLER)
+    assert.equal(resumed.status, 'succeeded')
+    assert.deepEqual([resumed.counts.updated, resumed.counts.created], [1, 1])
+    const rows = w.live.filter(row => row.sheetId === sheetId)
+    assert.equal(rows.length, 99_999)
+    assert.deepEqual(rows.slice(-2).map(row => row.data[key]), stopped.plan.decisions.map(d => d.idempotencyKey))
+  })
+})
+
+test('LP-26 a stop before the first create still needs room for both ADDs', async () => {
+  await world({ lines: numbered(2) }, async w => {
+    const job = await w.approve(PULLER)
+    w.onCreate = () => { throw Object.assign(new Error('stop'), { code: 'PLUGIN_WRITE_FENCE_UNAVAILABLE' }) }
+    assert.equal((await w.batch(job, PULLER)).statusCode, 503)
+    w.onCreate = null
+    const before = harness.clone(w.stored(job))
+    w.seedHistory(99_998, 0, 'OTHER')
+    // A logical alias on a mapped sheet is not the column the writer looks up.
+    const field = id => w.h.provisioning.getFieldId(w.h.staging, w.row().object_id, id)
+    w.live.at(-1).data = {
+      [field('projectNo')]: PROJECT, [field('active')]: true, idempotencyKey: before.plan.decisions[0].idempotencyKey,
+      [field('lastPlmRefreshRunId')]: before.plan.runId, [field('lastPlmRefreshDecision')]: 'add',
+    }
+    const refused = await w.batch(job, PULLER)
+    assert.equal(refused.body.error.code, 'TABLE_ACTION_CAPACITY_EXCEEDED')
+    assert.deepEqual(harness.clone(w.stored(job)), before)
+    assert.equal(w.creates(), 1, 'no second attempt')
+  })
+})
+
+test('legacy expansions require a fresh pull before planning or approval, while approved jobs can finish', async () => {
+  await world({ lines: numbered(101) }, async w => {
+    const { jobId } = await w.plan(PULLER)
+    const artifact = id => [...w.h.context.storage.values()].find(job => job.jobId === id).artifact
+    delete artifact(jobId).version
+    const plan = await w.call('POST', JOBS_PATH + '/:jobId/plan', { params: { jobId } })
+    const approval = await w.call('POST', JOBS_PATH + '/:jobId/apply-jobs', { params: { jobId } })
+    for (const res of [plan, approval]) {
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_PLAN_SUPERSEDED')
+      assert.equal(res.body.error.details.reason, 'expansion_unbound')
+    }
+    assert.equal(w.creates(), 0)
+    const job = await w.approve(PULLER)
+    assert.equal(artifact(job.jobId).version, 1)
+    delete artifact(job.jobId).version
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
+    assert.equal(w.creates(), 100)
+    assert.equal((await w.finish(job, PULLER)).status, 'succeeded')
+    assert.equal(w.creates(), 101)
+  })
+})
+
+test('LP-27 archive during the apply source re-read is busy before the first row lands', async () => {
+  await world({ lines: numbered(2) }, async (w) => {
+    const preview = await w.dryRun()
+    const adapter = w.h.services.adapterRegistry.createAdapter()
+    const read = adapter.read
+    let duringRead
+    adapter.read = async (input) => {
+      adapter.read = read
+      const response = await w.archive()
+      duringRead = [response.statusCode, response.body.error?.code, w.row().status, w.creates()]
+      return read(input)
+    }
+    const applied = await w.apply(preview)
+    assert.deepEqual(duringRead, [409, 'STOCK_PREP_PROJECT_WRITE_LOCKED', 'active', 0])
+    assert.equal(applied.body.data.apply.status, 'succeeded')
+    assert.equal(w.creates(), 2)
+    assert.equal((await w.archive()).statusCode, 200)
+    assert.equal((await w.apply(preview)).body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.deepEqual(w.lastPull(), ['applied', null])
+    assert.equal(w.creates(), 2)
+  })
+})
+
+test('LP-28 archive is busy during a chunk, succeeds between chunks and stops the next one', async () => {
+  await world({ lines: numbered(101) }, async (w) => {
+    const job = await w.approve(PULLER)
+    let busy
+    w.onCreate = async () => {
+      w.onCreate = null
+      busy = await w.archive()
+    }
+    const first = await w.batch(job, PULLER)
+    assert.equal(busy.statusCode, 409)
+    assert.equal(busy.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+    assert.equal(first.body.data.status, 'paused')
+    const markedAt = w.row().last_pull_at
+    assert.equal((await w.archive()).statusCode, 200)
+    assert.equal((await w.batch(job, PULLER)).body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.equal(w.creates(), 100)
+    assert.equal(w.stored(job).checkpoint.completedChunks, 1)
+    assert.deepEqual(w.lastPull(), UNFINISHED)
+    assert.equal(w.row().last_pull_at, markedAt)
+    assert.equal((await w.restore()).statusCode, 200)
+    assert.deepEqual(w.lastPull(), UNFINISHED)
+    assert.equal((await w.finish(job, PULLER)).status, 'succeeded')
+    assert.equal(w.creates(), 101)
+    assert.deepEqual(w.lastPull(), ['applied', null])
+    assert.equal((await w.shown()).overview, 'ready')
+  })
+})
+
+for (const large of [false, true]) {
+  test(`LP-29 ${large ? 'chunk' : 'apply'} rechecks an archive committed between resolution and lease acquisition`, async () => {
+    await world({ lines: numbered(2) }, async (w) => {
+      const plan = large ? await w.approve(PULLER) : await w.dryRun()
+      const get = w.store.get
+      let archived
+      w.store.get = async (scope) => {
+        w.store.get = get
+        const snapshot = await get(scope)
+        archived = await w.archive()
+        return snapshot
+      }
+      const result = large ? await w.batch(plan, PULLER) : await w.apply(plan)
+      assert.equal(archived.statusCode, 200)
+      assert.equal(result.statusCode, 409)
+      assert.equal(result.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+      assert.equal(w.creates(), 0)
+      if (large) assert.equal(w.stored(plan).checkpoint.completedChunks, 0)
+      assert.deepEqual(w.lastPull(), ['previewed', null])
+      assert.equal((await w.restore()).statusCode, 200)
+      const retry = large ? await w.batch(plan, PULLER) : await w.apply(plan)
+      assert.equal(retry.statusCode, 200, JSON.stringify(retry.body))
+      assert.equal(w.creates(), 2)
+      assert.deepEqual(w.lastPull(), ['applied', null])
+    })
+  })
+}
+
+test('LP-30 a failed in-lease registration read exposes no host error and leaves the preview usable', async () => {
+  await world({ lines: numbered(2) }, async (w) => {
+    const preview = await w.dryRun()
+    const get = w.store.get
+    const lock = w.h.projectWriteLock
+    const key = lock.scopeKeyFor(w.row().sheet_id)
+    w.store.get = async (scope) => {
+      if ((await lock.readState(key)).leaseHeld) throw Object.assign(new Error('synthetic internal failure'), { status: 503 })
+      return get(scope)
+    }
+    const refused = await w.apply(preview)
+    assert.equal(refused.statusCode, 503)
+    assert.equal(refused.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE')
+    assert.ok(!JSON.stringify(refused.body).includes('synthetic internal failure'))
+    assert.equal(w.creates(), 0)
+    w.store.get = get
+    assert.equal((await w.apply(preview)).body.data.apply.status, 'succeeded')
   })
 })
 

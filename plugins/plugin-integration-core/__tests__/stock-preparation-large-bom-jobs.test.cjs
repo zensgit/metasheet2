@@ -307,6 +307,7 @@ async function seedPlannedLargeBomJob({
     sourceKind: 'data-source:sql-readonly',
     artifactRevision: 'artifact-revision-1',
     artifact: {
+      version: 1,
       revision: 'artifact-revision-1',
       status: 'expanded',
       rows: [],
@@ -929,6 +930,28 @@ async function testBackgroundWorkerScalesPastTheInteractiveScaleBudget() {
   assert.equal(publicJob.budgets.maxElapsedMs, null, 'an unbounded time budget must not read as zero')
   assert.equal(publicJob.budgets.maxRows, 1 * LARGE_BOM_BACKGROUND_CAP_MULTIPLIERS.maxRows)
   assertValuesFree(publicJob)
+}
+
+async function testBackgroundWorkerRefusesAnUnprovenFullPage() {
+  const source = createSourceAdapter(plmData())
+  const read = source.adapter.read
+  source.adapter.read = async (input) => {
+    const page = await read(input)
+    if (input.object === 'DN_PDM_BomDetailsInfo') page.metadata.limit = 1
+    return page
+  }
+  const failed = await runBackgroundJobUnderActionCaps({
+    action: { actionId: 'plm.stock-preparation.pull-bom.v1', source: { kind: 'data-source:sql-readonly' } },
+    jobId: 'job-full-page',
+    source,
+  })
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.authoritative, false)
+  assert.equal(failed.artifact, undefined)
+  const job = publicBackgroundExpansionJob(failed)
+  assert.deepEqual(job.evidence.errorTypes, ['read_page_incomplete'])
+  assert.deepEqual(job.evidence.scaleErrorTypes, [])
+  assertValuesFree(job)
 }
 
 async function testBackgroundWorkerFailsNonAuthoritativeOnScaleBudget() {
@@ -3103,6 +3126,7 @@ async function main() {
   testBackgroundCapConfigBlockParsing()
   await testBackgroundWorkerScalesPastTheInteractiveScaleBudget()
   await testBackgroundWorkerHonoursTheActionsRootSelectionRules()
+  await testBackgroundWorkerRefusesAnUnprovenFullPage()
   await testBackgroundWorkerFailsNonAuthoritativeOnScaleBudget()
   await testBackgroundBudgetsAreRecordedBeforeTheSourceRead()
   await testBackgroundWorkerStoresFailedJobWhenErrorTokenIsUnsafe()

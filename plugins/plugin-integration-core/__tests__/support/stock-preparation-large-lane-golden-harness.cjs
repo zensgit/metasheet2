@@ -141,6 +141,9 @@ async function observeLargeLane() {
     const expansionRecord = JSON.parse(JSON.stringify(storedExpansion[0][1]))
     const verdict = Object.prototype.hasOwnProperty.call(expansionRecord, 'governanceVerdict') ? expansionRecord.governanceVerdict : undefined
     delete expansionRecord.governanceVerdict
+    // Check the new stamp separately and keep the original record digest.
+    const expansionVersion = expansionRecord.artifact.version
+    delete expansionRecord.artifact.version
     const applyRecord = JSON.parse(JSON.stringify(storedApply[0][1]))
     const normalise = createNormaliser()
     const callLog = h.records.calls.map((entry) => entry.slice())
@@ -165,6 +168,7 @@ async function observeLargeLane() {
       observed,
       consults: { start: consults.start || 0, run: consults.run || 0, plan: consults.plan || 0, approve: consults.approve || 0, chunk: consults.chunk || 0, get: consults.get || 0 },
       verdict,
+      expansionVersion,
       planTimeToken,
       stepFourRowCount: env.stepFourRowCount(),
     }

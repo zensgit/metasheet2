@@ -147,6 +147,8 @@ node __tests__/stock-preparation-governed-sheet-probe.test.cjs
 node __tests__/metasheet-multitable-governed-sheet.test.cjs
 node __tests__/erp-feedback-governed-sheet.test.cjs
 node __tests__/pipeline-runner-governed-sheet.test.cjs
+node __tests__/pipeline-runner-incomplete-read.test.cjs
+node __tests__/pipeline-runner-legacy-bridge-incremental.test.cjs
 node __tests__/generic-writer-machine-column-shield.test.cjs
 node __tests__/generic-writer-machine-column-binding.test.cjs
 node __tests__/erp-feedback-pending-recovery.test.cjs

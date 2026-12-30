@@ -101,6 +101,82 @@ describe('approvals routes', () => {
     app.use(approvalsRouter())
   })
 
+  function postAction(action: string) {
+    pinned.setApp(app)
+    const id = action === 'remind' ? 'plm:probe' : 'apr-1'
+    return request(pinned.url()).post(`/api/approvals/${id}/${action}`).send({ version: 0, reason: 'test' })
+  }
+
+  function expectRollback(lastQuery: number, disposition: 'reuse' | 'discard') {
+    const { query, release } = pgState.client
+    expect(query).toHaveBeenNthCalledWith(lastQuery, 'ROLLBACK')
+    expect(query).toHaveBeenCalledTimes(lastQuery)
+    expect(release.mock.calls).toEqual(disposition === 'discard' ? [[true]] : [[]])
+  }
+
+  describe.each(['remind', 'approve', 'reject'])('%s transaction cleanup', (action) => {
+    it.each([
+      ['succeeds', null],
+      ['rejects', new Error('rollback failed')],
+      ['times out', new Error('Query read timeout')],
+    ] as const)('keeps the original error and releases once when rollback %s', async (_outcome, failure) => {
+      const { CancelRoundOutletForbiddenError } = await import('../../src/services/ApprovalBridgeService')
+      const original = new CancelRoundOutletForbiddenError('original refusal')
+      const { query } = pgState.client
+      query.mockResolvedValueOnce({}).mockRejectedValueOnce(original)
+      if (failure) query.mockRejectedValueOnce(failure)
+      else query.mockResolvedValueOnce({})
+
+      const response = await postAction(action)
+
+      expect(response.status).toBe(409)
+      expect(response.body.error).toEqual({ code: original.code, message: original.message })
+      expectRollback(3, failure ? 'discard' : 'reuse')
+    })
+
+    it('discards without retrying a failed rollback on an early return', async () => {
+      pgState.client.query
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({ rows: [] })
+        .mockRejectedValueOnce(new Error('rollback failed'))
+
+      const response = await postAction(action)
+
+      expect(response.status).toBe(500)
+      expectRollback(3, 'discard')
+    })
+  })
+
+  it.each(['approve', 'reject'])('keeps the attendance refusal if %s rollback fails', async (action) => {
+    pgState.client.query
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ rows: [{ id: 'apr-1', version: 0, status: 'pending', workflow_key: 'attendance.request' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockRejectedValueOnce(new Error('rollback failed'))
+
+    const response = await postAction(action)
+
+    expect(response.status).toBe(409)
+    expect(response.body.error.code).toBe('ATTENDANCE_CENTRAL_MUTATION_UNSUPPORTED')
+    expectRollback(4, 'discard')
+  })
+
+  it.each(['approve', 'reject'])('does not start shared settlement if the %s rollback fails', async (action) => {
+    const instance = { id: 'apr-1', version: 0, status: 'pending', published_definition_id: 'pub-1', current_node_key: 'step' }
+    const seat = { node_key: 'step', is_active: true, assignment_type: 'user', assignee_id: 'user-1' }
+    pgState.client.query
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ rows: [instance] })
+      .mockResolvedValueOnce({ rows: [seat] })
+      .mockRejectedValueOnce(new Error('Query read timeout'))
+
+    const response = await postAction(action)
+
+    expect(response.status).toBe(500)
+    expect(pgState.pool.connect).toHaveBeenCalledTimes(1)
+    expectRollback(4, 'discard')
+  })
+
   it('requires version for approval actions', async () => {
     pinned.setApp(app)
     const response = await request(pinned.url())
@@ -239,7 +315,7 @@ describe('approvals routes', () => {
         currentVersion: 3,
       },
     })
-    expect(pgState.client.release).toHaveBeenCalledTimes(1)
+    expect(pgState.client.release.mock.calls).toEqual([[]])
   })
 
   it('returns a structured 404 when the approval instance does not exist', async () => {
@@ -384,7 +460,7 @@ describe('approvals routes', () => {
         currentVersion: 5,
       },
     })
-    expect(pgState.client.release).toHaveBeenCalledTimes(1)
+    expect(pgState.client.release.mock.calls).toEqual([[]])
   })
 
   it('accepts comment as the reject reason fallback and returns the success envelope', async () => {
@@ -512,6 +588,8 @@ describe('approvals routes', () => {
     // Both locked reads happened: the route's own, and the settlement's. Without the second there
     // would be nothing to re-check against.
     expect(instanceReads).toBe(2)
+    expect(pgState.client.release.mock.calls).toEqual([[], []])
+    expect(pgState.client.release.mock.invocationCallOrder[0]).toBeLessThan(pgState.pool.connect.mock.invocationCallOrder[1])
     expect(response.status).toBe(409)
     expect(response.body).toEqual({
       ok: false,
@@ -667,6 +745,8 @@ describe('approvals routes', () => {
     // Both locked reads happened: the route's own, and the settlement's. Without the second there
     // would be nothing to re-check against.
     expect(instanceReads).toBe(2)
+    expect(pgState.client.release.mock.calls).toEqual([[], []])
+    expect(pgState.client.release.mock.invocationCallOrder[0]).toBeLessThan(pgState.pool.connect.mock.invocationCallOrder[1])
     expect(response.status).toBe(409)
     expect(response.body).toEqual({
       ok: false,

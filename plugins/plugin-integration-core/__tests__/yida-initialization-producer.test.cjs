@@ -234,7 +234,7 @@ test('re-anchors 1 → 2 → 3 keep the approved form intact and only the new ex
     assert.equal(await f.matches(request.material), true)
     assert.ok(isDeepStrictEqual(await f.load(generation), { ...f.context, credentialRef, credentialGeneration: generation, ...request.material }))
     for (const [index, old] of previous.entries()) {
-      assert.equal(await f.matches(old), false)
+      assert.equal(await f.matches(old), 'CREDENTIAL_MISMATCH')
       await assert.rejects(f.load(index + 1), { code: 'YIDA_SEND_AUTHORITY_CONFLICT' })
       await assert.rejects(f.send.loadExecutionMaterialInTransaction(f.raw, { credentialRef, credentialGeneration: index + 1 }),
         { code: 'YIDA_SEND_AUTHORITY_CONFLICT' })
@@ -440,19 +440,25 @@ test('#7251: saving checks the approved locator, key rules, organization and all
   const source = { targetRef: second.targetRef, config: b.draft.config, material: b.material }
   assert.equal(await verify(original), true)
   assert.equal(await verify(source), true)
-  assert.equal(await verify({ ...source, organizationId: original.organizationId }), false)
-  assert.equal(await verify({ ...original, organizationId: 'other-org' }), false)
-  assert.equal(await verify({ ...source, targetRef: first.targetRef, config: original.config }), false)
+  assert.equal(await verify({ ...source, organizationId: original.organizationId }), 'ORGANIZATION_MISMATCH')
+  assert.equal(await verify({ ...original, organizationId: 'other-org' }), 'ORGANIZATION_MISMATCH')
+  assert.equal(await verify({ ...source, targetRef: first.targetRef, config: original.config }), 'ORGANIZATION_MISMATCH')
   for (const key of Object.keys(original.material)) {
     const material = { ...original.material, [key]: original.material[key] + '-different' }
-    assert.equal(await verify({ ...original, material }), false)
+    assert.equal(await verify({ ...original, material }), 'CREDENTIAL_MISMATCH')
+    assert.equal(await verify({ ...original, material, organizationId: 'other-org' }), 'ORGANIZATION_MISMATCH')
+    assert.equal(await verify({ ...original, material, config: { ...original.config, emptyKeyFields: [] } }), 'KEY_MISMATCH')
   }
   const appOrForm = key => ({ ...original.config, target: { ...original.config.target, [key]: 'OTHER' } })
-  for (const config of [appOrForm('formUuid'), appOrForm('appType'), { ...original.config, emptyKeyFields: [] },
-    { ...original.config, businessKey: ['projectNo'], emptyKeyFields: [] },
-    { ...original.config, intent: 'update', instanceIdField: 'instance' },
-    { ...original.config, fieldMap: [] }, { ...source.config, target: original.config.target }]) {
-    assert.equal(await verify({ ...original, config }), false)
+  for (const config of [appOrForm('formUuid'), appOrForm('appType')]) {
+    assert.equal(await verify({ ...original, config }), 'APP_MISMATCH')
+  }
+  for (const config of [{ ...original.config, emptyKeyFields: [] }, { ...original.config, businessKey: ['projectNo'], emptyKeyFields: [] },
+    { ...source.config, target: original.config.target }]) {
+    assert.equal(await verify({ ...original, config }), 'KEY_MISMATCH')
+  }
+  for (const config of [{ ...original.config, intent: 'update', instanceIdField: 'instance' }, { ...original.config, fieldMap: [] }]) {
+    assert.equal(await verify({ ...original, config }), 'INPUT')
   }
   // A previous direct v2 slot keeps its seven-part key. Optional controls can be
   // dropped, and aliases can change while still naming the same target key controls.
@@ -460,6 +466,18 @@ test('#7251: saving checks the approved locator, key rules, organization and all
   eight.fieldMap.pop()
   eight.fieldMap[1].source = eight.businessKey[1] = 'newSourceCode'
   assert.equal(await verify({ ...original, config: eight }), true)
+  // Written as is, a key must be one that is known not to be the project number, whatever it is called.
+  Object.assign(eight.fieldCatalog[1], { control: 'select', selection: { mode: 'raw' } })
+  assert.equal(await verify({ ...original, config: eight }), 'INPUT')
+  eight.fieldMap[1].source = eight.businessKey[1] = 'componentCode'
+  assert.equal(await verify({ ...original, config: eight }), true)
+  // The same key digest with swapped sources still targets the registered project search field.
+  delete eight.fieldCatalog[1].selection
+  eight.fieldCatalog[1].control = 'text'
+  eight.fieldMap[0].source = eight.businessKey[0] = 'componentCode'
+  eight.fieldMap[1].source = eight.businessKey[1] = 'projectNo'
+  Object.assign(eight.fieldCatalog[0], { control: 'radio', selection: { mode: 'raw' } })
+  assert.equal(await verify({ ...original, config: eight }), 'KEY_MISMATCH')
   const renamed = structuredClone(source.config)
   renamed.fieldMap[0].target = renamed.fieldCatalog[0].id = 'column1'
   assert.equal(await verify({ ...source, config: renamed }), true)
@@ -490,10 +508,12 @@ test('#7250 private reader refuses stale material, forged evidence and a mismatc
     target.evidence_encrypted = await f.security.encrypt(JSON.stringify(seal))
     f.statements.length = 0
     await assert.rejects(producer.readInitializedConnectionInTransaction(f.raw), fixed('UNAVAILABLE'))
-    await assert.rejects(producer.verifyTargetConnectionInTransaction(f.raw, {
+    const comparison = producer.verifyTargetConnectionInTransaction(f.raw, {
       targetRef: target.target_ref, config: request.draft.config, material: request.material,
       organizationId: request.attestation.organizationId,
-    }), fixed('UNAVAILABLE'))
+    })
+    if (cause === 'credential' || cause === 'revoked') assert.equal(await comparison, 'TARGET_UNAVAILABLE')
+    else await assert.rejects(comparison, fixed('UNAVAILABLE'))
     assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
   }
 })

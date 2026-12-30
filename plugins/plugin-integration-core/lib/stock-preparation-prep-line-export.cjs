@@ -626,12 +626,15 @@ function nameAndSpecDisplayKey(row) {
 function displayDedupeKey(row) {
   const nameAndSpec = nameAndSpecDisplayKey(row)
   if (!nameAndSpec.provable) return null
+  // 名称及规格 全串相同,独立的 规格 列仍可能不同。按打印列取值,和展开层一样保留非空规格原文。
+  const spec = columnSourceValue(row, COMPONENT_SPEC_ORDER_COLUMN)
   return JSON.stringify([
     orderText(columnSourceValue(row, PARENT_CODE_ORDER_COLUMN)),
     orderText(columnSourceValue(row, COMPONENT_CODE_ORDER_COLUMN)),
     nameAndSpec.text,
     orderText(row.material),
     orderText(row.rawQuantity),
+    isBlankCell(spec) ? null : String(spec),
   ])
 }
 
@@ -683,6 +686,60 @@ function pathIdentityOf(row) {
   return {
     self: encodeBomPath(tokens),
     parent: tokens.length > 1 ? encodeBomPath(tokens.slice(0, -1)) : null,
+  }
+}
+
+// makeIdempotencyKey stores one configuration per BOM edge, never one for the root.
+// A stale key from a different path or a malformed chain cannot establish a position.
+function installationConfigs(row, path) {
+  if (typeof row.idempotencyKey !== 'string' || !row.idempotencyKey.includes('"relationshipConfigs"')) return null
+  let key
+  try { key = JSON.parse(row.idempotencyKey) } catch { return null }
+  const configs = key?.relationshipConfigs
+  const exactString = value => typeof value === 'string' && value !== '' && value === value.trim()
+  if (!Array.isArray(configs) || !configs.length || !configs.every(exactString)
+    || !Array.isArray(key.path) || !key.path.every(exactString) || configs.length !== key.path.length - 1
+    || key.projectNo !== row.projectNo || key.componentSourceId !== key.path.at(-1)
+    || key.parentSourceId !== key.path.at(-2) || encodeBomPath(key.path) !== path) return null
+  return configs
+}
+
+// Legacy rows share the first explicit position's key. A legacy twin sorted first
+// can therefore collapse that position, but never a second, different one.
+function positionedKey(base, position, first) {
+  return !position || !first || position === first ? base : JSON.stringify({ base, position })
+}
+
+function resolveInstallationPositions(identities) {
+  const byPath = new Map()
+  const legacyPaths = new Set()
+  for (const [row, identity] of identities) {
+    if (!identity || identity.parent === null) continue
+    const configs = installationConfigs(row, identity.self)
+    if (!configs) {
+      legacyPaths.add(identity.self)
+      continue
+    }
+    identity.position = JSON.stringify(configs)
+    identity.parentPosition = configs.length > 1 ? JSON.stringify(configs.slice(0, -1)) : null
+    const group = byPath.get(identity.self)
+    if (!group) byPath.set(identity.self, { first: row, positions: new Set([identity.position]) })
+    else {
+      group.positions.add(identity.position)
+      if (compareSiblingRows(row, group.first) < 0) group.first = row
+    }
+  }
+  // Resolve both ends against the same index. An unmatched prefix can still
+  // belong to a legacy parent, but never to a different explicit installation.
+  const atPosition = (path, position) => {
+    const group = byPath.get(path)
+    if (!group || (!group.positions.has(position) && legacyPaths.has(path))) return path
+    return positionedKey(path, position, identities.get(group.first).position)
+  }
+  for (const identity of identities.values()) {
+    if (!identity?.position) continue
+    identity.self = atPosition(identity.self, identity.position)
+    identity.parent = atPosition(identity.parent, identity.parentPosition)
   }
 }
 
@@ -740,7 +797,7 @@ const TREE_IDENTITY_COMPONENT = 'componentSourceId'
  *
  * PURE:不改入参,结果只取决于行内容(含记录 id),与扫描顺序无关。
  */
-function orderRowsAsBomTree(rows) {
+function orderRowsAsBomTree(rows, positionsBound = true) {
   let identityOf = null
   let treeIdentity = null
   if (rows.some((row) => pathIdentityOf(row) !== null)) {
@@ -754,10 +811,10 @@ function orderRowsAsBomTree(rows) {
     return { rows: sortExportRows(rows), collapsedRowCount: 0, treeOrdered: false, treeIdentity: null, treeDegraded: false }
   }
   const identities = new Map()
+  for (const row of rows) identities.set(row, identityOf(row))
+  if (treeIdentity === TREE_IDENTITY_PATH && positionsBound) resolveInstallationPositions(identities)
   const knownIdentities = new Set()
-  for (const row of rows) {
-    const identity = identityOf(row)
-    identities.set(row, identity)
+  for (const identity of identities.values()) {
     if (identity !== null) knownIdentities.add(identity.self)
   }
   const childrenByParent = new Map()
@@ -795,13 +852,17 @@ function orderRowsAsBomTree(rows) {
   // exists to keep.
   const walk = (siblings) => {
     const seenKeys = new Set()
+    const firstPositions = new Map()
     for (const row of siblings.slice().sort(compareSiblingRows)) {
       if (visited.has(row)) continue
       // null = 这一行的 名称及规格 还原不出来(见 displayDedupeKey)。既不比较也不登记 ⇒ 它
       // 既不会被别人合并掉,也不会把别人合并掉。把 null 当普通键值丢进 Set 的写法会让所有
       // 不可证的行互相撞成一行 —— 正好是这把键要挡的那个错,方向还反了。
-      const key = displayDedupeKey(row)
-      if (key !== null) {
+      const display = displayDedupeKey(row)
+      if (display !== null) {
+        const position = identities.get(row)?.position
+        if (position && !firstPositions.has(display)) firstPositions.set(display, position)
+        const key = positionedKey(display, position, firstPositions.get(display))
         if (seenKeys.has(key)) {
           collapseSubtree(row)
           continue
@@ -818,6 +879,7 @@ function orderRowsAsBomTree(rows) {
   if (stranded.length > 0) ordered.push(...sortExportRows(stranded))
   return {
     rows: ordered,
+    identities,
     collapsedRowCount,
     treeOrdered: true,
     treeIdentity,
@@ -916,12 +978,12 @@ function exportPrintOrder(ordering, prefixRows) {
   // End (exclusive) of each anchor's subtree in `treeRows`, from the row path.
   const anchorsByEnd = new Map()
   for (const index of anchoredByIndex.keys()) {
-    const identity = pathIdentityOf(treeRows[index])
+    const identity = ordering.identities.get(treeRows[index])
     let end = index + 1
     if (identity !== null) {
       const members = new Set([identity.self])
       while (end < treeRows.length) {
-        const next = pathIdentityOf(treeRows[end])
+        const next = ordering.identities.get(treeRows[end])
         if (next === null || next.parent === null || !members.has(next.parent)) break
         members.add(next.self)
         end += 1
@@ -1130,7 +1192,7 @@ async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, 
   // Deterministic hierarchy order BEFORE the projection — since F1c the DEPTH-FIRST BOM TREE
   // (orderRowsAsBomTree), 老系统 iterHandle 的形状,而不再只是「按父组件图号分带」。身份列认不出
   // 来的老部署自动退回 F1b 的平比较器,所以没有任何一种部署会比改之前更乱。
-  const ordering = orderRowsAsBomTree(treeRows)
+  const ordering = orderRowsAsBomTree(treeRows, Boolean(resolution.map.path && resolution.map.idempotencyKey))
   const printedRows = exportPrintOrder(ordering, prefixRows)
   // PR-5: the 沿用说明 column exists only for a project with a live 沿用关系 (see CONTINUATION_NOTE_COLUMN);
   // without one, `headers` and every row below are the pre-PR-5 projection byte for byte. (A prefix row is never a

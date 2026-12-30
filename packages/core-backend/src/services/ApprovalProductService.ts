@@ -7,6 +7,7 @@ import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-bus
 import crypto from 'crypto'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { batchResultManualNodes, batchResultsComplete } from '../multitable/batch-results'
 import type { BatchQuery } from '../multitable/batch-push'
 import { loadApprovalUserRoleIds } from './approval-actor-roles'
@@ -687,7 +688,7 @@ const CANCEL_ROUND_SEAT_RESOLUTION_REASONS: ReadonlySet<CancelRoundSeatIneligibi
  *
  * A directory read that THROWS is not wrapped into a named retryable (unlike
  * `validateAndFreezeRequesterChoices`'s 503): inside this transaction any failed statement aborts
- * the txn and the caller's `rollbackQuietly` guarantees zero rows, which is already the fail-closed
+ * the txn and the caller's `rollbackAfterError` guarantees zero rows, which is already the fail-closed
  * outcome — adding a named code no real-DB test can exercise would be an untested assertion.
  *
  * NEW CODE — implementer erratum: `CANCEL_ROUND_SEAT_INELIGIBLE` is not registered in the lock's
@@ -941,7 +942,7 @@ export type ApprovalCreateTransactionBinding = ({
 
 type ApprovalDbClient = {
   query: typeof pool.query
-  release: () => void
+  release: (destroy?: boolean) => void
 }
 
 /**
@@ -2039,15 +2040,6 @@ function deepFreeze<T>(value: T): T {
     return Object.freeze(value)
   }
   return value
-}
-
-async function rollbackQuietly(client: ApprovalDbClient | null): Promise<void> {
-  if (!client) return
-  try {
-    await client.query('ROLLBACK')
-  } catch {
-    // Ignore rollback errors so the original failure is preserved.
-  }
 }
 
 /**
@@ -7001,9 +6993,10 @@ export class ApprovalProductService {
       request.expectedLatestVersionId,
       'expectedLatestVersionId',
     )
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
       const templateResult = await client.query<TemplateRow>(
@@ -7096,10 +7089,10 @@ export class ApprovalProductService {
         publishedDefinition: null,
       })
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
   }
 
@@ -7126,9 +7119,10 @@ export class ApprovalProductService {
     validateApprovalTypePlacement(approvalGraph)
     validateConditionBranchRules(approvalGraph, formSchema)
 
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
       const templateResult = await client.query<TemplateRow>(
@@ -7164,10 +7158,10 @@ export class ApprovalProductService {
         publishedDefinition: null,
       })
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
   }
 
@@ -7195,9 +7189,10 @@ export class ApprovalProductService {
     const formSchema = request.formSchema !== undefined ? assertFormSchema(request.formSchema) : undefined
     const approvalGraph = request.approvalGraph !== undefined ? assertApprovalGraph(request.approvalGraph) : undefined
 
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
       const templateResult = await client.query<TemplateRow>(
@@ -7341,10 +7336,10 @@ export class ApprovalProductService {
         publishedDefinition,
       })
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
   }
 
@@ -7355,9 +7350,10 @@ export class ApprovalProductService {
     // B3-09 — normalized BEFORE the transaction opens (fail fast on an over-length note without
     // ever touching the DB), same ordering discipline as the policy/graph validators below.
     const publishNote = normalizeTemplatePublishNote(request.note)
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
       const templateResult = await client.query<TemplateRow>(
@@ -7515,10 +7511,10 @@ export class ApprovalProductService {
         publishedDefinition,
       })
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
   }
 
@@ -7560,9 +7556,10 @@ export class ApprovalProductService {
   ): Promise<ApprovalTemplateDetailDTO> {
     if (!pool) throw new Error('Database not available')
 
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
       const templateResult = await client.query<TemplateRow>(
@@ -7594,10 +7591,10 @@ export class ApprovalProductService {
       await client.query('COMMIT')
       return toApprovalTemplateDetailDTO(bundle)
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
   }
 
@@ -7750,9 +7747,10 @@ export class ApprovalProductService {
       // `crypto.randomBytes(3).toString('hex')` yields exactly 6 hex chars.
       const copySuffix = crypto.randomBytes(3).toString('hex')
       const newKey = `${source.template.key}_copy_${copySuffix}`
-      let client: ApprovalDbClient | null = null
+      let cleanup: ReturnType<typeof pgClientCleanup> | undefined
       try {
-        client = await pool.connect()
+        const client: ApprovalDbClient = await pool.connect()
+        cleanup = pgClientCleanup(client)
         await client.query('BEGIN')
 
         const templateResult = await client.query<TemplateRow>(
@@ -7798,7 +7796,7 @@ export class ApprovalProductService {
           publishedDefinition: null,
         })
       } catch (error) {
-        await rollbackQuietly(client)
+        await cleanup?.rollbackAfterError()
         if (isPostgresUniqueViolation(error) && attempt < TEMPLATE_CLONE_KEY_ATTEMPTS - 1) {
           continue
         }
@@ -7811,7 +7809,7 @@ export class ApprovalProductService {
         }
         throw error
       } finally {
-        client?.release()
+        cleanup?.release()
       }
     }
 
@@ -9124,9 +9122,10 @@ export class ApprovalProductService {
     let completionEvent: ApprovalCompletionEventV1 | null = null
     // A-2a: user-typed assignment rows created in this transaction — emitted post-commit.
     const createdTaskEvents: ApprovalTaskCreatedTaskSnapshot[] = []
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
       if (binding) await binding.lock((sql, params) => client!.query(sql, params))
 
@@ -9352,10 +9351,10 @@ export class ApprovalProductService {
       }
       await client.query('COMMIT')
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
 
     // Wave 2 WP5 slice 1 — metrics start row is written after commit and
@@ -9469,10 +9468,14 @@ export class ApprovalProductService {
     const roundId = `apr_${crypto.randomUUID()}`
     const createdTaskEvents: ApprovalTaskCreatedTaskSnapshot[] = []
     let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     let initialAssignmentCount = 0
     try {
       if (handover) client = handover.client
-      else client = await pool.connect()
+      else {
+        client = await pool.connect()
+        cleanup = pgClientCleanup(client)
+      }
       if (!handover) await client.query('BEGIN')
 
       // §9-4 order for this path: no rollout/advisory lock is taken here at all (creation never
@@ -10210,8 +10213,7 @@ export class ApprovalProductService {
       }
     } catch (error) {
       // A handed-over transaction is rolled back (and its connection released) by the port alone.
-      if (handover) client = null
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       // The pre-check above cannot close a concurrent-insert race by itself — this is the
       // authoritative backstop (I3, §5): translate the partial unique index's raw 23505 into the
       // SAME named error the pre-check throws, rather than letting a constraint-name/SQLSTATE leak
@@ -10228,7 +10230,7 @@ export class ApprovalProductService {
       }
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
 
     await this.projectApprovalOnCreate(instanceId)
@@ -10776,9 +10778,10 @@ export class ApprovalProductService {
 
     let jumpEvent: AdminJumpEventPayload | null = null
     let completionEvent: ApprovalCompletionEventV1 | null = null
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
       const instanceResult = await client.query<ApprovalInstanceRow>(
@@ -11018,10 +11021,10 @@ export class ApprovalProductService {
         await this.emitNodeActivationMetric(id, resolution.currentNodeKey, resolveCalendarSlaOrgId(toNullableRecord(instance.requester_snapshot)), nodeTimeoutForKey(runtimeGraph, resolution.currentNodeKey))
       }
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
 
     if (completionEvent) {
@@ -11104,9 +11107,10 @@ export class ApprovalProductService {
     }
 
     for (const instanceId of candidateIds) {
-      let client: ApprovalDbClient | null = null
+      let cleanup: ReturnType<typeof pgClientCleanup> | undefined
       try {
-        client = await pool.connect()
+        const client: ApprovalDbClient = await pool.connect()
+        cleanup = pgClientCleanup(client)
         await client.query('BEGIN')
 
         const instanceResult = await client.query<ApprovalInstanceRow>(
@@ -11115,12 +11119,12 @@ export class ApprovalProductService {
         )
         const instance = instanceResult.rows[0]
         if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'not-found')
           continue
         }
         if (instance.status !== 'pending') {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'not-pending')
           continue
         }
@@ -11138,7 +11142,7 @@ export class ApprovalProductService {
           rejectIfCancelRound(instance, 'bulkReassignApprovals')
         } catch (error) {
           if (error instanceof CancelRoundOutletForbiddenError) {
-            await client.query('ROLLBACK')
+            await cleanup.rollback()
             skip(instanceId, 'cancel_round')
             continue
           }
@@ -11156,7 +11160,7 @@ export class ApprovalProductService {
             targetUserId: toUserId,
           })
           if (auth.ok === false) {
-            await client.query('ROLLBACK')
+            await cleanup.rollback()
             skip(instanceId, auth.skipReason)
             continue
           }
@@ -11166,7 +11170,7 @@ export class ApprovalProductService {
         }
 
         if (attendanceClass.kind === 'attendance' && !instance.current_node_key) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'not-assigned')
           continue
         }
@@ -11174,7 +11178,7 @@ export class ApprovalProductService {
         const requesterSnapshot = toNullableRecord(instance.requester_snapshot)
         const requesterId = typeof requesterSnapshot?.id === 'string' ? requesterSnapshot.id : null
         if (requesterId && requesterId === toUserId) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'target-is-requester')
           continue
         }
@@ -11192,14 +11196,14 @@ export class ApprovalProductService {
           [instanceId, fromUserId],
         )
         if (sourceAssignments.rows.length === 0) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'not-assigned')
           continue
         }
         if (instance.metadata?.multitableBatchGroupId && await hasFixedBatchPosts(
           client.query.bind(client), instanceId, sourceAssignments.rows.map(row => row.node_key),
         )) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'batch-post-fixed')
           continue
         }
@@ -11211,7 +11215,7 @@ export class ApprovalProductService {
             (assignment) => assignment.node_key === instance.current_node_key,
           )
           if (!onCurrentNode) {
-            await client.query('ROLLBACK')
+            await cleanup.rollback()
             skip(instanceId, 'not-assigned')
             continue
           }
@@ -11231,7 +11235,7 @@ export class ApprovalProductService {
           [instanceId, toUserId],
         )
         if (targetAssignments.rows.length > 0) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'target-already-assignee')
           continue
         }
@@ -11244,7 +11248,7 @@ export class ApprovalProductService {
         )
         const live = versionRecheck.rows[0]
         if (!live || live.status !== 'pending' || Number(live.version) !== Number(instance.version)) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, live?.status && live.status !== 'pending' ? 'not-pending' : 'error')
           continue
         }
@@ -11300,7 +11304,7 @@ export class ApprovalProductService {
           [instanceId, nextVersion, instance.version],
         )
         if ((versionBump.rowCount ?? 0) !== 1) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skip(instanceId, 'not-pending')
           continue
         }
@@ -11337,14 +11341,14 @@ export class ApprovalProductService {
         result.succeeded.push(instanceId)
         if (requesterId) affectedRequesters.add(requesterId)
       } catch (error) {
-        await rollbackQuietly(client)
+        await cleanup?.rollbackAfterError()
         approvalProductLogger.warn(
           `bulk approval reassign skipped instance ${instanceId}: ${error instanceof Error ? error.message : String(error)}`,
           error instanceof Error ? error : undefined,
         )
         skip(instanceId, 'error')
       } finally {
-        client?.release()
+        cleanup?.release()
       }
     }
 
@@ -11500,9 +11504,10 @@ export class ApprovalProductService {
 
     for (const candidateRow of candidates.rows) {
       const instanceId = candidateRow.instance_id
-      let client: ApprovalDbClient | null = null
+      let cleanup: ReturnType<typeof pgClientCleanup> | undefined
       try {
-        client = await pool.connect()
+        const client: ApprovalDbClient = await pool.connect()
+        cleanup = pgClientCleanup(client)
         await client.query('BEGIN')
 
         const instanceResult = await client.query<ApprovalInstanceRow>(
@@ -11511,12 +11516,12 @@ export class ApprovalProductService {
         )
         const instance = instanceResult.rows[0]
         if (!instance) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skipDepartureTransfer(instanceId, 'not-found')
           continue
         }
         if (instance.status !== 'pending') {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skipDepartureTransfer(instanceId, 'not-pending')
           continue
         }
@@ -11529,7 +11534,7 @@ export class ApprovalProductService {
           rejectIfCancelRound(instance, 'applyApprovalDepartureTransfer')
         } catch (error) {
           if (error instanceof CancelRoundOutletForbiddenError) {
-            await client.query('ROLLBACK')
+            await cleanup.rollback()
             skipDepartureTransfer(instanceId, 'cancel_round')
             continue
           }
@@ -11547,7 +11552,7 @@ export class ApprovalProductService {
           await assertAttendanceCentralMutationFailClosed(client, instance)
         } catch (error) {
           if (error instanceof AttendanceCentralApprovalError) {
-            await client.query('ROLLBACK')
+            await cleanup.rollback()
             skipDepartureTransfer(instanceId, 'attendance-central-unsupported')
             continue
           }
@@ -11574,14 +11579,14 @@ export class ApprovalProductService {
           [instanceId, userId],
         )
         if (sourceAssignments.rows.length === 0) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skipDepartureTransfer(instanceId, 'no-active-seat')
           continue
         }
         if (instance.metadata?.multitableBatchGroupId && await hasFixedBatchPosts(
           client.query.bind(client), instanceId, sourceAssignments.rows.map(row => row.node_key),
         )) {
-          await client.query('ROLLBACK')
+          await cleanup.rollback()
           skipDepartureTransfer(instanceId, 'batch-post-fixed')
           continue
         }
@@ -11772,14 +11777,14 @@ export class ApprovalProductService {
         await this.emitApprovalTaskCreatedEventsPostCommit(instanceId, createdTaskEvents)
         result.transferred.push(instanceId)
       } catch (error) {
-        await rollbackQuietly(client)
+        await cleanup?.rollbackAfterError()
         approvalProductLogger.warn(
           'approval departure transfer failed; manual recovery required',
           { reason: 'departure_transfer_instance_failed' },
         )
         skipDepartureTransfer(instanceId, 'error')
       } finally {
-        client?.release()
+        cleanup?.release()
       }
     }
 
@@ -11804,9 +11809,10 @@ export class ApprovalProductService {
   async applyNodeTimeoutEffect(id: string, scannedEffect: 'transfer' | 'jump'): Promise<ApprovalNodeTimeoutEffectOutcome> {
     if (!pool) throw new Error('Database not available')
 
-    let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     try {
-      client = await pool.connect()
+      const client: ApprovalDbClient = await pool.connect()
+      cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
       const consumeTimeout = async (): Promise<void> => {
@@ -11832,7 +11838,7 @@ export class ApprovalProductService {
       )
       const instance = instanceResult.rows[0]
       if (!instance) {
-        await client.query('ROLLBACK')
+        await cleanup.rollback()
         return 'skipped_stale'
       }
       if (instance.status !== 'pending') {
@@ -11851,7 +11857,7 @@ export class ApprovalProductService {
       const armed = armedResult.rows[0]
       const deadlineMs = armed?.current_node_deadline_at ? new Date(armed.current_node_deadline_at as string | Date).getTime() : Number.NaN
       if (!armed || Number.isNaN(deadlineMs) || deadlineMs > Date.now() || armed.current_node_timeout_effect !== scannedEffect) {
-        await client.query('ROLLBACK')
+        await cleanup.rollback()
         return 'skipped_stale'
       }
 
@@ -11902,7 +11908,7 @@ export class ApprovalProductService {
         // The armed deadline no longer matches the current node's configured effect (e.g. the
         // instance advanced and the best-effort re-stamp has not landed yet). Not ours to consume —
         // the activation re-stamp owns these columns; next tick sees fresh state.
-        await client.query('ROLLBACK')
+        await cleanup.rollback()
         return 'skipped_stale'
       }
 
@@ -12137,10 +12143,10 @@ export class ApprovalProductService {
       }
       return 'applied'
     } catch (error) {
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
   }
 
@@ -12159,6 +12165,7 @@ export class ApprovalProductService {
     if (handover && !handover.rolloutLock) throw new Error('settlement coordination: a handed-over dispatch needs the coordinated rollout-lock requirement')
 
     let client: ApprovalDbClient | null = null
+    let cleanup: ReturnType<typeof pgClientCleanup> | undefined
     // Settlement coordination: a handed-over transaction is committed by the port. `commit()` returns
     // once it has, and the connection is the port's again — not ours to touch or release.
     const commitTransaction = async (): Promise<void> => {
@@ -12188,7 +12195,10 @@ export class ApprovalProductService {
       | null = null
     try {
       if (handover) client = handover.client
-      else client = await pool.connect()
+      else {
+        client = await pool.connect()
+        cleanup = pgClientCleanup(client)
+      }
 
       // ─── Lock §3 C-2 全局锁序 — the rollout lock must precede every row lock ────────────────────
       // BEFORE `BEGIN`, by construction: PostgreSQL fixes a transaction's isolation level at its
@@ -12540,7 +12550,7 @@ export class ApprovalProductService {
           // this method throws inside the transaction and is rolled back, so a denied click today
           // survives nothing. Here the transaction has written nothing, so we INSERT the row, COMMIT
           // that records-only transaction, and throw: one connection, atomic, no post-rollback second
-          // write. The outer `catch` still calls `rollbackQuietly`, which is a no-op once committed
+          // write. The outer `catch` still calls `rollbackAfterError`, which is a no-op once committed
           // (it swallows "no transaction in progress"), so the row survives and the operation's own
           // effects — assignment, epoch bump, version bump, status change — never happen (D-1).
           const deniedNodeEntryEpoch = await this.currentNodeEntryEpoch(client, id, currentNodeKey)
@@ -14326,8 +14336,7 @@ export class ApprovalProductService {
       }
     } catch (error) {
       // A handed-over transaction is rolled back (and its connection released) by the port alone.
-      if (handover) client = null
-      await rollbackQuietly(client)
+      await cleanup?.rollbackAfterError()
       if ((error as { code?: unknown })?.code === 'SPF01') {
         throw new ServiceError('Approval participant is outside the project organization', 403, 'HANDOFF_FLOW_RECIPIENT_UNAVAILABLE')
       }
@@ -14349,7 +14358,7 @@ export class ApprovalProductService {
       }
       throw error
     } finally {
-      client?.release()
+      cleanup?.release()
     }
 
     const approval = await this.getApproval(id, actor.userId, actor.roles)
@@ -15121,7 +15130,7 @@ export class ApprovalProductService {
    *     case for every non-cancel-round approve that flows through this same post-commit region.
    *   - delivery unbound ⇒ warned. Fails OPEN on purpose (see the registry's own doc comment).
    *   - delivery threw   ⇒ warned. The outer `catch` of `dispatchAction` must NEVER see this: it runs
-   *     `rollbackQuietly` on an already-COMMITTED transaction and rethrows, which would turn a successful,
+   *     `rollbackAfterError` on an already-COMMITTED transaction and rethrows, which would turn a successful,
    *     durable business cancellation into a 500 over a failure in THIS delivery hop, not a listener's bug.
    */
   private deliverCancelRoundCancelledEventPostCommit(

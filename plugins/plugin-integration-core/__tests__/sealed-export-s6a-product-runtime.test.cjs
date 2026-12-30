@@ -5,7 +5,10 @@ const crypto = require('node:crypto')
 const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
+const { mock } = require('node:test')
+const { Pool } = require('pg')
 
+const { failSealedExport } = require('../lib/sealed-export/failure-vocabulary.cjs')
 const {
   createStockPreparationRuntimeDatabase,
 } = require('../lib/sealed-export/stock-preparation-runtime-database.cjs')
@@ -83,7 +86,60 @@ async function losingTheDatabaseFailsOnlyTheRun() {
   }
 }
 
+async function transactionCleanup() {
+  let original
+  try {
+    failSealedExport('SEALED_EXPORT_CAPTURE_FAILED')
+  } catch (error) {
+    original = error
+  }
+  const handle = createStockPreparationRuntimeDatabase({
+    connectionString: 'synthetic',
+    expectedRole: 's6a-runtime',
+  })
+  try {
+    for (const stage of ['callback', 'COMMIT', 'explicit rollback']) {
+      for (const rollbackFails of [false, true]) {
+        const events = []
+        const connect = mock.method(Pool.prototype, 'connect', async () => ({
+          async query(sql) {
+            events.push(sql)
+            if (sql === stage) throw original
+            if (sql === 'ROLLBACK' && rollbackFails) throw new Error('rollback timeout')
+          },
+          release(...args) { events.push(['release', ...args]) },
+        }))
+        try {
+          const run = handle.db.transaction(async (trx) => {
+            if (stage === 'callback') throw original
+            if (stage === 'explicit rollback') await trx.rollback()
+            return 'done'
+          })
+          if (stage !== 'explicit rollback') {
+            await assert.rejects(run, (error) => error === original)
+          } else if (rollbackFails) {
+            await assert.rejects(run, { reason: 'SEALED_EXPORT_INTERNAL_ERROR' })
+          } else {
+            assert.equal(await run, 'done')
+          }
+          assert.deepEqual(events, [
+            'BEGIN',
+            ...(stage === 'COMMIT' ? ['COMMIT'] : []),
+            'ROLLBACK',
+            rollbackFails ? ['release', true] : ['release'],
+          ])
+        } finally {
+          connect.mock.restore()
+        }
+      }
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
 async function main() {
+  await transactionCleanup()
   await losingTheDatabaseFailsOnlyTheRun()
 
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519')

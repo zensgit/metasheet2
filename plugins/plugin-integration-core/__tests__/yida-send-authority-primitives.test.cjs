@@ -1243,23 +1243,26 @@ test('YD × YE: the D2 preset form under the draft-time checks — uuid-32 is a 
 // slot keeps its locator and key definition. A mapped or fixed option is never the value its column held,
 // and a multi-choice field sends a list: neither can be read back from the payload.
 const CHOICE_OPTIONS = ['甲', '乙', '丙']
-const CHOICE_FIELDS = ['select', 'radio', 'multiSelect', 'checkbox'].flatMap(control => ['direct', 'fixed', 'map'].map(rule => {
+const CHOICE_FIELDS = ['select', 'radio', 'multiSelect', 'checkbox'].flatMap(control => ['raw', 'direct', 'fixed', 'map'].map(rule => {
   const multiple = control === 'multiSelect' || control === 'checkbox'
   // Listed out of option order on purpose: the form receives the configured order.
-  const selection = rule === 'fixed' ? { mode: 'fixed', values: multiple ? ['丙', '甲'] : ['丙'] }
+  const selection = rule === 'raw' ? { mode: 'raw' }
+    : rule === 'fixed' ? { mode: 'fixed', values: multiple ? ['丙', '甲'] : ['丙'] }
     : rule === 'map' ? { mode: 'map', entries: [{ from: 'A', values: multiple ? ['丙', '甲'] : ['乙'] }, { from: 'B', values: ['甲'] }] } : undefined
   return { id: `${control}_${rule}`, column: `col_${control}_${rule}`, control, rule, multiple, selection }
 }))
-const choiceCell = (field, origin) => (field.rule === 'direct' ? ['乙', '丙'][origin] : field.rule === 'map' ? ['A', 'B'][origin] : 'SYN-ANY-' + origin)
+const choiceCell = (field, origin) => field.rule === 'raw' ? 'SYN-未列出,试制-' + origin
+  : field.rule === 'direct' ? ['乙', '丙'][origin] : field.rule === 'map' ? ['A', 'B'][origin] : 'SYN-ANY-' + origin
 function choiceValue(field, origin) {
-  const values = field.rule === 'direct' ? [choiceCell(field, origin)]
+  const values = field.rule === 'direct' || field.rule === 'raw' ? [choiceCell(field, origin)]
     : field.rule === 'fixed' ? field.selection.values : field.selection.entries[origin].values
   return field.multiple ? [...values] : values[0]
 }
 function choiceSource(base, fields = CHOICE_FIELDS, cell = choiceCell) {
   const source = structuredClone(base)
   source.config.fieldCatalog.push(...fields.map(field => ({ id: field.id, control: field.control, required: field.required === true,
-    options: field.options ?? CHOICE_OPTIONS, ...(field.selection ? { selection: field.selection } : {}) })))
+    ...(field.rule === 'raw' ? {} : { options: field.options ?? CHOICE_OPTIONS }),
+    ...(field.selection ? { selection: field.selection } : {}) })))
   source.config.fieldMap.push(...fields.map(field => ({ source: field.column, target: field.id, type: 'string', required: field.required === true })))
   source.rowsText = JSON.stringify(JSON.parse(source.rowsText).map((row, origin) => {
     const cells = fields.map(field => [field.column, cell(field, origin)]).filter(([, value]) => value !== undefined)
@@ -1285,7 +1288,7 @@ function oracleExecutionDigest(selected, authorization, payload) {
 }
 
 for (const mode of ['original', 'equal_integer', 'equal_decimal_exact']) {
-  test(`#7366 product key, ${mode}: every choice control (direct, fixed, mapped) is drafted, previewed, digested and prepared from its persisted row`, async () => {
+  test(`#7366 product key, ${mode}: every choice control (raw, direct, fixed, mapped) is drafted, previewed, digested and prepared from its persisted row`, async () => {
     const f = await fixture(mode), source = choiceSource(f.source)
     const projects = mode === 'original' ? 1 : source.allocation.projects.length
     assert.deepEqual(f.port.validateDraftSource(source), { valid: true })
@@ -1416,6 +1419,7 @@ test('#7366: a value without a matching option and an empty required cell have t
   const oneRow = single('select_map', 'C')
   oneRow.rowsText = oneRow.rowsText.replace('"col_select_map":"C"', '"col_select_map":"A"')
   const unmapped = [single('select_map', 'C'), single('radio_map', 'a'), single('multiSelect_map', 'A '), single('checkbox_map', '甲'),
+    single('select_raw', 'X'.repeat(129)), single('checkbox_raw', 'SYN-\u0001'),
     single('select_direct', '丁'), single('multiSelect_direct', '甲,乙'), oneRow]
   assert.deepEqual(JSON.parse(oneRow.rowsText).map(row => row.col_select_map), ['A', 'C'])
   for (const source of unmapped) {
@@ -1522,6 +1526,7 @@ test('#7366: a selection on a business-key field is accepted only when the key f
   }
   let other = 0
   const unchanged = [
+    { control: 'select', selection: { mode: 'raw' } },
     { control: 'select', options: ['MAT-1', 'MAT-2'], selection: { mode: 'map', entries: [{ from: 'MAT-1', values: ['MAT-1'] }] } },
     { control: 'radio', options: ['MAT-1', 'MAT-2'], selection: { mode: 'fixed', values: ['MAT-1'] } }]
   for (const item of unchanged) {
@@ -1554,11 +1559,26 @@ test('#7366: a selection on a business-key field is accepted only when the key f
     parsed[0].quantity = 6; parsed[1].quantity = 3
     return { ...source, rowsText: JSON.stringify(parsed), allocation: { mode: 'equal_integer', projects, projectField: 'projectNo', quantityField: 'quantity' } }
   }
+  await rejected(f.port.prepareDraftInTransaction(f.trx, split({ control: 'select', selection: { mode: 'raw' } })))
+  await rejected(f.port.prepareDraftInTransaction(f.trx, keyChoiceSource(f.source, { control: 'checkbox', selection: { mode: 'raw' } })))
   const renamed = await draft(f.port, split({ control: 'select', options: ['甲', '乙', '丙'],
     selection: { mode: 'map', entries: projects.map((from, index) => ({ from, values: [['甲', '乙', '丙'][index]] })) } }))
   await rejected(f.port.previewInTransaction(f.trx, renamed))
   const kept = await draft(f.port, split({ control: 'select', options: projects, selection: { mode: 'map', entries: projects.map(from => ({ from, values: [from] })) } }))
   assert.equal((await f.port.previewInTransaction(f.trx, kept)).payload.project, 'SYN-A')
+  assert.equal(f.state[LEDGER].length, 0)
+})
+
+test('swapping source columns cannot turn the registered project filter into a raw choice', async () => {
+  const f = await fixture()
+  const source = keyChoiceSource(f.source, { control: 'select', selection: { mode: 'raw' } }, 'project')
+  source.config.fieldMap.find(field => field.target === 'project').source = 'material'
+  source.config.fieldMap.find(field => field.target === 'material').source = 'projectNo'
+  await rejected(f.port.checkGeneratedLayoutInTransaction(f.trx, source), 'CONFLICT')
+  await rejected(f.port.prepareDraftInTransaction(f.trx, source), 'CONFLICT')
+  const stored = await f.addDraft(source)
+  assert.equal(stored.compiled.keyDefinitionDigest, f.draft.compiled.keyDefinitionDigest)
+  await rejected(f.port.resolveSelectionInTransaction(f.trx, f.selection(stored)), 'CONFLICT')
   assert.equal(f.state[LEDGER].length, 0)
 })
 

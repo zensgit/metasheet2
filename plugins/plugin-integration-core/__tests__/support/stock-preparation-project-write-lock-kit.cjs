@@ -137,6 +137,10 @@ function createFakeLockDb({ primaryKey = 'scope_key' } = {}) {
           if (!Number.isInteger(ms) || ms <= 0 || ms > 30000) throw new Error('setLocalLockTimeout: integer 1..30000 required')
         },
         selectOne: db.selectOne,
+        async selectOneForUpdate(name, where, options) {
+          await enter('selectOneForUpdate', { table: name, where, options })
+          return db.selectOne(name, where)
+        },
         insertOne: db.insertOne,
         updateRow: db.updateRow,
         deleteRows: db.deleteRows,

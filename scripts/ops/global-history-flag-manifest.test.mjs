@@ -617,6 +617,7 @@ function globalHistoryFlagsInSource() {
   // every new env flag). Unlike the elearning family both real flags are needed (ENABLED and the
   // worker's INTERVAL_MS), so this is NOT restricted to *_ENABLED; DINGTALK_TODO_MIRROR_STATUSES (the
   // non-flag status-vocabulary constant) is excluded via NON_GH_EXACT instead.
+  const dingtalkOpenIdReview = grepFlagTokens('DINGTALK_OPENID_REVIEW_[A-Z_0-9]+')
   const dingtalkTodoMirror = grepFlagTokens('DINGTALK_TODO_MIRROR_[A-Z_0-9]+')
     .filter((t) => !t.endsWith('_'))
     .filter((t) => !NON_GH_EXACT.has(t))
@@ -712,7 +713,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...employeeDirectory, ...localMemberProfile, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall, ...integrationConnection])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...dingtalkOpenIdReview, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...employeeDirectory, ...localMemberProfile, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall, ...integrationConnection])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -2257,6 +2258,16 @@ function dingtalkIntegrationScopedFlagsInSource() {
     .filter((t) => t.endsWith('_ENABLED'))
     .sort()
 }
+
+test('DingTalk OpenID review defaults off and requires exact true at the runtime reader', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.DINGTALK_OPENID_REVIEW_ENABLED
+  assert.equal(spec.danger, 'high')
+  assert.equal(spec.source, 'packages/core-backend/src/auth/dingtalk-openid-review.ts#openIdReviewEnabled')
+  assert.ok(readRepoSource(spec.source.split('#')[0]).includes("return process.env.DINGTALK_OPENID_REVIEW_ENABLED === 'true'"))
+  for (const raw of [undefined, '', 'false', 'TRUE', '1', ' true', 'true ', 'true']) {
+    assert.equal(isActivated(spec, raw), raw === 'true')
+  }
+})
 
 test('DingTalk integration-scoped credentials: the read-site scan finds the registered key (non-vacuous)', () => {
   assert.deepEqual(dingtalkIntegrationScopedFlagsInSource(), ['DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED'])

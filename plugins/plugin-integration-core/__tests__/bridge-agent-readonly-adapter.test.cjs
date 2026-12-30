@@ -239,6 +239,14 @@ async function main() {
     // POSITIVE CONTROL — agent confirms the applied limit (=== request) ⇒ succeeds, verified.
     const ok = await readWith((body) => ({ object: 'material', records: [{ FItemID: 1 }], limit: body.limit }))
     assert.equal(ok.metadata.limit, 7, 'a confirmed applied limit passes through, sourced from the echo')
+    assert.equal(ok.metadata.hasMore, undefined, 'a legacy reply supplies no lookahead proof')
+    for (const hasMore of [false, true, 'false', 0, null]) {
+      const page = await readWith(({ limit }) => ({
+        limit, records: Array.from({ length: limit }, () => ({})), hasMore, done: !hasMore, nextCursor: 'ignored',
+      }))
+      assert.equal(page.metadata.hasMore, typeof hasMore === 'boolean' ? hasMore : undefined)
+      assert.equal(page.nextCursor, null, 'the bridge cannot send a cursor back to the agent')
+    }
     // DIVERGENT (the owner repro shape) — agent says it applied 2 while we asked 7 ⇒ fail closed.
     await assert.rejects(() => readWith(() => ({ object: 'material', records: [{ FItemID: 1 }, { FItemID: 2 }], limit: 2 })),
       failsClosed('divergent limit'))

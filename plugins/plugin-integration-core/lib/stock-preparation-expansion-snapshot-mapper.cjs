@@ -159,6 +159,23 @@ function sourceIdentity(row) {
   }
 }
 
+// Reproduce both stored fingerprints from one source, varying just the rollup. Relationship
+// lines cannot use this proof: their position key retains the configuration but not the id.
+function onlyTotalInFingerprintChanged(previous, current, tokens) {
+  const source = sourceIdentity({
+    componentSourceId: tokens.at(-1),
+    parentSourceId: tokens.at(-2),
+    path: current.pathKey,
+    componentCode: current.childDrawingNo,
+    sourceVersion: current.childVersion,
+    material: current.material,
+    rawQuantity: current.designQty,
+  })
+  return [previous, current].every(line => line.sourceFingerprint === stableFingerprint(stableJson({
+    ...source, totalQuantity: firstNumber(line, ['totalQuantity']),
+  })))
+}
+
 function clean(object) {
   const out = {}
   for (const [key, value] of Object.entries(object)) {
@@ -366,6 +383,7 @@ module.exports = {
   SPEC_KEYS,
   StockPreparationExpansionSnapshotMapperError,
   mapExpansionRowsToSnapshotLines,
+  onlyTotalInFingerprintChanged,
   summarizeExpansionSnapshotMappingForEvidence,
   __internals: {
     assertPlanGrounded,

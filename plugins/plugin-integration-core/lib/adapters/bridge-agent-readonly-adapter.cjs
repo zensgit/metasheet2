@@ -425,7 +425,14 @@ function createBridgeAgentReadonlyAdapter({ system, fetchImpl = globalThis.fetch
       method: 'POST',
       body,
     })
-    const records = isPlainObject(data) && Array.isArray(data.records) ? data.records : []
+    if (!isPlainObject(data) || !Array.isArray(data.records)) {
+      // The agent always sends an array, also for an empty table. Anything else is not "no rows".
+      throw new BridgeAgentReadonlyAdapterError('Bridge Agent reply holds no record list', {
+        code: 'BRIDGE_AGENT_REQUEST_FAILED',
+        status: 200,
+      })
+    }
+    const records = data.records
     // APPLIED-LIMIT VERIFICATION (completeness safety). The bound a downstream feeder judges
     // "was this page full?" against MUST be the limit the AGENT actually applied, not the one
     // we locally computed and requested. The BA-M1 agent echoes its applied limit in data.limit
@@ -456,7 +463,8 @@ function createBridgeAgentReadonlyAdapter({ system, fetchImpl = globalThis.fetch
     }
     return createReadResult({
       records,
-      nextCursor: data && data.nextCursor,
+      // /query has no cursor parameter. An echoed token cannot resume this read.
+      nextCursor: null,
       done: data && data.done !== undefined ? data.done : true,
       raw: data,
       metadata: {
@@ -464,6 +472,8 @@ function createBridgeAgentReadonlyAdapter({ system, fetchImpl = globalThis.fetch
         // Sourced from the VERIFIED agent echo (=== requested clamp), not the locally computed
         // request value — so this is evidence-backed provenance, not a fabricated assertion.
         limit: reportedLimit,
+        // Legacy agents always said done, even when capped. Only forward an explicit lookahead.
+        ...(typeof data.hasMore === 'boolean' ? { hasMore: data.hasMore } : {}),
         count: records.length,
         source: 'bridge:legacy-sql-readonly',
         filtersApplied: data && data.filtersApplied === true,
@@ -493,7 +503,8 @@ function createBridgeAgentReadonlyAdapterFactory(defaults = {}) {
 // v2 (2026-07-24): read() now VERIFIES the agent-echoed applied limit (data.limit must be a
 // positive integer equal to the requested clamp) and sources metadata.limit from it, closing
 // a completeness fail-open where a fabricated limit could make a full page look short.
-const BRIDGE_READONLY_ADAPTER_IMPLEMENTATION_VERSION = 'bridge-readonly-adapter.v2'
+// v3: expose the agent's boolean lookahead without manufacturing proof for old replies.
+const BRIDGE_READONLY_ADAPTER_IMPLEMENTATION_VERSION = 'bridge-readonly-adapter.v3'
 
 const BRIDGE_READONLY_ADAPTER_METADATA = {
   label: 'Readonly Bridge Agent',

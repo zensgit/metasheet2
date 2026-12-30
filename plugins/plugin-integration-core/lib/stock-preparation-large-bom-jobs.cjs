@@ -24,6 +24,7 @@ const {
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
+const { prepFieldsRefusal, preparedPositionIndex } = require('./stock-preparation-reparented-prep-fields.cjs')
 const {
   applyStockPreparationPlan,
   assertHostFencedWriteSupported,
@@ -728,6 +729,16 @@ function normalizeExpansionWriteObservation(observation) {
   return { writeScope: observation.writeScope, ...expectation }
 }
 
+// A pre-upgrade expansion may have lost siblings or counted folder roots twice.
+// An approved checkpoint job owns its plan and never goes through this gate.
+const EXPANSION_ARTIFACT_VERSION = 1
+function assertCurrentExpansion(job) {
+  if (job.artifact?.version !== EXPANSION_ARTIFACT_VERSION) {
+    throw new StockPreparationProjectWriteLockError(409, PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED,
+      'the BOM expansion rules have changed; expand again before planning', { reason: 'expansion_unbound', partial: false })
+  }
+}
+
 function expansionUnbound() {
   return new StockPreparationProjectWriteLockError(409, PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED, 'this large-BOM expansion predates the sheet write generation; expand again before planning', { reason: 'expansion_unbound', partial: false })
 }
@@ -1045,6 +1056,7 @@ function updateJobFromExpansion(job, expansion, now, logger) {
     job.authoritative = true
     job.artifactRevision = revision
     job.artifact = {
+      version: EXPANSION_ARTIFACT_VERSION,
       revision,
       status: expansion.status,
       rows: cloneJson(expansion.rows || []),
@@ -1208,6 +1220,66 @@ function largeBomPlanRevision({ job, plan, existingRows, conflictPolicyReview })
   })
 }
 
+function inactiveKeysOf(plan) {
+  return new Set(plan.decisions.filter(d => d.decision === 'inactive').map(d => d.idempotencyKey))
+}
+
+function hasWrittenRows(job) {
+  return job.counts?.created > 0 || job.counts?.updated > 0 || job.counts?.inactive > 0
+}
+
+function prepFieldsRequired(reason) {
+  if (reason === 'duplicate') {
+    return new StockPreparationLargeBomJobError(
+      'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED',
+      'a duplicate row from an earlier pull still has preparation entries; nothing was written',
+      { partial: false },
+      409,
+    )
+  }
+  return new StockPreparationLargeBomJobError(
+    'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED',
+    'a background pull cannot safely transfer filled preparation fields to a new BOM position',
+    { partial: false },
+    409,
+  )
+}
+
+// Someone may fill in a predecessor between planning, approval and the first
+// write. Reuse each gate's existing sheet scan and check the actual plan.
+function largeBomPrepCheck(expansionJob, applyJob) {
+  if (applyJob && hasWrittenRows(applyJob)) return null
+  const artifact = expansionJob.planArtifact
+  const plan = applyJob ? applyJob.plan : artifact?.planWithIdentityUpdates || artifact?.plan
+  const checkMoves = !expansionJob.actionSnapshot?.carryPolicy && plan?.counts?.inactive
+  // The same scan can find a committed ADD whose reply never reached this job.
+  const retryRunId = ['paused', 'failed'].includes(applyJob?.status) ? plan?.runId : null
+  if (!checkMoves && !retryRunId) return null
+  const prepared = checkMoves ? preparedPositionIndex(expansionJob.artifact.rows, inactiveKeysOf(plan)) : null
+  return {
+    retryRunId,
+    observe(row) {
+      prepared?.observe(row)
+    },
+    assertSafe(currentPlan) {
+      const refusal = prepared?.refusal(inactiveKeysOf(currentPlan))
+      if (refusal) throw prepFieldsRequired(refusal)
+    },
+  }
+}
+
+// Keep the complete expansion for a fresh plan, but neither approval variant may survive a refusal.
+async function discardLargeBomPlan(storage, key, job) {
+  if (!job.planArtifact) return
+  delete job.planArtifact
+  delete job.planRevision
+  delete job.planEvidence
+  delete job.planWriteObservation
+  delete job.governanceVerdict
+  delete job.pullBatchPlan
+  await storage.set(key, job)
+}
+
 function isAuthoritativeLargeBomPlan(job = {}) {
   if (!isAuthoritativeLargeBomExpansion(job)) return false
   const planArtifact = isPlainObject(job.planArtifact) ? job.planArtifact : {}
@@ -1346,6 +1418,7 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
     jobId: input.jobId,
   })
   assertAuthoritativeLargeBomPlan(sourceJob)
+  assertCurrentExpansion(sourceJob)
   const planArtifact = sourceJob.planArtifact
   // The person's yes to the held rows that the pull itself can ask about. Without it, or with any other held row, the held
   // plan stays.
@@ -1366,6 +1439,16 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
   // Before the binder's bump and before the job is stored: the same expansion can be approved again with the yes.
   const duplicateResolutionAccepted = assertDuplicateResolutionAccepted(plan, input.acceptDuplicateResolution)
   const target = requireTargetSnapshot(sourceJob)
+  // Use the approved variant before superseding any earlier plan or storing a job.
+  try {
+    input.assertPlanFits?.(plan)
+  } catch (error) {
+    if (error.code === 'TABLE_ACTION_CAPACITY_EXCEEDED' || error.code === 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED'
+      || error.code === 'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED') {
+      await discardLargeBomPlan(storage, backgroundJobKey(input), sourceJob)
+    }
+    throw error
+  }
   const applyJobId = safeEvidenceToken(
     (typeof input.createApplyJobId === 'function' ? input.createApplyJobId() : '') ||
       optionalString(input.applyJobId) ||
@@ -1610,11 +1693,15 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     // A job approved before the acknowledgement existed carries none: refused like `job_unbound` above, the job left as
     // it was. Its remedy is a NEW expansion, whose plan reads the rows it already wrote as existing rows.
     assertDuplicateResolutionAccepted(plan, isPlainObject(job.approval) && job.approval.acceptDuplicateResolution, { reason: 'job_unacknowledged' })
+    // A chunk of holds can advance the checkpoint without a write. Conversely,
+    // a first chunk stopped midway can already have ADDs in the sheet scan.
+    const start = nextDecisionIndex(job)
+    // A fenced stop retries the decision at start. A paused chunk attempted only those before it.
+    if (!hasWrittenRows(job)) input.assertPlanFits?.(plan, job.status === 'failed' ? start + 1 : start)
     // 批次标识 BI-1b (design §6.4): the route's pull-batch gate, INSIDE the lease and BEFORE the job turns `running`, on
     // every chunk (resumes and takeovers included): 409 INSTALL_IN_PROGRESS / JOB_REPLAN_REQUIRED and 503 leave the job
     // untouched. No gate (a direct lib caller) / switch off => null: the chunk is byte-identical.
     const pullBatchRun = typeof input.pullBatchGate === 'function' ? await input.pullBatchGate({ job: cloneJson(job) }) : null
-    const start = nextDecisionIndex(job)
     const decisions = plan.decisions
     // Keep original indexes for abort and resume. Skips need no host write, including those after the last write.
     let end = start
@@ -1753,6 +1840,7 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     )
   }
   assertAuthoritativeLargeBomExpansion(job)
+  assertCurrentExpansion(job)
   // P1-b: a plan is made only while the sheet's write generation is still the one the expansion
   // observed (token compared; the epoch is compared at approval, inside the bump's CAS). Stale ->
   // 409 PLAN_SUPERSEDED `expansion_stale`; an unobserved (legacy) expansion -> `expansion_unbound`.
@@ -1778,6 +1866,7 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
   // refused by the route before this point). Pinned by the step-4 scan suite (SC-7) and the O-1 planner spy.
   const planWith = (acceptIdentityUpdates, plannedAt) => planStockPreparationConflicts({
     template: job.actionSnapshot && job.actionSnapshot.template,
+    targetObjectId: job.actionSnapshot?.target?.objectId,
     conflictStrategy: job.actionSnapshot && job.actionSnapshot.conflictStrategy,
     expandedRows,
     existingRows,
@@ -1809,17 +1898,27 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     carryPolicy: job.actionSnapshot && job.actionSnapshot.carryPolicy,
   })
   const plan = planWith(false, input.plannedAt)
-  // The existing rows are not kept with the job, so what a yes at approval would write is planned here, from the same
-  // rows, and waits beside the held plan. Nothing reads it without that yes (createLargeBomCheckpointApplyJob).
+  // The existing rows are not kept with the job. Check the retirements a yes would add too.
   const heldIdentityChanges = heldIdentityChangesOf(plan)
   const planWithIdentityUpdates = heldIdentityChanges && heldIdentityChanges.onlyHolds ? planWith(true, plan.plannedAt) : null
+  const writablePlan = planWithIdentityUpdates || plan
+  // The interactive replacement needs the predecessor's version and one atomic write.
+  // A JSON snapshot and independent chunks cannot provide either. A manual_confirm
+  // acknowledgement could still release the rest of the plan, so refuse the whole pull.
+  if (!job.actionSnapshot?.carryPolicy && writablePlan.counts.inactive > 0) {
+    const refusal = prepFieldsRefusal(existingRows, expandedRows, inactiveKeysOf(writablePlan))
+    if (refusal) {
+      await discardLargeBomPlan(storage, key, job)
+      throw prepFieldsRequired(refusal)
+    }
+  }
   const revision = largeBomPlanRevision({ job, plan, existingRows, conflictPolicyReview })
   // 批次标识 BI-1b (design §6.4, P-3): the route's pull-batch planner, called with the plan and the artifact rows AFTER the
   // revision (never hashed) and BEFORE the job is touched; its answer is the job's SIBLING pullBatchPlan, kept out of
   // every public projection (the evidence summaries are allow-lists). Absent / null => no key. Over the plan of a yes where
   // there is one: it adds the rows of the held plan and more, and the writer refuses an ADD that this does not cover.
   const pullBatchPlan = typeof input.pullBatchPlanFor === 'function'
-    ? normalizeStoredPullBatchPlan(await input.pullBatchPlanFor({ plan: planWithIdentityUpdates || plan, artifactRows: expandedRows }))
+    ? normalizeStoredPullBatchPlan(await input.pullBatchPlanFor({ plan: writablePlan, artifactRows: expandedRows }))
     : null
   job.planRevision = revision
   job.planArtifact = {
@@ -1946,6 +2045,7 @@ module.exports = {
   countOpenLargeBomCheckpointApplyJobsForSheet,
   createLargeBomBackgroundExpansionJob,
   createLargeBomCheckpointApplyJob,
+  largeBomPrepCheck,
   loadLargeBomBackgroundExpansionJob,
   loadLargeBomCheckpointApplyJob,
   planLargeBomBackgroundExpansionJob,

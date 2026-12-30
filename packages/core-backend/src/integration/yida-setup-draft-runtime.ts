@@ -22,7 +22,9 @@ import type { YidaInitializationDatabase } from './yida-initialization-bootstrap
 // that is already saved and enabled has no draft: the read deletes it. Default OFF: INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED
 // (exact 'true'), read before any DB work.
 export type YidaSetupDraftActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
-export type YidaSetupDraftMappingRow = Readonly<{ source: string; target: string; control: string; optionsText: string; yidaRequired: boolean }>
+export type YidaSetupDraftMappingRow = Readonly<{
+  source: string; target: string; control: string; optionsText: string; yidaRequired: boolean; selection?: Readonly<{ mode: 'raw' }>
+}>
 export type YidaSetupDraftContent = Readonly<{
   /** R-107 revision: the organization is optional; a draft may carry '' (typed nothing) or no key at all. */
   appType: string; formUuid: string; organizationId?: string; connectionId: string
@@ -119,10 +121,15 @@ export function captureYidaSetupDraftContent(value: unknown): YidaSetupDraftCont
   if (!Array.isArray(content.mappingRows) || types.isProxy(content.mappingRows)
     || content.mappingRows.length > YIDA_SETUP_DRAFT_MAX_MAPPING_ROWS) fail('INPUT')
   const mappingRows = content.mappingRows.map(entry => {
-    const row = record(entry, ROW_KEYS)
-    if (typeof row.control !== 'string' || !/^[a-z][a-z_]{0,31}$/u.test(row.control) || typeof row.yidaRequired !== 'boolean') fail('INPUT')
+    const row = record(entry, [...ROW_KEYS, 'selection'], ROW_KEYS)
+    if (typeof row.control !== 'string' || (row.control !== 'multiSelect' && !/^[a-z][a-z_]{0,31}$/u.test(row.control))
+      || typeof row.yidaRequired !== 'boolean') fail('INPUT')
+    const raw = Object.hasOwn(row, 'selection')
+    if (raw && (!['select', 'radio', 'multiSelect', 'checkbox'].includes(row.control)
+      || record(row.selection, ['mode']).mode !== 'raw')) fail('INPUT')
     return Object.freeze({ source: line(row.source, 64), target: line(row.target, 128), control: row.control,
-      optionsText: text(row.optionsText, 8 * 1024), yidaRequired: row.yidaRequired })
+      optionsText: text(row.optionsText, 8 * 1024), yidaRequired: row.yidaRequired,
+      ...(raw ? { selection: Object.freeze({ mode: 'raw' as const }) } : {}) })
   })
   if (!ALLOCATION_MODES.includes(content.allocationMode as typeof ALLOCATION_MODES[number])) fail('INPUT')
   const captured: YidaSetupDraftContent = Object.freeze({

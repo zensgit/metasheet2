@@ -1179,6 +1179,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '把复核页的每一页都看完后再完成复核。',
     enNext: 'Read every page of the review, then complete it.',
   }),
+  TABLE_ACTION_CAPACITY_EXCEEDED: Object.freeze({
+    zh: '本次未写入。算上已停用的行，新增后备料表将达到或超过 10 万行，系统无法完整读取。',
+    en: 'Nothing was written. Including inactive rows, the additions would bring the sheet to 100,000 rows or more, and the system could no longer read it in full.',
+    zhNext: '请联系备料管理员，等表容量问题解决后再拉取。',
+    enNext: 'Ask the stock preparation administrator to resolve the capacity issue before pulling again.',
+  }),
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED: Object.freeze({
     zh: '备料表已有按批次拆分下发的物料，本次自动同步已暂停。',
     en: 'Automatic sync paused because the preparation sheet already contains materials dispatched in separate batches.',
@@ -1618,6 +1624,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '未创建备料表。请在 PLM 中补全这份物料清单后再拉取，直接重试不会有变化。',
     enNext: 'No sheet was created. Complete that BOM in PLM, then pull again. Retrying alone will not help.',
   }),
+  STOCK_PREP_READ_PAGE_INCOMPLETE: Object.freeze({
+    zh: '本次读取可能已达 PLM 的单次上限，无法确认物料清单是否完整。没有写入数据。',
+    en: 'We could not verify the full BOM. PLM may have reached its read limit. No data was written.',
+    zhNext: '请联系管理员检查数据源的分页设置或调高读取上限，然后重新拉取。通过桥接程序读取时，单次上限最高 500 行。同一父件的直接子件超过 500 个时，需要改用支持分页的数据源。',
+    enNext: 'Ask an administrator to check paging or raise the read limit, then pull again. Through the bridge agent, the limit cannot exceed 500 rows. If one assembly has more than 500 direct children, use a data source that supports paging.',
+  }),
   STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED: Object.freeze({
     zh: '没有查询该 PLM 项目的权限。',
     en: 'You do not have permission to check this PLM project.',
@@ -1652,6 +1664,18 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   // S4 (ADR §6, register R-38): the archive / restore refusals. A transition whose starting state no
   // longer holds (a colleague got there first) and a typed confirmation that does not match — none of
   // them changed anything, and none is cleared by pressing again.
+  STOCK_PREPARATION_PROJECT_TARGET_REPLACED: Object.freeze({
+    zh: '项目已重新建立，这次没有改动。',
+    en: 'The project was recreated. Nothing changed.',
+    zhNext: '请重新打开项目，核对后再确认。',
+    enNext: 'Reopen the project and check it before confirming again.',
+  }),
+  STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED: Object.freeze({
+    zh: '当前页面无法核对项目登记，这次没有改动。',
+    en: 'This page cannot verify the project registration. Nothing changed.',
+    zhNext: '请刷新页面，重新打开项目后再确认。若仍无法操作，请联系管理员。',
+    enNext: 'Reload the page and reopen the project before confirming. If this persists, contact an administrator.',
+  }),
   STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED: Object.freeze({
     zh: '这个项目的备料表已经是归档状态了(可能同事刚刚归档过),这次没有改动。',
     en: 'This project’s stock-preparation sheet is already archived (perhaps a colleague just archived it); nothing changed.',
@@ -2291,6 +2315,18 @@ export function stockPrepAccountRefusalPlain(code: string | null | undefined): S
  * Every other code reads exactly as `stockPrepErrorPlain`.
  */
 export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED: Object.freeze({
+    zh: '备料表中有之前拉取留下的重复行，行内已填写备料信息。本批没有写入任何数据。',
+    en: 'A duplicate row from an earlier pull still has entries in the stock preparation sheet. Nothing was written.',
+    zhNext: '请先把备料信息复制到要保留的行，核对后清空重复行中的备料信息，再重新拉取。',
+    enNext: 'Copy the entries to the row that stays. Check the copy, clear the entries on the duplicate row, then pull again.',
+  }),
+  LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED: Object.freeze({
+    zh: '有零件换了父件，后台分批写入时无法把旧行已填的备料信息安全转到新行。本批没有写入任何数据。',
+    en: 'Some parts have a new parent. A background pull writes in batches and cannot safely transfer the entries to the new rows. Nothing was written.',
+    zhNext: '请保留旧行的填写内容，联系平台管理员核对系统容量并调整普通拉取上限。调整后，重新从 PLM 完整拉取，再到「备料填写视图」核对新行的填写内容。',
+    enNext: 'Keep the entries on the original rows. Ask a platform administrator to check system capacity and adjust the regular pull limit. Then run a full pull from PLM again and check the new rows in Stock Preparation Fill.',
+  }),
   STOCK_PREP_PROJECT_PLAN_SUPERSEDED: Object.freeze({
     zh: 'BOM 已有更新的试算或写入，请重新展开后再规划。',
     en: 'This BOM has a newer preview or write; expand it again before planning.',
@@ -3838,6 +3874,7 @@ export function stockPrepEnumPlain(
  */
 export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
   SPLIT_BATCH_REVIEW_REQUIRED: STOCK_PREP_ERROR_PLAIN.STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED,
+  READ_PAGE_INCOMPLETE: STOCK_PREP_ERROR_PLAIN.STOCK_PREP_READ_PAGE_INCOMPLETE,
   // 1. 试算
   PLAN_READY: Object.freeze({
     zh: '算好了,没有需要人拿主意的地方',
@@ -4597,6 +4634,7 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
 })
 
 export function stockPrepSyncReasonPlain(reason: string, code?: string | number): StockPrepPlainEntry | null {
+  if (reason === 'WRITE_FAILED' && code === 'TABLE_ACTION_CAPACITY_EXCEEDED') return stockPrepErrorPlain(code)
   if (reason === 'WRITE_FAILED' && code === 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH') return {
     zh: '预览后，PLM 或备料表里的数据有了变化。这次没有写入，请重新拉取。',
     en: 'The data in PLM or the sheet changed after the preview. Nothing was written. Pull again.',
@@ -5073,6 +5111,12 @@ export const STOCK_PREP_PROJECT_TARGET_PLAIN: Record<string, StockPrepPlainEntry
   archive_action: Object.freeze({ zh: '归档项目', en: 'Archive project' }),
   restore_action: Object.freeze({ zh: '恢复这张表', en: 'Restore this sheet' }),
   restore_and_repull_action: Object.freeze({ zh: '恢复并重新拉取', en: 'Restore and pull again' }),
+  restored_target_unverified: Object.freeze({
+    zh: '恢复已完成，但无法确认当前备料表仍是刚恢复的那张表，未重新拉取。',
+    en: 'The restore completed. We could not verify that this is still the same sheet, so the pull did not start.',
+    zhNext: '请重新打开项目，核对备料表后再拉取。',
+    enNext: 'Reopen the project and check the sheet before pulling again.',
+  }),
   confirm_type_project_no: Object.freeze({
     zh: '请输入项目号确认:',
     en: 'Type the project number to confirm:',

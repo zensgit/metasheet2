@@ -1356,4 +1356,12 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.work-center-nav > \.work-center-nav__badge \{\n {4}margin-left: -8px;/)
     expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.work-center-nav > \.work-center-nav__badge \{\n {4}margin-left: -6px;/)
   })
+
+  it('lets the reminder failure line wrap inside the menu', async () => {
+    const work = await readFile(resolveWebFile('src/todo/WorkCenterNav.vue'), 'utf8')
+    const rule = work.match(/\.work-center-nav__reminder-status\s*\{([^}]+)\}/)?.[1] ?? ''
+    expect(rule).toMatch(/min-width:\s*0/)
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere/)
+    expect(rule).not.toMatch(/white-space:\s*nowrap/)
+  })
 })

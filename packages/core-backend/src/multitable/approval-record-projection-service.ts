@@ -43,6 +43,7 @@ import type { PoolClient } from 'pg'
 
 import { Logger } from '../core/logger'
 import { pool } from '../db/pg'
+import { pgClientCleanup } from '../db/pg-client-cleanup'
 import type { EventBus } from '../integration/events/event-bus'
 import type { ApprovalCompletionEventV1 } from '../services/ApprovalCompletionEvent'
 
@@ -232,6 +233,7 @@ export class ApprovalRecordProjectionService {
     const data = this.buildRecordData(sheetId, instance, terminal, decision)
 
     const client = await pool.connect()
+    const cleanup = pgClientCleanup(client)
     try {
       await client.query('BEGIN')
       // W0-1 L4-cov-services: the PROJECTION writer class joins the canonical per-sheet fence (flag-gated
@@ -291,11 +293,12 @@ export class ApprovalRecordProjectionService {
       await client.query('COMMIT')
       return { status: 'projected', version: instance.version }
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined)
+      // The separate error update must not wait for locks held by a failed checkout.
+      await cleanup.rollback().catch(() => cleanup.release())
       await this.recordLastError(instanceId, error)
       throw error
     } finally {
-      client.release()
+      cleanup.release()
     }
   }
 

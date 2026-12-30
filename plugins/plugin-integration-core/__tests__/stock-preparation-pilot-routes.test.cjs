@@ -284,7 +284,7 @@ async function seedPlannedExpansionJob(h, { jobId, target, projectNo = PROJECT, 
     },
     sourceKind: 'data-source:sql-readonly',
     artifactRevision: 'artifact-pb-1',
-    artifact: { revision: 'artifact-pb-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
+    artifact: { version: 1, revision: 'artifact-pb-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
     planRevision: 'plan-pb-1',
     planArtifact: { revision: 'plan-pb-1', artifactRevision: 'artifact-pb-1', plan: { revision: 'plan-pb-1', decisions: [], plannedAt: at }, existingRowCount: 0, plannedAt: at },
     progress: { rowsExpanded: 0, readCount: 0, frontierRemaining: 0, completedChunks: 1 },
@@ -752,6 +752,28 @@ test('P-09 archived: GET answers the state with readiness null; POST is 409 ARCH
     assert.equal(h.provisioning.gridExportClosureCalls.length, 0)
     assert.deepEqual(h.auditAppends, [])
     assert.equal(row.pilot_enabled_at, undefined)
+  } finally { h.restore() }
+})
+
+test('an archive during pilot readiness stops the export closure and pilot mark', async () => {
+  const h = mountReady()
+  try {
+    const read = h.provisioning.getSheetGridExportClosure
+    h.provisioning.getSheetGridExportClosure = async (input) => {
+      h.provisioning.getSheetGridExportClosure = read
+      const answer = await read(input)
+      const archived = await projectSheet.call(h.routes, 'POST', '/api/integration/stock-preparation/projects/:projectNo/target/archive', {
+        user: PULLER, params: { projectNo: PROJECT }, body: { ...confirm(), expectedTargetId: h.registryRows()[0].id },
+      })
+      assert.equal(archived.statusCode, 200, JSON.stringify(archived.body))
+      return answer
+    }
+    const res = await enablePilot(h, WORKBENCH_ADMIN)
+    assert.equal(res.statusCode, 409, JSON.stringify(res.body))
+    assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.equal(h.provisioning.gridExportClosureCalls.length, 0)
+    assert.equal(h.registryRows()[0].pilot_enabled_at, undefined)
+    assert.equal((await h.projectWriteLock.readState(swlLockLib.sheetWriteScopeKey(h.sheetId))).leaseHeld, false)
   } finally { h.restore() }
 })
 

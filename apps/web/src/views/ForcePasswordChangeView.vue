@@ -101,6 +101,7 @@ import { useFeatureFlags } from '../stores/featureFlags'
 import { ROUTE_PATHS } from '../router/types'
 import { apiFetch, clearStoredAuthState } from '../utils/api'
 import { copyText } from '../utils/clipboard'
+import { finishServerLogout, setExplicitLogout } from '../utils/logout'
 import { generatePassword, getPasswordRequirementCopy } from '../utils/passwordRequirements'
 
 type AuthUserRecord = {
@@ -248,20 +249,25 @@ async function submit(): Promise<void> {
 async function logout(): Promise<void> {
   if (loggingOut.value) return
   loggingOut.value = true
+  setExplicitLogout(true)
   error.value = ''
 
+  const token = auth.getToken()
+  auth.clearToken()
   try {
-    await apiFetch('/api/auth/logout', {
-      method: 'POST',
-      suppressUnauthorizedRedirect: true,
-    })
+    clearStoredAuthState()
   } catch {
-    // Local session cleanup below is still the source of truth for account switching.
+    // Local session cleanup failures must not keep the person on this page.
   }
 
-  auth.clearToken()
-  clearStoredAuthState()
   try {
+    if (token) {
+      await finishServerLogout(() => apiFetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        suppressUnauthorizedRedirect: true,
+      }))
+    }
     await router.replace(ROUTE_PATHS.LOGIN)
   } finally {
     loggingOut.value = false

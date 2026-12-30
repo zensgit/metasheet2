@@ -217,7 +217,7 @@ async function seedJob(w, { jobId, tenantId = TENANT, target, status = 'complete
     actionSnapshot: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, source: { externalSystemId: 'plm_sql_source_synthetic', kind: 'data-source:sql-readonly' }, target },
     sourceKind: 'data-source:sql-readonly',
     artifactRevision: 'artifact-ll-1',
-    artifact: { revision: 'artifact-ll-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
+    artifact: { version: 1, revision: 'artifact-ll-1', status: 'expanded', rows: [], summary: {}, sealedAt: at },
     ...(planned ? {
       planRevision: 'plan-ll-1',
       planArtifact: { revision: 'plan-ll-1', artifactRevision: 'artifact-ll-1', plan: { revision: 'plan-ll-1', decisions: [], plannedAt: at }, existingRowCount: 0, plannedAt: at },
@@ -570,7 +570,7 @@ async function craftedSource({ plan, verdict, storage = kit.createConsumableStor
     parameters: { projectNo: 'PRJ-LL-LBU' },
     principal: 'll-principal',
     actionSnapshot: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, source: { externalSystemId: 'plm_ll', kind: 'data-source:sql-readonly' }, target: { sheetId: 'sheet_ll_lbu', objectId: 'stockPreparationMain', fieldIdMap: {} } },
-    artifactRevision: 'artifact-ll', artifact: { revision: 'artifact-ll', status: 'expanded', rows: [], summary: {}, sealedAt: at },
+    artifactRevision: 'artifact-ll', artifact: { version: 1, revision: 'artifact-ll', status: 'expanded', rows: [], summary: {}, sealedAt: at },
     planRevision: 'plan-ll', planArtifact: { revision: 'plan-ll', artifactRevision: 'artifact-ll', plan, existingRowCount: 0, plannedAt: at },
     ...(verdict === undefined ? {} : { governanceVerdict: verdict }),
     createdAt: at, updatedAt: at,
@@ -753,6 +753,7 @@ const GOLDEN_LARGE_LANE = Object.freeze({
 test('LL-12 (L05 / C09 large, brief item 5) the NOT-governed large lane is byte-identical to 4c4cd3aba: every route answer, both stored job records (minus the one new verdict key), the plan revision and artifact, the sheet rows, the records-API call sequence and the source reads — apart from ONE consult per start / run / plan / approve and the values-free verdict the plan records', async () => {
   assert.equal(GOLDEN_LARGE_BASE_SHA.slice(0, 9), '4c4cd3aba', 'the test name states the captured base')
   const out = await golden.observeLargeLane()
+  assert.equal(out.expansionVersion, 1)
   assert.deepEqual(out.observed, GOLDEN_LARGE_LANE)
   assert.deepEqual(out.consults, { start: 1, run: 1, plan: 1, approve: 1, chunk: 1, get: 0 }, 'one consult per call (4c4cd3aba: 0 / 0 / 0 / 0 / 1)')
   assert.deepEqual(plain(out.verdict), { consulted: true, verdict: 'not_governed', generationToken: out.planTimeToken === undefined ? null : out.planTimeToken })

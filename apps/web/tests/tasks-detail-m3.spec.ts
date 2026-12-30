@@ -662,7 +662,7 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     const assertSession = h_.getTask.mock.calls[1][1]
     expect(assertSession).toEqual(expect.any(Function))
     expect(h_.getTask.mock.calls).toEqual([['t1'], ['c1', assertSession], ['t1', assertSession]])
-    expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 4, completionMode: 'all' }, assertSession }]])
+    expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 4, completionMode: 'all' }, wholeTaskConfirmed: false, assertSession }]])
     const write = h_.completeTask.mock.invocationCallOrder[0]
     expect(write).toBeGreaterThan(h_.getTask.mock.invocationCallOrder[1])
     expect(write).toBeLessThan(h_.getTask.mock.invocationCallOrder[2])
@@ -924,10 +924,10 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     const assertSession = h_.getTask.mock.calls[2][1]
     expect(assertSession).toEqual(expect.any(Function))
     if (status === 'open') {
-      expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 7, completionMode: 'any' }, assertSession }]])
+      expect(h_.completeTask.mock.calls).toEqual([['c1', { pending: { version: 7, completionMode: 'any' }, wholeTaskConfirmed: true, assertSession }]])
       expect(h_.reopenTask).not.toHaveBeenCalled()
     } else {
-      expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', assertSession]])
+      expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', assertSession, true]])
       expect(h_.completeTask).not.toHaveBeenCalled()
     }
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -959,7 +959,7 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     toggle(el).click()
     expect(toggle(el).checked).toBe(true)
     await flush()
-    expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', h_.getTask.mock.calls[1][1]]])
+    expect(h_.reopenTask.mock.calls).toEqual([['c1', 'self', h_.getTask.mock.calls[1][1], false]])
     expect(shown(el, 'tasks-detail-loading')).toBeNull()
     expect(toggle(el).disabled).toBe(true)
     const back = shown(el, 'tasks-detail-back-link')!
@@ -2161,13 +2161,13 @@ describe('TasksView detail — reopen all during a refresh', () => {
     expect(confirmation).toBeTruthy()
     clickOn(el, 'tasks-detail-reopen-button')
     await flush()
-    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self')
+    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self', undefined, false)
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(shown(el, prompt)).toBe(confirmation)
 
     clickOn(el, 'tasks-detail-reopen-all-confirm-yes')
     await flush()
-    expect(h_.reopenTask).toHaveBeenLastCalledWith('t1', 'all')
+    expect(h_.reopenTask).toHaveBeenLastCalledWith('t1', 'all', undefined, true)
     expect(shown(el, prompt)).toBeNull()
     expect(shown(el, opener)).toBeTruthy()
   })
@@ -3869,7 +3869,7 @@ describe('TasksView detail — comment delivery', () => {
     expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
   })
 
-  it('does not check a late post after leaving and returning to the same task', async () => {
+  it('keeps both texts without another read when a late post fails after returning to the same task', async () => {
     const pending = deferred<unknown>()
     h_.createComment.mockReturnValueOnce(pending.promise)
     const el = await mountAt('/tasks/t1')
@@ -3881,9 +3881,205 @@ describe('TasksView detail — comment delivery', () => {
     pending.resolve({ kind: 'error', status: 500 })
     await flush()
     expect(h_.listComments).toHaveBeenCalledTimes(2)
-    expect(shown(el, originalId)).toBeNull()
-    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(h_.createComment).toHaveBeenCalledTimes(1)
+    expect(recoveryField(el).readOnly).toBe(true)
+    expect(recoveryField(el).value).toBe('hello')
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
     expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('current')
+    h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    await post(el, recoveryField(el).value)
+    expect(sentKeys()[1]).toBe(sentKeys()[0])
+  })
+
+  describe('comment recovery across visits', () => {
+    const editId = 'tasks-detail-comment-edit-input'
+    const editDraftId = 'tasks-detail-comment-edit-draft'
+    const body = '  交接\n明天继续\n'
+
+    beforeEach(() => {
+      h_.getTask.mockImplementation(async (id: string) => ({ kind: 'ok', task: taskDetail({ id }) }))
+      h_.listComments.mockImplementation(async (id: string) => id === 't1' ? thread(old) : thread())
+    })
+
+    async function visit(path: string): Promise<void> {
+      await router!.push(path)
+      await flush(20)
+      expect(router!.currentRoute.value.path).toBe(path)
+    }
+
+    async function startEdit(el: HTMLElement) {
+      const pending = deferred<unknown>()
+      h_.editComment.mockReturnValueOnce(pending.promise)
+      clickOn(el, 'tasks-detail-comment-edit')
+      await flush()
+      typeInto(el, editId, body)
+      clickOn(el, 'tasks-detail-comment-edit-save')
+      await flush()
+      expect(unloadPrevented()).toBe(false)
+      return pending
+    }
+
+    it.each(['offline', 'refused', 'missing', 'unmounted', 'returned'])('recovers the exact post and retries only on demand (%s)', async (when) => {
+      const pending = deferred<unknown>()
+      h_.createComment.mockReturnValueOnce(pending.promise)
+      const el = await mountAt('/tasks/t1')
+      router!.addRoute({ path: '/other', component: { render: () => h('div') } })
+      await post(el, body)
+      expect(unloadPrevented()).toBe(false)
+      if (when === 'missing') {
+        pending.resolve(failed)
+        await flush()
+        expect(shown(el, missingId)).toBeTruthy()
+      }
+      await visit(when === 'unmounted' ? '/other' : '/tasks/t2')
+      if (when !== 'unmounted') expect(recoveryField(el, inputId).value).toBe('')
+      if (when === 'returned') await visit('/tasks/t1')
+      if (when !== 'missing') pending.resolve(when === 'refused' ? { kind: 'forbidden' } : failed)
+      await flush()
+      if (when !== 'returned') await visit('/tasks/t1')
+      expect(recoveryField(el, inputId).value).toBe(body)
+      expect(h_.createComment).toHaveBeenCalledTimes(1)
+      h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'saved', body }) })
+      submitForm(el, formId)
+      await flush()
+      expect(h_.createComment.mock.calls[1]).toEqual(['t1', body, sentKeys()[0]])
+      await visit('/tasks')
+      await visit('/tasks/t1')
+      expect(recoveryField(el, inputId).value).toBe('')
+      expect(shown(el, originalId)).toBeNull()
+    })
+
+    it.each(['success', 'reread'])('removes the recovered post on %s and retires its key', async (outcome) => {
+      const el = await mountAt('/tasks/t1')
+      const pending = deferred<unknown>()
+      h_.createComment.mockReturnValueOnce(pending.promise)
+      await post(el)
+      await visit('/tasks')
+      pending.resolve(outcome === 'success' ? { kind: 'ok', comment: posted } : failed)
+      await flush()
+      if (outcome === 'reread') h_.listComments.mockResolvedValueOnce(thread(old, posted))
+      await visit('/tasks/t1')
+      expect(shown(el, originalId)).toBeNull()
+      expect(recoveryField(el, inputId).value).toBe('')
+      expect(h_.createComment).toHaveBeenCalledTimes(1)
+      h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'again' }) })
+      await post(el)
+      expect(sentKeys()[1]).not.toBe(sentKeys()[0])
+    })
+
+    it('does not resurrect a post already found on return when its response fails late', async () => {
+      const pending = deferred<unknown>()
+      h_.createComment.mockReturnValueOnce(pending.promise)
+      const el = await mountAt('/tasks/t1')
+      await post(el)
+      await visit('/tasks')
+      h_.listComments.mockResolvedValueOnce(thread(old, posted))
+      await visit('/tasks/t1')
+      pending.resolve(failed)
+      await flush()
+      expect(recoveryField(el, inputId).value).toBe('')
+      expect(shown(el, originalId)).toBeNull()
+      expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(2)
+      expect(h_.createComment).toHaveBeenCalledTimes(1)
+      expect(h_.listComments).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps a recovered edit copyable if a later read replaces the row with a tombstone', async () => {
+      const el = await mountAt('/tasks/t1')
+      const pending = await startEdit(el)
+      await visit('/tasks')
+      pending.resolve(failed)
+      await visit('/tasks/t1')
+      expect(recoveryField(el, editId).value).toBe(body)
+      h_.createComment.mockResolvedValueOnce(failed)
+      h_.listComments.mockResolvedValueOnce(thread({ ...old, deleted: true, body: null }))
+      await post(el, 'next')
+      expect(shown(el, 'tasks-detail-comment-edit-save')).toBeNull()
+      expect(recoveryField(el, editDraftId).readOnly).toBe(true)
+      expect(recoveryField(el, editDraftId).value).toBe(body)
+      expect(unloadPrevented()).toBe(true)
+    })
+
+    it.each(['failed', 'deleted', 'missing', 'new edit', 'success'])('keeps an edit after leaving during save (%s)', async (outcome) => {
+      const el = await mountAt('/tasks/t1')
+      const pending = await startEdit(el)
+      await visit('/tasks')
+      if (outcome === 'new edit') {
+        await visit('/tasks/t1')
+        clickOn(el, 'tasks-detail-comment-edit')
+        await flush()
+        typeInto(el, editId, '新的修改')
+      }
+      pending.resolve(outcome === 'success' ? { kind: 'ok', comment: { ...old, body } } : failed)
+      await flush()
+      if (outcome === 'deleted') h_.listComments.mockResolvedValueOnce(thread({ ...old, deleted: true, body: null }))
+      if (outcome === 'missing') h_.listComments.mockResolvedValueOnce(thread())
+      if (outcome !== 'new edit') await visit('/tasks/t1')
+      expect(h_.editComment).toHaveBeenCalledTimes(1)
+      if (outcome === 'success') {
+        expect(shown(el, editId)).toBeNull()
+        expect(shown(el, editDraftId)).toBeNull()
+      } else if (outcome === 'failed') {
+        expect(recoveryField(el, editId).value).toBe(body)
+        expect(shown(el, 'tasks-detail-comment-edit-error')?.textContent).toContain('修改未保存')
+        expect(unloadPrevented()).toBe(true)
+        h_.editComment.mockResolvedValueOnce({ kind: 'ok', comment: { ...old, body } })
+        clickOn(el, 'tasks-detail-comment-edit-save')
+        await flush()
+        expect(h_.editComment.mock.calls[1]).toEqual(['t1', 'old', body])
+        await visit('/tasks')
+        await visit('/tasks/t1')
+        expect(shown(el, editId)).toBeNull()
+        expect(shown(el, editDraftId)).toBeNull()
+      } else {
+        expect(recoveryField(el, editDraftId).readOnly).toBe(true)
+        expect(recoveryField(el, editDraftId).value).toBe(body)
+        if (outcome === 'new edit') expect(recoveryField(el, editId).value).toBe('新的修改')
+        else expect(shown(el, 'tasks-detail-comment-edit-save')).toBeNull()
+        if (outcome === 'deleted') expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('已删除')
+      }
+    })
+
+    it.each(['account', 'org'])('clears pending and unconfirmed comments on %s change, even after switching back', async (change) => {
+      const token = (sub: string, tenantId: string) => `h.${btoa(JSON.stringify({ sub, tenantId }))}.s`
+      const first = token('u1', 'a')
+      const previous = localStorage.getItem('auth_token')
+      const switchTo = (next: string) => {
+        localStorage.setItem('auth_token', next)
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      }
+      try {
+        switchTo(first)
+        const el = await mountAt('/tasks/t1')
+        h_.createComment.mockResolvedValueOnce(failed)
+        await post(el)
+        const edit = await startEdit(el)
+        await visit('/tasks/t2')
+        const pending = deferred<unknown>()
+        h_.createComment.mockReturnValueOnce(pending.promise)
+        await post(el, body)
+        switchTo(change === 'account' ? token('u2', 'a') : token('u1', 'b'))
+        await flush(20)
+        switchTo(first)
+        await flush(20)
+        pending.resolve(failed)
+        edit.resolve(failed)
+        await flush()
+        expect(recoveryField(el, inputId).value).toBe('')
+        expect(shown(el, originalId)).toBeNull()
+        await visit('/tasks/t1')
+        expect(recoveryField(el, inputId).value).toBe('')
+        expect(shown(el, originalId)).toBeNull()
+        expect(shown(el, editId)).toBeNull()
+        expect(shown(el, editDraftId)).toBeNull()
+        h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: posted })
+        await post(el)
+        expect(sentKeys()[2]).not.toBe(sentKeys()[0])
+      } finally {
+        if (previous === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', previous)
+      }
+    })
   })
 
   it.each(['task', 'account', 'task during retry', 'account during retry'])('discards originals and late rereads when switching %s', async (scope) => {

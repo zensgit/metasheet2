@@ -12,6 +12,8 @@ import { usePinnedServer } from '../utils/pinned-server'
 
 const createTask = vi.fn()
 const patchTask = vi.fn()
+const completeTask = vi.fn()
+const reopenTask = vi.fn()
 /** The record read gate of a dispatch from a record (routes/univer-meta.ts). */
 const requireRecordReadable = vi.fn()
 const listService = {
@@ -64,7 +66,12 @@ vi.mock('../../src/routes/univer-meta', () => ({
 
 vi.mock('../../src/services/task-records', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/services/task-records')>()
-  return { ...actual, createTask: (...args: unknown[]) => createTask(...args) }
+  return {
+    ...actual,
+    createTask: (...args: unknown[]) => createTask(...args),
+    completeTask: (...args: unknown[]) => completeTask(...args),
+    reopenTask: (...args: unknown[]) => reopenTask(...args),
+  }
 })
 
 vi.mock('../../src/services/task-patch', async (importOriginal) => {
@@ -115,6 +122,8 @@ afterAll(() => {
 beforeEach(() => {
   createTask.mockReset()
   patchTask.mockReset()
+  completeTask.mockReset().mockResolvedValue({ done: true, version: 1 })
+  reopenTask.mockReset().mockResolvedValue({ ok: true, version: 1 })
   requireRecordReadable.mockReset()
   for (const fn of Object.values(listService)) fn.mockReset()
   for (const fn of Object.values(groupService)) fn.mockReset()
@@ -123,6 +132,17 @@ beforeEach(() => {
 function pgShaped(code: string, message: string): Error {
   return Object.assign(new Error(message), { code, severity: 'ERROR', detail: `detail ${message}` })
 }
+
+describe('complete and reopen routes', () => {
+  it.each([[false], [true], [undefined], ['yes']])('hand wholeTaskConfirmed %j to the service unchanged', async (wholeTaskConfirmed) => {
+    expect((await request(pinned.url()).post('/api/tasks/t1/complete').send({ wholeTaskConfirmed })).status).toBe(200)
+    expect((await request(pinned.url()).post('/api/tasks/t1/reopen').send({ scope: 'all', wholeTaskConfirmed })).status).toBe(200)
+    expect(completeTask).toHaveBeenCalledTimes(1)
+    expect(completeTask.mock.calls[0][0]).toMatchObject({ taskId: 't1', wholeTaskConfirmed })
+    expect(reopenTask).toHaveBeenCalledTimes(1)
+    expect(reopenTask.mock.calls[0][0]).toMatchObject({ taskId: 't1', scope: 'all', wholeTaskConfirmed })
+  })
+})
 
 describe('tasks route sendError', () => {
   const internalCases: Array<{ label: string; error: unknown; secrets: string[] }> = [

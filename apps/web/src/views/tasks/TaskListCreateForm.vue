@@ -51,9 +51,48 @@
       <div v-else-if="currentUserStatus === 'unavailable'" role="status">{{ t.createPeopleUnavailable }}</div>
     </fieldset>
     <button
+      type="button"
+      data-testid="list-create-options-toggle"
+      :aria-expanded="dueExpanded"
+      :disabled="pending"
+      @click="dueExpanded = !dueExpanded"
+    >{{ !dueExpanded && (dueDate || dueTime || dueInvalid) ? t.createOptionsSet : t.createOptions }}</button>
+    <!-- Only invalid text lives in the pickers themselves and needs to survive folding. -->
+    <div v-if="dueExpanded || dueInvalid" v-show="dueExpanded" class="list-create-task__due">
+      <label for="list-create-due-date">{{ t.createDueDateLabel }}</label>
+      <MsDatePicker
+        id="list-create-due-date"
+        v-model="dueDate"
+        quick
+        data-testid="list-create-due-date"
+        :aria-label="t.createDueDateLabel"
+        :aria-describedby="dueDate ? 'list-create-due-note' : undefined"
+        :disabled="dueDisabled"
+        @input.stop
+        @change.stop
+        @invalid="dateInvalid = $event"
+      />
+      <label for="list-create-due-time">{{ t.createDueTimeLabel }}</label>
+      <MsTimePicker
+        id="list-create-due-time"
+        ref="timePicker"
+        v-model="dueTime"
+        data-testid="list-create-due-time"
+        :aria-label="t.createDueTimeLabel"
+        :disabled="dueDisabled"
+        @input.stop
+        @change.stop
+        @invalid="timeInvalid = $event"
+      />
+      <span v-if="dueDate" id="list-create-due-note" data-testid="list-create-due-note">{{ t.createDueRemindNote }}</span>
+    </div>
+    <p v-if="dueError" data-testid="list-create-due-error" role="alert">
+      {{ dueError === 'ZONE_UNAVAILABLE' ? t.createDueZoneUnavailable : codeMessage(dueError, t) }}
+    </p>
+    <button
       type="submit"
       data-testid="list-create-submit"
-      :disabled="pending || !title.trim() || overLimit"
+      :disabled="pending || !title.trim() || overLimit || (dueExpanded && dueInvalid)"
       @click="$event.detail > 1 && $event.preventDefault()"
     >
       {{ retryTaskId === null ? t.listCreateAndAdd : t.listRetryAdd }}
@@ -97,9 +136,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
+import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { codeMessage, TASKS_EN, TASKS_ZH } from '../../tasks/labels'
+import { buildCreateDue, checkTaskDates, usableViewerTimeZone, type CreateDueCode } from '../../tasks/tasksDraft'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
 import TaskPeoplePicker, { type TaskPeoplePicked } from '../../tasks/TaskPeoplePicker.vue'
@@ -119,6 +161,7 @@ const emit = defineEmits<{
   'add-failed': [kind: 'org_missing' | 'forbidden' | 'not_found']
   'reload-list': []
   'retry-cancelled': []
+  'reminder-missed': [taskId: string | null]
 }>()
 const { isZh } = useLocale()
 const t = computed(() => isZh.value ? TASKS_ZH : TASKS_EN)
@@ -134,6 +177,27 @@ const retryTaskId = ref<string | null>(null)
 const retryHint = ref(false)
 const ordinaryCreateAttempt = createTaskAttempt()
 const createFailure = ref<Exclude<CreateTaskResult, { kind: 'ok' }> | null>(null)
+const dueExpanded = ref(false)
+const dueDisabled = computed(() => !dueExpanded.value || props.pending || retryTaskId.value !== null)
+const dueDate = ref('')
+const dueTime = ref('')
+const timePicker = ref<InstanceType<typeof MsTimePicker> | null>(null)
+const dateInvalid = ref(false)
+const timeInvalid = ref(false)
+const dueInvalid = computed(() => dateInvalid.value || timeInvalid.value)
+const dueError = ref<CreateDueCode | null>(null)
+watch(dueDate, (date) => {
+  if (date !== '') return
+  dueTime.value = ''
+  timeInvalid.value = false
+  void nextTick(() => {
+    if (dueDate.value === '') timePicker.value?.reset()
+  })
+})
+watch([dueDate, dueTime, dateInvalid, timeInvalid], () => {
+  dueError.value = null
+  createFailure.value = null
+})
 const listUnavailable = computed(() => {
   const failure = createFailure.value
   return failure?.kind === 'not_found' || (failure?.kind === 'validation' && failure.code === 'INVALID_LIST')
@@ -178,6 +242,12 @@ function clearForm(): void {
   pickerOpen.value = false
   assignSelf.value = true
   people.value.clear()
+  dueExpanded.value = false
+  dueDate.value = ''
+  dueTime.value = ''
+  dateInvalid.value = false
+  timeInvalid.value = false
+  dueError.value = null
   title.value = ''
   retryTaskId.value = null
   retryHint.value = false
@@ -199,16 +269,39 @@ function cancelRetry(): void {
 async function submit(): Promise<void> {
   const trimmedTitle = title.value.trim()
   if (!trimmedTitle || props.pending || pickerOpen.value || overLimit.value) return
+  if (dueInvalid.value) {
+    dueExpanded.value = true
+    return
+  }
   await props.runWrite(async (listId, isCurrent) => {
     createFailure.value = null
     retryHint.value = false
     let taskId = retryTaskId.value
     if (taskId === null) {
+      const date = dueDate.value
+      const time = dueTime.value
+      // buildCreateDue assumes the time control is disabled until a date is set.
+      if (!date && time) {
+        const check = checkTaskDates({ dueDate: date, dueTime: time, startDate: null, startTime: null, timeZone: '' })
+        if (!check.ok) {
+          dueError.value = check.code
+          dueExpanded.value = true
+          return null
+        }
+      }
+      const due = buildCreateDue(date, time, date === '' ? '' : usableViewerTimeZone())
+      if (!due.ok) {
+        dueError.value = due.code
+        dueExpanded.value = true
+        return null
+      }
+      dueError.value = null
+      emit('reminder-missed', null)
       const others = [...people.value.keys()]
       const assignees = assignSelf.value
         ? others.length === 0 ? undefined : [props.currentUserId!, ...others]
         : others
-      const input = { title: trimmedTitle, listId, ...(assignees === undefined ? {} : { assignees }) }
+      const input = { title: trimmedTitle, listId, ...(assignees === undefined ? {} : { assignees }), ...due.keys }
       const createKey = ordinaryCreateAttempt.keyFor(input)
       const created = await createTask({ ...input, createKey })
       ordinaryCreateAttempt.settle(createKey, created)
@@ -217,10 +310,14 @@ async function submit(): Promise<void> {
       if (created.kind !== 'ok') {
         if (created.kind === 'org_missing') emit('org-missing')
         else createFailure.value = created
+        if (created.kind === 'validation' && ['INVALID_DATE', 'INVALID_TIME_ZONE', 'TIME_ZONE_REQUIRED', 'INVALID_REMIND_AT'].includes(created.code)) {
+          dueExpanded.value = true
+        }
         // The message asks for a check first; submitting again after it is a new task.
         if (created.kind === 'error' && created.status === 409) ordinaryCreateAttempt.release(createKey)
         return null
       }
+      if (created.reminderMissed) emit('reminder-missed', created.id)
       if (created.listed === true) {
         clearForm()
         return created.id
@@ -268,6 +365,25 @@ defineExpose({ reset })
   margin-inline-end: 8px;
 }
 
+.list-create-task__due {
+  display: flex;
+  flex: 0 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.list-create-task__due :deep(.ms-time-picker) {
+  max-width: 100%;
+}
+
+.list-create-task__due :deep(.ms-date__error),
+.list-create-task__due :deep(.ms-time-picker__error) {
+  max-width: 14rem;
+}
+
 .list-create-task input,
 .list-create-task fieldset,
 .list-create-task button {
@@ -284,6 +400,10 @@ defineExpose({ reset })
 }
 
 @media (max-width: 640px) {
+  .list-create-task__due {
+    flex-direction: column;
+  }
+
   .tasks-list-page--compact .list-create-task fieldset label {
     display: inline-flex;
     align-items: center;

@@ -11,6 +11,7 @@
     "packages/core-backend/src/plugins/event-example-plugin.example.ts",
     "packages/core-backend/src/plugins/event-example-plugin.ts",
     "packages/core-backend/src/routes/admin-commercial-license.ts",
+    "packages/core-backend/src/routes/admin-dingtalk-openid-review.ts",
     "packages/core-backend/src/routes/admin-directory-capabilities.ts",
     "packages/core-backend/src/routes/admin-directory-department-bindings.ts",
     "packages/core-backend/src/routes/admin-directory-feishu.ts",
@@ -794,8 +795,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "b7974f50f848de1f1296b22f5294f408c003b7adea48b22ab3cbd6d4c4b81b16",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "4f04f146f9a557083552f1d9564c237b2ac6680c40aaf88bc9c8df71c7646765",
+      "review": "The computed require still loads the attendance timezone runtime from the same two paths. The new static pg cleanup import only handles rollback and release."
     },
     {
       "from": "packages/core-backend/src/core/plugin-loader.ts",
@@ -1075,30 +1076,6 @@
       "typeOnly": false,
       "kind": "require",
       "sourceHash": "0839feddde5661410d7e6d83cbc2d98a704cfa66db52c2fa909e74151767282f",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
-    },
-    {
-      "from": "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "specifier": "<non-literal>",
-      "typeOnly": false,
-      "kind": "require",
-      "sourceHash": "bce6e9ba2efc2753350ab26a8eba72224a2f724c0891e1f128a1df6f8e203829",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
-    },
-    {
-      "from": "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "specifier": "<non-literal>",
-      "typeOnly": false,
-      "kind": "require",
-      "sourceHash": "bce6e9ba2efc2753350ab26a8eba72224a2f724c0891e1f128a1df6f8e203829",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
-    },
-    {
-      "from": "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "specifier": "<non-literal>",
-      "typeOnly": false,
-      "kind": "require",
-      "sourceHash": "bce6e9ba2efc2753350ab26a8eba72224a2f724c0891e1f128a1df6f8e203829",
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {

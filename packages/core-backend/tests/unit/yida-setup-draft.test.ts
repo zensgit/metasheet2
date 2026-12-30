@@ -122,6 +122,16 @@ describe('YiDa setup drafts — runtime', () => {
     expect(second.version).toBe(2)
     expect((await f.runtime.read(actor)).draft).toMatchObject({ version: 2, content: content({ reviewRef: 'REVIEW-SYN-2' }) })
   })
+  it('restores raw choices alongside legacy rows and rejects extra selection data', async () => {
+    const f = fixture()
+    const raw = { ...content().mappingRows[1], control: 'multiSelect', optionsText: '', selection: { mode: 'raw' } }
+    const mappingRows = [content().mappingRows[0], raw]
+    await write(f, 0, { mappingRows })
+    expect((await f.runtime.read(actor)).draft?.content.mappingRows).toEqual(mappingRows)
+    for (const patch of [{ control: 'text' }, { selection: { mode: 'raw', values: [] } }, { selection: { mode: 'other' } }]) {
+      expect(() => captureYidaSetupDraftContent(content({ mappingRows: [{ ...raw, ...patch }] }))).toThrow()
+    }
+  })
   it('uses the fixed owner for draft storage and sealing and the operator for live checks', async () => {
     const operator = { ...actor, actorId: 'synthetic-operator' }
     vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
