@@ -426,6 +426,36 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
     expect(ofBases.looked).toBeLessThanOrEqual(200)
   }), 120_000)
 
+  it('adds two tables and one column to what the switch reads, and nothing else', scenario(async (db, q) => {
+    // Both lists are closed inside the function: a name too many would let the switch read a table nobody asked for.
+    const lists = async () => {
+      const [{ body }] = await q(`SELECT pg_get_functiondef('mo.mo_scoped_table_blockers()'::regprocedure) AS body`) as Array<{ body: string }>
+      const names = [...body.matchAll(/'([a-z0-9_]+(?:\.[a-z0-9_]+)?)'/g)].map(match => match[1]!)
+      return { columns: names.filter(name => name.includes('.')), tables: names.filter(name => !name.includes('.')) }
+    }
+    const added = (before: string[], after: string[]) => after.filter(name => !before.includes(name)).sort()
+    const before = await lists()
+    await migration.up(db)
+    const after = await lists()
+    expect(added(before.tables, after.tables)).toEqual(['meta_bases', 'meta_sheets'])
+    expect(added(before.columns, after.columns)).toEqual(['meta_bases.org_id'])
+    expect([added(after.tables, before.tables), added(after.columns, before.columns)]).toEqual([[], []])
+    // One entry each, and the lists are there to be read at all.
+    expect([after.tables.length - before.tables.length, after.columns.length - before.columns.length]).toEqual([2, 1])
+    expect(before.columns.length).toBeGreaterThan(100)
+  }))
+
+  it('gives the mark to the legacy base where the only default of its organization is deleted', scenario(async (db, q) => {
+    await migration.up(db)
+    await q(`UPDATE meta_bases SET is_org_default = false WHERE id = 'base_legacy'`)
+    await q(`INSERT INTO meta_bases (id, name, org_id, is_org_default, deleted_at) VALUES ('gone', 'Gone', 'default', true, now())`)
+    await migration.applyBaseVerdicts(db)
+    expect(await q('SELECT id, org_id, is_org_default, deleted_at IS NOT NULL AS deleted FROM meta_bases ORDER BY id')).toEqual([
+      { id: 'base_legacy', org_id: 'default', is_org_default: true, deleted: false },
+      { id: 'gone', org_id: 'default', is_org_default: true, deleted: true },
+    ])
+  }))
+
   it('takes a deleted base for nobody\'s default', scenario(async (db, q) => {
     await q(`UPDATE meta_bases SET deleted_at = now() WHERE id = 'base_legacy'`)
     await migration.up(db)
