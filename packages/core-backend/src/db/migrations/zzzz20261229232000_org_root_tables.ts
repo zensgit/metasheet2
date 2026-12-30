@@ -97,7 +97,7 @@ BEGIN
           AND (OLD.tenant_backfilled AND NEW.tenant_id IS NULL OR NEW.tenant_id = OLD.tenant_before) THEN
         -- Compatibility mode saves the source with the tenant it goes on reading. It knows nothing of tenant_before:
         -- whoever changes that as well gives the source back to the tenant it had.
-        NEW.tenant_id := OLD.tenant_id;
+        NULL;
       END IF;
     END IF;
     RETURN NEW;
