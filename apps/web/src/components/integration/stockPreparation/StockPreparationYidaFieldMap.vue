@@ -110,7 +110,7 @@ type="button" class="ym__preview" data-testid="sp-target-preview-example"
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { MetaField } from '../../../multitable/types'
-import { dropRawForProject, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField } from '../../../services/integration/yidaSetupMapping'
+import { STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField } from '../../../services/integration/yidaSetupMapping'
 import StockPreparationYidaOptions from './StockPreparationYidaOptions.vue'
 import { autoMatchYidaRows, inferYidaSource, isYidaChoice, sourceColumnType, yidaChoiceIssue, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
@@ -187,7 +187,11 @@ function conflicting(row: YidaSheetMapping) {
 function setColumn(row: YidaSheetMapping, id: string) {
   if (row.fieldId !== id && row.selection?.mode !== 'raw') delete row.selection
   row.fieldId = id
-  if (props.primary) { row.source = inferYidaSource(row, props.fields); dropRawForProject(row) }
+  if (props.primary) {
+    const previousSource = row.source
+    row.source = inferYidaSource(row, props.fields)
+    if (previousSource !== row.source && row.source === 'projectNo' && row.selection?.mode === 'raw') delete row.selection
+  }
   message.value = ''
 }
 function chooseColumn(row: YidaSheetMapping, event: Event) {

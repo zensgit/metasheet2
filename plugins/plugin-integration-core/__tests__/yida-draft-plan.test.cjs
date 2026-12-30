@@ -515,6 +515,23 @@ test('actual allocation rejects invalid projects, incompatible roles and update 
     input([{ ...row(), instance: 'synthetic_instance' }], layout, allocation()), 'YIDA_DRAFT_PLAN')
 })
 
+test('raw project choices follow the configured project source and remain refused for split allocation', async () => {
+  const { yidaRawProjectConflict } = await compilerPromise
+  const layout = config()
+  layout.fieldMap[0].source = layout.businessKey[0] = 'project'
+  layout.fieldCatalog[0] = { ...layout.fieldCatalog[0], control: 'select', selection: { mode: 'raw' } }
+  const candidate = layout
+  assert.equal(yidaRawProjectConflict({ config: layout, allocation: { mode: 'original' } }, candidate), false)
+  assert.equal(yidaRawProjectConflict({ config: layout,
+    allocation: { mode: 'equal_integer', projectField: 'project', quantityField: 'quantity' } }, candidate), true)
+
+  const production = config()
+  production.fieldCatalog[0] = { ...production.fieldCatalog[0], control: 'radio', selection: { mode: 'raw' } }
+  assert.equal(yidaRawProjectConflict({ config: production, allocation: { mode: 'original' } }, production), false)
+  assert.equal(yidaRawProjectConflict({ config: production,
+    allocation: { mode: 'equal_integer', projectField: 'projectNo', quantityField: 'quantity' } }, production), true)
+})
+
 test('original and expanded plans accept exactly 100 rows and reject larger whole plans', async () => {
   const { compileYidaDraft, YidaDraftPlanError } = await modulePromise
   const rows = Array.from({ length: 101 }, (_, index) => row(`LINE-${index}`, 2))
