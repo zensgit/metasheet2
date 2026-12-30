@@ -803,6 +803,15 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     ],
   },
   {
+    file: 'integration/dingtalk-outbound-org.db.test.ts',
+    test: 're-reads the approval organization and template at enqueue and delivery, without trusting event or queued display fields',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce subscribeDingTalkTodoMirrorBus(eventBus)',
+      'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
+      'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
+    ],
+  },
+  {
     file: 'integration/approval-principals-org.db.test.ts',
     test: 'is entered only for people and templates of the organization',
     rows: ['POST /api/approval-delegations', 'PATCH /api/approval-delegations/:id', 'POST /api/approval-delegations/mine'],

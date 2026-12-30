@@ -1,6 +1,8 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
 import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
+import { activeMemberInOrgSql } from '../org/org-membership'
 import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
 import { orgRoleCondition } from '../org/role-home-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
@@ -11563,6 +11565,13 @@ export class ApprovalProductService {
     const userId = departedUserId.trim()
     if (!userId) throw new ServiceError('departedUserId is required', 400, 'VALIDATION_ERROR')
 
+    // A departure is from one organization. A missing source must never turn this signal into a search of all seats
+    // or select a manager using another organization's account. The unscoped lookup remains compatibility-only.
+    const strict = isMultiOrgStrict()
+    const organization = options?.orgId
+    if (strict && (!organization?.trim() || organization !== organization.trim())) {
+      throw new ServiceError('The departure organization is required', 400, 'DEPARTURE_ORG_REQUIRED')
+    }
     const result: ApprovalDepartureTransferResult = { transferred: [], noManagerResolved: [], skipped: [] }
     const skipDepartureTransfer = (id: string, reasonCode: ApprovalDepartureTransferSkipReason): void => {
       result.skipped.push({ id, reason: reasonCode })
@@ -11575,13 +11584,13 @@ export class ApprovalProductService {
     // A routing ambiguity / transient read failure collapses to the SAME fail-closed outcome below.
     let resolvedManagerId: string | null = null
     try {
-      const candidate = options === undefined
+      const candidate = !strict && options === undefined
         ? (await resolveApprovalRequesterOrgRelations(userId, pool.query.bind(pool), {})).managerId?.trim() ?? ''
-        : options.resolvedManagerId?.trim() ?? ''
+        : options?.resolvedManagerId?.trim() ?? ''
       if (candidate && candidate !== userId) {
         const activeManager = await pool.query<{ id: string }>(
-          `SELECT id FROM users WHERE id = $1 AND COALESCE(is_active, TRUE) = TRUE LIMIT 1`,
-          [candidate],
+          `SELECT id FROM users WHERE id = $1 AND COALESCE(is_active, TRUE) = TRUE${strict ? ` AND ${activeMemberInOrgSql('users.id', '$2')}` : ''} LIMIT 1`,
+          strict ? [candidate, organization] : [candidate],
         )
         if (activeManager.rows.length > 0) resolvedManagerId = candidate
       }
@@ -11605,10 +11614,10 @@ export class ApprovalProductService {
           AND a.is_active = TRUE
           AND i.status = 'pending'
           AND COALESCE(i.source_system, 'platform') = 'platform'
-          AND (a.metadata ->> 'delegatedFrom') IS DISTINCT FROM $1${options?.orgId ? `
+          AND (a.metadata ->> 'delegatedFrom') IS DISTINCT FROM $1${organization ? `
           AND i.org_id = $2` : ''}
         ORDER BY a.instance_id ASC`,
-      options?.orgId ? [userId, options.orgId] : [userId],
+      organization ? [userId, organization] : [userId],
     )
 
     for (const candidateRow of candidates.rows) {

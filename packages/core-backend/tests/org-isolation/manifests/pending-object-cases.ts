@@ -691,9 +691,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer src/services/ApprovalProjectionSweepScheduler.ts ApprovalProjectionSweepScheduler.startTickLoop setInterval((function))',
   'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
   // MX-65
-  'start src/index.ts MetaSheetServer.startOnce subscribeDingTalkTodoMirrorBus(eventBus)',
-  'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
-  'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
   'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
   'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
   // MX-66

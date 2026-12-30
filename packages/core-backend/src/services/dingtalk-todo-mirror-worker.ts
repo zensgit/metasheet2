@@ -47,7 +47,7 @@ import {
 } from '../integrations/dingtalk/client'
 import { readDingTalkMessageConfigFromRuntime } from '../integrations/dingtalk/work-notification-settings'
 import { resolveDingTalkTodoOperatorUnionId } from '../integrations/dingtalk/todo-operator-config'
-import { DINGTALK_TODO_MIRRORS_TABLE, type TodoMirrorCompleteReason } from './dingtalk-todo-mirror-service'
+import { DINGTALK_TODO_MIRRORS_TABLE, readOwnedTodoApproval, type OwnedTodoApproval, type TodoMirrorCompleteReason } from './dingtalk-todo-mirror-service'
 
 export type TodoMirrorWorkerQuery = <T = unknown>(
   sql: string,
@@ -65,6 +65,7 @@ const MAX_LEASE_MS = 10 * 60_000
 /** The fixed `last_error` vocabulary — values-free by construction (design §7). */
 export const TODO_MIRROR_ERROR_CODES = {
   recipientNotBound: 'todo_recipient_not_bound',
+  approvalUnavailable: 'todo_approval_unavailable',
   /** With several organizations: the person is no active member of the to-do's organization (any more). */
   recipientNotMember: 'todo_recipient_not_member',
   recipientAmbiguous: 'todo_recipient_ambiguous',
@@ -402,10 +403,21 @@ export class DingTalkTodoMirrorWorker {
       )
       return ok ? 'outcome_unknown' : 'lost-lease'
     }
+    if (isMultiOrgStrict()) {
+      // Recheck even deliveries recorded before isolation. A stale or foreign approval cannot authorize a create
+      // or completion through this organization's credentials. Do not look up a queued template by id alone.
+      const approval = await readOwnedTodoApproval(this.query, row.instance_id, row.org_id)
+      if (!approval || (row.template_id !== null && row.template_id.toLowerCase() !== approval.templateId?.toLowerCase())) {
+        return await this.markTerminal(row.id, 'skipped', Number(row.attempt_count), TODO_MIRROR_ERROR_CODES.approvalUnavailable, false)
+          ? 'skipped'
+          : 'lost-lease'
+      }
+      return row.status === 'completing' ? this.deliverCompletion(row) : this.deliverCreate(row, approval)
+    }
     return row.status === 'completing' ? this.deliverCompletion(row) : this.deliverCreate(row)
   }
 
-  private async deliverCreate(row: TodoMirrorRow): Promise<TodoMirrorDeliverOutcome> {
+  private async deliverCreate(row: TodoMirrorRow, approval?: OwnedTodoApproval): Promise<TodoMirrorDeliverOutcome> {
     const attemptCount = Number(row.attempt_count)
     const recipient = await this.resolveRecipient(row)
     if (recipient.ok === false) {
@@ -435,7 +447,7 @@ export class DingTalkTodoMirrorWorker {
       return this.retryOrFail(row, attemptCount, TODO_MIRROR_ERROR_CODES.configUnavailable, true)
     }
 
-    const subject = buildTodoMirrorSubject({
+    const subject = buildTodoMirrorSubject(approval ?? {
       templateName: await this.readTemplateName(row.template_id),
       requestNo: row.request_no,
     })

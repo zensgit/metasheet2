@@ -18,6 +18,7 @@ import {
   AttendanceNotificationDeliveryWorker, DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME, DingTalkAttendanceDeliveryChannel,
   EMAIL_SMTP_CHANNEL_NAME, WECOM_WORK_NOTIFICATION_CHANNEL_NAME,
 } from '../../src/services/AttendanceNotificationDeliveryWorker'
+import { createDingTalkTodoMirrorSink, subscribeDingTalkTodoMirrorBus } from '../../src/services/dingtalk-todo-mirror-service'
 import { DingTalkTodoMirrorWorker } from '../../src/services/dingtalk-todo-mirror-worker'
 import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notification-dingtalk'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
@@ -456,6 +457,75 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     await query(`INSERT INTO dingtalk_todo_mirrors (org_id, instance_id, node_key, recipient_user_id, source_key, next_attempt_at)
       VALUES ($1, $2, 'approve', $3, 'seat', now() - interval '1 minute')`, [orgId, instanceId, user])
   }
+  it('re-reads the approval organization and template at enqueue and delivery, without trusting event or queued display fields', async () => {
+    const own = randomUUID(), foreign = randomUUID()
+    const sent: string[] = []
+    const token = vi.fn(async () => 'issued')
+    const todos = new DingTalkTodoMirrorWorker({
+      query, fetchAccessToken: token, resolveOperatorUnionId: async () => 'operator',
+      createTodoTask: async (_token, _operator, task) => { sent.push(task.subject); return { taskId: '1', raw: {} } },
+      completeTodoTask: async () => { sent.push('completed') },
+    })
+    await query(`INSERT INTO approval_templates (id, name, key, org_id, org_attribution) VALUES
+      ($1, 'Local template', 'local-todo', $2, 'org'), ($3, 'Foreign template', 'foreign-todo', $4, 'org')`, [own, orgB, foreign, orgA])
+    await query(`INSERT INTO approval_instances (id, org_id, status, template_id, request_no)
+      VALUES ('todo-owned', $1, 'pending', $2, 'LOCAL-REQUEST'), ('todo-bad-template', $1, 'pending', $3, NULL)`, [orgB, own, foreign])
+    await query(`INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, node_key, is_active)
+      VALUES ('todo-owned', 'user', $1, 'approve', true)`, [user])
+    try {
+      // A queue row for a different approval, a mismatched template on the instance, and a stale queue reference.
+      for (const [id, template, completing] of [
+        ['pending-a', null, false], ['pending-a', null, true], ['todo-bad-template', foreign, false], ['todo-owned', foreign, false],
+      ] as const) {
+        await queueTodo(orgB, id)
+        await query(`UPDATE dingtalk_todo_mirrors SET template_id = $1, request_no = 'OTHER-REQUEST'`, [template])
+        if (completing) await query(`UPDATE dingtalk_todo_mirrors SET status = 'completing', dingtalk_task_id = '1', integration_id = $1`, [b.id])
+        expect(await todos.runBatch(), id).toMatchObject({ claimed: 1, skipped: 1 })
+        expect(sent).toEqual([])
+        expect(token).not.toHaveBeenCalled()
+      }
+
+      const bus = new EventBus()
+      const failed = vi.fn()
+      const subscription = subscribeDingTalkTodoMirrorBus(bus, createDingTalkTodoMirrorSink(query, {
+        env: { DINGTALK_TODO_MIRROR_ENABLED: 'true' },
+      }), failed)
+      const enqueue = async (instanceId: string) => {
+        bus.publish('approval.task_created', {
+          version: 1, eventType: 'approval.task_created', eventId: 'seat-local', source: 'approval-product',
+          occurredAt: '2026-09-16T00:00:00.000Z', requester: { id: 'requester' },
+          approval: { instanceId, templateId: foreign, requestNo: 'OTHER-REQUEST', templateVersionId: null,
+            publishedDefinitionId: null, businessKey: null, workflowKey: null },
+          task: { nodeKey: 'approve', entryEpoch: null, assigneeUserId: user, sourceStep: 1 },
+        })
+        await subscription.drain()
+        expect(failed).not.toHaveBeenCalled()
+      }
+      await query('DELETE FROM dingtalk_todo_mirrors')
+      await enqueue('todo-bad-template')
+      expect((await query('SELECT 1 FROM dingtalk_todo_mirrors')).rows).toEqual([])
+      await enqueue('todo-owned')
+      expect((await query('SELECT request_no, template_id, org_id FROM dingtalk_todo_mirrors')).rows)
+        .toEqual([{ request_no: 'LOCAL-REQUEST', template_id: own, org_id: orgB }])
+      await query(`UPDATE dingtalk_todo_mirrors SET request_no = 'STALE-REQUEST', next_attempt_at = now() - interval '1 minute'`)
+      expect(await todos.runBatch()).toMatchObject({ claimed: 1, created: 1 })
+      expect(sent).toEqual([expect.stringContaining('Local template LOCAL-REQUEST')])
+      // Completion is routed by the approval, too. Keep a stale row from a different organization untouched.
+      await query(`INSERT INTO dingtalk_todo_mirrors (org_id, instance_id, node_key, recipient_user_id, source_key)
+        VALUES ($1, 'todo-owned', 'approve', $2, 'old-seat')`, [orgA, user])
+      bus.publish('approval.approved', { eventType: 'approval.approved', approval: { instanceId: 'todo-owned' } })
+      await subscription.drain()
+      subscription.detach()
+      expect(failed).not.toHaveBeenCalled()
+      expect((await query('SELECT org_id, status FROM dingtalk_todo_mirrors ORDER BY org_id')).rows)
+        .toEqual([{ org_id: orgA, status: 'pending' }, { org_id: orgB, status: 'completing' }])
+    } finally {
+      await query('DELETE FROM dingtalk_todo_mirrors')
+      await query(`DELETE FROM approval_instances WHERE id IN ('todo-owned', 'todo-bad-template')`)
+      await query(`DELETE FROM approval_templates WHERE id IN ($1, $2)`, [own, foreign])
+    }
+  })
+
   it('runs the scheduled reminder and digest only for active organization members and local sources', async () => {
     const { runTaskDailyDigestScan, runTaskReminderScan, startTaskScheduler, stopTaskScheduler } =
       await import('../../src/services/task-scheduler')
