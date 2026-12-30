@@ -768,6 +768,11 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     rows: ['GET /api/admin/audit-activity', 'GET /api/admin/audit-activity/export.csv', 'GET /api/audit-logs'],
   },
   {
+    file: 'helpers/outdoor-photo-org-cases.ts',
+    test: 'has to be of the organization of the punch; any other is answered like one that does not exist',
+    rows: ['host-service fileOrganization'],
+  },
+  {
     file: 'helpers/files-org-cases.ts',
     test: 'writes the session organization on upload (strict %s)',
     rows: ['POST /api/files/presign', 'POST /api/files/upload'],
