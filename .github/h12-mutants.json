@@ -479,7 +479,7 @@
     "new": "     IF false THEN\n",
     "lane": "db",
     "testFile": "tests/integration/audit-files-org.db.test.ts",
-    "filter": "isolation has left shadow",
+    "filter": "across down and up",
     "check": "隔离离开影子或已闩上时拒绝向下迁移",
     "line": 70
   },
@@ -490,7 +490,7 @@
     "new": "     IF false AND EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name = 'files'\n",
     "lane": "db",
     "testFile": "tests/integration/audit-files-org.db.test.ts",
-    "filter": "file ownership has been decided",
+    "filter": "across down and up",
     "check": "已有人决定文件归属时拒绝向下迁移",
     "line": 74
   },
@@ -501,7 +501,7 @@
     "new": "     IF false AND EXISTS (SELECT 1 FROM files f\n",
     "lane": "db",
     "testFile": "tests/integration/audit-files-org.db.test.ts",
-    "filter": "file ownership cannot be derived again",
+    "filter": "across down and up",
     "check": "文件归属不能再推出来时拒绝向下迁移",
     "line": 80
   },

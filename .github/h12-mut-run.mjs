@@ -15,19 +15,26 @@ function readReport(lane) {
   const file = join(root, pkgOf(lane), 'artifacts/h12.json')
   if (!existsSync(file)) return null
   const report = JSON.parse(readFileSync(file, 'utf8'))
+  // Vitest's JSON numPassedTests is numTotalTests - numFailedTests, so a name
+  // filter that matches nothing still reports every skipped test as passed.
+  let passed = 0
+  let failedCount = 0
   const failed = []
   for (const suite of report.testResults || []) {
     for (const test of suite.assertionResults || []) {
       if (test.status === 'failed') {
+        failedCount += 1
         const message = (test.failureMessages || []).join(' ').replace(/\s+/g, ' ').slice(0, 240)
         failed.push(`${test.fullName}: ${message}`)
+      } else if (test.status === 'passed') {
+        passed += 1
       }
     }
   }
   return {
-    passed: report.numPassedTests || 0,
-    failed: report.numFailedTests || 0,
-    total: report.numTotalTests || 0,
+    passed,
+    failed: failedCount,
+    total: passed + failedCount,
     names: failed.slice(0, 2),
   }
 }
