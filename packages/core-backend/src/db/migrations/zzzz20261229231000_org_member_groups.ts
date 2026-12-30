@@ -44,7 +44,7 @@ const UP = [
   // the connection in its marker.
   `CREATE FUNCTION public.mo_pmg_org_fill() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.org_id IS NULL AND NEW.description LIKE 'dingtalk-sync-group:%:_%' THEN
+  IF false THEN
     SELECT i.org_id INTO NEW.org_id FROM public.directory_integrations i
      WHERE i.id::text = split_part(NEW.description, ':', 2);
   END IF;
