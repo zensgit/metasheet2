@@ -10621,6 +10621,9 @@ export interface paths {
          *     authentication, read and write nothing, and do not reveal whether an
          *     installation exists. Existing installations are kept and apply again once
          *     the flag is exact 'true'.
+         *     Administrators may request onboardingDingTalk using the Prefer header.
+         *     On legacy installations without a stored selection, this field is omitted
+         *     and only assignments inherit an already enabled learning notification setting.
          */
         get: operations["getElearningAppInstallation"];
         /**
@@ -10629,6 +10632,10 @@ export interface paths {
          *     remain an upper bound. Disabling forces notification opt-in OFF and retains
          *     learning data. New business admission stops; admitted work and necessary
          *     storage cleanup may drain. No production storage is provisioned.
+         *     Omitting onboardingDingTalk preserves saved choices. Supplying it replaces
+         *     all six switches and requires expectedVersion from the most recent
+         *     administrator response (configurationVersion). Stale edits return 409. The Prefer header also requests those
+         *     choices when omitted from the command. Activation times are server-managed.
          */
         put: operations["configureElearningAppInstallation"];
         /**
@@ -10636,6 +10643,7 @@ export interface paths {
          * @description Requires elearning global administrator authority and active membership.
          *     Repeated installation preserves existing state. Does not grant permissions,
          *     enable deployment flags, provision storage, or send notifications.
+         *     The Prefer header includes stored onboardingDingTalk choices in the response.
          */
         post: operations["installElearningApp"];
         delete?: never;
@@ -11826,7 +11834,9 @@ export interface paths {
          * @description RBAC any of `elearning:read`, `elearning:write`, `elearning:admin`.
          *     Requires `ELEARNING_ENABLED` and `ELEARNING_CONTENT_ENABLED` to each
          *     equal the exact literal `true`. No JSON body. At most 100 course
-         *     versions. Actor and organization are server-derived. Assignment access
+         *     versions per page, assigned courses first. Omit offset to retain the
+         *     legacy first-page envelope. A Link header points to the next page
+         *     when one exists. Actor and organization are server-derived. Assignment access
          *     wins when both bases match; visibility access is optional self-study
          *     and returns assignment null. Every course is exactly one closed shape:
          *     legacy video plus exam, or ordered article/external-link items.
@@ -27395,11 +27405,28 @@ export interface components {
                 updatedAt: string;
             }[];
         };
+        /**
+         * @description Organization choices for new hire training. Assignment, reminder and
+         *     retake go to learners. Completion, overdue and exception go to the owner.
+         *     Delivery requires learning notifications, server dispatch, an organization
+         *     DingTalk app and a linked recipient. All six default to false on install.
+         */
+        ElearningOnboardingDingTalk: {
+            assignment: boolean;
+            reminder: boolean;
+            retake: boolean;
+            completion: boolean;
+            overdue: boolean;
+            exception: boolean;
+        };
         ElearningAppInstallation: {
             /** @enum {string} */
             status: "not-installed" | "inactive" | "active";
             notificationsEnabled: boolean;
             canManage: boolean;
+            /** @description Opaque edit version for this installation. */
+            configurationVersion?: string;
+            onboardingDingTalk?: components["schemas"]["ElearningOnboardingDingTalk"];
         };
         /**
          * @description Plugin GET /api/elearning/capabilities payload. V0.1 readiness is enabled
@@ -28324,6 +28351,8 @@ export interface components {
         ElearningLearnerExam: {
             itemId: components["schemas"]["ElearningUuid"];
             latestAttempt: components["schemas"]["ElearningLearnerExamAttempt"] | null;
+            /** @description Number of new attempts available to this learner, including unlocked retakes. Returned only when includeAttemptsRemaining is true. An attempt in progress can still be resumed when this count is zero. */
+            attemptsRemaining?: number;
         };
         ElearningLearnerAssessmentCourse: {
             courseId: components["schemas"]["ElearningUuid"];
@@ -28375,6 +28404,8 @@ export interface components {
         };
         ElearningLearnerCourse: components["schemas"]["ElearningLearnerAssessmentCourse"] | components["schemas"]["ElearningLearnerContentCourse"];
         ElearningLearnerCourseList: {
+            /** @description Only present when offset is supplied. If true, advance by 100. */
+            hasMore?: boolean;
             courses: components["schemas"]["ElearningLearnerCourse"][];
         };
         ElearningWatchState: {
@@ -32304,7 +32335,9 @@ export interface operations {
     getElearningAppInstallation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                Prefer?: "include=\"onboardingDingTalk\"";
+            };
             path?: never;
             cookie?: never;
         };
@@ -32347,7 +32380,9 @@ export interface operations {
     configureElearningAppInstallation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                Prefer?: "include=\"onboardingDingTalk\"";
+            };
             path?: never;
             cookie?: never;
         };
@@ -32356,6 +32391,8 @@ export interface operations {
                 "application/json": {
                     enabled: boolean;
                     notificationsEnabled: boolean;
+                    expectedVersion?: string;
+                    onboardingDingTalk?: components["schemas"]["ElearningOnboardingDingTalk"];
                 };
             };
         };
@@ -32392,7 +32429,7 @@ export interface operations {
             };
             /** @description Master flag is not exact 'true' (`feature_disabled`); nothing written. */
             404: components["responses"]["ElearningError"];
-            /** @description Application not installed. */
+            /** @description Application not installed or configuration changed since read. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -32411,7 +32448,9 @@ export interface operations {
     installElearningApp: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                Prefer?: "include=\"onboardingDingTalk\"";
+            };
             path?: never;
             cookie?: never;
         };
@@ -34498,6 +34537,10 @@ export interface operations {
             query?: {
                 /** @description Include final earnedScore on the current learner's latest attempt when grading is complete. */
                 includeGradedScore?: boolean;
+                /** @description Include attemptsRemaining on each assessment course's exam when available. */
+                includeAttemptsRemaining?: boolean;
+                /** @description Zero-based start within accessible course versions. Pass 0 to request hasMore on the first page. */
+                offset?: number;
             };
             header?: never;
             path?: never;

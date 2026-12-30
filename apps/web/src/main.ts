@@ -3,6 +3,7 @@
  */
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { installElearningAutomation } from './plugins/elearningAutomation'
 import { createRouter, createWebHistory } from 'vue-router'
 import { installTodoReturn } from './todo/todoReturn'
 import { installTaskListReturn } from './tasks/taskListReturn'
@@ -217,6 +218,7 @@ async function bootstrap(): Promise<void> {
   const app = createApp(App)
   app.use(ElementPlus)
   app.use(createPinia())
+  app.use(installElearningAutomation)
   app.use(router)
 
   await router.isReady()

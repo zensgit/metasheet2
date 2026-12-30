@@ -70,6 +70,14 @@ function tableOrg(inputs: SpecInputs, table: string): ScanTableOrg {
     const parent = m[2]
     const fk = cols.map(column => foreignKeyTo(inputs.columns, table, column, parent)).find(Boolean)
     const on = cols.map(column => [column, fk?.find(([local]) => local === column)?.[1] ?? null] as const)
+    if (table === 'meta_record_subscription_notifications') {
+      const learningVersionMessages = (entry.variants ?? [])
+        .filter(v => v.resolve === 'learning-version-in-record').map(v => v.when.message)
+      if (!learningVersionMessages.length || learningVersionMessages.some(message => !message)) {
+        throw new Error(`${table}: missing course-version notice discriminator`)
+      }
+      return { via: 'parent', parent, on, learningVersionMessages }
+    }
     return { via: 'parent', parent, on }
   }
   const own = SCAN_ORG_COLUMNS[table] ?? Object.entries(inputs.columns)

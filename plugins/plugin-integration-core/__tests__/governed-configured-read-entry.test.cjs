@@ -9,7 +9,8 @@
 //   C-02 BYTE-IDENTICAL HTTP: every failure path (and three success paths) answers the status, the body AND
 //        the exact store / system / adapter / read arguments captured from the handler BEFORE the refactor
 //        (fixtures/governed-configured-read-route-snapshots.json; collected by `collectConfiguredReadSnapshots`
-//        on main e0e4406bf, unchanged).
+//        on main e0e4406bf). One reviewed change since: the adapter arguments name the requester
+//        (`operatorId`). Every answer is unchanged.
 //   C-03 the principal context built from `req` is what the handler read: the HTTP route and the entry run over
 //        `governedPrincipalContextFromRequest(req)` (and over a plain six-field object) make the same calls.
 //   C-04 no options: the entry answers what the route answers; the handler passes the entry exactly two

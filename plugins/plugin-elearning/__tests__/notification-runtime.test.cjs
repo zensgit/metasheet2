@@ -100,6 +100,8 @@ async function main() {
     dispatch: {
       assignmentMemberId: MEMBER_ID,
       deliveryId: DELIVERY_ID,
+      workerId: 'runtime-worker',
+      claimAttempt: 1,
       idempotencyKey: `delivery:${DELIVERY_ID}`,
       kind: 'assignment_reminder',
       orgId: 'org-runtime',
@@ -119,11 +121,43 @@ async function main() {
     assert.equal(result.dispatch.assignmentMemberId, null)
     assert.throws(() => runtimeInputFromDelivery(claimedRow({ kind, assignment_member_id: null, payload: { score: 100 } })))
   }
+  for (const [role, kinds] of [
+    ['learner', ['onboarding_due', 'onboarding_overdue', 'onboarding_retake']],
+    ['owner', ['onboarding_complete', 'onboarding_late', 'onboarding_exception', 'onboarding_rule_error', 'onboarding_delivery_error']],
+  ]) {
+    for (const kind of kinds) {
+      const assignmentMemberId = role === 'learner' ? MEMBER_ID : null
+      const recipientUserId = `${role}-runtime`
+      const row = claimedRow({
+        kind, assignment_member_id: assignmentMemberId, recipient_role: role, recipient_user_id: recipientUserId, payload: {},
+        attempt_count: 3, claim_worker_id: 'reclaimed-worker',
+      })
+      const identity = { orgId: 'org-runtime', deliveryId: DELIVERY_ID, recipientUserId }
+      assert.deepEqual(runtimeInputFromDelivery(row), {
+        eligibility: identity,
+        dispatch: { ...identity, assignmentMemberId, kind, payload: {}, idempotencyKey: `delivery:${DELIVERY_ID}`,
+          workerId: 'reclaimed-worker', claimAttempt: 3 },
+      })
+      for (const change of [
+        { recipient_role: role === 'owner' ? 'learner' : 'owner' },
+        { assignment_member_id: assignmentMemberId === null ? MEMBER_ID : null },
+        { assignment_member_id: undefined },
+        { payload: { name: 'synthetic' } },
+        { payload: [] },
+      ]) {
+        assert.throws(() => runtimeInputFromDelivery({ ...row, ...change }), /NOTIFICATION_ROW_INVALID/)
+      }
+    }
+  }
   for (const invalid of [
     null,
     claimedRow({ id: 'not-a-uuid' }),
     claimedRow({ org_id: ' org-runtime' }),
     claimedRow({ kind: 'other' }),
+    claimedRow({ status: 'pending' }),
+    claimedRow({ claim_worker_id: '' }),
+    claimedRow({ attempt_count: 0 }),
+    claimedRow({ attempt_count: '1' }),
     claimedRow({ recipient_role: 'manager' }),
     claimedRow({ channel: 'email' }),
     claimedRow({ payload: null }),

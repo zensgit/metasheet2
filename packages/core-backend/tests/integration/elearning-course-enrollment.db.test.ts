@@ -11,6 +11,7 @@ import {
   down as notificationEventsDown,
   up as notificationEventsUp,
 } from '../../src/db/migrations/zzzz20260908170000_extend_elearning_notification_events'
+import { down as downOnboardingChannel, up as upOnboardingChannel } from '../../src/db/migrations/zzzz20261228190000_elearning_onboarding_dingtalk'
 import {
   ElearningCourseEnrollmentError,
   enrollElearningCourse,
@@ -376,6 +377,7 @@ describe('online course enrollment PostgreSQL authority', () => {
     // Prove the enrollment trigger itself still rejects truncation without its child FK.
     // The rejected transaction restores the child migration automatically.
     await expect(kysely.transaction().execute(async (tx) => {
+      await downOnboardingChannel(tx)
       await notificationEventsDown(tx)
       await sql.raw('TRUNCATE elearning_course_enrollments').execute(tx)
     })).rejects.toThrow('is immutable')
@@ -401,10 +403,12 @@ describe('online course enrollment PostgreSQL authority', () => {
     )
     await kysely.transaction().execute((tx) => enrollmentUp(tx))
     await kysely.transaction().execute(async (tx) => {
+      await downOnboardingChannel(tx)
       await notificationEventsDown(tx)
       await enrollmentDown(tx)
       await enrollmentUp(tx)
       await notificationEventsUp(tx)
+      await upOnboardingChannel(tx)
     })
     await kysely.transaction().execute((tx) => enrollmentUp(tx))
   })

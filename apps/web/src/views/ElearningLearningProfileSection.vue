@@ -1,7 +1,12 @@
 <template>
   <section class="learning-profile" aria-labelledby="learning-profile-title">
     <header>
-      <h2 id="learning-profile-title">{{ text('Learning archive', '学习档案') }}</h2>
+      <div class="archive-header">
+        <h2 id="learning-profile-title">{{ text('Learning archive', '学习档案') }}</h2>
+        <button type="button" data-testid="elearning-profile-refresh" :disabled="loading" @click="void load(null)">
+          {{ text('Refresh archive', '刷新档案') }}
+        </button>
+      </div>
       <dl data-testid="elearning-profile-summary">
         <div><dt>{{ text('Completed', '已完成') }}</dt><dd>{{ summary.completedCourses }}</dd></div>
         <div><dt>{{ text('Assessments', '考试课程') }}</dt><dd>{{ summary.assessmentCourses }}</dd></div>
@@ -73,9 +78,14 @@ function errorText(value: unknown): string {
 }
 
 async function load(cursor: string | null): Promise<void> {
-  if (loading.value) return
+  if (loading.value || !draftSession.isCurrent()) return
   loading.value = true
   error.value = ''
+  if (cursor === null) {
+    courses.value = []
+    nextCursor.value = null
+    summary.value = { completedCourses: 0, assessmentCourses: 0, contentCourses: 0 }
+  }
   try {
     const result = await getMyElearningLearningProfile(cursor, undefined, draftSession.fetch)
     if (!draftSession.isCurrent()) return
@@ -96,6 +106,16 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.archive-header { display: flex; align-items: center; justify-content: space-between; gap: var(--ms-space-2); flex-wrap: wrap; }
+.archive-header button {
+  padding: var(--ms-space-2) var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-bg-card);
+  color: var(--ms-color-primary);
+  cursor: pointer;
+}
+.archive-header button:disabled { opacity: .6; cursor: default; }
 .learning-profile { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid #c8ddcf; border-radius: 10px; background: #f7fcf8; }
 .learning-profile h2,
 .learning-profile p { margin: 0; }
