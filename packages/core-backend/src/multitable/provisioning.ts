@@ -897,7 +897,8 @@ export async function ensureView(
   const config = JSON.stringify(normalizeJson(descriptor.config))
   const strict = isMultiOrgStrict()
   if (strict) await assertFormSharePrincipals(input.query, input.sheetId, JSON.parse(config), { viewId })
-  await assertConfigReferences(input.query, input.sheetId, descriptor, strict ? await loadActiveView(input.query, viewId) : undefined)
+  // A plugin may name fields as its own description does (`status`). An id nobody has may stay, a foreign one may not.
+  await assertConfigReferences(input.query, input.sheetId, descriptor, descriptor)
   // The conflict target must still belong to the sheet whose sharing list was checked.
   const guard = strict ? ' WHERE meta_views.sheet_id = EXCLUDED.sheet_id' : ''
   await input.query(

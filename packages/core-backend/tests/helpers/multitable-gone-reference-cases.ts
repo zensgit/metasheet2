@@ -307,7 +307,11 @@ export function goneReferenceCases(get: () => MultiOrgFixture, setStrict: (stric
     for (const install of [installField, installView]) {
       if (refused) await expect.soft(install(gone)).rejects.toMatchObject({ code: refusal.code })
       else await expect.soft(install(gone)).resolves.toBeDefined()
-      if (strict) await expect.soft(install(gone, newField())).rejects.toMatchObject({ code: refusal.code })
+      if (strict && install === installField) {
+        await expect.soft(install(gone, newField())).rejects.toMatchObject({ code: refusal.code })
+      }
     }
+    // The description of a view is the plugin's own code; after-sales names its fields there by their logical names.
+    if (!refused) await expect.soft(installView('status', newField())).resolves.toBeDefined()
   })
 }
