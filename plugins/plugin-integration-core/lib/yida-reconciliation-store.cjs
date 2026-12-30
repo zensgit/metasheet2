@@ -119,6 +119,15 @@ function createYidaReconciliationStore(options = {}) {
     return pages.some(page => page.total_count !== run.total_count_first)
   }
 
+  // Completed rows are immutable. Report the same restart instruction as a live
+  // change without rewriting the recorded cursor, counts, pages or ledger.
+  function changedResult(run, total = run.total_count_last) {
+    return { ...run, status: 'failed', last_error_code: 'TOTAL_CHANGED', total_count_last: total }
+  }
+  async function checkCompleted(trx, run) {
+    return run.status === 'completed' && await totalChanged(trx, run) ? changedResult(run) : run
+  }
+
   /**
    * Locks (or creates) the run of (tenant, target, commandId) inside the caller's transaction. A replay of
    * the same commandId must name the same generation, project, key layout, mode and page size; a failed run resumes as
@@ -136,6 +145,7 @@ function createYidaReconciliationStore(options = {}) {
     let row = await trx.selectOneForUpdate(RUNS, { tenant_id: tenantId, target_ref: targetRef, command_id: commandId })
     if (row) {
       if (Object.entries(fixed).some(([key, value]) => row[key] !== value) || row.workspace_id !== null) fail('CONFLICT')
+      if (row.status === 'completed') return checkCompleted(trx, row)
       // TOTAL_CHANGED / BUDGET end a run for good: a new commandId reads the project again from page 1.
       if (row.status === 'failed' && TERMINAL_FAILURES.has(row.last_error_code)) return row
       if ((row.status === 'running' || row.status === 'failed') && await totalChanged(trx, row)) {
@@ -197,9 +207,11 @@ function createYidaReconciliationStore(options = {}) {
     try {
       const runId = input && input.runId
       if (typeof runId !== 'string' || !UUID.test(runId)) fail('INPUT')
-      const row = await transaction(trx => trx.selectOne(RUNS, { id: runId, tenant_id: tenantId, owner_id: ownerId }))
-      if (!row) fail('NOT_FOUND')
-      return projectRun(row)
+      return await transaction(async trx => {
+        const row = await trx.selectOne(RUNS, { id: runId, tenant_id: tenantId, owner_id: ownerId })
+        if (!row) fail('NOT_FOUND')
+        return projectRun(await checkCompleted(trx, row))
+      })
     } catch (error) { closed(error) }
   }
 
@@ -232,6 +244,9 @@ function createYidaReconciliationStore(options = {}) {
     try {
       return await transaction(async (trx) => {
         const run = await lockRunForWrite(trx, runId, targetRef, credentialGeneration)
+        if (run.status === 'completed' && pageNumber < run.next_page_number && totalCount !== run.total_count_first) {
+          return Object.freeze({ run: projectRun(changedResult(run, totalCount)), page: Object.freeze(emptyCounts()) })
+        }
         const retryable = run.status === 'failed' && !TERMINAL_FAILURES.has(run.last_error_code)
         if ((run.status !== 'running' && !retryable) || pageNumber > run.next_page_number) fail('STALE')
         const cursor = { id: runId, tenant_id: tenantId, status: run.status, next_page_number: run.next_page_number }
@@ -332,7 +347,7 @@ function createYidaReconciliationStore(options = {}) {
       opaque(targetRef); generation(credentialGeneration)
       return await transaction(async (trx) => {
         const run = await lockRunForWrite(trx, runId, targetRef, credentialGeneration)
-        if (run.status !== 'running' || run.next_page_number !== pageNumber) return projectRun(run)
+        if (run.status !== 'running' || run.next_page_number !== pageNumber) return projectRun(await checkCompleted(trx, run))
         const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: code },
           { id: runId, tenant_id: tenantId, status: 'running', next_page_number: pageNumber }))
         if (!updated) fail('UNAVAILABLE')

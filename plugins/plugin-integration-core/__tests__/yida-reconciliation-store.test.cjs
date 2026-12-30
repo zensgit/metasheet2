@@ -77,7 +77,7 @@ test('RC7: any failed insert rolls the whole page back and the cursor does not m
   assert.equal((await commit(1, [comparable('FINST-1', 'K1')])).run.counts.registered, 1)
 })
 
-test('RC7: matching duplicate pages, future pages and late responses to completed runs are STALE', async () => {
+test('RC7: matching duplicate pages and future pages are STALE, late changes flag the completed result', async () => {
   const { memory, store, run, commit } = await harness()
   await commit(1, [comparable('FINST-1', 'K1'), comparable('FINST-2', 'K2')])
   const before = memory.rows(LEDGER).length
@@ -86,8 +86,21 @@ test('RC7: matching duplicate pages, future pages and late responses to complete
   assert.equal(memory.rows(LEDGER).length, before)
   const completed = await commit(2, [comparable('FINST-3', 'K3'), comparable('FINST-4', 'K4')])
   assert.equal(completed.run.status, 'completed')
-  await assert.rejects(commit(2, [], 3), { code: 'YIDA_RECONCILE_STORE_STALE' })
+  await assert.rejects(commit(2, [], 4), { code: 'YIDA_RECONCILE_STORE_STALE' })
+  const late = await commit(2, [], 3)
+  assert.deepEqual(late.run, { ...completed.run, status: 'failed', lastErrorCode: 'TOTAL_CHANGED', totalCountLast: 3 })
+  assert.equal(late.page.scanned, 0)
   assert.deepEqual(await store.inspect({ runId: run.id }), completed.run)
+})
+
+test('RC7: a late timeout also checks the completed page history', async () => {
+  const { memory, store, run, commit } = await harness()
+  await commit(1, [comparable('FINST-1', 'K1'), comparable('FINST-2', 'K2')])
+  const completed = await commit(2, [comparable('FINST-3', 'K3'), comparable('FINST-4', 'K4')])
+  memory.rows('integration_yida_reconciliation_pages')[0].total_count = 5
+  const late = await store.failRun({ runId: run.id, pageNumber: 2, code: 'UNAVAILABLE', targetRef: TARGET, credentialGeneration: 1 })
+  assert.deepEqual(late, { ...completed.run, status: 'failed', lastErrorCode: 'TOTAL_CHANGED' })
+  assert.equal(memory.rows('integration_yida_reconciliation_runs')[0].status, 'completed')
 })
 
 test('a page, completion or failure can only be written with the current generation of its run', async () => {

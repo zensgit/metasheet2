@@ -17171,7 +17171,7 @@ function requireStockPreparationAudit() {
       return sendOk(res, {
         configured: true,
         projectNo,
-        expectedTargetId: isCurrentHandler || isTailHandler ? expectedTargetId : null,
+        expectedTargetId,
         steps: projectHandoffSteps(chain),
         stepCount: chain.steps.length,
         stepIndex,

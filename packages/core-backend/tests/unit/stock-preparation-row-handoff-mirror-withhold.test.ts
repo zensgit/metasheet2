@@ -153,6 +153,22 @@ describe('project workbook date reader', () => {
   ]
   const versions = rows.map<[string, number]>(row => [row.id, row.version])
 
+  it('exports the same written day in date cells and in demand dates derived from a full-width clock', async () => {
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
+    const raw = '2026-09-17T16：00Z'
+    const tree = [rows[0], { ...rows[1], manual_date: raw }, ...rows.slice(2)]
+    const dates = createStockPreparationExportDates(world('formula', false, tree).reads)({} as Request, target)
+    expect(dates.formatDateOnly(raw)).toBe('2026-09-17')
+    expect(dates.formatDateOnly('2026-09-17T１６:００Z')).toBe('2026-09-17')
+    expect(dates.formatDateOnly('2026-09-17 16：00:00+00')).toBe('2026-09-17')
+    expect(dates.formatDateOnly('2026-09-17T16:00Z')).toBe('2026-09-18')
+    expect(dates.formatDateOnly('2026-09-17T26：00Z')).toBeNull()
+    const result = await dates.readDemandDates(['child', 'parent'], versions)
+    expect(result.dates.map(d => [d.recordId, d.effectiveDemandDate])).toEqual([
+      ['child', '2026-09-15'], ['parent', '2026-09-17'],
+    ])
+  })
+
   it('uses the grid tree beyond the requested rows, including linked and virtual parents', async () => {
     vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
     const datesFor = createStockPreparationExportDates(world('formula', false, rows).reads)

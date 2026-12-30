@@ -2950,11 +2950,16 @@ describeDb('G1 field defect (R67): the failed pull outcome and project-sheet con
     const store = projectTargetStore.createStockPreparationProjectTargetStore({ db: pluginDb.createDb({ database }) })
     const projectNo = `G1R-${suffix}`
     await store.create({ tenantId, projectNo, sheetId: `sheet_g1r_${suffix}`, objectId: `plm_stock_preparation_sandbox_p_g1r${suffix}`, createdBy: 'g1r', maxPerTenant: 200 })
-    await expect(store.recordPullOutcome({ tenantId, projectNo, outcome: 'failed', code: 'SELECT_OPTION_NOT_FOUND' })).resolves.toBe(true)
+    const failedAt = new Date('2026-12-01T00:00:00.000Z')
+    await expect(store.recordPullOutcome({ tenantId, projectNo, outcome: 'failed', code: 'SELECT_OPTION_NOT_FOUND', at: failedAt })).resolves.toBe(true)
     await expect(store.get({ tenantId, projectNo })).resolves.toMatchObject({ lastPullOutcome: 'failed', lastPullCode: 'SELECT_OPTION_NOT_FOUND' })
     const raw = await pool.query('SELECT last_pull_outcome, last_pull_code FROM integration_stock_prep_project_target WHERE tenant_id = $1 AND project_no = $2', [tenantId, projectNo])
     expect(raw.rows).toEqual([{ last_pull_outcome: 'failed', last_pull_code: 'SELECT_OPTION_NOT_FOUND' }])
-    await expect(store.recordPullOutcome({ tenantId, projectNo, outcome: 'applied' })).resolves.toBe(true)
+    const applied = { tenantId, projectNo, outcome: 'applied', at: new Date(failedAt.getTime() + 2) }
+    await expect(store.recordPullOutcome(applied)).resolves.toBe(false)
+    await expect(store.recordPullOutcome({ ...applied, startedAt: failedAt })).resolves.toBe(false)
+    await expect(store.get({ tenantId, projectNo })).resolves.toMatchObject({ lastPullOutcome: 'failed', lastPullCode: 'SELECT_OPTION_NOT_FOUND' })
+    await expect(store.recordPullOutcome({ ...applied, startedAt: new Date(failedAt.getTime() + 1) })).resolves.toBe(true)
     await expect(store.get({ tenantId, projectNo })).resolves.toMatchObject({ lastPullOutcome: 'applied', lastPullCode: null })
   })
 

@@ -334,6 +334,37 @@ describe('YiDa sheet/view source (Y2)', () => {
       }
     })
 
+    it('checks every v3 copy of a date before choosing a different option', async () => {
+      const { input, dependencies, alias, row } = dated(iso)
+      const sheet = source({ columns: [...input.columns, columns[1]] })
+      const choice = { id: 'choice', control: 'select', required: false, options: [iso, day] }
+      const copy = { transform: 'copy', copyOf: 'due', type: 'string', required: false }
+      const v3 = { ...config(), version: 3, businessKey: ['line'], emptyKeyFields: [],
+        fieldMap: [
+          { ...copy, target: 'other' }, { ...copy, target: 'choice' },
+          { transform: 'direct', source: alias, target: 'due', type: 'string', required: false },
+          { transform: 'direct', source: 'lineId', target: 'line', type: 'string', required: true },
+        ],
+        fieldCatalog: [
+          { id: 'line', control: 'text', required: true }, { id: 'due', control: 'text', required: false },
+          { id: 'other', control: 'radio', required: false, options: [day] }, choice,
+        ] }
+      const read = () => readYidaSheetSourceRows(req, sheet, dependencies, v3)
+      for (const control of ['select', 'radio']) {
+        choice.control = control
+        expect(await code(read())).toBe('YIDA_SHEET_SOURCE_DATE_MAPPING')
+      }
+      const payload = async () => {
+        const { rowsText, binding } = await read()
+        return compileSend({ config: v3, rowsText, sourceBinding: binding, allocation }).plan.rows[0].payload
+      }
+      choice.options = [day]
+      expect(await payload()).toMatchObject({ due: day, choice: day, other: day })
+      choice.options = [iso, day]
+      Object.assign(row.data, { fld_desc: day })
+      expect(await payload()).toMatchObject({ due: day, choice: day, other: day })
+    })
+
     it('refuses to change a v2 or v3 business key when reading a sheet draft', async () => {
       const { input, dependencies, alias } = dated(iso)
       const sheet = source({ columns: [...input.columns, columns[1]] })

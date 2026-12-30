@@ -589,7 +589,8 @@ test('a pending resend stays with its original registration when the same projec
     assert.ok(current.expectedTargetId)
     assert.notEqual(current.expectedTargetId, 'replacement')
     assert.notEqual(current.expectedTargetId, owed.expectedTargetId)
-    assert.equal((await status(PULLER)).expectedTargetId, null)
+    assert.equal((await status(PULLER)).expectedTargetId, current.expectedTargetId)
+    assert.equal((await status(WORKBENCH_ADMIN)).expectedTargetId, null)
     const get = h.projectTargetStore.get
     h.projectTargetStore.get = input => {
       assert.ok(locked)

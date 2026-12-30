@@ -264,8 +264,8 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
       expect((await runtime.initialize(actor, input(commandId), current)).status).toBe('initialized')
       expect(commits).toEqual(['COMMIT'])
       expect(await versions()).toEqual([])
-      expect((await admin.query(`SELECT result_version FROM integration_yida_config_actions
-        WHERE action='discard_setup_draft'`)).rows).toEqual([{ result_version: newer.version }])
+      expect((await admin.query(`SELECT action, result_version FROM integration_yida_config_actions
+        WHERE action IN ('initialize', 'discard_setup_draft')`)).rows).toEqual([{ action: 'initialize', result_version: 1 }])
     } finally {
       deliver.resolve()
       await reply

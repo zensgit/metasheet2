@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import type { Request } from 'express'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
-import { formatDateOnlyValue, isValidDateOnlyInput, normalizeDateTimeText } from '../multitable/date-time-wall-clock'
+import { formatDateOnlyValue as sheetDay, isValidDateOnlyInput } from '../multitable/date-time-wall-clock'
 
 /**
  * YiDa standardization slice Y2: prepare a draft from a multitable sheet or view instead of pasted rowsText.
@@ -155,33 +155,39 @@ function mappingList(value: unknown, key: string): unknown[] {
   return Array.from({ length: items.length }, (_, i) => mappingProperty(items, String(i)))
 }
 
-// Match the grid's formatDateOnlyValue on validated cells. It detects a time before
-// normalizing punctuation, so a full-width clock can keep the day as written.
-function sheetDay(value: unknown, zone: string) {
-  const day = formatDateOnlyValue(value, zone)
-  if (typeof value !== 'string' || (day && /[T\s]\d{1,2}:\d{2}/u.test(value))) return day
-  const parts = normalizeDateTimeText(value).split(/[T ]/u, 2)
-  return parts.length === 2 ? formatDateOnlyValue(parts[0], zone) : day
-}
-
 // A key must still equal the value sent to the form. An old ISO option can also coexist with
 // a day option that sends something else. Never let that second rule silently take over.
 function dateMapping(config: unknown, alias: string, zone: string) {
-  const mapping = mappingList(config, 'fieldMap').find(entry => mappingProperty(entry, 'source') === alias)
+  const mappings = mappingList(config, 'fieldMap')
+  const mapping = mappings.find(entry => mappingProperty(entry, 'source') === alias)
   const target = mappingProperty(mapping, 'target')
+  const v3 = mappingProperty(config, 'version') === 3
   const key = mappingProperty(config, 'instanceIdField') === alias
-    || mappingList(config, 'businessKey').includes(mappingProperty(config, 'version') === 3 ? target : alias)
-  const field = mappingList(config, 'fieldCatalog').find(entry => mappingProperty(entry, 'id') === target)
-  const rule = mappingProperty(field, 'selection')
-  const inputs = rule === undefined ? mappingList(field, 'options')
-    : mappingList(rule, 'entries').map(entry => mappingProperty(entry, 'from'))
-  const legacyDays = new Set<string>()
-  for (const input of inputs) {
-    if (typeof input !== 'string' || input.length > 128 || !isValidDateOnlyInput(input, zone)) continue
-    const day = sheetDay(input, zone)
-    if (day && day !== input) legacyDays.add(day)
+    || mappingList(config, 'businessKey').includes(v3 ? target : alias)
+  // A v3 copy reads the primary's source cell, even when the primary is plain text.
+  const targets = new Set([target])
+  if (v3 && typeof target === 'string') {
+    for (const entry of mappings) {
+      if (mappingProperty(entry, 'transform') === 'copy' && mappingProperty(entry, 'copyOf') === target) {
+        targets.add(mappingProperty(entry, 'target'))
+      }
+    }
   }
-  return { zone, key, legacyDays, fixed: mappingProperty(rule, 'mode') === 'fixed' }
+  const legacyDays = new Set<string>()
+  let fixed = false
+  for (const field of mappingList(config, 'fieldCatalog')) {
+    if (!targets.has(mappingProperty(field, 'id'))) continue
+    const rule = mappingProperty(field, 'selection')
+    if (mappingProperty(rule, 'mode') === 'fixed' && targets.size === 1) fixed = true
+    const inputs = rule === undefined ? mappingList(field, 'options')
+      : mappingList(rule, 'entries').map(entry => mappingProperty(entry, 'from'))
+    for (const input of inputs) {
+      if (typeof input !== 'string' || input.length > 128 || !isValidDateOnlyInput(input, zone)) continue
+      const day = sheetDay(input, zone)
+      if (day && day !== input) legacyDays.add(day)
+    }
+  }
+  return { zone, key, legacyDays, fixed }
 }
 
 /**

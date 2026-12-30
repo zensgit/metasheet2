@@ -220,6 +220,49 @@ test('RC9: a resumed run already showing different totals stops before the next 
 })
 
 for (const mode of ['count', 'register']) {
+  test(`RC9: ${mode} replay and inspection reject a completed 6, 5, 6 history without rewriting it`, async () => {
+    const pages = [[1, 2], [4, 5], [5, 6]].map(ids => ids.map(n => remote(n)))
+    const h = await harness({ pages })
+    const input = h.input({ mode })
+    const previous = await h.port.step(input)
+    assert.equal(previous.status, 'completed')
+    const recorded = h.memory.rows('integration_yida_reconciliation_pages')
+    recorded[1].total_count = 5
+    const before = structuredClone(h.memory.tables)
+    const resumed = await harness({ memory: h.memory, pages })
+    for (const result of [await resumed.port.inspect({ runId: previous.runId }), await resumed.port.step(input)]) {
+      assert.deepEqual([result.status, result.lastErrorCode, result.tokenIssued], ['failed', 'TOTAL_CHANGED', false])
+      assert.deepEqual(result.counts, previous.counts)
+    }
+    assert.deepEqual(h.memory.tables, before)
+    assert.equal(resumed.calls.length, 0)
+    const fresh = await resumed.port.step({ ...input, commandId: crypto.randomUUID() })
+    assert.equal(fresh.status, 'completed')
+    assert.notEqual(fresh.runId, previous.runId)
+  })
+
+  test(`RC9: ${mode} a delayed final page with a different total cannot confirm another window's completion`, async () => {
+    const requests = []
+    let completed, before
+    const h = await harness({ searchResponse: async ({ pageNumber }) => {
+      requests.push(pageNumber)
+      if (requests.length === 2) {
+        completed = await h.port.step(input)
+        before = structuredClone(h.memory.tables)
+        return Response.json({ pageNumber, totalCount: 3, data: [remote(4)] })
+      }
+      return Response.json({ pageNumber, totalCount: 4, data: [remote(2 * pageNumber - 1), remote(2 * pageNumber)] })
+    } })
+    const input = h.input({ mode, pagesPerStep: 1 })
+    await h.port.step(input)
+    const late = await h.port.step(input)
+    assert.deepEqual(requests, [1, 2, 2])
+    assert.equal(completed.status, 'completed')
+    assert.deepEqual([late.status, late.lastErrorCode, late.totalCountFirst, late.totalCountLast], ['failed', 'TOTAL_CHANGED', 4, 3])
+    assert.deepEqual(late.counts, completed.counts)
+    assert.deepEqual(h.memory.tables, before)
+  })
+
   test(`RC9: ${mode} stops before a search when a previous build recorded totals 8, 7, 8`, async () => {
     const pages = [[1, 2], [4, 5], [6, 7], [8, 9]].map(ids => ids.map(n => remote(n)))
     const h = await harness({ pages })
