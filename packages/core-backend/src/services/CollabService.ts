@@ -331,6 +331,11 @@ export class CollabService {
     const contentOrg = !isMultiOrgStrict() ? undefined
       : except ? this.connections?.boundOrganizationOf(except) : organizationId
     if (except && isMultiOrgStrict() && !contentOrg) return
+    // What is said about a comment names the organization of its sheet. Where that is left out nobody is told.
+    if (!except && isMultiOrgStrict() && !contentOrg && event.startsWith('comment:')) {
+      this.logger.warn('A comment event without its organization was not sent')
+      return
+    }
     const previous = this.roomDeliveryQueues.get(room) ?? Promise.resolve()
     const next = previous
       .then(() => this.deliverToRoom(room, event, payload, except, contentOrg))

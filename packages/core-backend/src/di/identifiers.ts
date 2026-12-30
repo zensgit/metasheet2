@@ -69,6 +69,7 @@ export interface ICollabService {
     connections: import('../realtime-authz/protected-connections').ProtectedConnections,
   ): void;
   broadcast(event: string, data: unknown): void;
+  /** In strict mode an event about a comment (`comment:…`) goes to nobody unless it names its organization, in any room. */
   broadcastTo<Room extends string>(room: Room, event: string, data: unknown, ...organization: MessageOrganization<Room>): void;
   sendTo(userId: string, event: string, data: unknown, organizationId: string): void;
   join(room: string, options?: { userId?: string; socketId?: string }): Promise<void>;

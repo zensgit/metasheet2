@@ -352,9 +352,13 @@ suite('realtime acting organization', () => {
       expect(comments).toEqual(Array(2).fill({ scope: spreadsheetId, reason: 'forbidden' }))
       await until(async () => received[1].length > 0 && (await collab.getRoomMembers(recordRoom)).includes(owner) && (await collab.getRoomMembers(sheetRoom)).includes(owner))
       bus.emit('spreadsheet.cell.updated', { spreadsheetId })
-      collab.broadcastTo(recordRoom, 'comment:record', {})
-      collab.broadcastTo(sheetRoom, 'comment:sheet', {})
+      for (const [room, event] of [[recordRoom, 'comment:record'], [sheetRoom, 'comment:sheet']] as const) {
+        // An event that does not say whose it is reaches nobody, not even those it is meant for.
+        collab.broadcastTo(room, event, 'whose')
+        collab.broadcastTo(room, event, 'named', actors[owner])
+      }
       await until(() => received.every(list => list.length > 0))
+      expect(received.slice(2)).toEqual([['named'], ['named']])
       expect(refused).toEqual([[], [], [], []])
       own.emit('leave-sheet', spreadsheetId)
       own.emit('leave-comment-sheet', { spreadsheetId })
@@ -396,15 +400,32 @@ suite('realtime acting organization', () => {
       const gone = await inbox(before)
 
       // Holds what is sent to a room, as an earlier delivery that has not ended would.
+      const setSingleHome = (rule: string) => db.query("UPDATE org_isolation_rules SET mode = $1, changed_by = 'test' WHERE rule = 'single_home'", [rule])
+      /** The way the enforced rule leaves open: rights taken, membership ended, home moved, member there, rights given anew. */
+      const move = async (to: string) => {
+        const { rows: [{ permissions }] } = await db.query("SELECT permissions FROM users WHERE id = 'memberB'")
+        await db.query("UPDATE users SET permissions = '[]' WHERE id = 'memberB'")
+        await db.query("UPDATE user_orgs SET is_active = false WHERE user_id = 'memberB' AND org_id <> $1", [to])
+        await db.query("UPDATE user_home_org SET org_id = $1, set_by = 'test' WHERE user_id = 'memberB'", [to])
+        await db.query(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('memberB', $1, true)
+          ON CONFLICT (user_id, org_id) DO UPDATE SET is_active = true`, [to])
+        await db.query("UPDATE users SET permissions = $1::jsonb WHERE id = 'memberB'", [JSON.stringify(permissions)])
+      }
       const queues = (collab as unknown as { roomDeliveryQueues: Map<string, Promise<void>> }).roomDeliveryQueues
       let release = () => {}
       const held = new Promise<void>(done => { release = done })
       for (const user of ['memberB', 'peerB']) for (const room of [user, buildCommentInboxRoom({ userId: user })]) queues.set(room, held)
       const token = tokens.get('memberB')!
       try {
+        await setSingleHome('enforcing')
         await comments.createComment({ spreadsheetId: 'sb', rowId: 'rb', authorId: 'adminA', content: 'waits', mentions: ['memberB', 'peerB'] })
         before.close()
-        await db.query("UPDATE user_orgs SET org_id = 'default' WHERE user_id = 'memberB'")
+        // A membership alone does not move anybody.
+        await expect(db.query("UPDATE user_orgs SET org_id = 'default' WHERE user_id = 'memberB'")).rejects.toMatchObject({ constraint: 'uo_home_elsewhere' })
+        await move('default')
+        expect((await db.query(`SELECT h.org_id AS home, array_agg(m.org_id) AS member FROM user_home_org h
+          JOIN user_orgs m ON m.user_id = h.user_id AND m.is_active WHERE h.user_id = 'memberB' GROUP BY 1`)).rows)
+          .toEqual([{ home: 'default', member: ['default'] }])
         const { rows: [user] } = await db.query("SELECT id, name, role, email, permissions, created_at, updated_at FROM users WHERE id = 'memberB'")
         tokens.set('memberB', authService.createToken({ ...user, tenantId: 'default' }))
         const received = await inbox(await connect('memberB'))
@@ -419,7 +440,9 @@ suite('realtime acting organization', () => {
       } finally {
         release()
         tokens.set('memberB', token)
-        await db.query("UPDATE user_orgs SET org_id = 'other' WHERE user_id = 'memberB'")
+        await move('other')
+        await setSingleHome('shadow')
+        await db.query("DELETE FROM user_orgs WHERE user_id = 'memberB' AND org_id = 'default'")
       }
     })
 
