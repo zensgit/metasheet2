@@ -4942,10 +4942,17 @@ export class MultitableApiClient implements CommentsApiClient {
   }
 
   // --- API Tokens ---
+  /** Every token of the person: a server with several organizations answers a page at a time and says that more follow. */
   async listApiTokens(): Promise<ApiToken[]> {
-    const res = await this.fetch('/api/multitable/tokens')
-    const data = await this.parseJson<{ tokens: ApiToken[] }>(res)
-    return data.tokens ?? []
+    // By id: a token made between two pages moves the last one of a page to the next.
+    const tokens = new Map<string, ApiToken>()
+    for (let page = 1; ; page += 1) {
+      const res = await this.fetch(page === 1 ? '/api/multitable/tokens' : `/api/multitable/tokens?page=${page}`)
+      const data = await this.parseJson<{ tokens: ApiToken[]; hasMore?: boolean }>(res)
+      const before = tokens.size
+      for (const token of data.tokens ?? []) tokens.set(token.id, token)
+      if (data.hasMore !== true || tokens.size === before) return [...tokens.values()]
+    }
   }
 
   async createApiToken(input: { name: string; scopes: string[]; expiresAt?: string }): Promise<ApiTokenCreateResult> {

@@ -131,26 +131,21 @@ export async function listPlatformAppInstances(
     ? input.appIds.map((value) => requiredString(value, 'appIds[]'))
     : []
 
-  const result = appIds.length > 0
-    ? await query(
-      `SELECT id, tenant_id, workspace_id, app_id, plugin_id, instance_key, project_id,
+  const params: unknown[] = [workspaceId]
+  const ofApps = appIds.length > 0 ? `
+         AND app_id = ANY($${params.push(appIds)}::text[])` : ''
+  // Whose they are, and of those the one that the page of an app shows: also when no app is named.
+  const ofTenant = input.tenantId ? `
+         AND tenant_id = $${params.push(input.tenantId)}
+         AND instance_key = 'primary'` : ''
+  const result = await query(
+    `SELECT id, tenant_id, workspace_id, app_id, plugin_id, instance_key, project_id,
               display_name, status, config_json, metadata_json, created_at, updated_at
        FROM platform_app_instances
-       WHERE workspace_id = $1
-         AND app_id = ANY($2::text[])${input.tenantId ? `
-         AND tenant_id = $3
-         AND instance_key = 'primary'` : ''}
+       WHERE workspace_id = $1${ofApps}${ofTenant}
        ORDER BY app_id ASC, instance_key ASC`,
-      input.tenantId ? [workspaceId, appIds, input.tenantId] : [workspaceId, appIds],
-    )
-    : await query(
-      `SELECT id, tenant_id, workspace_id, app_id, plugin_id, instance_key, project_id,
-              display_name, status, config_json, metadata_json, created_at, updated_at
-       FROM platform_app_instances
-       WHERE workspace_id = $1
-       ORDER BY app_id ASC, instance_key ASC`,
-      [workspaceId],
-    )
+    params,
+  )
 
   return (Array.isArray(result.rows) ? result.rows : []).map((row) => mapRow(row as Record<string, unknown>))
 }
