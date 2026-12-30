@@ -181,7 +181,8 @@ const timeAttrs = computed(() => ({
 
 function publish(): void {
   const completingPair = heldPair !== null
-  if (completingPair && datePart.value && timePart.value && (held.date || held.time)) return
+  // The clock accepts an empty value, but the pair still requires a time until the date is cleared.
+  if (completingPair && datePart.value && (!timePart.value || held.date || held.time)) return
   heldPair = null
   const next = datePart.value && timePart.value ? compose(datePart.value, timePart.value) : ''
   const wasSlotInvalid = slotInvalid.value
