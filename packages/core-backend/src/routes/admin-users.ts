@@ -3701,6 +3701,7 @@ export function adminUsersRouter(): Router {
     }
 
     try {
+      if (orgId && !await fetchUserProfile(userId, orgId)) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       const updated = await transaction(async (client) => {
         const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
         await assertGrantTargets(client.query, orgId, [userId])
@@ -3765,12 +3766,12 @@ export function adminUsersRouter(): Router {
       }
       if (refuseExplicitExactDepartment(res, action, includeChildrenIntent)) return
 
-      await assertGrantTargets(query, orgId, [userId])
       const [profile, roleIds] = await Promise.all([
-        fetchUserProfile(userId),
+        fetchUserProfile(userId, orgId),
         fetchUserRoleIds(userId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      await assertGrantTargets(query, orgId, [userId])
 
       const previewNamespaces = deriveDelegableNamespaces(roleIds)
       if (action === 'assign' && !previewNamespaces.includes(namespace)) {
@@ -4277,7 +4278,6 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 403, 'ROLE_DELEGATION_FORBIDDEN', 'Namespace is outside your delegated admin scope')
       }
 
-      await assertGrantTargets(query, orgId, [userId])
       const [profile, scopeAssignments, groupAssignments] = await Promise.all([
         fetchUserProfile(userId, orgId),
         delegation.isPlatformAdmin
@@ -4288,6 +4288,7 @@ export function adminUsersRouter(): Router {
           : fetchDelegatedGroupAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      await assertGrantTargets(query, orgId, [userId])
       if (!delegation.isPlatformAdmin && !hasDelegatedAudienceAssignments(scopeAssignments, groupAssignments)) {
         return jsonError(res, 403, 'ROLE_DELEGATION_SCOPE_REQUIRED', 'No delegated department or member-group scope is configured for your plugin admin role')
       }
@@ -4370,7 +4371,6 @@ export function adminUsersRouter(): Router {
         }
       }
 
-      await assertGrantTargets(query, orgId, [userId])
       const roleParams: unknown[] = [roleId]
       const roleOfOrg = orgRoleCondition({ authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin }, 'id', roleParams)
       const [profile, roleRow] = await Promise.all([
@@ -4378,6 +4378,7 @@ export function adminUsersRouter(): Router {
         query<{ id: string }>(`SELECT id FROM roles WHERE id = $1${roleOfOrg}`, roleParams),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      await assertGrantTargets(query, orgId, [userId])
       if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
       if (!delegation.isPlatformAdmin && !roleIdMatchesNamespaces(roleId, delegation.delegableNamespaces)) {
         return jsonError(res, 403, 'ROLE_DELEGATION_FORBIDDEN', 'Role is outside your delegated namespaces')

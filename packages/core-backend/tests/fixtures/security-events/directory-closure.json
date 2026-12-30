@@ -6586,7 +6586,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "fa953a1bc3416ede544ead4276c96faf610e6df3b328a2e6339e9c0289c6749f",
+      "sha256": "4893367949d455d782460cfdb74975d18a96a4a4920b277ccf7c494111b8cf07",
       "coverage": "pending_other_source"
     },
     {

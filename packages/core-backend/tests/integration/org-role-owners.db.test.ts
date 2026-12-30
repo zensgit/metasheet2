@@ -132,9 +132,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   beforeAll(async () => {
     vi.stubEnv('STOCK_PREP_MEMBERS_PAGE_ENABLED', 'true')
     vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
-    fx = await createMultiOrgFixture(url!)
-    // PostgreSQL 14 lets everybody create objects in this schema; the fence of the authorization operations does not.
-    await q('REVOKE CREATE ON SCHEMA public FROM PUBLIC')
+    fx = await createMultiOrgFixture(url!, { authorizationOperations: true })
     await q(`INSERT INTO directory_departments (id, integration_id, provider, external_department_id, name)
       VALUES ($1, $2, 'dingtalk', $3, 'Delegated')`, [department, fx.objects.a.ids.integration, `role-${suffix}`])
     await q(`INSERT INTO delegated_role_admin_scopes (admin_user_id, namespace, directory_department_id)
