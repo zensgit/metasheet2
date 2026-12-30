@@ -354,13 +354,13 @@ async function resolveObjectSheetId(provisioning, projectId, objectId) {
 }
 
 function isTemporarySheetLookupError(error) {
-  const code = error?.code || error?.cause?.code
-  if (code) {
-    return /^08[A-Z0-9]{3}$/.test(code) || [
-      '53300', '57014', '57P01', '57P02', '57P03',
+  const codes = [error?.code, error?.cause?.code].filter(Boolean)
+  if (codes.length) {
+    return codes.some(code => /^08[A-Z0-9]{3}$/.test(code) || [
+      '40001', '53200', '53300', '55P03', '57014', '57P01', '57P02', '57P03', '57P05',
       'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
       'ETIMEDOUT', 'ETIMEOUT', 'TIMEOUT', 'DB_TIMEOUT', 'DB_UNAVAILABLE', 'DATABASE_UNAVAILABLE',
-    ].includes(code)
+    ].includes(code))
   }
   const status = error?.status ?? error?.statusCode
   if (status) return [408, 429, 502, 503, 504].includes(status)
@@ -492,6 +492,8 @@ function pendingUpdateOf(update, key) {
   return {
     key,
     fields: objectOrEmpty(update.fields),
+    // Set while the row is not known to exist: the re-send may still create it, as the first send would have.
+    ...(update.mayCreate === true ? { mayCreate: true } : {}),
     ...(update.status !== undefined ? { status: update.status } : {}),
     ...(update.source !== undefined ? { source: update.source } : {}),
   }
@@ -529,7 +531,7 @@ function decodePendingUpdate(update) {
       }
     }
   }
-  return { key, fields, exact }
+  return { key, fields, exact, mayCreate: update.mayCreate === true }
 }
 
 // The feedback result's reason for a governance refusal (409 governed / 501 not wired) or a governance read that
@@ -619,8 +621,8 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       // retryable (a retry reads the same row) and are reported, not registered.
       const pendingUpdates = []
       const unreadableKeys = []
-      // T-77 re-send mode (input.resend, set by writePending only): an update is sent ONLY to a row that exists — a row
-      // gone since the registration is reported in `goneKeys`, never re-created — and a row that already carries a
+      // T-77 re-send mode (input.resend, set by writePending only): a row known to exist when its
+      // update was registered and gone since is reported in `goneKeys`, never re-created (`mayCreate` marks the others) — and a row that already carries a
       // newer feedback (input.resend.syncedAtField) is left alone and reported in `supersededKeys`.
       const resend = isPlainObject(input.resend) ? input.resend : null
       const goneKeys = []
@@ -650,10 +652,12 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       for (const update of updates) {
         const key = normalizeString(update.key)
         if (!key) continue
+        let knownRow = false
         try {
           const physicalChanges = toPhysicalData(update.fields || {}, fieldIdMap)
           const existing = await findRecordByKey(recordsApi, lookup, key)
-          if (resend && !(existing && existing.id)) {
+          knownRow = Boolean(existing && existing.id)
+          if (resend && !knownRow && update.mayCreate !== true) {
             goneKeys.push(key)
             continue
           }
@@ -702,7 +706,10 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
             if (machineKeys) {
               const shielded = omitMachineColumns(physicalChanges, machineKeys)
               const remaining = Object.keys(shielded.data).filter((field) => field !== physicalKeyField)
-              if (shielded.stripped > 0 && remaining.length === 0) continue
+              if (shielded.stripped > 0 && remaining.length === 0) {
+                if (resend) goneKeys.push(key) // Nothing left to write: the registration is closed.
+                continue
+              }
               createChanges = shielded.data
             }
             await recordsApi.createRecord({
@@ -720,7 +727,9 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
           if (!resend) {
             // Earlier rows already have their own outcomes. Access loss leaves the rest pending.
             if (report && (error?.code === 'FORBIDDEN' || [401, 403].includes(error?.status ?? error?.statusCode))) {
-              for (const pending of normalizePendingUpdates(updates.slice(updates.indexOf(update)))) noteRow('pendingUpdates', pending)
+              const unwritten = updates.slice(updates.indexOf(update))
+                .map(item => ({ ...item, mayCreate: item !== update || !knownRow }))
+              for (const pending of normalizePendingUpdates(unwritten)) noteRow('pendingUpdates', pending)
             }
             throw error
           }
@@ -942,7 +951,8 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
    *     never a partial set that mixes a new status with an old message. A column the dead-letter sanitizer rewrote is
    *     written as the sanitized text when it is the message column, and as null otherwise; never more than the field
    *     map's columns (a registration cannot widen what feedback writes);
-   *   - to a row that still exists (never re-created: `goneKeys`), and not over a row that already carries a newer
+   *   - to a row that still exists (never re-created: `goneKeys`; a row not known to exist when it was registered,
+   *     `mayCreate`, is created by the rules of a first send), and not over a row that already carries a newer
    *     feedback (`supersededKeys`); a row that fails for another reason does not stop the others (`failedKeys`).
    * Never throws (failOnError does not apply: a re-send that fails leaves the registration open for the next run).
    * Answers { ok, skipped, reason?, code?, written, writtenKeys, goneKeys, supersededKeys, failedKeys, skippedKeys,
@@ -1003,7 +1013,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         else if (rewritten) fields[column] = column === messageColumn ? value : null
         else fields[column] = value === undefined ? null : value
       }
-      updates.push({ key: update.key, fields })
+      updates.push({ key: update.key, fields, ...(update.mayCreate ? { mayCreate: true } : {}) })
     }
     const fieldMapChanged = skippedKeys.length > 0 ? { reason: 'ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED' } : {}
     if (updates.length === 0) {

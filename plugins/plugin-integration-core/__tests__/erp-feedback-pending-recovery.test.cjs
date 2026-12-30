@@ -581,6 +581,33 @@ test('a record access refusal registers the failed and remaining feedback rows',
   }
 })
 
+test('feedback for a row not known to exist is created on the re-send, a known row deleted since is not', async () => {
+  for (const [refusedMethod, missingKey] of [
+    ['queryRecords', 'M-1'], ['queryRecords', 'M-2'], ['createRecord', 'M-1'], ['patchRecord', null],
+  ]) {
+    const dep = createDeployment({ keys: ['M-1', 'M-2'] })
+    const { records } = dep.sheet.context.api.multitable
+    const rowIndex = key => dep.sheet.store.findIndex(row => row.data[phys('FNumber')] === key)
+    if (missingKey) dep.sheet.store.splice(rowIndex(missingKey), 1)
+    const original = records[refusedMethod]
+    records[refusedMethod] = async input => {
+      if (dep.upserts.length) throw Object.assign(new Error('refused'), { status: 403 })
+      return original(input)
+    }
+    await dep.run(dep.boot())
+    assert.deepEqual(dep.pending('open').map(row => row.idempotency_key), ['M-1', 'M-2'])
+    records[refusedMethod] = original
+    if (!missingKey) dep.sheet.store.splice(rowIndex('M-1'), 1)
+    const next = await dep.run(dep.boot())
+    assert.deepEqual(next.run.details.erpFeedbackPending, missingKey ? { resent: 2 } : { resent: 1, gone: 1 })
+    assert.equal(rowIndex('M-1') >= 0, Boolean(missingKey))
+    assert.ok(rowIndex('M-2') >= 0)
+    if (missingKey) assert.ok(fieldOf(dep, missingKey, 'lastSyncedAt'))
+    assert.equal(dep.pending('open').length, 0)
+    assert.deepEqual(dep.upserts, ['M-1', 'M-2'])
+  }
+})
+
 test('a changed row with the same key reaches ERP after a failed feedback check', async () => {
   const dep = createDeployment({ keys: ['M-1', 'M-2'] })
   const { authorize } = dep.sheet.port

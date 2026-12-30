@@ -980,7 +980,7 @@ function createPipelineRunner(deps = {}) {
       if (update.fieldsHex !== undefined && !isPlainObject(update.fieldsHex)) return null
       return {
         target,
-        update: { key, fields: update.fields, ...(update.fieldsHex ? { fieldsHex: update.fieldsHex } : {}) },
+        update: { key, fields: update.fields, ...(update.fieldsHex ? { fieldsHex: update.fieldsHex } : {}), ...(update.mayCreate === true ? { mayCreate: true } : {}) },
       }
     }
 
@@ -1136,7 +1136,7 @@ function createPipelineRunner(deps = {}) {
               projectId: target.projectId,
               objectId: target.objectId,
               keyField: target.keyField,
-              update: { keyHex: encodeRowKey(update.key), ...encodeFields(update.fields) },
+              update: { keyHex: encodeRowKey(update.key), ...encodeFields(update.fields), ...(update.mayCreate === true ? { mayCreate: true } : {}) },
             },
             transformedPayload: null,
             errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE,
