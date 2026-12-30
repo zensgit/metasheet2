@@ -323,6 +323,7 @@ describe('App guest bootstrap', () => {
     }
     expect(assign).toHaveBeenCalledWith('/login')
     expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
+    expect(window.sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
   })
 
   it('sends one request and redirects with a notice marker after a three-second timeout', async () => {
@@ -363,6 +364,7 @@ describe('App guest bootstrap', () => {
     expect(assign).not.toHaveBeenCalled()
 
     expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe('1')
+    expect(window.sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
 
     await vi.advanceTimersByTimeAsync(2999)
     expect(assign).not.toHaveBeenCalled()

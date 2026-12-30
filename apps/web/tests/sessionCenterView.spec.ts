@@ -50,6 +50,7 @@ describe('SessionCenterView', () => {
   let container: HTMLDivElement | null = null
 
   beforeEach(() => {
+    window.sessionStorage.clear()
     apiFetchMock.mockReset()
     clearTokenMock.mockReset()
     replaceMock.mockReset()
@@ -64,6 +65,21 @@ describe('SessionCenterView', () => {
     if (container) container.remove()
     app = null
     container = null
+  })
+
+  it.each(['current', 'other'])('marks only explicit local sign-out when ending the %s session', async (id) => {
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse({ data: { items: [{ id }], currentSessionId: 'current' } }))
+      .mockResolvedValue(createJsonResponse({ success: true, data: null }))
+    app = createApp(SessionCenterView)
+    app.mount(container!)
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('.session-center__card button')!.click()
+    await flushUi()
+
+    expect(apiFetchMock).toHaveBeenCalledWith(`/api/auth/sessions/${id}/logout`, expect.objectContaining({ method: 'POST' }))
+    expect(clearTokenMock).toHaveBeenCalledTimes(id === 'current' ? 1 : 0)
+    expect(sessionStorage.getItem('metasheet_explicit_logout')).toBe(id === 'current' ? '1' : null)
   })
 
   it('loads current-user DingTalk access status in settings', async () => {
