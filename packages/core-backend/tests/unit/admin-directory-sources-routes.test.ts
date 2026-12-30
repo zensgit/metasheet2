@@ -139,7 +139,7 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(data.hardRules).toBeNull()
     expect(data.strictMode).toMatchObject({ activePlugins: ['plugin-attendance', 'sample-basic'], pluginsToDisable: ['sample-basic'], ready: false })
     expect(Object.keys(data.strictMode as object).sort())
-      .toEqual(['activePlugins', 'loginSource', 'platformAdministratorsWithoutOrganization', 'pluginsToDisable', 'ready', 'switches'])
+      .toEqual(['activePlugins', 'closedSurfaces', 'loginSource', 'platformAdministratorsWithoutOrganization', 'pluginsToDisable', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
       'enterpriseInSeveralOrganizations', 'severalSyncConnections'])
     expect(Object.keys(data.sources as object).sort()).toEqual(['bound', 'total', 'unbound'])

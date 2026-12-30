@@ -41,6 +41,8 @@ export interface GetPlatformAppInstanceInput {
 export interface ListPlatformAppInstancesInput {
   workspaceId: string
   appIds?: string[]
+  /** Strict mode: only instances of this organization, and of each application the one its detail page shows. */
+  tenantId?: string
 }
 
 function requiredString(value: unknown, field: string): string {
@@ -135,9 +137,11 @@ export async function listPlatformAppInstances(
               display_name, status, config_json, metadata_json, created_at, updated_at
        FROM platform_app_instances
        WHERE workspace_id = $1
-         AND app_id = ANY($2::text[])
+         AND app_id = ANY($2::text[])${input.tenantId ? `
+         AND tenant_id = $3
+         AND instance_key = 'primary'` : ''}
        ORDER BY app_id ASC, instance_key ASC`,
-      [workspaceId, appIds],
+      input.tenantId ? [workspaceId, appIds, input.tenantId] : [workspaceId, appIds],
     )
     : await query(
       `SELECT id, tenant_id, workspace_id, app_id, plugin_id, instance_key, project_id,
