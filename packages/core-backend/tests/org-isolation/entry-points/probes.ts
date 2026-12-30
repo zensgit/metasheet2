@@ -276,23 +276,53 @@ const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> 
 
 const delegated = (path: string): string => `/api/admin/role-delegation${path}`
 
-const BATCHES = '/api/multitable/batch-pushes'
 const batchSheet = (fx: MultiOrgFixture): string => `/api/multitable/sheets/${fx.objects.b.ids.sheet}`
 
-/** What a batch is sent with, except that the approval template is `a`'s: a template belongs to no organization yet. */
-async function templateOfA(fx: MultiOrgFixture): Promise<Record<string, unknown>> {
-  const templateId = fx.objects.a.ids.approvalTemplate
-  const { rows: [definition] } = await fx.db.query(`SELECT d.id FROM approval_published_definitions d
+interface Template {
+  templateId: string
+  definitionId: string
+}
+const templateOfA = async ({ db, objects }: MultiOrgFixture): Promise<Template> => {
+  const templateId = objects.a.ids.approvalTemplate!
+  const { rows: [definition] } = await db.query(`SELECT d.id FROM approval_published_definitions d
     JOIN approval_templates t ON t.active_version_id = d.template_version_id WHERE t.id = $1 AND d.is_active`, [templateId])
-  return { templateId, definitionId: definition.id, formData: { reason: 'sent-by-b' } }
+  return { templateId, definitionId: definition.id }
 }
 
+/**
+ * On a sheet of `b`'s own, a request that names `a`'s approval template, and the same with a template nobody has. It
+ * crosses when the template is taken, and when the answer or the rows tell the two apart.
+ */
+function namingTemplate(
+  row: string, state: StateQuery, request: (fx: MultiOrgFixture, sheet: string, template: Template) => Promise<{ path: string; body?: unknown }>,
+  sealedStatus = 403,
+): Crossing {
+  return {
+    row,
+    sealedStatus,
+    run: async (fx) => {
+      const own = fx.objects.b
+      const sheet = `/api/multitable/sheets/${own.ids.sheet}`
+      const theirs = await request(fx, sheet, await templateOfA(fx))
+      const nobodys = await request(fx, sheet, { templateId: randomUUID(), definitionId: randomUUID() })
+      const ask = ({ path, body }: typeof theirs): Promise<Reply> => fx.call('bMember', row.split(' ')[0]!, path, { body })
+      const before = await snapshot(fx, state, own)
+      const reply = await ask(theirs)
+      const told = saysWithoutIds(reply) !== saysWithoutIds(await ask(nobodys))
+      return { reply, crossed: answered(reply) || told || JSON.stringify(before) !== JSON.stringify(await snapshot(fx, state, own)) }
+    },
+  }
+}
+
+const formData = { reason: 'sent-by-b' }
+const batchGroups: StateQuery = ({ ids }) => [[`SELECT to_jsonb(g) AS row FROM multitable_batch_push_groups g
+  JOIN multitable_batch_pushes p ON p.id = g.push_id WHERE p.sheet_id = $1`, ids.sheet]]
 /** A batch over `b`'s own record, not sent yet. */
-async function batchOfB(fx: MultiOrgFixture): Promise<{ push: string; group: string }> {
+async function batchOfB(fx: MultiOrgFixture, sheet: string): Promise<{ batch: string; group: string }> {
   const push = randomUUID()
-  const reply = await fx.call('bMember', 'POST', `${batchSheet(fx)}/batch-pushes/preview`,
+  const reply = await fx.call('bMember', 'POST', `${sheet}/batch-pushes/preview`,
     { body: { operationId: push, recordIds: [fx.objects.b.ids.record], groupFieldIds: [] } })
-  return { push, group: reply.data.data.groups[0].id }
+  return { batch: `/api/multitable/batch-pushes/${push}`, group: reply.data.data.groups[0].id }
 }
 
 /** A rule of `b`'s own that waits for the approvals of `a`'s template. It is kept; it runs only for approvals of `b`. */
@@ -323,61 +353,24 @@ const ruleOnTemplateOfA = (root: string): Crossing => ({
 const TEMPLATE_CROSSINGS: readonly Crossing[] = [
   ruleOnTemplateOfA('/api/multitable'),
   ruleOnTemplateOfA('/api/univer-meta'),
-  {
-    row: 'PUT /api/multitable/sheets/:sheetId/batch-result-config',
-    run: async (fx) => {
-      const templateId = fx.objects.a.ids.approvalTemplate
-      const reply = await fx.call('bMember', 'PUT', `${batchSheet(fx)}/batch-result-config`,
-        { body: { version: 0, fields: [], workflow: { templateId } } })
-      // The sheet serves other cases too, which expect it without a configuration.
-      const kept = await fx.db.query('DELETE FROM multitable_batch_result_configs WHERE sheet_id = $1 RETURNING workflow', [fx.objects.b.ids.sheet])
-      return { reply, crossed: answered(reply) && kept.rows[0]?.workflow?.templateId === templateId }
-    },
-  },
-  {
-    row: 'GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId',
-    run: async (fx) => {
-      const reply = await fx.call('bMember', 'GET', `${batchSheet(fx)}/batch-workflow-template/${fx.objects.a.ids.approvalTemplate}`)
-      return { reply, crossed: answered(reply) && reply.text.includes(fx.objects.a.marker) }
-    },
-  },
-  {
-    row: 'POST /api/multitable/sheets/:sheetId/batch-workflow-dry-run',
-    run: async (fx) => {
-      const reply = await fx.call('bMember', 'POST', `${batchSheet(fx)}/batch-workflow-dry-run`,
-        { body: { recordIds: [fx.objects.b.ids.record], configVersion: 0, ...await templateOfA(fx) } })
-      return { reply, crossed: answered(reply) && reply.data.data.recordCount === 1 }
-    },
-  },
-  {
-    row: 'PUT /api/multitable/sheets/:sheetId/batch-workflow-links',
-    run: async (fx) => {
-      const { templateId, definitionId } = await templateOfA(fx)
-      const reply = await fx.call('bMember', 'PUT', `${batchSheet(fx)}/batch-workflow-links`,
-        { body: { version: 0, links: [{ templateId, definitionId, posts: [] }] } })
-      // The sheet serves other cases too, which expect it without links.
-      const kept = await fx.db.query('DELETE FROM multitable_batch_workflow_links WHERE sheet_id = $1 RETURNING links', [fx.objects.b.ids.sheet])
-      return { reply, crossed: answered(reply) && kept.rows[0]?.links[0]?.templateId === templateId }
-    },
-  },
-  {
-    row: 'POST /api/multitable/batch-pushes/:pushId/route-preview',
-    run: async (fx) => {
-      const { push, group } = await batchOfB(fx)
-      const reply = await fx.call('bMember', 'POST', `${BATCHES}/${push}/route-preview`, { body: { ...await templateOfA(fx), groupIds: [group] } })
-      return { reply, crossed: answered(reply) && reply.text.includes(`"groupId":"${group}"`) }
-    },
-  },
-  {
-    row: 'POST /api/multitable/batch-pushes/:pushId/groups/:groupId/send',
-    run: async (fx) => {
-      const { push, group } = await batchOfB(fx)
-      const reply = await fx.call('bMember', 'POST', `${BATCHES}/${push}/groups/${group}/send`, { body: await templateOfA(fx) })
-      const sent = await rows(fx, `SELECT 1 FROM multitable_batch_push_groups g JOIN approval_instances i ON i.id = g.instance_id
-        WHERE g.id = $1 AND i.template_id::text = $2`, [group, fx.objects.a.ids.approvalTemplate])
-      return { reply, crossed: answered(reply) && sent > 0 }
-    },
-  },
+  namingTemplate('GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId', rowsOf('meta_sheets', 'id', 'sheet'),
+    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` })),
+  namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-result-config', rowsOf('multitable_batch_result_configs', 'sheet_id', 'sheet'),
+    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-result-config`, body: { version: 0, fields: [], workflow: { templateId } } })),
+  namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-workflow-links', rowsOf('multitable_batch_workflow_links', 'sheet_id', 'sheet'),
+    async (_fx, sheet, template) => ({ path: `${sheet}/batch-workflow-links`, body: { version: 0, links: [{ ...template, posts: [] }] } })),
+  namingTemplate('POST /api/multitable/sheets/:sheetId/batch-workflow-dry-run', rowsOf('meta_records', 'sheet_id', 'sheet'),
+    async ({ objects }, sheet, template) => ({
+      path: `${sheet}/batch-workflow-dry-run`, body: { recordIds: [objects.b.ids.record], configVersion: 0, ...template, formData },
+    })),
+  namingTemplate('POST /api/multitable/batch-pushes/:pushId/route-preview', batchGroups, async (fx, sheet, template) => {
+    const { batch, group } = await batchOfB(fx, sheet)
+    return { path: `${batch}/route-preview`, body: { ...template, formData, groupIds: [group] } }
+  }),
+  namingTemplate('POST /api/multitable/batch-pushes/:pushId/groups/:groupId/send', batchGroups, async (fx, sheet, template) => {
+    const { batch, group } = await batchOfB(fx, sheet)
+    return { path: `${batch}/groups/${group}/send`, body: { ...template, formData } }
+  }),
 ]
 
 const SOURCES = '/api/data-sources'

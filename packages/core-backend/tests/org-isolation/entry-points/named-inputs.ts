@@ -31,6 +31,11 @@ const errors: Readonly<Record<string, SchemaErrors>> = {
   'POST /api/multitable/fields/:fieldId/retype-undo': body,
   'POST /api/multitable/batch-push-context/:instanceId/results': body,
   'POST /api/multitable/sheets/:sheetId/batch-pushes/preview': body,
+  'PUT /api/multitable/sheets/:sheetId/batch-result-config': body,
+  'POST /api/multitable/sheets/:sheetId/batch-workflow-dry-run': body,
+  'PUT /api/multitable/sheets/:sheetId/batch-workflow-links': body,
+  'POST /api/multitable/batch-pushes/:pushId/route-preview': body,
+  'POST /api/multitable/batch-pushes/:pushId/groups/:groupId/send': body,
 
   'PUT /api/multitable/business-assistant/model-center': { ...query, body: 'INVALID_MODEL_SETTINGS' },
   'DELETE /api/multitable/business-assistant/model-center/models/:id': query,
