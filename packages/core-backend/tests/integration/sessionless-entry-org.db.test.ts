@@ -333,7 +333,7 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       }
       const group = async (orgId: string) => {
         const id = randomUUID()
-        await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $1, $2)', [id, orgId])
+        await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [id, id, orgId])
         return id
       }
       const [mine, theirs] = [await group(fx.orgs.a), await group(fx.orgs.b)]
