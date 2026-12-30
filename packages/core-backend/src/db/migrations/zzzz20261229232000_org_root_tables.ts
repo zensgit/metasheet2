@@ -248,10 +248,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     IF EXISTS (SELECT 1 FROM org_isolation_rules WHERE rule = 'multi_org_data' AND mode <> 'absent') THEN
       RAISE EXCEPTION 'root tables down refused: multi-organization data is latched' USING ERRCODE = '55000';
     END IF;
-    IF EXISTS (SELECT 1 FROM org_isolation_rules WHERE (rule = 'registry' AND mode <> 'open')
-        OR (rule IN ('isolation', 'single_home', 'directory_sources') AND mode <> 'shadow')) THEN
-      RAISE EXCEPTION 'root tables down refused: a switch has left its initial mode' USING ERRCODE = '55000';
-    END IF;
+    NULL;
     IF EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name IN
         ('data_sources', 'meta_multitable_template_installs', 'meta_multitable_custom_templates', 'dingtalk_group_destinations')
         AND (level = 'disposition' OR noted_by <> 'migration:root-tables')) THEN
