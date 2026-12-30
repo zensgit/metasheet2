@@ -24,6 +24,7 @@ const { createConnectionShareStore } = require('./lib/connection-share-store.cjs
 const { createReadSourceConfigStore } = require('./lib/read-source-config-store.cjs')
 const { createStockPreparationProjectDelete, isProjectDeleted, wasProjectDeletedSince } = require('./lib/stock-preparation-project-delete.cjs')
 const { createStockPreparationAuditStore } = require('./lib/stock-preparation-audit-store.cjs')
+const { createStockPreparationInventoryRefresh } = require('./lib/stock-preparation-inventory-refresh.cjs')
 const { createStockPreparationSourceBindingStore } = require('./lib/stock-preparation-source-binding-store.cjs')
 const { createStockPreparationHandoffStore } = require('./lib/stock-preparation-handoff-store.cjs')
 const { createStockPreparationProjectTargetStore } = require('./lib/stock-preparation-project-target-store.cjs')
@@ -660,6 +661,10 @@ module.exports = {
         stockPreparationPackInstallStore,
         stockPreparationConfirmationDecisionLease,
         stockPreparationProjectWriteLock,
+        stockPreparationInventory: createStockPreparationInventoryRefresh({
+          db, lock: stockPreparationProjectWriteLock, audit: stockPreparationAuditStore,
+          externalSystems: externalSystemRegistry, queryExecutor: sqlServerQueryExecutor,
+        }),
         stockPreparationContinuationStore,
         stockPreparationRefreshGovernance,
         stockPreparationSelectedDispatch: selectedSource ? {

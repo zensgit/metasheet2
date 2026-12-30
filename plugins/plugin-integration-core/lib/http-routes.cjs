@@ -150,6 +150,8 @@ const ROUTES = [
   // internal cache confirm-writes.cjs / generation-runtime.cjs already read from). Upsert, not
   // immutable; own 'erp_material_sync' run record; NOT project-scoped (tenant-level cache).
   ['POST', '/api/integration/stock-preparation/mvp/erp-materials/sync', 'stockPreparationErpMaterialSync'],
+  ['GET', '/api/integration/stock-preparation/inventory/status', 'stockPreparationInventoryStatus'],
+  ['POST', '/api/integration/stock-preparation/inventory/refresh', 'stockPreparationInventoryRefresh'],
   // #4163 T1: readonly, values-free PROJECT list (FE view 1, the project workspace / selector — the
   // deep-link entry point into views 2-6). read-gated (broader than the rest of this module).
   ['GET', '/api/integration/stock-preparation/projects', 'stockPreparationProjectList'],
@@ -2829,6 +2831,8 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationPlmBomSourceRun',
   'stockPreparationErpMaterialSourceRun',
   'stockPreparationErpMaterialSync',
+  'stockPreparationInventoryStatus',
+  'stockPreparationInventoryRefresh',
   'stockPreparationProjectList',
   'stockPreparationSnapshotBatchList',
   'stockPreparationProjectSnapshotBatches',
@@ -7504,6 +7508,19 @@ function requireStockPreparationAudit() {
   // reaches it without one (`operation_claim_unavailable`) rather than degrading to the kv-only
   // read-then-write path. A DORMANT deployment never gets that far, so its behaviour is unchanged.
   const b2aOperationClaim = (services && services.b2aOperationClaim) || null
+
+  function requireInventory(req, scope) {
+    if (!scope.tenantClaimVerified || firstString(req.authenticatedTenantId) !== scope.tenantId) {
+      throw new HttpRouteError(403, 'OPERATOR_SCOPE_TENANT_REQUIRED', 'inventory requires a verified tenant claim')
+    }
+    if (Object.keys(requestQuery(req)).length || Object.keys(requestBody(req)).length) {
+      throw new HttpRouteError(400, 'STOCK_PREP_INVENTORY_INPUT_INVALID', 'inventory takes no parameters')
+    }
+    if (!services.stockPreparationInventory) {
+      throw new HttpRouteError(503, 'STOCK_PREP_INVENTORY_UNAVAILABLE', 'inventory is unavailable')
+    }
+    return services.stockPreparationInventory
+  }
 
   // 列映射副驾: the governed AI boundary is INJECTED (packages/core-backend GovernedAiService), OPTIONAL
   // at registration — an environment that never wired it still registers the routes and the copilot
@@ -13315,6 +13332,40 @@ function requireStockPreparationAudit() {
       }
       const result = autoPersistEnabled ? await withProjectWriterActivity(tenantId, null, run) : await run()
       return sendOk(res, result, result.autoPersist?.persisted ? 201 : 200)
+    },
+
+    async stockPreparationInventoryStatus(req, res) {
+      const user = requireAccess(req, 'admin')
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const scope = await resolveOperatorValueScope({
+        user, authenticatedTenantId: req.authenticatedTenantId, explicitTenantIds: collectExplicitTenantIds(req),
+        tenantPrincipalDirectory, requiredTier: STOCK_PREP_ADMIN,
+      })
+      const inventory = requireInventory(req, scope)
+      return sendOk(res, await inventory.status({ tenantId: scope.tenantId }))
+    },
+
+    async stockPreparationInventoryRefresh(req, res) {
+      const user = requireAccess(req, 'admin')
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const scope = await resolveOperatorValueScope({
+        user, authenticatedTenantId: req.authenticatedTenantId, explicitTenantIds: collectExplicitTenantIds(req),
+        tenantPrincipalDirectory, requiredTier: STOCK_PREP_ADMIN,
+      })
+      const inventory = requireInventory(req, scope)
+      const result = await inventory.refresh(scope, {
+        registry: b2aTrialRegistry, store: context.storage, operationClaim: b2aOperationClaim,
+        runId: b2aRunId('inventory-refresh'),
+        async recheck() {
+          requireAccess(req, 'admin')
+          requireInventory(req, scope)
+          await recheckOperatorAccess(req, scope)
+        },
+      })
+      if (result.data) return sendOk(res, result.data)
+      const { status, reason } = result
+      const code = B2A_ERROR_CODES.includes(reason) ? reason : 'STOCK_PREP_INVENTORY_REFRESH_FAILED'
+      throw new HttpRouteError(status, code, 'inventory refresh did not complete', { reason })
     },
 
     // #3889: approved ERP/K3 readonly config -> pure material-cache intake shape summary. There is no

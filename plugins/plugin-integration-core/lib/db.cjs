@@ -329,6 +329,49 @@ function createDb({ database, logger } = {}) {
     return database.query(sql, params)
   }
 
+  function inventoryScope(...values) {
+    if (!values.every(value => typeof value === 'string' && value.trim())) {
+      throw new ScopeViolationError('plugin-integration-core: missing inventory scope')
+    }
+    return values
+  }
+
+  // Two matches are enough to refuse an ambiguous source. Keep the binding fields in
+  // their JSON types for comparison with the adapter after authorization.
+  async function selectInventorySources(tenantId, { forShare = false } = {}) {
+    const result = await database.query(
+      `SELECT id, tenant_id AS "tenantId", workspace_id AS "workspaceId", created_at AS "createdAt",
+              kind, role, status, jsonb_build_object(
+                'server', config->'server', 'port', config->'port', 'database', config->'database',
+                'objects', jsonb_build_object('inventory', jsonb_build_object(
+                  'table', config #> '{objects,inventory,table}', 'ledger', config #> '{objects,inventory,ledger}'
+                ))) AS config
+       FROM integration_external_systems
+       WHERE tenant_id = $1 AND status = 'active' AND role = 'source' AND kind = 'erp:k3-wise-sqlserver'
+         AND config #> '{objects,inventory}' <> 'null'::jsonb
+       LIMIT 2${forShare === true ? ' FOR SHARE' : ''}`,
+      inventoryScope(tenantId),
+    )
+    const rows = Array.isArray(result) ? result : result?.rows
+    if (!Array.isArray(rows)) throw new Error('inventory_source_lookup_failed')
+    return rows
+  }
+
+  // The fixed-width lease epoch in i1 ids orders captures independently of process clocks.
+  async function inventorySnapshotHead(tenantId, ledger) {
+    const result = await database.query(
+      `SELECT id, tenant_id, ledger, complete, data_as_of, started_at, finished_at,
+              inventory->0->>'erpMaterialCode' AS first_material_code, jsonb_array_length(inventory) AS row_count
+       FROM integration_stock_prep_inventory_snapshot
+       WHERE tenant_id = $1 AND ledger = $2 AND id LIKE 'i1:%'
+       ORDER BY id COLLATE "C" DESC LIMIT 1`,
+      inventoryScope(tenantId, ledger),
+    )
+    const rows = Array.isArray(result) ? result : result?.rows
+    if (!Array.isArray(rows)) throw new Error('inventory_snapshot_read_failed')
+    return rows[0] ?? null
+  }
+
   // Root-only projection over the existing audit columns (066). Keep the two fixed predicates
   // literal so PostgreSQL can use the partial index even with a generic plan. The only variable
   // SQL is the number of placeholders. DISTINCT bounds the result even after repeated keeps.
@@ -939,11 +982,32 @@ function createDb({ database, logger } = {}) {
         }
         await trx.query(LOCAL_LOCK_TIMEOUT_STATEMENT, [String(ms)])
       }
+      // Choose the three retained ids before skipping locks. A busy older row
+      // survives until a subsequent successful capture.
+      async function pruneInventorySnapshots(tenantId, ledger) {
+        await trx.query(
+          `WITH candidates AS (
+             SELECT id FROM integration_stock_prep_inventory_snapshot
+             WHERE tenant_id = $1 AND ledger = $2 AND id LIKE 'i1:%'
+             ORDER BY id COLLATE "C" DESC OFFSET 3
+           ), unlocked AS (
+             SELECT id FROM integration_stock_prep_inventory_snapshot
+             WHERE tenant_id = $1 AND ledger = $2 AND id IN (SELECT id FROM candidates)
+             FOR UPDATE SKIP LOCKED
+           )
+           DELETE FROM integration_stock_prep_inventory_snapshot
+           WHERE tenant_id = $1 AND ledger = $2 AND id IN (SELECT id FROM unlocked)`,
+          inventoryScope(tenantId, ledger),
+        )
+      }
       return callback({
         setTransactionIsolationLevel,
         advisoryXactLock,
         tryAdvisoryXactLock,
         setLocalLockTimeout,
+        pruneInventorySnapshots,
+        selectInventorySources: scoped.selectInventorySources,
+        inventorySnapshotHead: scoped.inventorySnapshotHead,
         select: scoped.select,
         selectOne: scoped.selectOne,
         selectOneForUpdate: scoped.selectOneForUpdate,
@@ -972,6 +1036,8 @@ function createDb({ database, logger } = {}) {
   return {
     ALLOWED_PREFIX,
     select,
+    selectInventorySources,
+    inventorySnapshotHead,
     selectKeptHoldSubjects,
     countKeptOpenHolds,
     listReviewAfterDeferralIds,
