@@ -2308,6 +2308,7 @@ exec npx vitest run \
   stockPreparationConfirmationQueue \
   StockPreparationDashboardView \
   StockPreparationDataSourceRegistry \
+  StockPreparationDefaultWarehousePanel \
   StockPreparationDiffSummaryExport \
   StockPreparationDispositionPanel.spec.ts \
   StockPreparationExceptionQueueView \
@@ -2378,7 +2379,6 @@ exec npx vitest run \
   StockPreparationYidaSetupEntry \
   StockPreparationYidaTargets \
   StockPreparationYidaTargetSettings \
-  StockPreparationDefaultWarehousePanel \
   stockPrepDecisionSession.spec.ts \
   StockPrepExecutionCheck.spec.ts \
   stockPrepFollowup.spec.ts \
