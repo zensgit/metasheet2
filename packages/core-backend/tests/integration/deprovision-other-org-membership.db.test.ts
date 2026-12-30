@@ -608,6 +608,20 @@ suite('departure from one of several organizations', () => {
       expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([true, [last.orgId]])
     })
 
+    it('force makes nobody a manual member when the departure ended no membership', async () => {
+      const left = await newOrg()
+      const userId = await newUser()
+      const connection = await connect(left)
+      const ext = await employ(connection, userId)
+      await run(connection)
+      await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+      await leave(connection, ext)
+      await restore((await lastEvent(userId)).id, 'admin_force')
+      expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([true, []])
+      // Not even the directory such a member would stand in.
+      expect(await q('SELECT provider FROM directory_integrations WHERE org_id = $1', [left])).toEqual([{ provider: 'dingtalk' }])
+    })
+
     it('a membership given back by force is still there after the next departure, and the manual member is used again', async () => {
       const left = await newOrg()
       const userId = await newUser()

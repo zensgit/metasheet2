@@ -1107,7 +1107,7 @@ export interface ApprovalDepartureTransferResult {
  */
 export interface ApprovalDepartureTransferOptions {
   resolvedManagerId: string | null
-  /** Only approvals of this organization: the person left it and keeps the account. */
+  /** Only approvals of this organization, the one the person left. */
   orgId?: string
 }
 
