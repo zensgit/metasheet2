@@ -28,7 +28,7 @@ import {
   type RecordPostCommitHook,
   type YjsInvalidator,
 } from './post-commit-hooks'
-import { BATCH1_FIELD_TYPES, classifySelectCellValue, coerceBatch1Value, isPersonSingleRecord, normalizeMultiSelectValue, validateLongTextValue, validatePersonValue } from './field-codecs'
+import { BATCH1_FIELD_TYPES, classifySelectCellValue, coerceBatch1Value, isPersonSingleRecord, normalizeMultiSelectValue, normalizePersonValue, validateLongTextValue, validatePersonValue } from './field-codecs'
 import { cellInputError, normalizeCheckboxInput } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { fieldHumanWriteLockKind, humanWriteLockRefusalCode } from './human-write-lock'
@@ -51,6 +51,7 @@ import {
 import { ensureRecordNotLocked } from './record-lock'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertPersonCells } from './person-cell-wall'
 import { assertLinkValueReferences } from './link-value-references'
 import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
 import { bindOwnDraftAttachments, holdListedAttachmentsOrError } from './attachment-service'
@@ -321,6 +322,7 @@ export interface RecordPatchInput {
    * that doc immediately after would tear out a live editor's state.
    */
   source?: RecordPostCommitContext['source']
+  replayPersonCell?: boolean
   /**
    * R11 restore back-reference (OD-0=(a)): the SOURCE record-version this patch restored from. Set ONLY by
    * the three record-version restore routes (which call patchRecords with source='restore'); threaded onto
@@ -958,6 +960,7 @@ export class RecordWriteService {
         recordId: string
         patch: Record<string, unknown>
         afterImage: Record<string, unknown>
+        previousData: Record<string, unknown>
         unsetIds: string[]
         linkUpdates: Map<string, { ids: string[]; cfg: LinkFieldConfig }>
         attachmentWrites: Map<string, string[]>
@@ -1089,8 +1092,9 @@ export class RecordWriteService {
               // NB: `field` here is the fieldById GUARD (type/readOnly/hidden), which does NOT carry
               // `property`. The restrict config is sourced from `personRestrictByFieldId`, built from the
               // full `fields` list (which does carry property) once per patch op.
-              const allowed = await resolvePersonMemberUserIds(personRestrictByFieldId.get(change.fieldId) ?? [])
-              patch[change.fieldId] = validatePersonValue(change.value, change.fieldId, allowed, isPersonSingleRecord(field.property))
+              patch[change.fieldId] = isMultiOrgStrict()
+                ? normalizePersonValue(change.value, change.fieldId, isPersonSingleRecord(field.property))
+                : validatePersonValue(change.value, change.fieldId, await resolvePersonMemberUserIds(personRestrictByFieldId.get(change.fieldId) ?? []), isPersonSingleRecord(field.property))
             } catch (error) {
               throw new RecordValidationError(error instanceof Error ? error.message : String(error))
             }
@@ -1157,13 +1161,17 @@ export class RecordWriteService {
 
         const afterImage: Record<string, unknown> = { ...previousData, ...patch }
         for (const removedId of unsetIds) delete afterImage[removedId]
-        const row = { recordId, patch, afterImage, unsetIds, linkUpdates, attachmentWrites }
+        const row = { recordId, patch, previousData, afterImage, unsetIds, linkUpdates, attachmentWrites }
         if (pending) pending.push(row)
         else await writeRow(row)
       }
       if (pending) {
-        await assertLinkValueReferences(query, sheetId, pending.map(row => source === 'restore' ? row.afterImage : row.patch),
+        const { fields: writtenFields } = await assertLinkValueReferences(query, sheetId, pending.map(row => source === 'restore' ? row.afterImage : row.patch),
           pending.flatMap(row => [...row.linkUpdates.keys()]))
+        const replay = source === 'restore' || input.replayPersonCell
+        await assertPersonCells(query, sheetId, pending.map(row => ({
+          data: row.patch, previous: replay ? undefined : row.previousData,
+        })), writtenFields, resolvePersonMemberUserIds)
         for (const row of pending) await writeRow(row)
       }
 

@@ -59,10 +59,14 @@ suite('stored multitable references as a platform administrator', () => {
         } })
       } else expect(reply.status, reply.text).toBe(success)
     }
-    async function create(type: string, property: unknown, blocked = refused) {
+    async function create(type: string, property: unknown, blocked = refused, principal = false) {
       const id = fieldId()
       const reply = await send('POST', 'fields', { id, name: id, sheetId: source().sheet, type, property })
-      check(reply, 201, blocked)
+      if (blocked && principal) {
+        expect(reply, reply.text).toMatchObject({ status: 422, data: { ok: false, error: {
+          code: 'PRINCIPAL_NOT_IN_ORG', message: 'A person or member group named here does not belong to this organization',
+        } } })
+      } else check(reply, 201, blocked)
       expect(Boolean(await stored(id))).toBe(!blocked)
       return id
     }
@@ -80,11 +84,11 @@ suite('stored multitable references as a platform administrator', () => {
     })
 
     it('checks the organization of button recipients', async () => {
-      await create('string', { actionConfig: { userIds: [target === 'b' ? fx.users.bMember : fx.users.aMember] } })
+      await create('string', { actionConfig: { userIds: [target === 'b' ? fx.users.bMember : fx.users.aMember] } }, refused, true)
     })
 
     it('checks a single recipient retained without an array', async () => {
-      await create('string', { actionConfig: { userIds: target === 'b' ? fx.users.bMember : fx.users.aMember } })
+      await create('string', { actionConfig: { userIds: target === 'b' ? fx.users.bMember : fx.users.aMember } }, refused, true)
     })
 
     it('checks the raw id when a property retains surrounding whitespace', async () => {
@@ -92,7 +96,7 @@ suite('stored multitable references as a platform administrator', () => {
     })
 
     it('rejects a missing group restriction only in strict mode', async () => {
-      await create('person', { restrictToMemberGroupIds: [randomUUID()] }, strict)
+      await create('person', { restrictToMemberGroupIds: [randomUUID()] }, strict, true)
     })
 
     it('checks a nested field', async () => {

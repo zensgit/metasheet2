@@ -2,6 +2,7 @@ import { actingForSheet } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { randomUUID } from 'crypto'
 import { assertLinkValueReferences } from './link-value-references'
+import { assertPersonCells } from './person-cell-wall'
 import { recordRecordRevision } from './record-history-service'
 import { mintOperation, sealOperation } from './operation-ledger'
 import {
@@ -659,7 +660,8 @@ export async function patchRecord(
   const updateParams: unknown[] = [JSON.stringify(nextData), input.recordId, input.sheetId]
   const versionPredicate = input.expectedVersion === undefined ? '' : ' AND version = $4'
   if (input.expectedVersion !== undefined) updateParams.push(input.expectedVersion)
-  await assertLinkValueReferences(query, input.sheetId, [patch], linkUpdates.keys())
+  const { fields: writtenFields } = await assertLinkValueReferences(query, input.sheetId, [patch], linkUpdates.keys())
+  await assertPersonCells(query, input.sheetId, [{ data: patch, previous: existing.data }], writtenFields)
   const updated = await query(
     // lock-guarded: plugin-SDK patchRecord (M1) — guardRecordNotLockedForPlugin(actor=null) rejected above.
     // revision-emitted: D-1c slice ② (A2) — recordRecordRevision(action:'update', source:'plugin') below.
@@ -793,7 +795,8 @@ export async function createRecord(
   }))))
 
   const recordId = `rec_${randomUUID()}`
-  await assertLinkValueReferences(query, input.sheetId, [patch], linkUpdates.keys())
+  const { fields: writtenFields } = await assertLinkValueReferences(query, input.sheetId, [patch], linkUpdates.keys())
+  await assertPersonCells(query, input.sheetId, [{ data: patch }], writtenFields)
   // revision-emitted: D-1c slice ② (A5) — recordRecordRevision(action:'create', source:'plugin') @628.
   const inserted = await query(
     `INSERT INTO meta_records (id, sheet_id, data, version)

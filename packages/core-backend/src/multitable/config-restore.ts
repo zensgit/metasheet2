@@ -433,7 +433,8 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   if (sets.length === 0) return
   if (field) {
     const type = rev.changed_keys.includes('type') ? String(before.type) : field.type
-    await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, revertsFieldProperty ? targetProperty : field.property)
+    const previous = revertsFieldProperty || rev.changed_keys.includes('type') ? undefined : field
+    await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, revertsFieldProperty ? targetProperty : field.property, { previous })
   }
   if (isMultiOrgStrict() && rev.entity_type === 'view' && rev.changed_keys.includes('config')) {
     await lockViewOnSheet((sql, args = []) => query(sql, args), rev.sheet_id, rev.entity_id)

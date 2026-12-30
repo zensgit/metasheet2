@@ -809,6 +809,24 @@ describe('useMultitableGrid', () => {
     expect(grid.error.value).toBeNull()
   })
 
+  it('marks only person cell undo and redo for whole-value validation', async () => {
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client })
+    grid.fields.value = [{ id: 'owner', name: 'Owner', type: 'person' }, { id: 'title', name: 'Title', type: 'string' }]
+    grid.rows.value = [{ id: 'r1', version: 1, data: { owner: ['first'], title: 'before' } }]
+    let version = 1
+    const write = vi.spyOn(client, 'patchRecords').mockImplementation(async () => ({
+      updated: [{ recordId: 'r1', version: ++version }],
+    }))
+
+    await grid.patchCell('r1', 'owner', ['next'], 1)
+    await grid.undo()
+    await grid.redo()
+    await grid.patchCell('r1', 'title', 'after', 4)
+    await grid.undo()
+
+    expect(write.mock.calls.map(([input]) => input.replayPersonCell)).toEqual([undefined, true, true, undefined, undefined])
+  })
+
   it('rejects patchCell when scoped rowActions disallow edits', async () => {
     const fetchFn = vi.fn(async (input: string) => {
       if (!input.startsWith('/api/multitable/patch')) throw new Error(`Unexpected request: ${input}`)

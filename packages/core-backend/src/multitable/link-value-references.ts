@@ -3,7 +3,15 @@ import type { ObjectOrgQuery } from '../org/object-org'
 import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { mapFieldType, normalizeJson, normalizeLinkIds } from './field-codecs'
 import { resolveForeignSheetId } from './link-writer-fence'
+import { assertPersonCells, type CellField } from './person-cell-wall'
 import type { RecordChange } from './record-write-service'
+
+export interface CheckedCells {
+  /** The definitions of the written fields, as this check read them. */
+  readonly fields: readonly CellField[]
+  /** The linked records that still exist. Absent when nothing was checked. */
+  readonly live?: ReadonlySet<string>
+}
 
 /** Replays and direct cell writes can carry record ids that no longer match the field definition. */
 export async function assertLinkValueReferences(
@@ -12,20 +20,21 @@ export async function assertLinkValueReferences(
   values: readonly Record<string, unknown>[],
   edgeFields: Iterable<string> = [],
   selfRecordId?: string,
-): Promise<ReadonlySet<string> | undefined> {
-  if (!isMultiOrgStrict() || values.length === 0) return
+): Promise<CheckedCells> {
+  if (!isMultiOrgStrict() || values.length === 0) return { fields: [] }
   const keys = new Set<string>()
   for (const data of values) for (const key of Object.keys(data)) keys.add(key)
-  if (!keys.size) return
-  const fields = await query(
-    `SELECT id, type, property FROM meta_fields
+  if (!keys.size) return { fields: [] }
+  const definitions = await query(
+    `SELECT id, name, type, property FROM meta_fields
       WHERE sheet_id = $1 AND id = ANY($2::text[])`,
     [sheetId, [...keys]],
   )
+  const fields = definitions.rows as CellField[]
   // An edge may have been planned from a field that has since moved or changed type.
   const expected = new Set(edgeFields)
   const links = new Map<string, ReturnType<typeof resolveForeignSheetId>>()
-  for (const { id, type, property } of fields.rows as Array<{ id: string; type: string; property: unknown }>) {
+  for (const { id, type, property } of fields) {
     if (mapFieldType(type) === 'link') links.set(id, resolveForeignSheetId(property))
   }
   const targets = new Set<string>()
@@ -57,30 +66,47 @@ export async function assertLinkValueReferences(
     }
   }
   await assertSheetReferences(query, { sheetId }, [...targets])
-  return live
+  return { fields, live }
+}
+
+/** Automation merges its patch in SQL. People who are in the locked cell already may stay in it. */
+export async function assertAutomationPatchReferences(
+  query: ObjectOrgQuery,
+  sheetId: string,
+  recordId: string,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const { rows } = await query('SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE', [recordId, sheetId])
+  const record = rows[0] as { data: unknown } | undefined
+  if (!record) return
+  const { fields } = await assertLinkValueReferences(query, sheetId, [patch])
+  await assertPersonCells(query, sheetId, [{ data: patch, previous: normalizeJson(record.data) }], fields)
 }
 
 /** Partial batches commit per row. Check the whole selection before starting, then each write in its transaction. */
-export async function preflightPartialLinkWrites(
+export async function preflightPartialCellWrites(
   query: ObjectOrgQuery,
   sheetId: string,
   changes: ReadonlyMap<string, readonly RecordChange[]>,
   source: 'rest' | 'restore',
+  replayPersonCell = false,
 ): Promise<void> {
   if (!isMultiOrgStrict() || changes.size < 2) return
-  const snapshots = new Map<string, Record<string, unknown>>()
-  if (source === 'restore') {
-    const records = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-      [sheetId, [...changes.keys()]])
-    for (const row of records.rows as Array<{ id: string; data: unknown }>) snapshots.set(row.id, normalizeJson(row.data))
-  }
-  const values = Array.from(changes, ([recordId, edits]) => {
-    const data = { ...snapshots.get(recordId) }
+  const records = await query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
+    [sheetId, [...changes.keys()]])
+  const snapshots = new Map((records.rows as Array<{ id: string; data: unknown }>).map(row => [row.id, normalizeJson(row.data)]))
+  const restore = source === 'restore'
+  const writes = Array.from(changes, ([recordId, edits]) => {
+    const previous = snapshots.get(recordId)
+    const checked: Record<string, unknown> = restore ? { ...previous } : {}
+    const data: Record<string, unknown> = {}
     for (const change of edits) {
-      if (change.op === 'unset') delete data[change.fieldId]
-      else data[change.fieldId] = change.value
+      if (change.op === 'unset') delete checked[change.fieldId]
+      else checked[change.fieldId] = data[change.fieldId] = change.value
     }
-    return data
+    return { checked, data, previous: restore || replayPersonCell ? undefined : previous }
   })
-  await assertLinkValueReferences(query, sheetId, values)
+  const { fields } = await assertLinkValueReferences(query, sheetId, writes.map(write => write.checked))
+  await assertPersonCells(query, sheetId, writes, fields)
 }

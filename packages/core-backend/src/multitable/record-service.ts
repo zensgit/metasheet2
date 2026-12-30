@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertPersonCells } from './person-cell-wall'
 import { assertLinkValueReferences } from './link-value-references'
 
 import type { EventBus } from '../integration/events/event-bus'
@@ -7,7 +9,6 @@ import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automati
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import type { MultitableCapabilities, ResolvedRequestAccess } from './access'
 import { fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
-import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   bindOwnDraftAttachments,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
@@ -15,7 +16,6 @@ import {
   holdListedAttachmentsOrError,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
 } from './attachment-service'
-import {
   BATCH1_FIELD_TYPES,
   coerceBatch1Value,
   extractSelectOptions,
@@ -25,6 +25,7 @@ import {
   normalizeJson,
   normalizeLinkIds,
   validateLongTextValue,
+  normalizePersonValue,
   validatePersonValue,
   serializeFieldRow,
   type MultitableField,
@@ -32,17 +33,14 @@ import {
 import { cellInputError, normalizeCheckboxInput } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
-import {
   HierarchyCycleError,
   assertNoHierarchyParentCycle,
   buildHierarchyParentOverridesByField,
   collectSameSheetLinkChangeFieldIds,
   loadHierarchyParentFieldIds,
 } from './hierarchy-cycle-guard'
-import {
   allocateAutoNumberValues,
 } from './auto-number-service'
-import {
   acquireCanonicalSheetFence,
   assertNoActiveWriterBlock,
   fenceWriterEntry,
@@ -53,7 +51,6 @@ import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-reche
 import type { FieldValidationConfig } from './field-validation'
 import { loadFieldsForSheet, loadSheetFieldRows, snapshotSheetFieldDefinition, type SheetFieldDefinition } from './loaders'
 import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
-import {
   createYjsInvalidationPostCommitHook,
   type RecordPostCommitContext,
   type RecordPostCommitHook,
@@ -61,7 +58,6 @@ import {
 } from './post-commit-hooks'
 import { isFieldAlwaysReadOnly, isFieldPermissionHidden, isFieldReadOnlyForPeople } from './permission-derivation'
 import { FIELD_READONLY_PLM_SYSTEM_CODE, fieldHumanWriteLockKind, humanWriteLockRefusalCode } from './human-write-lock'
-import {
   assertManualRowCreateInTransaction,
   assertManualRowParentPairForCreate,
   isMintedManualRowCreateExtension,
@@ -77,7 +73,6 @@ import { publishMultitableSheetRealtime } from './realtime-publish'
 import { mintOperation, sealOperation } from './operation-ledger'
 import { recordRecordRevision } from './record-history-service'
 import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
-import {
   RecordLinkFencePlanChangedError,
   assertLinkWriterFencePlanMatchesFieldGuards,
   assertRecordLinkRestoreTargetsLive,
@@ -90,13 +85,11 @@ import {
   prepareRecordLinkRestoreFencePlan,
 } from './link-writer-fence'
 import { replayInboundLinks, isRecordUndeleteInboundEnabled, type InboundReplayResult } from './inbound-link-replay'
-import {
   notifyRecordSubscribersBestEffort,
   type NotifyRecordSubscribersInput,
 } from './record-subscription-service'
 import { ensureRecordWriteAllowed, requiresOwnWriteRowPolicy, type SheetPermissionScope } from './sheet-capabilities'
 import { ensureRecordNotLocked } from './record-lock'
-import {
   assertPlmRowDeletable,
   findPlmRowRestoreRefusal,
   loadPlmRowSheetProfile,
@@ -110,7 +103,6 @@ export {
   PlmRowDeleteRefusedError as RecordPlmRowDeleteRefusedError,
   PlmRowRestoreRefusedError as RecordPlmRowRestoreRefusedError,
 } from './plm-row-delete-guard'
-import {
   isTombstoneCaptureEnabled,
   countInboundLinkCaptureRows,
   assertWithinCaptureCap,
@@ -295,6 +287,8 @@ export type RecordCopyWriteContext = {
   startedAt: Date
   /** 源行的 `created_by`，原样保留（CS-13）。 */
   createdBy: string | null
+  /** The copy transaction validates the collected rows together before commit. */
+  personCells?: Array<{ data: Record<string, unknown> }>
 }
 
 /** 修订 `source` 字面量：新表的 Time Machine 从一批这样的 create 修订开始（ADR §7.7）。 */
@@ -804,8 +798,9 @@ export class RecordService {
             continue
           }
           try {
-            const allowed = await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? [])
-            patch[fieldId] = validatePersonValue(value, fieldId, allowed, isPersonSingleRecord(field.property))
+            patch[fieldId] = isMultiOrgStrict()
+              ? normalizePersonValue(value, fieldId, isPersonSingleRecord(field.property))
+              : validatePersonValue(value, fieldId, await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? []), isPersonSingleRecord(field.property))
           } catch (error) {
             throw new RecordValidationError(error instanceof Error ? error.message : String(error), 'VALIDATION_ERROR', fieldId)
           }
@@ -961,7 +956,9 @@ export class RecordService {
         type: field.type,
         property: field.property,
       }))))
-      await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
+      const { fields: writtenFields } = await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
+      if (copy?.personCells) copy.personCells.push({ data: patch })
+      else await assertPersonCells(query, sheetId, [{ data: patch }], writtenFields, copy ? undefined : resolvePersonAllowed)
       // Copy-sheet (CS-13 / §7.3): `created_at` is the copy transaction's start + the row ordinal in
       // MICROSECONDS, so the new sheet's default list order (created_at ASC, id ASC) reproduces the source
       // order exactly — `DEFAULT now()` is the transaction start for EVERY row of a single transaction, so
@@ -1555,7 +1552,8 @@ export class RecordService {
       if (!Number.isInteger(deletedAtVersion) || deletedAtVersion < 1) {
         throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
       }
-      const liveTargets = await assertLinkValueReferences(query, sheetId, [snapshot], linkFieldIds, recordId)
+      const { fields: snapshotFields, live: liveTargets } = await assertLinkValueReferences(query, sheetId, [snapshot], linkFieldIds, recordId)
+      await assertPersonCells(query, sheetId, [{ data: snapshot }], snapshotFields)
       const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {
@@ -1737,8 +1735,9 @@ export class RecordService {
       }
       if (field.type === 'person') {
         try {
-          const allowed = await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? [])
-          patch[fieldId] = validatePersonValue(value, fieldId, allowed, isPersonSingleRecord(field.property))
+          patch[fieldId] = isMultiOrgStrict()
+            ? normalizePersonValue(value, fieldId, isPersonSingleRecord(field.property))
+            : validatePersonValue(value, fieldId, await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? []), isPersonSingleRecord(field.property))
         } catch (error) {
           fieldErrors[fieldId] = error instanceof Error ? error.message : String(error)
         }
@@ -1957,7 +1956,8 @@ export class RecordService {
       }
 
       if (Object.keys(patch).length > 0) {
-        await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
+        const { fields: writtenFields } = await assertLinkValueReferences(query, sheetId, [patch], linkUpdates.keys())
+        await assertPersonCells(query, sheetId, [{ data: patch, previous: previousData }], writtenFields, createPersonMemberResolver(query, sheetId))
         // lock-guarded: single PATCH — ensureRecordNotLocked enforced above in this txn.
         // revision-emitted: REST patchRecord — recordRecordRevision(action:'update') below, same txn.
         const updateRes = await query(

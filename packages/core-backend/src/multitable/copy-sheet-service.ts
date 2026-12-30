@@ -49,6 +49,8 @@ import {
 import { isElearningProjectionBaseIdCandidate } from './elearning-projection-constants'
 import { normalizeJson, normalizeJsonArray } from './field-codecs'
 import { extractFormulaRefs, insertResolvedFormulaDependencies } from './formula-references'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertPersonCells } from './person-cell-wall'
 import { assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
 import { assertPermissionSubjects } from './permission-principals'
 import { parseConditionalRules, type ConditionalRule } from './permission-rule-evaluator'
@@ -872,7 +874,7 @@ async function copyInsideTransaction(
   const builtPlans = plan.fieldPlans.filter((p) => p.build)
   const pending = builtPlans.map(p => ({ id: p.newFieldId, type: p.type, property: p.property }))
   for (const p of builtPlans) {
-    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, pending)
+    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, { pending })
     await query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
       [p.newFieldId, plan.newSheetId, p.name, p.type, JSON.stringify(p.property), p.order],
@@ -933,6 +935,7 @@ async function copyInsideTransaction(
   const newRecordIds: string[] = []
   if (request.withData && plan.records.length > 0) {
     const service = new RecordService(createTransactionBoundPool(query), deps.eventBus)
+    const personCells: Array<{ data: Record<string, unknown> }> | undefined = isMultiOrgStrict() ? [] : undefined
     const valuePlans = plan.fieldPlans.filter((p) => p.build && p.copyValues)
     for (let rowIndex = 0; rowIndex < plan.records.length; rowIndex += 1) {
       const row = plan.records[rowIndex]!
@@ -949,7 +952,7 @@ async function copyInsideTransaction(
           data,
           actorId: actor.actorId,
           capabilities: COPY_SHEET_RECORD_CAPABILITIES,
-          copy: { batchId, ordinal: rowIndex, startedAt, createdBy: row.createdBy },
+          copy: { batchId, ordinal: rowIndex, startedAt, createdBy: row.createdBy, personCells },
         })
         recordIdMap.set(row.id, created.recordId)
         newRecordIds.push(created.recordId)
@@ -957,6 +960,7 @@ async function copyInsideTransaction(
         throw rowFailure(err, rowIndex, plan.ctx)
       }
     }
+    if (personCells) await assertPersonCells(query, plan.newSheetId, personCells, pending)
   }
 
   // ⑧ 授权行逐行复制（主体照抄、id remap），逐条 permission create 修订共用 batchId。

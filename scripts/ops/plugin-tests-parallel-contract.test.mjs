@@ -273,6 +273,7 @@ const grantDbFiles = [
   'tests/integration/multitable-cross-org-reference-wall.db.test.ts',
   'tests/integration/multitable-cross-org-values-wall.db.test.ts',
   'tests/integration/org-people-grants.db.test.ts',
+  'tests/integration/org-people-cells.db.test.ts',
 ]
 
 // Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined

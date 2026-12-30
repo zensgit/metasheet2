@@ -1,36 +1,47 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { actingForSheet, type ObjectOrgQuery } from '../org/object-org'
-import { filterActiveMembers } from '../org/org-membership'
+import type { ObjectOrgQuery } from '../org/object-org'
+import { assertPrincipals } from '../org/principal-wall'
 import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
 import { mapFieldType, normalizeJson } from './field-codecs'
 import { resolveFormulaReferences, type FormulaReference } from './formula-references'
 import { assertRelationFieldReferences, referencedSheetIds, referenceIds, type PendingField } from './relation-field-references'
 
+function addedIds(values: unknown[], previous: unknown[]): string[] {
+  const existing = new Set(referenceIds(previous))
+  return referenceIds(values).filter(id => !existing.has(id))
+}
+
+function recipients(config: Record<string, unknown>): unknown[] {
+  return [config.actionConfig].flat().flatMap(action => normalizeJson(action).userIds)
+}
+
+function personDefaults(config: Record<string, unknown>): unknown[] {
+  return [config.defaultValue, config.defaultUserIds].flat().map(id => typeof id === 'number' ? String(id) : id)
+}
+
 /** Validate the property that will be stored. Formula writers reuse the resolved edges in the same transaction. */
 export async function assertFieldReferences(
-  query: ObjectOrgQuery, sheetId: string, type: string, property: unknown, pending?: readonly PendingField[],
+  query: ObjectOrgQuery, sheetId: string, type: string, property: unknown,
+  { pending, previous, requested }: {
+    pending?: readonly PendingField[]
+    previous?: Pick<PendingField, 'type' | 'property'>
+    requested?: unknown
+  } = {},
 ): Promise<readonly FormulaReference[] | undefined> {
   if (!isMultiOrgStrict()) return
   const kind = mapFieldType(type)
   const config = normalizeJson(property)
   await assertRelationFieldReferences(query, sheetId, kind, config, pending)
-  const users = referenceIds([config.actionConfig].flat().flatMap(action => normalizeJson(action).userIds))
-  const groups = referenceIds([config.restrictToMemberGroupIds].flat())
-  if (users.length || groups.length) {
-    const { actingOrgId } = await actingForSheet(query, sheetId)
-    if (!actingOrgId || (await filterActiveMembers(query, actingOrgId, users)).length !== users.length) {
-      throw new CrossOrgReferenceError()
-    }
-    if (groups.length) {
-      // A member group without an organization cannot supply a scoped restriction.
-      const { rows } = await query(
-        "SELECT id FROM platform_member_groups g WHERE g.id::text = ANY($1::text[]) AND to_jsonb(g) ->> 'org_id' = $2",
-        [groups, actingOrgId],
-      )
-      if (rows.length !== groups.length) throw new CrossOrgReferenceError()
-    }
+  const before = previous && mapFieldType(previous.type) === kind ? normalizeJson(previous.property) : {}
+  const userIds = addedIds(recipients(config), recipients(before))
+  const groupIds = addedIds([config.restrictToMemberGroupIds].flat(), [before.restrictToMemberGroupIds].flat())
+  if (kind === 'person') {
+    // The HTTP and plugin patch codecs discard defaults. Provisioning and history can store them verbatim.
+    const defaults = [...personDefaults(config), ...personDefaults(normalizeJson(requested))]
+    userIds.push(...addedIds(defaults, personDefaults(before)))
   }
+  await assertPrincipals(query, { sheetId }, { userIds, groupIds })
   if (kind === 'formula') {
     return config.expression ? resolveFormulaReferences(query, sheetId, String(config.expression), pending) : []
   }

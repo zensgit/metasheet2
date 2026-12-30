@@ -20,7 +20,8 @@ import { CrossOrgReferenceError, assertSheetReferences } from '../org/reference-
 import { PrincipalNotInOrgError } from '../org/principal-wall'
 import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
 import { assertFormSharePrincipals } from '../multitable/form-share-principals'
-import { assertLinkValueReferences, preflightPartialLinkWrites } from '../multitable/link-value-references'
+import { assertPersonCells, PersonFieldRestrictionError } from '../multitable/person-cell-wall'
+import { assertLinkValueReferences, preflightPartialCellWrites } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
@@ -503,7 +504,7 @@ import {
 import { FormulaEngine } from '../formula/engine'
 import { validateRecord, getDefaultValidationRules } from '../multitable/field-validation-engine'
 import type { FieldValidationConfig } from '../multitable/field-validation'
-import { assertRichLongTextToggleAllowed, BATCH1_FIELD_TYPES, coerceBatch1Value, withLayer2VisibilityKeys, isPersonSingleRecord, isRichLongTextProperty, isSystemFieldType, normalizeMultiSelectValue, richLongTextToPlainText, validateLongTextValue, validatePersonValue } from '../multitable/field-codecs'
+import { assertRichLongTextToggleAllowed, BATCH1_FIELD_TYPES, coerceBatch1Value, withLayer2VisibilityKeys, isPersonSingleRecord, isRichLongTextProperty, isSystemFieldType, normalizeMultiSelectValue, richLongTextToPlainText, validateLongTextValue, normalizePersonValue, validatePersonValue } from '../multitable/field-codecs'
 import { injectSystemFieldValues } from '../multitable/query-service'
 import { cellUserIds, loadCellUserNames, isActorField } from '../multitable/cell-user-names'
 import { cellInputError } from '../multitable/cell-input'
@@ -8544,7 +8545,7 @@ async function createSeededSheet(args: { access: ResolvedRequestAccess; baseId?:
   })
 }
 
-function sendCrossOrgReferenceError(res: Response, err: CrossOrgReferenceError): Response {
+function sendCrossOrgReferenceError(res: Response, err: CrossOrgReferenceError | PrincipalNotInOrgError): Response {
   return res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
 }
 
@@ -8655,6 +8656,9 @@ function serializeWriterFenceConflict(err: unknown): WriterFenceConflictPayload 
 }
 
 function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
+  if (err instanceof PersonFieldRestrictionError) {
+    return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
+  }
   if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) {
     return res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
   }
@@ -8687,7 +8691,7 @@ function serializePatchFailure(recordId: string, err: unknown): PatchFailurePayl
   if (err instanceof ServiceFieldForbiddenError) {
     return { recordId, code: err.code, message: err.message }
   }
-  if (err instanceof ValidationError) {
+  if (err instanceof ValidationError || err instanceof PersonFieldRestrictionError) {
     return { recordId, code: 'VALIDATION_ERROR', message: err.message }
   }
   if (err instanceof ServiceValidationError) {
@@ -9672,7 +9676,8 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
            FOR UPDATE OF m, t`,
         cellParams,
       ) as { rows: Array<{ id: string; data: Record<string, unknown> }> }
-      await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, rows.map(row => row.data))
+      const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, rows.map(row => row.data))
+      await assertPersonCells((sql, params = []) => query(sql, params), sheetId, rows, storedFields.filter(field => field.id === fieldId))
       cellParams.push(rows.map(row => row.id))
       checkedCells = ' AND t.id = ANY($4::uuid[])'
     }
@@ -15044,7 +15049,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // row-deny / version-conflict / field-forbidden on one record skips ONLY that record. The in-transaction CAS
       // (RecordChange.expectedVersion under SELECT FOR UPDATE) is the authoritative concurrency guard.
       if (isMultiOrgStrict()) {
-        await preflightPartialLinkWrites(pool.query.bind(pool), sheetId, new Map(contributing
+        await preflightPartialCellWrites(pool.query.bind(pool), sheetId, new Map(contributing
           .filter(c => !deniedIds.has(c.recordId) && !recordIsForbidden(c.diff))
           .map(c => [c.recordId, c.diff])), 'restore')
       }
@@ -15061,18 +15066,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           })
           outcomes.push({ recordId: c.recordId, status: 'restored', newVersion: result.updated.find((u) => u.recordId === c.recordId)?.version, restoredFieldIds: c.diff.map((d) => d.fieldId) })
         } catch (err) {
-          if (err instanceof CrossOrgReferenceError) throw err
+          if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) throw err
           if (serializeWriterFenceConflict(err)) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'error' }); continue }
           if (err instanceof ServiceVersionConflictError || err instanceof RecordServiceVersionConflictError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'conflict' }); continue }
           if (err instanceof ServiceFieldForbiddenError || err instanceof RecordServiceFieldForbiddenError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'forbidden' }); continue }
-          if (err instanceof ServiceValidationError || err instanceof RecordServiceValidationError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'error' }); continue }
+          if (err instanceof ServiceValidationError || err instanceof RecordServiceValidationError || err instanceof PersonFieldRestrictionError) { outcomes.push({ recordId: c.recordId, status: 'skipped', skipReason: 'error' }); continue }
           throw err
         }
       }
       const restoredCount = outcomes.filter((o) => o.status === 'restored').length
       return res.json({ ok: true, data: { records: outcomes, restoredCount, skippedCount: outcomes.length - restoredCount, targetVersion } })
     } catch (err) {
-      if (err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (isUndefinedTableError(err, 'meta_record_revisions')) return res.status(404).json({ ok: false, error: { code: 'VERSION_NOT_FOUND', message: 'No revision history available' } })
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
@@ -16546,7 +16551,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, getRequestActorId(req))
         }
 
-        const formulaReferences = await assertFieldReferences(query, sheetId, type, property)
+        const formulaReferences = await assertFieldReferences(query, sheetId, type, property, { requested: rawProperty })
         const insert = await query(
           `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
            VALUES ($1, $2, $3, $4, $5::jsonb, $6)
@@ -16581,7 +16586,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       )
       return res.status(201).json({ ok: true, data: { field: serializeFieldRow((fieldRes as any).rows[0]) } })
     } catch (err: any) {
-      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       // W0-1 L4cov: creating an auto-number field runs `backfillAutoNumberField`, now fence-then-block-checked;
       // a durable recovery block surfaces here → 409 RECOVERY_IN_PROGRESS (same shape as reset/revert).
       if (plan && err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
@@ -17179,7 +17184,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // keeps the row's CURRENT order instead of writing back the one it read.
         const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
-        const formulaReferences = await assertFieldReferences(query, sheetId, nextType, writeProperty)
+        const formulaReferences = await assertFieldReferences(query, sheetId, nextType, writeProperty, {
+          previous: locked, requested: parsed.data.property,
+        })
         const update = await query(
           `UPDATE meta_fields
            SET name = $2, type = $3, property = $4::jsonb, "order" = $5, updated_at = now()
@@ -17277,7 +17284,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { field: updated, ...(bulkRecompute ? { bulkRecompute } : {}) } })
     } catch (err: any) {
-      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       // W0-1 L4cov: changing an auto-number field property runs `backfillAutoNumberField` (overwrite), now
       // fence-then-block-checked; a durable recovery block surfaces here → 409 RECOVERY_IN_PROGRESS.
       if (err instanceof SheetWriterBlockedError) {
@@ -19289,6 +19296,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const built = buildXlsxImportRecords(parsed, columnMapping.mapping)
         // Each accepted row commits separately. Refuse an unavailable link before importing earlier rows.
         if (built.records.length > 1) await assertLinkValueReferences(pool.query.bind(pool), sheetId, built.records)
+        if (isMultiOrgStrict()) {
+          await assertPersonCells(pool.query.bind(pool), sheetId, built.records.map(data => ({ data })), fields)
+        }
         const recordService = new RecordService(pool, eventBus)
         // A-min-create (#2255): import-xlsx inherits create-time formula-over-lookup recalc via createRecord.
         recordService.setFormulaRecalcHook((q, sid, ids) => recalcNewRecordFormulas(req, q, sid, ids))
@@ -19347,7 +19357,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (err instanceof ValidationError) {
           return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
         }
-        if (err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
+        if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
         if (err instanceof RecordServiceNotFoundError || err instanceof NotFoundError) {
           return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
         }
@@ -21372,8 +21382,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         if (field.type === 'person') {
           try {
-            const allowed = await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? [])
-            patch[fieldId] = validatePersonValue(value, fieldId, allowed, isPersonSingleRecord(field.property))
+            patch[fieldId] = isMultiOrgStrict()
+              ? normalizePersonValue(value, fieldId, isPersonSingleRecord(field.property))
+              : validatePersonValue(value, fieldId, await resolvePersonAllowed(personRestrictByFieldId.get(fieldId) ?? []), isPersonSingleRecord(field.property))
           } catch (error) {
             fieldErrors[fieldId] = error instanceof Error ? error.message : String(error)
           }
@@ -21566,7 +21577,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (Object.keys(fieldErrors).length > 0) throw new RecordServicePatchFieldValidationError(fieldErrors)
 
           if (Object.keys(patch).length > 0) {
-            await assertLinkValueReferences(query, view.sheetId, [patch], linkUpdates.keys())
+            const { fields: writtenFields } = await assertLinkValueReferences(query, view.sheetId, [patch], linkUpdates.keys())
+            await assertPersonCells(query, view.sheetId, [{ data: patch, previous: currentRow.data }], writtenFields, createPersonMemberResolver(query, view.sheetId))
             // lock-guarded: form-submit EDIT (B2) — ensureRecordNotLocked enforced just above.
             // revision-emitted: D-1c slice ① (A1) — recordRecordRevision(action:'update', source:'public-form') below.
             const updateRes = await query(
@@ -21678,7 +21690,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         Object.assign(patch, await allocateAutoNumberValues(query, view.sheetId, latestFields))
 
         const createActorId = effectivePublicAccessAllowed && !access.userId ? null : getRequestActorId(req)
-        await assertLinkValueReferences(query, view.sheetId, [patch], linkUpdates.keys())
+        const { fields: writtenFields } = await assertLinkValueReferences(query, view.sheetId, [patch], linkUpdates.keys())
+        await assertPersonCells(query, view.sheetId, [{ data: patch }], writtenFields, createPersonMemberResolver(query, view.sheetId))
         // revision-emitted: D-1c slice ① (A6) — recordRecordRevision(action:'create', source:'public-form') below.
         const insertRes = await query(
           `INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by)
@@ -24970,6 +24983,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       viewId: z.string().min(1).optional(),
       sheetId: z.string().min(1).optional(),
       partialSuccess: z.boolean().optional(),
+      replayPersonCell: z.unknown().optional(),
       changes: z.array(z.object({
         recordId: z.string().min(1),
         fieldId: z.string().min(1),
@@ -25062,8 +25076,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // to apply them. Skipped/denied records are simply never written under it (no oracle change).
       const batchId = randomUUID()
 
+      const replayPersonCell = isMultiOrgStrict() && parsed.data.replayPersonCell === true
       if (parsed.data.partialSuccess === true) {
-        await preflightPartialLinkWrites(pool.query.bind(pool), sheetId, changesByRecord, 'rest')
+        await preflightPartialCellWrites(pool.query.bind(pool), sheetId, changesByRecord, 'rest', replayPersonCell)
         const updated: Array<{ recordId: string; version: number }> = []
         const records: Array<{ recordId: string; data: Record<string, unknown> }> = []
         const relatedRecords: Array<{ sheetId: string; recordId: string; data: Record<string, unknown> }> = []
@@ -25076,6 +25091,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             const result = await recordWriteService.patchRecords({
               sheetId,
               changesByRecord: new Map([[recordId, recordChanges]]),
+              replayPersonCell,
               actorId: getRequestActorId(req),
               fields,
               visiblePropertyFields: readableEchoFields,
@@ -25122,6 +25138,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const result = await recordWriteService.patchRecords({
         sheetId,
         changesByRecord,
+        replayPersonCell,
         actorId: getRequestActorId(req),
         fields,
         visiblePropertyFields: readableEchoFields,

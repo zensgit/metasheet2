@@ -3,8 +3,10 @@ import { planArchiveAttachmentCells, projectArchiveAttachmentCells, type Archive
 import { applyArchiveAttachmentBatch, type RecoveryArchiveAttachmentBatch } from './recovery-archive-attachment-batch'
 
 import type { QueryFn } from './permission-service'
+import { PrincipalNotInOrgError } from '../org/principal-wall'
 import { CrossOrgReferenceError } from '../org/reference-wall'
 import { assertLinkValueReferences } from './link-value-references'
+import { assertPersonCells } from './person-cell-wall'
 import { assertInTransaction } from './pg-transaction-guard'
 import {
   acquireCanonicalSheetFencesInOrder,
@@ -364,6 +366,7 @@ export type ExactAnchorApplyRefusal =
   | 'schema-drift' // schemaHash mismatch (retype/property/field set) OR plan.driftCount > 0 ⇒ WHOLE apply refused, zero writes
   | 'inbound-unprovable' // plan.resurrects.length > 0 — at-anchor inbound relations cannot be proven (D1c)
   | 'cross-org-reference'
+  | 'principal-not-in-org'
   | 'link-integrity' // missing/ambiguous foreign sheet, missing/wrong-sheet target, same-op delete target, mirror, or hierarchy parent cycle
   | 'value-invalid' // current-schema scalar exactness OR whole-record validateRecord fails
   | 'record-locked' // in-fence lock check: record locked by another actor (values-free)
@@ -2359,8 +2362,9 @@ async function applyExactAnchorRecoveryAttempt(
         }
       }
 
-      await assertLinkValueReferences(query, input.sheetId, revertWrites.map(write => write.projectedData),
+      const { fields: writtenFields } = await assertLinkValueReferences(query, input.sheetId, revertWrites.map(write => write.projectedData),
         revertWrites.flatMap(write => write.linkUpdates.map(update => update.fieldId)))
+      await assertPersonCells(query, input.sheetId, revertWrites.map(write => ({ data: write.patch })), writtenFields)
 
       // Apply — every write revision-emitted + ledger-tagged.
       const op = await mintOperation(query, input.sheetId)
@@ -2686,6 +2690,9 @@ async function applyExactAnchorRecoveryAttempt(
     })
     return { result: success, leaseBusy: false, ...(asyncReceipt ? { asyncReceipt } : {}) }
   } catch (e) {
+    if (e instanceof PrincipalNotInOrgError) {
+      return { result: { ok: false, reason: 'principal-not-in-org' }, leaseBusy: false }
+    }
     if (e instanceof CrossOrgReferenceError) {
       return { result: { ok: false, reason: 'cross-org-reference' }, leaseBusy: false }
     }

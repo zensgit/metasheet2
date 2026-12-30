@@ -27,7 +27,9 @@ import {
   isWriterFenceEnabled,
 } from './canonical-sheet-fence'
 import { recordConfigRevision } from './config-revision-recorder'
+import { mapFieldType } from './field-codecs'
 import { assertFieldReferences } from './field-reference-wall'
+import { assertPersonCells } from './person-cell-wall'
 import {
   canonicalFieldRetypeConvertPlanInput,
   classifyFieldRetypeConvertCell,
@@ -745,6 +747,11 @@ export async function undoFieldRetypeConvert(
   // 只碰「原值 ≠ 后态」的行——正是转换碰过的那些（③ 已证当前值 == 后态）。
   const expectedTouched = preImages.filter((row) => !(row.hasKey && typeof row.value === 'string' && row.value === row.post))
   if (expectedTouched.length > 0) {
+    if (mapFieldType(String(job.source_type ?? '')) === 'person') {
+      await assertPersonCells(query, sheetId,
+        expectedTouched.filter(row => row.hasKey).map(row => ({ data: { [fieldId]: row.value } })),
+        [{ id: fieldId, type: 'person' }])
+    }
     // lock-exempt: field retype undo — schema op restoring the converted field's key sheet-wide from its pre-image under canManageFields + the full-table-read gate; not a per-record user edit.
     // revision-emitted: one record revision per restored row at its new version — recordRecordRevisionsBatch below, same txn.
     const restored = await query(

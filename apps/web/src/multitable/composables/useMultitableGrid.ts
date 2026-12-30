@@ -2144,8 +2144,8 @@ export function useMultitableGrid(opts: {
     }
     // A step back to a cell that held nothing names an empty value: a change that names none is stored as no change
     // (the manual row route refuses it), and a select takes only text.
-    const sentValue = !replay || value != null ? value
-      : fields.value.find((field) => field.id === fieldId)?.type === 'select' ? '' : null
+    const replayType = replay && fields.value.find((field) => field.id === fieldId)?.type
+    const sentValue = !replay || value != null ? value : replayType === 'select' ? '' : null
     // An undo or redo names no view, as before it took a turn here.
     const send = () => manualWrite
       ? client.patchManualRowFields(recordId, {
@@ -2156,6 +2156,7 @@ export function useMultitableGrid(opts: {
       : client.patchRecords({
         sheetId,
         viewId: replay ? undefined : viewId,
+        ...(replayType === 'person' ? { replayPersonCell: true } : {}),
         changes: [{ recordId, fieldId, value: sentValue, expectedVersion }],
       })
 

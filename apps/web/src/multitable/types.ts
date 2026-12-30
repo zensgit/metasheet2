@@ -1298,6 +1298,7 @@ export interface PatchRecordsInput {
   viewId?: string
   sheetId?: string
   partialSuccess?: boolean
+  replayPersonCell?: true
   changes: CellChange[]
 }
 

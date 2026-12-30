@@ -595,6 +595,7 @@ describe('HTTP mapping — every current ExactAnchorApplyRefusal is values-free'
     'schema-drift',
     'inbound-unprovable',
     'cross-org-reference',
+    'principal-not-in-org',
     'link-integrity',
     'value-invalid',
     'record-locked',

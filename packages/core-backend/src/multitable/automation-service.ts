@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { assertLinkValueReferences } from './link-value-references'
+import { assertAutomationPatchReferences } from './link-value-references'
 import { sql, type Kysely } from 'kysely'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
@@ -5983,7 +5983,7 @@ export class AutomationService {
       }
       ensureRecordNotLocked(opts.lockActorId, lockRow, () => new Error(opts.lockedMessage))
       if (opts.sourceSheetId !== sheetId) await assertSheetReferences(query, { sheetId: opts.sourceSheetId }, [sheetId])
-      await assertLinkValueReferences(query, sheetId, [patch])
+      await assertAutomationPatchReferences(query, sheetId, recordId, patch)
       // lock-guarded: resultWriteback patch — ensureRecordNotLocked (opts.lockActorId, the trigger actor for a cross-base target) enforced immediately above; a locked target throws and rolls back.
       // revision-emitted: D-1c slice ④ (A7 approval resultWriteback) — recordRecordRevision below, same txn.
       const updateRes = await query(

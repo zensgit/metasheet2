@@ -7,7 +7,8 @@ import { DirectoryConnectionError } from '../directory/connection-disable'
 import { randomUUID } from 'crypto'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
-import { assertLinkValueReferences } from './link-value-references'
+import { assertAutomationPatchReferences, assertLinkValueReferences } from './link-value-references'
+import { assertPersonCells } from './person-cell-wall'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
 import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
@@ -3843,7 +3844,7 @@ export class AutomationExecutor {
 
         await assertMergeableWriteInTransaction(query, 'automation update_record')
         if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
-        await assertLinkValueReferences(query, effectiveSheetId, [patch])
+        await assertAutomationPatchReferences(query, effectiveSheetId, effectiveRecordId, patch)
         // RETURNING version, data: the FULL post-merge row becomes the revision snapshot (NOT the
         // patch — D-1c §4.2's merge trap: a naive `snapshot: patch` truncates every multi-field
         // record; `reconstructRecordsAtT` reads `snapshot` as the full record, record-reconstructor.ts:63).
@@ -4877,7 +4878,8 @@ export class AutomationExecutor {
         // as sanitizeRichLongTextInWritePayload above already does; gate off ⇒ `{}` ⇒ untouched.
         Object.assign(data, validateAutomationOptionValues(currentFields, data))
         if (targetSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [targetSheetId])
-        await assertLinkValueReferences(query, targetSheetId, [data])
+        const { fields: writtenFields } = await assertLinkValueReferences(query, targetSheetId, [data])
+        await assertPersonCells(query, targetSheetId, [{ data }], writtenFields)
         // xbase-write-gated: routes through evaluateCrossBaseWrite (gate computed above) — a cross-base
         // create is rejected before this INSERT unless claim==truth + trigger-actor base-write (§1.3 vector).
         // revision-emitted: D-1c slice ③ (A4) — recordRecordRevision(action:'create') below, same txn.
@@ -5420,7 +5422,7 @@ export class AutomationExecutor {
         updateRecordWithRevision: async (t, sheetId, recordId, values) => {
           await assertMergeableWriteInTransaction(t.query, 'automation update of the record bound to a form snapshot')
           if (sheetId !== context.sheetId) await assertSheetReferences(t.query, { sheetId: context.sheetId }, [sheetId])
-          await assertLinkValueReferences(query, sheetId, [values])
+          await assertAutomationPatchReferences(query, sheetId, recordId, values)
           // xbase-write-gated: evaluateCrossBaseWriteGate accepted the server-pinned target above.
           // lock-guarded: recordExists holds FOR UPDATE and calls ensureRecordNotLocked in this transaction.
           // revision-emitted: recordRecordRevision runs below in this transaction before commit.

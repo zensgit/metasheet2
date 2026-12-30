@@ -1153,6 +1153,21 @@ export function validatePersonValue(
   allowedUserIds: ReadonlySet<string> | null,
   limitSingleRecord: boolean,
 ): string[] {
+  const normalized = normalizePersonValue(value, fieldId, limitSingleRecord)
+  // SECURITY: reject any userId outside the sheet member set. A null set is a closed set.
+  const allowed = allowedUserIds ?? new Set<string>()
+  const nonMembers = normalized.filter((userId) => !allowed.has(userId))
+  if (nonMembers.length > 0) {
+    throw new Error(
+      `Person user(s) not a member of this sheet for ${fieldId}: ${nonMembers.join(', ')}`,
+    )
+  }
+
+  return normalized
+}
+
+/** Shape and cardinality only. Check eligibility against the locked cell before writing. */
+export function normalizePersonValue(value: unknown, fieldId: string, limitSingleRecord: boolean): string[] {
   if (value === null || value === undefined || value === '') return []
   if (!Array.isArray(value)) {
     throw new Error(`Person value must be an array for ${fieldId}`)
@@ -1179,15 +1194,6 @@ export function validatePersonValue(
 
   if (limitSingleRecord && normalized.length > 1) {
     throw new Error(`Person field only allows a single user for ${fieldId}`)
-  }
-
-  // SECURITY: reject any userId outside the sheet member set. A null set is a closed set.
-  const allowed = allowedUserIds ?? new Set<string>()
-  const nonMembers = normalized.filter((userId) => !allowed.has(userId))
-  if (nonMembers.length > 0) {
-    throw new Error(
-      `Person user(s) not a member of this sheet for ${fieldId}: ${nonMembers.join(', ')}`,
-    )
   }
 
   return normalized
