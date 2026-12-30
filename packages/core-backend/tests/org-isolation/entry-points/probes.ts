@@ -246,11 +246,6 @@ const RENAMED = 'renamed-by-someone-else'
  * accepts, so they are written out one by one. Destructive ones come last.
  */
 export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
-  {
-    row: 'POST /api/approvals', body: o => ({ templateId: o.ids.approvalTemplate, formData: { reason: 'filed-by-someone-else' } }),
-    state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'), shows: 'filed-by-someone-else',
-  },
-  { row: 'PATCH /api/approval-templates/:id', body: renamed, state: rowsOf('approval_templates', 'id', 'approvalTemplate'), shows: RENAMED },
 ]
 
 /** A write to one row's URL: the override twin travels as POST with the override header. */

@@ -63,12 +63,9 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
   '? | plugins/plugin-integration-core/lib/stock-preparation-project-delete.cjs | createStockPreparationProjectDelete.appendAudit.insertOne | 3ae6a821':
     { from: 'helper', owner: 'MO-H10', helper: 'insertOne', reaches: ['integration_stock_prep_audit'],
       why: 'pass-through the audit store writes into; the audit store call of insertOne is its own site' },
-  'approval_instances | packages/core-backend/src/seeds/seed-approvals.ts | main | acf29a6b':
-    { from: 'none', owner: 'MO-H6a',
-      why: 'demo seed script, writes no org_id' },
-  'approval_instances | packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts | AfterSalesApprovalBridgeService.submitRefundApproval | 0ad69362':
-    { from: 'none', owner: 'MO-H6a',
-      why: 'the refund command carries no organization and the service reads none, org_id stays NULL' },
+  'approval_delegations | packages/core-backend/src/services/ApprovalDelegationConfig.ts | createDelegation | a8fdc0a9':
+    { from: 'default', owner: 'MO-H7a',
+      why: 'compatibility creation names no organization; mo_org_fill supplies the only registered one' },
   'approval_instances | packages/core-backend/src/services/ApprovalBridgeService.ts | ApprovalBridgeService.upsertPlmMirror | b7cdd8d7':
     { from: 'none', owner: 'MO-H6a',
       why: 'a PLM source has no organization; the ratified approval org design keeps plm: mirrors NULL' },
@@ -76,6 +73,12 @@ export const HAND_WRITTEN_INSERT_SITES: Readonly<Record<string, HandRow>> = {
     { from: 'none', owner: 'MO-H12', why: 'an operator tool that works without any organization; the row says platform' },
   'audit_logs_archive | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.archiveOldLogs | d277545b':
     { from: 'row', owner: 'MO-H12', why: 'copies whole audit_logs rows, their organization and attribution included' },
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.cloneTemplate | dfb201f6':
+    { from: 'default', owner: 'MO-H7a',
+      why: 'compatibility creation names no organization; the attribution trigger supplies the only registered one, else the row stays legacy' },
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | dd439154':
+    { from: 'default', owner: 'MO-H7a',
+      why: 'compatibility creation names no organization; the attribution trigger supplies the only registered one, else the row stays legacy' },
   'data_sources | packages/core-backend/src/data-adapters/DataSourceManager.ts | DataSourceManager.persistDataSource | f9bf1712':
     { from: 'session', owner: 'MO-H14',
       why: 'creation uses the verified organization and updates preserve the stored organization' },
@@ -188,9 +191,11 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'approval_attachments | packages/core-backend/src/routes/approval-attachments.ts | createApprovalAttachmentRouter | 4d7e1bab': 'column:org_id',
   'approval_attachments | packages/core-backend/src/routes/approval-attachments.ts | createApprovalAttachmentRouter | c5ff4d4a': 'column:org_id',
   'approval_comments | packages/core-backend/src/services/approval-comment-service.ts | createApprovalComment | dd9b4290': 'parent:instance_id',
-  'approval_delegations | packages/core-backend/src/services/ApprovalDelegationConfig.ts | createDelegation | a8fdc0a9': 'pending-column:MO-H7a',
+  'approval_delegations | packages/core-backend/src/services/ApprovalDelegationConfig.ts | createDelegation | d89bfa0a': 'column:org_id',
   'approval_form_drafts | packages/core-backend/src/services/approval-form-draft-service.ts | saveApprovalFormDraft | 2f33c54b': 'parent:template_id',
   'approval_form_field_revisions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.insertFormFieldRevisions | b7c53f0f': 'parent:instance_id',
+  'approval_instances | packages/core-backend/src/seeds/seed-approvals.ts | main | 4e69a367': 'column:org_id',
+  'approval_instances | packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts | AfterSalesApprovalBridgeService.submitRefundApproval | b8ddda28': 'column:org_id',
   'approval_instances | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createApproval | dd956e99': 'column:org_id',
   'approval_instances | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createCancelRoundInstance | 670e95c9': 'column:org_id',
   'approval_instances | plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance | f7496fae': 'column:org_id',
@@ -218,8 +223,8 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'approval_template_versions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | f209d1dd': 'parent:template_id',
   'approval_template_versions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.restoreTemplateVersion | f85987b5': 'parent:template_id',
   'approval_template_versions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.updateTemplate | a3bfa202': 'parent:template_id',
-  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.cloneTemplate | dfb201f6': 'pending-column:MO-H7a',
-  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | dd439154': 'pending-column:MO-H7a',
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.cloneTemplate | 9c1d5636': 'column:org_id',
+  'approval_templates | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createTemplate | 9ee32606': 'column:org_id',
   'approval_usable_member_groups | packages/core-backend/src/services/approval-directory.ts | bindApprovalUsableMemberGroup | b2de8236': 'column:org_id',
   'audit_compliance | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.logComplianceEvent | 93b7796a': 'parent:audit_log_id',
   'audit_data_changes | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.logDataChanges | 52459379': 'parent:audit_log_id',

@@ -21,7 +21,7 @@
 import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec-generated'
 import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
 import type { ScanCheck, ScanRetired, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
-import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
+import { systemApprovalTemplateSql } from '../db/seeds/system-approval-templates'
 import { HARD_RULE_EXTRA_CHECKS, vectorsOfCheck } from './hard-rule-vectors'
 import type { IsolationRulesQuery } from './isolation-rules'
 
@@ -258,7 +258,7 @@ class Builder {
   shared(table: string, alias: string, depth = 0): string | null {
     if (table === 'approval_templates') {
       this.type(table, 'key')
-      return `COALESCE(${alias}.id::text = ${literal(CANCEL_ROUND_TEMPLATE_ID)} AND ${alias}.key = ${literal(CANCEL_ROUND_TEMPLATE_KEY)}, false)`
+      return systemApprovalTemplateSql(alias)
     }
     const spec: ScanTableOrg | undefined = this.spec.tables[table]
     if (!spec || spec.via !== 'parent' || depth > 8) return null

@@ -32,7 +32,8 @@
     "scripts/directory-controlled-handover.ts",
     "scripts/dingtalk-login-repair.ts",
     "scripts/dingtalk-login-repair-main.ts",
-    "scripts/bootstrap-yida-initialization-owner.ts"
+    "scripts/bootstrap-yida-initialization-owner.ts",
+    "scripts/copy-shared-approval-templates.ts"
   ],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/__tests__/**"]
 }

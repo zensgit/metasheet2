@@ -37,6 +37,22 @@ describe('approvals/recentTemplates', () => {
     expect(listRecentTemplates('u1')).toHaveLength(1)
   })
 
+  it('keeps one list per organization of the session and forgets the one that names none', () => {
+    const signIn = (org: string) => localStorage.setItem('auth_token', `h.${btoa(JSON.stringify({ sub: 'u1', tenantId: org }))}.s`)
+    recordRecentTemplate('u1', { templateId: 'old', name: 'old' }, 1000)
+    signIn('org-a')
+    expect(listRecentTemplates('u1')).toEqual([])
+    recordRecentTemplate('u1', { templateId: 'a', name: 'a' }, 2000)
+    signIn('org-b')
+    expect(listRecentTemplates('u1')).toEqual([])
+    recordRecentTemplate('u1', { templateId: 'b', name: 'b' }, 3000)
+    expect(listRecentTemplates('u1').map((e) => e.templateId)).toEqual(['b'])
+    signIn('org-a')
+    expect(listRecentTemplates('u1').map((e) => e.templateId)).toEqual(['a'])
+    localStorage.removeItem('auth_token')
+    expect(listRecentTemplates('u1')).toEqual([])
+  })
+
   it('degrades corrupted storage to an empty list', () => {
     localStorage.setItem('approval-recent-templates:u1', '{not json')
     expect(listRecentTemplates('u1')).toEqual([])

@@ -32,10 +32,10 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/admin/directory/integrations/:integrationId/web-login': ['b injected admin', ''],
   'GET /api/admin/directory/routing-policy': ['b injected admin', ''],
   'GET /api/approval-template-groups': ['b injected admin moved', ''],
-  'GET /api/approval-templates': ['b injected admin moved', 'b injected admin moved'],
-  'GET /api/approval-templates/:id': ['b injected admin moved', 'b injected admin moved'],
-  'GET /api/approval-templates/:id/usage': ['b injected admin moved', 'b injected admin moved'],
-  'GET /api/approval-templates/:id/versions': ['b injected admin moved', 'b injected admin moved'],
+  'GET /api/approval-templates': ['b injected admin moved', ''],
+  'GET /api/approval-templates/:id': ['b injected admin moved', ''],
+  'GET /api/approval-templates/:id/usage': ['b injected admin moved', ''],
+  'GET /api/approval-templates/:id/versions': ['b injected admin moved', ''],
   'GET /api/approvals/:id': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/:id/comments': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/:id/comments/mention-candidates': ['b injected admin moved', ''],
@@ -206,12 +206,12 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
 
 /** Writes against gap rows (probes.ts has their bodies): through means the write was accepted. */
 export const OPEN_WRITE_CASES: Readonly<Record<string, Expectation>> = {
-  'PATCH /api/approval-templates/:id': ['b admin moved', 'b admin moved'],
-  'POST /api/approvals': ['b admin moved', 'b admin moved'],
 }
 
 /** Writes against sealed rows that name an object: refused 403 or 404, and the owner is not. */
 export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
+  'PATCH /api/approval-templates/:id': ['b injected admin moved', ''],
+  'POST /api/approvals': ['b injected admin moved', ''],
   'PATCH /api/admin/directory/integration-capabilities/:integrationId': ['b injected admin', ''],
   'PUT /api/admin/directory/integrations/:integrationId': ['b injected admin', ''],
   'PUT /api/admin/directory/integrations/:integrationId/approval-card-config': ['b injected admin', ''],
@@ -794,6 +794,65 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     test: 'keeps the attendance notices of a suspended organization on every channel until it is active again',
     rows: [
       'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'answers for a template of the other organization as for one that does not exist, for an administrator too',
+    rows: [
+      'POST /api/approval-templates/:id/archive',
+      'POST /api/approval-templates/:id/clone',
+      'DELETE /api/approval-templates/:id/group',
+      'OVERRIDE DELETE /api/approval-templates/:id/group',
+      'POST /api/approval-templates/:id/group',
+      'POST /api/approval-templates/:id/publish',
+      'POST /api/approval-templates/:id/route-preview',
+      'POST /api/approval-templates/:id/unarchive',
+      'GET /api/approval-templates/:id/versions/:versionId',
+      'POST /api/approval-templates/:id/versions/:versionId/restore',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'lists, counts and groups the templates of the acting organization and the system ones',
+    rows: [
+      'POST /api/approval-template-groups/backfill/execute',
+      'GET /api/approval-template-groups/backfill/preview',
+      'GET /api/approval-templates/categories',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'keeps the template groups of an organization and their backfill to itself',
+    rows: [
+      'POST /api/approval-template-groups',
+      'POST /api/approval-template-groups/:id/archive',
+      'POST /api/approval-template-groups/:id/unarchive',
+      'GET /api/approval-template-groups/backfill/batches',
+      'POST /api/approval-template-groups/backfill/batches/:batchId/rollback',
+      'POST /api/approval-template-groups/reorder',
+    ],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'lets an organization make, change and use its own templates, and writes whose they are',
+    rows: ['POST /api/approval-templates'],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'starts an approval in the acting organization, from its own templates only',
+    rows: ['POST /api/approvals/preview'],
+  },
+  {
+    file: 'integration/approval-template-org.db.test.ts',
+    test: 'keeps the delegations of an organization to itself and routes no approval of another one by them',
+    rows: [
+      'GET /api/approval-delegations',
+      'DELETE /api/approval-delegations/:id',
+      'OVERRIDE DELETE /api/approval-delegations/:id',
+      'GET /api/approval-delegations/mine',
+      'DELETE /api/approval-delegations/mine/:id',
+      'OVERRIDE DELETE /api/approval-delegations/mine/:id',
     ],
   },
 ]

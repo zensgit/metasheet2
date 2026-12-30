@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { BatchPushError, type BatchField, type BatchQuery } from './batch-push'
 import { BATCH_RESULT_TYPES, type BatchPost } from './batch-results'
 import { loadBatchWorkflowTemplate } from './batch-workflow-template'
@@ -25,6 +26,7 @@ export const workflowLinksSchema = z.object({
 }).strict().refine(input => new Set(input.links.map(link => link.templateId)).size === input.links.length)
 
 type Post = z.infer<typeof post>
+type Access = OrgBoundAccess & { userId: string }
 type Template = Awaited<ReturnType<typeof loadBatchWorkflowTemplate>>
 type Link = { templateId: string; definitionId: string; posts: BatchPost[] }
 type Settings = { version: number; links: Link[] }
@@ -108,39 +110,39 @@ export async function readWorkflowLinks(query: BatchQuery, sheetId: string): Pro
 }
 
 export async function saveWorkflowLinks(
-  query: BatchQuery, sheetId: string, userId: string, input: z.infer<typeof workflowLinksSchema>, editor: Editor,
+  query: BatchQuery, sheetId: string, access: Access, input: z.infer<typeof workflowLinksSchema>, editor: Editor,
 ) {
   if ((await readWorkflowLinks(query, sheetId)).version !== input.version) throw linkChanged()
   const links: Link[] = []
   for (const link of input.links) {
-    const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, userId)
+    const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, access.userId, access)
     if (definitionId !== link.definitionId) throw linkChanged()
     links.push({ templateId: link.templateId, definitionId, posts: normalizeWorkflowPosts(link.posts, template.approvalGraph, editor.readableEchoFields, editor) })
   }
   await query(`INSERT INTO multitable_batch_workflow_links(sheet_id,version,links,updated_by)
     VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(sheet_id) DO UPDATE SET version=EXCLUDED.version,
     links=EXCLUDED.links, updated_by=EXCLUDED.updated_by, updated_at=now()`,
-  [sheetId, input.version + 1, JSON.stringify(links), userId])
-  return presentWorkflowLinks(query, sheetId, userId, editor.readableEchoFields, true)
+  [sheetId, input.version + 1, JSON.stringify(links), access.userId])
+  return presentWorkflowLinks(query, sheetId, access, editor.readableEchoFields, true)
 }
 
 /** A workflow post cannot confer membership or turn protected PLM columns into hand-entry columns. */
 async function assertPostTargets(
-  query: BatchQuery, sheetId: string, userId: string, posts: BatchPost[], template: Template['template'], lock: boolean,
+  query: BatchQuery, sheetId: string, access: Access, posts: BatchPost[], template: Template['template'], lock: boolean,
 ) {
   if (!posts.length) return
   const ids = [...new Set(posts.map(item => item.userId))]
   const delegations = await resolveActiveDelegationMap(query as Parameters<typeof resolveActiveDelegationMap>[0], {
-    templateId: template.id, now: new Date(),
+    templateId: template.id, now: new Date(), access,
   })
   const policy = template.approvalGraph.policy?.autoApproval?.samePersonPolicy
   if (ids.some(id => Object.hasOwn(delegations, id))
-    || (ids.includes(userId) && (policy === 'transfer_direct_manager' || policy === 'transfer_dept_head'))) {
+    || (ids.includes(access.userId) && (policy === 'transfer_direct_manager' || policy === 'transfer_dept_head'))) {
     throw new BatchPushError(409, 'BATCH_POST_REDIRECTED', '固定岗位不能委托或自动转交，请核对流程经办人')
   }
   let org: string
   try {
-    org = await deriveApprovalInstanceOrgId(query, userId)
+    org = fenceOrgOf(access) ?? await deriveApprovalInstanceOrgId(query, access.userId)
   } catch (error) {
     if (error instanceof ApprovalOrgUnresolvedError) throw invalid()
     throw error
@@ -156,14 +158,14 @@ async function assertPostTargets(
 }
 
 /** The launcher never receives mappings, unpublished templates or unavailable link identifiers. */
-export async function presentWorkflowLinks(query: BatchQuery, sheetId: string, userId: string, fields: Fields, manage: boolean) {
+export async function presentWorkflowLinks(query: BatchQuery, sheetId: string, access: Access, fields: Fields, manage: boolean) {
   const stored = await readWorkflowLinks(query, sheetId)
   const links = []
   for (const link of stored.links) {
     try {
-      const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, userId)
+      const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, access.userId, access)
       const posts = normalizeWorkflowPosts(link.posts, template.approvalGraph, fields)
-      if (!manage) await assertPostTargets(query, sheetId, userId, posts, template, false)
+      if (!manage) await assertPostTargets(query, sheetId, access, posts, template, false)
       links.push({ templateId: link.templateId, definitionId, name: template.name, ...(manage ? { posts } : {}) })
     } catch (error) {
       if (!(error instanceof BatchPushError) || ![403, 409].includes(error.status)) throw error
@@ -176,7 +178,7 @@ export async function presentWorkflowLinks(query: BatchQuery, sheetId: string, u
 
 /** Recheck inside the same transaction as the approval binding, under the shared config lock. */
 export async function resolveWorkflowLink(
-  query: BatchQuery, sheetId: string, userId: string, fields: Fields, choice?: BatchTemplateLink, lock = false,
+  query: BatchQuery, sheetId: string, access: Access, fields: Fields, choice?: BatchTemplateLink, lock = false,
 ) {
   const settings = await readWorkflowLinks(query, sheetId)
   if (!choice) {
@@ -185,10 +187,10 @@ export async function resolveWorkflowLink(
   }
   const link = settings.links.find(item => item.templateId === choice.templateId)
   if (!link || settings.version !== choice.version) throw linkChanged()
-  const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, userId)
+  const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, access.userId, access)
   if (definitionId !== choice.definitionId) throw linkChanged()
   const posts = normalizeWorkflowPosts(link.posts, template.approvalGraph, fields)
-  await assertPostTargets(query, sheetId, userId, posts, template, lock)
+  await assertPostTargets(query, sheetId, access, posts, template, lock)
   return posts.length ? { definitionId, byNode: {}, posts } : null
 }
 

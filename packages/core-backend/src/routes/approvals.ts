@@ -697,6 +697,7 @@ export async function resolveApprovalTemplateVisibilityActor(req: Request): Prom
     permissions,
     isTemplateManager: req.user?.role === 'admin'
       || isApprovalTemplateManager(resolveApprovalActorRoleClaims(req), permissions),
+    ...approvalSessionOrg(req),
   }
 }
 
@@ -1982,7 +1983,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         slaHours: req.body?.slaHours,
         formSchema: req.body?.formSchema,
         approvalGraph: req.body?.approvalGraph,
-      })
+      }, approvalSessionOrg(req))
       res.status(201).json(template)
     } catch (error) {
       handleApprovalsError(
@@ -2034,7 +2035,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         ...('slaHours' in (req.body ?? {}) ? { slaHours: req.body.slaHours } : {}),
         formSchema: req.body?.formSchema,
         approvalGraph: req.body?.approvalGraph,
-      })
+      }, approvalSessionOrg(req))
       res.json(template)
     } catch (error) {
       handleApprovalsError(
@@ -2053,7 +2054,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   // (path is distinct), but we keep it adjacent to the other per-id routes.
   r.post('/api/approval-templates/:id/clone', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const template = await productService.cloneTemplate(req.params.id)
+      const template = await productService.cloneTemplate(req.params.id, approvalSessionOrg(req))
       res.status(201).json(template)
     } catch (error) {
       handleApprovalsError(
@@ -2096,7 +2097,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   // status.
   r.get('/api/approval-templates/:id/usage', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const usage = await productService.getTemplateUsage(req.params.id)
+      const usage = await productService.getTemplateUsage(req.params.id, approvalSessionOrg(req))
       res.json(usage)
     } catch (error) {
       handleApprovalsError(
@@ -2113,7 +2114,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   // fails closed for any non-'published' status); already-running instances are untouched.
   r.post('/api/approval-templates/:id/archive', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const template = await productService.archiveTemplate(req.params.id)
+      const template = await productService.archiveTemplate(req.params.id, approvalSessionOrg(req))
       res.json(template)
     } catch (error) {
       handleApprovalsError(
@@ -2127,7 +2128,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
   r.post('/api/approval-templates/:id/unarchive', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const template = await productService.unarchiveTemplate(req.params.id)
+      const template = await productService.unarchiveTemplate(req.params.id, approvalSessionOrg(req))
       res.json(template)
     } catch (error) {
       handleApprovalsError(
@@ -2144,7 +2145,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   // of the template-authoring surface.
   r.get('/api/approval-templates/:id/versions', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const versions = await productService.listTemplateVersions(req.params.id)
+      const versions = await productService.listTemplateVersions(req.params.id, approvalSessionOrg(req))
       res.json({ versions })
     } catch (error) {
       handleApprovalsError(
@@ -2158,7 +2159,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
 
   r.get('/api/approval-templates/:id/versions/:versionId', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
-      const version = await productService.getTemplateVersion(req.params.id, req.params.versionId)
+      const version = await productService.getTemplateVersion(req.params.id, req.params.versionId, approvalSessionOrg(req))
       if (!version) {
         return res.status(404).json(
           approvalErrorResponse('APPROVAL_TEMPLATE_VERSION_NOT_FOUND', 'Approval template version not found'),
@@ -2184,6 +2185,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         req.params.id,
         req.params.versionId,
         { expectedLatestVersionId: req.body?.expectedLatestVersionId },
+        approvalSessionOrg(req),
       )
       res.status(201).json(version)
     } catch (error) {
@@ -3206,7 +3208,8 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const delegatorUserId = typeof req.query.delegatorUserId === 'string' ? req.query.delegatorUserId : undefined
       // Audit mode: `?includeInactive=true` also returns disabled/expired rows (history).
       const includeInactive = req.query.includeInactive === 'true' || req.query.includeInactive === '1'
-      const rows = await listDelegations(pool.query.bind(pool), { delegatorUserId, includeInactive })
+      const access = approvalSessionOrg(req)
+      const rows = await listDelegations(pool.query.bind(pool), { delegatorUserId, includeInactive }, access)
       // The routed-approval count is an AUDIT metric derived from the frozen `delegatedFrom`
       // trail on approval_assignments.metadata (per-delegator granularity). It is a hash
       // aggregate over approval_assignments (no expression index on delegatedFrom), so it is
@@ -3215,7 +3218,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       if (!includeInactive) {
         return res.json({ data: rows })
       }
-      const routed = await countDelegatedApprovals(pool.query.bind(pool), delegatorUserId ? { delegatorUserId } : {})
+      const routed = await countDelegatedApprovals(pool.query.bind(pool), delegatorUserId ? { delegatorUserId } : {}, access)
       res.json({ data: rows.map((row) => ({ ...row, routedApprovalCount: routed[row.delegatorUserId] ?? 0 })) })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DELEGATION_LIST_FAILED', 'Failed to list delegations')
@@ -3231,8 +3234,9 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const actorId = resolveApprovalActorId(req)
       if (!actorId) return res.status(401).json(approvalErrorResponse('APPROVAL_ACTOR_UNRESOLVED', 'Unable to resolve actor'))
       // Own active + history (audit visibility for the delegator themselves), newest first.
-      const rows = await listDelegations(pool.query.bind(pool), { delegatorUserId: actorId, includeInactive: true })
-      const routed = await countDelegatedApprovals(pool.query.bind(pool), { delegatorUserId: actorId })
+      const access = approvalSessionOrg(req)
+      const rows = await listDelegations(pool.query.bind(pool), { delegatorUserId: actorId, includeInactive: true }, access)
+      const routed = await countDelegatedApprovals(pool.query.bind(pool), { delegatorUserId: actorId }, access)
       res.json({ data: rows.map((row) => ({ ...row, routedApprovalCount: routed[row.delegatorUserId] ?? 0 })) })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DELEGATION_MINE_LIST_FAILED', 'Failed to list own delegations')
@@ -3253,7 +3257,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         scopeTemplateId: typeof body.scopeTemplateId === 'string' ? body.scopeTemplateId : null,
         startAt: typeof body.startAt === 'string' ? body.startAt : '',
         endAt: typeof body.endAt === 'string' ? body.endAt : '',
-      })
+      }, approvalSessionOrg(req))
       res.status(201).json({ data: created })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DELEGATION_MINE_CREATE_FAILED', 'Failed to create own delegation')
@@ -3265,7 +3269,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const actorId = resolveApprovalActorId(req)
       if (!actorId) return res.status(401).json(approvalErrorResponse('APPROVAL_ACTOR_UNRESOLVED', 'Unable to resolve actor'))
       const id = typeof req.params.id === 'string' ? req.params.id : ''
-      const result = await disableOwnDelegation(pool.query.bind(pool), id, actorId)
+      const result = await disableOwnDelegation(pool.query.bind(pool), id, actorId, approvalSessionOrg(req))
       if (result.status === 'not_found') return res.status(404).json(approvalErrorResponse('APPROVAL_DELEGATION_NOT_FOUND', 'Delegation not found'))
       if (result.status === 'forbidden') return res.status(403).json(approvalErrorResponse('APPROVAL_DELEGATION_FORBIDDEN', 'You can only manage your own delegation'))
       res.json({ data: { id, disabled: true } })
@@ -3284,7 +3288,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         scopeTemplateId: typeof body.scopeTemplateId === 'string' ? body.scopeTemplateId : null,
         startAt: typeof body.startAt === 'string' ? body.startAt : '',
         endAt: typeof body.endAt === 'string' ? body.endAt : '',
-      })
+      }, approvalSessionOrg(req))
       res.status(201).json({ data: created })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DELEGATION_CREATE_FAILED', 'Failed to create delegation')
@@ -3302,7 +3306,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         startAt: typeof body.startAt === 'string' ? body.startAt : undefined,
         endAt: typeof body.endAt === 'string' ? body.endAt : undefined,
         active: typeof body.active === 'boolean' ? body.active : undefined,
-      })
+      }, approvalSessionOrg(req))
       if (!updated) return res.status(404).json(approvalErrorResponse('APPROVAL_DELEGATION_NOT_FOUND', 'Delegation not found'))
       res.json({ data: updated })
     } catch (error) {
@@ -3313,7 +3317,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   r.delete('/api/approval-delegations/:id', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
       const id = typeof req.params.id === 'string' ? req.params.id : ''
-      const disabled = await disableDelegation(pool.query.bind(pool), id)
+      const disabled = await disableDelegation(pool.query.bind(pool), id, approvalSessionOrg(req))
       if (!disabled) return res.status(404).json(approvalErrorResponse('APPROVAL_DELEGATION_NOT_FOUND', 'Delegation not found or already inactive'))
       res.json({ data: { id, disabled: true } })
     } catch (error) {

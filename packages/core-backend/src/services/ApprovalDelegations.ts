@@ -12,6 +12,8 @@
  * failures so a delegation read never blocks approval creation.
  */
 
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+
 type QueryFn = <Row>(text: string, params?: unknown[]) => Promise<{ rows: Row[] }>
 
 interface ActiveDelegationRow {
@@ -22,7 +24,8 @@ interface ActiveDelegationRow {
 /**
  * The active delegation map for `templateId` at instant `now`: delegations that are
  * `active`, whose `[start_at, end_at)` window contains `now`, scoped either to all
- * templates or to this template. Returns `delegator -> delegatee`.
+ * templates or to this template. Returns `delegator -> delegatee`. In strict mode only delegations
+ * of the organization of the access count.
  *
  * A delegator may hold at most one active row per scope target (unique index), but
  * can hold one `all` row and one `template` row at once; the **template** scope wins
@@ -32,17 +35,19 @@ interface ActiveDelegationRow {
  */
 export async function resolveActiveDelegationMap(
   query: QueryFn,
-  options: { templateId: string; now: Date },
+  options: { templateId: string; now: Date; access?: OrgBoundAccess },
 ): Promise<Record<string, string>> {
+  const org = fenceOrgOf(options.access ?? {})
   const rows = (
     await query<ActiveDelegationRow>(
       `SELECT delegator_user_id, delegatee_user_id
          FROM approval_delegations
         WHERE active
           AND start_at <= $1 AND end_at > $1
-          AND (scope = 'all' OR (scope = 'template' AND scope_template_id = $2))
+          AND (scope = 'all' OR (scope = 'template' AND scope_template_id = $2))${org === undefined ? '' : `
+          AND org_id = $3`}
         ORDER BY scope`,
-      [options.now.toISOString(), options.templateId],
+      [options.now.toISOString(), options.templateId, ...(org === undefined ? [] : [org])],
     )
   ).rows
 

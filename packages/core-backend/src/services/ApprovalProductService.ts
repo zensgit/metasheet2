@@ -1,5 +1,5 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
-import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { orgPeopleCondition } from '../org/org-directory-search'
 import { orgRoleCondition } from '../org/role-home-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
@@ -406,12 +406,17 @@ function attachmentOrgOf(actor: CreateApprovalActor): string {
   return acting === undefined ? actor.tenantId?.trim() || 'default' : acting ?? ''
 }
 
-export interface ApprovalTemplateVisibilityActor {
+export interface ApprovalTemplateVisibilityActor extends OrgBoundAccess {
   userId: string
   departmentIds: string[]
   roles: string[]
   permissions: string[]
   isTemplateManager: boolean
+}
+
+/** Reads every template of the organization of the access and the system ones, as a template manager does. */
+function everyTemplateOf({ authenticatedTenantId, actingOrgId }: OrgBoundAccess): ApprovalTemplateVisibilityActor {
+  return { userId: '', departmentIds: [], roles: [], permissions: [], isTemplateManager: true, authenticatedTenantId, actingOrgId }
 }
 
 // Exported (approval form grouping lock v2.13 §6 phase 3, A-4) so
@@ -435,6 +440,7 @@ export type TemplateRow = {
   status: 'draft' | 'published' | 'archived'
   active_version_id: string | null
   latest_version_id: string | null
+  org_attribution?: 'org' | 'system' | 'legacy'
   created_at: Date
   updated_at: Date
 }
@@ -460,6 +466,15 @@ function isPostgresUniqueViolation(error: unknown): boolean {
   return typeof error === 'object'
     && error !== null
     && (error as { code?: unknown }).code === '23505'
+}
+
+/** The organization a new template names; undefined in compatibility mode, where the database attributes the row. */
+function organizationOfNewTemplate(access: OrgBoundAccess): string | undefined {
+  const org = fenceOrgOf(access)
+  if (org === null) {
+    throw new ServiceError('An authenticated session organization is required', 403, 'SESSION_ORG_REQUIRED')
+  }
+  return org
 }
 
 /**
@@ -5304,6 +5319,11 @@ export function applyTemplateVisibilityFilter(
   index: number,
   actor?: ApprovalTemplateVisibilityActor,
 ): number {
+  const inOrganization = approvalTemplateOrgCondition(actor ?? {}, params)
+  if (inOrganization) {
+    conditions.push(`TRUE${inOrganization}`)
+    index = params.length + 1
+  }
   if (!actor || actor.isTemplateManager) return index
 
   const userParam = index++
@@ -6949,8 +6969,8 @@ export class ApprovalProductService {
     return bundle ? toApprovalTemplateDetailDTO(bundle) : null
   }
 
-  async getTemplateVersion(templateId: string, versionId: string): Promise<ApprovalTemplateVersionDetailDTO | null> {
-    const bundle = await this.loadTemplateBundle(templateId, versionId)
+  async getTemplateVersion(templateId: string, versionId: string, access: OrgBoundAccess = {}): Promise<ApprovalTemplateVersionDetailDTO | null> {
+    const bundle = await this.loadTemplateBundle(templateId, versionId, undefined, everyTemplateOf(access))
     return bundle ? toApprovalTemplateVersionDetailDTO(bundle) : null
   }
 
@@ -6959,12 +6979,13 @@ export class ApprovalProductService {
    * (if it was ever published) the active published_definition id. Full formSchema/approvalGraph
    * are intentionally omitted — callers fetch those on demand via getTemplateVersion.
    */
-  async listTemplateVersions(templateId: string): Promise<ApprovalTemplateVersionSummaryDTO[]> {
+  async listTemplateVersions(templateId: string, access: OrgBoundAccess = {}): Promise<ApprovalTemplateVersionSummaryDTO[]> {
     if (!pool) throw new Error('Database not available')
 
+    const params: unknown[] = [templateId]
     const templateResult = await pool.query<{ id: string }>(
-      `SELECT id FROM approval_templates WHERE id = $1`,
-      [templateId],
+      `SELECT id FROM approval_templates WHERE id = $1${approvalTemplateOrgCondition(access, params)}`,
+      params,
     )
     if (!templateResult.rows[0]) {
       throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
@@ -6997,6 +7018,7 @@ export class ApprovalProductService {
     templateId: string,
     versionId: string,
     request: RestoreApprovalTemplateVersionRequest,
+    access: OrgBoundAccess = {},
   ): Promise<ApprovalTemplateVersionDetailDTO> {
     if (!pool) throw new Error('Database not available')
 
@@ -7010,14 +7032,7 @@ export class ApprovalProductService {
       cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
-      const templateResult = await client.query<TemplateRow>(
-        `SELECT * FROM approval_templates WHERE id = $1 FOR UPDATE`,
-        [templateId],
-      )
-      const template = templateResult.rows[0]
-      if (!template) {
-        throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
-      }
+      const template = await this.lockTemplateForChange(client, templateId, access)
       if (template.latest_version_id !== expectedLatestVersionId) {
         throw new ServiceError(
           'Approval template changed since version history was loaded',
@@ -7107,9 +7122,10 @@ export class ApprovalProductService {
     }
   }
 
-  async createTemplate(request: CreateApprovalTemplateRequest): Promise<ApprovalTemplateDetailDTO> {
+  async createTemplate(request: CreateApprovalTemplateRequest, access: OrgBoundAccess = {}): Promise<ApprovalTemplateDetailDTO> {
     if (!pool) throw new Error('Database not available')
 
+    const org = organizationOfNewTemplate(access)
     const key = normalizeRequiredString(request.key, 'key')
     const name = normalizeRequiredString(request.name, 'name')
     const description = normalizeOptionalString(request.description)
@@ -7137,10 +7153,12 @@ export class ApprovalProductService {
       await client.query('BEGIN')
 
       const templateResult = await client.query<TemplateRow>(
-        `INSERT INTO approval_templates (key, name, description, category, visibility_scope, sla_hours, status)
+        org === undefined ? `INSERT INTO approval_templates (key, name, description, category, visibility_scope, sla_hours, status)
          VALUES ($1, $2, $3, $4, $5, $6, 'draft')
+         RETURNING *` : `INSERT INTO approval_templates (key, name, description, category, visibility_scope, sla_hours, status, org_id, org_attribution)
+         VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, 'org')
          RETURNING *`,
-        [key, name, description ?? null, category, JSON.stringify(visibilityScope), slaHours],
+        [key, name, description ?? null, category, JSON.stringify(visibilityScope), slaHours, ...(org === undefined ? [] : [org])],
       )
       let template = templateResult.rows[0]
 
@@ -7176,7 +7194,7 @@ export class ApprovalProductService {
     }
   }
 
-  async updateTemplate(id: string, request: UpdateApprovalTemplateRequest): Promise<ApprovalTemplateDetailDTO> {
+  async updateTemplate(id: string, request: UpdateApprovalTemplateRequest, access: OrgBoundAccess = {}): Promise<ApprovalTemplateDetailDTO> {
     if (!pool) throw new Error('Database not available')
 
     const metadataPatch: TemplateMetadataPatch = {}
@@ -7206,14 +7224,7 @@ export class ApprovalProductService {
       cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
-      const templateResult = await client.query<TemplateRow>(
-        `SELECT * FROM approval_templates WHERE id = $1 FOR UPDATE`,
-        [id],
-      )
-      let template = templateResult.rows[0]
-      if (!template) {
-        throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
-      }
+      let template = await this.lockTemplateForChange(client, id, access)
       await this.assertTemplateRevision(client, template, request.expectedRevision)
 
       if (Object.keys(metadataPatch).length > 0) {
@@ -7322,7 +7333,7 @@ export class ApprovalProductService {
         )
         template = updatedTemplateResult.rows[0]
       } else {
-        const bundle = await this.loadTemplateBundleWithClient(client, id, undefined, 'latest')
+        const bundle = await this.loadTemplateBundleWithClient(client, id, undefined, 'latest', everyTemplateOf(access))
         version = bundle?.version ?? null
       }
 
@@ -7367,14 +7378,7 @@ export class ApprovalProductService {
       cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
-      const templateResult = await client.query<TemplateRow>(
-        `SELECT * FROM approval_templates WHERE id = $1 FOR UPDATE`,
-        [id],
-      )
-      const template = templateResult.rows[0]
-      if (!template) {
-        throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
-      }
+      const template = await this.lockTemplateForChange(client, id, request)
       await this.assertTemplateRevision(client, template, request.expectedRevision)
       if (!template.latest_version_id) {
         throw new ServiceError('Approval template has no version to publish', 400, 'APPROVAL_TEMPLATE_VERSION_NOT_FOUND')
@@ -7474,9 +7478,10 @@ export class ApprovalProductService {
       // gate above: no policy exemption makes a wholly-uncurated group reference resolvable.
       const memberGroupIds = collectApprovalGraphMemberGroupIds(approvalGraph)
       if (memberGroupIds.size > 0) {
-        const publishOrgId = typeof request.orgId === 'string' && request.orgId.trim().length > 0
+        // In strict mode the namespace is that of the acting organization, whatever the request names.
+        const publishOrgId = fenceOrgOf(request) ?? (typeof request.orgId === 'string' && request.orgId.trim().length > 0
           ? request.orgId.trim()
-          : DEFAULT_ORG_ID
+          : DEFAULT_ORG_ID)
         const curatedGroupIds = await fetchCuratedApprovalMemberGroupIds(publishOrgId, client.query.bind(client))
         assertUserGroupSourcesBoundToOrg(approvalGraph, curatedGroupIds)
       }
@@ -7541,11 +7546,11 @@ export class ApprovalProductService {
    * runtime graph from the instance's own frozen published_definition_id, never from the parent
    * template's current status).
    */
-  async archiveTemplate(id: string): Promise<ApprovalTemplateDetailDTO> {
+  async archiveTemplate(id: string, access: OrgBoundAccess = {}): Promise<ApprovalTemplateDetailDTO> {
     return this.transitionTemplateStatus(id, 'published', 'archived', {
       code: 'APPROVAL_TEMPLATE_ARCHIVE_INVALID_STATUS',
       message: 'Only a published approval template can be archived',
-    })
+    }, access)
   }
 
   /**
@@ -7553,11 +7558,29 @@ export class ApprovalProductService {
    * again for new createApproval / route-preview calls — the template's published_definition never
    * had is_active toggled off, so nothing needs to be re-published.
    */
-  async unarchiveTemplate(id: string): Promise<ApprovalTemplateDetailDTO> {
+  async unarchiveTemplate(id: string, access: OrgBoundAccess = {}): Promise<ApprovalTemplateDetailDTO> {
     return this.transitionTemplateStatus(id, 'archived', 'published', {
       code: 'APPROVAL_TEMPLATE_UNARCHIVE_INVALID_STATUS',
       message: 'Only an archived approval template can be reactivated',
-    })
+    }, access)
+  }
+
+  /** Locks a template that is to be changed. In strict mode one of the acting organization, never a system template. */
+  private async lockTemplateForChange(client: ApprovalDbClient, id: string, access: OrgBoundAccess): Promise<TemplateRow> {
+    const params: unknown[] = [id]
+    const inOrganization = approvalTemplateOrgCondition(access, params)
+    const result = await client.query<TemplateRow>(
+      `SELECT * FROM approval_templates WHERE id = $1${inOrganization} FOR UPDATE`,
+      params,
+    )
+    const template = result.rows[0]
+    if (!template) {
+      throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
+    }
+    if (inOrganization && template.org_attribution === 'system') {
+      throw new ServiceError('A system approval template cannot be changed', 403, 'APPROVAL_TEMPLATE_SYSTEM_READ_ONLY')
+    }
+    return template
   }
 
   private async transitionTemplateStatus(
@@ -7565,6 +7588,7 @@ export class ApprovalProductService {
     fromStatus: 'draft' | 'published' | 'archived',
     toStatus: 'draft' | 'published' | 'archived',
     onInvalid: { code: string; message: string },
+    access: OrgBoundAccess,
   ): Promise<ApprovalTemplateDetailDTO> {
     if (!pool) throw new Error('Database not available')
 
@@ -7574,14 +7598,7 @@ export class ApprovalProductService {
       cleanup = pgClientCleanup(client)
       await client.query('BEGIN')
 
-      const templateResult = await client.query<TemplateRow>(
-        `SELECT * FROM approval_templates WHERE id = $1 FOR UPDATE`,
-        [id],
-      )
-      const template = templateResult.rows[0]
-      if (!template) {
-        throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
-      }
+      const template = await this.lockTemplateForChange(client, id, access)
       // Fail-closed state machine: archive only from published, unarchive only from archived. A
       // draft template is already unreachable via createApproval (the NOT_PUBLISHED gate covers it),
       // so there is deliberately no draft->archived transition here — archiving is specifically the
@@ -7595,7 +7612,7 @@ export class ApprovalProductService {
         [toStatus, id],
       )
 
-      const bundle = await this.loadTemplateBundleWithClient(client, id, undefined, 'latest')
+      const bundle = await this.loadTemplateBundleWithClient(client, id, undefined, 'latest', everyTemplateOf(access))
       if (!bundle) {
         throw new ServiceError('Approval template version not found', 404, 'APPROVAL_TEMPLATE_VERSION_NOT_FOUND')
       }
@@ -7616,23 +7633,26 @@ export class ApprovalProductService {
    * action, state the blast radius, note that in-flight work is unaffected). `activeInstanceCount`
    * uses the SAME "not a terminal status" definition assertTemplateVersionDeletable already uses.
    */
-  async getTemplateUsage(id: string): Promise<ApprovalTemplateUsageDTO> {
+  async getTemplateUsage(id: string, access: OrgBoundAccess = {}): Promise<ApprovalTemplateUsageDTO> {
     if (!pool) throw new Error('Database not available')
 
+    const params: unknown[] = [id]
     const templateResult = await pool.query<{ id: string }>(
-      `SELECT id FROM approval_templates WHERE id = $1`,
-      [id],
+      `SELECT id FROM approval_templates WHERE id = $1${approvalTemplateOrgCondition(access, params)}`,
+      params,
     )
     if (!templateResult.rows[0]) {
       throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
     }
 
+    // A system template is used by every organization: each counts its own approvals.
+    const org = fenceOrgOf(access)
     const usageResult = await pool.query<{ total_count: string; active_count: string }>(
       `SELECT COUNT(*)::text AS total_count,
               COUNT(*) FILTER (WHERE status <> ALL($2::text[]))::text AS active_count
        FROM approval_instances
-       WHERE template_id = $1`,
-      [id, [...APPROVAL_TERMINAL_STATUSES]],
+       WHERE template_id = $1${org === undefined ? '' : ' AND org_id = $3'}`,
+      [id, [...APPROVAL_TERMINAL_STATUSES], ...(org === undefined ? [] : [org])],
     )
     const row = usageResult.rows[0]
     return {
@@ -7726,13 +7746,15 @@ export class ApprovalProductService {
    * method treats the clone as an ordinary draft creation from the acting
    * admin's perspective.
    */
-  async cloneTemplate(id: string): Promise<ApprovalTemplateDetailDTO> {
+  async cloneTemplate(id: string, access: OrgBoundAccess = {}): Promise<ApprovalTemplateDetailDTO> {
     if (!pool) throw new Error('Database not available')
+
+    const org = organizationOfNewTemplate(access)
 
     // Load the source bundle — we prefer the `latest` version so that
     // in-flight draft edits carry over, but the source template itself can
     // sit in any status (draft / published / archived).
-    const source = await this.loadTemplateBundle(id, undefined, 'latest')
+    const source = await this.loadTemplateBundle(id, undefined, 'latest', everyTemplateOf(access))
     if (!source) {
       throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
     }
@@ -7766,8 +7788,10 @@ export class ApprovalProductService {
         await client.query('BEGIN')
 
         const templateResult = await client.query<TemplateRow>(
-          `INSERT INTO approval_templates (key, name, description, category, visibility_scope, status)
+          org === undefined ? `INSERT INTO approval_templates (key, name, description, category, visibility_scope, status)
            VALUES ($1, $2, $3, $4, $5, 'draft')
+           RETURNING *` : `INSERT INTO approval_templates (key, name, description, category, visibility_scope, status, org_id, org_attribution)
+           VALUES ($1, $2, $3, $4, $5, 'draft', $6, 'org')
            RETURNING *`,
           [
             newKey,
@@ -7775,6 +7799,7 @@ export class ApprovalProductService {
             source.template.description,
             source.template.category ?? null,
             JSON.stringify(readTemplateVisibilityScope(source.template.visibility_scope)),
+            ...(org === undefined ? [] : [org]),
           ],
         )
         let template = templateResult.rows[0]
@@ -8499,6 +8524,8 @@ export class ApprovalProductService {
       roles: actor.roles ?? [],
       permissions: actor.permissions ?? [],
       isTemplateManager: isApprovalTemplateManager(actor.adminRoleClaims ?? actor.roles ?? [], actor.permissions ?? []),
+      authenticatedTenantId: actor.authenticatedTenantId,
+      actingOrgId: actor.actingOrgId,
     })
     if (!bundle) {
       throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
@@ -8860,6 +8887,7 @@ export class ApprovalProductService {
       delegationMap = await resolveActiveDelegationMap(pool.query.bind(pool), {
         templateId: request.templateId,
         now: new Date(),
+        access: actor,
       })
     } catch (error) {
       metricsLogger.warn(
@@ -9189,7 +9217,7 @@ export class ApprovalProductService {
         client,
         bundle.template.id,
         bundle.version.id,
-        actor.userId,
+        actor,
       )
       if (!templateVisibleAtWrite) {
         throw new ServiceError(
@@ -9220,7 +9248,8 @@ export class ApprovalProductService {
       // the two guards above it — never the pool (TOCTOU against the just-locked authority rows).
       let approvalOrgId: string
       try {
-        approvalOrgId = await deriveApprovalInstanceOrgId(
+        // In strict mode the acting organization: without one the template was not found above.
+        approvalOrgId = fenceOrgOf(actor) ?? await deriveApprovalInstanceOrgId(
           (sqlText, params) => client!.query(sqlText, params),
           typeof requesterSnapshot.id === 'string' ? requesterSnapshot.id : '',
         )
@@ -14805,12 +14834,13 @@ export class ApprovalProductService {
     client: ApprovalDbClient,
     templateId: string,
     expectedActiveVersionId: string,
-    userId: string,
+    actor: OrgBoundAccess & { userId: string },
   ): Promise<boolean> {
     const queryFn = (sqlText: string, params?: unknown[]) => client.query(sqlText, params)
-    await lockRecordLinkActorAuthorityRowsOnQuery(queryFn, userId)
-    const visibilityActor = await loadApprovalTemplateVisibilityActorOnQuery(queryFn, userId)
-    if (!visibilityActor) return false
+    await lockRecordLinkActorAuthorityRowsOnQuery(queryFn, actor.userId)
+    const stored = await loadApprovalTemplateVisibilityActorOnQuery(queryFn, actor.userId)
+    if (!stored) return false
+    const visibilityActor = { ...stored, authenticatedTenantId: actor.authenticatedTenantId, actingOrgId: actor.actingOrgId }
 
     const conditions = ["id = $1", "status = 'published'", 'active_version_id = $2']
     const params: unknown[] = [templateId, expectedActiveVersionId]

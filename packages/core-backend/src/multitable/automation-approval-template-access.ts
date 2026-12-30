@@ -2,6 +2,7 @@ import {
   applyTemplateVisibilityFilter,
   type ApprovalTemplateVisibilityActor,
 } from '../services/ApprovalProductService'
+import type { OrgBoundAccess } from '../org/object-org'
 import {
   hasPermissionCode,
 } from './automation-approval-bridge-service'
@@ -107,6 +108,7 @@ export async function automationTemplateVisibleToUser(
   query: QueryFn,
   templateId: string,
   userId: string | null | undefined,
+  org: OrgBoundAccess = {},
 ): Promise<boolean> {
   const normalizedTemplateId = templateId.trim()
   const normalizedUserId = typeof userId === 'string' ? userId.trim() : ''
@@ -117,7 +119,9 @@ export async function automationTemplateVisibleToUser(
     if (!reader) return false
     const conditions: string[] = ['id = $1']
     const params: unknown[] = [normalizedTemplateId]
-    applyTemplateVisibilityFilter(conditions, params, 2, reader.actor)
+    applyTemplateVisibilityFilter(conditions, params, 2, {
+      ...reader.actor, authenticatedTenantId: org.authenticatedTenantId, actingOrgId: org.actingOrgId,
+    })
     const visible = await query(
       `SELECT 1 FROM approval_templates WHERE ${conditions.join(' AND ')} LIMIT 1`,
       params,
@@ -188,7 +192,8 @@ export async function canReadApprovalTemplateForAutomation(
   query: QueryFn,
   templateId: string,
   userId: string | null | undefined,
+  org: OrgBoundAccess = {},
 ): Promise<boolean> {
   if (!(await automationUserHasApprovalRead(query, userId))) return false
-  return automationTemplateVisibleToUser(query, templateId, userId)
+  return automationTemplateVisibleToUser(query, templateId, userId, org)
 }

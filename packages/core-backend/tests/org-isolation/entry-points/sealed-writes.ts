@@ -17,7 +17,7 @@ export interface SealedWrite {
   /** The rows the write changes. */
   state: StateQuery
   /** The code the organization check answers its 404 with; absent where the route has more than one word for "not there". */
-  refusal?: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND'
+  refusal?: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND' | 'APPROVAL_TEMPLATE_NOT_FOUND'
   /** How the route says "there is no such object" where that is neither a 403 nor a 404. */
   refusedAs?: (reply: Reply) => boolean
   /** The route takes no `orgId` from anyone: named in the query or the body it answers 400 `ORG_ID_NOT_ACCEPTED`. */
@@ -488,6 +488,20 @@ export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
     owner: 'aMember',
     body: () => ({ name: 'renamed-by-owner' }),
     shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  },
+  'PATCH /api/approval-templates/:id': {
+    state: rowsOf('approval_templates', 'id', 'approvalTemplate'),
+    refusal: 'APPROVAL_TEMPLATE_NOT_FOUND',
+    owner: 'aMember',
+    body: () => ({ name: 'renamed-by-owner' }),
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  },
+  'POST /api/approvals': {
+    state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'),
+    refusal: 'APPROVAL_TEMPLATE_NOT_FOUND',
+    owner: 'aMember',
+    body: (fx, set) => ({ templateId: idOf(fx, set, 'approvalTemplate'), formData: { reason: 'filed-by-owner' } }),
+    shows: (rows, sent, fx) => rows.some(row => row.form_snapshot?.reason === sent.formData.reason && row.org_id === fx.orgs.a),
   },
   'PUT /api/data-sources/:id': {
     state: rowsOf('data_sources', 'id', 'dataSource'),

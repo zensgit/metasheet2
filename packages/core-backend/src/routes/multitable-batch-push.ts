@@ -149,17 +149,17 @@ export function createMultitableBatchPushRoutes(): Router {
     if (Object.prototype.hasOwnProperty.call(request.formData, BATCH_OWNER_FIELD)) throw new BatchPushError(400, 'BATCH_OWNER_SERVER_MANAGED', '办理人由本批负责人决定，不能在发起内容中替换')
     return { ...request, formData: { ...request.formData, [BATCH_OWNER_FIELD]: group.owner_ids ?? [] } }
   }
-  async function checkWorkflowVersion(query: BatchQuery, workflow: BatchWorkflowConfig, userId: string) {
+  async function checkWorkflowVersion(query: BatchQuery, workflow: BatchWorkflowConfig, access: Awaited<ReturnType<typeof actor>>) {
     if ((!workflow.ownerFieldId && workflow.resultConfigVersion === undefined) || !workflow.templateId) return
-    const template = await workflowTemplate(query, workflow.templateId, userId)
+    const template = await workflowTemplate(query, workflow.templateId, access.userId, access)
     if ((workflow.ownerFieldId && !template.supportsOwners) || template.definitionId !== workflow.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_CHANGED', '流程已变化，请重新建立批次并预览')
   }
-  async function checkRequestDefinition(query: BatchQuery, request: BatchRequest, userId: string, lock = false) {
+  async function checkRequestDefinition(query: BatchQuery, request: BatchRequest, access: Awaited<ReturnType<typeof actor>>, lock = false) {
     if (!z.string().uuid().safeParse(request.definitionId).success) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '请重新读取流程并预览后下推')
     // Publication locks this same parent row. Hold it through binding so the write cannot race
     // a version/policy republish after the final check. The created definition is checked too.
     if (lock) await query('SELECT id FROM approval_templates WHERE id=$1 FOR SHARE', [request.templateId])
-    const current = await workflowTemplate(query, request.templateId, userId)
+    const current = await workflowTemplate(query, request.templateId, access.userId, access)
     if (current.definitionId !== request.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
   }
   type ResultGroup = { id: string; sheet_id: string; actor_id: string; push_id: string; records: Array<{ id: string; version: number }>; result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
@@ -266,7 +266,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const fields = normalizeFields(input.data.fields)
         if ((current?.version ?? 0) !== input.data.version) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取后修改')
         if (new Set(groups).size !== groups.length || groups.some(id => !source.fields.some(field => field.id === id && BATCH_GROUP_TYPES.has(field.type)))) throw new BatchPushError(400, 'BATCH_GROUP_FIELD_INVALID', '请选择可用的分组字段')
-        const template = workflow.templateId ? await workflowTemplate(query, workflow.templateId, source.access.userId!) : null
+        const template = workflow.templateId ? await workflowTemplate(query, workflow.templateId, source.access.userId!, source.access) : null
         if (checksDefinition && workflow.templateId) {
           if (workflow.templateId !== lockedTemplateId) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取后修改')
           if (!template || template.definitionId !== input.data.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新确认当前流程后再保存')
@@ -303,7 +303,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const auth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, source.access)
         if (!auth.capabilities.canManageAutomation) denied()
         await linkedProject(query, req.params.sheetId, source.access, 'manage')
-        return presentWorkflowLinks(query, req.params.sheetId, source.access.userId!, source.fields, true)
+        return presentWorkflowLinks(query, req.params.sheetId, source.access, source.fields, true)
       })
       return res.json({ ok: true, data })
     } catch (error) { return failure(res, error) }
@@ -331,7 +331,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const editor = await buildRecordPatchContext(req, query, req.params.sheetId, source.access, auth.capabilities)
         if (!editor) return missing()
         assertBindingsCoveredByLockedFields(locked, input.data.links.flatMap(link => link.posts.flatMap(post => post.fields.map(field => field.id))))
-        return saveWorkflowLinks(query, req.params.sheetId, source.access.userId!, input.data, editor)
+        return saveWorkflowLinks(query, req.params.sheetId, source.access, input.data, editor)
       })
       return res.json({ ok: true, data })
     } catch (error) { return failure(res, error) }
@@ -344,7 +344,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const data = await poolManager.get().transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         const source = await loadBatchSources(query, access, req.params.sheetId, [])
-        const settings = await presentWorkflowLinks(query, req.params.sheetId, source.access.userId!, source.fields, false)
+        const settings = await presentWorkflowLinks(query, req.params.sheetId, source.access, source.fields, false)
         const pullBatches = settings.links.length ? await workflowSelection(query, req.params.sheetId, source) : []
         return { ...settings, pullBatches }
       })
@@ -358,7 +358,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const source = await loadBatchSources(query, await actor(req), req.params.sheetId, [])
         if ((await readWorkflowLinks(query, req.params.sheetId)).links.length) return { requiresTemplateLink: true }
         const workflow = await loadWorkflow(query, req.params.sheetId, source)
-        if (workflow.templateId) await workflowTemplate(query, workflow.templateId, source.access.userId!)
+        if (workflow.templateId) await workflowTemplate(query, workflow.templateId, source.access.userId!, source.access)
         return workflow
       })
       return res.json({ ok: true, data })
@@ -370,7 +370,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const source = await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)
         const auth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, source.access)
         if (!auth.capabilities.canManageAutomation && !auth.capabilities.canSubmitApproval) denied()
-        const template = await workflowTemplate(query, req.params.templateId, source.access.userId!)
+        const template = await workflowTemplate(query, req.params.templateId, source.access.userId!, source.access)
         return template
       })
       return res.json({ ok: true, data })
@@ -393,7 +393,7 @@ export function createMultitableBatchPushRoutes(): Router {
         if ((config?.version ?? 0) !== input.configVersion) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取设置后试跑')
         const workflow = await loadWorkflow(query, req.params.sheetId, source)
         if (workflow.templateId && workflow.templateId !== input.templateId) throw new BatchPushError(400, 'BATCH_DRY_RUN_TEMPLATE', '请使用当前配置的常用流程试跑')
-        const template = await workflowTemplate(query, input.templateId, source.access.userId!)
+        const template = await workflowTemplate(query, input.templateId, source.access.userId!, source.access)
         checkHandlerConfiguration(config, template)
         if (template.definitionId !== input.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_CHANGED', '流程已重新发布，请关闭试跑并重新打开')
         if (workflow.ownerFieldId && (!template.supportsOwners || !(workflow.groupFieldIds ?? []).includes(workflow.ownerFieldId))) throw new BatchPushError(400, 'BATCH_OWNER_CONFIG_INVALID', '请检查负责人列、默认分组和流程设置')
@@ -607,16 +607,16 @@ export function createMultitableBatchPushRoutes(): Router {
             WHERE p.id=$1 AND p.actor_id=$2 AND p.sheet_id=$3 AND g.instance_id IS NOT NULL`,
           [parsed.data.operationId, access.userId, req.params.sheetId])
           if (!sent.rows.length) {
-            await resolveWorkflowLink(query, req.params.sheetId, source.access.userId!, source.fields, link)
+            await resolveWorkflowLink(query, req.params.sheetId, source.access, source.fields, link)
             await workflowSelection(query, req.params.sheetId, source, link)
           }
           await createBatchPlan(query, { id: parsed.data.operationId, sheetId: req.params.sheetId, actorId: access.userId!, groupFieldIds: [],
             workflowConfig: { templateId: link.templateId, definitionId: link.definitionId, templateLink: link } }, source.rows, source.fields)
           return present(await loadPlan(query, parsed.data.operationId, access))
         }
-        await resolveWorkflowLink(query, req.params.sheetId, source.access.userId!, source.fields)
+        await resolveWorkflowLink(query, req.params.sheetId, source.access, source.fields)
         const workflow = await loadWorkflow(query, req.params.sheetId, source)
-        const template = workflow.templateId ? await workflowTemplate(query, workflow.templateId, source.access.userId!) : null
+        const template = workflow.templateId ? await workflowTemplate(query, workflow.templateId, source.access.userId!, source.access) : null
         const config = (await query('SELECT fields,version,handler_results FROM multitable_batch_result_configs WHERE sheet_id=$1', [req.params.sheetId])).rows[0] as StoredConfig | undefined
         checkHandlerConfiguration(config, template)
         if (workflow.ownerFieldId && !template?.supportsOwners) throw new BatchPushError(409, 'BATCH_WORKFLOW_CHANGED', '流程不再支持按负责人分派，请检查自动化设置')
@@ -686,28 +686,28 @@ export function createMultitableBatchPushRoutes(): Router {
           checkDeleted(group, loaded.source)
           return group
         })
-        await assertWorkflowReadable(query, input.data.templateId, access.userId!)
+        await assertWorkflowReadable(query, input.data.templateId, access.userId!, access)
         const overlaps = await pendingBatchOverlaps(query, loaded.plan.sheet_id, input.data.groupIds)
         return { loaded, groups, overlaps }
       })
       const query = pool.query.bind(pool)
       const requester = { ...await loadAuthorizedApprovalActor(access.userId!), authenticatedTenantId: access.authenticatedTenantId }
       const link = loaded.plan.workflow_config.templateLink
-      const bindings = await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
+      const bindings = await resolveWorkflowLink(query, loaded.plan.sheet_id, access, loaded.source.fields, link)
       const labelFieldIds = bindings && batchLabelFields(loaded.source.fields, bindings.posts).map(field => field.id)
       if (link) await workflowSelection(query, loaded.plan.sheet_id, loaded.source, link)
-      await checkWorkflowVersion(query, loaded.plan.workflow_config, access.userId!)
+      await checkWorkflowVersion(query, loaded.plan.workflow_config, access)
       const data = []
       for (const group of groups) {
         await checkOwners(query, loaded.plan.sheet_id, loaded.plan.workflow_config, group, loaded.source)
         const request = effectiveRequest(loaded.plan.workflow_config, group, { templateId: input.data.templateId, definitionId: input.data.definitionId, formData: input.data.formData })!
-        await checkRequestDefinition(query, request, access.userId!)
+        await checkRequestDefinition(query, request, access)
         const preview = await product.previewApprovalRoute(request, requester)
         data.push({ groupId: group.id, position: group.position, preview, pendingOverlap: overlaps.get(group.id),
           ...(labelFieldIds ? { labelFieldIds } : {}) })
       }
-      await checkWorkflowVersion(query, loaded.plan.workflow_config, access.userId!)
-      await checkRequestDefinition(query, { templateId: input.data.templateId, definitionId: input.data.definitionId, formData: input.data.formData }, access.userId!)
+      await checkWorkflowVersion(query, loaded.plan.workflow_config, access)
+      await checkRequestDefinition(query, { templateId: input.data.templateId, definitionId: input.data.definitionId, formData: input.data.formData }, access)
       return res.json({ ok: true, data })
     } catch (error) { return failure(res, error) }
   })
@@ -742,7 +742,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const effective = effectiveRequest(loaded.plan.workflow_config, group, request)
       const chosen = effective ?? group.request
       if (!chosen) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程')
-      await assertWorkflowReadable(query, chosen.templateId, access.userId!)
+      await assertWorkflowReadable(query, chosen.templateId, access.userId!, access)
       const requester = { ...await loadAuthorizedApprovalActor(access.userId!), authenticatedTenantId: access.authenticatedTenantId }
       await submitBatchGroup(query, group, effective, {
         createApproval: (body, binding) => product.createApproval(body, requester, binding),
@@ -767,12 +767,12 @@ export function createMultitableBatchPushRoutes(): Router {
           // the 404 of a strict read would erase a prepared request.
           checkDeleted({ records }, source)
           checkRevision(records, source)
-          await checkWorkflowVersion(q, loaded.plan.workflow_config, source.access.userId!)
-          await checkRequestDefinition(q, pinned, source.access.userId!, true)
+          await checkWorkflowVersion(q, loaded.plan.workflow_config, source.access)
+          await checkRequestDefinition(q, pinned, source.access, true)
           await checkOwners(q, loaded.plan.sheet_id, loaded.plan.workflow_config, group, source, true)
           if (records.some(record => source.rows.find(row => row.id === record.id)?.version !== record.version)) throw new BatchPushError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试')
           await q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-result-config:' + loaded.plan.sheet_id])
-          const snapshot = await resolveWorkflowLink(q, loaded.plan.sheet_id, source.access.userId!, source.fields, link, true)
+          const snapshot = await resolveWorkflowLink(q, loaded.plan.sheet_id, source.access, source.fields, link, true)
           if (link) {
             await workflowSelection(q, loaded.plan.sheet_id, source, link)
             await q('UPDATE multitable_batch_push_groups SET handler_results=$2::jsonb WHERE id=$1', [group.id, snapshot ? JSON.stringify(snapshot) : null])

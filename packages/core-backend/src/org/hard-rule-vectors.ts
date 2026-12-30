@@ -4,15 +4,11 @@
  * (`created_by` of a rule, a token, a webhook), a property of a set of rows (a template used by two organizations, a
  * person in two), and a class of rows no single reference shows (dependencies written with no target sheet).
  */
-import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
+import { systemApprovalTemplateSql } from '../db/seeds/system-approval-templates'
 import type { ScanCheck } from './hard-rule-types'
 
 const counts = (select: { violations?: string; unresolved?: string; listed?: string }, from: string): string =>
   `SELECT ${select.violations ?? '0'} AS violations, 0 AS dangling, ${select.unresolved ?? '0'} AS unresolved, ${select.listed ?? '0'} AS listed FROM ${from}`
-
-/** The one approval template the platform itself ships: verified by its identity, not by a label on the row. */
-const builtInTemplate = (alias: string): string =>
-  `COALESCE(${alias}.id::text = '${CANCEL_ROUND_TEMPLATE_ID}' AND ${alias}.key = '${CANCEL_ROUND_TEMPLATE_KEY}', false)`
 
 /** Hand-written checks, beside the ones generated from the manifests. */
 export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
@@ -104,7 +100,7 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
   {
     id: 'v:V-29.system-template-not-built-in', kind: 'sql', owner: 'MO-H7a',
     needs: ['approval_templates.org_attribution', 'approval_templates.key'],
-    sql: counts({ violations: `count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${builtInTemplate('t')})` }, 'public.approval_templates t'),
+    sql: counts({ violations: `count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${systemApprovalTemplateSql('t')})` }, 'public.approval_templates t'),
   },
   {
     id: 'v:V-29.template-used-by-several-organizations', kind: 'sql', owner: 'MO-H7a',
@@ -113,7 +109,7 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     // organizations is not promoted to a system row: each gets its own copy (X.8 E5).
     sql: counts({ violations: 'count(*)' }, `(SELECT i.template_id FROM public.approval_instances i
       WHERE i.template_id IS NOT NULL AND COALESCE(i.org_id, '') <> ''
-        AND NOT EXISTS (SELECT 1 FROM public.approval_templates t WHERE t.id = i.template_id AND ${builtInTemplate('t')})
+        AND NOT EXISTS (SELECT 1 FROM public.approval_templates t WHERE t.id = i.template_id AND ${systemApprovalTemplateSql('t')})
       GROUP BY i.template_id HAVING count(DISTINCT i.org_id) > 1) x`),
   },
   {
