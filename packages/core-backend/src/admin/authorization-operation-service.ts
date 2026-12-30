@@ -1,4 +1,7 @@
 import { transaction, query } from '../db/pg'
+import { assertGrantTargets } from '../org/grant-target'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { mayGiveRole } from '../org/role-home-org'
 import { isRoleAction, isExceptionAction } from './authorization-operation-contract'
 import { writeAuthorizationException } from './authorization-exception-write'
 import { removeMatchingLegacyPermission } from './legacy-permission-revoke'
@@ -98,6 +101,24 @@ async function readReceipt(run: OperationQuery, actorId: string, id: string): Pr
   const rows = await run("SELECT target_user_id, action, request_digest, receipt FROM authorization_operation_receipts WHERE actor_id = $1 AND client_operation_id = $2::uuid AND request_digest <> 'legacy'", [actorId, id])
   return (rows.rows[0] as ReceiptRow | undefined) ?? null
 }
+/**
+ * What a decision is made on. In strict mode a delegated administrator decides about people at home in the organization
+ * only, and a role another organization made is not among the roles.
+ */
+async function readDecisionSnapshot(run: OperationQuery, actorId: string, input: AuthorizationOperationRequest, orgId?: string): Promise<OperationSnapshot> {
+  const snapshot = await readOperationSnapshot(run, actorId, input, orgId)
+  if (!isMultiOrgStrict()) return snapshot
+  const delegated = Boolean(snapshot.delegatedWitness?.namespaces.length)
+  if (delegated) {
+    assertActiveActor(snapshot.actor ?? undefined)
+    await assertGrantTargets(run, orgId, [input.targetUserId])
+  }
+  // A platform administrator takes away also what may not be given.
+  if (!isRoleAction(input.action) || (!delegated && input.action.kind === 'role.revoke')) return snapshot
+  const { roleId } = input.action
+  if (await mayGiveRole(run, roleId, [input.targetUserId], !delegated)) return snapshot
+  return { ...snapshot, roles: snapshot.roles.filter(row => row.id !== roleId) }
+}
 async function withOperationDeadline<T>(commit: boolean, work: (signal: AbortSignal, deadlineAt: number) => Promise<T>): Promise<T> {
   const controller = new AbortController()
   const deadlineAt = Date.now() + AUTHORIZATION_OPERATION_DEADLINE_MS
@@ -137,7 +158,7 @@ async function consistentRead<T>(work: (query: OperationQuery) => Promise<T>, si
 }
 export async function previewAuthorizationOperation(actorId: string, input: AuthorizationOperationRequest, orgId?: string): Promise<AuthorizationOperationPreview> {
   return withOperationDeadline(false, signal => consistentRead(async run => {
-    const snapshot = await readOperationSnapshot(run, actorId, input, orgId)
+    const snapshot = await readDecisionSnapshot(run, actorId, input, orgId)
     evaluateAuthorizationOperationAccess(snapshot,actorId,input,explicitImpact(input))
     const impact=calculateOperationImpact(input,snapshot)
     const access=evaluateAuthorizationOperationAccess(snapshot,actorId,input,impact)
@@ -150,7 +171,7 @@ export async function getAuthorizationOperation(actorId: string, clientOperation
     await readActorOnly(run, actorId)
     const row = await readReceipt(run, actorId, clientOperationId)
     if (!row) return { status: 'unknown_or_pending', clientOperationId }
-    const snapshot = await readOperationSnapshot(run, actorId, row.action, orgId)
+    const snapshot = await readDecisionSnapshot(run, actorId, row.action, orgId)
     const access=evaluateAuthorizationOperationAccess(snapshot,actorId,row.action,row.receipt.impact)
     return { status: 'committed', clientOperationId, receipt: {...row.receipt,impact:redactAuthorizationOperationImpact(row.receipt.impact,access)} }
   }, signal))
@@ -188,7 +209,7 @@ async function commitAuthorizationOperationWithinDeadline(actorId: string, input
         const stored = await readReceipt(tx.query, actorId, clientOperationId)
         if (stored && stored.target_user_id !== actual.targetUserId) throw new ReceiptReplan()
         const checked = stored?.action ?? actual
-        const snapshot = await readOperationSnapshot(tx.query, actorId, checked, orgId)
+        const snapshot = await readDecisionSnapshot(tx.query, actorId, checked, orgId)
         if (!stored) evaluateAuthorizationOperationAccess(snapshot,actorId,checked,explicitImpact(checked))
         const impact=stored?.receipt.impact ?? calculateOperationImpact(checked,snapshot)
         const access=evaluateAuthorizationOperationAccess(snapshot,actorId,checked,impact)

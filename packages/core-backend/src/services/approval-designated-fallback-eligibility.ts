@@ -1,3 +1,5 @@
+import type { OrgBoundAccess } from '../org/object-org'
+import { orgPeopleCondition } from '../org/org-directory-search'
 import type { ApprovalAssigneeSource, ApprovalNodeConfig, RuntimeGraph } from '../types/approval-product'
 import type { ApprovalGraphAssignmentResolver } from './ApprovalGraphExecutor'
 
@@ -50,23 +52,26 @@ export function collectApprovalDesignatedFallbackTargets(
 /**
  * Resolve eligibility once at create/preview assembly, before entering the pure graph executor.
  * An unknown database state rejects the surrounding operation; it is never interpreted as an
- * empty or eligible directory.
+ * empty or eligible directory. In strict mode only the members of the approval's organization count:
+ * a role that only others hold has nobody to fall back to.
  */
 export async function loadApprovalDesignatedFallbackEligibility(
   queryable: ApprovalEligibilityQuery,
   runtimeGraph: RuntimeGraph,
+  access: OrgBoundAccess,
 ): Promise<ApprovalDesignatedFallbackEligibility | undefined> {
   const targets = collectApprovalDesignatedFallbackTargets(runtimeGraph)
   if (targets.userIds.size === 0 && targets.roleIds.size === 0) return undefined
 
   const eligibleUserIds = new Set<string>()
   if (targets.userIds.size > 0) {
+    const params: unknown[] = [[...targets.userIds]]
     const result = await queryable.query(
       `SELECT id
          FROM users
         WHERE id = ANY($1::text[])
-          AND is_active = TRUE`,
-      [[...targets.userIds]],
+          AND is_active = TRUE${orgPeopleCondition(access, 'id', params)}`,
+      params,
     )
     for (const row of result.rows) {
       if (typeof row.id === 'string') eligibleUserIds.add(row.id)
@@ -75,13 +80,14 @@ export async function loadApprovalDesignatedFallbackEligibility(
 
   const eligibleRoleIds = new Set<string>()
   if (targets.roleIds.size > 0) {
+    const params: unknown[] = [[...targets.roleIds]]
     const result = await queryable.query(
       `SELECT DISTINCT ur.role_id
          FROM user_roles ur
          JOIN users u ON u.id = ur.user_id
         WHERE ur.role_id = ANY($1::text[])
-          AND u.is_active = TRUE`,
-      [[...targets.roleIds]],
+          AND u.is_active = TRUE${orgPeopleCondition(access, 'u.id', params)}`,
+      params,
     )
     for (const row of result.rows) {
       if (typeof row.role_id === 'string') eligibleRoleIds.add(row.role_id)

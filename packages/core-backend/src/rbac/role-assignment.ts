@@ -44,8 +44,7 @@
  *     outside the matched namespaces; on unassign, only an admin-level code outside them —
  *     removing an ordinary role only lowers privilege, removing an admin-level one demotes an
  *     admin (`reviewDelegatedRoleCodes` / `delegatedRoleCodeRefusal`, shared with the route).
- * The code read is the one database access this module makes before a write, and it is
- * confined to that arm. A platform administrator acting through a namespace-mounted router
+ * The code read is confined to that arm. A platform administrator acting through a namespace-mounted router
  * (the attendance admin router) uses `platform-admin-in-namespaces`, which keeps the role-id
  * bound and nothing else, so it can still appoint that namespace's main admin.
  *
@@ -61,8 +60,10 @@
 import type { Response } from 'express'
 import { Logger } from '../core/logger'
 import { isDelegatedScopeActivationEnabled } from '../admin/delegated-scope-activation'
+import { RoleRowMissingError } from '../admin/role-row-contract'
 import { query as poolQuery } from '../db/pg'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
+import { mayGiveRole } from '../org/role-home-org'
 import { jsonError } from '../util/response'
 import {
   deriveDelegatedAdminNamespace,
@@ -589,6 +590,8 @@ export async function assignUserRoles(options: {
   assignmentSource?: RoleAssignmentSource
   scope: RoleAssignmentScope
   executor?: RoleAssignmentExecutor
+  /** The home organization somebody created in this transaction gets after the role. */
+  homeOrgId?: string
 }): Promise<RoleAssignmentResult> {
   assertRoleAssignable(options.roleId, options.scope)
   const roleId = normalizeRoleId(options.roleId)
@@ -596,6 +599,8 @@ export async function assignUserRoles(options: {
   if (userIds.length === 0) return { affectedUserIds: [], rowCount: 0, delegatedAdminScopeCleanup: [] }
 
   const executor = executorOf(options.executor)
+  const mayGive = await mayGiveRole((sql, params) => executor.query(sql, params), roleId, userIds, options.scope.kind === 'platform-admin', options.homeOrgId)
+  if (!mayGive) throw new RoleRowMissingError()
   await assertDelegatedRoleCodesAssignable(executor, roleId, options.scope, 'assign')
   // D21 (Y5a): the subject version rows of every affected user, sorted, in one statement, right
   // before the membership write. AFTER the `roles FOR SHARE` review on purpose: `roles` is not in

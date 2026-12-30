@@ -637,6 +637,32 @@ describe('after-sales workflow adapter', () => {
     )
   })
 
+  it('sends to a role only the holders the host keeps for the organization of the message', async () => {
+    const keepOrgMembers = vi.fn(async (_orgId: string, userIds: string[]) => userIds.filter((id) => id === 'lead_001'))
+    const context = {
+      ...createContext(async () => [
+        { role_id: 'supervisor', user_id: 'lead_001', email: 'lead@example.com' },
+        { role_id: 'supervisor', user_id: 'lead_other', email: 'other@example.com' },
+        { role_id: 'finance', user_id: 'fin_other', email: 'finance@example.com' },
+      ]),
+      services: { keepOrgMembers },
+    }
+    const recipients: unknown[] = []
+    const runtime = adapter.createWorkflowRuntime(context, {
+      sendTopicNotification: async (_context: unknown, message: { roleRecipients: unknown }) => { recipients.push(message.roleRecipients); return [] },
+    })
+    const message = { tenantId: 'tenant_42', projectId: 'tenant_42:after-sales', ticketNo: 'TK-1001', ticket: { id: 'ticket_001' } }
+
+    await runtime.onTicketAssigned(message)
+    await runtime.onServiceRecorded({ ...message, serviceRecord: { id: 'sr_001' } })
+    await runtime.onApprovalPending({ ...message, approval: { id: 'afs:1' } })
+    await runtime.onTicketOverdue(message)
+
+    const supervisor = [{ id: 'lead_001', type: 'user' }, { id: 'lead@example.com', type: 'email' }]
+    expect(recipients).toEqual([{ supervisor }, { supervisor }, { finance: [], supervisor }, { supervisor }])
+    expect(keepOrgMembers.mock.calls.map(([orgId]) => orgId)).toEqual(['tenant_42', 'tenant_42', 'tenant_42', 'tenant_42'])
+  })
+
   it('registers the seven v1 workflow event handlers', () => {
     const context = createContext()
 

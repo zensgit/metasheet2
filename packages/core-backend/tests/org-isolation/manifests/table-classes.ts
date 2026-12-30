@@ -501,6 +501,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "provider_org_transfer_decisions": {"class":"O-parent","owner":"MO-A2b","parent":"transfer_id -> provider_org_transfers","note":"child of directory integration chain"},
   "provider_org_transfers": {"class":"O-direct","owner":"MO-A2b","orgColumn":"org_id","note":"non-null org_id column"},
   "record_permissions": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
+  "role_home_org": {"class":"O-direct","owner":"MO-A3b","orgColumn":"org_id","note":"organization of a role the stock preparation made (MO-A3b); the other roles are the deployment's and have no row"},
   "role_permissions": {"class":"RBAC-global","owner":"MO-A3b","note":"role to permission mapping; platform role catalog"},
   "roles": {"class":"RBAC-global","owner":"MO-A3b","note":"role catalog belongs to platform (MO-A3b); user_roles style global authz"},
   "rule_execution_log": {"class":"legacy-off","owner":"MO-H13","note":"evaluation log of protection_rules (ProtectionRuleService.ts:405-423); entity is snapshot/plugin/schema/workflow"},

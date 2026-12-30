@@ -1,4 +1,5 @@
 import { AccessGraphUserUnavailableError } from '../directory/access-graph-mutex'
+import { assertGrantTargets } from '../org/grant-target'
 import { assertAuthorizationInputTx, AuthorizationInputContractError } from '../rbac/authorization-input-brand'
 import {
   AUTHORIZATION_INPUT_LOCK_TIMEOUT_MS,
@@ -266,6 +267,7 @@ export async function writeRoleDelegationNamespaceAdmissionCommand(
   })
   await withAuthorizationInputTransaction(plan, async (tx) => {
     assertStructural(tx, context)
+    await assertGrantTargets(tx.query, orgId, [userId])
     requireWritableTarget(tx, userId)
     if (isPlatformAdmin) await assertActorS0(tx, actorId)
     else await assertDelegatedScope(tx, context)

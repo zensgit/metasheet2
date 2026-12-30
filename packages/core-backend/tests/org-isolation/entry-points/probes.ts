@@ -281,9 +281,10 @@ const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> 
 
 const delegated = (path: string): string => `/api/admin/role-delegation${path}`
 
-/** On a sheet of one's own, people of every organization are offered. */
+/** Also on a sheet of one's own nobody of another organization is offered. */
 const offersOutsiders = (path: string): Crossing => ({
   row: `GET ${path}`,
+  sealedStatus: 200,
   run: async (fx) => {
     const reply = await fx.call('bMember', 'GET', `${probeUrl(path, fx.objects.b)!.url}&q=${fx.users.aMember}`)
     return { reply, crossed: answered(reply) && JSON.stringify(reply.data?.data?.items).includes(fx.users.aMember) }
@@ -393,9 +394,6 @@ const TEMPLATE_CROSSINGS: readonly Crossing[] = [
     },
   },
 ]
-
-/** A role made by a caller who is no platform administrator, one per suite run. */
-const MADE_ROLE = 's2a-made-by-member'
 
 const SOURCES = '/api/data-sources'
 const nowhere = { host: '127.0.0.1', port: 1, database: 'nowhere' }
@@ -830,40 +828,4 @@ export const CROSSINGS: readonly Crossing[] = [
   ...TEMPLATE_CROSSINGS,
   ...SOURCE_CROSSINGS,
   ...AUDIT_CROSSINGS,
-  {
-    row: 'GET /api/roles',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'GET', '/api/roles')
-      return { reply, crossed: answered(reply) }
-    },
-  },
-  {
-    row: 'POST /api/roles',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'POST', '/api/roles', { body: { id: MADE_ROLE, name: MADE_ROLE, permissions: ['multitable:read'] } })
-      return { reply, crossed: (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) > 0 }
-    },
-  },
-  {
-    row: 'PUT /api/roles/:id',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'PUT', `/api/roles/${MADE_ROLE}`, { body: { name: 'renamed-by-member', permissions: ['multitable:write'] } })
-      return { reply, crossed: (await rows(fx, `SELECT 1 FROM roles WHERE id = $1 AND name = 'renamed-by-member'`, [MADE_ROLE])) > 0 }
-    },
-  },
-  {
-    row: 'DELETE /api/roles/:id',
-    run: async (fx) => {
-      const reply = await fx.call('aMember', 'DELETE', `/api/roles/${MADE_ROLE}`)
-      return { reply, crossed: answered(reply) && (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) === 0 }
-    },
-  },
-  {
-    row: 'OVERRIDE DELETE /api/roles/:id',
-    run: async (fx) => {
-      await fx.db.query('INSERT INTO roles (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [MADE_ROLE])
-      const reply = await fx.call('aMember', 'POST', `/api/roles/${MADE_ROLE}`, { headers: { 'x-http-method-override': 'DELETE' }, body: {} })
-      return { reply, crossed: answered(reply) && (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) === 0 }
-    },
-  },
 ]

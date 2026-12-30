@@ -1,4 +1,6 @@
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
+import { assertGrantTargets, hasGroupScope, isInMemberGroup, keepGrantTargets, sendIfGrantTargetOutsideOrg } from '../org/grant-target'
+import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
@@ -254,6 +256,7 @@ function sendAdminUsersServerFailure(
     if (error.code === 'NOT_FOUND') return jsonError(res, 404, 'NOT_FOUND', 'User not found')
     return jsonError(res, 409, 'USER_IN_RECYCLE_BIN', error.message)
   }
+  if (sendIfGrantTargetOutsideOrg(res, error)) return
   if (error instanceof DelegationAuthorityRefusal || error instanceof PlatformActorAuthorityLost) {
     return jsonError(res, 403, error.code, error.message)
   }
@@ -1479,8 +1482,8 @@ function filterRoleIdsToCatalog(roleIds: string[], roleCatalog: Array<{ id: stri
  * may be revoked but not granted. A platform admin (`namespaces` undefined) gets the unfiltered
  * catalog for both.
  */
-async function fetchDelegatedRoleCatalogs(namespaces?: string[]) {
-  const catalog = await fetchDelegatedRoleCatalogRows(namespaces)
+async function fetchDelegatedRoleCatalogs(namespaces: string[] | undefined, access: RoleAccess) {
+  const catalog = await fetchDelegatedRoleCatalogRows(namespaces, access)
   if (!Array.isArray(namespaces)) return { assignable: catalog, revocable: catalog }
   return {
     assignable: catalog.filter((role) => isRoleManageableByDelegatedAdmin(role, namespaces, 'assign')),
@@ -1488,13 +1491,15 @@ async function fetchDelegatedRoleCatalogs(namespaces?: string[]) {
   }
 }
 
-async function fetchDelegatedRoleCatalog(namespaces?: string[]) {
-  return (await fetchDelegatedRoleCatalogs(namespaces)).assignable
+async function fetchDelegatedRoleCatalog(namespaces: string[] | undefined, access: RoleAccess) {
+  return (await fetchDelegatedRoleCatalogs(namespaces, access)).assignable
 }
 
-async function fetchDelegatedRoleCatalogRows(namespaces?: string[]) {
+async function fetchDelegatedRoleCatalogRows(namespaces: string[] | undefined, access: RoleAccess) {
   if (Array.isArray(namespaces) && namespaces.length === 0) return []
 
+  const params: unknown[] = Array.isArray(namespaces) ? [namespaces] : []
+  const org = orgRoleCondition(access, 'r.id', params)
   const result = Array.isArray(namespaces)
     ? await query<DelegatedRoleCatalogRow>(
       `SELECT
@@ -1510,10 +1515,10 @@ async function fetchDelegatedRoleCatalogRows(namespaces?: string[]) {
          -- Literal '_' separator in the cooked SQL text. A single backslash in this template would be dropped.
          WHERE r.id = namespace
             OR starts_with(r.id, namespace || '_')
-       )
+       )${org}
        GROUP BY r.id, r.name, r.updated_at
        ORDER BY r.id ASC`,
-      [namespaces],
+      params,
     )
     : await query<DelegatedRoleCatalogRow>(
       `SELECT
@@ -1522,9 +1527,11 @@ async function fetchDelegatedRoleCatalogRows(namespaces?: string[]) {
           r.updated_at,
           COALESCE(array_remove(array_agg(DISTINCT rp.permission_code), NULL), ARRAY[]::text[]) AS permissions
        FROM roles r
-       LEFT JOIN role_permissions rp ON rp.role_id = r.id
+       LEFT JOIN role_permissions rp ON rp.role_id = r.id${org && `
+       WHERE TRUE${org}`}
        GROUP BY r.id, r.name, r.updated_at
        ORDER BY r.id ASC`,
+      ...(org ? [params] : []),
     )
 
   return result.rows.map((row) => ({
@@ -2319,7 +2326,7 @@ async function loadTargetRoleCatalog(
   const scopedNamespaces = delegation.isPlatformAdmin
     ? undefined
     : await resolveManageableNamespaces(delegation.actorId, delegation.delegableNamespaces, userId, orgId)
-  const catalogs = await fetchDelegatedRoleCatalogs(scopedNamespaces)
+  const catalogs = await fetchDelegatedRoleCatalogs(scopedNamespaces, { authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin })
   return {
     roleCatalog: catalogs.assignable,
     revocable: catalogs.revocable,
@@ -3131,6 +3138,7 @@ export function adminUsersRouter(): Router {
     if (error instanceof AuthorizationOperationError || error instanceof AuthorizationOperationInvalid || error instanceof OperationAdmissionConflict || error instanceof AuthorizationOperationFenceUnavailable || error instanceof AuthorizationInputContractError) {
       return jsonError(res, error.status, error.code, error.message)
     }
+    if (sendIfGrantTargetOutsideOrg(res, error)) return
     if (error instanceof PlatformActorAuthorityLost) return jsonError(res, 403, 'FORBIDDEN', 'Admin access required')
     return jsonError(res, 503, commit ? 'AUTHORIZATION_OPERATION_OUTCOME_UNKNOWN' : 'AUTHORIZATION_OPERATION_UNAVAILABLE', commit ? 'Operation outcome is unknown; query its receipt.' : 'Authorization operation is unavailable.')
   }
@@ -3233,6 +3241,7 @@ export function adminUsersRouter(): Router {
       const [roleCatalog, scopeAssignments, groupAssignments] = await Promise.all([
         fetchDelegatedRoleCatalog(
           delegation.isPlatformAdmin ? undefined : delegation.delegableNamespaces,
+          { authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin },
         ),
         delegation.isPlatformAdmin
           ? Promise.resolve([])
@@ -3694,6 +3703,7 @@ export function adminUsersRouter(): Router {
     try {
       const updated = await transaction(async (client) => {
         const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
+        await assertGrantTargets(client.query, orgId, [userId])
         requireWritableTarget(subjects, userId)
         await assertPlatformActorAuthority(client, subjects.get(adminUserId))
         const namespaces = deriveDelegableNamespaces(await fetchUserRoleIds(userId, client))
@@ -3755,6 +3765,7 @@ export function adminUsersRouter(): Router {
       }
       if (refuseExplicitExactDepartment(res, action, includeChildrenIntent)) return
 
+      await assertGrantTargets(query, orgId, [userId])
       const [profile, roleIds] = await Promise.all([
         fetchUserProfile(userId),
         fetchUserRoleIds(userId),
@@ -3844,12 +3855,14 @@ export function adminUsersRouter(): Router {
       if (!namespace) return jsonError(res, 400, 'NAMESPACE_REQUIRED', 'namespace is required')
       if (!groupId) return jsonError(res, 400, 'GROUP_ID_REQUIRED', 'groupId is required')
 
+      const held = action === 'unassign' && orgId !== undefined && await hasGroupScope(query, orgId, userId, groupId, namespace)
       const [profile, roleIds, groupRow] = await Promise.all([
-        fetchUserProfile(userId, orgId),
+        fetchUserProfile(userId, held ? undefined : orgId),
         fetchUserRoleIds(userId),
         findMemberGroup(groupId, orgId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!held) await assertGrantTargets(query, orgId, [userId])
       if (!groupRow.rows.length) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
 
       const previewNamespaces = deriveDelegableNamespaces(roleIds)
@@ -3886,15 +3899,17 @@ export function adminUsersRouter(): Router {
         },
       })
 
+      // Of somebody at home elsewhere the answer says nothing.
+      const atHome = (await keepGrantTargets(query, orgId, [userId])).length > 0
       const [scopeAssignments, groupAssignments] = await Promise.all([
-        fetchDelegatedScopeAssignments(orgId, userId),
+        atHome ? fetchDelegatedScopeAssignments(orgId, userId) : [],
         fetchDelegatedGroupAssignments(orgId, userId),
       ])
 
       return jsonOk(res, {
         actorId: adminUserId,
-        user: profile,
-        adminNamespaces,
+        user: atHome ? profile : { id: userId },
+        adminNamespaces: atHome ? adminNamespaces : [],
         scopeAssignments,
         groupAssignments,
       })
@@ -3920,19 +3935,22 @@ export function adminUsersRouter(): Router {
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
       if (!groupId) return jsonError(res, 400, 'GROUP_ID_REQUIRED', 'groupId is required')
 
+      const held = action === 'unassign' && orgId !== undefined && await isInMemberGroup(query, orgId, userId, groupId)
       const [profile, groupRow] = await Promise.all([
-        fetchUserProfile(userId, orgId),
+        fetchUserProfile(userId, held ? undefined : orgId),
         findMemberGroup(groupId, orgId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      if (!held) await assertGrantTargets(query, orgId, [userId])
       if (!groupRow.rows.length) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
 
       await transaction(async (client) => {
         const subjects = await lockSharedAccessSubjects(client, [userId, adminUserId])
         requireWritableTarget(subjects, userId)
         await assertPlatformActorAuthority(client, subjects.get(adminUserId))
-        if (orgId && !await isActiveMember(client.query, userId, orgId)) {
-          throw new AccessGraphUserUnavailableError('NOT_FOUND')
+        if (orgId && (action === 'assign' || !await isInMemberGroup(client.query, orgId, userId, groupId))) {
+          if (!await isActiveMember(client.query, userId, orgId)) throw new AccessGraphUserUnavailableError('NOT_FOUND')
+          await assertGrantTargets(client.query, orgId, [userId])
         }
         if (action === 'assign') {
           await client.query(
@@ -3951,8 +3969,10 @@ export function adminUsersRouter(): Router {
         }
       })
 
+      // Of somebody at home elsewhere the answer says nothing.
+      const atHome = (await keepGrantTargets(query, orgId, [userId])).length > 0
       const [snapshot, memberGroups] = await Promise.all([
-        fetchUserAccessSnapshot(userId),
+        atHome ? fetchUserAccessSnapshot(userId) : null,
         fetchPlatformMemberGroupMembershipsForUser(orgId, userId),
       ])
 
@@ -3970,7 +3990,7 @@ export function adminUsersRouter(): Router {
 
       return jsonOk(res, {
         actorId: adminUserId,
-        user: snapshot?.user ?? profile,
+        user: snapshot?.user ?? (atHome ? profile : { id: userId }),
         roles: snapshot?.roles ?? [],
         permissions: snapshot?.permissions ?? [],
         isAdmin: snapshot?.isAdmin ?? false,
@@ -4007,6 +4027,7 @@ export function adminUsersRouter(): Router {
         fetchUserRoleIds(userId),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
+      await assertGrantTargets(query, orgId, [userId])
 
       const previewNamespaces = deriveDelegableNamespaces(roleIds)
       if (!previewNamespaces.includes(namespace)) {
@@ -4256,6 +4277,7 @@ export function adminUsersRouter(): Router {
         return jsonError(res, 403, 'ROLE_DELEGATION_FORBIDDEN', 'Namespace is outside your delegated admin scope')
       }
 
+      await assertGrantTargets(query, orgId, [userId])
       const [profile, scopeAssignments, groupAssignments] = await Promise.all([
         fetchUserProfile(userId, orgId),
         delegation.isPlatformAdmin
@@ -4348,9 +4370,12 @@ export function adminUsersRouter(): Router {
         }
       }
 
+      await assertGrantTargets(query, orgId, [userId])
+      const roleParams: unknown[] = [roleId]
+      const roleOfOrg = orgRoleCondition({ authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin }, 'id', roleParams)
       const [profile, roleRow] = await Promise.all([
         fetchUserProfile(userId, orgId),
-        query<{ id: string }>('SELECT id FROM roles WHERE id = $1', [roleId]),
+        query<{ id: string }>(`SELECT id FROM roles WHERE id = $1${roleOfOrg}`, roleParams),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
@@ -4417,6 +4442,7 @@ export function adminUsersRouter(): Router {
             throw new DelegatedRoleRefusal('ROLE_NOT_FOUND')
           }
           const subjects = await lockSharedAccessSubjects(client, [userId, delegation.actorId])
+          await assertGrantTargets(client.query, orgId, [userId])
           requireWritableTarget(subjects, userId)
           let activeScope: RoleAssignmentScope
           if (delegation.isPlatformAdmin) {

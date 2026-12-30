@@ -21,7 +21,8 @@ import {
   unassignAttendanceGlobalRolesCommand,
 } from '../admin/attendance-role-commands'
 import { escapeLikePattern, visibleUserPredicate } from '../admin/user-visibility'
-import { actingOrgOf } from '../org/acting-org'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
+import { assertGrantTargets, sendIfGrantTargetOutsideOrg } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
 import { redeliverFailedAttendanceNotification } from '../services/AttendanceNotificationRedelivery'
@@ -651,9 +652,10 @@ function hasLegacyAdminClaim(req: Request): boolean {
   return false
 }
 
-async function preflightAttendanceGlobalRoleWrite(req: Request, userIds: string[]): Promise<void> {
+async function preflightAttendanceGlobalRoleWrite(req: Request, userIds: string[], orgId: string | undefined): Promise<void> {
   const preflightScope = await resolveAttendanceAdminUserScope(req, query, 'role-write')
   deriveAttendanceRoleAssignmentScope(preflightScope)
+  await assertGrantTargets(query, orgId, userIds)
   assertAllRoleTargetsEligible(userIds, await resolveBatchUsers(userIds, preflightScope, query, false))
 }
 
@@ -1087,9 +1089,12 @@ export function attendanceAdminRouter(): Router {
         return jsonError(res, status, code, message)
       }
       const finalRoleId = roleResolution.roleId
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
 
-      await preflightAttendanceGlobalRoleWrite(req, userIds)
+      await preflightAttendanceGlobalRoleWrite(req, userIds, orgId)
       const written = await assignAttendanceGlobalRolesCommand({
+        orgId,
         actorId: getAttendanceAdminRequestUserId(req),
         userIds,
         roleId: finalRoleId,
@@ -1134,6 +1139,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error)) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return
@@ -1159,9 +1165,12 @@ export function attendanceAdminRouter(): Router {
         return jsonError(res, status, code, message)
       }
       const finalRoleId = roleResolution.roleId
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
 
-      await preflightAttendanceGlobalRoleWrite(req, userIds)
+      await preflightAttendanceGlobalRoleWrite(req, userIds, orgId)
       const written = await unassignAttendanceGlobalRolesCommand({
+        orgId,
         actorId: getAttendanceAdminRequestUserId(req),
         userIds,
         roleId: finalRoleId,
@@ -1205,6 +1214,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error)) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return
@@ -1265,9 +1275,12 @@ export function attendanceAdminRouter(): Router {
         return jsonError(res, status, code, message)
       }
       const finalRoleId = roleResolution.roleId
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
 
-      await preflightAttendanceGlobalRoleWrite(req, [userId])
+      await preflightAttendanceGlobalRoleWrite(req, [userId], orgId)
       const written = await assignAttendanceGlobalRolesCommand({
+        orgId,
         actorId: getAttendanceAdminRequestUserId(req),
         userIds: [userId],
         roleId: finalRoleId,
@@ -1302,6 +1315,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error)) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return
@@ -1323,9 +1337,12 @@ export function attendanceAdminRouter(): Router {
         return jsonError(res, status, code, message)
       }
       const finalRoleId = roleResolution.roleId
+      const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
 
-      await preflightAttendanceGlobalRoleWrite(req, [userId])
+      await preflightAttendanceGlobalRoleWrite(req, [userId], orgId)
       const written = await unassignAttendanceGlobalRolesCommand({
+        orgId,
         actorId: getAttendanceAdminRequestUserId(req),
         userIds: [userId],
         roleId: finalRoleId,
@@ -1360,6 +1377,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error)) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return

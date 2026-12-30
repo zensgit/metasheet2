@@ -338,6 +338,14 @@ async function main() {
     }
     await call(h.routes, 'GET', READ_PATH, { user: { ...PLATFORM_ADMIN, tenantId: OTHER_TENANT }, authenticatedTenantId: TENANT })
     assert.deepEqual(h.port.calls[0], ['describe', { actorId: PLATFORM_ADMIN.id, authenticatedTenantId: TENANT }])
+    // A custom role belongs to the organization of the verified session, never to the one the principal names.
+    const session = { user: { ...PLATFORM_ADMIN, tenantId: OTHER_TENANT }, authenticatedTenantId: TENANT }
+    await call(h.routes, 'POST', CREATE_PATH, { ...session, body: { name: '采购只读', permissionCodes: [STOCK_PREP_READ] } })
+    await call(h.routes, 'PATCH', UPDATE_PATH, { ...session, params: { roleId: ROLE }, body: { name: '采购只读' } })
+    assert.deepEqual(h.port.calls.slice(1), [
+      ['createCustomRole', { actorId: PLATFORM_ADMIN.id, authenticatedTenantId: TENANT, name: '采购只读', permissionCodes: [STOCK_PREP_READ] }],
+      ['updateCustomRole', { actorId: PLATFORM_ADMIN.id, authenticatedTenantId: TENANT, roleId: ROLE, name: '采购只读' }],
+    ])
     const granted = await call(h.routes, 'POST', TARGETS_PATH, {
       user: PLATFORM_ADMIN, authenticatedTenantId: TENANT, params: { roleId: ROLE }, body: { projectNos: [PROJECT] },
     })

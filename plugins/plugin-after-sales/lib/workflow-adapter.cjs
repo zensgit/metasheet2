@@ -116,7 +116,12 @@ function resolveRequestedAssignee(ticket) {
   }
 }
 
-async function resolveRoleRecipients(context, roleSlugs) {
+/** The organization a message is about, for the handlers that do not look the installation up. */
+function messageTenantId(context, payload) {
+  return resolveTenantIdFromPayload(payload) || resolveTenantIdFromContext(context)
+}
+
+async function resolveRoleRecipients(context, roleSlugs, tenantId) {
   const slugs = Array.from(new Set((roleSlugs || []).filter((role) => typeof role === 'string' && role.trim()).map((role) => role.trim())))
   if (slugs.length === 0) return {}
 
@@ -155,6 +160,13 @@ async function resolveRoleRecipients(context, roleSlugs) {
       }
       context.logger?.warn?.('after-sales role recipient lookup falling back without users.is_active filter', error)
       rows = await queryRoleRecipients(false)
+    }
+
+    // The roles are the deployment's; the host leaves out who is not of the organization the message is about.
+    const keepOrgMembers = context.services?.keepOrgMembers
+    if (keepOrgMembers) {
+      const kept = new Set(await keepOrgMembers(tenantId, (rows || []).map((row) => row.user_id)))
+      rows = (rows || []).filter((row) => kept.has(row.user_id))
     }
 
     const recipientsByRole = {}
@@ -345,7 +357,7 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onTicketAssigned(payload = {}) {
-      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'])
+      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], messageTenantId(context, payload))
       return sendNotification(context, {
         topic: 'after-sales.ticket.assigned',
         payload,
@@ -362,7 +374,7 @@ function createWorkflowRuntime(context, options = {}) {
           reason: 'automation-disabled',
         }
       }
-      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'])
+      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], runtimeContext.tenantId)
       return sendNotification(context, {
         topic: 'after-sales.service.recorded',
         payload: {
@@ -415,7 +427,7 @@ function createWorkflowRuntime(context, options = {}) {
     },
 
     async onApprovalPending(payload = {}) {
-      const roleRecipients = await resolveRoleRecipients(context, ['finance', 'supervisor'])
+      const roleRecipients = await resolveRoleRecipients(context, ['finance', 'supervisor'], messageTenantId(context, payload))
       return sendNotification(context, {
         topic: 'after-sales.approval.pending',
         payload,
@@ -432,7 +444,7 @@ function createWorkflowRuntime(context, options = {}) {
           reason: 'automation-disabled',
         }
       }
-      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'])
+      const roleRecipients = await resolveRoleRecipients(context, ['supervisor'], runtimeContext.tenantId)
       return sendNotification(context, {
         topic: 'after-sales.ticket.overdue',
         payload: {

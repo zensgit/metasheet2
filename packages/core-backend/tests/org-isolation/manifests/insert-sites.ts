@@ -674,6 +674,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'provider_org_transfers | packages/core-backend/src/directory/org-transfer-service.ts | createOrgTransfer | 04b58d10': 'column:org_id',
   'record_permissions | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | 0d8dfd65': 'parent:sheet_id',
   'record_permissions | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | c9c6e59e': 'parent:sheet_id',
+  'role_home_org | packages/core-backend/src/org/role-home-org.ts | storeRoleHomeOrg | dd297416': 'column:org_id',
   'security_action_browser_bindings | packages/core-backend/src/auth/admin-grant-browser-context.ts | adminGrantBrowserStatements | 043e8940': 'column:org_id',
   'security_action_challenges | packages/core-backend/src/auth/admin-grant-proof-storage.ts | insertFailedAdminGrantProof | c386ee2e': 'column:org_id',
   'security_action_challenges | packages/core-backend/src/auth/admin-grant-proof-storage.ts | insertIssuedAdminGrantProofSet | 7a183cbd': 'column:org_id',

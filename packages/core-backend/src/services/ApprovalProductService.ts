@@ -1,6 +1,7 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { orgPeopleCondition } from '../org/org-directory-search'
+import { orgRoleCondition } from '../org/role-home-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
@@ -8207,12 +8208,13 @@ export class ApprovalProductService {
    * reuse `resolveApprovalRequesterRoleIds`: that helper INNER-JOINs `roles` on
    * `approval_usable = true`, a curation flag governing the `requester.role` ROUTING
    * predicate — importing it here would silently fail every choice scoped to a non-curated
-   * role. K2's role scope is plain role membership.
+   * role. K2's role scope is plain role membership, in strict mode of an active member of the approval's organization.
    */
   private async validateAndFreezeRequesterChoices(
     payload: Record<string, string[]> | undefined,
     sourcesByNode: Map<string, RequesterChoiceAssigneeSource[]>,
     requireComplete: boolean,
+    access: OrgBoundAccess,
   ): Promise<Record<string, string[]>> {
     if (!pool) throw new Error('Database not available')
     // The user-facing messages below are shared by approval AND handler carriers (W1-1d) — keep them node-type-agnostic.
@@ -8327,9 +8329,10 @@ export class ApprovalProductService {
           // curation, not approver selection).
           let holders: Set<string>
           try {
+            const params: unknown[] = [ids, source.scope.roleIds]
             const holderResult = await pool.query<{ user_id: string }>(
-              `SELECT DISTINCT user_id FROM user_roles WHERE user_id = ANY($1::varchar[]) AND role_id = ANY($2::varchar[])`,
-              [ids, source.scope.roleIds],
+              `SELECT DISTINCT user_id FROM user_roles WHERE user_id = ANY($1::varchar[]) AND role_id = ANY($2::varchar[])${orgPeopleCondition(access, 'user_id', params)}`,
+              params,
             )
             holders = new Set(holderResult.rows.map((row) => row.user_id))
           } catch (error) {
@@ -8824,6 +8827,7 @@ export class ApprovalProductService {
         request.requesterChoices,
         requesterChoiceSourcesByNode,
         options.requesterChoicePresence !== 'optional',
+        actor,
       )
     }
 
@@ -8916,7 +8920,7 @@ export class ApprovalProductService {
       // at every assignmentResolver call site in this file.
       getEffectiveSamePersonPolicy: (nodeKey) => getEffectiveAutoApprovalPolicy(runtimeGraph, nodeKey)?.policy.samePersonPolicy,
     })
-    const designatedFallbackEligibility = await loadApprovalDesignatedFallbackEligibility(pool, runtimeGraph)
+    const designatedFallbackEligibility = await loadApprovalDesignatedFallbackEligibility(pool, runtimeGraph, actor)
     const designatedFallbackEligibilitySnapshot = serializeApprovalDesignatedFallbackEligibility(
       designatedFallbackEligibility,
     )
@@ -9088,7 +9092,8 @@ export class ApprovalProductService {
       }
     }
     if (roleIds.length > 0) {
-      const roles = await pool!.query('SELECT id, name FROM roles WHERE id = ANY($1::text[])', [roleIds]).catch(() => ({ rows: [] as unknown[] }))
+      const params: unknown[] = [roleIds]
+      const roles = await pool!.query(`SELECT id, name FROM roles WHERE id = ANY($1::text[])${orgRoleCondition(actor, 'id', params)}`, params).catch(() => ({ rows: [] as unknown[] }))
       for (const row of roles.rows as Array<{ id: string; name: string | null }>) {
         if (row.name && row.name.trim()) nameOf.set(`role:${row.id}`, row.name)
       }

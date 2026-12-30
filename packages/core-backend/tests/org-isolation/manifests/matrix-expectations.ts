@@ -589,6 +589,38 @@ export const REALTIME_CASES = {
 /** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
   {
+    file: 'integration/org-grant-writers.db.test.ts',
+    test: '$actor – $name: nobody outside the organization',
+    rows: [
+      'POST /api/admin/role-delegation/users/:userId/scopes/:action(assign|unassign)',
+      'POST /api/admin/role-delegation/users/:userId/scopes/activation',
+      'POST /api/attendance-admin/users/:userId/roles/assign',
+      'POST /api/attendance-admin/users/:userId/roles/unassign',
+      'POST /api/attendance-admin/users/batch/roles/assign',
+      'POST /api/attendance-admin/users/batch/roles/unassign',
+    ],
+  },
+  {
+    file: 'integration/org-role-owners.db.test.ts',
+    test: 'is stored with its organization, in both modes',
+    rows: ['POST /api/integration/stock-preparation/members/custom-roles'],
+  },
+  {
+    file: 'integration/org-role-owners.db.test.ts',
+    test: '$actor gives it $name only when it belongs here, also while nobody holds it',
+    rows: ['PATCH /api/integration/stock-preparation/members/custom-roles/:roleId'],
+  },
+  {
+    file: 'integration/org-role-owners.db.test.ts',
+    test: 'the page attaches it by project only when it belongs here',
+    rows: ['POST /api/integration/stock-preparation/members/custom-roles/:roleId/project-targets'],
+  },
+  {
+    file: 'integration/org-role-owners.db.test.ts',
+    test: 'is listed only where it belongs',
+    rows: ['GET /api/roles'],
+  },
+  {
     file: 'integration/org-people-candidates.db.test.ts',
     test: 'offers department and position choices only from active members of the acting organization',
     rows: ['GET /api/admin/users/profile-options'],

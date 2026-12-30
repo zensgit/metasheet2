@@ -16052,8 +16052,8 @@ function requireStockPreparationAudit() {
     // reads or writes anything. The plugin gate is therefore necessary and never sufficient: a
     // `stock-prep:admin` code holder who is not the delegated admin passes here and is refused there.
     //
-    // Roles and memberships are platform-global. The read and the project-sheet grant carry the
-    // verified session tenant for sheet decisions. The grant also resolves the caller's tenant
+    // Every call carries the verified session tenant: a custom role belongs to the organization that
+    // made it, and the sheets are the organization's too. The grant also resolves the caller's tenant
     // (the host-vouched operator scope, like every project-target route) because it names project
     // sheets, and only the caller's OWN tenant's registered, active sheets can be named.
 
@@ -16076,7 +16076,12 @@ function requireStockPreparationAudit() {
       return withMembersFailures(async () => {
         const body = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREP_MEMBERS_CUSTOM_ROLE_CREATE_KEYS, STOCK_PREP_MEMBERS_REQUEST_INVALID_CODE)
         const members = requireStockPreparationMembers()
-        const created = await members.createCustomRole({ actorId: user.id, name: body.name, permissionCodes: body.permissionCodes })
+        const created = await members.createCustomRole({
+          actorId: user.id,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
+          name: body.name,
+          permissionCodes: body.permissionCodes,
+        })
         return sendOk(res, created, 201)
       })
     },
@@ -16090,6 +16095,7 @@ function requireStockPreparationAudit() {
         const members = requireStockPreparationMembers()
         const updated = await members.updateCustomRole({
           actorId: user.id,
+          ...(req.authenticatedTenantId ? { authenticatedTenantId: req.authenticatedTenantId } : {}),
           roleId,
           ...(Object.prototype.hasOwnProperty.call(body, 'name') ? { name: body.name } : {}),
           ...(Object.prototype.hasOwnProperty.call(body, 'permissionCodes') ? { permissionCodes: body.permissionCodes } : {}),

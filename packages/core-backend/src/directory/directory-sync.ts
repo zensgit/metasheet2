@@ -3,8 +3,10 @@ import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDire
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { belongsElsewhereRowSql, isHomeOrgElsewhere, isSingleHomeEnforced, refusingOutsideHome } from '../org/home-org'
+import { keepGrantTargets } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { filterActiveMembers } from '../org/org-membership'
+import { keepOrgRoles, orgRoleCondition } from '../org/role-home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -1950,7 +1952,7 @@ async function findYidaOperatorRoleIds(client: AccessGraphTransactionClient, rol
 async function assertDirectoryProjectedGovernanceConfigValid(config: Pick<
   DirectoryIntegrationConfig,
   'memberGroupDefaultRoleIds' | 'memberGroupDefaultNamespaces'
->): Promise<void> {
+>, orgId: string): Promise<void> {
   const roleIds = normalizeMemberGroupDefaultRoleIds(config.memberGroupDefaultRoleIds)
   const namespaces = normalizeMemberGroupDefaultNamespaces(config.memberGroupDefaultNamespaces)
 
@@ -1961,11 +1963,12 @@ async function assertDirectoryProjectedGovernanceConfigValid(config: Pick<
   }
 
   if (roleIds.length > 0) {
+    const params: unknown[] = [roleIds]
     const existingRoles = await query<{ id: string }>(
       `SELECT id
        FROM roles
-       WHERE id = ANY($1::text[])`,
-      [roleIds],
+       WHERE id = ANY($1::text[])${orgRoleCondition({ actingOrgId: orgId }, 'id', params)}`,
+      params,
     )
     const existingRoleIds = new Set(existingRoles.rows.map((row) => normalizeText(row.id)).filter(Boolean))
     const missingRoleIds = roleIds.filter((roleId) => !existingRoleIds.has(roleId))
@@ -2680,7 +2683,7 @@ export async function createDirectoryIntegration(
   await assertDirectoryProjectedGovernanceConfigValid({
     memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
     memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
-  })
+  }, orgId)
   // The parameters are computed here, before the statement is handed to the gate: the function the
   // gate runs is the one statement and nothing else.
   const insertParams: unknown[] = [
@@ -3073,7 +3076,7 @@ export async function updateDirectoryIntegration(
   await assertDirectoryProjectedGovernanceConfigValid({
     memberGroupDefaultRoleIds: normalized.memberGroupDefaultRoleIds,
     memberGroupDefaultNamespaces: normalized.memberGroupDefaultNamespaces,
-  })
+  }, current.org_id)
   // Carry-through for keys NOT edited by this generic form (approval-card config lives in the
   // same JSONB but is written only via its dedicated admin endpoints): the rebuild below would
   // otherwise silently wipe them on every integration-form save. The encrypted secret is carried
@@ -7061,6 +7064,7 @@ export const __directorySyncInternalsForTests = {
 async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
   client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> },
   options: {
+    orgId: string
     plans: DirectoryProjectedMemberGroupPlan[]
     defaultRoleIds: string[]
     defaultNamespaces: string[]
@@ -7072,11 +7076,18 @@ async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
   defaultRolesSkippedCount: number
   defaultNamespaceAdmissionsCount: number
 }> {
-  const grantSet = buildDirectoryProjectedGovernanceGrantSet({
+  const planned = buildDirectoryProjectedGovernanceGrantSet({
     plans: options.plans,
     defaultRoleIds: options.defaultRoleIds,
     defaultNamespaces: options.defaultNamespaces,
   })
+  // The run writes for the organization of its integration: others keep the rights they have.
+  const run = (sql: string, params?: unknown[]) => client.query(sql, params)
+  const grantSet = {
+    ...planned,
+    userIds: await keepGrantTargets(run, options.orgId, planned.userIds),
+    roleIds: await keepOrgRoles(run, options.orgId, planned.roleIds),
+  }
   // A role can gain YiDa authority after configuration. The run already holds
   // the role rows FOR KEY SHARE against the editor's FOR UPDATE until commit.
   const skipped = grantSet.userIds.length > 0 && grantSet.roleIds.length > 0
@@ -7311,6 +7322,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
   }
 
   const governance = await applyDirectoryProjectedMemberGroupGovernanceInTransaction(client, {
+    orgId: options.orgId,
     plans,
     defaultRoleIds: options.defaultRoleIds,
     defaultNamespaces: options.defaultNamespaces,

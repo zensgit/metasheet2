@@ -453,6 +453,7 @@ import { strictSessionOrgMiddleware } from './routes/strict-session-org-middlewa
 import { refuseClosedSurface, strictModeSurfaceGate } from './org/strict-mode-surface-gate'
 import { actingOrgOf } from './org/acting-org'
 import { isSheetInsideFence } from './org/object-org'
+import { filterActiveMembers } from './org/org-membership'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { isRealtimeRevalidationEnabled, REALTIME_REVALIDATION_FLAG } from './realtime-authz/revalidation-flag'
 import { secretManager } from './security/SecretManager'
@@ -3946,6 +3947,11 @@ export class MetaSheetServer {
         automationRegistry,
         rbacProvisioning,
         platformAppInstances,
+        keepOrgMembers: manifest.name === 'plugin-after-sales'
+          ? async (orgId: string, userIds: readonly string[]) => (isMultiOrgStrict()
+              ? filterActiveMembers((sql, params) => poolManager.get().query(sql, params), orgId, userIds)
+              : [...userIds])
+          : undefined,
         // 列映射副驾: the governed AI boundary for plugin-integration-core ONLY. The plugin's
         // schema-mapping copilot calls `governedAi.suggest({ dataClass: 'business', ... })`; the
         // boundary enforces local-only routing for business data. Absent for every other plugin.
