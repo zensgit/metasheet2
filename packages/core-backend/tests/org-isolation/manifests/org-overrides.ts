@@ -110,6 +110,8 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'GET /api/permissions/health': 'none',
   'GET /api/permissions/me': 'none',
   'POST /api/permissions/v2/business-check': 'session',
+  // MX-12
+  'GET /api/approvals/admin/capability': 'none',
   // MX-18
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()': 'object',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)': 'object',
