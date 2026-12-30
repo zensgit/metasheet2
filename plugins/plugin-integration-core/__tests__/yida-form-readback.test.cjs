@@ -631,6 +631,17 @@ test('RC6: normalizes YiDa instanceValue component entries to formData', async (
   assert.equal(result.records[0].formData.quantity, 1)
 })
 
+test('RC6: maps empty YiDa component values to null', async () => {
+  const result = await searcher(async () => response({ pageNumber: 1, totalCount: 1, data: [{
+    formInstanceId: 'FINST-1', formUuid: 'synthetic-form', instanceValue: JSON.stringify([
+      { fieldId: 'project', fieldData: { value: 'R94-RAW-PROJECTNO-20261230' } },
+      { fieldId: 'empty', fieldData: {} },
+    ]),
+  }] })).search(searchInput(), { signal: signal() })
+  assert.equal(result.records[0].formData.project, 'R94-RAW-PROJECTNO-20261230')
+  assert.equal(result.records[0].formData.empty, null)
+})
+
 test('RC6: closed input (extra key, bad page bounds) and non-literal switch make zero fetches', async () => {
   let calls = 0
   const fetch = async () => { calls += 1; return response(page()) }

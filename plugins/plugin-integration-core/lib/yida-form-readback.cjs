@@ -354,8 +354,8 @@ function parseBatchInstance(parsed, request) {
 
 // YiDa's advanced-query API has returned both a component map and the legacy
 // instanceValue array across tenants. The array entries carry fieldData.value.
-// Convert that read-only representation to the same component map used by the
-// send planner, rejecting duplicate field IDs instead of guessing which wins.
+// Empty components use an empty fieldData object, which maps to null in the
+// component map used by the send planner.
 function normalizeInstanceValue(value) {
   if (!value || typeof value !== 'object' || isProxy(value)) fail('RESPONSE')
   if (!Array.isArray(value)) return value
@@ -365,9 +365,10 @@ function normalizeInstanceValue(value) {
     if (!item || typeof item !== 'object' || isProxy(item) || Array.isArray(item)
       || typeof item.fieldId !== 'string' || !boundedId(item.fieldId, 128)
       || !item.fieldData || typeof item.fieldData !== 'object' || isProxy(item.fieldData)
-      || Array.isArray(item.fieldData) || !Object.hasOwn(item.fieldData, 'value')
+      || Array.isArray(item.fieldData)
       || Object.hasOwn(formData, item.fieldId)) fail('RESPONSE')
-    formData[item.fieldId] = item.fieldData.value
+    if (!Object.hasOwn(item.fieldData, 'value') && Object.keys(item.fieldData).length > 0) fail('RESPONSE')
+    formData[item.fieldId] = Object.hasOwn(item.fieldData, 'value') ? item.fieldData.value : null
   }
   return formData
 }
