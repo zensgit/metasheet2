@@ -625,7 +625,7 @@ describe('MultitableWorkbench #1672 / #1673', () => {
       gridMock.displayedRecords.value = [{ id: 'rec_1', version: 7 }]
       const client = workbenchMock.client
       client.getStockPrepHandoff.mockResolvedValueOnce(current)
-      client.getRecord = vi.fn().mockResolvedValue({
+      client.getStockPrepHandoffMaterial = vi.fn().mockResolvedValue({
         sheet: { id: 'sheet_1' }, record: { id: 'rec_1', version: 9, data: { qty: 20 } },
         fields: [{ id: 'qty', type: 'number', name: 'Quantity' }],
       })
@@ -640,7 +640,7 @@ describe('MultitableWorkbench #1672 / #1673', () => {
         input.dispatchEvent(new Event('input'))
       }
       await nextTick()
-      expect(client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_1' })
+      expect(client.getStockPrepHandoffMaterial).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_1' })
       expect(form.textContent).toMatch(/Quantity\s*20/)
       const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
       expect(submit.disabled).toBe(true)
