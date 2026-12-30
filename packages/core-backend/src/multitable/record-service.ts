@@ -1563,7 +1563,7 @@ export class RecordService {
         throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
       }
       const { fields: snapshotFields, live: liveTargets } = await assertLinkValueReferences(query, sheetId, [snapshot], linkFieldIds, recordId, [snapshot])
-      await assertPersonCells(query, sheetId, [{ data: snapshot, stored: snapshot }], snapshotFields)
+      await assertPersonCells(query, sheetId, [{ data: snapshot }], snapshotFields)
       const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {

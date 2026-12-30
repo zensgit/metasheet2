@@ -24,6 +24,23 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     // A dependency written without its sheet (ordinary save, sheet copy) cannot be judged by comparing its two ends.
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(depends_on_sheet_id, '') = '')" }, 'public.formula_dependencies'),
   },
+  // The expression itself is text, so no JSON path reads it: `{fld_…}`, and the quoted ids of a relation call. A field it
+  // names lies in the organization of the formula. One without a dependency row is listed (a plugin's formula from before
+  // it recorded any); an id that no field has stays in the text and is none (formula-references.ts).
+  {
+    id: 'v:V-04.expression', kind: 'sql', owner: 'MO-H2',
+    needs: ['meta_fields.property', 'meta_fields.sheet_id', 'formula_dependencies.depends_on_field_id', 'meta_sheets.base_id', 'meta_bases.org_id'],
+    sql: counts({ violations: 'count(*) FILTER (WHERE own_org <> ref_org)', listed: 'count(*) FILTER (WHERE NOT recorded)' }, `(
+      SELECT DISTINCT f.id, ref.id AS ref, own_base.org_id AS own_org, ref_base.org_id AS ref_org,
+             EXISTS (SELECT 1 FROM public.formula_dependencies d WHERE d.sheet_id = f.sheet_id AND d.field_id = f.id AND d.depends_on_field_id = ref.id) AS recorded
+        FROM public.meta_fields f
+        CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(f.property) WHEN 'object' THEN f.property ->> 'expression' ELSE f.property #>> '{}' END AS text) e
+        CROSS JOIN LATERAL regexp_matches(e.text, '\\{(fld_[A-Za-z0-9_-]+)\\}|"([^"]+)"', 'g') AS named
+        JOIN public.meta_fields ref ON ref.id = COALESCE(named[1], CASE WHEN e.text ~* '^[\\s=]*REL[A-Z]+\\s*\\(' THEN named[2] END)
+        LEFT JOIN public.meta_sheets own ON own.id = f.sheet_id LEFT JOIN public.meta_bases own_base ON own_base.id = own.base_id
+        LEFT JOIN public.meta_sheets other ON other.id = ref.sheet_id LEFT JOIN public.meta_bases ref_base ON ref_base.id = other.base_id
+       WHERE f.type = 'formula') x`),
+  },
   { id: 'v:V-13.rule-owner', kind: 'p-live', table: 'automation_rules', column: 'created_by', owner: 'MO-H5', person: { kind: 'user' } },
   // V-14 asks for more than one organization: a chart's view and fields, and a panel's chart and fields, belong to the
   // very sheet of the chart or dashboard.
@@ -148,7 +165,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-01': of(fieldProperty),
   'V-02': of('x:meta_links.record_id', 'x:meta_links.foreign_record_id', 'x:meta_links.field_id'),
   'V-03': of(fieldProperty),
-  'V-04': of('x:formula_dependencies.depends_on_sheet_id', 'x:formula_dependencies.depends_on_field_id', 'v:V-04.sheet-not-recorded'),
+  'V-04': of('x:formula_dependencies.depends_on_sheet_id', 'x:formula_dependencies.depends_on_field_id', 'v:V-04.sheet-not-recorded', 'v:V-04.expression'),
   'V-05': of('x:meta_links.foreign_record_id'),
   'V-06': of(actions, action, 'x:automation_rules.sheet_id'),
   'V-07': of(actions, action),

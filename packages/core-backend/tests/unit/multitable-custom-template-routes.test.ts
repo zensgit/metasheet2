@@ -234,6 +234,8 @@ function createStore(opts: StoreOptions = {}) {
           .sort((a, b) => (a.order as number) - (b.order as number)),
       }
     }
+    // None of these templates has a formula: a strict installation clears the dependencies of each field, and stores none.
+    if (normalized.startsWith('DELETE FROM formula_dependencies')) return { rows: [], rowCount: 0 }
     if (normalized.startsWith('INSERT INTO meta_fields')) {
       const [id, sheetId, name, type, propertyJson, order] = params as [string, string, string, string, string, number]
       fields.push({ id, sheet_id: sheetId, name, type, property: JSON.parse(propertyJson), order })

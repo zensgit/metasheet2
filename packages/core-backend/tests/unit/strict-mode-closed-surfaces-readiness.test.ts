@@ -42,6 +42,11 @@ describe('closed surfaces of a running server', () => {
     ['a route for everything below', app => { app.use('/api', routerWith('/*')) }, '/api/*'],
     ['a route written as an expression', app => { app.get(/^\/api\/snapshots\/\d+$/, answer) }, '/api/snapshots'],
     ['an expression below a path', app => { app.use('/api', routerWith(/^\/snapshots\/\d+/)) }, '/api/snapshots'],
+    ['an expression below a path with a parameter', app => { app.use('/api/v2/:kind', routerWith(/^\/logs$/)) }, '/api/v2/audit'],
+    ['an expression below a closed path', app => { app.use('/api/views', routerWith(/^\/\d+$/)) }, '/api/views'],
+    ['an expression with a group after the path', app => { app.get(/^\/api\/views(?:\/([0-9a-f]{8}))$/, answer) }, '/api/views'],
+    ['an expression with a choice in its place', app => { app.get(/^\/api\/(?:views|other)\/\d+$/, answer) }, '/api/views'],
+    ['an expression with a letter that may be missing', app => { app.get(/^\/api\/viewsx?\/[0-9a-f]{8}$/, answer) }, '/api/views'],
     ['a router at an expression', app => { app.use(/^\/api\/snapsh/, routerWith('/ots')) }, '/api/snapshots'],
     ['a router within a router', app => { const outer = express.Router(); outer.use(routerWith('/api/plm/items')); app.use(outer) }, '/api/plm/items'],
   ])('are not where %s stands before it', (_name, serve, path) => {
@@ -49,6 +54,24 @@ describe('closed surfaces of a running server', () => {
     serve(app)
     app.use(strictModeSurfaceGate)
     expect(readClosedSurfaces(app)).toMatchObject({ gateMounted: true, servedBeforeGate: [path], met: false })
+  })
+
+  // The end of a path segment decides, however the path is written.
+  it.each<[string, RegExp]>([
+    ['/api/viewsets', /^\/api\/viewsets/],
+    ['/api/viewsets/:id', /^\/api\/viewsets\/\d+$/],
+    ['/api/views2', /^\/api\/views\d+$/],
+    ['/api/views.json', /^\/api\/views\.json$/],
+    ['/api/changes-of-shift', /^\/api\/changes-of-shift(?:\/|$)/],
+    ['/api/v2/auditors', /^\/api\/v2\/auditors\/?$/],
+    ['/shop/api/views', /^\/shop\/api\/views$/],
+  ])('are closed where %s stands before the gate, as a path and as an expression', (path, expression) => {
+    for (const written of [path, expression]) {
+      const app = express()
+      app.get(written, answer)
+      app.use(strictModeSurfaceGate)
+      expect(readClosedSurfaces(app), String(written)).toMatchObject({ servedBeforeGate: [], met: true })
+    }
   })
 
   it('are not without the gate, and not where there is no server to look at', () => {
