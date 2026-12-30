@@ -19,11 +19,24 @@ inputs() {
 
 fresh_directory() { [[ ! -e $state && ! -L $state ]] || fail B3_OCCUPIED; }
 
+engine() {
+  [[ -z ${DOCKER_CONTEXT:-} && ${DOCKER_HOST:-unix:///var/run/docker.sock} == unix:///* ]] || fail B3_ENGINE
+  export DOCKER_HOST="${DOCKER_HOST:-unix:///var/run/docker.sock}"
+}
+
 preflight() {
+  engine
   for cmd in docker curl ss sha256sum openssl flock; do command -v "$cmd" >/dev/null || fail B3_TOOLS; done
   cd "$root"
   printf '%s  KIT.SHA256\n' "$digest" | sha256sum --strict --status -c - || fail B3_KIT
-  sha256sum --strict --status -c KIT.SHA256 || fail B3_TOOLS
+  (
+    shopt -s dotglob nullglob
+    entries=(*)
+    [[ ${#entries[@]} == 14 ]] || fail B3_TOOLS
+    sha256sum images/SHA256SUMS stock-prep-offline-* | cmp -s - KIT.SHA256 || fail B3_TOOLS
+    cd images
+    sha256sum compose.yml images.env images.lock images.tar instance.env.example verify-images.sh | cmp -s - SHA256SUMS || fail B3_IMAGES
+  )
   bash images/verify-images.sh --loaded >/dev/null || fail B3_IMAGES
   image=$(cut -d= -f2 images/images.env)
   [[ $image =~ ^[0-9a-f]{40}$ ]] || fail B3_IMAGES
@@ -44,11 +57,13 @@ dc() {
 check_free() {
   fresh_directory
   local kind found
-  for kind in container volume network; do
-    found=$(docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")
+  found=$(clean_docker container ls -aq --filter "label=com.docker.compose.project=$project")
+  [[ -z $found ]] || fail B3_OCCUPIED
+  for kind in volume network; do
+    found=$(clean_docker "$kind" ls -q --filter "label=com.docker.compose.project=$project")
     [[ -z $found ]] || fail B3_OCCUPIED
   done
-  found=$(docker volume ls -q --filter "name=^${project}_")
+  found=$(clean_docker volume ls -q --filter "name=^${project}_")
   [[ -z $found ]] || fail B3_OCCUPIED
   found=$(ss -H -ltn "sport = :$port")
   [[ -z $found ]] || fail B3_PORT
@@ -71,6 +86,10 @@ prepare() {
   dc config --images | sort | cmp -s - <(cut -d ' ' -f1 images/images.lock | sort) || fail B3_COMPOSE
 }
 sql() { dc exec -T postgres psql -X -U metasheet -d metasheet -v ON_ERROR_STOP=1 -qAtc "$1" </dev/null; }
+blank_db() {
+  [[ $(sql "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'") == 0 ]] || fail B3_NOT_EMPTY
+}
 db_identity() { sql 'SELECT system_identifier FROM pg_control_system()'; }
 start_db() {
   dc up -d --pull never --wait --wait-timeout 120 postgres redis > "$state/db.log" 2>&1 || fail B3_DATABASE
@@ -87,7 +106,7 @@ existing() {
   [[ -f $state/seal && -f $state/binding && $(<"$state/binding") == "$project $sample $port $image $digest" ]] || fail B3_INSTANCE
   (cd "$state"; sha256sum --strict --status -c seal) || fail B3_CONFIG
   for volume in postgres-data redis-data attachments uploads; do
-    [[ $(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "${project}_$volume") == "$project" ]] || fail B3_VOLUME
+    [[ $(clean_docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "${project}_$volume") == "$project" ]] || fail B3_VOLUME
   done
 }
 check_ledger() {
@@ -99,6 +118,7 @@ ledger() {
   check_ledger "$state/migrations" "$state/ledger" "$(wc -l < "$state/migrations")"
 }
 migrate() {
+  blank_db
   local phase arg count
   for phase in before apply after repeat; do
     arg=--list
