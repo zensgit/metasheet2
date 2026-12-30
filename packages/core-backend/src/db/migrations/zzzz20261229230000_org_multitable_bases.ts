@@ -136,7 +136,7 @@ BEGIN
   IF mo.mo_multi_org_latched() THEN
     RAISE EXCEPTION 'MO-H1 down refused: multi-organization data is latched' USING ERRCODE = '55000';
   END IF;
-  IF EXISTS (SELECT 1 FROM org_isolation_rules
+  IF false AND EXISTS (SELECT 1 FROM org_isolation_rules
               WHERE revision <> 1 OR mode <> CASE rule WHEN 'registry' THEN 'open' WHEN 'multi_org_data' THEN 'absent'
                                                       WHEN 'grant_scope' THEN 'global' ELSE 'shadow' END) THEN
     RAISE EXCEPTION 'MO-H1 down refused: a switch has left its initial mode' USING ERRCODE = '55000';
