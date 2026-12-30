@@ -484,6 +484,20 @@ describe('MetaAutomationLogViewer — merged messages and approvals', () => {
     expect(reasons()).not.toMatch(/_|[\u4e00-\u9fff]|after multiple retries/)
   })
 
+  it('says how many rows were left out because their previous approval is still open', async () => {
+    const [some, all] = await showSteps([
+      { status: 'sent', label: '已发起审批', instanceId: 'approval_1', rows: 3, skipped: 2 },
+      { status: 'cancelled', label: '已取消', reason: 'approval_pending', reasonText: '上一个审批还没结束，已跳过', rows: 1, skipped: 1 },
+    ].map(batchResult => ({ actionType: 'start_approval', status: 'success', output: { ...joined, batchResult } })))
+    const text = (step: Element) => step.querySelector('[data-field="step-reason"]')?.textContent
+    expect(text(some)).toBe('已加入批次 · 已发起审批\n3 行 · 2 行的上一个审批还没结束，已跳过')
+    expect(text(all)).toBe('已加入批次 · 已取消 · 上一个审批还没结束，已跳过\n1 行')
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(text(some)).toContain('3 rows · 2 skipped: previous approval still open')
+    expect(text(all)).toContain('Skipped: the previous approval is still open.')
+  })
+
   it('counts merged DingTalk deliveries by group without exposing the batch id', async () => {
     const batchResult = { status: 'partly', label: '部分发送', reason: 'dingtalk_refused', sent: 2, failed: 1 }
     const [step] = await showSteps([

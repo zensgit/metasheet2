@@ -505,7 +505,7 @@ describe('one approval per batch', () => {
     const notice = field('mergeApprovalNotice')?.textContent
     expect(notice).toContain('唯一的动作')
     expect(notice).toContain('只有规则创建人可以修改或启用')
-    expect(notice).toContain('审批未结束时再次触发')
+    expect(notice).toContain('审批还没结束时再次触发，会跳过')
     expect(field('mergeRowsTestRunHint')?.textContent).toContain('不会创建审批')
     expect(field('actionSummary')?.textContent).toBe('整批审批')
     expect(container.querySelector('[data-action="add-action"]')).toBeNull()

@@ -1900,8 +1900,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
     zh: '只有规则创建人可以修改或启用这条规则。',
   },
   'mergeApproval.repeat': {
-    en: 'If a row triggers again while its approval is still open, it starts another approval.',
-    zh: '同一行在审批未结束时再次触发，仍会发起新的审批。',
+    en: 'A row that triggers again while its approval in this workflow is still open is skipped. After that approval ends, it can start a new one.',
+    zh: '同一行在这个流程里的审批还没结束时再次触发，会跳过；审批结束后再触发，照常发起。',
   },
   'mergeApproval.workflow': { en: 'Batch workflow for this sheet', zh: '本表批量下推流程' },
   'mergeApproval.reselect': { en: 'Select workflow again', zh: '重新选择流程' },
@@ -3454,6 +3454,7 @@ const BATCH_REASONS = {
   approval_template_changed: ['批量下推流程或发布版本已变化或不可用，请重新选择流程', 'The workflow or its published version changed or is unavailable. Select the workflow again.'],
   approval_rule_changed: ['合并审批规则已更改', 'The batch approval rule changed.'],
   approval_rows_changed: ['本批记录已变化，请重新核对', 'The rows in this batch changed. Check them again.'],
+  approval_pending: ['上一个审批还没结束，已跳过', 'Skipped: the previous approval is still open.'],
   approval_failed: ['审批未发起，请检查流程设置和发起权限', 'Approval did not start. Check the workflow settings and permission to start approvals.'],
 } as const
 
@@ -3496,7 +3497,14 @@ export function automationBatchStepText(output: unknown, isZh: boolean, actionTy
   const rows = nonNegativeCount(batch.rows)
   if (rows !== null) counts.push(isZh ? `${rows} 行` : `${rows} ${rows === 1 ? 'row' : 'rows'}`)
   // Approval counts describe the single request. Only message counts describe recipients.
-  if (approval) return [headline.join(' · '), ...counts].join('\n')
+  if (approval) {
+    const skipped = nonNegativeCount(batch.skipped)
+    // When every row was skipped the reason already says so.
+    if (skipped && batch.reason !== 'approval_pending') counts.push(isZh
+      ? `${skipped} 行的上一个审批还没结束，已跳过`
+      : `${skipped} skipped: previous approval still open`)
+    return [headline.join(' · '), counts.join(' · ')].filter(Boolean).join('\n')
+  }
   for (const [key, zh, en] of [
     ['sent', '已发送', 'sent'], ['failed', '失败', 'failed'],
     ['skipped', '已跳过', 'skipped'], ['unknown', '待核实', 'unconfirmed'],
