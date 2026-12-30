@@ -1,0 +1,81 @@
+{
+  "id": "b05j0",
+  "items": [
+    {
+      "id": "h13-mount-api-federation",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/federation'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/federation",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-mount-api-gantt",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/gantt'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/gantt",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-mount-api-kanban",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/kanban'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/kanban",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-mount-api-plm",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/plm'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/plm",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
