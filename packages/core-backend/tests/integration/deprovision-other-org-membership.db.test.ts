@@ -547,7 +547,7 @@ suite('departure from one of several organizations', () => {
       await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
       const connection = await connect(left)
       const ext = await employ(connection, userId)
-      await firstRun(connection)
+      await run(connection)
       expect(await activeOrgs(userId)).toEqual([left])
 
       const admit = () => local.createLocalAccount({ orgId: home, localUserId: userId }).then(() => 'admitted', (error: Error) => error.message)
@@ -595,7 +595,7 @@ suite('departure from one of several organizations', () => {
       const exts: string[] = []
       for (const connection of [first, last]) {
         exts.push(await employ(connection, userId))
-        await firstRun(connection)
+        await run(connection)
       }
       await leave(first, exts[0])
       await leave(last, exts[1])
