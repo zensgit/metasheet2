@@ -519,6 +519,32 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       expect((await createBound(main,name,{ kind:'parent',id:before.parentId })).status).toBe(409)
     })
 
+    test('stable parent edits count readable links and text matches separately and echo only readable child fields', async () => {
+      actor = WRITER
+      const stack = await provision('parentedit', { lock: true })
+      await enableParentSetting(stack, true)
+      const code = phys(stack, 'componentCode')
+      const name = 'Synthetic manual part'
+      const root = idFromCreate(await create(stack, minimal(stack, { [code]: 'old' })))
+      const linked = idFromCreate(await createBound(stack, name, { kind: 'record', id: root }, 'old'))
+      const text = idFromCreate(await create(stack, minimal(stack, parent(stack, 'old', name))))
+      const dependents = () => http().get(`/api/multitable/records/${root}/manual-parent-dependents`)
+      expect((await dependents()).body.data).toEqual({ count: 2, boundCount: 1, textOnlyCount: 1 })
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [stack.sheetId])
+      await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [stack.sheetId, linked, WRITER.id])
+      expect((await dependents()).body.data).toEqual({ count: 1, boundCount: 0, textOnlyCount: 1 })
+      await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [stack.sheetId, WRITER.id])
+      const hidden = phys(stack, 'projectNo')
+      await q("INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES($1,$2,'user',$3,false,true)", [stack.sheetId, hidden, WRITER.id])
+      const saved = await edit(root, { [code]: 'new' })
+      expect(saved.status).toBe(200)
+      const echo = saved.body.data.records.find((r: { recordId: string }) => r.recordId === linked)
+      expect(echo.data).toMatchObject(parent(stack, 'new', name))
+      expect(hidden in echo.data).toBe(false)
+      expect(hidden in (await row(linked))!.data).toBe(true)
+      expect((await row(text))!.data[pair(stack).code]).toBe('old')
+    })
+
     test('MR2-RD-01 新增: the stamps, the creator, no identity column, one create revision; the echo masks a hidden column the row keeps', async () => {
       actor = WRITER
       // The actor may not SEE 项目号: the server still stamps it, and the create echo must not hand it back (a hidden column

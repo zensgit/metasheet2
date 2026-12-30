@@ -218,14 +218,30 @@ export function manualRowParentChildCountText(count: number, isZh: boolean): str
   return isZh ? `${count} 个子件` : `${count} ${count === 1 ? 'child' : 'children'}`
 }
 
-/**
- * ADR §12.7 ①: the confirm before a manual row's 图号 changes or the row is deleted while other manual rows name it as
- * their parent. Only the number — never a 图号 or a row.
- */
-export function manualRowParentDependentsConfirmText(count: number, isZh: boolean): string {
-  return isZh
-    ? `有 ${count} 行人工补充行以它为父组件，修改/删除后它们不会跟着变。要继续吗？`
-    : `${count} manual supplementary ${count === 1 ? 'row names' : 'rows name'} this row as parent; they will not follow the change or deletion. Continue?`
+/** Counts only. Deleting a parent leaves its children's stored parent fields intact. */
+export function manualRowParentDependentsConfirmText(
+  { bound, textOnly, unclassified }: { bound: number; textOnly: number; unclassified: number },
+  action: 'edit' | 'delete',
+  isZh: boolean,
+): string {
+  const linked = isZh ? `${bound} 个绑定子件` : `${bound} linked ${bound === 1 ? 'child' : 'children'}`
+  const matched = isZh ? `${textOnly} 个仅图号文字匹配的子件` : `${manualRowParentChildCountText(textOnly, false)} matched by code only`
+  const other = manualRowParentChildCountText(unclassified, isZh)
+  if (action === 'delete') {
+    const groups = [bound && linked, textOnly && matched, unclassified && other].filter(Boolean)
+    const verb = bound + textOnly + unclassified === 1 ? 'is' : 'are'
+    return isZh
+      ? `按父组件分别统计，有 ${groups.join('、')}。删除父组件不会连带删除子件，保留的子件仍显示原父组件图号和名称。要继续吗？`
+      : `Counted per parent, there ${verb} ${groups.join(' and ')}. Deleting a parent does not automatically delete its children. Remaining children keep their parent code and name. Continue?`
+  }
+  const lines: string[] = []
+  if (bound) lines.push(isZh ? `${linked}会同步更新父组件图号和名称。` : `${linked} will use the updated parent code and name.`)
+  if (textOnly) lines.push(isZh ? `${matched}不会跟着变。` : `${matched} will keep their current parent code and name.`)
+  if (unclassified) lines.push(isZh
+    ? `${other}的父组件图号与此图号相同，无法确认哪些子件会同步更新。`
+    : `${other} ${unclassified === 1 ? 'has' : 'have'} a matching parent code. Automatic updates could not be confirmed.`)
+  lines.push(isZh ? '要继续吗？' : 'Continue?')
+  return lines.join(isZh ? '' : ' ')
 }
 
 export const MANUAL_ROW_LABEL_KEYS = Object.freeze(Object.keys(MANUAL_ROW_LABELS) as ManualRowLabelKey[])

@@ -387,11 +387,9 @@ export function manualRowParentCellText(value: unknown): string | null {
   return null
 }
 
-/**
- * ADR §12.7 ①: does writing `next` into a manual row's 图号 (stored: `previous`) change it in a way its manual children
- * could notice? Only when the row had a 图号 to be named by (the host counts 0 otherwise) and the compared text changes.
- */
-export function manualRowCodeChangeNeedsDependentsCheck(previous: unknown, next: unknown): boolean {
+/** Linked children take the exact stored code, even when the parent had no code before. */
+export function manualRowCodeChangeNeedsDependentsCheck(previous: unknown, next: unknown, stableParentOptions = false): boolean {
+  if (stableParentOptions) return (previous ?? '') !== (next ?? '')
   const before = comparableManualRowCode(previous)
   return before !== null && before !== comparableManualRowCode(next)
 }
