@@ -125,6 +125,7 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   // MO-A3a: both are written only from an organization the registry already holds.
   'directory_home_org_reviews.org_id': 'zzzz20261223220000_org_home_organization.ts',
   'user_home_org.org_id': 'zzzz20261223220000_org_home_organization.ts',
+  'integration_stock_prep_inventory_snapshot.tenant_id': 'zzzz20261230100000_stock_prep_inventory_snapshot.ts',
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
   'integration_yida_config_actions.tenant_id': 'zzzz20261228100000_create_integration_yida_config_actions.ts',
   'integration_yida_target_reanchors.tenant_id': 'zzzz20261227210000_create_integration_yida_target_reanchors.ts',
