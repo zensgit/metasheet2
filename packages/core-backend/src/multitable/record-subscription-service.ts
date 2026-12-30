@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 import { CompiledQuery, sql, type Kysely } from 'kysely'
+import { isApprovalNotice, noticeInstance } from '../org/hard-rule-scanner'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { activeMemberInOrgSql } from '../org/org-membership'
@@ -297,11 +298,24 @@ export async function notifyRecordSubscribersWithKysely<DB>(
   return { inserted: userIds.length, userIds }
 }
 
-function notificationSheetFilter(params: unknown[], access: OrgBoundAccess = {}): string {
+/**
+ * Whether a notification belongs to the organization of the access: the one condition of the list, the unread count and
+ * both read marks. A notification of a sheet belongs to the organization of the sheet. One that names no sheet belongs
+ * to the organization of what it is about, with one arm for each such kind.
+ */
+function notificationOrgFilter(params: unknown[], access: OrgBoundAccess = {}): string {
   const orgId = fenceOrgOf(access)
   if (orgId === undefined) return ''
   params.push(orgId)
-  return ` AND sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = $${params.length})`
+  const org = `$${params.length}`
+  const row = 'meta_record_subscription_notifications'
+  const kinds = [
+    `sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = ${org})`,
+    `(${isApprovalNotice(row)} AND EXISTS (
+       SELECT 1 FROM approval_instances a JOIN orgs o ON o.org_id = a.org_id AND o.status = 'active'
+       WHERE a.id = ${noticeInstance(row)} AND a.org_id = ${org}))`,
+  ]
+  return ` AND (${kinds.join(' OR ')})`
 }
 
 export async function listRecordSubscriptionNotifications(
@@ -326,7 +340,7 @@ export async function listRecordSubscriptionNotifications(
   const result = await query(
     `SELECT id, sheet_id, record_id, user_id, event_type, actor_id, revision_id, comment_id, message, created_at, read_at
      FROM meta_record_subscription_notifications
-     WHERE ${filters.join(' AND ')}${notificationSheetFilter(params, input.access)}
+     WHERE ${filters.join(' AND ')}${notificationOrgFilter(params, input.access)}
      ORDER BY created_at DESC, id DESC
      LIMIT $2 OFFSET $3`,
     params,
@@ -351,7 +365,7 @@ export async function markRecordSubscriptionNotificationsRead(
   const result = await query(
     `UPDATE meta_record_subscription_notifications
      SET read_at = now()
-     WHERE user_id = $1 AND id::text = ANY($2) AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+     WHERE user_id = $1 AND id::text = ANY($2) AND read_at IS NULL${notificationOrgFilter(params, input.access)}`,
     params,
   )
   return Number(result.rowCount ?? 0)
@@ -365,7 +379,7 @@ export async function markAllRecordSubscriptionNotificationsRead(
   const result = await query(
     `UPDATE meta_record_subscription_notifications
      SET read_at = now()
-     WHERE user_id = $1 AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+     WHERE user_id = $1 AND read_at IS NULL${notificationOrgFilter(params, input.access)}`,
     params,
   )
   return Number(result.rowCount ?? 0)
@@ -379,7 +393,7 @@ export async function countUnreadRecordSubscriptionNotifications(
   const result = await query(
     `SELECT COUNT(*)::int AS count
      FROM meta_record_subscription_notifications
-     WHERE user_id = $1 AND read_at IS NULL${notificationSheetFilter(params, input.access)}`,
+     WHERE user_id = $1 AND read_at IS NULL${notificationOrgFilter(params, input.access)}`,
     params,
   )
   return Number((result.rows[0] as { count: number } | undefined)?.count ?? 0)
