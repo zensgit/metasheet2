@@ -124,6 +124,22 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
        VALUES ($1, $2, 'approve', $3, 'external', 'work_notice_action_card', 'sent', 1)`, [deliveryOf(id), id, reader])
   }
 
+  /** Runs it and answers the statements sent meanwhile, without their parameter numbers. */
+  const sent = async (run: () => Promise<unknown>): Promise<string[]> => {
+    const texts: string[] = []
+    const query = Client.prototype.query
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: any[]) {
+      texts.push(String(args[0]?.text ?? args[0]).replace(/\$\d+/g, '$'))
+      return (query as any).apply(this, args)
+    } as never)
+    try {
+      await run()
+    } finally {
+      spy.mockRestore()
+    }
+    return texts
+  }
+
   /** Whose seeded instances an answer names. */
   const seen = (text: string): string[] => [...new Set([...text.matchAll(new RegExp(`read-${suffix}-(?:a|b|none)-[A-Za-z]+`, 'g'))]
     .map(([id]) => id.slice(`read-${suffix}-`.length)))].sort()
@@ -174,6 +190,51 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       ['own', 'seat', 'role', 'queue', 'copy', 'copyRole']],
     ['the todo list', '/api/todo/items?sources=approval', ['seat', 'role', 'queue'], ['role', 'queue']],
   ]
+
+  describe('the readability of many instances', () => {
+    it('is what each of them answers alone', async () => {
+      // The module of the running server: it holds the mode that `compatible` changes.
+      const { canReadApprovalInstance, readableApprovalInstances } = await import('../../src/services/approval-instance-readability')
+      const ids = [...OWNERS.flatMap(owner => ARMS.map(arm => idOf(owner, arm))), UNKNOWN, `plm:${UNKNOWN}`, '', idOf('b', 'own')]
+      const sizes = new Set<number>()
+      const compare = async (what: string, orgs: ReadonlyArray<string | undefined>) => {
+        for (const viewer of [fx.users.bMember, fx.users.bAdmin, fx.users.aAdmin, 'nobody', '']) {
+          for (const authenticatedTenantId of orgs) {
+            const alone: string[] = []
+            for (const id of new Set(ids)) if (await canReadApprovalInstance(fx.db, viewer, id, { authenticatedTenantId })) alone.push(id)
+            const together = await readableApprovalInstances(fx.db, viewer, ids, { authenticatedTenantId })
+            expect.soft([...together].sort(), `${what} ${viewer} ${authenticatedTenantId}`).toEqual(alone.sort())
+            sizes.add(together.size)
+          }
+        }
+      }
+      await compare('strict', [fx.orgs.a, fx.orgs.b, undefined])
+      for (const pin of ['false', 'true']) await compatible(() => compare(`compatibility, pin ${pin}`, [undefined]), pin)
+      // From nobody, who reads none, to an administrator in compatibility mode, who reads all.
+      expect([sizes.has(0), sizes.has(OWNERS.length * ARMS.length), sizes.size > 3]).toEqual([true, true, true])
+    })
+
+    it('costs an export of all rows the statements of an export of one', async () => {
+      const exported = async (limit: number) => {
+        let rows = 0
+        const texts = await sent(async () => {
+          rows = (await get('bAdmin', `/api/approvals?${all}&format=csv&status=pending&limit=${limit}`)).text.trim().split('\n').length - 1
+        })
+        // The two lookups of the roles, and what reads an instance by its id.
+        return { rows, statements: texts.filter(text =>
+          /FROM user_roles ur LEFT JOIN roles|SELECT role FROM users|FROM approval_instances i\s+WHERE i\.id = /.test(text)).length }
+      }
+      const compare = async () => {
+        const one = await exported(1)
+        const every = await exported(500)
+        expect([one.rows, one.statements > 0]).toEqual([1, true])
+        expect(every.rows).toBeGreaterThan(5)
+        expect(every.statements).toBe(one.statements)
+      }
+      await compare()
+      await compatible(compare)
+    })
+  })
 
   describe('strict mode', () => {
     it.each(LISTS)('%s holds only the own organization, also for an administrator', async (_name, route, member, administrator) => {
@@ -527,7 +588,7 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
   })
 
   describe('compatibility mode', () => {
-    /** With the pin: records of other systems are exempt, the export asks again for every row, the todo list has no pin. */
+    /** With the pin: records of other systems are exempt, the export asks again for its rows, the todo list has no pin. */
     const pinned = (route: string, owner: Owner, arms: readonly Arm[]): string[] => {
       if (route.startsWith('/api/todo')) return named(OWNERS, arms)
       const exempt = route.includes('format=csv') ? [] : arms.filter(arm => arm === 'external')
@@ -544,15 +605,8 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
 
     it('has no condition of strict mode in its statements, and strict mode none of the pin', async () => {
       const condition = / AND (?:i|approval_instances)\.org_id = \$/g
-      const texts: string[] = []
-      const query = Client.prototype.query
-      const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: any[]) {
-        texts.push(String(args[0]?.text ?? args[0]).replace(/\$\d+/g, '$'))
-        return (query as any).apply(this, args)
-      } as never)
       const statements = async (route: string): Promise<string[]> => {
-        texts.length = 0
-        await get('bMember', route)
+        const texts = await sent(() => get('bMember', route))
         return [...new Set(texts.filter(text => /\bapproval_(?:instances|assignments|records|reads)\b/.test(text)))]
       }
       const own = `/api/approvals/${idOf('b', 'own')}`
@@ -570,7 +624,6 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
           }
         }
       } finally {
-        spy.mockRestore()
         vi.stubEnv('APPROVAL_S1_ORG_PIN_ENABLED', 'false')
       }
     })

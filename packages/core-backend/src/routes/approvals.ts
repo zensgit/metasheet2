@@ -71,6 +71,7 @@ import {
   canReadApprovalInstance,
   canAccessBoundHandoffOrg,
   isOrgPinEnabled,
+  readableApprovalInstances,
   viewerActiveOrgIds,
   viewerRolesFailClosed,
 } from '../services/approval-instance-readability'
@@ -168,22 +169,10 @@ const MAX_APPROVAL_PAGE_SIZE = 200
 // Bounded per contract §5: never silently truncated — `X-Approval-Export-Capped` reports whether
 // the underlying scoped query itself hit this bound.
 //
-// Fix round (P2-1, gate finding): lowered from 5000 to 500. `canReadApprovalInstance` (§1.5's
-// per-row admission check below) costs THREE queries per row — `viewerRoles`'s two lookups
-// (`SELECT role FROM users …`, `SELECT ur.role_id, r.name FROM user_roles …`) plus the main
-// admission `SELECT` — and FOUR with `APPROVAL_S1_ORG_PIN_ENABLED=true` (an extra
-// `viewerActiveOrgIds` lookup). The admission loop runs these SEQUENTIALLY, on one pooled
-// connection, for a `viewerId` that never changes across the whole loop. The gate measured
-// 1.20 ms/row on loopback against near-empty tables — a best case — and projected 30-75 s per
-// export at a realistic 2-5 ms DB round-trip, against a pool whose default is `max: 20`
-// (`src/integration/db/connection-pool.ts`): a handful of concurrent exports would starve every
-// other request on the instance.
-//
-// Second fix round (P3-E, gate-2 finding) — corrected arithmetic: with `APPROVAL_S1_ORG_PIN_
-// ENABLED=true` the admission check is FOUR queries/row, so the worst case at this cap is
-// 500 * 4 * 5ms = 10s at the TOP of the stated 2-5ms RTT range, not "single-digit seconds" as
-// this comment previously claimed (10s is not single-digit). Honest range: roughly 4s (pin off,
-// 3 queries/row, 2ms RTT) to 10s (pin on, 4 queries/row, 5ms RTT).
+// Fix round (P2-1, gate finding): lowered from 5000 to 500, when the admission check (§1.5, below)
+// asked the database three or four times for every row. It now asks the same few statements for
+// the whole export (`readableApprovalInstances`); the cap stays as the bound on the rows one
+// request loads and serializes.
 //
 // Second fix round (P3-E, gate-2 finding) — this cap was asserted ONLY by
 // `tests/integration/approval-export-csv.db.test.ts`, which runs in the `approval-realdb-
@@ -202,12 +191,8 @@ const MAX_APPROVAL_PAGE_SIZE = 200
 // `test (18.x)`) is the required context. So a regression in this cap or its clamping now also
 // fails a REQUIRED check, not only the advisory real-DB lane.
 //
-// Do NOT fix this by adding an export-local roles/admission cache: that would FORK the canonical
-// predicate the mutation-tested §2 row A relies on (contract §1 forbids a second path; "不接受
-// 「注释声明复用」" applies exactly as much to a memoized copy as to a rewritten query). Raising
-// this cap back up is gated on a Lock-10 follow-up that memoizes the role lookup INSIDE
-// `canReadApprovalInstance` itself (or adds an optional pre-resolved-roles parameter), touching
-// all 9 existing call sites under its own authorization — not on this slice.
+// The export takes its admission from the module of `canReadApprovalInstance` and keeps no copy of
+// the predicate or of the roles: contract §1 forbids a second path.
 export const APPROVAL_EXPORT_ROW_CAP = 500
 
 /**
@@ -2942,25 +2927,17 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // recorded list⊋detail defect, not a feature — a row can appear in the feed and still
         // 404 on open. A CSV export is a persistent artifact that LEAVES the system, so it must
         // NOT inherit that gap: it takes the NARROWER of the two planes, i.e.
-        // `export ⊆ read(detail)`. Every candidate row is re-checked, one at a time, through the
-        // SAME `canReadApprovalInstance` that gates detail/history/metrics/comments/attachments —
+        // `export ⊆ read(detail)`. All candidate rows are re-checked at once through
+        // `readableApprovalInstances`, the batched form of the SAME `canReadApprovalInstance` that
+        // gates detail/history/metrics/comments/attachments (one statement builder for both) —
         // never a second predicate, never "trust the list scope". No resolvable actor id ⇒ admit
         // nothing (fail-closed, the same posture the list scope itself takes for an unresolved
         // actor).
-        //
-        // Cost, stated rather than hidden: one admission probe per candidate row. Bounded by
-        // `limit` (≤ `APPROVAL_EXPORT_ROW_CAP`) above, so this is O(cap), never O(table).
         const exportViewerId = actorId || null
-        const admitted: UnifiedApprovalDTO[] = []
-        if (exportViewerId && pool) {
-          for (const dto of result.data) {
-            // eslint-disable-next-line no-await-in-loop -- sequential, deliberately: bounded by the
-            // row cap, and keeps this a plain per-row admission check rather than a burst of
-            // concurrent queries against the same pool for one export request.
-            const readable = await canReadApprovalInstance(pool, exportViewerId, dto.id, approvalSessionOrg(req))
-            if (readable) admitted.push(dto)
-          }
-        }
+        const readableIds = exportViewerId && pool
+          ? await readableApprovalInstances(pool, exportViewerId, result.data.map((dto) => dto.id), approvalSessionOrg(req))
+          : new Set<string>()
+        const admitted = result.data.filter((dto) => readableIds.has(dto.id))
 
         // §5 — bounded, never silently truncated: `result.total` is the COUNT for the SAME
         // (wider) list-scope query `result.data` came from, so `result.total > limit` means the
