@@ -45,6 +45,7 @@ const INSERTS: Readonly<Record<string, InsertEntry>> = {
   f11ce1de31bd16f5: { where: 'multitable/record-service.ts createRecord', idSource: 'generated', madeWithin: 300 },
   b86f5dc77f358523: { where: 'multitable/records.ts createRecord', idSource: 'generated', madeWithin: 10 },
   '13a991a50ac6ad10': { where: 'routes/univer-meta.ts people directory sync', idSource: 'generated', madeWithin: 5 },
+  '07bdc50c646cd760': { where: 'multitable/people-sheet-sync.ts people directory of one organization', idSource: 'generated', madeWithin: 5 },
   '20a0567e75818501': { where: 'routes/univer-meta.ts seeded sheet scaffold', idSource: 'generated', madeWithin: 130 },
   '9f046e562f239484': { where: 'routes/univer-meta.ts form submit, create', idSource: 'generated', madeWithin: 200 },
 }
