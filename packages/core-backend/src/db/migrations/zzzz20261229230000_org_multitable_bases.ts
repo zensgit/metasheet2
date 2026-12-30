@@ -74,7 +74,7 @@ export async function applyBaseVerdicts(db: Kysely<unknown>): Promise<void> {
       AND b.org_id IS DISTINCT FROM v.org_id`.execute(db)
   await sql`UPDATE meta_bases b SET is_org_default = true
     WHERE ${sql.raw(MARKED_BY_BACKFILL)}
-      AND NOT EXISTS (SELECT 1 FROM meta_bases d WHERE d.org_id = b.org_id AND d.is_org_default AND d.deleted_at IS NULL)`.execute(db)
+      AND NOT EXISTS (SELECT 1 FROM meta_bases d WHERE d.org_id = b.org_id AND d.is_org_default)`.execute(db)
 }
 
 const UP: readonly string[] = [
