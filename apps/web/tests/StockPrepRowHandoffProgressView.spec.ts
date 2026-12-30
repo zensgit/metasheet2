@@ -31,7 +31,7 @@ async function render(initial: HandoffBatch, summaries: HandoffSummary[] = [], i
   const client = {
     listStockPrepHandoffs: vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: summaries }),
     getStockPrepHandoff: vi.fn().mockResolvedValue(initial),
-    getRecord: vi.fn(),
+    getStockPrepHandoffMaterial: vi.fn(),
     updateStockPrepHandoffRow: vi.fn(),
     completeStockPrepHandoff: vi.fn(),
     retryStockPrepFlow: vi.fn(),
@@ -161,12 +161,23 @@ describe('material handoff progress and actions', () => {
     expect(button('完成本步交接')).toBeUndefined()
   })
 
+  it('asks for a correction if a material changes before completion', async () => {
+    const saved = row('A')
+    saved.steps[1].status = 'saved'
+    const { client, changed } = await render(batch([saved], { canComplete: true }))
+    client.completeStockPrepHandoff.mockRejectedValueOnce({ status: 409, code: 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED' })
+    button('完成本步交接')!.click()
+    await flush()
+    expect(root.textContent).toContain('更正结果后再完成交接')
+    expect(changed).not.toHaveBeenCalled()
+  })
+
   it('keeps a stale result until the handler reviews the latest material and explicitly resubmits', async () => {
     const { client, changed } = await render(batch([row('A', { canHandle: true })]))
     client.updateStockPrepHandoffRow.mockRejectedValueOnce({
       status: 409, code: 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', message: 'private-error',
     })
-    client.getRecord.mockRejectedValueOnce(new Error('private-error')).mockResolvedValueOnce({
+    client.getStockPrepHandoffMaterial.mockRejectedValueOnce(new Error('private-error')).mockResolvedValueOnce({
       sheet: { id: 'sheet' }, record: { id: 'A', version: 8, data: {} }, fields: [],
     }).mockResolvedValueOnce({
       sheet: { id: 'sheet' }, record: { id: 'A', version: 8, data: { qty: 20, hidden: 'private-value' } },
@@ -192,7 +203,7 @@ describe('material handoff progress and actions', () => {
     expect(button('确认保存办理结果')!.disabled).toBe(true)
     button('重新读取物料')!.click()
     await flush()
-    expect(client.getRecord).toHaveBeenLastCalledWith('A', { sheetId: 'sheet' })
+    expect(client.getStockPrepHandoffMaterial).toHaveBeenLastCalledWith('A', { sheetId: 'sheet' })
     expect(root.querySelector('form')?.textContent).toMatch(/总用量\s*20/)
     expect(root.textContent).not.toContain('private-')
     expect(result().value).toBe('已核对 10 件')

@@ -447,7 +447,7 @@ async function call(routes, method, routePath, req = {}) {
 }
 
 function advance(routes, user, body) {
-  return call(routes, 'POST', ADVANCE_PATH, { user, body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: 'shared', ...body } })
+  return call(routes, 'POST', ADVANCE_PATH, { user, body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: `shared:${body.projectNo ?? PROJECT}`, ...body } })
 }
 
 function status(routes, user, query = {}) {
@@ -611,13 +611,20 @@ async function g2StatusReportsWhoseTurnItIsWithoutLeakingTheRoster() {
 // ---------------------------------------------------------------------------
 
 async function g3SameRegistrationAcrossSteps() {
-  const { routes } = mount()
+  const { routes } = mount({ records: makeRecordsApi([PROJECT, 'PRJ-OTHER']) })
   const before = (await status(routes, OPERATOR_LI)).body.data
   assert.equal(before.currentStepKey, 'prep_entry')
+  const other = await advance(routes, OPERATOR_ZHANG, {
+    projectNo: 'PRJ-OTHER', fromStepKey: 'prep_entry', expectedTargetId: before.expectedTargetId,
+  })
+  assert.equal(other.statusCode, 409)
+  assert.equal(other.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+  const prior = await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry', expectedTargetId: 'shared' })
+  assert.equal(prior.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
   assert.equal((await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })).statusCode, 200)
   const after = (await status(routes, OPERATOR_LI)).body.data
   assert.equal(after.currentStepKey, 'process')
-  assert.equal(after.expectedTargetId, 'shared')
+  assert.equal(after.expectedTargetId, `shared:${PROJECT}`)
   assert.equal(before.expectedTargetId, after.expectedTargetId)
   const next = await advance(routes, OPERATOR_LI, { fromStepKey: 'process', expectedTargetId: before.expectedTargetId })
   assert.equal(next.body.data.currentStepKey, 'final_review')
@@ -759,7 +766,7 @@ async function g4AuditFailureStopsTheNotification() {
   httpRoutes.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
   const res = await call(routes, 'POST', ADVANCE_PATH, {
     user: OPERATOR_ZHANG,
-    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
+    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(res.statusCode, 422)
   assert.equal(notifier.calls.length, 0, 'an unaudited handoff never notifies')
@@ -897,7 +904,7 @@ async function g5NoNotifierInjectedStillMovesTheTurn() {
   httpRoutes.registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
   const res = await call(routes, 'POST', ADVANCE_PATH, {
     user: OPERATOR_ZHANG,
-    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
+    body: { tenantId: TENANT_ID, projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.data.notifyOutcome, 'no_destination')
@@ -1128,7 +1135,7 @@ async function routeIsTenantScoped() {
   const theirs = mount({ config: theirsConfig })
   const own = await call(theirs.routes, 'POST', ADVANCE_PATH, {
     user: intruder,
-    body: { projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(own.statusCode, 200)
   assert.equal(theirs.db.rows.length, 1)
@@ -2357,7 +2364,7 @@ async function rc7ATenantBoundChainRefusesEveryOtherTenant() {
   const zhangThere = { id: ZHANG, tenantId: OTHER_TENANT, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] }
   const ok = await call(owner.routes, 'POST', ADVANCE_PATH, {
     user: zhangThere,
-    body: { projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(ok.statusCode, 200)
   assert.equal(ok.body.data.notifyOutcome, 'sent')
@@ -2484,7 +2491,7 @@ async function f1TheDualOrgHeaderReproCannotAnnounceAcrossTenants() {
   const acme = await call(routes, 'POST', ADVANCE_PATH, {
     user: { id: ZHANG, tenantId: ACME, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] },
     authenticatedTenantId: undefined,
-    body: { projectNo: 'ACME-2026-01', expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
+    body: { projectNo: 'ACME-2026-01', expectedTargetId: 'shared:ACME-2026-01', fromStepKey: 'prep_entry' },
   })
   assert.equal(acme.statusCode, 200)
   assert.equal(acme.body.data.notifyOutcome, 'sent')
@@ -2848,7 +2855,7 @@ async function g7AForeignTenantGetsTheSameAnswerAsAnUnconfiguredDeployment() {
   const zhangThere = { id: ZHANG, tenantId: OTHER_TENANT, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] }
   const ok = await call(owner.routes, 'POST', ADVANCE_PATH, {
     user: zhangThere,
-    body: { projectNo: PROJECT, expectedTargetId: 'shared', fromStepKey: 'prep_entry' },
+    body: { projectNo: PROJECT, expectedTargetId: `shared:${PROJECT}`, fromStepKey: 'prep_entry' },
   })
   assert.equal(ok.statusCode, 200)
 }

@@ -353,6 +353,16 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.prep_entry.zh)
   })
 
+  it('reads the project registration before the list on both loads', async () => {
+    asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
+    serve({})
+    await render()
+    await pressRefresh()
+    const reads = h.apiFetch.mock.calls.map(([url]) => String(url))
+      .filter(url => url.includes(HANDOFF_PATH) || url.includes('/confirmation-decisions?'))
+    expect(reads.map(url => url.includes(HANDOFF_PATH) ? 'turn' : 'list')).toEqual(['turn', 'list', 'turn', 'list'])
+  })
+
   it('H-02b: another number in the box takes the turn and its button away until that project is read', async () => {
     asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
     serve({ handoff: [() => json({ ok: true, data: handoffStatus() })] })

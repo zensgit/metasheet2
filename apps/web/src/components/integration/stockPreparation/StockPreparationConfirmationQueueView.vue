@@ -1462,22 +1462,19 @@ async function run(task: () => Promise<void>, isCurrent: () => boolean = () => t
 }
 
 /**
- * Whose turn it is, read FAIL-SOFT and deliberately OUTSIDE `run()`.
+ * Read the registration before the queue and display both answers together.
  *
- * Outside, because the turn signal is an addition to this page, not a precondition of it: a
+ * The turn signal is an addition to this page, not a precondition of it: a
  * deployment whose backend predates the handoff route, or one having a bad minute, must leave the
  * confirmation queue — the only page a floor operator has — working exactly as before. So this
  * swallows its own failure into INERT (feature absent) and never touches `errorCode` or `busy`.
  */
 let handoffRead = 0
-async function loadHandoff(requested: string): Promise<void> {
+async function loadHandoff(requested: string): Promise<typeof loadedHandoff.value | undefined> {
   const mine = ++handoffRead
-  if (!requested || !can('handoff.read')) {
-    loadedHandoff.value = null
-    return
-  }
+  if (!requested || !can('handoff.read')) return null
   const previous = loadedHandoff.value?.projectNo === requested ? loadedHandoff.value : null
-  if (previous?.reopen) return
+  if (previous?.reopen) return previous
   let status = HANDOFF_INERT
   try {
     const answer = await readStockPreparationHandoff({ ...props.scope, projectNo: requested })
@@ -1490,7 +1487,7 @@ async function loadHandoff(requested: string): Promise<void> {
   const registration = status.configured ? status.expectedTargetId ?? null : previous?.registration
   const reopen = status.configured && (status.projectNo !== requested
     || (previous?.registration !== undefined && previous.registration !== registration))
-  loadedHandoff.value = { projectNo: requested, status: reopen ? HANDOFF_INERT : status, registration, reopen }
+  return { projectNo: requested, status: reopen ? HANDOFF_INERT : status, registration, reopen }
 }
 
 /**
@@ -1532,11 +1529,14 @@ async function loadQueue(): Promise<void> {
   const requestedStatus = statusFilter.value
   triedProjectNo.value = requestedProjectNo
   await run(async () => {
+    const turn = await loadHandoff(requestedProjectNo)
+    if (mine !== queueRead || turn === undefined) return
+    const turnRead = handoffRead
     let result: unknown
     try {
       result = await listStockPreparationDecisions({
         ...props.scope,
-        projectNo: projectNo.value,
+        projectNo: requestedProjectNo,
         status: requestedStatus === '' ? null : requestedStatus,
       })
     } catch (error) {
@@ -1544,13 +1544,14 @@ async function loadQueue(): Promise<void> {
       throw error
     }
     // An older answer never replaces a newer one.
-    if (mine !== queueRead) return
+    if (mine !== queueRead || turnRead !== handoffRead) return
     if (!isQueueShaped(result)) {
       // Thrown, not assigned: `run` turns it into the page's error line, and a THROW is what leaves
       // `queue.value` exactly as it was — a previous good read stays on screen rather than being
       // replaced by a made-up empty one.
       throw new StockPreparationConfirmApiError(200, QUEUE_UNREADABLE_CODE, null)
     }
+    loadedHandoff.value = turn
     loadedStatus.value = requestedStatus
     const before = loadedList.value
     if (before?.projectNo !== requestedProjectNo) loadedEntry.value = null
@@ -1572,7 +1573,6 @@ async function loadQueue(): Promise<void> {
       if (!selected.value) keepUnsavedDraft(open, before?.projectNo ?? requestedProjectNo)
     }
   })
-  if (mine === queueRead) await loadHandoff(requestedProjectNo)
 }
 
 async function loadReadiness(): Promise<void> {
@@ -1650,7 +1650,10 @@ async function advanceHandoff(): Promise<void> {
       expectedTargetId: cursor.expectedTargetId,
     })
     if (requested === projectNo.value.trim()) handoffAdvance.value = result
-    if (loadedHandoff.value?.projectNo === requested) await loadHandoff(requested)
+    if (loadedHandoff.value?.projectNo === requested) {
+      const turn = await loadHandoff(requested)
+      if (turn !== undefined) loadedHandoff.value = turn
+    }
   })
 }
 

@@ -403,6 +403,12 @@ const statusText = computed(() => {
   if (uncertain.value) return '服务器状态未确认，系统正在自动重新读取；确认之前不能保存。'
   if (!state.value) return '尚未读到服务器状态。'
   if (state.value.credentialUnavailable) return bi('第一张表单的凭据不可用。', 'The credentials for the first form are unavailable.')
+  if (state.value.status === 'initialized' && saveIssue.value === 'refused') {
+    return bi('其他窗口已启用表单。本页修改未保存。', 'Another window enabled the form. Your edits were not saved.')
+  }
+  if (state.value.status === 'initialized' && saveIssue.value === 'unknown') {
+    return bi('表单已启用。本页提交结果未确认，请核对。', 'The form is enabled. Check whether your submission was saved.')
+  }
   if (state.value.status === 'initialized') return '这张表单已保存启用。'
   return '服务器已就绪：可以填写表单信息并测试连接。'
 })
@@ -518,7 +524,7 @@ watch([() => material.appKey, () => material.appSecret], () => { overrideTested.
 const formTargetReady = computed(() => /^[A-Za-z0-9_-]{1,128}$/u.test(appType.value.trim()) && /^[A-Za-z0-9_-]{1,128}$/u.test(formUuid.value.trim())
   && sendable('systemToken').length > 0 && material.userId.length > 0 && material.userId.trim() === material.userId)
 const connectionTestBlockedReason = computed(() => {
-  if (state.value?.status === 'initialized') return '这张表单已保存启用；测试连接只在保存之前可用。'
+  if (state.value?.status === 'initialized') return saveIssue.value ? statusText.value : '这张表单已保存启用；测试连接只在保存之前可用。'
   if (invalidated.value) return ''
   if (busy.value) return '请求进行中，请稍候。'
   if (uncertain.value || !state.value || !commandId.value) return '服务器状态还没确认，系统正在读取。'
@@ -832,7 +838,7 @@ function archiveRuleDraft(input: YidaOwnerDraftInput): void {
     archivedName.value = name
   } catch { archivedName.value = '' }
 }
-let submittedText = ''
+const saveIssue = ref<'refused' | 'unknown' | null>(null)
 async function save(): Promise<void> {
   if (!maySave.value || !persistentInput.value || !commandId.value) return
   const active = generation
@@ -856,15 +862,19 @@ async function save(): Promise<void> {
     // The request owns its detached strings; the inputs no longer hold them.
     clearPrivate()
     // Steps 2 and 3 remain editable while initialization or its status reread is pending.
-    submittedText = JSON.stringify(draftContent())
+    const submittedText = JSON.stringify(draftContent())
     const result = await pending
     if (active !== generation) return
+    saveIssue.value = null
+    lastSavedText = submittedText
     initializedForm.value = submittedForm
     state.value = result; uncertain.value = false
     if (result.status === 'initialized') stopDrafts()
   } catch (error) {
     if (active === generation) {
       errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+      saveIssue.value = error instanceof YidaInitializationClientError && !error.replyLost
+        && !['YIDA_INITIALIZATION_UNAVAILABLE', 'YIDA_INITIALIZATION_CANCELLED'].includes(error.code) ? 'refused' : 'unknown'
       if (errorCode.value === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED') draftState.value = 'refresh'
       if (error instanceof YidaInitializationClientError && error.code === 'YIDA_INITIALIZATION_IDENTITY_ALTERED' && error.fieldIndex !== undefined) {
         refusedField.value = submittedSources[error.fieldIndex] || `第 ${error.fieldIndex + 1} 行`
@@ -873,7 +883,11 @@ async function save(): Promise<void> {
       retriesLeft.value = RETRY_DELAYS.length
     }
   } finally { if (active === generation) { clearPrivate(); busy.value = false } }
-  if (active === generation && uncertain.value) { const code = errorCode.value; await refresh(false); if (code && !errorCode.value && state.value?.status !== 'initialized') errorCode.value = code }
+  if (active === generation && uncertain.value) {
+    const code = errorCode.value
+    await refresh(false)
+    if (active === generation && !errorCode.value && (saveIssue.value === 'refused' || !initialized.value)) errorCode.value = code
+  }
 }
 
 // ── saved application connections (issue #7066) ─────────────────────────────────────────────────────
@@ -1181,11 +1195,7 @@ const shownStep = ref(1)
 /** Stays true once the setup is known to be done: a later refusal or session change never brings the steps back. */
 const setupDone = ref(false)
 watch(initialized, done => {
-  if (done) {
-    setupDone.value = true
-    lastSavedText = submittedText
-    submittedText = ''
-  }
+  if (done) setupDone.value = true
 }, { flush: 'sync' })
 const legacyOpen = ref(false)
 const legacyShown = computed(() => legacyOpen.value || ownerSendLocked.value)

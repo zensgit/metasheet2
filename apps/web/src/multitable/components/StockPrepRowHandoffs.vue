@@ -416,7 +416,7 @@ async function reloadMaterial() {
   busy.value = true
   editing.review = null
   try {
-    const ctx = await props.client.getRecord(editing.id, { sheetId: props.sheetId })
+    const ctx = await props.client.getStockPrepHandoffMaterial(editing.id, { sheetId: props.sheetId })
     if (!current(revision) || editor.value !== editing) return
     if (ctx.sheet.id !== props.sheetId || ctx.record.id !== editing.id ||
       !Number.isSafeInteger(ctx.record.version) || ctx.record.version < 0) return
@@ -472,6 +472,9 @@ async function write(key: string, send: (operationId: string) => Promise<Handoff
       submitting.value = false
       retry = null
       await load(targetId, true)
+      if (current(revision + 1) && batch.value?.id === expected && (cause as { code?: string }).code === 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED') {
+        error.value = t('请核对最新物料，更正结果后再完成交接。', 'Review the current materials and correct the results before completing the handoff.')
+      }
     } else {
       error.value = t('提交未确认。可重试同一操作，也可先取消编辑，再刷新核对最新办理状态。', 'Submission unconfirmed. Retry the same action, or cancel editing and refresh to check its status.')
     }

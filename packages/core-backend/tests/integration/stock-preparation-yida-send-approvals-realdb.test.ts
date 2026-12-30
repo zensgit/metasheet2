@@ -1126,6 +1126,27 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     expect(String((await tableRows(LEDGER)).find(row => row.id === admitted.ledgerId)!.status)).toBe('acknowledged')
   }
 
+  async function editSource(index: number, cells: Row) {
+    await owner.query('UPDATE public.meta_records SET data = data || $2::jsonb, version = version + 1 WHERE id = $1',
+      [ids().rec(index), JSON.stringify(cells)])
+  }
+
+  it('checks a manual sheet quantity at approval, replay and admission', async () => {
+    await registerProject()
+    const quantity = (n: number) => editSource(0, { [ids().fld('qty')]: n })
+    await quantity(1)
+    const f = await fixture(boundRow(0, 1))
+    await quantity(2)
+    await rejected(first.service.approve(f.request), 'CONFLICT')
+    expect(await tableRows(APPROVAL)).toHaveLength(0)
+    await quantity(1)
+    const grant = await first.service.approve(f.request)
+    await quantity(2)
+    await rejected(first.service.approve(f.request), 'CONFLICT')
+    await rejected(first.service.admit({ grantId: grant.grantId, submissionId: 'synthetic-changed-quantity' }), 'CONFLICT')
+    expect(await tableRows(LEDGER)).toHaveLength(0)
+  })
+
   it('bound draft: approval and admission carry both digests into the grant and the ledger; the registry must name the bound sheet', async () => {
     await registerProject()
     const f = await fixture(boundInput())
@@ -1148,18 +1169,18 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     // The registry is read inside the approval AND the admission transaction (D21 check 1, held FOR SHARE): archived between
     // the two, the admission is CONFLICT and nothing is written; archived before an approval, that approval is CONFLICT as
     // well — both from the host re-authorization, ahead of the plugin primitive's own registry read (masked as UNAVAILABLE).
-    const other = await second.draft.createDraft(boundRow(1, 7))
+    const other = await second.draft.createDraft(boundRow(1))
     const grant2 = await second.service.approve({ operationId: other.operationId, rowKey: other.rows[0].rowKey, confirmationId: 'synthetic-archived-confirmation' })
     await owner.query(`UPDATE ${ident(REGISTRY)} SET status = 'archived', archived_at = NOW()`)
     const before = await evidence()
     await rejected(second.service.admit({ grantId: grant2.grantId, submissionId: 'synthetic-archived-submission' }), 'CONFLICT')
     expect(await evidence()).toEqual(before)
-    const third = await second.draft.createDraft(boundRow(2, 7))
+    const third = await second.draft.createDraft(boundRow(2))
     await rejected(second.service.approve({ operationId: third.operationId, rowKey: third.rows[0].rowKey, confirmationId: 'synthetic-archived-approval' }), 'CONFLICT')
     expect(await evidence()).toEqual(before)
   })
   // A FORMAL target: another owner-attested target (slot 2) with its own app/form locator, registered through the Y2 writer.
-  function formalInput(value: Input = input('original', 8)): Input {
+  function formalInput(value: Input = input()): Input {
     return { ...value, config: { ...value.config, target: { appType: 'synthetic_formal_app', formUuid: 'synthetic_formal_form' } } }
   }
   async function addFormalTarget(draftInput: Input) {
@@ -1294,6 +1315,9 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     const members = await tableRows(MEMBERS)
     const original = members.find(row => row.operation_id === f.draft.operationId)!, moved = members.find(row => row.operation_id === recreated.operationId)!
     expect(moved.creation_identity_digest === original.creation_identity_digest && moved.business_key_digest !== original.business_key_digest).toBe(true)
+    const { fld } = ids()
+    await editSource(1, { [fld('line')]: 'LINE-1', [fld('qty')]: 9, [fld('parent')]: rows[0].parentCode,
+      [fld('description')]: rows[0].description })
     const laterGrant = await second.service.approve({ operationId: recreated.operationId, rowKey: recreated.rows[0].rowKey, confirmationId: 'synthetic-recreated-confirmation' })
     const granted = await first.service.approve(f.request)
     const admitted = await first.service.admit({ grantId: granted.grantId, submissionId: 'synthetic-submission' })
@@ -1597,13 +1621,13 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     await writer.query('COMMIT')
     expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
     // The committed revocation is effective: the next bound approval on this sheet is refused, nothing written.
-    const next = await draftOf(first, boundRow(1, 7), 'synthetic-next-confirmation')
+    const next = await draftOf(first, boundRow(1), 'synthetic-next-confirmation')
     const afterRevoke = await evidence()
     await rejected(first.service.approve(next), 'CONFLICT')
     expect(await evidence()).toEqual(afterRevoke)
     // Reverse direction.
     await spec.undo()
-    const again = await draftOf(first, boundRow(2, 8), 'synthetic-reverse-confirmation')
+    const again = await draftOf(first, boundRow(2), 'synthetic-reverse-confirmation')
     const grant2 = await first.service.approve(again)
     const early = first.gateInsert('subject_authorization_versions')
     const admission2 = first.service.admit({ grantId: grant2.grantId, submissionId: 'synthetic-reverse-submission' })
@@ -1695,7 +1719,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     expect(await archive).toBe(1)
     await writer.query('COMMIT')
     expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
-    const next = await draftOf(first, boundRow(1, 7), 'synthetic-next-confirmation')
+    const next = await draftOf(first, boundRow(1), 'synthetic-next-confirmation')
     const archived = await evidence()
     await rejected(first.service.approve(next), 'CONFLICT')
     expect(await evidence()).toEqual(archived)
@@ -1990,15 +2014,17 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     return value
   }
   // The counterexample on records 0 (identity part P_A) and 1 (P_B). Both templates satisfy G1; both codes read P_A + P_B.
-  function counterexample(kind: 'hash' | 'preset') {
+  async function counterexample(kind: 'hash' | 'preset') {
     const identity = IDENTITY[kind]
     const partA = generatedCodeOf(generatedRow(0, [identity])), partB = generatedCodeOf(generatedRow(1, [identity]))
+    await editSource(0, { [ids().fld('note')]: partB })
+    await editSource(1, { [ids().fld('note')]: partA })
     return { partA, partB, a: generatedRow(0, [identity, { field: 'note' }], partB), b: generatedRow(1, [{ field: 'note' }, identity], partA) }
   }
 
   it.each(['hash', 'preset'] as const)('P1 regression (%s): two legal templates with opposite layouts give two identities one code; the first approval seals the target\'s layout, the second is refused at approval with nothing written; the same layout keeps working and a draft without a generated entry is refused on the sealed target too', async kind => {
     await boundFixture()
-    const { a, b, partA, partB } = counterexample(kind)
+    const { a, b, partA, partB } = await counterexample(kind)
     expect(partA).not.toBe(partB)
     expect([generatedCodeOf(a), generatedCodeOf(b)]).toEqual([partA + partB, partA + partB])
     // Both drafts enter the draft store: one target, one key definition, two identities, two seven-key tuples.
@@ -2032,7 +2058,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     // A draft without a generated entry (the v2 bound row of record 1, whose identity is still free) is refused on the
     // SEALED target as well (verifier r1 of the P1 fix: null is another signature; the direct-code cases below show why):
     // the seal row is read, no grant, nothing written, the seal unchanged.
-    const plainRequest = await draftOf(second, boundRow(1, 7), 'synthetic-p1-plain')
+    const plainRequest = await draftOf(second, boundRow(1), 'synthetic-p1-plain')
     const plainBefore = await evidence()
     second.statements.length = 0
     await rejected(second.service.approve(plainRequest), 'GENERATED_LAYOUT_CONFLICT')
@@ -2049,7 +2075,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
   // target — and neither ledger fence compares a code. Both null-layout shapes: v3 without a generated entry, and v2.
   type NullLayout = 'v3-without-generated' | 'v2'
   function directCodeRow(kind: NullLayout, index: number, code: string): Input & { sourceBinding: Row } {
-    const value = kind === 'v2' ? boundRow(index, 7) : v3BoundRow(index)
+    const value = kind === 'v2' ? boundRow(index) : v3BoundRow(index)
     const config = value.config as unknown as { fieldCatalog: Row[]; fieldMap: Row[] }
     config.fieldCatalog.push({ id: 'code', control: 'text', required: false })
     config.fieldMap.push(kind === 'v2' ? { source: 'partNote', target: 'code', type: 'string', required: false }
@@ -2069,6 +2095,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     expect((await first.service.admit({ grantId: granted.grantId, submissionId: `synthetic-p1-null-${kind}-a-s` })).status).toBe('admitted')
     const sealed = await sealRows()
     expect(sealed.length).toBe(1)
+    await editSource(1, { [ids().fld('note')]: codeA })
     const b = directCodeRow(kind, 1, codeA)
     expect(generatedCodeOf(b)).toBe(codeA) // record 1's planned payload carries record 0's code verbatim
     const requestB = await draftOf(second, b, `synthetic-p1-null-${kind}-b`)
@@ -2089,12 +2116,12 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
   it('P1 null layout before and after the seal: v2 bound drafts approved and admitted BEFORE the first generated approval are invisible to the seal (the residual: the guarantee holds from the first generated approval onward); a v2 grant approved before the seal is refused at its admission once the generated draft has sealed the target, nothing written, the grant still approved', async () => {
     await boundFixture()
     // Record 1 (v2) before any seal: approved and admitted; no seal row (a target is sealed by generated entries only).
-    const early = await draftOf(second, boundRow(1, 7), 'synthetic-p1-early')
+    const early = await draftOf(second, boundRow(1), 'synthetic-p1-early')
     const earlyGrant = await second.service.approve(early)
     expect((await second.service.admit({ grantId: earlyGrant.grantId, submissionId: 'synthetic-p1-early-s' })).status).toBe('admitted')
     expect(await sealRows()).toEqual([])
     // Record 2 (v2): approved before the seal, not yet admitted.
-    const parked = await draftOf(second, boundRow(2, 7), 'synthetic-p1-parked')
+    const parked = await draftOf(second, boundRow(2), 'synthetic-p1-parked')
     const parkedGrant = await second.service.approve(parked)
     expect(await sealRows()).toEqual([])
     // Record 0 (generated): seals the target at its approval, admitted.
@@ -2117,7 +2144,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
 
   it.each(['hash', 'preset'] as const)('P1 race (%s): two first approvals with opposite layouts on two connections — the second visibly waits on PG for the first commit, exactly one seals and the other is refused', async kind => {
     await boundFixture()
-    const { a, b } = counterexample(kind)
+    const { a, b } = await counterexample(kind)
     const requestA = await draftOf(first, a, 'synthetic-p1-race-a'), requestB = await draftOf(second, b, 'synthetic-p1-race-b')
     const gate = first.gateInsert(APPROVAL), left = outcome(first.service.approve(requestA))
     let right: ReturnType<typeof outcome> | undefined
@@ -2147,7 +2174,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
 
   it('P1 at admission: a grant whose target seal no longer matches (privileged corruption) is refused at admission with nothing written; with the seal row removed the admission itself seals (event admit)', async () => {
     await boundFixture()
-    const { a } = counterexample('preset')
+    const { a } = await counterexample('preset')
     const requestA = await draftOf(first, a, 'synthetic-p1-admit-a')
     const granted = await first.service.approve(requestA)
     const sealed = await sealRows()
@@ -2166,7 +2193,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
 
   it('P1 seal table: ordinary UPDATE / DELETE / TRUNCATE are refused; zzzz20261108120000 down refuses while a seal exists, drops the table without one, and up replays idempotently', async () => {
     await boundFixture()
-    const requestA = await draftOf(first, counterexample('hash').a, 'synthetic-p1-imm')
+    const requestA = await draftOf(first, (await counterexample('hash')).a, 'synthetic-p1-imm')
     await first.service.approve(requestA)
     const sealed = await sealRows()
     for (const [statement, params] of [[`UPDATE ${ident(LAYOUT)} SET layout_digest = $1`, ['f'.repeat(64)]], [`DELETE FROM ${ident(LAYOUT)}`, []], [`TRUNCATE ${ident(LAYOUT)}`, []]] as const) {

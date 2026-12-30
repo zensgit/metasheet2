@@ -367,7 +367,12 @@ for (const [name, repair, cleared, upgraded] of [
       const fields = h.provisioning.objects.get(`${STAGING}/${objectId}`).fields
       assert.equal(fields.get(EXT_GRADE).property.options, undefined)
       assert.deepEqual(fields.get('materialType').property.options, pack.optionSets[0].options)
-      if (upgraded) fields.get(EXT_GRADE).property.stockPreparation.packVersion = PACK_VERSION - 1
+      if (upgraded) {
+        fields.get(EXT_GRADE).property.stockPreparation.packVersion = PACK_VERSION - 1
+        const material = fields.get('materialType').property
+        material.stockPreparation.customerPack.packVersion = PACK_VERSION - 1
+        material.options = [{ value: 'Previous' }]
+      }
       if (cleared) {
         fields.get(EXT_GRADE).property.options = []
         fields.get('materialType').property.options = []
@@ -587,6 +592,27 @@ test('PK-12 heal on column loss: ledger current but an ext column deleted → th
     const quiet = await createTarget(h)
     assert.deepEqual(quiet.body.data.customerPacks, { planned: 1, installed: 0, reinstalled: 0, alreadyInstalled: 1, notInCatalog: 0 })
     assert.equal(h.auditAppends.length, auditsBefore + 1, 'audited exactly once')
+  } finally { h.restore() }
+})
+
+test('repairing a missing column keeps the existing role view', async () => {
+  const h = mount({ packs: { [PACK_ID]: fullPack({ fieldWritePolicies: [] }) } })
+  try {
+    const views = new Map()
+    const ensure = h.provisioning.ensureView
+    h.provisioning.ensureView = async input => {
+      const view = await ensure(input)
+      views.set(input.descriptor.id, view)
+      return view
+    }
+    h.provisioning.findObjectView = async ({ viewId }) => views.get(viewId) ?? null
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const id = `sp-${PACK_ID}-synthetic-floor`
+    const edits = { filterInfo: { field: 'a' }, sortInfo: { field: 'b' }, groupInfo: { field: 'c' } }
+    Object.assign(views.get(id), edits)
+    h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields.delete(EXT_NOTE)
+    assert.equal((await createTarget(h)).statusCode, 200)
+    for (const key of Object.keys(edits)) assert.deepEqual(views.get(id)[key], edits[key])
   } finally { h.restore() }
 })
 
