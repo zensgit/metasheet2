@@ -434,7 +434,8 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   if (field) {
     const type = rev.changed_keys.includes('type') ? String(before.type) : field.type
     const previous = revertsFieldProperty || rev.changed_keys.includes('type') ? undefined : field
-    await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, revertsFieldProperty ? targetProperty : field.property, { previous })
+    const property = revertsFieldProperty ? targetProperty : field.property
+    await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, property, { previous, stored: property })
   }
   if (isMultiOrgStrict() && rev.entity_type === 'view' && rev.changed_keys.includes('config')) {
     await lockViewOnSheet((sql, args = []) => query(sql, args), rev.sheet_id, rev.entity_id)
@@ -442,7 +443,7 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   }
   if (isMultiOrgStrict() && (rev.entity_type === 'view' || rev.entity_type === 'sheet_config')) {
     const changes = Object.fromEntries(rev.changed_keys.map(key => [key, before[key]]))
-    await assertConfigReferences((sql, args = []) => query(sql, args), rev.sheet_id, changes)
+    await assertConfigReferences((sql, args = []) => query(sql, args), rev.sheet_id, changes, changes)
   }
   params.push(rev.entity_id)
   const update = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`

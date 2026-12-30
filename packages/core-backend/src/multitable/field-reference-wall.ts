@@ -21,19 +21,25 @@ function personDefaults(config: Record<string, unknown>): unknown[] {
   return [config.defaultValue, config.defaultUserIds].flat().map(id => typeof id === 'number' ? String(id) : id)
 }
 
-/** Validate the property that will be stored. Formula writers reuse the resolved edges in the same transaction. */
+/**
+ * Validate the property that will be stored. Formula writers reuse the resolved edges in the same transaction.
+ *
+ * `stored` is the property whose ids may be gone: that of the field before this write, or of the field that is copied or
+ * comes back. `previous` is the field before an edit, whose people may stay; a copy or a replay checks everybody.
+ */
 export async function assertFieldReferences(
   query: ObjectOrgQuery, sheetId: string, type: string, property: unknown,
-  { pending, previous, requested }: {
+  { pending, previous, requested, stored = previous?.property }: {
     pending?: readonly PendingField[]
     previous?: Pick<PendingField, 'type' | 'property'>
     requested?: unknown
+    stored?: unknown
   } = {},
 ): Promise<readonly FormulaReference[] | undefined> {
   if (!isMultiOrgStrict()) return
   const kind = mapFieldType(type)
   const config = normalizeJson(property)
-  await assertRelationFieldReferences(query, sheetId, kind, config, pending)
+  await assertRelationFieldReferences(query, sheetId, kind, config, pending, stored)
   const before = previous && mapFieldType(previous.type) === kind ? normalizeJson(previous.property) : {}
   const userIds = addedIds(recipients(config), recipients(before))
   const groupIds = addedIds([config.restrictToMemberGroupIds].flat(), [before.restrictToMemberGroupIds].flat())
@@ -43,15 +49,16 @@ export async function assertFieldReferences(
     userIds.push(...addedIds(defaults, personDefaults(before)))
   }
   await assertPrincipals(query, { sheetId }, { userIds, groupIds })
-  if (kind === 'formula') {
-    return config.expression ? resolveFormulaReferences(query, sheetId, String(config.expression), pending) : []
-  }
+  // A field of another type can keep its expression and become a formula again.
+  const references = config.expression
+    ? await resolveFormulaReferences(query, sheetId, String(config.expression), pending, String(normalizeJson(stored).expression ?? ''))
+    : []
+  if (kind === 'formula') return references
 }
 
-/** Shared and personal views, and the fields named by conditional read rules. Filter values are literals; the people and
- *  groups of a form's sharing list have their own check (assertFormSharePrincipals). */
-export async function assertConfigReferences(query: ObjectOrgQuery, sheetId: string, settings: unknown): Promise<void> {
-  if (!isMultiOrgStrict()) return
+/** Filter values are literals. The people and groups of a form's sharing list have their own check
+ *  (assertFormSharePrincipals). */
+function configReferences(settings: unknown) {
   const fields: unknown[] = []
   const sheets: unknown[] = []
   const bases: unknown[] = []
@@ -72,14 +79,24 @@ export async function assertConfigReferences(query: ObjectOrgQuery, sheetId: str
   }
   const view = normalizeJson(settings)
   visit({ ...view, config: normalizeJson(view.config) })
-  const ids = referenceIds(fields)
-  if (ids.length) {
-    const { rows } = await query('SELECT id, sheet_id FROM meta_fields WHERE id = ANY($1::text[])', [ids])
-    if (rows.length !== ids.length) throw new CrossOrgReferenceError()
-    for (const field of rows as Array<{ sheet_id: string }>) sheets.push(field.sheet_id)
+  return { fields: referenceIds(fields), sheets: referenceIds(sheets), bases: referenceIds(bases) }
+}
+
+/** Shared and personal views, and the fields named by conditional read rules. What `stored` names may be gone. */
+export async function assertConfigReferences(
+  query: ObjectOrgQuery, sheetId: string, settings: unknown, stored?: unknown,
+): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const { fields, sheets, bases } = configReferences(settings)
+  const before = configReferences(stored)
+  if (fields.length) {
+    const { rows } = await query('SELECT id, sheet_id FROM meta_fields WHERE id = ANY($1::text[])', [fields])
+    const owners = new Map((rows as Array<{ id: string; sheet_id: string }>).map(field => [field.id, field.sheet_id]))
+    if (fields.some(id => !owners.has(id) && !before.fields.includes(id))) throw new CrossOrgReferenceError()
+    sheets.push(...owners.values())
   }
-  await assertSheetReferences(query, { sheetId }, referenceIds(sheets))
-  await assertBaseReferences(query, { sheetId }, referenceIds(bases))
+  await assertSheetReferences(query, { sheetId }, sheets, before.sheets)
+  await assertBaseReferences(query, { sheetId }, bases, before.bases)
 }
 
 /** A sheet can materialize a previously unresolved target, including one with an explicit base claim. */

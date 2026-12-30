@@ -259,7 +259,7 @@ describe.runIf(baseUrl)('people named by a platform administrator', () => {
   it.each(['createView', 'ensureView'])('checks the stored form settings in provisioning %s', async (writer) => {
     const { createView, ensureView, getObjectViewId } = await import('../../src/multitable/provisioning')
     const sheetId = fx.objects.a.ids.sheet!
-    const projectId = randomUUID()
+    const projectId = `${fx.orgs.a}:${randomUUID()}`
     const descriptor = { objectId: 'forms', id: 'form', name: 'Form', type: 'form' }
     const viewId = getObjectViewId(projectId, descriptor.objectId, descriptor.id)
     const save = async (user: string, group: string) => {

@@ -541,9 +541,11 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         VALUES ($1, 'field', $2, 'delete', $3, ARRAY['name','type','property','order'], gen_random_uuid(), $4) RETURNING id`,
       [owner.sheet, fieldId, before, fx.users.aAdmin])
       const revisionId = rows[0].id
+      // One of the linked records was deleted after the field.
+      const linked = [target.record, randomUUID()]
       if (captured === 'cell') {
         await fx.db.query(`INSERT INTO meta_field_value_tombstones (sheet_id, field_id, record_id, value, reason, config_revision_id)
-          VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, owner.record, JSON.stringify([target.record]), revisionId])
+          VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, owner.record, JSON.stringify(linked), revisionId])
       } else {
         await fx.db.query(`INSERT INTO meta_link_tombstones (sheet_id, field_id, record_id, foreign_record_id, reason, source_revision_id)
           VALUES ($1, $2, $3, $4, 'field_delete', $5)`, [owner.sheet, fieldId, owner.record, target.record, revisionId])
@@ -560,19 +562,21 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       expect((await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])).rows)
         .toHaveLength(!refused && captured === 'edge' ? 1 : 0)
       expect((await fx.db.query('SELECT data -> $2::text AS cell FROM meta_records WHERE id = $1', [owner.record, fieldId])).rows)
-        .toEqual([{ cell: !refused && captured === 'cell' ? [target.record] : null }])
+        .toEqual([{ cell: !refused && captured === 'cell' ? linked : null }])
     })
 
     it.each([true, false])('restores a batch only after checking its links (allOrNothing=%s)', async allOrNothing => {
       const fieldId = await addLinkField('foreignSheetId', strict ? fx.objects.mover.ids : target)
+      // Another cell of both records names a record that is gone. The restore leaves it alone.
+      const kept = { [await addLinkField('foreignSheetId', fx.objects.mover.ids)]: [randomUUID()] }
       await checkResponse(async linkedId => {
         const recordIds = [randomUUID(), randomUUID()].sort()
         for (const [index, recordId] of recordIds.entries()) {
-          await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 2)", [recordId, owner.sheet])
+          await fx.db.query('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3, 2)', [recordId, owner.sheet, kept])
           const snapshot = index === 0 ? { [owner.field!]: 'previous' } : { [fieldId]: [linkedId] }
           await fx.db.query(`INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids, patch, snapshot)
-            VALUES ($1, $2, 1, 'create', 'rest', $3, '{}', $4), ($1, $2, 2, 'update', 'rest', $3, '{}', '{}')`,
-          [owner.sheet, recordId, Object.keys(snapshot), snapshot])
+            VALUES ($1, $2, 1, 'create', 'rest', $3, '{}', $4), ($1, $2, 2, 'update', 'rest', $3, '{}', $5)`,
+          [owner.sheet, recordId, Object.keys(snapshot), { ...kept, ...snapshot }, kept])
         }
         const path = `/api/multitable/sheets/${owner.sheet}/restore-batch`
         const body = { targetVersion: 1, recordIds }
@@ -614,8 +618,12 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         finalLockedFullRead: async () => true,
         evaluatePlanAuthorization: async () => true,
       }
-      const live = { [fieldId]: [] }
+      // The cell of a read-only link names a record that is gone. The recovery leaves it alone.
+      const live = { [fieldId]: [], ...(archive ? {} : { [randomUUID()]: [randomUUID()] }) }
       if (!archive) {
+        await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
+          VALUES ($1, $2, 'Kept', 'link', $3, 2)`,
+        [Object.keys(live).find(id => id !== fieldId), sheetId, { ...property, readOnly: true }])
         const { activateCheckpoint } = await import('../../src/multitable/history-trust-checkpoint')
         await inTransaction(query => activateCheckpoint(query, { sheetId }))
       }
@@ -629,7 +637,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
           const anchorOperationId = await inTransaction(async query => {
             const ledger = await mintOperation(query, sheetId)
             const common = { sheetId, recordId, actorId, source: 'rest' as const, changedFieldIds: [fieldId], patch: {} }
-            await recordRecordRevision(query, { ...common, version: 1, action: 'create', snapshot: { [fieldId]: [target.record] }, ledger })
+            await recordRecordRevision(query, { ...common, version: 1, action: 'create', snapshot: { ...live, [fieldId]: [target.record] }, ledger })
             await sealOperation(query, ledger)
             await recordRecordRevision(query, { ...common, version: 2, action: 'update', snapshot: live })
             return ledger.operationId!
@@ -672,7 +680,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         expect(mapApplyRefusal(result.reason)).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
       }
       expect((await fx.db.query('SELECT data, version FROM meta_records WHERE id = $1', [recordId])).rows)
-        .toEqual([{ data: refused ? live : { [fieldId]: [target.record] }, version: refused ? 2 : 3 }])
+        .toEqual([{ data: refused ? live : { ...live, [fieldId]: [target.record] }, version: refused ? 2 : 3 }])
       expect((await fx.db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [fieldId])).rows).toHaveLength(refused ? 0 : 1)
       expect((await fx.db.query('SELECT 1 FROM meta_recovery_token_burns WHERE sheet_id = $1', [sheetId])).rows).toHaveLength(refused ? 0 : 1)
     })
@@ -711,7 +719,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
           const share = await fx.call('aAdmin', 'PATCH', `/api/multitable/sheets/${sheetId}/views/${viewId}/form-share`, {
             body: { accessMode: 'dingtalk', allowedMemberGroupIds: [group] },
           })
-          expect(share, share.text).toMatchObject(refusal)
+          expect(share, share.text).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
         }
         const stored = await fx.db.query("SELECT hidden_field_ids, config->'publicForm' AS form FROM meta_views WHERE id = $1", [viewId])
         expect(stored.rows).toEqual([{ hidden_field_ids: [], form: null }])

@@ -21,7 +21,7 @@ afterEach(() => { strict.on = false })
 
 describe('the wall between organizations in stored references', () => {
   it('compatibility mode refuses nothing and asks nothing', async () => {
-    await assertSheetReferences(query, { sheetId: 's1' }, ['s2'])
+    await assertSheetReferences(query, { sheetId: 's1' }, ['s2'], ['s2'])
     await assertBaseReferences(query, { baseId: 'b1' }, ['b2'])
     expect(asked).toEqual([])
   })
@@ -39,23 +39,50 @@ describe('the wall between organizations in stored references', () => {
     expect(asked[1].sql).toContain('own.id = $2')
   })
 
+  it.each([
+    ['sheet', assertSheetReferences, 'FROM meta_sheets WHERE'],
+    ['base', assertBaseReferences, 'FROM meta_bases WHERE'],
+  ] as const)('lets a stored %s stay only when nothing has its id any more', async (_kind, assertReferences, existence) => {
+    strict.on = true
+    let exists = false
+    const read = async (sql: string, params?: unknown[]) => {
+      asked.push({ sql, params })
+      return { rows: sql.includes(existence) ? (exists ? [{}] : []) : [{ id: 'own' }] }
+    }
+    const check = (...stored: string[]) => assertReferences(read, { sheetId: 's1' }, ['own', 'gone', 'also gone'], stored)
+    await check('gone', 'also gone')
+    expect(asked[1]?.params).toEqual([['gone', 'also gone']])
+    exists = true
+    await expect(check('gone', 'also gone')).rejects.toBeInstanceOf(CrossOrgReferenceError)
+    exists = false
+    asked.length = 0
+    await expect(check('gone')).rejects.toBeInstanceOf(CrossOrgReferenceError)
+    expect(asked).toHaveLength(1)
+  })
+
   it('rejects a missing record on a local link, but leaves it out of the live targets on undelete', async () => {
     strict.on = true
+    const link = { id: 'link', type: 'link', property: { foreignSheetId: 's2' } }
     const read = async (sql: string) => {
-      if (sql.includes('FROM meta_fields')) return { rows: [{ id: 'link', type: 'link', property: { foreignSheetId: 's2' } }] }
+      if (sql.includes('FROM meta_fields')) return { rows: [link] }
       if (sql.includes('FROM meta_records')) return { rows: [] }
       return { rows: [{ id: 's2' }] }
     }
     const cells = [{ link: ['missing'] }]
     await expect(assertLinkValueReferences(read, 's1', cells)).rejects.toBeInstanceOf(CrossOrgReferenceError)
-    await expect(assertLinkValueReferences(read, 's1', cells, ['link'], 'restored')).resolves.toEqual(new Set(['restored']))
+    await expect(assertLinkValueReferences(read, 's1', cells, ['link'], 'restored', cells)).resolves.toEqual({
+      fields: [link], live: new Set(['restored']),
+    })
+    const mixed = [{ link: ['missing', 'added'] }]
+    await expect(assertLinkValueReferences(read, 's1', mixed, [], undefined, cells)).rejects.toBeInstanceOf(CrossOrgReferenceError)
   })
 
-  it('rejects unresolved field ids in strict formulas, including relation arguments', async () => {
+  it('rejects unresolved field ids in strict formulas, including relation arguments, unless they were stored', async () => {
     const { resolveFormulaReferences } = await import('../../src/multitable/formula-references')
     strict.on = true
     for (const expression of ['={fld_missing}+1', '=RELVALUES("link","target","criteria","is",1)']) {
       await expect(resolveFormulaReferences(query, 's1', expression)).rejects.toBeInstanceOf(CrossOrgReferenceError)
+      await expect(resolveFormulaReferences(query, 's1', expression, [], expression)).resolves.toEqual([])
     }
   })
 
@@ -72,24 +99,46 @@ it('exposes the same refusal status to plugin and backend route handlers', () =>
 })
 
 it.each([
-  ['view', { filterInfo: { conditions: [{ conditions: [{ fieldId: 'missing' }] }] } }],
-  ['view', { config: { aggregations: { missing: 'count' } } }],
-  ['view', { config: { foreignSheetId: 'missing' } }],
-  ['view', { config: { publicForm: { allowedMemberGroupIds: ['missing'] } } }],
-  ['view', { config: { fieldOrder: ['missing'] } }],
-  ['sheet_config', { conditionalReadRules: [{ fieldId: 'missing' }] }],
-] as const)('refuses to restore unavailable %s references in %j', async (entity_type, before) => {
+  ['view', { filterInfo: { conditions: [{ conditions: [{ fieldId: 'gone' }] }] } }],
+  ['view', { config: { aggregations: { gone: 'count' } } }],
+  ['view', { config: { foreignSheetId: 'gone' } }],
+  ['view', { config: { fieldOrder: ['gone'] } }],
+  ['sheet_config', { conditionalReadRules: [{ fieldId: 'gone' }] }],
+] as const)('restores %s settings that name something gone, but nothing of another organization, in %j', async (entity_type, before) => {
   const { applyConfigRevert } = await import('../../src/multitable/config-restore')
-  strict.on = true
-  const revert = () => applyConfigRevert(query, {
+  let foreign = false
+  const read = async (sql: string, params?: unknown[]) => {
+    asked.push({ sql, params })
+    if (/ meta_views /.test(sql)) return { rows: [{ id: 'v1' }] }
+    if (!foreign) return { rows: [] }
+    if (sql.startsWith('SELECT 1 FROM meta_sheets')) return { rows: [{}] }
+    return { rows: sql.includes('FROM meta_fields') ? [{ id: 'gone', sheet_id: 's2' }] : [] }
+  }
+  const revert = () => applyConfigRevert(read, {
     id: 'revision', sheet_id: 's1', entity_type, entity_id: entity_type === 'view' ? 'v1' : 's1',
     action: 'update', before, after: {}, changed_keys: Object.keys(before),
   })
+  const updates = () => asked.filter(({ sql }) => sql.startsWith('UPDATE'))
+  strict.on = true
+  await revert()
+  expect(updates()).toHaveLength(1)
+  asked.length = 0
+  foreign = true
   await expect(revert()).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', status: 422 })
-  expect(asked.some(({ sql }) => sql.startsWith('UPDATE'))).toBe(false)
+  expect(updates()).toHaveLength(0)
   strict.on = false
   asked.length = 0
   await revert()
   expect(asked).toHaveLength(1)
-  expect(asked[0].sql).toMatch(/^UPDATE /)
+  expect(updates()).toHaveLength(1)
+})
+
+it('checks every person of a sharing list that a restored view brings back', async () => {
+  const { applyConfigRevert } = await import('../../src/multitable/config-restore')
+  strict.on = true
+  const read = async (sql: string) => ({ rows: sql.includes('FROM meta_views') ? [{}] : [] })
+  await expect(applyConfigRevert(read, {
+    id: 'revision', sheet_id: 's1', entity_type: 'view', entity_id: 'v1', action: 'update',
+    before: { config: { publicForm: { allowedMemberGroupIds: ['missing'] } } }, after: {}, changed_keys: ['config'],
+  })).rejects.toMatchObject({ code: 'PRINCIPAL_NOT_IN_ORG', status: 422 })
 })

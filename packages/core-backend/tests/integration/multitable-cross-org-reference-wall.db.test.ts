@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
 import { fieldWriterCases } from '../helpers/multitable-field-writer-cases'
+import { goneReferenceCases } from '../helpers/multitable-gone-reference-cases'
 import { mirrorWallCases } from '../helpers/multitable-mirror-wall-cases'
 
 const mode = vi.hoisted(() => ({ strict: true }))
@@ -257,4 +258,5 @@ suite('stored multitable references as a platform administrator', () => {
 
   fieldWriterCases(() => fx, setStrict)
   mirrorWallCases(() => fx, setStrict)
+  describe('references that outlive their target', () => goneReferenceCases(() => fx, setStrict))
 })

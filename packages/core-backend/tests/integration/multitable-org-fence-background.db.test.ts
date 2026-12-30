@@ -242,7 +242,7 @@ suite('organization of multitable work', () => {
     const saved = await create(ids[0])
     const before = await query('SELECT id, trigger_config, action_config FROM automation_rules WHERE sheet_id = $1 ORDER BY id', [sheetA])
     for (const id of [ids[1], 'missing']) {
-      const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
+      const refusal = { code: kind === 'group' ? 'PRINCIPAL_NOT_IN_ORG' : 'CROSS_ORG_REFERENCE', statusCode: 422 }
       await expect(create(id)).rejects.toMatchObject(refusal)
       await expect(service.updateRule(saved.id, sheetA, config(id), adminId, saver)).rejects.toMatchObject(refusal)
     }

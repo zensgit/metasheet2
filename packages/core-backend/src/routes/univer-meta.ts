@@ -494,6 +494,7 @@ import { createUploadMiddleware, loadMulter } from '../types/multer'
 import type { RequestWithFile } from '../types/multer'
 import { MultitableFormulaEngine } from '../multitable/formula-engine'
 import { insertResolvedFormulaDependencies, type FormulaReference } from '../multitable/formula-references'
+import { relationReferences } from '../multitable/relation-field-references'
 import {
   expressionHasRelationAggregationButNotSole,
   parseRelationAggregationCall,
@@ -2039,12 +2040,17 @@ export function resolveEffectiveFieldType(field: { type: string; property?: unkn
   return rollupResultType(cfg?.aggregation ?? 'count') // 'number' | 'string' | 'boolean' — all valid field types
 }
 
+/**
+ * `stored` is the property before the edit. In strict mode an id it named and that is missing here is left to the
+ * check at the write (`assertFieldReferences`), which tells a deleted object from one of another organization.
+ */
 async function validateLookupRollupConfig(
   req: Request,
   query: QueryFn,
   sheetId: string,
   type: UniverMetaField['type'],
   property: unknown,
+  stored?: unknown,
 ): Promise<string | null> {
   if (type !== 'lookup' && type !== 'rollup') return null
 
@@ -2055,12 +2061,18 @@ async function validateLookupRollupConfig(
       ? 'Lookup 属性需要 relatedLinkFieldId 和 lookUpTargetFieldId'
       : 'Rollup 属性需要 linkedFieldId、targetFieldId 和 aggregation'
   }
+  const rollupFilters = type === 'rollup' ? (config as RollupFieldConfig).filters ?? [] : []
+  // Over another link the stored target and filter fields are new ones.
+  const before = relationReferences(isMultiOrgStrict() ? stored : undefined)
+  const kept = new Set(before.links.includes(config.linkFieldId) ? before.fields : [])
+  const allKept = [config.targetFieldId, ...rollupFilters.map((cond) => cond.fieldId)].every((id) => kept.has(id))
 
   const linkFieldRes = await query(
     'SELECT id, type, property FROM meta_fields WHERE sheet_id = $1 AND id = $2',
     [sheetId, config.linkFieldId],
   )
   if ((linkFieldRes as any).rows.length === 0) {
+    if (allKept) return null
     if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `Link 字段不存在：${config.linkFieldId}`
   }
@@ -2079,12 +2091,15 @@ async function validateLookupRollupConfig(
     return `外表不匹配：Link 字段指向 ${linkCfg.foreignSheetId}，配置为 ${config.foreignSheetId}`
   }
 
-  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) throw new CrossOrgReferenceError()
+  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) {
+    if (allKept) return null
+    throw new CrossOrgReferenceError()
+  }
   const targetRes = await query(
     'SELECT id FROM meta_fields WHERE sheet_id = $1 AND id = $2',
     [linkCfg.foreignSheetId, config.targetFieldId],
   )
-  if (targetRes.rows.length === 0) {
+  if (targetRes.rows.length === 0 && !kept.has(config.targetFieldId)) {
     if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `外表字段不存在：${config.targetFieldId}（sheetId=${linkCfg.foreignSheetId}）`
   }
@@ -2092,8 +2107,7 @@ async function validateLookupRollupConfig(
   // Slice 3 — rollup filter conditions must reference real foreign fields (a typo'd condition would
   // otherwise silently never-match at read time). Field-READABILITY is a per-actor read-time gate
   // (fail-closed in resolveLookupValues), not a save-time check, so it's deliberately not enforced here.
-  const rollupConfig = type === 'rollup' ? (config as RollupFieldConfig) : null
-  if (rollupConfig?.filters && rollupConfig.filters.length > 0) {
+  if (rollupFilters.length > 0) {
     const foreignFieldRes = await query(
       'SELECT id, type, property FROM meta_fields WHERE sheet_id = $1',
       [linkCfg.foreignSheetId],
@@ -2107,9 +2121,10 @@ async function validateLookupRollupConfig(
         resolveEffectiveFieldType({ type: mapFieldType(String(r.type ?? '')), property: r.property }),
       ]),
     )
-    for (const cond of rollupConfig.filters) {
+    for (const cond of rollupFilters) {
       const condFieldType = foreignFieldTypeById.get(cond.fieldId)
       if (!condFieldType) {
+        if (kept.has(cond.fieldId)) continue
         if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
         return `Rollup 过滤条件引用了不存在的外表字段：${cond.fieldId}（sheetId=${linkCfg.foreignSheetId}）`
       }
@@ -2164,9 +2179,9 @@ function getLinkTargetSheetIdForMaterializationLock(type: UniverMetaField['type'
  *
  * Cross-base is detected by strict `===` on the two `base_id` values, so it INCLUDES null-vs-non-null
  * (a null/legacy base and a set base count as cross-base; null-vs-null is same-base and allowed).
- * In strict mode the target must first exist in the session organization. The foreign-sheet
- * READ-permission masking is §2a.3's job. Returns a Chinese-
- * with-id error string (matching `validateLookupRollupConfig`'s style) or null. The foreign value is
+ * In strict mode the target must first exist in the session organization; one that `stored` (the property before the
+ * edit) named already is left to the check at the write. The foreign-sheet READ-permission masking is §2a.3's job.
+ * Returns a Chinese-with-id error string (matching `validateLookupRollupConfig`'s style) or null. The foreign value is
  * extracted via `parseLinkFieldConfig` so all aliases (foreignSheetId / foreignDatasheetId /
  * datasheetId) are covered.
  *
@@ -2181,6 +2196,7 @@ async function validateLinkFieldConfig(
   sourceSheetId: string,
   type: UniverMetaField['type'],
   property: unknown,
+  stored?: unknown,
 ): Promise<string | null> {
   if (type !== 'link') return null
 
@@ -2191,11 +2207,14 @@ async function validateLinkFieldConfig(
   if (isAssignmentResultsStorageId(linkCfg.foreignSheetId) || isAssignmentResultsStorageId(linkCfg.foreignBaseId)) {
     return '链接字段目标不可用'
   }
-  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) throw new CrossOrgReferenceError()
+  const available = !isMultiOrgStrict() || await requestIncludesSheet(req, query, linkCfg.foreignSheetId)
 
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
-  const foreignSheet = await loadSheetRowShared(query, linkCfg.foreignSheetId)
-  if (!foreignSheet) return null
+  const foreignSheet = available ? await loadSheetRowShared(query, linkCfg.foreignSheetId) : null
+  if (!foreignSheet) {
+    if (isMultiOrgStrict() && parseLinkFieldConfig(stored)?.foreignSheetId !== linkCfg.foreignSheetId) throw new CrossOrgReferenceError()
+    return null
+  }
 
   const sourceBaseId = sourceSheet?.baseId ?? null
   // ②b §2: disambiguated names. `actualForeignBaseId` = the foreign sheet's real base; `claimed` =
@@ -9638,7 +9657,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
-  await assertFieldReferences((sql, params = []) => query(sql, params), sheetId, type, property)
+  await assertFieldReferences((sql, params = []) => query(sql, params), sheetId, type, property, { stored: property })
   try {
     await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [fieldId, sheetId, name, type, JSON.stringify(property), order])
   } catch (e) {
@@ -9681,7 +9700,8 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
            FOR UPDATE OF m, t`,
         cellParams,
       ) as { rows: Array<{ id: string; data: Record<string, unknown> }> }
-      const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, rows.map(row => row.data))
+      const stored = rows.map(row => row.data)
+      const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, stored, [], undefined, stored)
       await assertPersonCells((sql, params = []) => query(sql, params), sheetId, rows, storedFields.filter(field => field.id === fieldId))
       cellParams.push(rows.map(row => row.id))
       checkedCells = ' AND t.id = ANY($4::uuid[])'
@@ -9798,7 +9818,7 @@ async function recreateViewFromConfig(query: TxnQuery, opts: {
 }): Promise<void> {
   const { sheetId, viewId, before, actorId } = opts
   await assertFormSharePrincipals((sql, params = []) => query(sql, params), sheetId, before.config)
-  await assertConfigReferences((sql, params = []) => query(sql, params), sheetId, before)
+  await assertConfigReferences((sql, params = []) => query(sql, params), sheetId, before, before)
   try {
     await query(
       'INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)',
@@ -12465,7 +12485,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           conditionalReadRules: parseConditionalRules(((beforeResult as any).rows?.[0] as { rules?: unknown } | undefined)?.rules).rules,
         }
         const after = { conditionalReadRules: rules }
-        await assertConfigReferences(query, sheetId, after)
+        await assertConfigReferences(query, sheetId, after, before)
         await query('UPDATE meta_sheets SET conditional_read_rules = $1::jsonb WHERE id = $2', [JSON.stringify(rules), sheetId])
         const diff = configUpdateDiff(before, after, ['conditionalReadRules'])
         if (diff) {
@@ -16976,7 +16996,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           makeError: (message) => new ValidationError(message),
         })
 
-        const configError = await validateLookupRollupConfig(req, query, sheetId, nextType, nextProperty)
+        const configError = await validateLookupRollupConfig(req, query, sheetId, nextType, nextProperty, row.property)
         if (configError) {
           throw new ValidationError(configError)
         }
@@ -17021,7 +17041,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (lockTargetSheetId) {
             await acquireLinkTargetMaterializationLock(query as unknown as QueryFn, lockTargetSheetId)
           }
-          const linkBaseError = await validateLinkFieldConfig(req, query, sheetId, nextType, nextProperty)
+          const linkBaseError = await validateLinkFieldConfig(req, query, sheetId, nextType, nextProperty, row.property)
           if (linkBaseError) {
             throw new ValidationError(linkBaseError)
           }
@@ -18125,7 +18145,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           config: nextConfig ?? {},
         }
         await assertFormSharePrincipals(query, sheetId, nextConfig, { config: beforeView.config })
-        await assertConfigReferences(query, sheetId, view)
+        await assertConfigReferences(query, sheetId, view, beforeView)
         await query(
           `UPDATE meta_views
            SET name = $2, type = $3, filter_info = $4::jsonb, sort_info = $5::jsonb, group_info = $6::jsonb, hidden_field_ids = $7::jsonb, config = $8::jsonb
@@ -18423,7 +18443,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // D-H1: form-share writes view.config. Fence-before-check, then UPDATE. Flag-off ⇒ no-op.
         await fenceWriterEntry(query, sheetId)
         await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
-        await assertConfigReferences(query, sheetId, view)
+        await assertConfigReferences(query, sheetId, view, beforeView)
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18525,7 +18545,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
         await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
-        await assertConfigReferences(query, sheetId, view)
+        await assertConfigReferences(query, sheetId, view, beforeView)
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18793,7 +18813,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
       const save = async (query: QueryFn) => {
-        await assertConfigReferences(query, view.sheetId, overlay)
+        // The interface starts a person's settings from those of the shared view.
+        const stored = isMultiOrgStrict()
+          ? { shared: await tryResolveView({ query }, viewId), own: await getPersonalViewConfig(query, viewId, access.userId) }
+          : undefined
+        await assertConfigReferences(query, view.sheetId, overlay, stored)
         return upsertPersonalViewConfig(query, viewId, access.userId, overlay)
       }
       const record = isMultiOrgStrict()
@@ -25293,7 +25317,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
-      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof AutomationRuleValidationError) {
         // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
         return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
@@ -25375,7 +25399,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { rule: serializeAutomationRule(updated) } })
     } catch (err) {
-      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof AutomationRuleValidationError) {
         const forbidden = err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code)
         const status = err.code === 'AUTOMATION_RULE_CHANGED' ? 409 : forbidden ? 403 : 400

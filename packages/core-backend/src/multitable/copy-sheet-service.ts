@@ -874,7 +874,7 @@ async function copyInsideTransaction(
   const builtPlans = plan.fieldPlans.filter((p) => p.build)
   const pending = builtPlans.map(p => ({ id: p.newFieldId, type: p.type, property: p.property }))
   for (const p of builtPlans) {
-    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, { pending })
+    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, { pending, stored: p.property })
     await query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
       [p.newFieldId, plan.newSheetId, p.name, p.type, JSON.stringify(p.property), p.order],
@@ -907,7 +907,7 @@ async function copyInsideTransaction(
   // 视图（序数 created_at 保序；publicForm 已剥离；逐条 view create 修订）。
   for (let i = 0; i < plan.viewPlans.length; i += 1) {
     const v = plan.viewPlans[i]!
-    await assertConfigReferences(query, plan.newSheetId, v)
+    await assertConfigReferences(query, plan.newSheetId, v, v)
     await query(
       `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::timestamptz + ($11::int * interval '1 microsecond'))`,

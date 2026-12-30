@@ -314,6 +314,7 @@ describe('automation organization scope', () => {
       const named = Array.isArray(params[0]) && params[0].includes(target)
       if (named && sql === SHEETS_OF_ORG_SQL && params[1] === 'org-b') return { rows: [{ id: target }] }
       if (named && sql.endsWith(ORG_OF_SHEET) && params[1] === 'sheet-b') return { rows: [{ id: target }] }
+      if (named && sql.startsWith('SELECT 1 FROM meta_sheets')) return { rows: [{}] }
       if (named && sql.includes("->> 'system_kind'")) return { rows: [{ id: target }] }
       return query(sql, params)
     })
@@ -328,7 +329,8 @@ describe('automation organization scope', () => {
       triggerType: 'record.created', createdBy: 'admin', executionMode: 'workflow_job_v1', enabled: false, ...shape(targetId),
     })
     strict.on = false
-    const saved = await create('sheet-a', 'missing')
+    // The stored rule names the sheet of the other organization, 'missing' is what the edit adds.
+    const saved = JSON.parse(JSON.stringify(await create('sheet-a', 'missing')).replaceAll('missing', target))
     strict.on = true
     db.insertInto.mockClear()
     vi.spyOn(service, 'getRule').mockResolvedValue(saved)

@@ -428,8 +428,8 @@ export async function executeFieldRetypeConvert(
   // 前镜像先于任何改写，无条件（不看 capture 开关）；超上限抛 422，失败即整体回滚。
   await captureRetypeConvertPreImageRows(query, preImages, { sheetId, fieldId, configRevisionId: convertRevisionId }, env)
 
-  await assertFieldReferences(query, sheetId, String(rawType), fieldRow.property)
-  await assertFieldReferences(query, sheetId, targetType, plan.targetProperty)
+  await assertFieldReferences(query, sheetId, String(rawType), fieldRow.property, { stored: fieldRow.property })
+  await assertFieldReferences(query, sheetId, targetType, plan.targetProperty, { stored: fieldRow.property })
   const fieldUpdate = await query(
     'UPDATE meta_fields SET type = $2, property = $3::jsonb, updated_at = now() WHERE id = $1 AND sheet_id = $4 RETURNING id',
     [fieldId, targetType, JSON.stringify(plan.targetProperty), sheetId],
@@ -737,7 +737,7 @@ export async function undoFieldRetypeConvert(
   const undoRevisionId = randomUUID()
   const operation = await mintOperation(query, sheetId)
 
-  await assertFieldReferences(query, sheetId, String(job.source_type ?? ''), job.source_property)
+  await assertFieldReferences(query, sheetId, String(job.source_type ?? ''), job.source_property, { stored: job.source_property })
   const fieldUpdate = await query(
     'UPDATE meta_fields SET type = $2, property = $3::jsonb, updated_at = now() WHERE id = $1 AND sheet_id = $4 RETURNING id',
     [fieldId, String(job.source_type ?? ''), JSON.stringify(job.source_property ?? null), sheetId],

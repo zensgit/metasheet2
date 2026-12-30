@@ -897,10 +897,10 @@ export async function ensureView(
   const config = JSON.stringify(normalizeJson(descriptor.config))
   const strict = isMultiOrgStrict()
   if (strict) await assertFormSharePrincipals(input.query, input.sheetId, JSON.parse(config), { viewId })
-  await assertConfigReferences(input.query, input.sheetId, descriptor)
+  await assertConfigReferences(input.query, input.sheetId, descriptor, strict ? await loadActiveView(input.query, viewId) : undefined)
   // The conflict target must still belong to the sheet whose sharing list was checked.
-  const guard = strict ? ' WHERE meta_views.sheet_id = EXCLUDED.sheet_id RETURNING id' : ''
-  const written = await input.query(
+  const guard = strict ? ' WHERE meta_views.sheet_id = EXCLUDED.sheet_id' : ''
+  await input.query(
     `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
      ON CONFLICT (id) DO UPDATE SET
@@ -923,7 +923,6 @@ export async function ensureView(
       config,
     ],
   )
-  if (strict && written.rows.length === 0) throw new CrossOrgReferenceError()
 
   const view = await loadActiveView(input.query, viewId)
   if (!view || (isMultiOrgStrict() && view.sheetId !== input.sheetId)) {

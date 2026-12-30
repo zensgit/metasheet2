@@ -8,6 +8,7 @@ const modes = [
   { mode: 'strict, same organization', strict: true, target: 'mover', refused: false },
   { mode: 'compatibility, another organization', strict: false, target: 'b', refused: false },
 ] as const
+const gone = { mode: 'strict, gone', strict: true, target: null, refused: false } as const
 const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
 const httpRefusal = { status: 422, data: { ok: false, error: { code: refusal.code } } }
 
@@ -27,7 +28,10 @@ async function transaction<T>(fixture: MultiOrgFixture, write: (query: Multitabl
 }
 
 export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict: boolean) => void) {
-  const provisioningCases = ['create', 'repair', 'patch'].flatMap(action => modes.map(mode => ({ ...mode, action })))
+  const provisioningCases = [
+    ...['create', 'repair', 'patch'].flatMap(action => modes.map(mode => ({ ...mode, action }))),
+    { ...gone, action: 'patch' },
+  ]
   it.each(provisioningCases)('plugin field $action ($mode)', async ({ action, strict, target, refused }) => {
     const { ensureObject, ensureMissingObjectFields, getObjectFieldId, getObjectSheetId, patchObjectFieldProperty } =
       await import('../../src/multitable/provisioning')
@@ -37,7 +41,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     const objectId = 'tasks'
     const sheetId = getObjectSheetId(projectId, objectId)
     const fieldId = getObjectFieldId(projectId, objectId, 'link')
-    const property = { foreignDatasheetId: objects[target].ids.sheet }
+    const property = { foreignDatasheetId: target ? objects[target].ids.sheet : randomUUID() }
     const link = { id: 'link', name: 'Link', type: 'link' as const, property }
     const install = () => transaction(fixture, query => ensureObject({
       query, projectId, baseId: objects.a.ids.base, descriptor: { id: objectId, name: 'Tasks', fields: [link] },
@@ -228,26 +232,27 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     const copy = () => call('aAdmin', 'POST', `/api/multitable/sheets/${source}/copy`, {
       body: { withData: false, permissionMode: 'inherit' },
     })
-    const reply = await copy()
+    let foreignSheetId = objects[target].ids.sheet
+    let reply = await copy()
     if (refused) {
       expect(reply, reply.text).toMatchObject(httpRefusal)
-      await db.query('UPDATE meta_views SET config = $2 WHERE id = $1', [view, { foreignSheetId: randomUUID() }])
-      const missing = await copy()
-      expect([missing.status, missing.text]).toEqual([reply.status, reply.text])
       expect((await db.query('SELECT id FROM meta_sheets WHERE copied_from_sheet_id = $1', [source])).rows).toHaveLength(0)
-    } else {
-      expect(reply.status, reply.text).toBe(201)
-      const { rows } = await db.query('SELECT config FROM meta_views WHERE sheet_id = $1', [reply.data.data.sheet.id])
-      expect(rows).toEqual([{ config: { foreignSheetId: objects[target].ids.sheet } }])
+      // The copy keeps a sheet that is gone as the view named it.
+      foreignSheetId = randomUUID()
+      await db.query('UPDATE meta_views SET config = $2 WHERE id = $1', [view, { foreignSheetId }])
+      reply = await copy()
     }
+    expect(reply.status, reply.text).toBe(201)
+    const { rows } = await db.query('SELECT config FROM meta_views WHERE sheet_id = $1', [reply.data.data.sheet.id])
+    expect(rows).toEqual([{ config: { foreignSheetId } }])
   })
 
-  const conversionCases = ['convert', 'undo'].flatMap(action => modes.map(mode => ({ ...mode, action })))
+  const conversionCases = ['convert', 'undo'].flatMap(action => [...modes, gone].map(mode => ({ ...mode, action })))
   it.each(conversionCases)('checks retained field properties on $action ($mode)', async ({ action, strict, target, refused }) => {
     const { db, objects, call } = get()
     const sheet = `sheet_${randomUUID()}`
     const field = `fld_${randomUUID()}`
-    const property = { foreignBaseId: objects[target].ids.base }
+    const property = { foreignBaseId: target ? objects[target].ids.base : randomUUID() }
     await db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [sheet, objects.a.ids.base])
     await db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, 'Text', 'string', $3, 1)`,
       [field, sheet, property])

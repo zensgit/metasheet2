@@ -13,13 +13,17 @@ export interface CheckedCells {
   readonly live?: ReadonlySet<string>
 }
 
-/** Replays and direct cell writes can carry record ids that no longer match the field definition. */
+/**
+ * Replays and direct cell writes can carry record ids that no longer match the field definition. `stored` holds the cells
+ * a replay leaves alone or brings back: a record they name may be gone. No edge is drawn to it.
+ */
 export async function assertLinkValueReferences(
   query: ObjectOrgQuery,
   sheetId: string,
   values: readonly Record<string, unknown>[],
   edgeFields: Iterable<string> = [],
   selfRecordId?: string,
+  stored: readonly Record<string, unknown>[] = [],
 ): Promise<CheckedCells> {
   if (!isMultiOrgStrict() || values.length === 0) return { fields: [] }
   const keys = new Set<string>()
@@ -60,12 +64,12 @@ export async function assertLinkValueReferences(
       'SELECT id, sheet_id FROM meta_records WHERE id = ANY($1::text[])',
       [[...recordIds]],
     )
-    // Only undelete retains historical ids without rebuilding edges to missing records.
-    if (selfRecordId === undefined && records.rows.length !== recordIds.size) throw new CrossOrgReferenceError()
     for (const row of records.rows as Array<{ id: string; sheet_id: string }>) {
       live.add(row.id)
       targets.add(row.sheet_id)
     }
+    const kept = new Set(stored.flatMap(data => [...links.keys()].flatMap(id => normalizeLinkIds(data[id]))))
+    if ([...recordIds].some(id => !live.has(id) && !kept.has(id))) throw new CrossOrgReferenceError()
   }
   await assertSheetReferences(query, { sheetId }, [...targets])
   return { fields, live }
@@ -109,6 +113,7 @@ export async function preflightPartialCellWrites(
     }
     return { checked, data, previous: restore || replayPersonCell ? undefined : previous }
   })
-  const { fields } = await assertLinkValueReferences(query, sheetId, writes.map(write => write.checked))
+  const { fields } = await assertLinkValueReferences(query, sheetId, writes.map(write => write.checked), [], undefined,
+    restore ? [...snapshots.values()] : [])
   await assertPersonCells(query, sheetId, writes, fields)
 }
