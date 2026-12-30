@@ -13,11 +13,26 @@ import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { usePinnedServer } from '../utils/pinned-server'
 import { isRestrictedPostHandler, loadBatchRowIds, parseBatchRowsParam } from '../../src/multitable/batch-rows'
 
+const deliveryId = '145f46c0-b547-45a2-9b42-386643d60d34'
+const automationId = 'a.' + deliveryId
+
 describe('parseBatchRowsParam', () => {
   it('ignores the parameter only when it was not sent', () => {
     expect(parseBatchRowsParam(undefined)).toEqual({ kind: 'absent' })
     expect(parseBatchRowsParam('instance_1-A')).toEqual({ kind: 'present', instanceId: 'instance_1-A' })
     for (const raw of ['', ' ', null, [], ['one', 'two'], { id: 'one' }, 'a b', "x' OR 1=1", 'plm:1', 'x'.repeat(129)]) {
+      expect(parseBatchRowsParam(raw), JSON.stringify(raw)).toEqual({ kind: 'invalid' })
+    }
+  })
+  it('keeps approval ids distinct from canonical automation delivery ids', () => {
+    expect(parseBatchRowsParam(deliveryId)).toEqual({ kind: 'present', instanceId: deliveryId })
+    expect(parseBatchRowsParam('a-' + deliveryId)).toEqual({ kind: 'present', instanceId: 'a-' + deliveryId })
+    expect(parseBatchRowsParam(automationId)).toEqual({ kind: 'automation', deliveryId })
+    for (const raw of [
+      '../instance', 'a../instance', 'a.%2F', 'a.', 'a.instance', 'b.' + deliveryId,
+      automationId.toUpperCase(), automationId.replace('-45a2-', '-05a2-'), automationId.replace('-9b42-', '-7b42-'),
+      automationId + '/', automationId + '\n', automationId + '&id=other', [automationId], [automationId, 'instance'],
+    ]) {
       expect(parseBatchRowsParam(raw), JSON.stringify(raw)).toEqual({ kind: 'invalid' })
     }
   })
@@ -116,6 +131,8 @@ describe('batch context and source table reads', () => {
   let recycled: string[]
   let posts: Array<{ nodeKey: string; userId: string }>
   let ruleReads: 'ok' | 'fail-once'
+  let viewDenied: boolean
+  let removed: string[]
   const pinned = usePinnedServer()
 
   beforeEach(() => {
@@ -126,10 +143,18 @@ describe('batch context and source table reads', () => {
     recycled = []
     posts = []
     ruleReads = 'ok'
+    viewDenied = false
+    removed = []
     // Record reads are evaluated from the statement itself: a route that forgets the narrowing gets every row back.
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       const text = sql.replace(/\s+/g, ' ')
       const answer = (): Record<string, unknown>[] => {
+        if (/FROM meta_automation_batch_deliveries/.test(text)) {
+          if (params[0] !== deliveryId || params[1] !== 'reader' || params[2] !== 'sheet' || params[3] !== 'grid') return []
+          return batch.map(id => ({ live_record_id: removed.includes(id) ? null : id }))
+        }
+        if (/FROM meta_view_permissions/.test(text)) return viewDenied ? [{ view_id: 'grid', permissions: [] }] : []
+        if (/FROM meta_views/.test(text)) return [{ id: 'grid', sheet_id: 'sheet', name: 'Grid', type: 'grid' }]
         if (text.startsWith('SELECT g.*,p.sheet_id,p.actor_id')) return [{
           id: 'group', sheet_id: 'sheet', actor_id: 'sender', records: batch.map(id => ({ id, version: 1 })), result_fields: [],
         }]
@@ -180,6 +205,46 @@ describe('batch context and source table reads', () => {
   const view = (params: Record<string, string> = {}) => request(pinned.url()).get('/api/multitable/view').query({ sheetId: 'sheet', limit: '50', offset: '0', ...params })
   const footer = (params: Record<string, string> = {}) => request(pinned.url()).get('/api/multitable/sheets/sheet/view-aggregate').query(params)
   const rowsOf = (read: { body: { data: { rows: Array<{ id: string }> } } }) => read.body.data.rows.map(row => row.id)
+
+  it('narrows a delivery before pagination and counting, even when no readable rows remain', async () => {
+    const query = { batchRows: automationId, viewId: 'grid' }
+    const first = await view({ ...query, limit: '1' })
+    expect([first.status, rowsOf(first), first.body.data.page.total, first.body.data.meta.batchRows])
+      .toEqual([200, ['r2'], 3, { total: 3 }])
+    // A stale session claiming admin must not override current database row grants.
+    reader = { user: { id: 'reader', roles: ['admin'] } }
+    removed = ['r2'] // row restored under its old id, but its old delivery membership is dead
+    denied = ['r4']
+    const subset = await view(query)
+    expect([rowsOf(subset), subset.body.data.meta.batchRows]).toEqual([['r5'], { total: 1, partial: true }])
+    expect((await footer(query)).body.data).toMatchObject({ total: 1, meta: { batchRows: { partial: true } } })
+    denied.push('r5')
+    const empty = await view(query)
+    expect([rowsOf(empty), empty.body.data.meta.batchRows]).toEqual([[], { total: 0, partial: true }])
+    expect((await footer(query)).body.data.total).toBe(0)
+    removed = batch
+    expect(rowsOf(await view(query))).toEqual([])
+  })
+
+  it('requires the recipient session and the exact accessible view on both reads', async () => {
+    const refused = async (viewId?: string) => {
+      const query = { batchRows: automationId, ...(viewId ? { viewId } : {}) }
+      for (const read of [await view(query), await footer(query)]) {
+        expect([read.status, read.body]).toEqual([404, {
+          ok: false, error: { code: 'BATCH_ROWS_UNAVAILABLE', message: '这批记录不存在，或当前不能查看' },
+        }])
+      }
+    }
+    await refused()
+    await refused('other')
+    viewDenied = true
+    await refused('grid')
+    viewDenied = false
+    reader = { user: { id: 'another', roles: ['admin'] } }
+    await refused('grid')
+    reader = { embedToken: { id: 'embed' } }
+    await refused('grid')
+  })
 
   it('leaves deleted rows out of the approval but refuses a hidden row', async () => {
     const context = () => request(pinned.url()).get('/api/multitable/batch-push-context/instance')
