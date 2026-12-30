@@ -150,6 +150,17 @@ suite('departure from one of several organizations', () => {
        LEFT JOIN directory_account_links link ON link.directory_account_id = account.id
       WHERE account.external_user_id = $1`, [userId])
 
+  /** An approval that waits for the person; the ones who hold its seats now. */
+  async function seat(userId: string, orgId: string | null): Promise<string> {
+    const id = `approval-${uid()}`
+    await q(`INSERT INTO approval_instances (id, status, version, org_id) VALUES ($1, 'pending', 0, $2)`, [id, orgId])
+    await q(`INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, source_step, metadata, is_active)
+      VALUES ($1, 'user', $2, 0, '{}'::jsonb, true)`, [id, userId])
+    return id
+  }
+  const holdersOf = (approvals: string[]) => Promise.all(approvals.map(async (id) =>
+    (await q(`SELECT assignee_id FROM approval_assignments WHERE instance_id = $1 AND is_active`, [id])).map((row) => row.assignee_id)))
+
   /** Waits until `count` sessions of this database wait for a lock. */
   async function blocked(count: number): Promise<void> {
     for (let i = 0; i < 400; i += 1) {
@@ -391,17 +402,9 @@ suite('departure from one of several organizations', () => {
       const ext = await employ(connection, userId)
       await employ(connection, managerId, true)
       await run(connection)
-      const seat = async (orgId: string | null): Promise<string> => {
-        const id = `approval-${uid()}`
-        await q(`INSERT INTO approval_instances (id, status, version, org_id) VALUES ($1, 'pending', 0, $2)`, [id, orgId])
-        await q(`INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, source_step, metadata, is_active)
-          VALUES ($1, 'user', $2, 0, '{}'::jsonb, true)`, [id, userId])
-        return id
-      }
-      const seats = [await seat(left), await seat(other), await seat(null)]
+      const seats = [await seat(userId, left), await seat(userId, other), await seat(userId, null)]
       await leave(connection, ext)
-      const holders = await Promise.all(seats.map(async (id) =>
-        (await q(`SELECT assignee_id FROM approval_assignments WHERE instance_id = $1 AND is_active`, [id])).map((row) => row.assignee_id)))
+      const holders = await holdersOf(seats)
       if (strict) {
         // Only what belongs to the organization they left, whatever kept the account.
         expect([await accountOn(userId), holders]).toEqual([true, [[managerId], [userId], [userId]]])
@@ -465,6 +468,20 @@ suite('departure from one of several organizations', () => {
         org_id: left, policy: 'mark_inactive', status: 'applied', globally_clear: false, resolve_note: KEPT_NOTE,
       })
       expect(JSON.stringify(event)).not.toContain(other)
+    })
+
+    it.each(['mark_inactive', 'disable_grant_only'])('hands over only the seats of the organization somebody left also when no other membership is left: %s', async (policy) => {
+      const [left, former] = [await newOrg(), await newOrg()]
+      const [userId, managerId] = [await newUser(), await newUser()]
+      await join(userId, former, false)
+      const connection = await connect(left, undefined, policy)
+      const ext = await employ(connection, userId)
+      await employ(connection, managerId, true)
+      await run(connection)
+      const seats = [await seat(userId, left), await seat(userId, former), await seat(userId, null)]
+      await leave(connection, ext)
+      expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([policy !== 'mark_inactive', []])
+      expect(await holdersOf(seats)).toEqual([[managerId], [userId], [userId]])
     })
 
     it('leaving the last organization takes the account, and the first event still says why it was kept then', async () => {

@@ -57,9 +57,12 @@ describe('dispatchApprovalDepartureTransfersForRun', () => {
     })
   })
 
-  it('strict mode: an ended membership is a signal too, for approvals of the organization somebody left who keeps the account', async () => {
+  it('strict mode: an ended membership is a signal too, and only approvals of the organization somebody left are handed over', async () => {
     const query = vi.fn(async () => ({
-      rows: [{ directory_account_id: 'account-a', local_user_id: 'local-departed', left_org_id: 'org-left' }],
+      rows: [
+        { directory_account_id: 'account-a', local_user_id: 'local-departed', left_org_id: 'org-left', account_off: false },
+        { directory_account_id: 'account-a', local_user_id: 'local-switched-off', left_org_id: 'org-left', account_off: true },
+      ],
     }))
     const applyApprovalDepartureTransfer = vi.fn(async () => ({
       transferred: [],
@@ -78,13 +81,11 @@ describe('dispatchApprovalDepartureTransfersForRun', () => {
 
     mode.strict = true
     const result = await dispatch().finally(() => { mode.strict = false })
-    expect(query.mock.calls[0][0]).toContain("OR (effect.effect_type = 'membership_changed' AND event.globally_clear = FALSE)")
-    expect(applyApprovalDepartureTransfer).toHaveBeenCalledWith('local-departed', {
-      resolvedManagerId: 'local-manager',
-      orgId: 'org-left',
-    })
-    // The run switched off no account.
-    expect(result).toMatchObject({ signalCount: 0, dispatchedCount: 1 })
+    expect(query.mock.calls[0][0]).toContain("effect.effect_type IN ('user_changed', 'membership_changed')")
+    const handedOver = { resolvedManagerId: 'local-manager', orgId: 'org-left' }
+    expect(applyApprovalDepartureTransfer.mock.calls).toEqual([['local-departed', handedOver], ['local-switched-off', handedOver]])
+    // The caller compares the signals with the accounts the run switched off: here one of the two.
+    expect(result).toMatchObject({ signalCount: 1, dispatchedCount: 2 })
 
     // Without strict mode only a switched-off account is a signal.
     await dispatch()

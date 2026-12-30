@@ -12,8 +12,9 @@ type QueryFn = <Row>(text: string, params?: unknown[]) => Promise<{ rows: Row[] 
 type ApprovalDepartureSignalRow = {
   directory_account_id: string
   local_user_id: string
-  /** Strict mode: the organization somebody left who keeps the account; empty when the account was switched off. */
-  left_org_id?: string | null
+  /** Strict mode: the organization somebody left, and whether the run switched the account off as well. */
+  left_org_id?: string
+  account_off?: boolean
 }
 
 export interface ApprovalDepartureDispatchResult {
@@ -38,8 +39,8 @@ const logger = new Logger('ApprovalDepartureTransferDispatch')
  * deprovision. Per-user failures are isolated: one bad approval must not suppress another user's
  * departure handling or retroactively falsify the already-completed directory run.
  *
- * Strict mode: somebody who keeps the account when they leave has no `user_changed` effect. The ended
- * membership is the signal then, and only approvals of the organization they left are handed over.
+ * Strict mode: an ended membership is a signal too, because somebody may keep the account when they leave. Only
+ * approvals of the organization they left are handed over, also when the account was switched off.
  */
 export async function dispatchApprovalDepartureTransfersForRun(
   input: {
@@ -54,14 +55,14 @@ export async function dispatchApprovalDepartureTransfersForRun(
   const resolveManager = deps.resolveManager ?? resolveApprovalDepartureManagerFromContext
   const strict = isMultiOrgStrict()
   const departed = strict
-    ? `AND (effect.effect_type = 'user_changed'
-          OR (effect.effect_type = 'membership_changed' AND event.globally_clear = FALSE))`
+    ? "AND effect.effect_type IN ('user_changed', 'membership_changed')"
     : "AND effect.effect_type = 'user_changed'"
 
   const signalRows = await queryFn<ApprovalDepartureSignalRow>(
     `SELECT DISTINCT event.directory_account_id::text AS directory_account_id,
             event.local_user_id AS local_user_id${strict ? `,
-            CASE WHEN effect.effect_type = 'membership_changed' THEN event.org_id END AS left_org_id` : ''}
+            event.org_id AS left_org_id,
+            bool_or(effect.effect_type = 'user_changed') OVER (PARTITION BY event.id) AS account_off` : ''}
        FROM directory_deprovision_events event
        JOIN directory_deprovision_effects effect
          ON effect.event_id = event.id
@@ -77,7 +78,7 @@ export async function dispatchApprovalDepartureTransfersForRun(
   )
 
   const result: ApprovalDepartureDispatchResult = {
-    signalCount: signalRows.rows.filter((signal) => !signal.left_org_id).length,
+    signalCount: signalRows.rows.filter((signal) => signal.account_off !== false).length,
     dispatchedCount: 0,
     failedCount: 0,
     unresolvedContextCount: 0,
