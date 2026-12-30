@@ -241,7 +241,7 @@ describe('G-4 / G-16 absence leg: no new participant predicate minted', () => {
 
   test('the ONE production wiring line binds isInstanceParticipant to canReadApprovalInstance, single-expression, no block body', () => {
     const src = read('packages/core-backend/src/services/approval-attachment-runtime.ts')
-    expect(src).toMatch(/isInstanceParticipant:\s*\(viewerId,\s*instanceId\)\s*=>\s*canReadApprovalInstance\(db,\s*viewerId,\s*instanceId\)/)
+    expect(src).toMatch(/isInstanceParticipant:\s*\(viewerId,\s*instanceId,\s*orgId\)\s*=>\s*canReadApprovalInstance\(db,\s*viewerId,\s*instanceId,\s*\{ authenticatedTenantId: orgId \}\)/)
   })
 
   test('exactly ONE readReadability-predicate export exists in approval-instance-readability.ts: canReadApprovalInstance', () => {

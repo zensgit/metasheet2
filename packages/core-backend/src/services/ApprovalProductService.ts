@@ -1,5 +1,5 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
-import { approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { approvalInstanceOrgCondition, approvalTemplateOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql } from '../org/org-membership'
@@ -5145,8 +5145,11 @@ export async function actorHasActiveSeatAtInstance(
   instanceId: string,
   actorId: string,
   actorRoles: readonly string[],
+  access: OrgBoundAccess = {},
 ): Promise<boolean> {
-  const instanceResult = await db.query('SELECT current_node_key, metadata FROM approval_instances WHERE id = $1', [instanceId])
+  const params: unknown[] = [instanceId]
+  const organization = approvalInstanceOrgCondition(fenceOrgOf(access), 'approval_instances', params)
+  const instanceResult = await db.query(`SELECT current_node_key, metadata FROM approval_instances WHERE id = $1${organization}`, params)
   const row = instanceResult.rows[0] as { current_node_key?: string | null; metadata?: Record<string, unknown> | null } | undefined
   const activeNodeKeys = collectActiveNodeKeys(row?.current_node_key ?? null, row?.metadata ?? null)
   if (activeNodeKeys.length === 0) return false
@@ -12527,7 +12530,7 @@ export class ApprovalProductService {
       // can see this instance may learn its new version. The cancel-round gate already ran.
       if (request.action === 'handle' && request.handlerVersion !== undefined
         && request.handlerVersion !== instance.version
-        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id))
+        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id, actor))
         && !(actorCanAct && isIndependentHandler(runtimeGraph.nodes.find(node => node.key === currentNodeKey))
           && await this.onlyIndependentPeersSubmitted(client, instance, actor.userId, request.handlerVersion))) {
         throw new ServiceError('Approval instance version mismatch', 409, 'APPROVAL_VERSION_CONFLICT', {

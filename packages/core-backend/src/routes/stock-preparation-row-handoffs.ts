@@ -948,7 +948,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         if (!access.userId) denied()
         if (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read')) denied()
         if (!z.string().uuid().safeParse(req.params.instanceId).success) missing()
-        if (!(await canReadApprovalInstance({ query }, access.userId, req.params.instanceId))) missing()
+        if (!(await canReadApprovalInstance({ query }, access.userId, req.params.instanceId, access))) missing()
         const linked = (await query(`SELECT h.* FROM stock_prep_row_handoff_flows f
           JOIN stock_prep_row_handoffs h ON h.id=f.batch_id
           WHERE f.instance_id=$1 AND h.project_sealed_at IS NULL`, [req.params.instanceId])).rows[0] as HandoffBatch | undefined

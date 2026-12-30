@@ -290,6 +290,7 @@ const grantDbFiles = [
   'tests/integration/org-people-cells.db.test.ts',
   'tests/integration/org-grant-writers.db.test.ts',
   'tests/integration/org-role-owners.db.test.ts',
+  'tests/integration/approval-read-org.db.test.ts',
 ]
 
 // Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined

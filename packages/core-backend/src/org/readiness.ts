@@ -9,6 +9,7 @@
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
  * and counts, plus the names of active plugins), and the route tests assert its exact keys.
  */
+import { isMultiOrgStrict } from './multi-org-mode'
 import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
@@ -297,6 +298,8 @@ export type ReadinessReport = DirectorySourcesReadiness & {
   isolation: IsolationReadiness | null
   home: HomeOrganizationReadiness | null
   strictMode: StrictModeReadiness
+  /** Approvals no business page shows. GET /api/admin/approvals/unattributed lists them. */
+  approvalsWithoutOrganization?: number
   /** Null here: the scan reads every referencing row, so it runs on its own connection and only when asked for
    *  (hard-rule-scan-run.ts), and on production it is an owner step (O-1). The route fills it in. */
   hardRules: HardRuleReport | null
@@ -309,7 +312,12 @@ export async function readReadiness(
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
   const strictMode = await readStrictModeReadiness(query, organization !== null, activePlugins, closedSurfaces)
-  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
+  const report: ReadinessReport = { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
+  if (isMultiOrgStrict() && organization && home) {
+    const approvals = await query('SELECT count(*) AS total FROM approval_instances WHERE org_id IS NULL')
+    report.approvalsWithoutOrganization = n(approvals.rows[0]?.total)
+  }
+  return report
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */

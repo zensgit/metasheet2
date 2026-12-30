@@ -1296,7 +1296,7 @@ const COVERED: Record<string, CoveredFile> = {
         'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
         'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)', 'UPDATE multitable_batch_push_groups'),
       'GET /batch-push-context/:instanceId': batchContextRoute(
-        'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
+        'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId, access))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',
         'const ids = group.records.map(record => record.id)',
         'const readableIds = ids.filter(id => !invisible.has(id))',

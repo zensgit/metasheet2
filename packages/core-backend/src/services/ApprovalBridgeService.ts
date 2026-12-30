@@ -5,7 +5,7 @@
  * keeping PLM as the source of truth.
  */
 
-import type { OrgBoundAccess } from '../org/object-org'
+import { approvalInstanceOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { attachBatchPostSummaries } from '../multitable/batch-posts'
 import { Logger } from '../core/logger'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
@@ -510,7 +510,7 @@ export class ApprovalBridgeService {
    * appended, never a second hand-built copy that can drift from the list it counts. Text and
    * placeholder push order are unchanged by the extraction.
    */
-  private async buildListWhere(options?: ApprovalQueryOptions): Promise<ApprovalListWhere> {
+  private async buildListWhere(options?: ApprovalQueryOptions & OrgBoundAccess): Promise<ApprovalListWhere> {
     if (!pool) throw new Error('Database not available')
 
     const conditions: string[] = []
@@ -811,12 +811,16 @@ export class ApprovalBridgeService {
     params.push(scopeRolesParamValue)
     const scopePermissionsParam = paramIndex++
     params.push(scopePermissions)
+    // Strict organization mode: every arm of the scope, the administrator's and the external one too, holds only
+    // for the organization of the session.
+    const organization = fenceOrgOf(options ?? {})
     conditions.push(buildApprovalListScopeCondition({
       actorParam: scopeActorParam,
       rolesParam: scopeRolesParam,
       permissionsParam: scopePermissionsParam,
       actorResolved: scopeActorId !== null,
-    }))
+    }) + approvalInstanceOrgCondition(organization, 'approval_instances', params))
+    paramIndex = params.length + 1
 
     // ORG PIN — the SAME `APPROVAL_S1_ORG_PIN_ENABLED` gate `canReadApprovalInstance` reads, and
     // the same `viewerActiveOrgIds` definition of "the viewer's orgs". Enforcing the org column
@@ -839,7 +843,8 @@ export class ApprovalBridgeService {
     // would ever fix it. The alternative shape — exempting every row whose `org_id` is NULL —
     // is REJECTED: that would also exempt platform rows awaiting Migration B's backfill, and
     // OD-S1-9(e) rules a NULL `org_id` false for everyone, admin included.
-    if (isOrgPinEnabled()) {
+    // Strict organization mode has no such exemption: the condition above holds whatever the pin says.
+    if (organization === undefined && isOrgPinEnabled()) {
       const scopeOrgIds = scopeActorId ? await viewerActiveOrgIds(pool, scopeActorId) : []
       const scopeOrgParam = paramIndex++
       params.push(scopeOrgIds.length > 0 ? scopeOrgIds : [APPROVAL_LIST_SCOPE_NO_MATCH])
@@ -869,9 +874,10 @@ export class ApprovalBridgeService {
    * tab may also carry (search, status, template, date window) are deliberately not applied: a
    * badge counts the tab, not the current search — the same convention as the 待我处理 badge.
    */
-  async countCcUnreadForViewer(options: ApprovalTabBadgeCountOptions): Promise<number> {
+  async countCcUnreadForViewer(options: ApprovalTabBadgeCountOptions, org: OrgBoundAccess = {}): Promise<number> {
     if (!pool) throw new Error('Database not available')
     const listWhere = await this.buildListWhere({
+      ...org,
       sourceSystem: options.sourceSystem,
       includeExternalTabSources: options.includeExternalTabSources,
       tab: 'cc',
@@ -903,9 +909,10 @@ export class ApprovalBridgeService {
    * Same contract as `countCcUnreadForViewer`: never above the tab's total for the same
    * `sourceSystem`, equal to the rows that tab marks `outcomeUnseen`, client filters not applied.
    */
-  async countMineOutcomesUnseenForViewer(options: ApprovalTabBadgeCountOptions): Promise<number> {
+  async countMineOutcomesUnseenForViewer(options: ApprovalTabBadgeCountOptions, org: OrgBoundAccess = {}): Promise<number> {
     if (!pool) throw new Error('Database not available')
     const listWhere = await this.buildListWhere({
+      ...org,
       sourceSystem: options.sourceSystem,
       includeExternalTabSources: options.includeExternalTabSources,
       tab: 'mine',

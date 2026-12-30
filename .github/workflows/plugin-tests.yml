@@ -3016,6 +3016,7 @@ jobs:
             tests/integration/org-people-cells.db.test.ts \
             tests/integration/org-grant-writers.db.test.ts \
             tests/integration/org-role-owners.db.test.ts \
+            tests/integration/approval-read-org.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

@@ -81,6 +81,8 @@ import {
 } from '../core/attendance-cancellation-execution-port'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import type { OrgBoundAccess } from '../org/object-org'
 import { listUserPermissions } from '../rbac/service'
 import { resolveApprovalPushRecipientRoles } from '../services/approval-actor-roles'
 import { grantCancelRoundEntryPortDispatchV1 } from './approval-cancel-round-central-decision-gate'
@@ -1056,13 +1058,21 @@ export async function listSeatedPendingCancelRoundsV1(
   return seated
 }
 
+/** The attendance side found the document through a request of its organization: that is the one it is read for. */
+async function requestOrganization(query: Queryable, documentInstanceId: string): Promise<OrgBoundAccess> {
+  if (!isMultiOrgStrict()) return {}
+  const { rows } = await query.query('SELECT DISTINCT org_id FROM attendance_requests WHERE approval_instance_id = $1', [documentInstanceId])
+  return rows.length === 1 ? { actingOrgId: (rows[0] as { org_id: string }).org_id } : {}
+}
+
 export function buildApprovalCancelRoundEntryPort(deps: CancelRoundEntryPortDepsV1 = {}): ApprovalCancelRoundEntryPort {
   const db = (): Queryable => {
     if (!pool) throw new Error('Database not available')
     return pool as unknown as Queryable
   }
   return {
-    canReadDocument: (viewerId, documentInstanceId) => canReadApprovalInstance(db(), viewerId, documentInstanceId),
+    canReadDocument: async (viewerId, documentInstanceId) =>
+      canReadApprovalInstance(db(), viewerId, documentInstanceId, await requestOrganization(db(), documentInstanceId)),
     readRoundSummary: (documentInstanceId, viewerId) =>
       readCancelRoundSummaryForDocumentV1(db(), documentInstanceId, viewerId),
     launch: async (documentInstanceId, actor, options = {}) => {

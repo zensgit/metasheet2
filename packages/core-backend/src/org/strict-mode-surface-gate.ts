@@ -26,12 +26,18 @@ export function isClosedSurface(path: string): boolean {
   return CLOSED_SURFACE_MOUNTS.some(mount => apiPathHasPrefix(written, mount))
 }
 
+/** Closes one route of a surface that stays open. */
+export function refuseInStrictMode(req: Request, res: Response): boolean {
+  if (!isRequestStrict(req)) return false
+  jsonError(res, 404, 'SURFACE_DISABLED_IN_MULTI_ORG', 'This feature is disabled in multi-organization mode')
+  return true
+}
+
 /** Plugins can register fresh aliases. Check the owner of an active registration as well as the core mounts. */
 export function refuseClosedSurface(req: Request, res: Response, pluginName?: string): boolean {
   if (!isRequestStrict(req)) return false
   if (pluginName ? !CLOSED_SURFACE_PLUGINS.includes(pluginName) : !isClosedSurface(req.path)) return false
-  jsonError(res, 404, 'SURFACE_DISABLED_IN_MULTI_ORG', 'This feature is disabled in multi-organization mode')
-  return true
+  return refuseInStrictMode(req, res)
 }
 
 export function strictModeSurfaceGate(req: Request, res: Response, next: NextFunction): void {

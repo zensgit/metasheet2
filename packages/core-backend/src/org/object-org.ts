@@ -113,3 +113,13 @@ export function scopeTemplateInOrgSql(templateColumn: string, orgParameter: stri
     WHERE own.id = ${templateColumn} AND h.org_id = ${orgParameter}
   )`
 }
+
+/**
+ * SQL after the last condition of a statement that reads approval instances: those of one organization, given as
+ * `fenceOrgOf` answers it. Undefined adds nothing. Null leaves none, and an instance without an organization never matches.
+ */
+export function approvalInstanceOrgCondition(org: string | null | undefined, alias: string, params: unknown[]): string {
+  if (org === undefined) return ''
+  params.push(org)
+  return ` AND ${alias}.org_id = $${params.length}`
+}

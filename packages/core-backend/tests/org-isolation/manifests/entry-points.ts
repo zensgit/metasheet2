@@ -57,10 +57,10 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-09': { title: '考勤管理面（core 路由）', target: 'isolate', status: 'gap', owner: 'AOI', auth: 'session', org: 'session' },
   'MX-10': { title: '企业档案', target: 'isolate', status: 'sealed', owner: '—', auth: 'session', org: 'session' },
   'MX-11': { title: '审计读取', target: 'isolate', status: 'sealed', owner: 'MO-H12', auth: 'session', org: 'session' },
-  'MX-12': { title: '审批读取面', target: 'isolate', status: 'gap', owner: 'MO-H6a', auth: 'session', org: 'session' },
+  'MX-12': { title: '审批读取面', target: 'isolate', status: 'sealed', owner: 'MO-H6a', auth: 'session', org: 'session' },
   'MX-13': { title: '审批模板、发起、草稿、委托', target: 'isolate', status: 'sealed', owner: 'MO-H7a', auth: 'session', org: 'session' },
-  'MX-14': { title: '审批附件', target: 'isolate', status: 'gap', owner: 'MO-H6a', auth: 'session', org: 'session' },
-  'MX-15': { title: '待办聚合', target: 'isolate', status: 'gap', owner: 'MO-H6a', auth: 'session', org: 'session' },
+  'MX-14': { title: '审批附件', target: 'isolate', status: 'sealed', owner: 'MO-H6a', auth: 'session', org: 'session' },
+  'MX-15': { title: '待办聚合', target: 'isolate', status: 'sealed', owner: 'MO-H6a', auth: 'session', org: 'session' },
   'MX-16': { title: '任务', target: 'isolate', status: 'sealed', owner: '—', auth: 'session', org: 'session' },
   'MX-17': { title: '个人通知端点', target: 'isolate', status: 'sealed', owner: '—', auth: 'session', org: 'session' },
   'MX-18': { title: '多维表主体', target: 'isolate', status: 'sealed', owner: 'MO-H1', auth: 'session', org: 'session' },
@@ -392,7 +392,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/approvals/:id/history',
     'GET /api/approvals/:id/inbox-decision',
     'POST /api/approvals/:id/mark-read',
-    'GET /api/approvals/admin/capability',
+    ['GET /api/approvals/admin/capability', { target: 'empty', status: 'empty', org: 'none' }],
     'GET /api/approvals/cc-unread-count',
     'POST /api/approvals/mark-all-read',
     'GET /api/approvals/metrics/breaches',
@@ -460,7 +460,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'PUT /api/approvals/form-drafts/:templateId',
     ['POST /api/approvals/preview', { status: 'sealed', owner: 'MO-H7a-M' }],
     'GET /api/approvals/record-link-options',
-    'POST /api/approvals/sync/plm',
+    ['POST /api/approvals/sync/plm', { status: 'sealed', owner: 'MO-H6a' }],
   ],
   // MX-14 审批附件
   'MX-14': [
@@ -1365,6 +1365,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   ],
   // MX-34 平台级管理面
   'MX-34': [
+    'GET /api/admin/approvals/unattributed',
     'POST /api/admin/cache/clear',
     'POST /api/admin/canary/promote/:topic',
     'POST /api/admin/canary/rollback/:topic',

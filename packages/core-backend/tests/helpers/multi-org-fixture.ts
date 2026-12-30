@@ -56,6 +56,8 @@ export interface OrgObjects {
 export type ObjectSet = OrgKey | 'mover'
 
 export interface MultiOrgFixture {
+  /** Where the server listens, for a client that is not a request. */
+  readonly origin: string
   db: Pool
   orgs: Readonly<Record<OrgKey | 'c', string>>
   users: Readonly<Record<ActorKey, string>>
@@ -222,7 +224,9 @@ export async function createMultiOrgFixture(
     const running = server
     const pluginContext = (name: string): unknown => running.createPluginContext(
       { manifest: { name, version: '0.0.0' }, plugin: { activate: async () => undefined }, path: name, loadedAt: new Date() })
-    return { db, orgs, users, objects, targets, moveMover, freshSession, call, pluginContext, close }
+    return {
+      origin: `http://127.0.0.1:${port}`, db, orgs, users, objects, targets, moveMover, freshSession, call, pluginContext, close,
+    }
   } catch (error) {
     await close()
     throw error

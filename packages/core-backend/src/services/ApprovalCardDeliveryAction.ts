@@ -49,6 +49,7 @@ import {
   type CommentRequired,
   type NodeOperationGraphView,
 } from './approval-effective-node-operations'
+import { approvalInstanceOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 
 type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
 
@@ -162,6 +163,7 @@ async function buildSummary(
   query: QueryFn,
   delivery: DingTalkApprovalCardDeliveryRow,
   viewerUserId: string,
+  organization: string | null | undefined,
 ): Promise<ApprovalCardDeliverySummary | null> {
   // P1-1: bind actionability to a LIVE active assignment matching the delivery's node + recipient +
   // STRICT epoch — computed in the SAME round-trip as the instance read.
@@ -176,6 +178,8 @@ async function buildSummary(
   //     → NOT actionable (fail-closed). Legacy in-flight cards are retired at migrate time — SUPERSEDED
   //     outright (no epoch inference: a pre-column card has no provable original-round anchor), never
   //     re-authorized by a permissive read.
+  const params: unknown[] = [delivery.instance_id, delivery.node_key, delivery.recipient_user_id, delivery.entry_epoch]
+  const ofOrganization = approvalInstanceOrgCondition(organization, 'i', params)
   const result = await query(
     // Lock-5 §1.3 / gate CR-3 — the card is the FOURTH reader that must agree with the NODE, so it
     // joins the instance's FROZEN published definition and resolves the effective comment
@@ -194,8 +198,8 @@ async function buildSummary(
             ) AS has_active_assignment
        FROM approval_instances i
        LEFT JOIN approval_published_definitions pd ON pd.id = i.published_definition_id
-      WHERE i.id = $1`,
-    [delivery.instance_id, delivery.node_key, delivery.recipient_user_id, delivery.entry_epoch],
+      WHERE i.id = $1${ofOrganization}`,
+    params,
   )
   const instance = (result.rows[0] ?? null) as InstanceSummaryRow | null
   if (!instance) return null
@@ -238,14 +242,14 @@ async function buildSummary(
 
 export async function getApprovalCardDeliverySummary(
   deps: { query: QueryFn },
-  input: { deliveryId: string; token: string; viewerUserId: string },
+  input: { deliveryId: string; token: string; viewerUserId: string } & OrgBoundAccess,
 ): Promise<{ status: 'ok'; summary: ApprovalCardDeliverySummary } | { status: 'not_found' }> {
   // DT-R2: the row is loaded before verify so the token checks against the DELIVERY's own
   // integration secret. Both failure orders collapse to the same not_found — no existence oracle.
   const delivery = await findDingTalkApprovalCardDeliveryById(deps.query, input.deliveryId)
   if (!delivery) return { status: 'not_found' }
   if (!(await verifyApprovalCardLinkToken(input.deliveryId, input.token, deps.query, delivery.integration_id))) return { status: 'not_found' }
-  const summary = await buildSummary(deps.query, delivery, input.viewerUserId)
+  const summary = await buildSummary(deps.query, delivery, input.viewerUserId, fenceOrgOf(input))
   if (!summary) return { status: 'not_found' }
   return { status: 'ok', summary }
 }
@@ -265,7 +269,8 @@ export async function executeApprovalActionFromCardDelivery(
   if (!delivery) return { status: 'not_found' }
   if (!(await verifyApprovalCardLinkToken(input.deliveryId, input.token, deps.query, delivery.integration_id))) return { status: 'not_found' }
 
-  const preSummary = await buildSummary(deps.query, delivery, input.actor.userId)
+  // No organization in this path: a decision sent from the message itself comes without a session.
+  const preSummary = await buildSummary(deps.query, delivery, input.actor.userId, undefined)
   if (!preSummary) return { status: 'not_found' }
   if (!preSummary.actionable) return { status: 'stale', summary: preSummary }
 
@@ -291,7 +296,7 @@ export async function executeApprovalActionFromCardDelivery(
     const err = error as { statusCode?: number; status?: number; code?: string; message?: string }
     const summary = (await (async () => {
       const fresh = await findDingTalkApprovalCardDeliveryById(deps.query, input.deliveryId)
-      return fresh ? buildSummary(deps.query, fresh, input.actor.userId) : null
+      return fresh ? buildSummary(deps.query, fresh, input.actor.userId, undefined) : null
     })()) ?? preSummary
     // P1-1 TOCTOU close: the engine's authoritative in-txn card→round binding threw because a
     // concurrent advance (or same-node re-entry) raced the wrapper's pre-read — the card is stale,
@@ -321,6 +326,6 @@ export async function executeApprovalActionFromCardDelivery(
   // longer valid — and nothing surfaced it. Do not reintroduce a post-commit claim: a claim that runs
   // after the decision is durable cannot gate the decision.
   const fresh = await findDingTalkApprovalCardDeliveryById(deps.query, input.deliveryId)
-  const summary = fresh ? await buildSummary(deps.query, fresh, input.actor.userId) : null
+  const summary = fresh ? await buildSummary(deps.query, fresh, input.actor.userId, undefined) : null
   return { status: 'ok', summary: summary ?? preSummary }
 }

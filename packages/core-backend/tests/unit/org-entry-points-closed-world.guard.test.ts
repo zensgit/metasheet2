@@ -514,8 +514,8 @@ describe('object-level cases: what is proven, and what is still owed', () => {
       'start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()',
       'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)',
       'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)',
-      // No closed PLM route reaches the adapter (strict-mode-closed-surfaces.db.test.ts); approvals, data sources and the
-      // integration plugin still do, each through rows of its own.
+      // No closed PLM route reaches the adapter (strict-mode-closed-surfaces.db.test.ts), nor do approvals
+      // (approval-read-org.db.test.ts); data sources and the integration plugin still do, each through rows of its own.
       'port src/data-adapters/PLMAdapter.ts PLMAdapter.connect this.setTokenProvider({ getToken: async () => this.getYuantusToken(), onAuthError: () => this.inval...)',
       // Sample plugin activation blocks readiness, including its non-HTTP registrations (strict-mode-readiness.test.ts).
       ...Object.values(SAMPLE_PLUGIN_CASES).flat(),

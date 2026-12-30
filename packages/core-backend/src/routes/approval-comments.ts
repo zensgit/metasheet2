@@ -128,6 +128,7 @@ export function approvalCommentsRouter(): Router {
       const result = await listApprovalComments(pool, {
         instanceId: req.params.id,
         viewerId,
+        authenticatedTenantId: req.authenticatedTenantId,
         limit,
         offset,
       })
@@ -152,6 +153,7 @@ export function approvalCommentsRouter(): Router {
       const { comment } = await createApprovalComment(pool, {
         instanceId: req.params.id,
         authorId,
+        authenticatedTenantId: req.authenticatedTenantId,
         body,
         parentId,
         mentions,
@@ -186,6 +188,7 @@ export function approvalCommentsRouter(): Router {
         commentId: req.params.commentId,
         instanceId: req.params.id,
         editorId,
+        authenticatedTenantId: req.authenticatedTenantId,
         body,
         mentions,
       })
@@ -213,6 +216,7 @@ export function approvalCommentsRouter(): Router {
         commentId: req.params.commentId,
         instanceId: req.params.id,
         actorId,
+        authenticatedTenantId: req.authenticatedTenantId,
       })
       return res.json({ ok: true, data: { comment } })
     } catch (error) {

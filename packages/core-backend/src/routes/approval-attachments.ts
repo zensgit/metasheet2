@@ -530,9 +530,8 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
     if (!deps.hasApprovalsRead(req)) return res.status(404).json({ error: 'not_found' })
 
     // Bound metadata: gate 1 — participant (same predicate as §4.2 download; OD-S1-16). `orgId`
-    // is NOT passed here any more — the predicate derives org server-side (OD-S1-9(f)); this
-    // route's own `orgId` variable still scopes the metadata SELECT below to the caller's org.
-    const participant = await deps.authChecks.isInstanceParticipant(viewerId, instanceId).catch(() => false)
+    // also scopes the metadata SELECT below to the caller's org.
+    const participant = await deps.authChecks.isInstanceParticipant(viewerId, instanceId, orgId).catch(() => false)
     if (!participant) return res.status(404).json({ error: 'not_found' })
     const { rows } = await deps.db.query(
       `SELECT id, field_id, file_name, size_bytes, mime_type, status, scan_state, bind_kind FROM approval_attachments

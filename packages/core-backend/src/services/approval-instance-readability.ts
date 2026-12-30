@@ -94,11 +94,12 @@
  */
 import { Logger } from '../core/logger'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { approvalInstanceOrgCondition, fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 
 const logger = new Logger('approval-instance-readability')
 
 /** Reads fresh on every call so a test can flip it around one assertion — never cached, never a
- *  predicate parameter (OD-S1-9(f): the caller never supplies the org; that generalizes to "no
+ *  predicate parameter (OD-S1-9(f): the caller never supplies the pin's org; that generalizes to "no
  *  caller may influence whether the org pin applies" either). */
 export function isOrgPinEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return String(env.APPROVAL_S1_ORG_PIN_ENABLED ?? '').trim().toLowerCase() === 'true'
@@ -182,8 +183,7 @@ export async function viewerRolesFailClosed(db: Queryable, viewerId: string): Pr
 
 /**
  * The viewer's ACTIVE `user_orgs` memberships (OD-S1-17(c) arm (c-i): UNION over active
- * memberships). DB-derived only — no request context, matching the predicate's fixed
- * `(db, viewerId, instanceId)` signature (OD-S1-9(f)). Empty when the viewer holds no active
+ * memberships). DB-derived only — no request context (OD-S1-9(f)). Empty when the viewer holds no active
  * membership; conjoined via `= ANY(...)`, so an empty array denies (never "no constraint").
  *
  * EXPORTED (additive; this module's own behaviour is unchanged) so the list feed's scope condition
@@ -230,23 +230,29 @@ export async function canAccessBoundHandoffOrg(
  * slice touches (attachment download/refs — C-1 retirement, metrics — C-2 replacement, detail,
  * history) calls this ONE function; `isInstanceParticipant` no longer exists as a separate
  * implementation (OD-S1-16). Fail-closed: any thrown lookup is caught and denies.
+ *
+ * `access` says for which organization the instance is read. In strict organization mode only an instance of that
+ * organization is readable, for an administrator too and whatever the pin says; an access that names none reads nothing.
  */
 export async function canReadApprovalInstance(
   db: Queryable,
   viewerId: string,
   instanceId: string,
+  access: OrgBoundAccess = {},
 ): Promise<boolean> {
   if (!viewerId || !instanceId) return false
   // OD-S1-18 guard: never the arbiter for a PLM mirror id in v1 — both consumers that could reach
   // a `plm:` id (detail, history) branch to the PLM adapter BEFORE calling this predicate, so this
   // is defense-in-depth, not the primary enforcement. G-S1-4 proves the primary enforcement (a spy
   // counter, not this branch) is what actually keeps `plm:` ids off this predicate in practice.
+  // In strict organization mode there is no such branch: the adapter is closed and this is the answer.
   if (isPlmApprovalId(instanceId)) return false
 
   try {
     const roles = await viewerRoles(db, viewerId)
     const rolesParam = roles.length > 0 ? roles : ['__approval_instance_readability_no_role__']
-    const pinEnabled = isOrgPinEnabled()
+    const organization = fenceOrgOf(access)
+    const pinEnabled = organization === undefined && isOrgPinEnabled()
     // P1-1 fix: Postgres resolves column names at PARSE time, so a `$N::boolean = FALSE OR ...`
     // conjunct referencing `i.org_id` still requires that column to exist even when the runtime
     // value makes the OR short-circuit — a missing/renamed column would then deny every request
@@ -254,7 +260,7 @@ export async function canReadApprovalInstance(
     // therefore assembled into the SQL STRING only when `pinEnabled`, so the column is never
     // named in the query text while the pin is off.
     const params: unknown[] = [instanceId, viewerId, rolesParam]
-    let orgClause = ''
+    let orgClause = approvalInstanceOrgCondition(organization, 'i', params)
     if (pinEnabled) {
       const orgIds = await viewerActiveOrgIds(db, viewerId)
       const orgIdsParam = orgIds.length > 0 ? orgIds : ['__approval_instance_readability_no_org__']

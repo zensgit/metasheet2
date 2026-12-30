@@ -5,6 +5,7 @@ import { IPLMAdapter } from '../di/identifiers'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard } from '../rbac/rbac'
 import { pool } from '../db/pg'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { ApprovalBridgeService, ServiceError } from '../services/ApprovalBridgeService'
 import type { ApprovalBridgePlmAdapter } from '../services/approval-bridge-types'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
@@ -202,7 +203,8 @@ export function approvalHistoryRouter(options?: ApprovalHistoryRouterOptions): R
   r.get('/api/approvals/:id/history', authenticate, rbacGuard('approvals', 'read'), async (req: Request, res: Response) => {
     try {
       const id = req.params.id
-      if (isPlmApprovalId(id)) {
+      // The external system is closed in strict organization mode; its ids are then unknown ones.
+      if (isPlmApprovalId(id) && !isMultiOrgStrict()) {
         const { page, pageSize, offset } = parsePagination(req.query as Record<string, unknown>)
         const plmAdapter = resolvePlmAdapter(options)
         if (!plmAdapter) {
@@ -243,7 +245,9 @@ export function approvalHistoryRouter(options?: ApprovalHistoryRouterOptions): R
       // non-participant (OD-S1-11) — see approvalNotFoundResponse's docblock for why this is a
       // dedicated builder rather than sendHistoryServiceError.
       const viewerId = resolveApprovalActorId(req)
-      const readable = viewerId ? await canReadApprovalInstance(pool, viewerId, id) : false
+      const readable = viewerId
+        ? await canReadApprovalInstance(pool, viewerId, id, { authenticatedTenantId: req.authenticatedTenantId })
+        : false
       if (!readable) {
         return res.status(404).json(approvalNotFoundResponse())
       }

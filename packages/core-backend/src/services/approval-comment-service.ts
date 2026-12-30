@@ -26,7 +26,7 @@ import { randomUUID } from 'crypto'
 import { canReadApprovalInstance, isPlmApprovalId } from './approval-instance-readability'
 import { commentPushRecipients } from './comment-push-recipients'
 import { visibleUserPredicate } from '../admin/user-visibility'
-import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import type { OrgBoundAccess } from '../org/object-org'
 import { orgPeopleCondition } from '../org/org-directory-search'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { transaction as runInTransaction } from '../db/pg'
@@ -306,7 +306,7 @@ async function resolveParentOrThrow(
 // PUBLIC API
 // ==================================================================================================
 
-export interface CreateApprovalCommentInput {
+export interface CreateApprovalCommentInput extends OrgBoundAccess {
   instanceId: string
   authorId: string
   body: string
@@ -326,7 +326,7 @@ export async function createApprovalComment(
   input: CreateApprovalCommentInput,
 ): Promise<{ comment: ApprovalCommentView }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.authorId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.authorId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   const body = assertValidBody(input.body)
@@ -350,7 +350,7 @@ export async function createApprovalComment(
   return { comment: toView(row) }
 }
 
-export interface ListApprovalCommentsInput {
+export interface ListApprovalCommentsInput extends OrgBoundAccess {
   instanceId: string
   viewerId: string
   limit?: number
@@ -362,7 +362,7 @@ export async function listApprovalComments(
   input: ListApprovalCommentsInput,
 ): Promise<{ comments: ApprovalCommentView[]; page: { total: number; limit: number; offset: number } }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   const limit = clampLimit(input.limit)
@@ -389,7 +389,7 @@ export async function listApprovalComments(
   return { comments, page: { total, limit, offset } }
 }
 
-export interface EditApprovalCommentInput {
+export interface EditApprovalCommentInput extends OrgBoundAccess {
   commentId: string
   instanceId: string
   editorId: string
@@ -402,7 +402,7 @@ export async function editApprovalComment(
   input: EditApprovalCommentInput,
 ): Promise<{ comment: ApprovalCommentView }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.editorId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.editorId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   // R1/C-16: author check happens BEFORE payload validation, so a non-author never learns their
@@ -426,7 +426,7 @@ export async function editApprovalComment(
   return { comment: toView(row) }
 }
 
-export interface DeleteApprovalCommentInput {
+export interface DeleteApprovalCommentInput extends OrgBoundAccess {
   commentId: string
   instanceId: string
   actorId: string
@@ -437,7 +437,7 @@ export async function deleteApprovalComment(
   input: DeleteApprovalCommentInput,
 ): Promise<{ comment: ApprovalCommentView }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.actorId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.actorId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
   // R1: author-only. R4 — DELIBERATELY NOT copying `CommentService.deleteComment`'s
@@ -507,14 +507,8 @@ export async function listMentionCandidates(
   input: ListMentionCandidatesInput,
 ): Promise<{ users: ApprovalMentionCandidate[] }> {
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
-  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId)
+  const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId, input)
   if (!readable) throw new ApprovalCommentNotFoundError()
-  const orgId = fenceOrgOf(input)
-  if (orgId !== undefined) {
-    if (!orgId) throw new ApprovalCommentNotFoundError()
-    const local = await db.query('SELECT 1 FROM approval_instances WHERE id = $1 AND org_id = $2', [input.instanceId, orgId])
-    if (!local.rows.length) throw new ApprovalCommentNotFoundError()
-  }
 
   const limit = Math.min(
     input.limit && Number.isFinite(input.limit) && input.limit > 0 ? Math.floor(input.limit) : APPROVAL_MENTION_CANDIDATE_MAX,
@@ -595,7 +589,8 @@ export async function listMentionCandidates(
 // An unwired approval checker notifies nobody.
 // ==================================================================================================
 
-export type ApprovalCommentNotifyChecker = (input: { instanceId: string; userId: string }) => Promise<boolean>
+/** `actingOrgId` is the organization of the approval; outside strict organization mode there is none. */
+export type ApprovalCommentNotifyChecker = (input: { instanceId: string; userId: string; actingOrgId?: string }) => Promise<boolean>
 
 let approvalCommentNotifyChecker: ApprovalCommentNotifyChecker = async () => false
 
@@ -610,9 +605,9 @@ export function resetApprovalCommentNotifyCheckerForTests(): void {
   approvalCommentNotifyChecker = async () => false
 }
 
-async function canNotifyAboutApprovalInstance(instanceId: string, userId: string): Promise<boolean> {
+async function canNotifyAboutApprovalInstance(instanceId: string, userId: string, actingOrgId: string | undefined): Promise<boolean> {
   try {
-    return await approvalCommentNotifyChecker({ instanceId, userId })
+    return await approvalCommentNotifyChecker({ instanceId, userId, actingOrgId })
   } catch {
     return false
   }
@@ -652,7 +647,7 @@ export async function notifyApprovalCommentMentions(input: {
   const previous = new Set(input.previousMentions ?? [])
   const added = input.mentions.filter(id => id && id !== input.authorId && !previous.has(id))
   for (const { userId, actingOrgId } of await commentPushRecipients({ instanceId: input.instanceId }, added)) {
-    const allowed = await canNotifyAboutApprovalInstance(input.instanceId, userId)
+    const allowed = await canNotifyAboutApprovalInstance(input.instanceId, userId, actingOrgId)
     if (!allowed) continue
     approvalCommentMentionDelivery(userId, APPROVAL_COMMENT_MENTION_EVENT, {
       commentId: input.commentId,

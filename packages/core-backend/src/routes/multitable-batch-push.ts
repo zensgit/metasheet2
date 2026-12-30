@@ -820,7 +820,7 @@ export function createMultitableBatchPushRoutes(): Router {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!, requestAccess)
         if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) denied()
-        if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()
+        if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId, access))) missing()
         const group = await resultGroup(query, req.params.instanceId)
         if (!group) return null
         if (!await isSheetInsideFence(query, group.sheet_id, access)) missing()
