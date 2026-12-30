@@ -505,7 +505,10 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     try {
       const answer = await read('delegate', given)
       expect(JSON.parse(answer.text)).toEqual({ status: 'unknown_or_pending', clientOperationId: 'the operation' })
-      expect(await read('delegate', randomUUID())).toEqual(answer)
+      // The whole answer: of an operation nobody made, and of one somebody else made. It stays 200 on purpose, although the
+      // id stands in the path: this asks whether the outcome is known, and an operation still under way is answered so, too.
+      expect(answer.status).toBe(200)
+      for (const id of [randomUUID(), taken]) expect(await read('delegate', id)).toEqual(answer)
       expect(JSON.parse((await read('aAdmin', taken)).text)).toMatchObject({ status: 'committed' })
       expect(JSON.parse((await compatibility(() => read('delegate', given))).text)).toMatchObject({ status: 'committed' })
     } finally {
