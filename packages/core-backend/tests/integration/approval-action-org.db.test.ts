@@ -37,6 +37,20 @@ vi.mock('../../src/data-adapters/PLMAdapter', async (importOriginal) => {
   } }
 })
 
+/** The stream over which the platform reports clicks on cards: what the server registered on it when it started. */
+const CARD_CLICKS = '/v1.0/card/instances/callback'
+const stream = vi.hoisted(() => ({ open: 0, listeners: new Map<string, (frame: object) => void>(), acknowledged: [] as string[] }))
+vi.mock('dingtalk-stream', () => ({
+  TOPIC_CARD: '/v1.0/card/instances/callback',
+  DWClient: class {
+    config = { subscriptions: [{ type: 'EVENT', topic: '*' }] }
+    registerCallbackListener(topic: string, listener: (frame: object) => void) { stream.listeners.set(topic, listener) }
+    async connect() { stream.open += 1 }
+    disconnect() { stream.open -= 1 }
+    socketCallBackResponse(messageId: string) { stream.acknowledged.push(messageId) }
+  },
+}))
+
 const url = process.env.DATABASE_URL
 if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
 
@@ -86,7 +100,12 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     files = mkdtempSync(path.join(tmpdir(), 'approval-action-org-'))
     vi.stubEnv('APPROVAL_ATTACHMENT_STORAGE_DIR', files)
     vi.stubEnv('APPROVAL_CARD_LINK_SECRET', SECRET)
+    for (const [name, value] of Object.entries({ STREAM_ENABLED: 'true', CLIENT_ID: 'app', CLIENT_SECRET: 'secret', TEMPLATE_ID: 'template' })) {
+      vi.stubEnv(`DINGTALK_INTERACTIVE_CARD_${name}`, value)
+    }
     fx = await createMultiOrgFixture(url!)
+    // The stream is open now. Off again, so that a decided card is not updated at the platform.
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED', 'false')
     await fx.db.query(`INSERT INTO permissions (code, name) VALUES ('approvals:admin', 'approvals:admin') ON CONFLICT DO NOTHING`)
     for (const person of ['aMember', 'bMember', 'suspended'] as const) {
       await fx.db.query(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:admin') ON CONFLICT DO NOTHING`, [fx.users[person]])
@@ -464,8 +483,8 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     })
   })
 
-  /** A person clicks a card that came through an integration of `org`. */
-  async function click(org: 'a' | 'b' | 'c', instance: string, person: ActorKey) {
+  /** A card that came through an integration of `org`, and what the platform reports when the person clicks it. */
+  async function clicked(org: 'a' | 'b' | 'c', instance: string, person: ActorKey): Promise<{ delivery: string; report: object }> {
     const [integration, account, delivery] = [randomUUID(), randomUUID(), randomUUID()]
     const corp = `corp-${integration}`
     await fx.db.query(`INSERT INTO directory_integrations (id, name, provider, status, corp_id, config, org_id) VALUES ($1, $2, 'dingtalk', 'active', $2, '{}', $3)`,
@@ -474,10 +493,16 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       VALUES ($1, $2, 'dingtalk', $3, 'operator', $4, 'operator', true)`, [account, integration, corp, `operator-${account}`])
     await fx.db.query(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status) VALUES ($1, $2, 'linked')`, [account, fx.users[person]])
     await card(delivery, instance, 'first', fx.users[person], integration)
+    return { delivery, report: {
+      outTrackId: delivery, userId: 'operator', userIdType: 1, corpId: corp, content: JSON.stringify({ cardPrivateData: { actionIds: ['approve'], params: {} } }),
+    } }
+  }
+  /** The person clicks it, and the server is handed the report. */
+  async function click(org: 'a' | 'b' | 'c', instance: string, person: ActorKey) {
+    const { report } = await clicked(org, instance, person)
     const query = (sql: string, params?: unknown[]) => modules.pool.query(sql, params)
     return async (): Promise<string> => (await modules.callback(
-      { query, transaction: work => modules.pool.transaction(work), approvals: modules.approvals } as Parameters<typeof modules.callback>[0],
-      { outTrackId: delivery, userId: 'operator', userIdType: 1, corpId: corp, content: JSON.stringify({ cardPrivateData: { actionIds: ['approve'], params: {} } }) },
+      { query, transaction: work => modules.pool.transaction(work), approvals: modules.approvals } as Parameters<typeof modules.callback>[0], report,
     )).outcome
   }
 
@@ -495,6 +520,36 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       }
       const own = await make({ org: 'b' })
       expect(await (await click('b', own, 'bMember'))()).toBe('executed')
+    })
+
+    it('decides on a card reported over the stream the server opened, for the organization of the integration', async () => {
+      // One connection, and on it clicks on cards only.
+      expect([stream.open, [...stream.listeners.keys()]]).toEqual([1, [CARD_CLICKS]])
+      const { Logger } = await import('../../src/core/logger')
+      const info = vi.spyOn(Logger.prototype, 'info')
+      /** The stream takes no answer but the receipt, so the outcome is read where the worker notes it. */
+      const press = async (instance: string): Promise<string> => {
+        const { delivery, report } = await clicked('b', instance, 'bMember')
+        stream.listeners.get(CARD_CLICKS)!({ type: 'CALLBACK', headers: { messageId: delivery, topic: CARD_CLICKS }, data: JSON.stringify(report) })
+        expect(stream.acknowledged).toContain(delivery)
+        return vi.waitFor(() => {
+          const outcome = info.mock.calls.map(([text]) => /callback handled \((\S+) delivery=(\S+)\)/.exec(text)).find(noted => noted?.[2] === delivery)
+          expect(outcome).toBeTruthy()
+          return outcome![1]!
+        }, { timeout: 10_000, interval: 50 })
+      }
+      const nodeOf = async (id: string) => (await fx.db.query('SELECT current_node_key FROM approval_instances WHERE id = $1', [id])).rows[0].current_node_key
+      try {
+        for (const org of ['a', null] as const) {
+          const id = await make({ org })
+          expect.soft([await press(id), await nodeOf(id)], String(org)).toEqual(['wrapper_not_found', 'first'])
+          expect.soft([await compatible(() => press(id)), await nodeOf(id)], `${org}, compatibility`).toEqual(['executed', 'second'])
+        }
+        const own = await make({ org: 'b' })
+        expect([await press(own), await nodeOf(own)]).toEqual(['executed', 'second'])
+      } finally {
+        info.mockRestore()
+      }
     })
 
     it('does not decide for somebody who left the organization of the integration', async () => {

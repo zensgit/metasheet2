@@ -772,8 +772,9 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/approval-action-org.db.test.ts',
-    test: 'decides on a card for the organization of the integration it came through',
+    test: 'decides on a card reported over the stream the server opened, for the organization of the integration',
     rows: [
+      'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
       'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
     ],
   },
