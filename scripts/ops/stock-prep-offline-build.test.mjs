@@ -66,7 +66,7 @@ print(json.dumps([dict(RepoTags=[ref], Layers=["lower.tgz", "upper.tar"]) for re
     if [[ "$FAULT" == wrong-ref ]]; then sed -i s/redis/other/ manifest.json; fi
     if [[ "$FAULT" == bad-layer ]]; then echo broken > upper.tar; fi
     tar -cf "$archive" manifest.json lower.tgz upper.tar
-    if [[ "$FAULT" == truncated ]]; then truncate -s -512 "$archive"; fi
+    if [[ "$FAULT" == truncated ]]; then truncate -s 2048 "$archive"; fi
     touch "$SAVED"
     [[ "$FAULT" != save ]]
     ;;
