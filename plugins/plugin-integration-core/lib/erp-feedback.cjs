@@ -16,7 +16,7 @@ const {
   isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
-const { createTargetLookupCheck } = require('./multitable-sheet-read-authority.cjs')
+const { authorizeTargetLookup, createTargetLookupCheck } = require('./multitable-sheet-read-authority.cjs')
 const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -419,7 +419,7 @@ function isStockPreparationMachineColumnTarget(objectId, answer) {
  * T-77: a re-send also answers 'superseded' when the row, as read (first read or a re-read), already carries a NEWER
  * feedback than the one being re-sent (`isSuperseded(row)`, see resendSupersededBy).
  */
-async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, changes, isSuperseded = null, onRetryReadError }) {
+async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, changes, isSuperseded = null }) {
   const { sheetId } = lookup
   let current = existing
   for (let attempt = 1; ; attempt += 1) {
@@ -433,12 +433,7 @@ async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, chang
       if (!isHostVersionConflict(error)) throw error
       if (attempt >= FEEDBACK_FENCED_ATTEMPTS) return 'conflicted'
     }
-    try {
-      current = await findRecordByKey(recordsApi, lookup, key)
-    } catch (error) {
-      onRetryReadError()
-      throw error
-    }
+    current = await findRecordByKey(recordsApi, lookup, key).catch(lookup.onReadError)
     if (!current || !current.id) return 'conflicted'
   }
 }
@@ -554,7 +549,12 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
         })
       }
 
-      const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId)
+      const report = isPlainObject(input.rowReport) ? input.rowReport : null
+      const onReadError = error => {
+        if (report) report.readFailed = true
+        throw error
+      }
+      const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId).catch(onReadError)
       // PR-6: a governed stock-prep sheet is refused before the field resolve and before any records IO.
       const governance = await assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId: normalizeString(input.tenantId), objectId })
       const machineTarget = isStockPreparationMachineColumnTarget(objectId, governance)
@@ -563,7 +563,7 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
         ...updates.flatMap((update) => Object.keys(update.fields || {})),
         ...(machineTarget ? MACHINE_WRITEBACK_FIELD_IDS : []),
       ]))
-      const fieldIdMap = await resolveFields(provisioning, projectId, objectId, fieldIds)
+      const fieldIdMap = await resolveFields(provisioning, projectId, objectId, fieldIds).catch(onReadError)
       // D2: the payload keys that name a machine column here — logical ids, their resolved physical ids, and (round 2,
       // F0) on a REGISTERED sheet the physical ids its registry binding resolves to (refused when it cannot be).
       let machineKeys = null
@@ -602,7 +602,7 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       const physicalKeyField = fieldIdMap[keyField] || keyField
       const guardField = resend && resend.syncedAtField ? (fieldIdMap[resend.syncedAtField] || resend.syncedAtField) : null
       const lookup = {
-        sheetId, physicalKeyField,
+        sheetId, physicalKeyField, onReadError,
         check: createTargetLookupCheck({
           context, operatorId: input.operatorId, sheetId,
           requiredFieldIds: guardField ? [physicalKeyField, guardField] : [physicalKeyField],
@@ -611,7 +611,6 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       // T-77: `input.rowReport` (a plain object the caller owns) is filled row by row AS the rows are written, so the
       // caller knows which rows landed and which were left conflicted even when a later row throws. The result object
       // itself is unchanged for every caller (E-03), except in re-send mode.
-      const report = isPlainObject(input.rowReport) ? input.rowReport : null
       const noteRow = (bucket, value) => {
         if (report) {
           if (!Array.isArray(report[bucket])) report[bucket] = []
@@ -625,7 +624,7 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
         if (!key) continue
         try {
           const physicalChanges = toPhysicalData(update.fields || {}, fieldIdMap)
-          const existing = await findRecordByKey(recordsApi, lookup, key)
+          const existing = await findRecordByKey(recordsApi, lookup, key).catch(onReadError)
           if (resend && !(existing && existing.id)) {
             goneKeys.push(key)
             continue
@@ -637,7 +636,6 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
             if (Object.keys(changes).length === 0) continue
             const outcome = await patchFeedbackRowFenced({
               recordsApi, lookup, key, existing, changes, isSuperseded,
-              onRetryReadError: () => noteRow('pendingUpdates', pendingUpdateOf(update, key)),
             })
             if (outcome === 'patched') {
               patched += 1
@@ -721,6 +719,29 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
 
 function createErpFeedbackWriter({ stagingWriter, context, logger, clock, governedSheetProbe } = {}) {
   const resolvedWriter = stagingWriter || createMultitableFeedbackWriter({ context, logger, governedSheetProbe })
+
+  async function preflight({ pipeline, operatorId }) {
+    if (stagingWriter) return
+    const options = normalizeFeedbackOptions(pipeline)
+    if (normalizeOptionalBoolean(options.enabled, 'erpFeedback.enabled') === false) return
+    const projectId = resolveProjectId(pipeline, options)
+    const objectId = resolveFeedbackObject(pipeline, options)
+    const keyField = resolveKeyField(pipeline, options)
+    if (!projectId || !objectId || !keyField) return
+    if (typeof operatorId !== 'string' || !operatorId.trim()) {
+      throw new ErpFeedbackError('请指定有权读取反馈表的操作人。')
+    }
+    try {
+      const provisioning = context?.api?.multitable?.provisioning
+      if (!resolvedWriter || !provisioning) throw new ErpFeedbackError('反馈表不可用。')
+      const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId)
+      if (!sheetId) throw new ErpFeedbackError('反馈表不可用。')
+      const fields = await resolveFields(provisioning, projectId, objectId, [keyField])
+      await authorizeTargetLookup({ context, operatorId, sheetId, requiredFieldIds: [fields[keyField] || keyField] })
+    } catch {
+      throw new ErpFeedbackError('无法读取反馈表，请检查配置和权限。')
+    }
+  }
 
   async function writeBack(input = {}) {
     const pipeline = input.pipeline || {}
@@ -843,6 +864,19 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         result,
       }
     } catch (error) {
+      const report = input.rowReport
+      if (report && (report.readFailed || error?.status === 403 || error?.code === 'FORBIDDEN')) {
+        report.readFailed = true
+        const reported = new Set([...(report.writtenKeys || []), ...(report.unreadableKeys || []),
+          ...(report.pendingUpdates || []).map(update => update.key)])
+        report.pendingUpdates ||= []
+        for (const item of items) {
+          if (reported.has(item.key)) continue
+          const update = pendingUpdateOf(item, item.key)
+          if (item.status === 'synced' && item.sourceRecord) update.targetWriteKey = item.targetRecord._integration_idempotency_key
+          report.pendingUpdates.push(update)
+        }
+      }
       if (logger && typeof logger.warn === 'function') {
         logger.warn(`[plugin-integration-core] ERP feedback writeback failed: ${error && error.message ? error.message : error}`)
       }
@@ -1022,6 +1056,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
   }
 
   return {
+    preflight,
     writeBack,
     writePending,
     encodePendingFields,

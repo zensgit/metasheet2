@@ -4658,11 +4658,23 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
       async getExternalSystemAdapterConfig(input) { return systems[input.id] },
     },
     deadLetterStore: {
-      async getDeadLetter() { return { pipelineId: pipeline.id, status: 'open', sourcePayload } },
+      async getDeadLetter(input) { return { ...base, id: input.id, pipelineId: pipeline.id, status: 'open', sourcePayload: { ...sourcePayload } } },
+      async markReplayed(input) { return { id: input.id, status: 'replayed' } },
       async createDeadLetter(input) { letters.push(input); return input },
     },
     adapterRegistry: { createAdapter(system, deps) { adapterDeps.push(deps); return registry.createAdapter(system, deps) } },
     pipelineRegistry: { async getPipeline() { return { ...pipeline } } },
+  })
+  const { createPipelineRunner } = require('../lib/pipeline-runner.cjs')
+  services.pipelineRunner = createPipelineRunner({
+    ...services,
+    context: withSheetReadPort({}, port),
+    pipelineRegistry: { async getPipeline() { return { ...pipeline, idempotencyKeyFields: ['c'] } } },
+    adapterRegistry: { createAdapter() { return {
+      async upsert(input) { calls.push(['replayWrite', input]); return { written: input.records.length } },
+    } } },
+    watermarkStore: { async getWatermark() {}, async setWatermark() {} },
+    runLogger: { async startRun() { return { id: 'run_replay' } }, async finishRun(run) { return run } },
   })
   const storage = createMemoryStorage()
   const { routes } = mountRoutes(services, { storage, recordsApi, sheetReadAuthority: port, ...contextOptions })
@@ -4675,7 +4687,7 @@ function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, c
     dryRun: (body) => send('dry-run', body),
     apply: (token) => send('apply', { confirm: { dryRunToken: token } }),
     sourcePayload, source: systems.source_rs, letters,
-    replays: () => findCalls(calls, 'replayDeadLetter'),
+    replays: () => findCalls(calls, 'replayWrite'),
     replay: () => invoke(routes, 'POST', '/api/integration/dead-letters/:id/replay', {
       user: WRITE_USER, params: { id: 'dl_1' }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1' },
     }),
@@ -4700,15 +4712,39 @@ function threeUpdates(onQuery) {
 }
 
 const externalWriteReadCases = {
-  async 'HTTP row with a sheet reference'() {
+  async 'the stored sheet and operator are checked after a source change'() {
     const world = sheetReadWorld()
     world.source.kind = 'http'
     world.source.config = {}
     delete world.sourcePayload._metaRecordId
     delete world.sourcePayload._metaRecordVersion
+    world.allowed.user_write = ['sheet_tgt']
+    assertSheetReadRefused(await world.replay(), 'stored sheet')
+    assert.deepEqual(world.port.calls, [{ userId: 'user_write', sheetId: 'sheet_src' }])
+    assert.deepEqual(world.replays(), [])
+    world.allowed.user_write.push('sheet_src')
     assertOkResponse(await world.replay(), 202)
     assert.equal(world.replays().length, 1)
     assert.deepEqual(world.recordCalls, [])
+  },
+  async 'sheet record metadata requires a source sheet'() {
+    const world = sheetReadWorld()
+    world.source.kind = 'http'
+    world.source.config = {}
+    for (const field of ['_metaSheetId', '_metaRecordId', '_metaRecordVersion']) delete world.sourcePayload[field]
+    for (const field of ['_metaRecordId', '_metaRecordVersion', '_metaSheetId']) {
+      world.sourcePayload[field] = null
+      const res = await world.replay()
+      assert.equal(res.statusCode, 403)
+      assert.match(res.body.error.message, /来源表/)
+      delete world.sourcePayload[field]
+    }
+    assert.deepEqual(world.replays(), [])
+    world.source.kind = 'metasheet:staging'
+    world.allowed.user_write = []
+    assertOkResponse(await world.replay(), 202)
+    assert.equal(world.replays().length, 1)
+    assert.deepEqual(world.port.calls, [])
   },
   async 'stored row and current source'() {
     const world = sheetReadWorld()
@@ -4725,7 +4761,7 @@ const externalWriteReadCases = {
     world.sourcePayload._metaSheetId = 'sheet_other'
     assertSheetReadRefused(await world.replay(), 'other sheet')
     delete world.sourcePayload._metaSheetId
-    assertSheetReadRefused(await world.replay(), 'old row')
+    assert.equal((await world.replay()).statusCode, 403)
     assert.deepEqual(world.replays(), [])
     world.sourcePayload._metaSheetId = 'sheet_src'
     assertOkResponse(await world.replay(), 202)
@@ -7846,9 +7882,10 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
   const h1b = world('approved_materials', { contextOptions: { sheetReadAuthority: unread } })
   await h1b.governSheet()
   res = await h1b.dryRun(READ_USER)
-  assert.equal(res.statusCode, 409, JSON.stringify(res.body))
-  assert.equal(res.body.error.code, GOVERNED)
-  assert.deepEqual(unread.calls, [])
+  assertSheetReadRefused(res, 'target sheet')
+  assert.deepEqual(unread.calls, [{ userId: READ_USER.id, sheetId: 'sheet_governed_c6', purpose: 'target-lookup' }])
+  assert.deepEqual(h1b.tokens(), [])
+  assert.equal(h1b.sourceReads(), 0)
 
   // H-02: a token minted while NOT governed; the sheet becomes governed; the apply is refused and burns the token.
   const h2 = world()

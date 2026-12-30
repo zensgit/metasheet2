@@ -733,6 +733,11 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
       const request = normalizeUpsertRequest(input)
       const objectConfig = getObjectConfig(objects, request.object)
       const recordsApi = getRecordsApi(context)
+      const keyFields = resolvedKeyFields(request, objectConfig)
+      const checkLookup = objectConfig.mode !== 'append' && keyFields.length > 0
+        ? createTargetLookupCheck({ context, operatorId, sheetId: objectConfig.sheetId })
+        : null
+      if (checkLookup) await checkLookup()
       // S3 fix round 2 (F3): a read-only system sheet is refused for the WHOLE batch, before any write.
       // PR-6: so is a sheet governed by the stock-preparation batch refresh (one probe per object per run).
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'pipeline_upsert' })
@@ -744,15 +749,9 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
         objectConfig,
         candidateWriteFields(request.records, objectConfig),
       )
-      ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, resolvedKeyFields(request, objectConfig))
-      const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, resolvedKeyFields(request, objectConfig))
-      const keyFields = resolvedKeyFields(request, objectConfig)
-      const checkLookup = objectConfig.mode !== 'append' && keyFields.length > 0
-        ? createTargetLookupCheck({
-          context, operatorId, sheetId: objectConfig.sheetId,
-          requiredFieldIds: keyFields.map(field => mapLogicalFieldName(field, logicalToPhysical)),
-        })
-        : null
+      ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, keyFields)
+      const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, keyFields)
+      const lookupFields = keyFields.map(field => mapLogicalFieldName(field, logicalToPhysical))
       const results = []
       const errors = []
       let skipped = 0
@@ -760,7 +759,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
       for (let index = 0; index < request.records.length; index += 1) {
         if (checkLookup) {
           try {
-            await checkLookup()
+            await checkLookup(lookupFields)
           } catch (error) {
             if (index === 0) throw error
             for (let i = index; i < request.records.length; i += 1) {
@@ -997,6 +996,8 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       // EVERY configured object, not only the one the plan writes (fail closed). Throwing, not
       // `success: false`, keeps the code (success:false would collapse into 422 C6_WRITE_TARGET_TEST_FAILED).
       if (ready) {
+        const target = getObjectConfig(objects, targetObject)
+        const { hidden } = await authorizeTargetLookup({ context, operatorId, sheetId: target.sheetId })
         for (const objectConfig of Object.values(objects)) {
           await assertSheetNotGoverned({ governance, objectConfig, cache: caches.governedSheet, surface: 'c6_target_test' })
           // D2 round 2: a stock-prep object resolves its machine columns HERE, so an unresolvable registered sheet is
@@ -1006,8 +1007,6 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
             await machineKeys.forObject(objectConfig, await fieldMapForObject(objectConfig), objectConfig.keyFields)
           }
         }
-        const target = getObjectConfig(objects, targetObject)
-        const { hidden } = await authorizeTargetLookup({ context, operatorId, sheetId: target.sheetId })
         const storedIds = hidden.size > 0 ? await fieldMapForObject(target) : {}
         if (planColumnIds(target, storedIds).some(field => hidden.has(field))) throw sheetReadRefusal()
       }
@@ -1067,11 +1066,13 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       return { data: created, metadata: {}, ...(machineColumnsOnlySkipped > 0 ? { machineColumnsOnlySkipped } : {}) }
     },
     async updateRows(dataSourceId, object, rows, policy, principal) {
+      if (object !== targetObject) throw sheetReadRefusal()
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
+      const check = planChecks.get(policy)?.update || createTargetLookupCheck({ context, operatorId, sheetId: objectConfig.sheetId })
+      await check()
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'c6_update_rows' })
       const { logicalToPhysical, physicalKeyFields, shield, objectMachineKeys } = await prepareWriteSourceObject(objectConfig, rows, policy)
-      const check = planChecks.get(policy)?.update || createTargetLookupCheck({ context, operatorId, sheetId: objectConfig.sheetId })
       let rowCount = 0
       let machineColumnsOnlySkipped = 0
       for (const row of rows) {

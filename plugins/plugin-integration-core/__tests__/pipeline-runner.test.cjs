@@ -956,7 +956,7 @@ async function main() {
   // --- 4c.1. Adapter errors count as failed even if failed=0 ------------
   const errorOnly = createRunnerHarness({
     sourceRecords: [
-      { code: 'err-01', revision: 'r1', qty: '3', name: 'Bolt', updatedAt: '2026-04-24T01:00:00.000Z' },
+      { code: 'err-01', revision: 'r1', qty: '3', name: 'Bolt', updatedAt: '2026-04-24T01:00:00.000Z', _metaSheetId: 'sheet_src' },
     ],
     targetUpsert: async (input) => createUpsertResult({
       written: 0,
@@ -964,6 +964,7 @@ async function main() {
       errors: [
         {
           key: input.records[0]._integration_idempotency_key,
+          sourcePayload: input.records[0],
           code: 'ERP_REJECTED',
           message: 'business rule rejected',
         },
@@ -974,6 +975,7 @@ async function main() {
   assert.equal(errorOnlyRun.run.status, 'partial')
   assert.equal(errorOnlyRun.metrics.rowsFailed, 1)
   assert.equal(errorOnly.db.tables.get('integration_dead_letters')[0].error_code, 'ERP_REJECTED')
+  assert.equal(errorOnly.db.tables.get('integration_dead_letters')[0].source_payload._metaSheetId, 'sheet_src', 'the original row keeps its sheet through mapping')
   assert.equal(await errorOnly.db.selectOne('integration_watermarks', { pipeline_id: 'pipe_1' }), null, 'error-only target result does not advance watermark')
 
   // --- 4c.1b. Adapter business summaries are persisted on run details ---

@@ -2409,7 +2409,7 @@ function activationContext(registrations, { liveSource = false, sourceKind = SYS
       },
     },
   })
-  return { context, namespaces, operationClaim, sheetQueries, sheetAuthorityCalls, dataSourceReads, targetWrites, runRows }
+  return { context, namespaces, operationClaim, sheetQueries, sheetAuthorityCalls, dataSourceReads, targetWrites, runRows, deadLetterRow }
 }
 
 async function W2_activationWiresTheFenceIntoTheCrossPluginApi() {
@@ -2533,8 +2533,9 @@ async function W2_activationWiresTheFenceIntoTheCrossPluginApi() {
 
 // A plugin call is service-shaped even when its input claims to be a user. These cases activate the real entry,
 // dispatch through the registered communication namespace, and wrap the real runner only to record that boundary.
-async function withLiveCommunication(sourceKind, test, { replayAnswer } = {}) {
+async function withLiveCommunication(sourceKind, test, { replayAnswer, dormant = false } = {}) {
   const world = activationContext([runnerRegistration({ sourceSystemType: sourceKind })], { liveSource: true, sourceKind })
+  if (dormant) world.context.config = {}
   const entryPath = path.join(__dirname, '..', 'index.cjs')
   const runnerPath = path.join(LIB, 'pipeline-runner.cjs')
   const previousEntry = require.cache[entryPath]
@@ -2619,6 +2620,22 @@ async function communicationRunPipelineCallerCannotNameTheStagingReader() {
     assert.equal(runnerInputs.runPipeline[0].runAs, 'service', 'a caller-supplied user run kind is overwritten')
     assert.equal(runnerInputs.runPipeline[0].operatorId, 'someone', 'the discarded claim remains observable at the spy only')
   })
+}
+
+async function communicationSheetReplayRequiresAnOperator() {
+  await withLiveCommunication(SYSTEM_KIND, async ({ world, call }) => {
+    world.deadLetterRow.source_payload._metaSheetId = 'sheet_pipeline_source'
+    await assert.rejects(call('replayDeadLetter', replayInput({ runAs: 'user', operatorId: 'someone' })), { status: 403 })
+    assertNoSheetRead(world, 'sheet replay')
+    assert.deepEqual(world.runRows, [])
+    delete world.deadLetterRow.source_payload._metaSheetId
+    world.deadLetterRow.transformed_payload = { _metaRecordId: 'rec_1' }
+    await assert.rejects(call('replayDeadLetter', replayInput()), { status: 403, message: /来源表/ })
+    world.deadLetterRow.transformed_payload = null
+    const external = await call('replayDeadLetter', replayInput())
+    assert.equal(external.replay.metrics.rowsWritten, 1)
+    assert.equal(world.targetWrites.length, 1)
+  }, { dormant: true })
 }
 
 async function communicationReplayIsRefusedBeforeItsStagingSourceRead() {
@@ -3598,6 +3615,7 @@ const TESTS = [
   communicationRunPipelineRefusesAStagingServiceReadBeforeAnySheetRow,
   communicationRunPipelineCallerCannotNameTheStagingReader,
   communicationReplayIsRefusedBeforeItsStagingSourceRead,
+  communicationSheetReplayRequiresAnOperator,
   communicationReplayAnswersWithoutTheStoredRow,
   communicationRunPipelineOverAnotherSourceKindRuns,
   // R-wave: the three runner-seam closures from the external post-merge review.

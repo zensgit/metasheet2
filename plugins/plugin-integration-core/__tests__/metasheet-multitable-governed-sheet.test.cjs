@@ -49,7 +49,7 @@ const {
   StockPreparationGovernedSheetWriteError,
   GOVERNED_SHEET_WRITE_CODES: CODES,
 } = adapterLib
-const { withReadableTarget } = require('./support/sheet-read-authority-kit.cjs')
+const { OPERATOR_ID, sheetReadPort, withReadableTarget, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 const provisionedIds = ['fld_code', 'fld_name', 'fld_quantity']
 const createMetaSheetMultitableTargetAdapter = withReadableTarget(adapterLib.createMetaSheetMultitableTargetAdapter, provisionedIds)
 const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource, provisionedIds)
@@ -227,6 +227,25 @@ function c6Input({ writeSource, tokenStore, sourceRows = BATCH, deadLetterStore 
 
 // ── A-01 / A-02 / A-03 ───────────────────────────────────────────────────────────────────────────
 
+for (const operation of ['test', 'updateRows', 'upsert']) {
+  test(`the operator's sheet access is checked before governance for ${operation}`, async () => {
+    const { context, calls } = createContext()
+    const probe = scriptedProbe(() => governedAnswer())
+    const input = {
+      context: withSheetReadPort(context, sheetReadPort(null)), operatorId: OPERATOR_ID,
+      system: createSystem(), governedSheetProbe: probe, targetObject: 'approved_materials', targetFields: ['name'],
+    }
+    const source = adapterLib.createMetaSheetMultitableWriteSource(input)
+    const adapter = adapterLib.createMetaSheetMultitableTargetAdapter(input)
+    const request = operation === 'upsert'
+      ? adapter.upsert({ object: input.targetObject, records: BATCH })
+      : source[operation]('mt', input.targetObject, BATCH, { keyFields: ['code'] })
+    await expectError(request, { status: 403, code: 'FORBIDDEN' })
+    assert.deepEqual(probe.calls, [])
+    assert.deepEqual(calls, [])
+  })
+}
+
 test('A-01 upsert on a governed sheet: ONE typed 409 for the batch, zero records IO, no field-map resolve, no ownership read; the probe is called once with the configured sheet and the system tenant', async () => {
   const { context, calls } = createContext({ existing: EXISTING })
   const probe = scriptedProbe(() => governedAnswer('continuation'))
@@ -239,8 +258,9 @@ test('A-01 upsert on a governed sheet: ONE typed 409 for the batch, zero records
   assert.deepEqual(probe.calls, [{ sheetId: SHEET, tenantId: TENANT }])
   assert.equal(JSON.stringify(error.details).includes(SHEET), false, 'values-free: no sheet id in the details')
   // The SAME refusal through the factory index.cjs registers (one instance per run).
-  const factory = createMetaSheetMultitableTargetAdapterFactory({ context, governedSheetProbe: probe })
-  await expectError(factory({ system: createSystem() }).upsert({ object: 'approved_materials', records: BATCH }), { status: 409, code: CODES.REFUSED })
+  const granted = withSheetReadPort(context, sheetReadPort({ readableFieldIds: provisionedIds }))
+  const factory = createMetaSheetMultitableTargetAdapterFactory({ context: granted, governedSheetProbe: probe })
+  await expectError(factory({ system: createSystem(), operatorId: OPERATOR_ID }).upsert({ object: 'approved_materials', records: BATCH }), { status: 409, code: CODES.REFUSED })
   assert.equal(probe.calls.length, 2, 'a new instance (a new run) probes again')
   // The REAL probe over a real open hold on the sheet.
   const world = realProbeWorld()

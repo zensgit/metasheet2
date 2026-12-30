@@ -19,6 +19,7 @@ const { authorizeSheetRead, sheetReadRefusal } = require('../multitable-sheet-re
 const { listStagingDescriptors } = require('../staging-installer.cjs')
 const { bindSourceFieldCheck, checkMappingInputs } = require('../transform-engine.cjs')
 const { normalizeWatermarkConfig } = require('../watermark.cjs')
+const { SANITIZATION_MARKER_PATTERN } = require('../payload-redaction.cjs')
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -291,18 +292,31 @@ function stagingReadPlan({ config, context, operatorId }) {
   return { objects, getObjectConfig, prepareRead }
 }
 
-async function checkStoredStagingRow({ config, context, operatorId, pipeline, record }) {
-  const { prepareRead } = stagingReadPlan({ config, context, operatorId })
-  const { objectConfig, aliases, columns } = await prepareRead({
-    object: pipeline.sourceObject, fieldMappings: pipeline.fieldMappings, filters: pipeline.options?.source?.filters,
+async function checkStoredStagingRow({ config, context, operatorId, pipeline, record, transformed }) {
+  const metadata = ['_metaSheetId', '_metaRecordId', '_metaRecordVersion']
+  if (!metadata.some(field => Object.hasOwn(record, field) || (transformed && Object.hasOwn(transformed, field)))) return
+  const sheetId = record._metaSheetId
+  if (!optionalString(sheetId) || sheetId.trim() !== sheetId || SANITIZATION_MARKER_PATTERN.test(sheetId)) {
+    const error = sheetReadRefusal()
+    error.message = '无法确认来源表，不能重放。'
+    throw error
+  }
+  // Only a mapping for the stored sheet can explain the row's logical aliases.
+  const object = pipeline.sourceObject
+  const mapping = config?.objects?.[object]
+  const rowConfig = mapping?.sheetId === sheetId
+    ? { projectId: config.projectId, objects: { [object]: mapping } }
+    : { objects: { [object]: { sheetId } } }
+  const { prepareRead } = stagingReadPlan({ config: rowConfig, context, operatorId })
+  const { aliases, columns } = await prepareRead({
+    object, fieldMappings: pipeline.fieldMappings,
     idempotencyKeyFields: pipeline.idempotencyKeyFields || [], watermarkConfig: normalizeWatermarkConfig(pipeline.options?.watermark || {}),
   })
-  if (record?._metaSheetId !== objectConfig.sheetId) throw sheetReadRefusal()
-  const fields = new Set([...columns.readable, '_metaRecordId', '_metaRecordVersion', '_metaSheetId'])
+  const fields = new Set([...columns.readable, ...metadata])
   for (const [physical, logical] of Object.entries(aliases)) {
-    if (columns.readable.has(physical)) fields.add(logical)
+    if (columns.readable.has(physical) && Object.hasOwn(record, physical)) fields.add(logical)
   }
-  if (Object.keys(record).some(field => !fields.has(field))) throw sheetReadRefusal()
+  if (Object.keys(record).some(field => !fields.has(field) || columns.hidden.has(field))) throw sheetReadRefusal()
 }
 
 function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {}) {

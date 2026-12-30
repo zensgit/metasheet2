@@ -357,6 +357,101 @@ function createDeployment({ keys, failOnError = false, erpFeedback = {}, dateTim
 const fieldOf = (dep, key, field) => (dep.sheet.rowOf(key) || {})[phys(field)] ?? null
 const statusOf = (dep, key) => fieldOf(dep, key, 'erpSyncStatus')
 
+test('the operator can read the feedback key before the target write', async () => {
+  for (const answer of [null, { readableFieldIds: ['FNumber'], hiddenFieldIds: [phys('FNumber')] }]) {
+    const dep = createDeployment({ keys: ['M-1'] })
+    dep.sheet.port.authorize = async () => answer
+    await assert.rejects(dep.run(dep.boot()), error => error.details.run.status === 'failed' && /反馈表/.test(error.details.cause))
+    assert.deepEqual(dep.upserts, [])
+    assert.equal(dep.watermark(), undefined)
+    assert.deepEqual(dep.pending(), [])
+  }
+})
+
+test('live feedback requires a signed-in operator, previews and disabled feedback keep their usual identity', async () => {
+  for (const triggeredBy of ['schedule', 'automation']) {
+    const dep = createDeployment({ keys: ['M-1'] })
+    dep.setPipeline(pipeline => ({ ...pipeline, createdBy: OPERATOR_ID }))
+    const service = { triggeredBy, runAs: 'service', operatorId: OPERATOR_ID }
+    const dry = await dep.run(dep.boot(), { ...service, dryRun: true })
+    assert.equal(dry.run.status, 'succeeded')
+    await assert.rejects(dep.run(dep.boot(), service), error => error.details.run.status === 'failed' && /操作人/.test(error.details.cause))
+    assert.deepEqual(dep.upserts, [])
+    assert.equal(dep.watermark(), undefined)
+    dep.pipeline.options.erpFeedback.enabled = false
+    assert.equal((await dep.run(dep.boot(), service)).run.status, 'succeeded')
+    assert.deepEqual(dep.upserts, ['M-1'])
+    assert.deepEqual(dep.sheet.port.calls, [])
+  }
+})
+
+test('feedback waiting for sheet access is retried for each unwritten row', async () => {
+  for (const failOnError of [false, true]) {
+    const dep = createDeployment({ keys: ['M-1', 'M-2'], failOnError })
+    const { authorize } = dep.sheet.port
+    dep.sheet.port.authorize = input => dep.upserts.length ? null : authorize(input)
+    const first = await dep.run(dep.boot())
+    assert.equal(first.run.status, 'partial')
+    assert.equal(first.run.details.watermarkAdvanced, false)
+    assert.equal(dep.watermark(), undefined)
+    assert.deepEqual(dep.pending('open').map(row => row.idempotency_key), ['M-1', 'M-2'])
+    dep.sheet.port.authorize = authorize
+    const next = await dep.run(dep.boot())
+    assert.deepEqual(next.run.details.erpFeedbackPending, { resent: 2 })
+    assert.deepEqual(dep.upserts, ['M-1', 'M-2'])
+    assert.equal(dep.pending('open').length, 0)
+    assert.equal(next.run.details.watermarkAdvanced, true)
+  }
+})
+
+test('the feedback sheet and key are resolved again after the target write', async () => {
+  for (const method of ['findObjectSheet', 'resolveFieldIds', 'queryRecords']) {
+    const dep = createDeployment({ keys: ['M-1'] })
+    const { provisioning, records } = dep.sheet.context.api.multitable
+    const api = method === 'queryRecords' ? records : provisioning
+    const resolve = api[method]
+    api[method] = async input => {
+      if (dep.upserts.length) throw new Error('feedback unavailable')
+      return resolve(input)
+    }
+    const first = await dep.run(dep.boot())
+    assert.equal(first.run.status, 'partial')
+    assert.equal(first.run.details.watermarkAdvanced, false)
+    assert.equal(dep.pending('open').length, 1)
+    api[method] = resolve
+    await dep.run(dep.boot())
+    assert.equal(statusOf(dep, 'M-1'), 'synced')
+    assert.deepEqual(dep.upserts, ['M-1'])
+  }
+})
+
+test('a new revision is written after the previous feedback is retried', async () => {
+  const dep = createDeployment({ keys: ['M-1'] })
+  const { authorize } = dep.sheet.port
+  dep.sheet.port.authorize = input => dep.upserts.length ? null : authorize(input)
+  await dep.run(dep.boot())
+  dep.sheet.port.authorize = authorize
+  dep.source[0].revision = 'r2'
+  const next = await dep.run(dep.boot())
+  assert.equal(next.run.details.erpFeedbackPending.resent, 1)
+  assert.equal(next.metrics.rowsWritten, 1)
+  assert.equal(next.run.details.watermarkAdvanced, true)
+})
+
+test('a change in sheet access during feedback leaves the remaining rows pending', () => withElapsedTime(async advance => {
+  const dep = createDeployment({ keys: ['M-1', 'M-2', 'M-3', 'M-4'], pageSize: 3 })
+  dep.sheet.hooks.onPatch = () => {
+    advance(5001)
+    dep.sheet.port.authorize = async () => null
+  }
+  const first = await dep.run(dep.boot())
+  assert.equal(first.run.status, 'partial')
+  assert.equal(dep.watermark(), undefined)
+  assert.deepEqual(dep.pending('open').map(row => row.idempotency_key), ['M-2', 'M-3'])
+  assert.deepEqual(dep.upserts, ['M-1', 'M-2', 'M-3'])
+  assert.equal(statusOf(dep, 'M-1'), 'synced')
+}))
+
 test('feedback retry and pending timestamp', async () => {
   for (const failOnError of [false, true]) {
     const dep = createDeployment({ keys: ['M-1'], failOnError })
@@ -371,14 +466,16 @@ test('feedback retry and pending timestamp', async () => {
     })
     assert.equal(dep.sheet.patches.length, 1)
     assert.equal(statusOf(dep, 'M-1'), null)
-    assert.deepEqual(dep.sheet.port.calls, [{ userId: OPERATOR_ID, sheetId: SHEET, purpose: 'target-lookup' }])
-    assert.equal(first.run.details.watermarkAdvanced, true)
+    assert.deepEqual(dep.sheet.port.calls, Array(2).fill({ userId: OPERATOR_ID, sheetId: SHEET, purpose: 'target-lookup' }))
+    assert.equal(first.run.details.watermarkAdvanced, false)
+    assert.equal(first.run.status, 'partial')
     assert.deepEqual(first.run.details.erpFeedbackPending, { registered: 1 })
     assert.equal(dep.pending('open').length, 1)
 
     dep.sheet.hooks.onPatch = null
     dep.sheet.port.authorize = async () => ({ readableFieldIds: [phys('FNumber')], hiddenFieldIds: [phys('lastSyncedAt')] })
-    await dep.run(dep.boot())
+    const waiting = await dep.run(dep.boot())
+    assert.equal(waiting.run.details.watermarkAdvanced, false)
     assert.equal(dep.sheet.patches.length, 1)
     assert.equal(dep.pending('open').length, 1)
 
@@ -399,7 +496,7 @@ test('feedback across rows, retries and pages', () => withElapsedTime(async adva
   dep.sheet.hooks.onPatch = () => { if (dep.sheet.patches.length === 1) advance(5000) }
   await dep.run(dep.boot())
   assert.equal(dep.sheet.patches.length, 4)
-  assert.equal(dep.sheet.port.calls.length, 2)
+  assert.equal(dep.sheet.port.calls.length, 4)
   assert.equal(dep.pending().length, 0)
 }))
 
