@@ -1,0 +1,29 @@
+name: MO-h10c sec
+on: [push]
+concurrency: { group: "mo-h10c-sec-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  gen:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - name: Regenerate the event directory and run its suite
+        run: |
+          cd packages/core-backend
+          npx tsx tests/helpers/regenerate-security-events-directory.ts --write
+          git diff --binary > ../../gen.patch
+          npx vitest run tests/unit/security-events-directory-closure --reporter=default
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: gen, path: gen.patch, if-no-files-found: ignore }
