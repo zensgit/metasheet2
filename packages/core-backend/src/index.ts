@@ -454,6 +454,7 @@ import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
 import { refuseClosedSurface, strictModeSurfaceGate } from './org/strict-mode-surface-gate'
 import { actingOrgOf } from './org/acting-org'
+import { isFileOfOrg } from './org/file-org'
 import { isSheetInsideFence } from './org/object-org'
 import { keepMembersOfAfterSalesProject } from './services/after-sales-recipients'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
@@ -3224,6 +3225,12 @@ export class MetaSheetServer {
         // description; every other plugin gets undefined and the consumer's fail-closed path.
         approvalAssigneeResolver:
           manifest.name === 'plugin-attendance' ? this.buildApprovalAssigneeResolverPort() : undefined,
+        fileOrganization: manifest.name === 'plugin-attendance'
+          ? {
+              isFileOfOrg: (trx: { query(sql: string, params?: unknown[]): Promise<unknown[]> }, fileId: string, orgId: string) =>
+                isFileOfOrg(async (sql, params) => ({ rows: await trx.query(sql, params) }), fileId, orgId),
+            }
+          : undefined,
         getAttendanceApprovalInboxAccess: manifest.name === 'plugin-attendance'
           ? async (userId: string, tab: 'mine' | 'pending' | 'processed') => {
               if (await isRbacAdmin(userId)) return { fullAdmin: true }
