@@ -6,6 +6,11 @@ const NOW = '2026-12-20T16:01:00.000Z'
 const ORIGINAL_REMINDER = '2026-12-20T17:30:47.123Z'
 const MOVED_REMINDER = '2026-12-24T17:30:47.123Z'
 
+// The minute cases need future reminders on the server, independent of the fixed page clock.
+const MINUTE_YEAR = new Date().getUTCFullYear() + 1
+const MINUTE_DAY = `${MINUTE_YEAR}-12-20`
+const MINUTE_NEXT_DAY = `${MINUTE_YEAR}-12-21`
+
 type TaskSnapshot = { title: string; remindAt: string | null; version: number }
 
 test.use({
@@ -80,7 +85,7 @@ for (const scenario of [
   },
   {
     name: 'same-task reload after an incomplete time and a moved reminder',
-    partial: '09:3', completed: '0930', key: 'Tab', serverReminder: '2026-12-21T18:45:47.123Z', minute: true, editTitle: true, changeDay: false,
+    partial: '09:3', completed: '0930', key: 'Tab', serverReminder: `${MINUTE_NEXT_DAY}T18:45:47.123Z`, minute: true, editTitle: true, changeDay: false,
   },
 ] as const) {
   test(`${scenario.name} keeps an invalid draft and restores the original instant`, async ({ page }, info) => {
@@ -89,7 +94,9 @@ for (const scenario of [
     const minute = 'minute' in scenario
     const { now, original, originalDay, originalTime } = fromGap
       ? { now: '2028-03-11T09:10:00.000Z', original: '2028-03-11T10:30:12.345Z', originalDay: '2028-03-11', originalTime: '02:30' }
-      : { now: NOW, original: ORIGINAL_REMINDER, originalDay: '2026-12-20', originalTime: '09:30' }
+      : minute
+        ? { now: `${MINUTE_DAY}T16:01:00.000Z`, original: `${MINUTE_DAY}T17:30:47.123Z`, originalDay: MINUTE_DAY, originalTime: '09:30' }
+        : { now: NOW, original: ORIGINAL_REMINDER, originalDay: '2026-12-20', originalTime: '09:30' }
     const draftDay = crossEditTime ? '2028-03-12' : minute ? originalDay : scenario.partial
     const task = await createReminderTask(info, original)
     const list = await apiAs<{ id: string }>('member_a', 'POST', '/api/task-lists', {
@@ -111,9 +118,9 @@ for (const scenario of [
     if (minute) {
       await time.fill(scenario.partial)
       if (scenario.changeDay) {
-        await date.fill('2026-12-21')
+        await date.fill(MINUTE_NEXT_DAY)
         await page.keyboard.press('Tab')
-        await expect(date).toHaveValue('2026-12-21')
+        await expect(date).toHaveValue(MINUTE_NEXT_DAY)
         await expect(time).toHaveValue(scenario.partial)
         await date.fill(originalDay)
         await page.keyboard.press('Tab')
