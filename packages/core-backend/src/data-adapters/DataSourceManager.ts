@@ -2266,7 +2266,7 @@ export class DataSourceManager extends EventEmitter {
     // fixing the /health route shadow does not leak cross-owner source ids.
     const listed = [...this.adapters].filter(([id]) => this.scopePermitsListing(id, filter))
     if (page) {
-      const asked = listed.slice(page.offset, page.offset + page.limit)
+      const asked = listed
       return new Map(await Promise.all(asked.map(async ([id, adapter]) => [id, await check(adapter)] as const)))
     }
     const health = new Map<string, Awaited<ReturnType<typeof check>>>()
