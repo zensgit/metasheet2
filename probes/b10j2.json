@@ -1,0 +1,89 @@
+{
+  "id": "b10j2",
+  "items": [
+    {
+      "id": "h3-yjs-hand-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (isMultiOrgStrict() && !result.binding.organizationId) return next(realtimeHandshakeError(true))",
+      "new": "if (false) return next(realtimeHandshakeError(true))",
+      "how": "握手没有组织也放行",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-hand-revalidate",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (isMultiOrgStrict() && (!this.connections || this.protection.decision().established !== 'revalidate')) {\n        return next(realtimeHandshakeError(false))",
+      "new": "if (false) {\n        return next(realtimeHandshakeError(false))",
+      "how": "严格模式握手不再要求复核已经开着",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-maywrite",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (strict && (!binding?.organizationId || !this.protection.decision().listenerRequired || !this.authChecker || !this.fieldWriteChecker)) return 'denied'",
+      "new": "if (false) return 'denied'",
+      "how": "严格模式下缺组织、缺监听或没装检查器也不拒绝写入",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-one-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (organizationId && organizationId !== binding.organizationId) return undefined",
+      "new": "if (false) return undefined",
+      "how": "一次合并里来自两个组织也取最后一个组织",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "id": "b10j0",
+  "items": [
+    {
+      "id": "h3-tok-page",
+      "slice": "H3",
+      "file": "packages/core-backend/src/multitable/api-token-service.ts",
+      "old": "if (page && org !== undefined) {",
+      "new": "if (false) {",
+      "how": "严格模式列表不再分页，改走把哈希也查出来的旧路径",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-tok-required",
+      "slice": "H3",
+      "file": "packages/core-backend/src/multitable/api-token-service.ts",
+      "old": "if (org === null) throw new Error('Session organization is required')",
+      "new": "if (false) throw new Error('Session organization is required')",
+      "how": "严格模式没有会话组织也继续管令牌",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-tok-scope",
+      "slice": "H3",
+      "file": "packages/core-backend/src/multitable/api-token-service.ts",
+      "old": "if (org !== undefined) update = update.where('created_by', '=', userId).where('org_id', '=', org)",
+      "new": "if (false) update = update.where('created_by', '=', userId).where('org_id', '=', org)",
+      "how": "吊销和轮换不再限定创建人和组织",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-tok-sheet",
+      "slice": "H3",
+      "file": "packages/core-backend/src/multitable/api-token-service.ts",
+      "old": "throw new Error('Sheet not found')",
+      "new": "throw new Error('Sheet not found skipped')",
+      "how": "表不在栅栏里或空编号不再走原来的找不到",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

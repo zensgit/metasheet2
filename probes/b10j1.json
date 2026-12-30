@@ -1,0 +1,84 @@
+{
+  "id": "b10j1",
+  "items": [
+    {
+      "id": "h3-tok-where",
+      "slice": "H3",
+      "file": "packages/core-backend/src/multitable/api-token-service.ts",
+      "old": "return org === undefined ? tokens : tokens.where('org_id', '=', org)",
+      "new": "return tokens",
+      "how": "按组织取令牌时不再加 org_id 条件",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-binding",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (!binding?.organizationId || binding.userId !== actorId) return undefined",
+      "new": "if (false) return undefined",
+      "how": "来源连接没有组织、或作者对不上，仍算出一个组织",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-emit-global",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "this.emitToRecordRoom(recordId, 'yjs:presence', isMultiOrgStrict() ? undefined : this.getPresenceSnapshot(recordId))",
+      "new": "this.emitToRecordRoom(recordId, 'yjs:presence', this.getPresenceSnapshot(recordId))",
+      "how": "严格模式把整份在场名单发进房间",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-field-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "? await this.fieldWriteChecker(userId, recordId, fieldIds, fieldTypes, binding?.organizationId ?? undefined)",
+      "new": "? await this.fieldWriteChecker(userId, recordId, fieldIds, fieldTypes)",
+      "how": "字段写入检查不带组织",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
