@@ -234,7 +234,8 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     ['POST', `/api/approval-card-deliveries/card-${id}/actions`, { t: link(`card-${id}`), decision, comment: 'x' }]
   const target = () => fx.users.delegate
   const refund: Kind = { prefix: 'afs:', source: 'after-sales', workflow: 'after-sales-refund', plain: true }
-  const ENTRIES: ReadonlyArray<{ name: string; ask: (id: string) => Ask; kind?: Kind }> = [
+  /** With `refused`, the code for an approval that is not there, where it is not the usual one. */
+  const ENTRIES: ReadonlyArray<{ name: string; ask: (id: string) => Ask; kind?: Kind; refused?: string }> = [
     { name: 'approve', ask: act(() => ({ action: 'approve' })) },
     { name: 'reject', ask: act(() => ({ action: 'reject', comment: 'x' })) },
     { name: 'transfer', ask: act(() => ({ action: 'transfer', targetUserId: target() })) },
@@ -254,18 +255,19 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     { name: 'the older reject without a template', ask: old('reject'), kind: { plain: true } },
     { name: 'jump', ask: id => ['POST', `/api/approvals/${id}/jump`, { version: 1, targetNodeKey: 'second', reason: 'x' }] },
     { name: 'remind', ask: id => ['POST', `/api/approvals/${id}/remind`, {}], kind: { started: true } },
-    { name: 'approve on a card', ask: press('approve') },
-    { name: 'reject on a card', ask: press('reject') },
+    { name: 'approve on a card', ask: press('approve'), refused: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' },
+    { name: 'reject on a card', ask: press('reject'), refused: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' },
   ]
 
   describe('requests', () => {
-    it.each(ENTRIES)('$name: a foreign approval is answered like an unknown id and stays as it was', async ({ ask, kind }) => {
+    it.each(ENTRIES)('$name: a foreign approval is answered like an unknown id and stays as it was', async ({ ask, kind, refused = 'APPROVAL_NOT_FOUND' }) => {
       const unknown = `${kind?.prefix ?? ''}${UNKNOWN}`
       for (const person of PEOPLE) {
         const id = await make(kind)
         const before = await stateOf(id)
-        const expected = answer(await send(person, ask(unknown)), unknown)
-        expect(expected[0]).toBeGreaterThanOrEqual(400)
+        const refusal = await send(person, ask(unknown))
+        expect([refusal.status, refusal.code], person).toEqual([404, refused])
+        const expected = answer(refusal, unknown)
         const [reply, notices] = await listen(() => send(person, ask(id)))
         expect.soft(answer(reply, id), person).toEqual(expected)
         expect.soft(notices, person).toEqual([])
@@ -283,6 +285,24 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
         const other = await make({ ...kind, org })
         const today = await compatible(() => send('bMember', ask(other)))
         expect.soft(today.status, `${org} ${today.text}`).toBe(200)
+      }
+    })
+
+    /** The approvals above have a seat for the person and one for the role. Here one of them is the whole claim. */
+    it.each(['user', 'role'] as const)('a seat of the kind %s alone decides in the own organization only', async (type) => {
+      const deciding = ['approve', 'reject', 'handle', 'the older approve', 'the older reject']
+      for (const { name, ask, kind } of ENTRIES.filter(entry => deciding.includes(entry.name))) {
+        const seated = (holder: 'aMember' | 'bMember') => make({ ...kind, holder, seats: [[type, type === 'user' ? fx.users[holder] : 's2a_member']] })
+        const foreign = await seated('bMember')
+        const before = await stateOf(foreign)
+        const refused = await send('bMember', ask(foreign))
+        expect.soft([refused.status, refused.code], name).toEqual([404, 'APPROVAL_NOT_FOUND'])
+        expect.soft(await stateOf(foreign), name).toEqual(before)
+        const today = await compatible(() => send('bMember', ask(foreign)))
+        expect.soft(today.status, `${name} ${today.text}`).toBe(200)
+        const own = await seated('aMember')
+        const reply = await send('aMember', ask(own))
+        expect.soft(reply.status, `${name} ${reply.text}`).toBe(200)
       }
     })
 
@@ -330,7 +350,9 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       const decide = (id: string): Ask => ['POST', route(id), { action: 'approve', expected }]
       const before = await stateOf(made.data.id)
       for (const person of PEOPLE) {
-        expect.soft(answer(await send(person, decide(made.data.id)), made.data.id)).toEqual(answer(await send(person, decide(UNKNOWN)), UNKNOWN))
+        const unknown = await send(person, decide(UNKNOWN))
+        expect([unknown.status, unknown.code], person).toEqual([404, 'APPROVAL_DECISION_UNAVAILABLE'])
+        expect.soft(answer(await send(person, decide(made.data.id)), made.data.id)).toEqual(answer(unknown, UNKNOWN))
       }
       expect.soft(await stateOf(made.data.id)).toEqual(before)
       expect((await send('aAdmin', decide(made.data.id))).status).toBe(200)

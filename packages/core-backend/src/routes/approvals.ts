@@ -67,7 +67,7 @@ import {
   buildApprovalRemindNotificationMessage,
 } from '../services/approval-remind-notification'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
-import { lockApprovalInstance } from '../services/approval-instance-org-loader'
+import { hasApprovalInstance, lockApprovalInstance } from '../services/approval-instance-org-loader'
 import {
   canReadApprovalInstance,
   canAccessBoundHandoffOrg,
@@ -4529,6 +4529,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           )
         } else {
           if (action !== 'approve' && action !== 'reject') {
+            // In strict organization mode an approval that is not there is answered as such, whatever was asked of it.
+            if (!(await hasApprovalInstance(pool, req.params.id, actor))) {
+              throw new ServiceError('Approval not found', 404, 'APPROVAL_NOT_FOUND')
+            }
             return res.status(400).json({
               error: {
                 code: 'VALIDATION_ERROR',
