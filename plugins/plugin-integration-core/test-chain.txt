@@ -245,6 +245,7 @@ node __tests__/metasheet-multitable-target-adapter.test.cjs
 node __tests__/multitable-ownership-guard.test.cjs
 node __tests__/plm-yuantus-wrapper.test.cjs
 node __tests__/pipelines.test.cjs
+node __tests__/pipeline-organization.test.cjs
 node __tests__/transform-validator.test.cjs
 node __tests__/runner-support.test.cjs
 node __tests__/payload-redaction.test.cjs

@@ -18,6 +18,7 @@ const INSTANCE_DIGEST_KEY = crypto.randomBytes(32)
 const { hasUnresolvedRedaction, projectPublicConfig, restoreRedactedConfig } = require('./external-system-config-projection.cjs')
 const { REBIND_REQUIRED_CODE, connectionOwner, movesOrigin, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
+const { assertSheetsOfTenant, configuredSheetIds } = require('./multitable-sheet-org.cjs')
 
 const TABLE = 'integration_external_systems'
 const SQL_READONLY_SOURCE_KIND = 'data-source:sql-readonly'
@@ -491,6 +492,7 @@ function createExternalSystemRegistry({
   idGenerator = crypto.randomUUID,
   dataSourceBinder,
   connectionResolver,
+  sheetAuthority,
 } = {}) {
   if (
     !db ||
@@ -1057,6 +1059,9 @@ function createExternalSystemRegistry({
       if (input.config === undefined && JSON.stringify(updateRow.config) === JSON.stringify(existing.config)) {
         delete updateRow.config
       }
+      if (updateRow.config !== undefined) {
+        await assertSheetsOfTenant(sheetAuthority, normalized.tenantId, configuredSheetIds(updateRow), configuredSheetIds(existing))
+      }
       const rows = await db.updateRow(TABLE, updateRow, {
         ...scopeWhere(normalized),
         id: existing.id,
@@ -1108,6 +1113,7 @@ function createExternalSystemRegistry({
       config: insertConfig,
       credentials_encrypted: credentialsEncrypted === undefined ? null : credentialsEncrypted,
     }
+    await assertSheetsOfTenant(sheetAuthority, normalized.tenantId, configuredSheetIds(insertRow))
     // Same FK participation as the update branch: a bind racing a delete waits on the source's
     // row lock, then fails its FK re-check against data_sources(live_id) and surfaces as a 409.
     const rows = await db.insertOne(TABLE, insertRow)

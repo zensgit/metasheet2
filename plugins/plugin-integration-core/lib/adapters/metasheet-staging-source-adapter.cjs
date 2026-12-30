@@ -15,6 +15,7 @@ const {
   normalizeReadRequest,
   unsupportedAdapterOperation,
 } = require('../contracts.cjs')
+const { assertSystemSheetsOfTenant } = require('../multitable-sheet-org.cjs')
 const { listStagingDescriptors } = require('../staging-installer.cjs')
 
 function isPlainObject(value) {
@@ -223,6 +224,7 @@ function recordData(row, sheetId, physicalToLogical = {}) {
 function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
+  const assertOwnSheets = () => assertSystemSheetsOfTenant(context, normalizedSystem)
   const fieldAliasCache = new Map()
 
   function getObjectConfig(object) {
@@ -246,6 +248,7 @@ function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
 
   return {
     async testConnection() {
+      await assertOwnSheets()
       getRecordsApi(context)
       const objectCount = Object.keys(objects).length
       return {
@@ -259,6 +262,7 @@ function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
     },
 
     async listObjects() {
+      await assertOwnSheets()
       return Object.values(objects).map((objectConfig) => ({
         name: objectConfig.objectId,
         label: objectConfig.label,
@@ -270,6 +274,7 @@ function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
     },
 
     async getSchema(input = {}) {
+      await assertOwnSheets()
       const object = requiredString(input.object, 'object')
       const objectConfig = getObjectConfig(object)
       return {
@@ -289,6 +294,8 @@ function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
       const objectConfig = getObjectConfig(request.object)
       const recordsApi = getRecordsApi(context)
       const offset = parseOffsetCursor(request.cursor)
+      // Asked for every page: a sheet moved during a run ends the run at the next page.
+      await assertOwnSheets()
       const rows = await recordsApi.queryRecords({
         sheetId: objectConfig.sheetId,
         filters: request.filters,

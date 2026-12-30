@@ -4784,7 +4784,9 @@ export function adminUsersRouter(): Router {
         )
       }
 
-      const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+      // An invitation belongs with its account: the page shows those of the accounts on the roster.
+      const roster = orgRosterCondition(req, 'inv.user_id', values)
+      const whereSql = where.length || roster ? `WHERE ${where.join(' AND ') || 'TRUE'}${roster}` : ''
       const countResult = await query<{ c: number }>(
         `SELECT COUNT(*)::int AS c
          FROM user_invites inv
@@ -4793,6 +4795,8 @@ export function adminUsersRouter(): Router {
         values,
       )
 
+      // An account can come from another organization with its invitations: their sender is named when on the roster too.
+      const sender = orgRosterCondition(req, 'inviter.id', values)
       values.push(pageSize, offset)
       const rows = await query<AdminInviteLedgerRow>(
         `SELECT
@@ -4815,7 +4819,7 @@ export function adminUsersRouter(): Router {
             inviter.name AS invited_by_name
          FROM user_invites inv
          LEFT JOIN users u ON u.id = inv.user_id
-         LEFT JOIN users inviter ON inviter.id = inv.invited_by
+         LEFT JOIN users inviter ON inviter.id = inv.invited_by${sender}
          ${whereSql}
          ORDER BY inv.created_at DESC
          LIMIT $${values.length - 1} OFFSET $${values.length}`,
@@ -4852,17 +4856,18 @@ export function adminUsersRouter(): Router {
       const inviteId = String(req.params.inviteId || '').trim()
       if (!inviteId) return jsonError(res, 400, 'INVITE_ID_REQUIRED', 'inviteId is required')
 
+      const params: unknown[] = [inviteId]
       const result = await query<AdminInviteLedgerRow>(
         `UPDATE user_invites
          SET status = 'revoked',
              updated_at = NOW()
          WHERE id = $1
-           AND status = 'pending'
+           AND status = 'pending'${orgRosterCondition(req, 'user_id', params)}
          RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at,
                    NULL::text AS user_name,
                    NULL::text AS invited_by_email,
                    NULL::text AS invited_by_name`,
-        [inviteId],
+        params,
       )
 
       const invite = result.rows[0]
@@ -4906,6 +4911,7 @@ export function adminUsersRouter(): Router {
       const inviteId = String(req.params.inviteId || '').trim()
       if (!inviteId) return jsonError(res, 400, 'INVITE_ID_REQUIRED', 'inviteId is required')
 
+      const readParams: unknown[] = [inviteId]
       const currentResult = await query<AdminInviteLedgerRow>(
         `SELECT
             inv.id,
@@ -4929,8 +4935,8 @@ export function adminUsersRouter(): Router {
          FROM user_invites inv
          LEFT JOIN users u ON u.id = inv.user_id
          LEFT JOIN users inviter ON inviter.id = inv.invited_by
-         WHERE inv.id = $1`,
-        [inviteId],
+         WHERE inv.id = $1${orgRosterCondition(req, 'inv.user_id', readParams)}`,
+        readParams,
       )
 
       const current = currentResult.rows[0]
@@ -4960,7 +4966,8 @@ export function adminUsersRouter(): Router {
       })
 
       // The write states its own conditions rather than relying on the read above: the row is not
-      // accepted, and its account has not completed its first sign-in.
+      // accepted, its account has not completed its first sign-in and is on the page's roster.
+      const writeParams: unknown[] = [inviteId, inviteToken, adminUserId]
       const updateResult = await query<AdminInviteLedgerRow>(
         `UPDATE user_invites
          SET invite_token = $2,
@@ -4972,12 +4979,12 @@ export function adminUsersRouter(): Router {
              updated_at = NOW()
          WHERE id = $1
            AND status <> 'accepted'
-           AND NOT ${inviteAccountOnboardedSql('user_invites')}
+           AND NOT ${inviteAccountOnboardedSql('user_invites')}${orgRosterCondition(req, 'user_id', writeParams)}
          RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at,
                    NULL::text AS user_name,
                    NULL::text AS invited_by_email,
                    NULL::text AS invited_by_name`,
-        [inviteId, inviteToken, adminUserId],
+        writeParams,
       )
 
       // No row means the invite or its account changed after the read; nothing was written and the

@@ -81,6 +81,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'POST /api/auth/refresh-token': 'none',
   'POST /api/auth/register': 'none',
   // MX-08
+  'GET /api/admin/invites': 'session',
   'GET /api/admin/role-delegation/member-groups': 'session',
   'GET /api/admin/role-delegation/member-groups/:groupId': 'session',
   'GET /api/admin/role-delegation/scope-templates': 'session',
@@ -89,6 +90,8 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'GET /api/admin/role-delegation/users': 'session',
   'GET /api/admin/role-delegation/users/:userId/access': 'session',
   'PATCH /api/admin/role-delegation/users/:userId/namespaces/:namespace/admission': 'session',
+  'POST /api/admin/invites/:inviteId/resend': 'session',
+  'POST /api/admin/invites/:inviteId/revoke': 'session',
   'POST /api/admin/role-delegation/member-groups': 'session',
   'POST /api/admin/role-delegation/scope-templates': 'session',
   'POST /api/admin/role-delegation/scope-templates/:templateId/departments/:action(assign|unassign)': 'session',
@@ -159,6 +162,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'POST /api/elearning-app/installation': 'session',
   'PUT /api/elearning-app/installation': 'session',
   // MX-40
+  'host-service multitableSheetOrgAuthority': 'object',
   'plugin-api integration-core.createPipelineRun': 'object',
   'plugin-api integration-core.getDeadLetter': 'object',
   'plugin-api integration-core.getExternalSystem': 'object',

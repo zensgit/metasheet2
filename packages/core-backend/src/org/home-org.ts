@@ -214,6 +214,13 @@ export async function setHomeOrg(change: {
           `INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1::text, $2::text, $3::text) RETURNING ${HOME_COLUMNS}`,
           [change.userId, change.orgId, change.actorId],
         )
+      // An invitation is a way into the organization that sent it. The user row, locked above, is also what an acceptance
+      // takes first, so an invitation is accepted before the move or not at all. The new organization can send it again.
+      if (current && isMultiOrgStrict()) {
+        await client.query(
+          `UPDATE user_invites SET status = 'revoked', updated_at = NOW() WHERE user_id = $1::text AND status = 'pending'`, [change.userId],
+        )
+      }
       await notifyRealtimeInvalidation(client, { kind: 'user', userId: change.userId })
       return { home: toHomeOrg(written.rows[0])!, changed: true, previousOrgId: current?.orgId ?? null }
     })

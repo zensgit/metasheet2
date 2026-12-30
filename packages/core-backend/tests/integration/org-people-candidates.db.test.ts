@@ -339,6 +339,132 @@ suite('People and member groups offered to the session organization', () => {
     }
   })
 
+  it('lists, resends and revokes only invitations to accounts of the administrator’s own organization', async () => {
+    const { issueInviteToken } = await import('../../src/auth/invite-tokens')
+    const { recordInvite } = await import('../../src/auth/invite-ledger')
+    const invite = async (userId: string): Promise<string> => {
+      const email = `${userId}@s2a.test`
+      const entry = await recordInvite({ userId, email, productMode: 'platform', inviteToken: issueInviteToken({ userId, email }) })
+      return entry!.id
+    }
+    // An account of A that has not signed in yet.
+    const newcomer = randomUUID()
+    await fx.db.query(`INSERT INTO users (id, email, name, password_hash) VALUES ($1, $1 || '@s2a.test', 'Newcomer', 'x')`, [newcomer])
+    await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [newcomer, fx.orgs.a])
+    const foreign = await invite(newcomer)
+    const own = await invite(fx.targets.users.localAccount)
+    const list = async (actor: ActorKey, query = '') => (await get(actor, '/api/admin/invites' + query)).data.data
+    const act = (actor: ActorKey, id: string, action: string) => fx.call(actor, 'POST', `/api/admin/invites/${id}/${action}`)
+    const stored = async () => (await fx.db.query('SELECT * FROM user_invites WHERE id = $1', [foreign])).rows[0]
+    try {
+      expect(await list('bAdmin')).toMatchObject({ items: [{ id: own }], total: 1 })
+      for (const query of [`?userId=${newcomer}`, '?q=Newcomer', '?q=Newcomer&status=pending']) {
+        expect.soft(await list('bAdmin', query), query).toMatchObject({ items: [], total: 0 })
+        expect.soft(await list('aAdmin', query), query).toMatchObject({ items: [{ id: foreign }], total: 1 })
+      }
+      const before = await stored()
+      expect((await fx.call('aMember', 'GET', '/api/admin/invites')).status).toBe(403)
+      for (const action of ['resend', 'revoke']) {
+        expect.soft((await act('aMember', foreign, action)).status, action).toBe(403)
+        const missing = await act('bAdmin', randomUUID(), action)
+        expect.soft([missing.status, missing.code], action).toEqual([404, 'INVITE_NOT_FOUND'])
+        const refused = await act('bAdmin', foreign, action)
+        expect.soft([refused.status, refused.text], action).toEqual([missing.status, missing.text])
+        expect.soft((await act('bAdmin', own, action)).status, action).toBe(200)
+      }
+      // The membership of the account ends between the read and the write of a resend.
+      const { poolManager } = await import('../../src/integration/db/connection-pool')
+      const pool = poolManager.get()
+      const ask = pool.query.bind(pool)
+      const leaving = vi.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        const result = await ask(sql, params)
+        if (sql.includes('AS account_onboarded')) await ask('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [newcomer])
+        return result
+      })
+      const late = await act('aAdmin', foreign, 'resend')
+      leaving.mockRestore()
+      expect([late.status, late.code]).toEqual([409, 'INVITE_RESEND_CONFLICT'])
+      expect(await stored()).toEqual(before)
+      await compatibility(async () => {
+        expect(await list('bAdmin', `?userId=${newcomer}`)).toMatchObject({ items: [{ id: foreign }], total: 1 })
+        for (const action of ['resend', 'revoke']) expect((await act('bAdmin', foreign, action)).status, action).toBe(200)
+      })
+    } finally {
+      await fx.db.query('DELETE FROM user_invites WHERE id = ANY($1)', [[foreign, own]])
+      await fx.db.query('DELETE FROM users WHERE id = $1', [newcomer])
+    }
+  })
+
+  it('names the sender of an invitation only when the sender is on the roster too', async () => {
+    const { issueInviteToken } = await import('../../src/auth/invite-tokens')
+    const { recordInvite } = await import('../../src/auth/invite-ledger')
+    const userId = fx.targets.users.localAccount
+    const email = `${userId}@s2a.test`
+    const shown = async () => {
+      const { items, total } = (await get('bAdmin', `/api/admin/invites?userId=${userId}&pageSize=1`)).data.data
+      return [total, items.length, items[0].invited_by_name, items[0].invited_by_email]
+    }
+    for (const actor of ['aAdmin', 'bAdmin'] as const) {
+      const invitedBy = fx.users[actor]
+      const named = [1, 1, invitedBy, `${invitedBy}@s2a.test`]
+      await recordInvite({ userId, email, productMode: 'platform', invitedBy, inviteToken: issueInviteToken({ userId, email }) })
+      try {
+        expect.soft(await shown(), actor).toEqual(actor === 'bAdmin' ? named : [1, 1, null, null])
+        await compatibility(async () => { expect(await shown()).toEqual(named) })
+      } finally {
+        await fx.db.query('DELETE FROM user_invites WHERE user_id = $1', [userId])
+      }
+    }
+  })
+
+  it('ends a pending invitation when its account moves to another organization, where it can be sent again', async () => {
+    const { issueInviteToken } = await import('../../src/auth/invite-tokens')
+    const { recordInvite } = await import('../../src/auth/invite-ledger')
+    const newcomer = randomUUID()
+    const email = `${newcomer}@s2a.test`
+    const invite = async () => {
+      const inviteToken = issueInviteToken({ userId: newcomer, email })
+      return { inviteToken, id: (await recordInvite({ userId: newcomer, email, productMode: 'platform', inviteToken, invitedBy: fx.users.aAdmin }))!.id }
+    }
+    const status = async (id: string) => (await fx.db.query('SELECT status FROM user_invites WHERE id = $1', [id])).rows[0].status
+    const open = (token: string) => fx.call(null, 'GET', `/api/auth/invite/preview?token=${encodeURIComponent(token)}`)
+    const accept = (token: string) => fx.call(null, 'POST', '/api/auth/invite/accept', { body: { token, password: 'Newcomer!Entry2345' } })
+    const move = async (orgId: string) => {
+      await fx.db.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [newcomer])
+      const moved = await fx.call('aAdmin', 'POST', `/api/admin/users/${newcomer}/home-org`, { body: { orgId } })
+      expect(moved.status, moved.text).toBe(200)
+      await fx.db.query(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)
+        ON CONFLICT (user_id, org_id) DO UPDATE SET is_active = true`, [newcomer, orgId])
+    }
+    await fx.db.query(`INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, 'Newcomer', 'x')`, [newcomer, email])
+    await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [newcomer, fx.orgs.a])
+    try {
+      const { inviteToken, id } = await invite()
+      const accepted = await invite()
+      await fx.db.query("UPDATE user_invites SET status = 'accepted' WHERE id = $1", [accepted.id])
+      await move(fx.orgs.a)
+      expect([await status(id), (await open(inviteToken)).status]).toEqual(['pending', 200])
+      await compatibility(async () => {
+        await move(fx.orgs.b)
+        expect(await status(id)).toBe('pending')
+        await move(fx.orgs.a)
+      })
+
+      await move(fx.orgs.b)
+      expect([await status(id), await status(accepted.id)]).toEqual(['revoked', 'accepted'])
+      for (const reply of [await open(inviteToken), await accept(inviteToken)]) expect([reply.status, reply.code]).toEqual([409, 'INVITE_NOT_PENDING'])
+      expect((await fx.db.query('SELECT password_hash FROM users WHERE id = $1', [newcomer])).rows).toEqual([{ password_hash: 'x' }])
+
+      await fx.db.query('DELETE FROM user_invites WHERE id = $1', [accepted.id])
+      const again = await fx.call('bAdmin', 'POST', `/api/admin/invites/${id}/resend`)
+      expect(again.status, again.text).toBe(200)
+      expect((await accept(again.data.data.inviteToken)).status).toBe(200)
+    } finally {
+      await fx.db.query('DELETE FROM user_invites WHERE user_id = $1', [newcomer])
+      await fx.db.query('DELETE FROM users WHERE id = $1', [newcomer])
+    }
+  })
+
   it('uses the same roster for an off-page pinned profile, summary and role options', async () => {
     const id = fx.users.aMember
     const list = async () => (await get('bAdmin', `/api/admin/users?meta=1&q=${id}&page=2&userId=${id}`)).data.data

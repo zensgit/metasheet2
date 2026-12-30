@@ -22,7 +22,7 @@ import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec-generated'
 import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
 import type { ScanCheck, ScanRetired, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
 import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
-import { HARD_RULE_EXTRA_CHECKS, vectorsOfCheck } from './hard-rule-vectors'
+import { HARD_RULE_EXTRA_CHECKS, projectOrgSql, vectorsOfCheck } from './hard-rule-vectors'
 import type { IsolationRulesQuery } from './isolation-rules'
 
 export { KIND_TABLES, OBJECT_TABLES }
@@ -422,7 +422,7 @@ class Builder {
       return `SELECT violations, 0 AS dangling, unresolved, listed FROM (${this.countObjects(source + many.from, rowOrg, present, lookup, siblings)}) c`
     }
     if (target.kind === 'project-handle') {
-      const org = `(CASE WHEN ${text} ~ '^[^:]+:.+' THEN split_part(${text}, ':', 1) END)`
+      const org = projectOrgSql(text)
       return this.countObjects(source + many.from, rowOrg, present,
         `SELECT ${org} AS org, false AS shared WHERE ${org} IS NOT NULL`, siblings)
     }
@@ -678,7 +678,7 @@ class Builder {
       } else if (kind === 'actor') parts.push(this.history(values, rowOrg, `${only} AND ${exists}`, 'x.v'))
       else if (kind === 'org') parts.push(this.namedOrg(values, rowOrg, only))
       else if (kind === 'projectHandle') {
-        const org = `(CASE WHEN x.v ~ '^[^:]+:.+' THEN split_part(x.v, ':', 1) END)`
+        const org = projectOrgSql('x.v')
         parts.push(this.countObjects(values, rowOrg, `${only} AND ${org} IS NOT NULL`, `SELECT ${org} AS org, false AS shared`, null))
       } else if (kind === 'any' || kind === 'anyHistory') {
         const lookup = this.lookup(OBJECT_TABLES.map(table => ({ table })), 'x.v', 'text', false)

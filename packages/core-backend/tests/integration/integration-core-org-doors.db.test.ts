@@ -1,0 +1,561 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+import { concretePath } from '../org-isolation/entry-points/gate'
+import { injectOrg, writeRequest } from '../org-isolation/entry-points/probes'
+import { entryRows, type EntryRow } from '../org-isolation/entry-points/rows'
+import { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } from '../../src/org/hard-rule-scanner'
+import { HARD_RULE_VECTORS } from '../../src/org/hard-rule-vectors'
+import type { PluginContext } from '../../src/types/plugin'
+
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return { ...mode, isMultiOrgStrict: mode.isMultiOrgEnabled }
+})
+
+vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/integrations/dingtalk/client')>()
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...actual, ...fakeDingTalkClient(() => new actual.DingTalkBusinessError('Not an issued code', null)) }
+})
+
+const url = process.env.DATABASE_URL
+if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+
+const ACTION = 'plm.stock-preparation.pull-bom.v1'
+const UNKNOWN = '00000000-0000-4000-8000-000000000000'
+
+describe.skipIf(!url)('integration and stock preparation organization boundaries', () => {
+  let fx: MultiOrgFixture
+  let plugin: PluginContext
+  const root = '/api/integration'
+  /** In the names of objects of A and nowhere else. */
+  const marker = 'Existing at A'
+  const pipeline = {
+    name: 'Sync', sourceSystemId: 'src', sourceObject: 'items', targetSystemId: 'dst', targetObject: 'items',
+    mode: 'manual', status: 'active', fieldMappings: [{ sourceField: 'code', targetField: 'code' }],
+  }
+  const ensure = (tenant: string, id: string, baseId?: string) =>
+    plugin.api.multitable!.provisioning.ensureObject({
+      projectId: tenant + ':integration-core', baseId, descriptor: { id, name: id, fields: [{ id: 'code', name: 'code', type: 'string' }] },
+    })
+  const http = (family: string) => entryRows().filter(row => row.family === family && row.kind !== 'non-http')
+  const ask = (actor: ActorKey, row: EntryRow, path: string, body: object, extra: Record<string, string> = {}) => {
+    const { method, headers } = writeRequest(row)
+    return fx.call(actor, method, path, { headers: { ...headers, ...extra }, body: method === 'GET' ? undefined : body })
+  }
+  const methods = (api: string) => entryRows().flatMap(({ key }) => key.startsWith(`plugin-api ${api}.`) ? [key.slice(`plugin-api ${api}.`.length)] : [])
+
+  beforeAll(async () => {
+    vi.stubEnv('MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED', undefined)
+    vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+    // One target for the whole deployment, used while project sheets are off. The sheet is one of A.
+    vi.stubEnv('INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON', JSON.stringify([{
+      actionId: ACTION, source: { externalSystemId: 'plm', kind: 'data-source:sql-readonly' },
+      target: { sheetId: 'deployment', objectId: 'deployment' },
+    }]))
+    fx = await createMultiOrgFixture(url!)
+    plugin = fx.pluginContext('plugin-integration-core')
+    const a = await ensure(fx.orgs.a, 'source')
+    const b = await ensure(fx.orgs.b, 'source')
+    const target = await ensure(fx.orgs.a, 'target')
+    await fx.db.query("INSERT INTO meta_sheets (id, base_id, name) VALUES ('deployment', $1, 'deployment')", [target.sheet.baseId])
+    for (const [id, role, sheet] of [['src', 'source', b], ['local', 'source', a], ['dst', 'target', target], ['other', 'target', b]] as const) {
+      await fx.db.query(`INSERT INTO integration_external_systems (id, tenant_id, name, kind, role, config, status)
+        VALUES ($1, $2, $3, $4, $5, $6, 'active')`, [id, fx.orgs.a, `${marker} ${id}`, role === 'source' ? 'metasheet:staging' : 'metasheet:multitable',
+        role, { objects: { items: { sheetId: sheet.sheet.id, fields: ['code'] } } }])
+    }
+    await fx.db.query(`INSERT INTO integration_pipelines
+      (id, tenant_id, name, source_system_id, source_object, target_system_id, target_object, status, created_by)
+      VALUES ('old', $1, $3, 'src', 'items', 'dst', 'items', 'active', $2)`, [fx.orgs.a, fx.users.aAdmin, marker])
+    await fx.db.query(`INSERT INTO integration_field_mappings (id, pipeline_id, source_field, target_field)
+      VALUES ('mapping', 'old', 'code', 'code')`)
+    await fx.db.query(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id)
+      VALUES ('wrong', $1, 'WRONG', $2, 'source'), ('right', $1, 'RIGHT', $3, 'source')`, [fx.orgs.a, b.sheet.id, a.sheet.id])
+  }, 600_000)
+
+  afterAll(async () => {
+    await fx?.close()
+    vi.unstubAllEnvs()
+  }, 120_000)
+
+  it('binds integration routes to the verified session even with the staged switch off', async () => {
+    for (const actor of ['bMember', 'bAdmin'] as const) {
+      const read = await fx.call(actor, 'GET', root + '/pipelines?tenantId=' + fx.orgs.a)
+      expect(read).toMatchObject({ status: 403, code: 'TENANT_MISMATCH' })
+      const write = await fx.call(actor, 'POST', root + '/pipelines?tenantId=' + fx.orgs.a, { body: { ...pipeline, tenantId: fx.orgs.b } })
+      expect(write).toMatchObject({ status: 403, code: 'TENANT_MISMATCH' })
+      const own = await fx.call(actor, 'GET', root + '/pipelines')
+      expect(own.status).toBe(200)
+      expect(own.text).not.toContain(marker)
+    }
+    expect((await fx.call('aMember', 'GET', root + '/pipelines')).text).toContain(marker)
+  })
+
+  it('refuses another organization named in any integration request', async () => {
+    const { a, b } = fx.orgs
+    const staging = (tenantId: string) => tenantId + ':integration-core'
+    for (const row of http('MX-40')) {
+      const path = concretePath(row.path!)
+      const named = async (actor: ActorKey, fields: Record<string, string>) => {
+        const reply = row.method === 'GET' || row.method === 'DELETE'
+          ? await ask(actor, row, `${path}?${new URLSearchParams(fields)}`, {})
+          : await ask(actor, row, path, fields)
+        return [reply.status, reply.code]
+      }
+      for (const actor of ['bMember', 'bAdmin'] as const) {
+        for (const foreign of [{ tenantId: a }, { tenantId: 'unknown' }, { projectId: staging(a) }, { projectId: staging('unknown') }]) {
+          expect.soft(await named(actor, foreign), `${actor} ${row.key} ${Object.keys(foreign)}`).toEqual([403, 'TENANT_MISMATCH'])
+        }
+      }
+      expect.soft(await named('bMember', { tenantId: b, projectId: staging(b) }), row.key).not.toContain('TENANT_MISMATCH')
+    }
+  }, 600_000)
+
+  it('answers for objects of another organization as for unknown ones on every integration route', async () => {
+    const { a } = fx.orgs
+    const own: Record<string, string> = {
+      'bridge-agent-checklists': 'a-checklist', 'dead-letters': 'a-letter', 'external-systems': 'local', pipelines: 'old',
+      'read-source-compositions': 'a-composition', 'read-source-configs': 'a-config', runs: 'a-run', templates: 'a-template',
+    }
+    await fx.db.query(`INSERT INTO integration_runs (id, tenant_id, pipeline_id, mode, triggered_by, status, error_summary)
+      VALUES ('a-run', $1, 'old', 'manual', 'api', 'failed', $2)`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_dead_letters (id, tenant_id, run_id, pipeline_id, source_payload, error_code, error_message)
+      VALUES ('a-letter', $1, 'a-run', 'old', '{}', 'FAILED', $2)`, [a, marker])
+    await fx.db.query("INSERT INTO integration_templates (id, tenant_id, name, target_kind) VALUES ('a-template', $1, $2, 'metasheet:multitable')", [a, marker])
+    await fx.db.query(`INSERT INTO integration_read_source_configs (id, tenant_id, system_id, object, mode, config, content_key, version)
+      VALUES ('a-config', $1, 'local', $2, 'single_record', '{}', 'key', 1)`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_read_source_composition_configs (id, tenant_id, name, config, content_key, version)
+      VALUES ('a-composition', $1, $2, '{}', 'key', 1)`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_bridge_agent_checklists (id, tenant_id, checklist, content_key, version, status)
+      VALUES ('a-checklist', $1, $2, 'key', 1, 'approved')`, [a, JSON.stringify({ name: marker })])
+    const unknown = Object.fromEntries(Object.keys(own).map(kind => [kind, 'unknown-' + kind]))
+    const stored = async () => {
+      const { rows } = await fx.db.query(`SELECT table_name AS name FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'tenant_id' AND table_name LIKE 'integration\\_%' ORDER BY 1`)
+      const state: Record<string, unknown> = {}
+      for (const { name } of rows) {
+        state[name] = (await fx.db.query(`SELECT to_jsonb(t) AS row FROM ${name} t WHERE tenant_id = $1 ORDER BY to_jsonb(t)::text`, [a])).rows
+      }
+      return state
+    }
+    const request = (actor: ActorKey, row: EntryRow, ids: Record<string, string>, projectNo: string) => {
+      const kind = row.path!.split('/')[3]!
+      const path = concretePath(row.path!, name => name === 'projectNo' ? projectNo : name === 'actionId' ? ACTION
+        : name === 'id' || name === 'runId' ? ids[kind] ?? UNKNOWN : UNKNOWN)
+      const named = {
+        projectNo, pipelineId: ids.pipelines!, runId: ids.runs!, templateId: ids.templates!, configId: ids['read-source-configs']!,
+        externalSystemId: ids['external-systems']!, systemId: ids['external-systems']!,
+        sourceSystemId: ids['external-systems']!, targetSystemId: ids['external-systems']!,
+      }
+      return ask(actor, row, `${path}?${new URLSearchParams(named)}`, named)
+    }
+    const names = new RegExp([...Object.values(own), ...Object.values(unknown), 'RIGHT', 'UNKNOWN', '[0-9a-f]{8}-[0-9a-f-]{27}'].join('|'), 'g')
+    const outcome = (reply: Reply) => reply.status < 300 ? 'ok' : [reply.status, reply.code, reply.text.replace(names, '*')]
+    // The objects are there for the administrator of their own organization.
+    const reads = http('MX-40').filter(row => row.method === 'GET' && /^\/api\/integration\/[a-z-]+\/:(id|runId)$/.test(row.path!))
+    expect(reads.length).toBeGreaterThan(5)
+    for (const row of reads) expect.soft((await request('aAdmin', row, own, 'RIGHT')).status, row.key).toBe(200)
+    const before = await stored()
+    for (const row of http('MX-40')) {
+      for (const actor of ['bMember', 'bAdmin'] as const) {
+        const missing = await request(actor, row, unknown, 'UNKNOWN')
+        const foreign = await request(actor, row, own, 'RIGHT')
+        expect.soft(outcome(foreign), `${actor} ${row.key}`).toEqual(outcome(missing))
+        expect.soft(foreign.text, `${actor} ${row.key}`).not.toContain(marker)
+      }
+    }
+    expect(await stored()).toEqual(before)
+  }, 900_000)
+
+  it('rejects a foreign source or target before saving a pipeline', async () => {
+    for (const body of [pipeline, { ...pipeline, sourceSystemId: 'local', targetSystemId: 'other' }]) {
+      const reply = await fx.call('aAdmin', 'POST', root + '/pipelines', { body })
+      expect.soft([reply.status, reply.code], reply.text).toEqual([422, 'CROSS_ORG_REFERENCE'])
+    }
+    expect((await fx.db.query("SELECT id FROM integration_pipelines WHERE name = 'Sync'")).rows).toEqual([])
+    const own = await fx.call('aAdmin', 'POST', root + '/pipelines', { body: { ...pipeline, name: 'Local', sourceSystemId: 'local' } })
+    expect(own.status, own.text).toBe(201)
+  })
+
+  it('switches a system with a foreign sheet off but does not store its configuration again', async () => {
+    const saved = async () => (await fx.db.query("SELECT status, config FROM integration_external_systems WHERE id = 'other'")).rows[0]
+    const { config } = await saved()
+    const save = (body: object) => fx.call('aAdmin', 'POST', root + '/external-systems', {
+      body: { id: 'other', name: `${marker} other`, kind: 'metasheet:multitable', role: 'target', ...body },
+    })
+    const refused = await save({ config: { ...config, note: 'changed' }, status: 'inactive' })
+    expect([refused.status, refused.code], refused.text).toEqual([422, 'CROSS_ORG_REFERENCE'])
+    expect(await saved()).toEqual({ status: 'active', config })
+    const off = await save({ status: 'inactive' })
+    expect(off.status, off.text).toBe(201)
+    expect(await saved()).toEqual({ status: 'inactive', config })
+    expect((await save({ status: 'active' })).status).toBe(201)
+  })
+
+  it('checks the sheet before object and schema discovery', async () => {
+    for (const suffix of ['objects', 'schema?object=items']) {
+      for (const id of ['src', 'other']) {
+        const reply = await fx.call('aAdmin', 'GET', root + '/external-systems/' + id + '/' + suffix)
+        expect.soft([reply.status, reply.code], reply.text).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      }
+      expect((await fx.call('aAdmin', 'GET', root + '/external-systems/local/' + suffix)).status).toBe(200)
+    }
+  })
+
+  it.each(['dry-run', 'run'])('rejects a saved cross-organization pipeline before %s', async action => {
+    const runs = async () => (await fx.db.query("SELECT id FROM integration_runs WHERE pipeline_id = 'old'")).rows
+    const before = await runs()
+    const reply = await fx.call('aAdmin', 'POST', root + '/pipelines/old/' + action, { body: {} })
+    expect([reply.status, reply.code], reply.text).toEqual([422, 'CROSS_ORG_REFERENCE'])
+    expect(await runs()).toEqual(before)
+  })
+
+  it('checks the job organization without a session and rejects an inactive organization', async () => {
+    const authority = plugin.services.multitableSheetOrgAuthority!
+    const sheetIds = [fx.objects.a.ids.sheet!]
+    for (const tenantId of [fx.orgs.b, '', 'unknown', fx.orgs.c]) {
+      await expect(authority.assertSheetsInOrganization({ tenantId, sheetIds: tenantId === fx.orgs.b ? sheetIds : [] }))
+        .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+    }
+    await authority.assertSheetsInOrganization({ tenantId: fx.orgs.a, sheetIds })
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    await expect(tenantContext.runAsync(fx.orgs.b, () => authority.assertSheetsInOrganization({ tenantId: fx.orgs.a, sheetIds })))
+      .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+  })
+
+  it('keeps the name of a sheet that is gone in a stored setting and accepts no other sheet that is not of the organization', async () => {
+    const authority = plugin.services.multitableSheetOrgAuthority!
+    const own = fx.objects.a.ids.sheet!
+    await fx.db.query("INSERT INTO meta_sheets (id, name) VALUES ('without-base', 'without-base')")
+    const work = { tenantId: fx.orgs.a, sheetIds: [own, 'gone'] }
+    await authority.assertSheetsInOrganization({ ...work, storedSheetIds: ['gone'] })
+    await expect(authority.assertSheetsInOrganization(work)).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+    for (const foreign of [fx.objects.b.ids.sheet!, 'without-base']) {
+      const sheetIds = [...work.sheetIds, foreign]
+      await expect(authority.assertSheetsInOrganization({ ...work, sheetIds, storedSheetIds: sheetIds }), foreign)
+        .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+    }
+    expect(await authority.sheetsInOrganization({ tenantId: fx.orgs.a, sheetIds: [own, 'gone', 'without-base'] })).toEqual([own])
+  })
+
+  it('answers for a new setting alike whether the sheet it names is of another organization or nobody\'s', async () => {
+    const { getObjectSheetId } = await import('../../src/multitable/provisioning')
+    // The id of a plugin table follows from the organization and the name of the table.
+    const project = fx.orgs.b + ':integration-core'
+    const [made, notMade] = [getObjectSheetId(project, 'source'), getObjectSheetId(project, 'not-made')]
+    expect((await fx.db.query('SELECT id FROM meta_sheets WHERE id = ANY($1)', [[made, notMade]])).rows).toEqual([{ id: made }])
+    const system = (id: string, sheetId: string) => fx.call('aAdmin', 'POST', root + '/external-systems', { body: {
+      id, name: id, kind: 'metasheet:staging', role: 'source', status: 'active', config: { objects: { items: { sheetId, fields: ['code'] } } },
+    } })
+    const connect = (body: object) => fx.call('aAdmin', 'POST', root + '/pipelines', { body: { ...pipeline, sourceSystemId: 'local', ...body } })
+    for (const sheetId of [made, notMade]) {
+      for (const reply of [await system('new', sheetId), await connect({ name: 'New', stagingSheetId: sheetId })]) {
+        expect.soft([reply.status, reply.code], reply.text).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      }
+    }
+    expect((await fx.db.query("SELECT id FROM integration_external_systems WHERE id = 'new'")).rows).toEqual([])
+    expect((await fx.db.query("SELECT id FROM integration_pipelines WHERE name = 'New'")).rows).toEqual([])
+
+    // What is stored stays usable after its sheets are gone: the one of the system and the one of the pipeline.
+    const [sheet, staging] = [(await ensure(fx.orgs.a, 'short-lived')).sheet, (await ensure(fx.orgs.a, 'short-lived-staging')).sheet]
+    expect((await system('gone', sheet.id)).status).toBe(201)
+    const both = { name: 'Gone', sourceSystemId: 'gone', stagingSheetId: staging.id }
+    const stored = await connect(both)
+    expect(stored.status, stored.text).toBe(201)
+    await fx.db.query('DELETE FROM meta_sheets WHERE id = ANY($1)', [[sheet.id, staging.id]])
+    for (const reply of [
+      await system('gone', sheet.id),
+      await connect(both),
+      await connect({ name: 'Gone too', sourceSystemId: 'gone' }),
+    ]) expect.soft(reply.status, reply.text).toBe(201)
+    const objects = await fx.call('aAdmin', 'GET', root + '/external-systems/gone/objects')
+    expect.soft(objects.status, objects.text).toBe(200)
+    // The run starts and ends at the reader, which finds no sheet.
+    const run = await fx.call('aAdmin', 'POST', `${root}/pipelines/${stored.data.data.id}/dry-run`, { body: {} })
+    expect.soft([run.status, run.data.error?.message], run.text).toEqual([422, 'pipeline run failed'])
+    expect((await system('gone', notMade)).code).toBe('CROSS_ORG_REFERENCE')
+    expect((await connect({ name: 'Gone', sourceSystemId: 'gone', stagingSheetId: notMade })).code).toBe('CROSS_ORG_REFERENCE')
+  })
+
+  it('checks sheets on the connection of the open plugin transaction, so a full pool cannot wait for itself', async () => {
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const pool = poolManager.get()
+    const { max } = pool.getInternalPool().options
+    const authority = plugin.services.multitableSheetOrgAuthority!
+    const work = { tenantId: fx.orgs.a, sheetIds: [fx.objects.a.ids.sheet!] }
+    let open = 0
+    let ended!: () => void
+    const end = new Promise<void>(resolve => { ended = resolve })
+    let later!: Promise<string[]>
+    let everyoneIn!: () => void
+    const full = new Promise<void>(resolve => { everyoneIn = resolve })
+    const answers = await Promise.all(Array.from({ length: max! }, () => plugin.api.database.transaction(async () => {
+      later ??= end.then(() => authority.sheetsInOrganization(work))
+      if (++open === max) everyoneIn()
+      await full
+      await authority.assertSheetsInOrganization(work)
+      return authority.sheetsInOrganization(work)
+    })))
+    expect(answers).toEqual(answers.map(() => work.sheetIds))
+    // What a transaction left behind asks the pool again.
+    const asked = vi.spyOn(pool, 'query')
+    ended()
+    expect(await later).toEqual(work.sheetIds)
+    expect(asked.mock.calls.some(([, params]) => JSON.stringify(params ?? []).includes(work.sheetIds[0]!))).toBe(true)
+    asked.mockRestore()
+  }, 60_000)
+
+  it('uses the organization default for new plugin tables and preserves an existing project base', async () => {
+    const created = await ensure(fx.orgs.b, 'new')
+    expect((await fx.db.query('SELECT org_id, is_org_default FROM meta_bases WHERE id=$1', [created.sheet.baseId])).rows)
+      .toEqual([{ org_id: fx.orgs.b, is_org_default: true }])
+    const legacy = await ensure(fx.orgs.b, 'legacy', fx.objects.b.ids.base)
+    expect(legacy.sheet.baseId).toBe(fx.objects.b.ids.base)
+    expect((await ensure(fx.orgs.b, 'legacy')).sheet.baseId).toBe(legacy.sheet.baseId)
+    await expect(ensure(fx.orgs.b, 'wrong', fx.objects.a.ids.base)).rejects.toThrow()
+  })
+
+  it('omits a mismatched project registration and counts it in the scan', async () => {
+    const list = await fx.call('aMember', 'GET', root + '/stock-preparation/project-targets')
+    expect(list.status, list.text).toBe(200)
+    expect(list.text).toContain('RIGHT')
+    expect.soft(list.text).not.toContain('WRONG')
+    const read = await fx.call('aMember', 'GET', root + '/stock-preparation/projects/WRONG/target')
+    expect.soft(read.data?.data?.status, read.text).toBe('absent')
+    const { readManualRowsProjectTarget } = await import('../../src/multitable/stock-preparation-manual-rows-gate')
+    const { rows } = await fx.db.query("SELECT sheet_id FROM integration_stock_prep_project_target WHERE id='wrong'")
+    expect.soft(await readManualRowsProjectTarget(fx.db.query.bind(fx.db), rows[0].sheet_id)).toMatchObject({ kind: 'absent' })
+    await scan('x:integration_stock_prep_project_target.sheet_id', 1)
+  })
+
+  it('serves the deployment-wide stock preparation target only to the organization of its sheet', async () => {
+    const path = `${root}/table-actions/${ACTION}/conflict-policies`
+    const fingerprint = 'sha16:0123456789abcdef'
+    const policies = [{ fingerprint, policy: 'source_correction_required' }]
+    const count = async () => (await fx.call('aMember', 'GET', path)).data?.data?.policyCount
+    vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', undefined)
+    try {
+      const saved = await fx.call('aAdmin', 'PUT', path, { body: { policies } })
+      expect(saved.status, saved.text).toBe(200)
+      expect(await count()).toBe(1)
+      for (const [actor, method, body] of [
+        ['bMember', 'GET', undefined], ['bAdmin', 'GET', undefined],
+        ['bAdmin', 'PUT', { policies }], ['bAdmin', 'DELETE', { fingerprints: [fingerprint] }],
+      ] as const) {
+        const reply = await fx.call(actor, method, path, { body })
+        expect.soft([reply.status, reply.code], `${actor} ${method} ${reply.text}`).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      }
+      expect(await count()).toBe(1)
+      // Without a sheet the target is nobody's, and what is stored for it is shown to nobody.
+      await fx.db.query("UPDATE meta_sheets SET id = 'set-aside' WHERE id = 'deployment'")
+      for (const actor of ['aMember', 'bMember'] as const) {
+        const reply = await fx.call(actor, 'GET', path)
+        expect.soft([reply.status, reply.code], `${actor} ${reply.text}`).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      }
+      await fx.db.query("UPDATE meta_sheets SET id = 'deployment' WHERE id = 'set-aside'")
+      expect((await fx.call('aAdmin', 'DELETE', path, { body: { fingerprints: [fingerprint] } })).status).toBe(200)
+      expect(await count()).toBe(0)
+    } finally {
+      vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+    }
+  })
+
+  it('answers for a sheet or an approval of another organization as for unknown ones on the hand-over routes', async () => {
+    const { sheet, record, approval } = fx.objects.a.ids
+    const request = async (actor: ActorKey, row: EntryRow, ids: Record<string, string | undefined>) => {
+      const reply = await ask(actor, row, concretePath(row.path!, name => ids[name] ?? UNKNOWN), {})
+      return [reply.status, reply.code, reply.text]
+    }
+    const own = { sheetId: sheet, recordId: record, instanceId: approval }
+    const rows = http('MX-21').filter(row => row.path!.includes('/stock-prep-'))
+    expect(rows).toHaveLength(22)
+    // An approval of a hand-over is bound to the organization of its instance.
+    const linked = await fx.db.query(`UPDATE approval_instances SET metadata = metadata || '{"stockPreparationFlowId": "flow"}'
+      WHERE id = $1 RETURNING org_id`, [approval])
+    expect(linked.rows).toEqual([{ org_id: fx.orgs.a }])
+    for (const row of rows) {
+      for (const actor of ['bMember', 'bAdmin'] as const) {
+        expect.soft(await request(actor, row, own), `${actor} ${row.key}`)
+          .toEqual(await request(actor, row, { sheetId: 'unknown', recordId: 'unknown' }))
+      }
+      expect.soft((await request('aMember', row, own))[0], row.key).not.toBe(403)
+    }
+    const context = rows.find(row => row.path!.includes('stock-prep-flow-context'))!
+    expect(await request('aMember', context, own)).toEqual([200, undefined, '{"ok":true,"data":null}'])
+    // Any other approval is not one of these routes', also for an administrator who may read it elsewhere.
+    await fx.db.query("UPDATE approval_instances SET metadata = metadata - 'stockPreparationFlowId' WHERE id = $1", [approval])
+    for (const actor of ['aAdmin', 'bMember', 'bAdmin'] as const) {
+      expect(await request(actor, context, own)).toEqual(await request(actor, context, {}))
+    }
+  }, 300_000)
+
+  async function scan(id: string, violations: number) {
+    const query = fx.db.query.bind(fx.db)
+    const catalog = await readScanCatalog(query)
+    const check = HARD_RULE_SPEC.checks.find(c => c.id === id)!
+    expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)).toMatchObject({ state: 'ran', counts: { violations, dangling: 0, unresolved: 0 } })
+  }
+
+  it('reports pipeline children under the pipeline vector and counts a run with a different tenant', async () => {
+    await fx.db.query(`INSERT INTO integration_runs (id, tenant_id, pipeline_id, mode, triggered_by)
+      VALUES ('misplaced', $1, 'old', 'manual', 'api')`, [fx.orgs.b])
+    try {
+      for (const table of ['runs', 'schedules', 'watermarks', 'field_mappings', 'dead_letters']) {
+        const id = 'x:integration_' + table + '.pipeline_id'
+        await scan(id, table === 'runs' ? 1 : 0)
+        expect.soft(JSON.stringify(HARD_RULE_VECTORS['V-40'])).toContain(id)
+      }
+    } finally {
+      await fx.db.query("DELETE FROM integration_runs WHERE id='misplaced'")
+    }
+  })
+
+  it('keeps after-sales requests inside the session organization whatever they name', async () => {
+    const { a, b } = fx.orgs
+    const prefix = '/api/after-sales'
+    const fields = (text: string) => ({
+      templateId: 'after-sales-default', mode: 'reinstall', ticketNo: text, title: text, name: text, customerCode: text, customerName: text,
+      partNo: text, assetCode: text, dueAt: '2026-01-01', scheduledAt: '2026-01-01', refundAmount: 1, followUpOwner: 'nobody',
+      ticket: { id: 'ticket', ticketNo: text, title: text, priority: 'normal', source: 'web', refundAmount: 1 },
+      followUp: { id: 'follow-up', owner: 'nobody', ticketNo: text, customerName: text, dueAt: '2026-01-01' },
+    })
+    // Whoever creates a field may choose its id, here the name of a field that the template uses in one of its views.
+    const chosen = await fx.call('aAdmin', 'POST', '/api/multitable/fields', { body: { id: 'status', sheetId: fx.objects.a.ids.sheet, name: 'Status' } })
+    expect(chosen.status, chosen.text).toBe(201)
+    for (const actor of ['aAdmin', 'bAdmin'] as const) {
+      const installed = await fx.call(actor, 'POST', prefix + '/projects/install', { body: { templateId: 'after-sales-default' } })
+      expect(installed.status, installed.text).toBe(200)
+    }
+    const own: Record<string, string> = {}
+    for (const [id, kind] of Object.entries({
+      ticketId: 'tickets', customerId: 'customers', followUpId: 'follow-ups', installedAssetId: 'installed-assets',
+      partItemId: 'parts', serviceRecordId: 'service-records',
+    })) {
+      const made = await fx.call('aMember', 'POST', `${prefix}/${kind}`, { body: fields(marker) })
+      expect(made.status, made.text).toBe(201)
+      own[id] = Object.values<any>(made.data.data).find(value => value?.id).id
+    }
+    const stored = async () => (await fx.db.query(`SELECT r.id, r.data, r.version FROM meta_records r
+      JOIN plugin_multitable_object_registry o ON o.sheet_id = r.sheet_id WHERE o.project_id = $1 ORDER BY r.id`, [a + ':after-sales'])).rows
+    const before = await stored()
+    expect(before).toHaveLength(6)
+    for (const row of http('MX-42')) {
+      for (const actor of ['bMember', 'bAdmin'] as const) {
+        const plain = await ask(actor, row, concretePath(row.path!), fields('of B'))
+        const named = injectOrg({ url: concretePath(row.path!, name => own[name]!), byId: true, closedQuery: false }, a)
+        const reply = await ask(actor, row, named.url, { ...fields('of B'), tenantId: a, orgId: a, projectId: a + ':after-sales' }, named.headers)
+        expect.soft([reply.status, reply.code], `${actor} ${row.key} ${reply.text}`).toEqual([plain.status, plain.code])
+        expect.soft(reply.text, `${actor} ${row.key}`).not.toContain(marker)
+        expect.soft(reply.data?.data?.projectId ?? b + ':after-sales', `${actor} ${row.key}`).toBe(b + ':after-sales')
+      }
+    }
+    expect(await stored()).toEqual(before)
+    expect((await fx.call('aMember', 'GET', prefix + '/tickets')).text).toContain(marker)
+    // The event of a refund request reaches the workflow of its own organization.
+    const ticket = `${prefix}/tickets/${own.ticketId}`
+    const requested = await fx.call('aMember', 'POST', ticket + '/refund-request', { body: { refundAmount: 5 } })
+    expect(requested.status, requested.text).toBeLessThan(300)
+    await vi.waitFor(async () => {
+      expect((await fx.call('aMember', 'GET', ticket + '/refund-approval')).text).toContain('"status":"pending"')
+    }, { timeout: 20_000, interval: 500 })
+    const refund = async (id: string) => {
+      const reply = await fx.call('bAdmin', 'GET', `${prefix}/tickets/${id}/refund-approval`)
+      return [reply.status, reply.code, reply.text.replaceAll(id, '*')]
+    }
+    expect(await refund(own.ticketId!)).toEqual(await refund(UNKNOWN))
+  }, 900_000)
+
+  it('binds after-sales calls from another plugin to the host tenant', async () => {
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const { a, b } = fx.orgs
+    const refused = { code: 'VALIDATION_ERROR' }
+    for (const method of methods('after-sales')) {
+      for (const named of [{ tenantId: a }, { projectId: a + ':after-sales' }]) {
+        await expect(tenantContext.runAsync(b, () => plugin.communication.call('after-sales', method, named)), method).rejects.toMatchObject(refused)
+      }
+    }
+    const call = (tenantId: string) => plugin.communication.call('after-sales', 'emitTicketCreated', {
+      tenantId, ticket: { id: 'ticket', ticketNo: 'TK-1', title: 'Test', priority: 'high', source: 'phone' },
+    })
+    await expect(call(b)).rejects.toMatchObject(refused)
+    await expect(tenantContext.runAsync(b, () => call(b))).resolves.toMatchObject({ accepted: true })
+  })
+
+  it('binds refund approvals to the organization of the caller', async () => {
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const { a, b } = fx.orgs
+    const bridge = (org: string | null, method: string, input: object): Promise<any> => {
+      const run = () => plugin.communication.call('after-sales-approval-bridge', method, input)
+      return org ? tenantContext.runAsync(org, run) : run()
+    }
+    const command = (org: string) => ({
+      bridge: 'after-sales-refund', topic: 'after-sales.approval.pending', title: 'Refund', businessKey: 'refund', requester: { id: fx.users.aMember },
+      subject: { projectId: org + ':after-sales', ticketId: 'refund-ticket', ticketNo: 'TK-9', title: 'Refund', refundAmount: 1 },
+    })
+    for (const org of [b, null]) {
+      await expect(bridge(org, 'submitRefundApproval', command(a))).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
+    }
+    expect((await fx.db.query("SELECT id FROM approval_instances WHERE business_key = 'refund'")).rows).toEqual([])
+    const { approvalId } = await bridge(a, 'submitRefundApproval', command(a))
+    for (const input of [{ approvalId }, { businessKey: 'refund' }, { ticketId: 'refund-ticket', projectId: a + ':after-sales' }]) {
+      expect(await bridge(a, 'getRefundApproval', input)).toMatchObject({ id: approvalId })
+      for (const org of [b, null]) expect(await bridge(org, 'getRefundApproval', input)).toBeNull()
+      for (const named of [input, { approvalId: 'unknown' }]) {
+        await expect(bridge(b, 'submitRefundApprovalDecision', { ...named, action: 'approve', actorId: fx.users.bAdmin }))
+          .rejects.toThrow('Refund approval not found')
+      }
+    }
+    expect(await bridge(b, 'submitRefundApproval', command(b))).toMatchObject({ created: true })
+    expect((await fx.db.query('SELECT status FROM approval_instances WHERE id = $1', [approvalId])).rows).toEqual([{ status: 'pending' }])
+  })
+
+  it('binds integration calls from another plugin to the host tenant', async () => {
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    const { a, b, c } = fx.orgs
+    const call = (method: string, input: object) => plugin.communication.call('integration-core', method, input)
+    const refused = { code: 'CROSS_ORG_REFERENCE' }
+    const free = ['getStatus', 'listAdapterKinds', 'listStagingDescriptors', 'ping']
+    const named = { tenantId: a, projectId: a + ':integration-core', id: 'old', pipelineId: 'old' }
+    for (const method of methods('integration-core')) {
+      if (free.includes(method)) expect(await call(method, {}), method).toBeTruthy()
+      else for (const org of [b, c]) await expect(tenantContext.runAsync(org, () => call(method, named)), method).rejects.toMatchObject(refused)
+    }
+    const list = (tenantId: string) => call('listPipelines', { tenantId })
+    await expect(list(a)).rejects.toMatchObject(refused)
+    await expect(tenantContext.runAsync(c, () => list(c))).rejects.toMatchObject(refused)
+    expect(await tenantContext.runAsync(a, () => list(a))).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'old' })]))
+    expect((await fx.db.query("SELECT 1 FROM plugin_multitable_object_registry WHERE project_id = $1 AND object_id = 'plm_raw_items'",
+      [a + ':integration-core'])).rows).toEqual([])
+  })
+
+  it('asks for no organization in compatibility mode', async () => {
+    const { a, b } = fx.orgs
+    const status = async (actor: ActorKey, method: string, path: string, body?: object) => {
+      const reply = await fx.call(actor, method, path, { body })
+      return [reply.status, reply.code]
+    }
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    try {
+      const saved = await fx.call('aAdmin', 'POST', root + '/pipelines', { body: { ...pipeline, name: 'Across' } })
+      expect.soft(saved.status, saved.text).toBe(201)
+      expect.soft(await status('aAdmin', 'POST', root + '/external-systems', {
+        id: 'other', name: `${marker} other`, kind: 'metasheet:multitable', role: 'target',
+        config: (await fx.db.query("SELECT config FROM integration_external_systems WHERE id = 'other'")).rows[0].config,
+      })).toEqual([201, undefined])
+      expect.soft(await status('aAdmin', 'GET', root + '/external-systems/src/objects')).toEqual([200, undefined])
+      expect.soft((await fx.call('aMember', 'GET', root + '/stock-preparation/project-targets')).text).toContain('WRONG')
+      expect.soft(await status('aAdmin', 'GET', `/api/multitable/stock-prep-flow-context/${fx.objects.a.ids.approval}`)).toEqual([200, undefined])
+      // Without a tenant of the host's context, and for the tenant that the call names.
+      expect.soft(await plugin.communication.call('integration-core', 'listPipelines', { tenantId: a }))
+        .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'old' }), expect.objectContaining({ name: 'Across' })]))
+      expect.soft(await plugin.communication.call('after-sales', 'getNotificationTopics', { tenantId: b })).not.toHaveLength(0)
+      expect.soft(await plugin.communication.call('after-sales-approval-bridge', 'getRefundApproval', { businessKey: 'refund' }))
+        .toMatchObject({ status: 'pending' })
+      vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', undefined)
+      expect.soft(await status('bMember', 'GET', `${root}/table-actions/${ACTION}/conflict-policies`)).toEqual([200, undefined])
+    } finally {
+      vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+      vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+    }
+  })
+})

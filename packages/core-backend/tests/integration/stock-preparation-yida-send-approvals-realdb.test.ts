@@ -465,6 +465,29 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
   })
 
+  it('keeps the approved target, draft operation, row and credential in the send approval tenant', async () => {
+    const f = await fixture()
+    const foreign = await session(context({ tenantId: 'synthetic-other-tenant' }))
+    const draft = await foreign.draft.createDraft(f.input)
+    // Those of another tenant are refused like ids that do not exist.
+    for (const named of [{ operationId: draft.operationId }, { operationId: randomUUID() }, { rowKey: draft.rows[0].rowKey }, { rowKey: randomUUID() }])
+      await rejected(first.service.approve({ ...f.request, ...named }))
+    expect(await tableRows(APPROVAL)).toHaveLength(0)
+
+    const grant = await first.service.approve(f.request)
+    const { rows } = await owner.query(`
+      SELECT a.tenant_id = $2 AND t.tenant_id = a.tenant_id AND d.tenant_id = a.tenant_id
+        AND c.tenant_id = a.tenant_id AND r.operation_id = o.operation_id AS same_tenant
+      FROM integration_yida_send_approvals a
+      JOIN integration_yida_approved_target t ON t.target_ref = a.target_ref
+      JOIN integration_yida_draft_operations o ON o.operation_id = a.operation_id
+      JOIN integration_yida_draft_targets d ON d.target_ref = o.target_ref
+      JOIN integration_yida_draft_rows r ON r.row_key = a.row_key
+      JOIN integration_yida_credential_materials c ON c.credential_ref = a.credential_ref
+      WHERE a.grant_id = $1`, [grant.grantId, context().tenantId])
+    expect(rows).toEqual([{ same_tenant: true }])
+  })
+
   it('same confirmation is immutable and does not renew; different ttl, operation or member conflicts', async () => {
     const f = await fixture(input('equal_integer'), 0), one = await first.service.approve(f.request), before = await evidence()
     const restarted = await session(), two = await restarted.service.approve({ ...f.request, ttlMs: 900000 })

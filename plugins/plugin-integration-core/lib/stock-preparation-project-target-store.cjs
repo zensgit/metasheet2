@@ -412,7 +412,7 @@ function normalizeProjectPullCode(value) {
   return { code: PROJECT_TARGET_PULL_CODE_UNKNOWN, mapped: true }
 }
 
-function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.randomUUID, now = () => new Date() } = {}) {
+function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.randomUUID, now = () => new Date(), sheetAuthority } = {}) {
   if (
     !db ||
     typeof db.selectOne !== 'function' ||
@@ -435,10 +435,23 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     }
   }
 
+  // Every row read below passes here, a list being of one tenant. Where the host requires an organization, a row whose
+  // sheet is not its tenant's counts as no row.
+  async function ownRows(rows) {
+    if (!sheetAuthority || !sheetAuthority.requiresOrganization || rows.length === 0) return rows
+    const sheetIds = rows.map((row) => row.sheet_id)
+    const own = new Set(await sheetAuthority.sheetsInOrganization({ tenantId: rows[0].tenant_id, sheetIds }))
+    return rows.filter((row) => own.has(row.sheet_id))
+  }
+
+  async function ownRow(row) {
+    return row ? (await ownRows([row]))[0] || null : row
+  }
+
   /** The registry row for this project, or null — `null` is a state (ABSENT), never an error. */
   async function get(input = {}) {
     const { tenantId, projectNo } = scope(input)
-    return rowToPublicTarget(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))
+    return rowToPublicTarget(await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))
   }
 
   // A separate projection keeps names and overrides out of the registry list, audit and overview.
@@ -474,9 +487,9 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   async function registrationRow(input, selectOne = db.selectOne.bind(db)) {
     const { tenantId, projectNo } = scope(input)
     const sheetId = requiredString(input.sheetId, 'sheetId')
-    const row = await selectOne(PROJECT_TARGET_TABLE, {
+    const row = await ownRow(await selectOne(PROJECT_TARGET_TABLE, {
       tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,
-    })
+    }))
     if (!row || row.tenant_id !== tenantId || row.project_no !== projectNo || row.sheet_id !== sheetId
       || !optionalString(row.id) || !PROJECT_TARGET_STATUSES.includes(row.status)) return null
     return row
@@ -508,9 +521,9 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   async function getMaterialChangeRules(input = {}) {
     const { tenantId, projectNo } = scope(input)
     const sheetId = requiredString(input.sheetId, 'sheetId')
-    const row = await db.selectOne(PROJECT_TARGET_TABLE, {
+    const row = await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, {
       tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,
-    })
+    }))
     const state = materialChangeState(row)
     return input.includeHistory === true ? { ...state, history: materialChangeHistory(row) } : state
   }
@@ -653,7 +666,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       await trx.setTransactionIsolationLevel('read committed')
       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
       const key = { tenant_id: tenantId, project_no: projectNo }
-      const row = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+      const row = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
       await requireMaterialRulesAccess(recheckAccess)
       const current = materialChangeState(row)
       if (current.status !== 'active') {
@@ -703,11 +716,11 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   }
 
   async function tenantRows(tenantId) {
-    return allRows(await db.select(PROJECT_TARGET_TABLE, {
+    return ownRows(allRows(await db.select(PROJECT_TARGET_TABLE, {
       where: { tenant_id: tenantId },
       orderBy: ['created_at', 'ASC'],
       limit: 1000,
-    }))
+    })))
   }
 
   /** Every row of this tenant (active and archived), oldest first. The 200-row cap counts both. */
@@ -818,7 +831,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const { fence } = input
       if (fence) await fence.holderWithin(trx)
       const key = { tenant_id: tenantId, project_no: projectNo }
-      const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
       if (current && (!optionalString(input.expectedTargetId) || current.id !== input.expectedTargetId)) {
         throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', 'the project was recreated. Reopen it before confirming', { field: 'expectedTargetId' })
       }
@@ -884,7 +897,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
         throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock and selectOneForUpdate')
       }
       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
-      const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })
+      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))
       if (!current) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
       }
@@ -914,7 +927,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       }
       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
       const key = { tenant_id: tenantId, project_no: projectNo }
-      const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
       if (!current) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
       }
@@ -936,17 +949,13 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   /** S3: the project-level columns of ONE row (null when absent). The only read that carries them. */
   async function getProjectFields(input = {}) {
     const { tenantId, projectNo } = scope(input)
-    return rowToProjectFields(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))
+    return rowToProjectFields(await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))
   }
 
   /** S3: the project-level columns of EVERY row of the tenant, keyed by project number (the overview refresh). */
   async function listProjectFields(input = {}) {
     const tenantId = requiredString(input.tenantId, 'tenantId')
-    const rows = allRows(await db.select(PROJECT_TARGET_TABLE, {
-      where: { tenant_id: tenantId },
-      orderBy: ['created_at', 'ASC'],
-      limit: 1000,
-    }))
+    const rows = await tenantRows(tenantId)
     const out = new Map()
     for (const row of rows) {
       const fields = rowToProjectFields(row)
@@ -990,7 +999,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     const noWrite = outcome === 'refused' || (outcome === 'previewed' && input.nothingToWrite !== true)
     // A competing stamp can change the answer even when both outcomes are 'failed'.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const row = await db.selectOne(PROJECT_TARGET_TABLE, key)
+      const row = await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, key))
       if (!row) return false
       const where = {
         ...key,
@@ -1070,7 +1079,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     const { onlyIfStill } = input
     if (!onlyIfStill) return allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, key)).length > 0
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const row = await db.selectOne(PROJECT_TARGET_TABLE, key)
+      const row = await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, key))
       if (!row || row.sheet_id !== onlyIfStill.sheetId || isoOrNull(row.created_at) !== onlyIfStill.createdAt) return false
       const before = row.counts_at ?? null
       if (before !== null && new Date(before).getTime() > at.getTime()) return false
@@ -1127,7 +1136,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   /** The pilot state of ONE project, by (tenant, project). `null` is ABSENT; a throw is the caller's unreadable. */
   async function getPilotState(input = {}, options = {}) {
     const { tenantId, projectNo } = scope(input)
-    return rowToPilotState(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))
+    return rowToPilotState(await ownRow(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))
   }
 
   /**
@@ -1143,7 +1152,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    */
   async function getPilotStateBySheetId(input = {}, options = {}) {
     const sheetId = requiredString(input.sheetId, 'sheetId')
-    return rowToPilotState(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { sheet_id: sheetId }))
+    return rowToPilotState(await ownRow(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { sheet_id: sheetId })))
   }
 
   /**
@@ -1153,11 +1162,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    */
   async function listPilotStates(input = {}) {
     const tenantId = requiredString(input.tenantId, 'tenantId')
-    const rows = allRows(await db.select(PROJECT_TARGET_TABLE, {
-      where: { tenant_id: tenantId },
-      orderBy: ['created_at', 'ASC'],
-      limit: 1000,
-    }))
+    const rows = await tenantRows(tenantId)
     return rows.map(rowToPilotState)
   }
 
@@ -1194,7 +1199,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       }
       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
       const key = { tenant_id: tenantId, project_no: projectNo }
-      const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
+      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))
       if (!current) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
       }

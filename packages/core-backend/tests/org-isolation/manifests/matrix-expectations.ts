@@ -12,6 +12,8 @@
  * with no case in either place or in FOCUSED_CASES is listed in pending-object-cases.ts.
  */
 
+import { ENTRIES } from './entry-points'
+
 export type Expectation = readonly [asked: string, through: string]
 
 /** Reads: a row whose path names an object is through when answered 2xx; a list is through when it shows the marker. */
@@ -596,8 +598,17 @@ export const REALTIME_CASES = {
   },
 } as const
 
+/** For a case that walks the rows of a family itself, so that a new row is asked as soon as it is declared. */
+const walked = (family: string, keys: RegExp): string[] =>
+  ENTRIES[family]!.map(row => typeof row === 'string' ? row : row[0]).filter(key => keys.test(key))
+
 /** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
+  {
+    file: 'integration/org-people-candidates.db.test.ts',
+    test: 'lists, resends and revokes only invitations to accounts of the administrator’s own organization',
+    rows: ['GET /api/admin/invites', 'POST /api/admin/invites/:inviteId/resend', 'POST /api/admin/invites/:inviteId/revoke'],
+  },
   {
     file: 'integration/multitable-org-fence.db.test.ts',
     test: 'fences single-record shortcuts and formula prompts before provider preflight',
@@ -794,6 +805,62 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     test: 'keeps the attendance notices of a suspended organization on every channel until it is active again',
     rows: [
       'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
+    ],
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'answers for a sheet or an approval of another organization as for unknown ones on the hand-over routes',
+    rows: walked('MX-21', /\/stock-prep-(?!handoffs$)|^POST .*\/stock-prep-handoffs$/),
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'answers for objects of another organization as for unknown ones on every integration route',
+    rows: walked('MX-40', / \/api\/integration\/(?!stock-preparation\/members)/),
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'binds integration calls from another plugin to the host tenant',
+    rows: walked('MX-40', /^plugin-api integration-core\./),
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'checks the job organization without a session and rejects an inactive organization',
+    rows: ['host-service multitableSheetOrgAuthority'],
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'keeps after-sales requests inside the session organization whatever they name',
+    rows: walked('MX-42', / \/api\/after-sales\//),
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'binds after-sales calls from another plugin to the host tenant',
+    rows: walked('MX-42', /^plugin-api after-sales\./),
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'binds refund approvals to the organization of the caller',
+    rows: [
+      'plugin-api after-sales-approval-bridge.getRefundApproval',
+      'plugin-api after-sales-approval-bridge.submitRefundApproval',
+      'plugin-api after-sales-approval-bridge.submitRefundApprovalDecision',
+    ],
+  },
+  {
+    file: 'unit/after-sales-workflow-adapter.test.ts',
+    test: 'ends a refused event at its subscription in a strict deployment',
+    rows: [
+      'approval.pending', 'followup.due', 'service.recorded', 'ticket.assigned', 'ticket.created', 'ticket.overdue', 'ticket.refundRequested',
+    ].map(event => `subscription plugins/plugin-after-sales/lib/workflow-adapter.cjs registerAfterSalesWorkflowHandlers events.on(${event})`),
+  },
+  {
+    file: 'integration/org-root-tables.db.test.ts',
+    test: 'recovers notices and flows only for active organizations owning the batch sheet',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies())',
+      'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',
+      'timer src/multitable/stock-preparation-handoff-flow.ts startHandoffFlowRecovery setInterval(tick)',
+      'timer src/multitable/stock-preparation-row-handoff.ts startHandoffNoticeRecovery setInterval((function))',
     ],
   },
 ]

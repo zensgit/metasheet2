@@ -242,7 +242,7 @@ function rowToTemplate(row) {
   }
 }
 
-function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID, now = () => new Date().toISOString(), externalSystemRegistry = null } = {}) {
+function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID, now = () => new Date().toISOString(), externalSystemRegistry = null, sheetAuthority } = {}) {
   if (
     !db ||
     typeof db.selectOne !== 'function' ||
@@ -486,7 +486,7 @@ function createIntegrationTemplateRegistry({ db, idGenerator = crypto.randomUUID
           { name: resolvedName, pipelineId: clash.id, templateId },
         )
       }
-      return writePipelineRow(scopedDb, normalized, idGenerator)
+      return writePipelineRow(scopedDb, normalized, idGenerator, sheetAuthority)
     })
   }
 

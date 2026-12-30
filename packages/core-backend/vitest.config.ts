@@ -311,6 +311,7 @@ export default defineConfig({
       'tests/integration/audit-files-org.db.test.ts',
       'tests/integration/strict-mode-closed-surfaces.db.test.ts',
       'tests/integration/multitable-cross-org-values-wall.db.test.ts',
+      'tests/integration/integration-core-org-doors.db.test.ts',
       'tests/integration/org-people-grants.db.test.ts',
       'tests/integration/org-people-cells.db.test.ts',
       'tests/integration/org-grant-writers.db.test.ts',

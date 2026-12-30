@@ -10,6 +10,9 @@ import type { ScanCheck } from './hard-rule-types'
 const counts = (select: { violations?: string; unresolved?: string; listed?: string }, from: string): string =>
   `SELECT ${select.violations ?? '0'} AS violations, 0 AS dangling, ${select.unresolved ?? '0'} AS unresolved, ${select.listed ?? '0'} AS listed FROM ${from}`
 
+/** The organization a plugin project id names: everything before its last colon, as in multitable/provisioning.ts. */
+export const projectOrgSql = (projectId: string): string => `substring(${projectId} from '^(.+):[^:]+$')`
+
 /** The one approval template the platform itself ships: verified by its identity, not by a label on the row. */
 const builtInTemplate = (alias: string): string =>
   `COALESCE(${alias}.id::text = '${CANCEL_ROUND_TEMPLATE_ID}' AND ${alias}.key = '${CANCEL_ROUND_TEMPLATE_KEY}', false)`
@@ -55,7 +58,7 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     needs: ['meta_sheets.base_id', 'meta_sheets.deleted_at', 'plugin_multitable_object_registry.project_id'],
     sql: counts({ violations: 'count(*)' }, `public.meta_sheets s
       JOIN public.plugin_multitable_object_registry g ON g.sheet_id = s.id
-      WHERE s.base_id = 'base_legacy' AND s.deleted_at IS NULL AND g.project_id ~ '^[^:]+:.+' AND split_part(g.project_id, ':', 1) <> 'default'`),
+      WHERE s.base_id = 'base_legacy' AND s.deleted_at IS NULL AND ${projectOrgSql('g.project_id')} <> 'default'`),
   },
   {
     id: 'v:V-20.token-creator', kind: 'p-live', table: 'multitable_api_tokens', column: 'created_by', owner: 'MO-H3', person: { kind: 'user' },
@@ -187,7 +190,8 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-38': of('p-live:directory_account_links.local_user_id', 'p-live:user_external_identities.local_user_id'),
   'V-39': of('x:integration_external_systems.connection_id', 'json:integration_external_systems.config', 'org:data_sources.tenant_id'),
   'V-40': of('x:integration_pipelines.source_system_id', 'x:integration_pipelines.target_system_id', 'x:integration_pipelines.staging_sheet_id',
-    'json:integration_external_systems.config'),
+    'json:integration_external_systems.config', 'x:integration_field_mappings.pipeline_id', 'x:integration_runs.pipeline_id',
+    'x:integration_watermarks.pipeline_id', 'x:integration_dead_letters.pipeline_id', 'x:integration_schedules.pipeline_id'),
   'V-41': none('these surfaces close in strict mode; MO-H13 asserts it'),
   'V-42': of('x:dingtalk_todo_mirrors.integration_id', 'x:dingtalk_approval_card_deliveries.integration_id', 'x:dingtalk_person_deliveries.record_id'),
   'V-43': none('attendance, owned by the attendance isolation plan and its own readiness checks'),

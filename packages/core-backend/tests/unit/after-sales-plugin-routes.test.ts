@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { requireActingOrg } from '../../src/org/acting-org'
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const plugin = require('../../../../plugins/plugin-after-sales/index.cjs') as {
@@ -55,6 +56,9 @@ interface FakeContext {
     tenant?: {
       getTenantId: () => string | undefined
       requireTenantId: () => string
+      isMultiOrgStrict?: () => boolean
+      requireActingOrg?: typeof requireActingOrg
+      isOrgActive?: (tenantId: string) => Promise<boolean>
     }
     multitable?: {
       provisioning?: {
@@ -1005,6 +1009,29 @@ describe('plugin-after-sales routes', () => {
         message: 'tenantId not found',
       },
     })
+  })
+
+  it('strict HTTP uses the verified organization even for an admin with a different user and context tenant', async () => {
+    const handler = routes.get('GET /api/after-sales/projects/current')!
+    currentContext.api.tenant = {
+      getTenantId: () => 'tenant_42',
+      requireTenantId: () => 'tenant_42',
+      isMultiOrgStrict: () => true,
+      requireActingOrg,
+    }
+    seedAfterSalesInstallRow(db)
+    const missing = new FakeResponse()
+    await handler(buildReq(), missing)
+    expect(missing.statusCode).toBe(403)
+    expect(missing.body.error.code).toBe('SESSION_ORG_REQUIRED')
+    expect(platformAppInstanceGet).not.toHaveBeenCalled()
+
+    const other = new FakeResponse()
+    await handler(buildReq({ authenticatedTenantId: 'tenant_24' }), other)
+    expect(other.body.data).toEqual({ status: 'not-installed' })
+    const own = new FakeResponse()
+    await handler(buildReq({ authenticatedTenantId: 'tenant_42' }), own)
+    expect(own.body.data).toMatchObject({ status: 'installed', projectId: MOCK_PROJECT_ID })
   })
 
   it('uses tenant context when req.user.tenantId is missing', async () => {
@@ -6106,6 +6133,49 @@ describe('plugin-after-sales routes', () => {
     expect(queryRecords).not.toHaveBeenCalled()
     expect(listRecords).not.toHaveBeenCalled()
     expect(deleteRecord).not.toHaveBeenCalled()
+  })
+
+  it('strict communication refuses foreign tenants and project prefixes before any plugin effect', async () => {
+    const api = communicationRegister.mock.calls[0][1] as Record<string, (args: object) => Promise<unknown>>
+    currentContext.api.tenant = {
+      getTenantId: () => 'tenant_42',
+      requireTenantId: () => 'tenant_42',
+      isMultiOrgStrict: () => true,
+      isOrgActive: async tenant => tenant === 'tenant_42',
+    }
+    eventsEmit.mockClear()
+    const refused = { code: 'VALIDATION_ERROR' }
+    const ticket = { id: 'rec_1', ticketNo: 'TK-1', title: 'Repair', priority: 'high', source: 'phone' }
+    await expect(api.createTicket({ tenantId: 'tenant_24', ticket })).rejects.toMatchObject(refused)
+    await expect(api.emitTicketCreated({ tenantId: 'tenant_42', ticket: { ...ticket, tenantId: 'tenant_24' } })).rejects.toMatchObject(refused)
+    await expect(api.getRefundApproval({ projectId: 'tenant_24:after-sales', ticketId: 'rec_1' })).rejects.toMatchObject(refused)
+    await expect(api.handleRefundApprovalDecisionCallback({
+      projectId: MOCK_PROJECT_ID, approval: { subject: { projectId: 'tenant_24:after-sales', ticketId: 'rec_1' } },
+    })).rejects.toMatchObject(refused)
+    await expect(api.sendNotificationTopic({
+      topic: 'after-sales.ticket.assigned', payload: { tenantId: 'tenant_24', assignedTo: 'tech_1' },
+    })).rejects.toMatchObject(refused)
+    expect(createRecord).not.toHaveBeenCalled()
+    expect(patchRecord).not.toHaveBeenCalled()
+    expect(communicationCall).not.toHaveBeenCalled()
+    expect(eventsEmit).not.toHaveBeenCalled()
+    expect(notificationSend).not.toHaveBeenCalled()
+    await expect(api.emitTicketCreated({ ticket })).resolves.toMatchObject({
+      payload: { tenantId: 'tenant_42', projectId: MOCK_PROJECT_ID },
+    })
+    await expect(api.createTicket({ tenantId: 'tenant_42', ticket })).resolves.toMatchObject({ projectId: MOCK_PROJECT_ID })
+  })
+
+  it.each([undefined, 'inactive'])('strict communication refuses an unavailable host tenant (%s)', async tenantId => {
+    const api = communicationRegister.mock.calls[0][1] as Record<string, (args: object) => Promise<unknown>>
+    currentContext.api.tenant = {
+      getTenantId: () => tenantId,
+      requireTenantId: () => { throw new Error('tenant unavailable') },
+      isMultiOrgStrict: () => true,
+      isOrgActive: async () => false,
+    }
+    await expect(api.listTickets({ tenantId: tenantId ?? 'tenant_42' })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    expect(findObjectSheet).not.toHaveBeenCalled()
   })
 
   it('uses explicit tenantId for communication ticket methods', async () => {

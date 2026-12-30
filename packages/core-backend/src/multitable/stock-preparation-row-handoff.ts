@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { QueryFn } from './record-write-service'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
+import { isOrgActive } from '../org/org-membership'
 import { resolvePluginRuntimeConfig } from '../plugin-runtime-config'
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
 import { DingTalkTaskDeliveryChannel } from '../services/task-notification-dingtalk'
@@ -353,6 +356,10 @@ export async function deliverHandoffNotices(
         base,
       ).href
   }
+  if (isMultiOrgStrict()) {
+    const { tenant_id: tenantId, sheet_id: sheetId } = batch
+    if (!(await isOrgActive(q, tenantId)) || !(await isSheetInsideFence(q, sheetId, { actingOrgId: tenantId }))) return
+  }
   const claimed = await q(
     `UPDATE stock_prep_row_handoff_notices SET status='sending',changed_at=now()
     WHERE operation_id=$1 AND status='pending' RETURNING recipient`,
@@ -390,6 +397,17 @@ export async function deliverHandoffNotices(
   )
 }
 
+/**
+ * Work without a session takes only the batches of an active organization that owns their sheet; the others stay as they
+ * are. Part of the statement, so that they cannot fill its LIMIT. Compatibility mode adds nothing.
+ */
+export function ofActiveOrganizationSql(batch: string): string {
+  if (!isMultiOrgStrict()) return ''
+  return ` AND EXISTS (SELECT 1 FROM meta_sheets sheet JOIN meta_bases base ON base.id=sheet.base_id
+    JOIN orgs org ON org.org_id=base.org_id AND org.status='active'
+    WHERE sheet.id=${batch}.sheet_id AND org.org_id=${batch}.tenant_id)`
+}
+
 // An API process can stop after the business commit but before claiming the delivery.
 // A pending row has never reached transport. A stale sending row may already have reached
 // DingTalk, so expose its uncertain outcome as failed and avoid a duplicate external send.
@@ -400,7 +418,7 @@ export async function recoverHandoffNotices(q: QueryFn, deliver = deliverHandoff
     await q(`SELECT DISTINCT ON (n.operation_id) n.operation_id,h.* FROM stock_prep_row_handoff_notices n
     JOIN stock_prep_row_handoff_events e ON e.operation_id=n.operation_id
     JOIN stock_prep_row_handoffs h ON h.id=e.batch_id
-    WHERE h.project_sealed_at IS NULL AND n.status='pending' AND n.changed_at < now()-interval '15 seconds'
+    WHERE h.project_sealed_at IS NULL AND n.status='pending' AND n.changed_at < now()-interval '15 seconds'${ofActiveOrganizationSql('h')}
     ORDER BY n.operation_id LIMIT 20`)
   ).rows as (HandoffBatch & { operation_id: string })[]
   for (const batch of pending) await deliver(q, batch.operation_id, batch)

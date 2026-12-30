@@ -3,7 +3,7 @@
  * Last updated: 2025-11-03 (Batch 1 完成)
  */
 
-import type { RequestHandler } from 'express'
+import type { Request, RequestHandler, Response } from 'express'
 import type { Injector } from '@wendellhu/redi'
 import type { OrgBoundAccess } from '../org/object-org'
 import type {
@@ -355,6 +355,11 @@ export interface CoreAPI {
   tenant?: {
     getTenantId(): string | undefined
     requireTenantId(): string
+    /** Does the deployment hold several organizations? Then work is done for the tenant of this context only. */
+    isMultiOrgStrict(): boolean
+    /** The verified organization of the request's session, or null after answering 403. */
+    requireActingOrg(req: Request, res: Response): string | null
+    isOrgActive(tenantId: string): Promise<boolean>
   }
   auth: AuthAPI
   events: EventAPI
@@ -1510,6 +1515,18 @@ export interface PluginFieldTypesService {
   }): void
 }
 
+/**
+ * Whose sheets a job of a plugin uses. With `requiresOrganization`, work for a tenant asks before it uses them:
+ * `sheetsInOrganization` answers those that belong to the tenant, `assertSheetsInOrganization` refuses when one does not
+ * (422 CROSS_ORG_REFERENCE); of the ids no sheet has, only one of
+ * `storedSheetIds` passes. A tenant that is not active or not the request's organization has no sheets and is refused.
+ */
+export interface PluginSheetOrgAuthority {
+  readonly requiresOrganization: boolean
+  sheetsInOrganization(input: { tenantId: string; sheetIds: readonly string[] }): Promise<string[]>
+  assertSheetsInOrganization(input: { tenantId: string; sheetIds: readonly string[]; storedSheetIds?: readonly string[] }): Promise<void>
+}
+
 export interface PluginServices {
   cache: CacheService        // Cache service instance
   queue: QueueService        // Queue service instance
@@ -1543,6 +1560,8 @@ export interface PluginServices {
   integrationRun?: {
     register(port: import('../core/integration-run-port').IntegrationRunPort): (() => void)
   }
+  /** plugin-integration-core ONLY: whose sheets a job uses. */
+  multitableSheetOrgAuthority?: PluginSheetOrgAuthority
   /**
    * iPaaS S1-b — plugin→host registration of the ConnectionCallPort (core/connection-call-port.ts): how an
    * automation step reads through an approved configured read. plugin-integration-core ONLY; `register` returns

@@ -56,6 +56,7 @@
  * VALUES-FREE. Refusals carry a closed code, a fixed message and a closed reason token — never a sheet, project number,
  * key or value. Their reader already holds create / edit capability on the sheet.
  */
+import { isSheetInsideFence } from '../org/object-org'
 import type { FieldValidationError } from './field-validation'
 import { humanWriteLockKindOfProperty, stripHumanWriteLockKey } from './human-write-lock'
 import { fieldsCarryExactStockPreparationStanza, resolvePlmKeyFieldIds } from './plm-row-delete-guard'
@@ -158,7 +159,10 @@ export async function readManualRowsHostRegistry(query: ManualRowsQueryFn, sheet
   }
 }
 
-/** The plugin registry: 42P01 = not registered (absent); every other error = unreadable. Classified by SQLSTATE. */
+/**
+ * The plugin registry: 42P01 = not registered (absent); every other error = unreadable. Classified by SQLSTATE.
+ * With several organizations a row whose sheet is not its tenant's registers nothing.
+ */
 export async function readManualRowsProjectTarget(
   query: ManualRowsQueryFn,
   sheetId: string,
@@ -171,7 +175,9 @@ export async function readManualRowsProjectTarget(
     const sql = mode === 'write' ? `${MANUAL_ROWS_PROJECT_TARGET_SQL} FOR KEY SHARE NOWAIT` : MANUAL_ROWS_PROJECT_TARGET_SQL
     const result = await query(sql, [sheetId])
     const row = (Array.isArray(result?.rows) ? result.rows[0] : undefined) as Record<string, unknown> | undefined
-    if (!row) return Object.freeze({ kind: 'absent' as const, cause: 'no_row' as const })
+    if (!row || !(await isSheetInsideFence(query, sheetId, { actingOrgId: row.tenant_id as string }))) {
+      return Object.freeze({ kind: 'absent' as const, cause: 'no_row' as const })
+    }
     return Object.freeze({
       kind: 'present' as const,
       row: Object.freeze({ sheetId: row.sheet_id, projectNo: row.project_no, status: row.status, objectId: row.object_id, tenantId: row.tenant_id }),

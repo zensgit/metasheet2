@@ -72,6 +72,7 @@ const {
   C6_WRITE_LIFECYCLE_CONTEXT,
 } = require('./lib/b2a-trial-registry.cjs')
 const { installStaging, listStagingDescriptors } = require('./lib/staging-installer.cjs')
+const { assertSheetsOfTenant } = require('./lib/multitable-sheet-org.cjs')
 const { registerIntegrationRoutes } = require('./lib/http-routes.cjs')
 const {
   loadStockPreparationRuntimeConfig,
@@ -318,6 +319,26 @@ function buildCommunicationApi() {
   }
 }
 
+// These answer the same for every tenant.
+const TENANT_FREE_METHODS = new Set(['ping', 'getStatus', 'listAdapterKinds', 'listStagingDescriptors'])
+
+/**
+ * A call from another plugin carries no session. Where the host requires an organization it works for the tenant of the
+ * host's context only: there has to be one, it has to be active, and the tenant the call names has to be that one.
+ */
+function forHostTenant(context, sheetAuthority, api) {
+  return Object.fromEntries(Object.entries(api).map(([name, method]) => [name, async (input) => {
+    if (sheetAuthority && sheetAuthority.requiresOrganization && !TENANT_FREE_METHODS.has(name)) {
+      const { tenantId, projectId } = input || {}
+      // A staging project names its tenant before the last colon.
+      const named = name === 'installStaging' ? String(projectId || '').replace(/:[^:]*$/, '') : tenantId
+      const hostTenantId = context.api.tenant.getTenantId()
+      await assertSheetsOfTenant(sheetAuthority, named === hostTenantId ? hostTenantId : '', [])
+    }
+    return method(input)
+  }]))
+}
+
 module.exports = {
   async activate(context) {
     activeContext = context
@@ -335,6 +356,8 @@ module.exports = {
       ? selectedDispatchHost.bindStructuredDatabase(structuredDb)
       : structuredDb
     const { records, provisioning } = context.api?.multitable ?? {}
+    // Whether the sheets of a system, a pipeline or a registered project belong to its tenant.
+    const sheetAuthority = context.services?.multitableSheetOrgAuthority
     const selectedSource = context.config?.stockPrepApplySandbox?.captureSelectedDispatchPreviews === true
       && process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED === 'true'
       && typeof selectedDispatchHost?.runArchiveWithin === 'function' && records && provisioning
@@ -377,6 +400,7 @@ module.exports = {
       // the core delete guard's attributed count). Absent facade → dataSourceId binds fail closed.
       dataSourceBinder: dataSourceFacade,
       connectionResolver,
+      sheetAuthority,
     })
     // S2-c (#1709): content-keyed read-source config versions + values-free audit.
     readSourceConfigStore = createReadSourceConfigStore({ db })
@@ -398,7 +422,7 @@ module.exports = {
     // per-REQUEST overlay resolver (the switch is read per call, so flipping it needs no restart) and
     // so the three S1 routes can read / register rows. Absent (no SQL db) → no overlay is wired → the
     // action resolves the env target exactly as before S1, and the S1 routes fail closed (501).
-    stockPreparationProjectTargetStore = createStockPreparationProjectTargetStore({ db })
+    stockPreparationProjectTargetStore = createStockPreparationProjectTargetStore({ db, sheetAuthority })
     // The tenant's library of shared material rule plans. Copying one into a sheet stays with the registry store above.
     stockPreparationMaterialRulePlanStore = createStockPreparationMaterialRulePlanStore({ db })
     // Customer-pack install LEDGER (migration 076). Terminal-state rows only; it is what makes a
@@ -463,10 +487,10 @@ module.exports = {
       .registerAdapter('metasheet:multitable', createMetaSheetMultitableTargetAdapterFactory({ context, governedSheetProbe: stockPreparationGovernedSheetProbe }), { metadata: METASHEET_MULTITABLE_ADAPTER_METADATA })
       .registerAdapter('data-source:sql-readonly', createDataSourceSqlReadonlySourceAdapterFactory({ context }), { metadata: DATA_SOURCE_SQL_READONLY_ADAPTER_METADATA })
       .registerAdapter('data-source:sql-write-gated', createDataSourceSqlWriteGatedTargetAdapterFactory({ context }), { metadata: DATA_SOURCE_SQL_WRITE_GATED_ADAPTER_METADATA })
-    pipelineRegistry = createPipelineRegistry({ db })
+    pipelineRegistry = createPipelineRegistry({ db, sheetAuthority })
     // S3-2: the template registry needs externalSystemRegistry to bind + kind-validate the
     // caller-supplied source/target systems at instantiation (created above on line ~209).
-    templateRegistry = createIntegrationTemplateRegistry({ db, externalSystemRegistry })
+    templateRegistry = createIntegrationTemplateRegistry({ db, externalSystemRegistry, sheetAuthority })
     deadLetterStore = createDeadLetterStore({ db })
     watermarkStore = createWatermarkStore({ db })
     runLogger = createRunLogger({ pipelineRegistry })
@@ -502,6 +526,7 @@ module.exports = {
       watermarkStore,
       runLogger,
       erpFeedbackWriter,
+      sheetAuthority,
       b2aTrialRegistry,
       // The SAME durable store the routes hand the guard. The one-time operation claim is a record
       // in it, so route and runner must look at one store or "one operation" would mean two.
@@ -698,7 +723,7 @@ module.exports = {
     registeredRoutes.push(...integrationRoutes)
 
     // --- Cross-plugin communication --------------------------------------
-    context.communication.register(COMMUNICATION_NAMESPACE, buildCommunicationApi())
+    context.communication.register(COMMUNICATION_NAMESPACE, forHostTenant(context, sheetAuthority, buildCommunicationApi()))
 
     // --- R-69 1b-ii: IntegrationRunPort (plugin → host) --------------------
     // The core `run_integration_job` action reaches the SAME governed entries the HTTP handlers run

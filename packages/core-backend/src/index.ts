@@ -137,7 +137,7 @@ import {
 } from './multitable/records'
 import { resolveSheetCapabilitiesForUser } from './multitable/sheet-capabilities'
 import { SheetNotLiveError, assertSheetLive, loadSheetLiveness } from './multitable/sheet-liveness'
-import { isRecordReadDeniedForUser, loadRowLevelReadDenyEnabled } from './multitable/permission-service'
+import { isRecordReadDeniedForUser, loadRowLevelReadDenyEnabled, type QueryFn } from './multitable/permission-service'
 import {
   assertPluginOwnsObject,
   assertPluginOwnsSheet,
@@ -452,8 +452,10 @@ import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fenc
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
 import { refuseClosedSurface, strictModeSurfaceGate } from './org/strict-mode-surface-gate'
-import { actingOrgOf } from './org/acting-org'
+import { actingOrgOf, requireActingOrg } from './org/acting-org'
+import { isOrgActive } from './org/org-membership'
 import { isSheetInsideFence } from './org/object-org'
+import { createPluginSheetOrgAuthority } from './multitable/plugin-sheet-org-authority'
 import { filterActiveMembers } from './org/org-membership'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { isRealtimeRevalidationEnabled, REALTIME_REVALIDATION_FLAG } from './realtime-authz/revalidation-flag'
@@ -966,6 +968,9 @@ export class MetaSheetServer {
       tenant: {
         getTenantId: () => tenantContext.getTenantId(),
         requireTenantId: () => tenantContext.requireTenantId(),
+        isMultiOrgStrict: () => isMultiOrgStrict(),
+        requireActingOrg,
+        isOrgActive: (tenantId) => isOrgActive((sql, params) => poolManager.get().query(sql, params), tenantId),
       },
       formula: {
         calculate: (name, ...args) => this.injector.get(IFormulaService).calculate(name, ...args),
@@ -3986,6 +3991,11 @@ export class MetaSheetServer {
         // and REQUIRED (not fail-open) by the one read that uses it.
         tenantPrincipalDirectory: integrationDirectory?.tenantPrincipalDirectory,
         stockPreparationSelectedDispatchHost: selectedDispatch?.port,
+        // Whose sheets a job uses, for plugin-integration-core ONLY: the records API knows that the plugin owns a sheet, not
+        // for which organization.
+        multitableSheetOrgAuthority: integrationDirectory
+          ? createPluginSheetOrgAuthority((sql, params) => poolManager.get().query(sql, params) as ReturnType<QueryFn>, integrationDirectory.query)
+          : undefined,
         // 备料按部门列写权限: the per-column WRITE-scope port for plugin-integration-core ONLY. The
         // plugin declares "this ROLE may NOT WRITE this column" and the host writes the ONE table the
         // grid's write gate actually reads (`field_permissions`). WRITE-only by construction — it

@@ -619,6 +619,7 @@ const {
   createMetaSheetMultitableWriteSource,
   deriveMultitablePlannerTargetConfig,
 } = require('./adapters/metasheet-multitable-target-adapter.cjs')
+const { assertSheetsOfTenant } = require('./multitable-sheet-org.cjs')
 const {
   K3_WISE_C6_WRITE_TARGET_KIND,
   K3_WISE_C6_MAX_APPLY_ROWS,
@@ -1793,6 +1794,22 @@ function resolveVerifiedClaimTenantId(req, input = {}) {
     }
   }
   return claimed
+}
+
+// In a deployment with several organizations a request acts for the organization of its verified session: the claim has
+// to be there, and every tenant the request names has to be that one. Asked before a handler or a governed entry runs.
+function bindSessionTenant(context, req) {
+  if (!context.services?.multitableSheetOrgAuthority?.requiresOrganization) return
+  const tenantId = resolveVerifiedClaimTenantId(req)
+  // The id of a plugin project names its tenant before the last colon.
+  for (const { projectId } of [requestQuery(req), requestBody(req)]) {
+    if (isIntegrationCoreProjectId(projectId) && projectId.trim().replace(/:[^:]*$/, '') !== tenantId) {
+      throw new HttpRouteError(403, 'TENANT_MISMATCH', 'tenant scope mismatch')
+    }
+  }
+  const user = getUser(req)
+  // The resolvers read the tenant of the user, and a platform administrator without one may name any.
+  if (user && !firstString(user.tenantId)) user.tenantId = tenantId
 }
 
 // W4 — THE TENANT-CLAIM HARD DOOR. Staged behind a flag, default OFF.
@@ -7779,13 +7796,18 @@ function requireStockPreparationAudit() {
 
   /**
    * THE WALL ON AN OVERLAID TARGET (ADR §3 「租户墙」). A no-op for an action the overlay did not touch
-   * — the env target is deploy-global and these routes never walled it; with the switch on the sheet
+   * — the env target is deploy-global and these routes never walled it (where the host requires an
+   * organization it serves only the one its sheet belongs to); with the switch on the sheet
    * is decided by the tenant, so the same `assertStockPreparationTargetBelongsToTenant` the carry,
    * export and handoff run decides it here, in the table-action vocabulary. The staging project is
    * derived from the tenant the lookup was scoped to, never from a request projectId.
    */
   async function assertResolvedProjectTargetTenancy(action, tenantId) {
-    if (!action || !isPlainObject(action.projectTarget)) return
+    if (!action) return
+    if (!isPlainObject(action.projectTarget)) {
+      await assertSheetsOfTenant(context.services?.multitableSheetOrgAuthority, tenantId, [action.target.sheetId])
+      return
+    }
     await assertTableActionTargetBelongsToTenant({
       provisioning: context && context.api && context.api.multitable && context.api.multitable.provisioning,
       targetProjectId: resolveIntegrationStagingProjectId(tenantId, undefined),
@@ -9354,6 +9376,7 @@ function requireStockPreparationAudit() {
   /** 拉取 dry run (the stock-prep pull), request-free. Returns the dry-run payload the route answers 200 with. */
   async function runGovernedStockPrepPull(principalContext, job, options) {
     const governedEntry = normalizeGovernedEntryOptions(options)
+    bindSessionTenant(context, principalContext)
     const actionId = firstString(job && job.actionId) || PLM_STOCK_PREPARATION_ACTION_ID
     const { data } = await governedStockPrepPull(principalContext, { actionId }, governedEntry)
     return data
@@ -9647,6 +9670,7 @@ function requireStockPreparationAudit() {
       throw new TypeError('runGovernedPipeline: triggeredBy must be api or automation')
     }
     const req = principalContext
+    bindSessionTenant(context, req)
     requireAccess(req, 'write')
     const body = requestBody(req)
     if (!dryRun) {
@@ -9730,6 +9754,7 @@ function requireStockPreparationAudit() {
     const governedEntry = normalizeGovernedConfiguredReadOptions(options)
     const automation = normalizeAutomationReadOptions(options)
     const req = principalContext
+    bindSessionTenant(context, req)
     requireAccess(req, 'read')
     // The closed request shape: the route's own body gate, with the route's code and reasons.
     if (request !== undefined && request !== null) {
@@ -9959,6 +9984,7 @@ function requireStockPreparationAudit() {
    */
   async function describeGovernedConfiguredRead(principalContext, { configId, workspaceId, pageIndex, acceptShared }) {
     const req = principalContext
+    bindSessionTenant(context, req)
     requireAccess(req, 'read')
     let row
     try {
@@ -18676,6 +18702,7 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
     const toValuesFree = valuesFreeRouteErrorMapperFor(handlerName)
     context.api.http.addRoute(method, path, async (req, res) => {
       try {
+        bindSessionTenant(context, req)
         return await handler(req, res)
       } catch (error) {
         if (handlerName === 'tableActionMvpPersist') {
