@@ -14,7 +14,7 @@
 // do not resort it.
 //
 // STRUCTURALLY READ-ONLY (mirror of stock-preparation-confirm-reads.cjs / -project-reads.cjs): it
-// calls ONLY recordsApi.queryRecords — never createRecord / patchRecord / delete — and never reads
+// calls recordsApi.queryRecords and the host's read-only grid date projection, and never reads
 // PLM/K3/ERP/any external system/SQL/fetch.
 //
 // IT READS THE TARGET THE APPLY PATH WROTE — not a table id of its own choosing.
@@ -56,6 +56,7 @@
 //     component of a real project inactive is a legitimate state, not an unknown project.
 
 const { optionalString, isPlainObject, normalizeCompletionFlag } = require('./stock-preparation-common.cjs')
+const { EXPORT_GATE_ERROR_CODES } = require('./stock-preparation-export-gate.cjs')
 // 人工补充行 B1 (ADR adr-stock-prep-manual-rows-20261030 §6): the `manual:` namespace and the 来源 classification.
 // Pure (no IO, no records verb), so the read-only contract above is unchanged.
 const {
@@ -122,9 +123,8 @@ const MAX_EXPORT_ROWS = 20000
 //
 // `type: 'boolean'` marks the two completion flags for exportCellValue: they render as 是/否 text
 // (the customer-facing convention for a checkbox column in this workbook) rather than a native
-// boolean cell. The two dates carry no `type` and therefore no special formatting — exactly how the
-// existing `demandDate` column above behaves today (its stored value passes through unchanged), so a
-// pre-existing date column and these two new ones render identically.
+// boolean cell. Date columns use the grid's business day. The demand cell also carries its own
+// review status, leaving 备注 and the optional 沿用说明 to their original owners.
 const EXPORT_COLUMNS = Object.freeze([
   Object.freeze({ id: 'parentComponentCode', label: '父组件图号' }),
   Object.freeze({ id: 'parentComponentName', label: '父组件名称' }),
@@ -134,15 +134,15 @@ const EXPORT_COLUMNS = Object.freeze([
   Object.freeze({ id: 'material', label: '材料' }),
   Object.freeze({ id: 'totalQuantity', label: '总数量' }),
   Object.freeze({ id: 'stockPreparationStatus', label: '备料情况' }),
-  Object.freeze({ id: 'demandDate', label: '需求日期' }),
+  Object.freeze({ id: 'demandDate', label: '需求日期', type: 'date' }),
   Object.freeze({ id: 'ext_pickingNode', label: '领料节点' }),
-  Object.freeze({ id: 'ext_stockPrepDate', label: '备料日期' }),
+  Object.freeze({ id: 'ext_stockPrepDate', label: '备料日期', type: 'date' }),
   Object.freeze({ id: 'ext_blankLength', label: '毛胚长度' }),
   Object.freeze({ id: 'makeOrBuy', label: '自制/外购' }),
   Object.freeze({ id: 'procurementDone', label: '采购完成', type: 'boolean' }),
-  Object.freeze({ id: 'procurementReplyDate', label: '采购回复日期' }),
+  Object.freeze({ id: 'procurementReplyDate', label: '采购回复日期', type: 'date' }),
   Object.freeze({ id: 'warehouseDone', label: '仓库完成', type: 'boolean' }),
-  Object.freeze({ id: 'actualArrivalDate', label: '实际到货日期' }),
+  Object.freeze({ id: 'actualArrivalDate', label: '实际到货日期', type: 'date' }),
   // ── F1c: 老系统 23 列里这张表还缺的那些,APPENDED AT THE END ──────────────────────────────
   //
   // 老系统 `exportExcel` 1536-1560 写死 23 个中文表头。上面 17 列里已经有 13 个同义列;剩下的
@@ -380,13 +380,25 @@ function exportCellValue(value) {
   return String(value)
 }
 
-// A column-aware wrapper around exportCellValue. Only `type: 'boolean'` columns (采购完成 /
-// 仓库完成) get special treatment: they render the customer-facing 是/否 text a checkbox column
-// uses in this workbook, rather than a native TRUE/FALSE cell. A blank cell (undefined/null — an
-// unbound column, or a row that predates #5447 and never got a value) stays blank, exactly like
-// every other column; it must never render as 否, which would assert "not done" about a row nobody
-// has touched. Older pastes stored the literal strings 'true' and 'false'.
-function formatCellForColumn(column, value) {
+function formatCellForColumn(column, value, dates, demand) {
+  if (column.type === 'date') {
+    if (column.id === 'demandDate' && demand) {
+      const day = demand.effectiveDemandDate
+      if (!demand.valid || demand.status === 'needs_review') return day ? `${day}（待核对）` : '待核对'
+      return day || '待核对'
+    }
+    if (column.id === 'demandDate' && isBlankCell(value)) {
+      return demand === null ? exportCellValue(value) : '需求日期暂无法计算，请核对'
+    }
+    try {
+      const day = dates?.formatDateOnly?.(value)
+      if (day != null) return day
+    } catch {
+      // Preserve a legacy cell the formatter cannot read, without logging its contents.
+    }
+  }
+  // 采购完成 / 仓库完成 use 是/否, including the legacy strings 'true' and 'false'.
+  // An unassigned checkbox must stay blank, never 否.
   if (column.type === 'boolean') {
     const done = normalizeCompletionFlag(value)
     if (done === true) return '是'
@@ -1088,6 +1100,7 @@ function rowSourceOf(data) {
 async function queryAllMainRows(recordsApi, sheetId, fieldIdMap, projectNo, objectId = null) {
   const physicalProjectNoKey = fieldIdMap.projectNo
   const rows = []
+  const versions = []
   for (let page = 0; page < READ_MAX_PAGES; page += 1) {
     const pageRows = await recordsApi.queryRecords({
       sheetId,
@@ -1098,8 +1111,11 @@ async function queryAllMainRows(recordsApi, sheetId, fieldIdMap, projectNo, obje
     if (!Array.isArray(pageRows)) {
       throw new StockPreparationPrepLineExportError(500, 'PREP_LINE_EXPORT_RECORDS_API_INVALID', 'queryRecords must return an array', { sheetId })
     }
-    rows.push(...pageRows.map((row) => unmapRow(row, fieldIdMap, objectId)))
-    if (pageRows.length < READ_PAGE_LIMIT) return rows
+    for (const row of pageRows) {
+      rows.push(unmapRow(row, fieldIdMap, objectId))
+      versions.push([row?.id, row?.version])
+    }
+    if (pageRows.length < READ_PAGE_LIMIT) return { rows, versions }
   }
   throw new StockPreparationPrepLineExportError(422, 'PREP_LINE_EXPORT_RESULT_TOO_LARGE', 'stock-preparation export exceeded the page bound', { maxPages: READ_MAX_PAGES })
 }
@@ -1158,14 +1174,34 @@ function continuationNotesFor(rows, continuation) {
   return notes
 }
 
-async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, permission, continuation } = {}) {
+// The host resolves ancestors over the whole project, including manual links and rows
+// omitted by print deduplication. Never infer a parent from the workbook's display order.
+// null means no calculation applies. A missing entry in a map means the calculation failed.
+async function demandDatesFor(rows, fieldId, dates, versions) {
+  if (!dates?.readDemandDates || !rows.length) return null
+  const ids = rows.map(row => row[ROW_IDENTITY_KEY]).filter(Boolean)
+  let result
+  try {
+    result = await dates.readDemandDates(ids, versions)
+  } catch {
+    return new Map()
+  }
+  if (result?.applicable === false) return null
+  if (result?.rowsChanged) {
+    throw new StockPreparationPrepLineExportError(409, EXPORT_GATE_ERROR_CODES.STATE_CHANGED, '备料表已变化，请刷新后重新导出')
+  }
+  if (!fieldId || result?.available !== true || result.manualDateFieldId !== fieldId || !Array.isArray(result.dates)) return new Map()
+  return new Map(result.dates.filter(date => date?.recordId).map(date => [date.recordId, date]))
+}
+
+async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, permission, continuation, dates } = {}) {
   assertAdminPermission(permission)
   const api = ensureReadOnlyRecordsApi(recordsApi)
   const boundTarget = normalizeExportTarget(target)
   const scopedProjectNo = requiredString(projectNo, 'projectNo')
 
   const resolution = resolveExportFieldBindings(boundTarget)
-  const allRows = await queryAllMainRows(api, boundTarget.sheetId, resolution.map, scopedProjectNo, boundTarget.objectId)
+  const { rows: allRows, versions } = await queryAllMainRows(api, boundTarget.sheetId, resolution.map, scopedProjectNo, boundTarget.objectId)
   if (allRows.length === 0) {
     throw new StockPreparationPrepLineExportError(
       404,
@@ -1194,6 +1230,7 @@ async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, 
   // 来的老部署自动退回 F1b 的平比较器,所以没有任何一种部署会比改之前更乱。
   const ordering = orderRowsAsBomTree(treeRows, Boolean(resolution.map.path && resolution.map.idempotencyKey))
   const printedRows = exportPrintOrder(ordering, prefixRows)
+  const demandDates = await demandDatesFor(printedRows, resolution.map.demandDate, dates, versions)
   // PR-5: the 沿用说明 column exists only for a project with a live 沿用关系 (see CONTINUATION_NOTE_COLUMN);
   // without one, `headers` and every row below are the pre-PR-5 projection byte for byte. (A prefix row is never a
   // relationship's member nor its new parent: the planner never sees one.)
@@ -1204,7 +1241,8 @@ async function exportStockPreparationPrepLines({ recordsApi, target, projectNo, 
   const sourceColumn = sourceCounts[ROW_SOURCES.MANUAL_SUPPLEMENT] + sourceCounts[ROW_SOURCES.MANUAL_OTHER] > 0
   let continuedRowCount = 0
   const rows = printedRows.map((data) => {
-    const cells = EXPORT_COLUMNS.map((column) => formatCellForColumn(column, columnSourceValue(data, column)))
+    const demand = demandDates && demandDates.get(data[ROW_IDENTITY_KEY])
+    const cells = EXPORT_COLUMNS.map((column) => formatCellForColumn(column, columnSourceValue(data, column), dates, demand))
     if (sourceColumn) cells.push(SOURCE_LABELS[rowSourceOf(data)])
     if (notes === null) return cells
     const note = typeof data[ROW_IDENTITY_KEY] === 'string' ? notes.get(data[ROW_IDENTITY_KEY]) : undefined

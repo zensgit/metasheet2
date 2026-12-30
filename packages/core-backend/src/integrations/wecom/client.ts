@@ -941,6 +941,28 @@ function parseUserListResponse(payload: Record<string, unknown>): WeComDirectory
 
 // ── Read calls ───────────────────────────────────────────────────────────────────────────────────
 
+/** Prove the app with the exact token used for this notification. A legacy cache hit does not
+ * attest to an explicit success code from the token endpoint. Neither read sends a message. */
+export async function verifyWeComMessageAgent(config: WeComMessageConfig, options?: WeComRequestOptions) {
+  assertWeComReadCredentials(config)
+  if (!isValidWeComAgentId(config.agentId)) throw new WeComInvalidInputError('wecomAgentId')
+  const ctx = createWeComReadContext(options)
+  const grant = await readWeComJson(
+    `/cgi-bin/gettoken?corpid=${encodeURIComponent(config.corpId)}&corpsecret=${encodeURIComponent(config.corpSecret)}`,
+    config.baseUrl,
+    ctx,
+  )
+  const token = grant.access_token
+  if (grant.errcode !== 0 || typeof token !== 'string' || !token.trim()) throw new WeComIncompleteResponseError('token')
+  const payload = await readWeComJson(
+    `/cgi-bin/agent/get?access_token=${encodeURIComponent(token)}&agentid=${encodeURIComponent(config.agentId)}`,
+    config.baseUrl,
+    ctx,
+  )
+  if (payload.errcode !== 0) throw new WeComIncompleteResponseError('agent')
+  return { token, agent: parseAgentResponse(payload) }
+}
+
 /** `GET /cgi-bin/agent/get` — the whitelisted fields of the app behind `config`. */
 export async function getWeComAgent(
   config: WeComTokenConfig,

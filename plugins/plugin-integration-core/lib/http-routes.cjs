@@ -766,7 +766,7 @@ const {
 } = require('./stock-preparation-project-targets.cjs')
 const {
   StockPreparationProjectTargetStoreError,
-  // S3: the closed project-fields whitelist (the PUT body's allowlist) and its pure normalizer.
+  // S3: the closed project-fields whitelist and its pure PATCH normalizer.
   PROJECT_FIELD_KEYS: STOCK_PREP_PROJECT_FIELD_KEYS,
   normalizeProjectFieldsPatch,
   // S3 fix round 1 (R10): a pull's refusal code as the registry may store it (UNKNOWN for a bad shape).
@@ -935,6 +935,7 @@ const { loadPackInstalledFieldProperties } = require('./stock-preparation-pack-i
 // builder every planning lane is handed, the source-binding check, the large-lane verdict and the carry's
 // rows-based refusals.
 const {
+  REFRESH_LANE_ERROR_CODES,
   StockPreparationRefreshLaneError,
   assertNoRunbookOnlyHold,
   assertNoUnfinishedExecution,
@@ -980,7 +981,7 @@ const {
   runHandoffTerminalGate,
 } = require('./stock-preparation-export-gate.cjs')
 const { machineBandFieldIds, sheetMachineDigest } = require('./stock-preparation-continuation-pairing.cjs')
-const { StockPreparationRefreshGovernanceError } = require('./stock-preparation-refresh-governance.cjs')
+const { REFRESH_GOVERNANCE_ERROR_CODES, StockPreparationRefreshGovernanceError } = require('./stock-preparation-refresh-governance.cjs')
 // The OTHER half of the pack line: a pack says WHICH tenant `ext_` columns exist, this says WHERE
 // their values come from. Server-held and built once at registration, exactly like the catalog
 // above. Absent config -> null -> the refresh path is byte-identical to one that never heard of it.
@@ -993,6 +994,7 @@ const {
 const {
   readPlanSourceObjects,
   B2A_ERROR_CODES,
+  B2A_REGISTRY_INVALID,
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
@@ -1037,16 +1039,18 @@ const { planBomSnapshotSyncRun } = require('./stock-preparation-sync-run-plan.cj
 // #3751 MVP: COMMIT step for a previewed sync-run plan. Recomputes the deterministic plan and persists
 // its batch + line + run rows into the internal MVP tables via a target-scoped records API — the FIRST
 // business-row write. Internal-only (structural), idempotent, immutable, admin-gated, values-free.
-const { persistStockPreparationSyncRun } = require('./stock-preparation-sync-run-persist.cjs')
+const { persistStockPreparationSyncRun, StockPreparationSyncRunPersistError } = require('./stock-preparation-sync-run-persist.cjs')
 // T3b-1c: the pure intake→persist bridge (OD-3) + the pre-I/O structural config guard (OD-3 amendment).
 // Both are pure — the route stays the only place that sequences them against real I/O.
 const {
+  StockPreparationPlmSourcePersistBridgeError,
   assertPlmAutoPersistSourceConfigSafe,
   buildPlmSourcePersistInput,
 } = require('./stock-preparation-plm-source-persist-bridge.cjs')
 // #3889: approved PLM / ERP-K3 readonly config -> existing pure intake contract. Routes return only
 // the values-free projection; normalized rows remain an internal backend data plane.
 const {
+  StockPreparationReadonlySourceRunError,
   publicReadonlySourceRunResult,
   runErpMaterialReadonlySource,
   runPlmBomReadonlySource,
@@ -1106,6 +1110,7 @@ const {
 // its own — which is how the platform/consultant side stays out of this surface.
 const {
   StockPreparationOperatorScopeError,
+  normalizeExplicitTenantId,
   resolveOperatorValueScope,
   resolveProvenOwnTenant,
   __internals: { ownTenantId, principalActorId },
@@ -1169,6 +1174,7 @@ const {
 // this is a HANDLE and not free text: the same string reaches a record filter, an append-only audit
 // row, a durable cursor row and a DingTalk markdown body.
 const { withProjectDeleteActivity } = require('./stock-preparation-project-delete-activity.cjs')
+const { handoffVersion, projectDeleteSchemaInstalled, sharedHandoffTargetId } = require('./stock-preparation-project-delete.cjs')
 const { fenceProjectWriters } = require('./stock-preparation-project-delete-writers.cjs')
 const { isValidStockPrepProjectNo } = require('./stock-preparation-common.cjs')
 const { createProjectDeleteHandlers, isProjectDeleteEnabled } = require('./stock-preparation-project-delete-routes.cjs')
@@ -1274,7 +1280,7 @@ function sendError(res, error) {
 // a fact about the sheet, so it runs this wall first (#6121). A second copy of the fact-gathering
 // would be a second place for "registry, then derived id" to drift; a change to how ownership is
 // established must land in every route at once or in none.
-async function assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall } = {}) {
+async function assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall, logger } = {}) {
   if (!wall || !wall.refusalCodes || !wall.portUnavailableCode) {
     // A programming error, never a request-shaped one: every caller passes a frozen wall below.
     throw new Error('assertStockPreparationTargetBelongsToTenant requires a tenant-wall vocabulary')
@@ -1284,21 +1290,37 @@ async function assertStockPreparationTargetBelongsToTenant({ provisioning, targe
   if (!boundSheetId || !objectId) {
     throw new HttpRouteError(409, wall.refusalCodes[CARRY_TARGET_OWNERSHIP_STATES.UNBOUND], CARRY_TARGET_OWNERSHIP_MESSAGES[CARRY_TARGET_OWNERSHIP_STATES.UNBOUND], { objectId: objectId || null })
   }
-  // REACHABLE, and deliberately so: the caller hands this the RAW host surface rather than a helper
-  // that has already refused on its own terms, so a host without the ownership port fails here, with
-  // the code that names what is missing, instead of behind a generic provisioning 503.
-  if (!provisioning || typeof provisioning.isSheetOwnedByProject !== 'function') {
+  // Only a completed registry miss permits the legacy derived-id fallback. A host exception
+  // can carry a status, code and private details that would otherwise look like a typed refusal.
+  let ownedByProject
+  let derivedSheetId = ''
+  let reason = 'registry_failed'
+  try {
+    if (typeof provisioning?.isSheetOwnedByProject === 'function') {
+      ownedByProject = await provisioning.isSheetOwnedByProject(boundSheetId, targetProjectId)
+      if (typeof ownedByProject !== 'boolean') throw new TypeError()
+      if (!ownedByProject) {
+        reason = 'derivation_failed'
+        if (typeof provisioning.getObjectSheetId === 'function') {
+          derivedSheetId = await provisioning.getObjectSheetId(targetProjectId, objectId)
+          if (typeof derivedSheetId !== 'string') throw new TypeError()
+        }
+      }
+    }
+  } catch {
+    // Table actions keep their generic 500 and route logging. Never pass a host error
+    // carrying its own status or details to the wrapper as a typed refusal.
+    if (wall === STOCK_PREPARATION_TARGET_TENANT_WALLS.tableAction) {
+      throw new Error(STOCK_PREPARATION_ROUTE_FAILED_MESSAGE)
+    }
+    writeStockPrepDiagnostic(logger, 'warn', '[plugin-integration-core] stock-preparation target ownership check failed',
+      () => ({ operation: wall.label, reason }))
+    throw new HttpRouteError(503, 'STOCK_PREPARATION_TARGET_OWNERSHIP_UNAVAILABLE', 'target sheet ownership could not be verified')
+  }
+  if (ownedByProject === undefined) {
     throw new HttpRouteError(501, wall.portUnavailableCode, `the ${wall.label} tenant check requires multitable.provisioning.isSheetOwnedByProject`, { requiredMethods: ['isSheetOwnedByProject'] })
   }
-  const ownedByProject = await provisioning.isSheetOwnedByProject(boundSheetId, targetProjectId) === true
-  // The derived id is the ONLY fallback evidence, and it is gathered only when ownership was not
-  // proven — a pure hash, no IO. THE VERDICT ITSELF IS NOT DECIDED HERE: it comes from
-  // `decideCarryTargetOwnership`, the same function the deploy-time preflight calls, so what an
-  // operator was warned about and what their click returns cannot drift apart.
-  const derive = !ownedByProject && typeof provisioning.getObjectSheetId === 'function'
-    ? provisioning.getObjectSheetId
-    : null
-  const derivedSheetId = derive ? String(derive.call(provisioning, targetProjectId, objectId) || '') : ''
+  // The deployment preflight shares this same verdict.
   const verdict = decideCarryTargetOwnership({ boundSheetId, objectId, ownedByProject, derivedSheetId })
   if (verdict.ok) return
   throw new HttpRouteError(409, wall.refusalCodes[verdict.state], CARRY_TARGET_OWNERSHIP_MESSAGES[verdict.state], { objectId })
@@ -1343,16 +1365,16 @@ function assertTableActionTargetBelongsToTenant({ provisioning, targetProjectId,
   return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.tableAction })
 }
 
-function assertCarryTargetBelongsToTenant({ provisioning, targetProjectId, target } = {}) {
-  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.carry })
+function assertCarryTargetBelongsToTenant({ provisioning, targetProjectId, target, logger } = {}) {
+  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, logger, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.carry })
 }
 
-function assertPrepLineExportTargetBelongsToTenant({ provisioning, targetProjectId, target } = {}) {
-  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.prepLineExport })
+function assertPrepLineExportTargetBelongsToTenant({ provisioning, targetProjectId, target, logger } = {}) {
+  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, logger, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.prepLineExport })
 }
 
-function assertHandoffAdvanceTargetBelongsToTenant({ provisioning, targetProjectId, target } = {}) {
-  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.handoffAdvance })
+function assertHandoffAdvanceTargetBelongsToTenant({ provisioning, targetProjectId, target, logger } = {}) {
+  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, logger, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.handoffAdvance })
 }
 
 // One message per refusing state. Values-free: they name no sheet id and no project id.
@@ -1551,7 +1573,7 @@ function isAdmin(user) {
 
 function isTenantlessPlatformAdmin(user) {
   if (!listUserPermissions(user).includes('role:admin')) return false
-  const userTenantId = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const userTenantId = normalizeExplicitTenantId(user?.tenantId)
   return userTenantId.length === 0
 }
 
@@ -1663,6 +1685,7 @@ function firstString(...values) {
 }
 
 function resolveTenantId(req, input = {}) {
+  collectExplicitTenantIds(req, input)
   const user = getUser(req)
   const tenantId = firstString(input.tenantId, req.query && req.query.tenantId, req.params && req.params.tenantId, user && user.tenantId)
   if (!tenantId) {
@@ -1715,8 +1738,10 @@ function stockPreparationExportFilename(projectNo, now) {
 // admins (cross-tenant READS depend on that). On a write route even that allowance is a steering
 // vector, so this fail-closed helper derives the tenant without consulting the request at all.
 function resolveAuthUserTenantId(req) {
+  // Check the original carriers even when a route has already normalized its input.
+  collectExplicitTenantIds(req)
   const user = getUser(req)
-  const tenantId = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const tenantId = normalizeExplicitTenantId(user?.tenantId)
   if (!tenantId) {
     throw new HttpRouteError(400, 'TENANT_REQUIRED', 'authenticated tenant context is required')
   }
@@ -1729,12 +1754,9 @@ function resolveAuthUserTenantId(req) {
 }
 
 function collectExplicitTenantIds(req, input = {}) {
-  const body = requestBody(req)
-  const query = requestQuery(req)
-  const params = requestParams(req)
-  return [input.tenantId, body && body.tenantId, query && query.tenantId, params && params.tenantId]
-    .filter((value) => typeof value === 'string' && value.trim().length > 0)
-    .map((value) => value.trim())
+  return [input.tenantId, requestBody(req).tenantId, requestQuery(req).tenantId, requestParams(req).tenantId]
+    .map(normalizeExplicitTenantId)
+    .filter(Boolean)
 }
 
 // Write-bearing C6 Apply and private adapter-config mutation derive tenant from the
@@ -1774,7 +1796,7 @@ function scopedAuthenticatedWriteInput(req, input = {}) {
 // carried tenant that contradicts the claim (403). Same posture as the operator value scope
 // (#5445) for reads, applied to the one write route with a delete behind it.
 function resolveVerifiedClaimTenantId(req, input = {}) {
-  const claimed = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+  const claimed = normalizeExplicitTenantId(req.authenticatedTenantId)
   if (!claimed) {
     throw new HttpRouteError(
       403,
@@ -1783,7 +1805,7 @@ function resolveVerifiedClaimTenantId(req, input = {}) {
     )
   }
   const user = getUser(req)
-  const carried = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const carried = normalizeExplicitTenantId(user?.tenantId)
   if (carried && carried !== claimed) {
     throw new HttpRouteError(403, 'TENANT_MISMATCH', 'tenant scope mismatch')
   }
@@ -1859,7 +1881,7 @@ function assertVerifiedTenantClaim(req, resolvedTenantId) {
   // OFF is the default and OFF must be a no-op — see the flag's own comment. Checked HERE, once, so
   // that the three call sites cannot drift into disagreeing about when the door is shut.
   if (!stockPreparationTenantClaimRequired()) return
-  const claimed = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+  const claimed = normalizeExplicitTenantId(req.authenticatedTenantId)
   if (!claimed) {
     throw new HttpRouteError(
       403,
@@ -1868,7 +1890,7 @@ function assertVerifiedTenantClaim(req, resolvedTenantId) {
     )
   }
   const user = getUser(req)
-  const carried = typeof (user && user.tenantId) === 'string' ? user.tenantId.trim() : ''
+  const carried = normalizeExplicitTenantId(user?.tenantId)
   if (carried && carried !== claimed) {
     throw new HttpRouteError(
       403,
@@ -2546,17 +2568,63 @@ function toValuesFreeS3RouteError(error) {
 const STOCK_PREPARATION_ROUTE_FAILED_CODE = 'STOCK_PREPARATION_ROUTE_FAILED'
 const STOCK_PREPARATION_ROUTE_FAILED_MESSAGE = 'the request could not be completed; this response does not describe the failure'
 
-// The archive log admits exact response codes from this list. Adapter codes can carry arbitrary text.
+// Explicit and automatic snapshot commits share one code vocabulary for the response and the log.
+// Adapter codes can carry arbitrary text, even behind a familiar prefix.
 const MVP_PERSIST_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED'
 const MVP_PERSIST_LOGGABLE_CODES = new Set([
   ...ROUTE_FAILURE_LOGGABLE_CODES,
   ...B2A_ERROR_CODES,
+  B2A_REGISTRY_INVALID,
+  ...Object.values(REFRESH_GOVERNANCE_ERROR_CODES),
+  ...Object.values(REFRESH_LANE_ERROR_CODES),
   STOCK_PREPARATION_ROUTE_FAILED_CODE,
   MVP_PERSIST_DISABLED_CODE,
   STOCK_PREPARATION_MVP_SOURCE_BINDING_SPLIT_CODE,
   'UNAUTHENTICATED',
   'FORBIDDEN',
   'TENANT_REQUIRED',
+  'OPERATOR_SCOPE_TENANT_REQUIRED',
+  'OPERATOR_SCOPE_TENANT_CONTRADICTED',
+  'OPERATOR_SCOPE_TENANT_MISMATCH',
+  'STOCK_PREPARATION_PROJECT_ABSENT',
+  'STOCK_PREPARATION_PROJECT_DELETE_BUSY',
+  'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE',
+  'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID',
+  'STOCK_PREPARATION_PLM_AUTOPERSIST_STEERING_NOT_ALLOWED',
+  'STOCK_PREPARATION_PLM_AUTOPERSIST_CONFIG_TARGET_FORBIDDEN',
+  'STOCK_PREPARATION_PLM_AUTOPERSIST_CONFIG_SHAPE_INVALID',
+  'STOCK_PREPARATION_PLM_AUTOPERSIST_INTAKE_INVALID',
+  'STOCK_PREPARATION_PLM_AUTOPERSIST_LINE_STATUS_UNSUPPORTED',
+  'STOCK_PREPARATION_PLM_SOURCE_RUN_REQUEST_INVALID',
+  'STOCK_PREPARATION_SOURCE_SYSTEM_UNAVAILABLE',
+  'STOCK_PREPARATION_SOURCE_KIND_MISMATCH',
+  'READ_SOURCE_CONFIG_INVALID',
+  'READ_SOURCE_CONFIG_NOT_FOUND',
+  'READ_SOURCE_CONFIG_NOT_APPROVED',
+  'READ_SOURCE_CONFIG_STATUS_CONFLICT',
+  'READ_SOURCE_SYSTEM_INACTIVE',
+  'SOURCE_RUN_CONFIG_INVALID',
+  'SOURCE_RUN_EMPTY',
+  'SOURCE_RUN_READ_FAILED',
+  'SOURCE_RUN_KIND_NOT_ALLOWED',
+  'SOURCE_RUN_CONTAINER_MISSING',
+  'SOURCE_RUN_PAGINATION_INCONSISTENT',
+  'SOURCE_RUN_PAGINATION_INCOMPLETE',
+  'SOURCE_RUN_PAGINATION_UNVERIFIED',
+  'SOURCE_RUN_MODE_NOT_SUPPORTED',
+  'SOURCE_RUN_SOURCE_SHAPE_UNVERIFIABLE',
+  'SOURCE_RUN_RESULT_TOO_LARGE',
+  'SOURCE_RUN_PAGE_NOT_ADVANCING',
+  'SOURCE_RUN_COMPLETENESS_UNPROVABLE',
+  'SOURCE_RUN_CURSOR_LOOP',
+  'SOURCE_RUN_FIELD_MAP_UNRESOLVED',
+  'SOURCE_RUN_INTAKE_INVALID',
+  'SOURCE_RUN_REQUIRED_SHAPE_MISSING',
+  'SOURCE_RUN_PROJECT_SCOPE_MISMATCH',
+  'SYNC_RUN_PLAN_CONFIG_INVALID',
+  'SYNC_RUN_PLAN_FIELD_NOT_GROUNDED',
+  'SYNC_RUN_PLAN_PERMISSION_DENIED',
+  'SYNC_RUN_PLAN_TEMPLATE_MISSING',
   'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED',
   'STOCK_PREPARATION_BATCH_IDENTITY_MODE_INVALID',
   'STOCK_PREPARATION_MVP_SOURCE_PROJECT_NOT_FOUND',
@@ -2585,6 +2653,8 @@ const MVP_PERSIST_LOGGABLE_CODES = new Set([
   'TABLE_ACTION_TARGET_UNBOUND',
   'TARGET_SCHEMA_INCOMPLETE',
   'TARGET_SCHEMA_UNAVAILABLE',
+  'TARGET_SHEET_FOREIGN_PROJECT',
+  'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED',
   'PERSIST_CONFIG_INVALID',
   'PERSIST_EXISTING_BATCH_INCOMPLETE',
   'PERSIST_EXISTING_BATCH_READ_UNPROVABLE',
@@ -2601,7 +2671,46 @@ const MVP_PERSIST_LOGGABLE_CODES = new Set([
   'PERSIST_VERSION_NOT_MONOTONIC',
 ])
 
-function logMvpPersistOutcome(logger, status, code = null) {
+function isPublicMvpPersistRefusal(error, code) {
+  if (error instanceof StockPreparationPlmSourcePersistBridgeError) return true
+  if (error instanceof StockPreparationReadonlySourceRunError) return code === 'SOURCE_RUN_CONFIG_INVALID'
+  if (error instanceof StockPreparationSyncRunPersistError || error instanceof B2aReadAuthorizationError
+    || error instanceof StockPreparationRefreshGovernanceError || error instanceof StockPreparationRefreshLaneError) return true
+  if (error instanceof StockPreparationProjectTargetError) {
+    return code === 'STOCK_PREPARATION_PROJECT_ABSENT' || code === 'STOCK_PREPARATION_PROJECT_ARCHIVED'
+  }
+  if (error instanceof StockPreparationTableActionError) {
+    return ['TARGET_SCHEMA_INCOMPLETE', 'TARGET_SCHEMA_UNAVAILABLE',
+      'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH', 'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY'].includes(code)
+  }
+  return error instanceof HttpRouteError && [
+    MVP_PERSIST_DISABLED_CODE, STOCK_PREPARATION_MVP_SOURCE_BINDING_SPLIT_CODE,
+    'UNAUTHENTICATED', 'FORBIDDEN', 'TENANT_REQUIRED', REFRESH_GOVERNANCE_ERROR_CODES.STORE_UNAVAILABLE,
+  ].includes(code)
+}
+
+function mvpPersistErrorResponse(error) {
+  // The general mapper already replaces untyped failures. A host can also throw with a status,
+  // a real code and arbitrary message/details. Preserve only the plugin's own safe refusals.
+  let status = 500
+  try {
+    status = Number.isInteger(error.status) ? error.status : inferHttpStatus(error)
+    const code = inferErrorCode(error)
+    if (MVP_PERSIST_LOGGABLE_CODES.has(code)) {
+      if (isPublicMvpPersistRefusal(error, code)) return errorResponse(error)
+      // Unsupported request keys are user-controlled. Only the two fixed digest fields are public.
+      const details = error instanceof HttpRouteError && code === 'TABLE_ACTION_REQUEST_INVALID'
+        && ['sourceScopeDigest', 'sourceContentDigest'].includes(error.details?.field)
+        ? { field: error.details.field } : {}
+      return { status, error: { code, message: STOCK_PREPARATION_ROUTE_FAILED_MESSAGE, details } }
+    }
+  } catch {
+    // Unreadable host properties cannot prevent the response and its diagnostic.
+  }
+  return { status, error: { code: ROUTE_FAILURE_UNLISTED_CODE, message: STOCK_PREPARATION_ROUTE_FAILED_MESSAGE, details: {} } }
+}
+
+function logMvpPersistOutcome(logger, path, status, code = null) {
   // Keep the skip cases aligned with classifyArchiveFailure in the workbench.
   let outcome = 'ok'
   if (status >= 400) {
@@ -2610,7 +2719,7 @@ function logMvpPersistOutcome(logger, status, code = null) {
     outcome = skipped ? 'skip' : 'fail'
   }
   const level = outcome === 'fail' ? 'warn' : 'info'
-  const message = '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist'
+  const message = `[plugin-integration-core] archive completed: POST ${path}`
   writeStockPrepDiagnostic(logger, level, message, () => ({
     outcome,
     status,
@@ -2983,8 +3092,7 @@ function loggableOverviewUpdateCode(error) {
   const code = error && typeof error.code === 'string' ? error.code : null
   return code !== null && STOCK_PREPARATION_S3_TYPED_CODE_PATTERN.test(code) ? code : 'UNKNOWN'
 }
-// The PUT body's closed allowlist IS the store's whitelist — one list, not two.
-const VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS = new Set(STOCK_PREP_PROJECT_FIELD_KEYS)
+const VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS = new Set([...STOCK_PREP_PROJECT_FIELD_KEYS, 'expected', 'expectedRegistrationVersion'])
 
 // Names and overrides belong only in an authorized project's settings response. Never echo arbitrary input
 // keys in a validation error or include any of the document in a settings audit.
@@ -2992,11 +3100,12 @@ function materialChangeRulesRequest(req, write) {
   const query = requestQuery(req)
   const body = requestBody(req)
   const allowed = write ? ['expectedTargetId', 'expectedVersion', 'rules'] : []
+  if (write && isPlainObject(body) && Object.hasOwn(body, 'editorVersion')) allowed.push('editorVersion')
   if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
     key === 'history' ? write || value !== 'previous'
       : !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
     || !isPlainObject(body) || Object.keys(body).length !== allowed.length || !allowed.every(key => Object.hasOwn(body, key))) {
-    throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid project material change settings request')
+    throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', '规则请求无效，请刷新页面后重试。')
   }
   return { projectNo: stockPreparationProjectFieldsProjectNo(req), query, body }
 }
@@ -3046,6 +3155,7 @@ function stockPreparationProjectFieldsResponse(projectNo, fields) {
   return {
     projectNo,
     status: fields.status,
+    registrationVersion: fields.registrationVersion,
     fields: {
       responsibleLabel: fields.responsibleLabel,
       note: fields.note,
@@ -3509,6 +3619,7 @@ const VALID_STOCK_PREPARATION_HANDOFF_ADVANCE_BODY_KEYS = new Set([
   'workspaceId',
   'projectNo',
   'fromStepKey',
+  'expectedTargetId',
 ])
 
 // 项目备料页: the board's query allowlist. `projectNo` is deliberately NOT here — it is a PATH
@@ -6785,6 +6896,13 @@ function requireStockPreparationAudit() {
     if (!projectWriterActivityRequired()) return operation()
     return withProjectDeleteActivity(projectWriterActivity, { tenantId, projectNo }, operation)
   }
+  async function withExportActivity(tenantId, projectNo, operation) {
+    const database = context.api?.database
+    if (!database?.transaction) return withProjectWriterActivity(tenantId, projectNo, operation)
+    if (!projectWriterActivity && !isProjectDeleteEnabled()
+      && await projectDeleteSchemaInstalled(database) === false) return operation()
+    return withProjectDeleteActivity(projectWriterActivity, { tenantId, projectNo }, operation)
+  }
   // THE ONE project-scoped read of the census (both forms) and the acknowledgement's re-proof: the sheet is proven the
   // caller's own first (the table-action wall, unconditionally — the readSheetRows posture), then the planner's own reader
   // with the server-held band (RS-1). `progress.stage` names what failed for the tenant-wide census row. `afterWall`
@@ -7247,16 +7365,17 @@ function requireStockPreparationAudit() {
         return overUnfinished
       },
       async end(job) {
-        if (begun && job.counts && ['created', 'updated', 'inactive'].some(key => job.counts[key] > 0)) {
+        const wroteRows = job.counts && ['created', 'updated', 'inactive'].some(key => job.counts[key] > 0)
+        if (begun && wroteRows) {
           pullTargetScanCache.forgetSheet(pendingJob.target.sheetId)
         }
         ended = job.status !== 'paused'
         if (begun && ended) {
           await stampProjectPullOutcome(action, tenantId, {
             ...projectPullOutcomeForApply({ apply: { counts: job.counts, errorCodes: job.evidence && job.evidence.errorCodes } }),
-            startedAt, writtenThrough, wroteNothing: writtenThrough === undefined,
+            startedAt, writtenThrough, wroteNothing: !wroteRows,
             // Rows left open do not finish an earlier write.
-            stopped: job.status !== 'succeeded' && job.overUnfinishedWrite === true,
+            stopped: job.status !== 'succeeded' && (job.overUnfinishedWrite === true || (!wroteRows && job.counts.failed === 0)),
           })
           await mark.finishShared(job.status === 'succeeded')
         }
@@ -7839,6 +7958,19 @@ function requireStockPreparationAudit() {
   // the first. Duck-typed to
   //   { sendToDestinations({ destinationIds, title, body, initiatedBy }) => Promise<{ delivered, failed }> }.
   const stockPreparationHandoffNotifier = (services && services.stockPreparationHandoffNotifier) || null
+  const handoffNotifierWired = () => typeof stockPreparationHandoffNotifier?.sendToDestinations === 'function'
+
+  async function handoffTargetId(tenantId, projectNo) {
+    if (stockPreparationProjectSheetsEnabled(process.env)) {
+      const row = await requireStockPreparationProjectTargets().get({ tenantId, projectNo })
+      return handoffVersion({ tenantId, projectNo }, 'sheet', row?.targetId)
+    }
+    if (!context.api?.database?.transaction) {
+      if (projectWriterActivityRequired()) throw projectRegistryUnavailable()
+      return handoffVersion({ tenantId, projectNo }, 'shared', false)
+    }
+    return sharedHandoffTargetId(context.api.database, { tenantId, projectNo, boundTarget: tableActions.getDeploymentTarget() })
+  }
 
   // 通知下一步: the deploy-time chain, parsed ONCE and memoized.
   //
@@ -11585,8 +11717,7 @@ function requireStockPreparationAudit() {
       // The legacy hour fallback can replay with a kept run of another identity.
       const registeredIntakeAvailable = !replayedUnderKeptRun
         && await captureOriginalArchive(req, originalBinding, prepared, originalProof, writtenSourceContentDigest, persistInput, result)
-      const status = result.persisted ? 201 : 200
-      const response = sendOk(res, {
+      return sendOk(res, {
         status: result.persisted ? 'created' : 'skipped_existing',
         persisted: result.persisted === true,
         created: result.created,
@@ -11599,9 +11730,7 @@ function requireStockPreparationAudit() {
         ...(replayedUnderKeptRun && result.persisted === false ? { replayedUnderKeptRun: true } : {}),
         ...(registeredIntakeAvailable === true ? { registeredIntakeAvailable: true } : {}),
         evidence: result.evidence,
-      }, status)
-      logMvpPersistOutcome(routeLogger, status)
-      return response
+      }, result.persisted ? 201 : 200)
     },
 
     // 拉取人员拉数据: same split as the dry run above — the legacy `integration:write` tier is
@@ -11641,17 +11770,16 @@ function requireStockPreparationAudit() {
       const applyStartedAt = projectPullNow()
       // S3 (ADR §5: apply 结束): the registry row the overlay resolved gets `last_pull_*` stamped —
       // `applied` with the run's distinct missing-component count, or `refused` with the typed code.
-      // The stamp runs AFTER the lease is released (S12), so a slow stamp never holds the sheet.
+      // Publish before releasing the sheet to the next pull. Only the overview recount can wait.
       let applyResult
       let applyFailure = null
       let leaseEntered = false
-      let writeMark
       try {
         const projectWriteLock = requireStockPreparationProjectWriteLock()
         const applyWriteScope = stockPreparationProjectWriteScope(action, body.parameters)
         await projectWriteLock.withProjectWriteLease(applyWriteScope, { purpose: 'small_apply', runId: applyB2aRunId, tenantId: applyTenantId }, async (projectWriteGuard) => {
           leaseEntered = true
-          writeMark = projectWriteMark(action, applyTenantId, {
+          const writeMark = projectWriteMark(action, applyTenantId, {
             sheetId: action.target.sheetId, projectNo: normalizeActionParameters(body.parameters).projectNo,
             runId: applyB2aRunId, startedAt: applyStartedAt, fencingEpoch: projectWriteGuard.fencingEpoch,
           })
@@ -11744,12 +11872,24 @@ function requireStockPreparationAudit() {
             if (applyResult.apply.written > 0) pullTargetScanCache.forgetSheet(action.target.sheetId)
             await writeMark.finishShared(applyLeftNothingOpen(applyResult))
           } catch (error) {
-            if (error.details?.partial === true) pullTargetScanCache.forgetSheet(action.target.sheetId)
+            const partial = error.details?.partial === true
+            if (partial) pullTargetScanCache.forgetSheet(action.target.sheetId)
             applyFailure = error
             // Only a run that says it changed no row takes its mark back, and only while the sheet is still its own.
             const wroteNothing = error.details?.partial === false || error.writerPhase === 'pre_io'
             if (wroteNothing && error.code !== PROJECT_WRITE_ERROR_CODES.LEASE_LOST) await writeMark.takeBack()
+            await stampProjectPullOutcome(action, applyTenantId, { outcome: partial ? 'failed' : 'refused', code: error.code, startedAt: applyStartedAt, stopped: partial })
+            return
           }
+          await stampProjectPullOutcome(action, applyTenantId, {
+            ...projectPullOutcomeForApply(applyResult),
+            startedAt: applyStartedAt,
+            writtenThrough: writeMark.at,
+            wroteNothing: applyResult.apply.written === 0,
+            // Rows left open do not finish an earlier write.
+            stopped: !applyLeftNothingOpen(applyResult) && (writeMark.at === undefined || writeMark.overUnfinished),
+            missingComponentsCount: distinctMissingComponentCount(applyResult),
+          })
         })
       } catch (error) {
         // Refused before the lease was held (review round 1, item 8); B2a / adapter refusals inside the
@@ -11758,25 +11898,11 @@ function requireStockPreparationAudit() {
         throw error
       }
       if (applyFailure) {
-        // A run the fence STOPPED after some rows landed is a failed pull, not a refusal: rows are on
-        // the sheet. Everything else that threw wrote nothing and keeps its `refused` stamp.
-        const partial = Boolean(applyFailure.details && applyFailure.details.partial === true)
-        await stampProjectPullOutcome(action, applyTenantId, { outcome: partial ? 'failed' : 'refused', code: applyFailure.code, startedAt: applyStartedAt, stopped: partial })
+        const partial = applyFailure.details?.partial === true
         // S3 fix round 1 (R5): the project's overview row follows its outcome; best-effort, never the answer.
         if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(applyTenantId, action.projectTarget.projectNo, partial ? { recount: true } : undefined)
         throw applyFailure
       }
-      // G1 field defect (R67): `applied` only when no row failed; otherwise `failed` + the dominant row code.
-      // Either way the overview row is RECOUNTED, so its 「物料行数」 is what actually landed on the sheet.
-      const applyOutcome = projectPullOutcomeForApply(applyResult)
-      await stampProjectPullOutcome(action, applyTenantId, {
-        ...applyOutcome,
-        startedAt: applyStartedAt,
-        writtenThrough: writeMark.at,
-        // Rows left open do not finish an earlier write.
-        stopped: !applyLeftNothingOpen(applyResult) && (writeMark.at === undefined || writeMark.overUnfinished),
-        missingComponentsCount: distinctMissingComponentCount(applyResult),
-      })
       if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(applyTenantId, action.projectTarget.projectNo, { recount: true })
       // #6475: WHICH source this write read — the tenant and source `action` was resolved under here,
       // with this request's workspace hint — as the values-free token mvp-persist checks itself
@@ -13738,6 +13864,7 @@ function requireStockPreparationAudit() {
       // approval bookkeeping in the caller's project is never consulted for a write into another
       // tenant's sheet.
       await assertCarryTargetBelongsToTenant({
+        logger: routeLogger,
         // The RAW host surface, not `getMultitableProvisioning()`: that helper throws its own generic
         // 503 when provisioning is absent or lacks `findObjectSheet`, which would mask this check's
         // own typed 501 about the ownership port it actually needs.
@@ -14352,6 +14479,7 @@ function requireStockPreparationAudit() {
       const overviewOutcome = await ensureProjectOverviewBestEffort({ audit, tenantId, projectId: targetProjectId, actor })
       await updateProjectOverviewRowBestEffort(tenantId, projectNo, { recount: true })
       const handles = projectSheetViewHandles({ provisioning, projectId: targetProjectId, objectId: registered.objectId })
+      const skippedOptionFields = [...new Set((packs?.packs || []).flatMap(pack => pack.skippedOptionFields || []))]
       return sendOk(res, {
         projectNo,
         status: registered.status,
@@ -14367,13 +14495,14 @@ function requireStockPreparationAudit() {
           granted: grant.granted,
           alreadyGranted: grant.alreadyGranted,
         },
-        // S2: what the customer-pack carry-over did, as counts (values-free).
+        // Counts and ids of columns whose existing options were kept.
         customerPacks: {
           planned: packs ? packs.packs.length : 0,
           installed: packs ? packs.installedPackCount : 0,
           reinstalled: packs ? packs.reinstalledPackCount : 0,
           alreadyInstalled: packs ? packs.alreadyInstalledPackCount : 0,
           notInCatalog: packs ? packs.notInCatalogPackCount : 0,
+          ...(skippedOptionFields.length ? { skippedOptionFields } : {}),
         },
         ...(provisioned ? { todoView: { created: provisioned.todoView.created === true, skipped: provisioned.todoView.skipped || null } } : {}),
         // G1 field defect (R67): the contract option sets the create leg wrote onto the sheet (counts only).
@@ -15358,7 +15487,8 @@ function requireStockPreparationAudit() {
         }
       }
       const state = await store.updateMaterialChangeRules({
-        tenantId, projectNo, expectedTargetId: body.expectedTargetId, expectedVersion: body.expectedVersion, rules: body.rules,
+        tenantId, projectNo, expectedTargetId: body.expectedTargetId, expectedVersion: body.expectedVersion,
+        editorVersion: body.editorVersion, rules: body.rules,
         recheckAccess: async () => {
           accessVerified = await recheckOperatorAccess(req, scope)
           return accessVerified
@@ -15532,6 +15662,7 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargets()
       await recountChangedProjectSheetsBestEffort(scope.tenantId)
       const rows = await store.list({ tenantId: scope.tenantId })
+      const includeTargetId = stockPrepMembersPageEnabled(process.env) && hasPermission(user, STOCK_PREP_ADMIN)
       // S3: the overview's handles for the home page. Fix round 1 (R8b): a handle is issued ONLY for a
       // sheet the host reports as the STAMPED overview — never for whatever sits at the derived id — so the
       // home can never open somebody's writable sheet as "the overview". `status` says why there is none:
@@ -15556,6 +15687,7 @@ function requireStockPreparationAudit() {
         overview,
         items: rows.map((row) => ({
           projectNo: row.projectNo,
+          ...(includeTargetId ? { targetId: row.targetId } : {}),
           status: row.status,
           sheetId: row.sheetId,
           objectId: row.objectId,
@@ -15608,14 +15740,14 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_OPERATE)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      const body = normalizeStockPreparationConfirmBody(
-        requestBody(req),
-        VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS,
-        'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID',
-      )
+      const body = requestBody(req)
+      if (!isPlainObject(body) || Object.keys(body).some((key) => !VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS.has(key))) {
+        throw new HttpRouteError(400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID', 'invalid project fields request')
+      }
+      const { expected, expectedRegistrationVersion, ...patch } = body
       const projectNo = stockPreparationProjectFieldsProjectNo(req)
       // PURE, before any IO: the whitelist, the caps and the calendar-day shape (422 names the FIELD).
-      normalizeProjectFieldsPatch(body)
+      normalizeProjectFieldsPatch(patch, expected, expectedRegistrationVersion)
       const scope = await resolveOperatorValueScope({
         user,
         authenticatedTenantId: req.authenticatedTenantId,
@@ -15626,7 +15758,7 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectFields()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const updated = await store.updateProjectFields({ tenantId, projectNo, actorId: actor, fields: body })
+      const updated = await store.updateProjectFields({ tenantId, projectNo, actorId: actor, fields: patch, expected, expectedRegistrationVersion })
       const fields = {}
       for (const key of updated.changed) fields[key] = 1
       await audit.append({
@@ -16082,6 +16214,9 @@ function requireStockPreparationAudit() {
       requireMembersPageEnabled()
       return withMembersFailures(async () => {
         const body = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREP_MEMBERS_CUSTOM_ROLE_UPDATE_KEYS, STOCK_PREP_MEMBERS_REQUEST_INVALID_CODE)
+        if (Object.hasOwn(body, 'permissionCodes') && !Array.isArray(body.expectedPermissionCodes)) {
+          throw new HttpRouteError(400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID', 'Refresh permissions and try again.', { field: 'expectedPermissionCodes' })
+        }
         const roleId = firstString(requestParams(req).roleId)
         const members = requireStockPreparationMembers()
         const updated = await members.updateCustomRole({
@@ -16089,6 +16224,7 @@ function requireStockPreparationAudit() {
           roleId,
           ...(Object.prototype.hasOwnProperty.call(body, 'name') ? { name: body.name } : {}),
           ...(Object.prototype.hasOwnProperty.call(body, 'permissionCodes') ? { permissionCodes: body.permissionCodes } : {}),
+          ...(Object.prototype.hasOwnProperty.call(body, 'expectedPermissionCodes') ? { expectedPermissionCodes: body.expectedPermissionCodes } : {}),
         })
         return sendOk(res, updated)
       })
@@ -16119,6 +16255,15 @@ function requireStockPreparationAudit() {
           if (error instanceof StockPrepMembersRequestError) throw new HttpRouteError(400, error.code, error.message, error.details)
           throw error
         }
+        const { expectedTargetIds } = body
+        if (!isPlainObject(expectedTargetIds) || Object.keys(expectedTargetIds).length !== projectNos.length
+          || projectNos.some(projectNo => !Object.hasOwn(expectedTargetIds, projectNo)
+            || typeof expectedTargetIds[projectNo] !== 'string' || !expectedTargetIds[projectNo].trim())) {
+          throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', '请刷新后重新选择项目表。 Refresh and select the project sheets again.', { field: 'expectedTargetIds' })
+        }
+        function projectChanged() {
+          return new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', '项目已变，请刷新后重新选择项目表。 The project changed. Refresh and select the project sheets again.', { field: 'expectedTargetIds' })
+        }
         const roleId = firstString(requestParams(req).roleId)
         const members = requireStockPreparationMembers()
         const actor = user.id
@@ -16134,6 +16279,7 @@ function requireStockPreparationAudit() {
             })
             const tenantId = scope.tenantId
             const store = requireStockPreparationProjectTargets()
+            if (typeof store.withActiveRowLocked !== 'function') throw projectRegistryUnavailable()
             const audit = requireStockPreparationAudit()
             await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_GRANT_AUDIT_ACTION, '088', tenantId)
             const provisioning = context && context.api && context.api.multitable && context.api.multitable.provisioning
@@ -16151,18 +16297,25 @@ function requireStockPreparationAudit() {
               if (row.status !== 'active') {
                 throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ARCHIVED', 'a named project\'s stock-preparation sheet is archived; restore it first', { field: 'projectNos' })
               }
+              if (row.targetId !== expectedTargetIds[projectNo]) throw projectChanged()
               rows.push({ projectNo, row })
             }
             return rows.map(({ projectNo, row }) => ({
               sheetId: row.sheetId,
-              grant: async () => {
-                const outcome = await grantProjectSheetRoles({
-                  provisioning,
-                  projectId: targetProjectId,
-                  sheetId: row.sheetId,
-                  objectId: row.objectId,
-                  roleIds: [roleId],
-                  actorId: actor,
+              grant: async (checkBudget = () => 5000) => {
+                const outcome = await store.withActiveRowLocked({ tenantId, projectNo, lockTimeoutMs: checkBudget() }, async (locked) => {
+                  if (locked.targetId !== expectedTargetIds[projectNo] || locked.sheetId !== row.sheetId || locked.objectId !== row.objectId) {
+                    throw projectChanged()
+                  }
+                  checkBudget()
+                  return grantProjectSheetRoles({
+                    provisioning,
+                    projectId: targetProjectId,
+                    sheetId: row.sheetId,
+                    objectId: row.objectId,
+                    roleIds: [roleId],
+                    actorId: actor,
+                  })
                 })
                 if (!outcome.attempted) {
                   throw new HttpRouteError(501, 'STOCK_PREP_MEMBERS_GRANT_PORT_UNAVAILABLE', 'the host does not expose the project-sheet grant port here')
@@ -16513,152 +16666,168 @@ function requireStockPreparationAudit() {
         tenantPrincipalDirectory,
       })
       const tenantId = scope.tenantId
-      // READ THE TABLE APPLY WRITES. Resolved through the SAME seam every other stock-prep route
-      // uses to reach its target — getTableAction + assertStockPreparationTargetReady — so the read
-      // side cannot pick a different sheet from the write side. The first cut hardcoded the
-      // canonical objectId and resolved it through provisioning, which is empty on every default
-      // install: apply is sandbox-only unless an owner configured a production policy, so the rows
-      // are in the sandbox twin and every project answered 404.
-      //
-      // WHAT THE VERIFIED TENANT DECIDES HERE. It keys the ACTION LOOKUP — and so the persisted
-      // per-tenant SOURCE binding — and it keys the audit row, so a header-spoofed tenant can no
-      // longer steer either of those. It does NOT pick the SHEET: `action.target` is DEPLOY-TIME
-      // configuration shared by every tenant on the deployment (`getTableAction` is keyed by
-      // actionId alone, and the persisted source binding overrides only the source, never the
-      // target), and the only row-level scoping inside it is `projectNo`.
-      // S1: a READ purpose — an archived project's sheet still exports (ADR §6 read-only); the wall
-      // below then runs on the resolved project sheet exactly as it ran on the env target.
-      const action = assertStockPreparationTargetReady(
-        await tableActions.getTableAction({ tenantId, actionId: PLM_STOCK_PREPARATION_ACTION_ID, projectNo, targetPurpose: 'read' }),
-      )
-      // ...SO THE SHEET MUST BE PROVEN TO BE THE CALLER'S OWN before a single row is read — the SAME
-      // wall the 结转 write runs (assertStockPreparationTargetBelongsToTenant, above), answering in
-      // this route's own vocabulary (PREP_LINE_EXPORT_TARGET_*).
-      //
-      // Without it the binding on its own handed EVERY tenant on the deployment the same sheet: a
-      // tenant-B operator whose scope resolved cleanly to tenant B was served tenant A's material
-      // names and quantities by naming one of tenant A's project numbers, 200, because nothing
-      // between the verified tenant and the records read ever asked whose sheet it was. The carry
-      // route closed exactly this on its write side; the read side of the same sheet stayed open.
-      //
-      // The sheet is the caller's when the ownership registry says so (the 222 shape: a sheet the
-      // tenant's own ensure provisioned, bound by hand, whose id is not the one derived for the
-      // action's objectId), or — only when the registry has no row — when its id is the one derived
-      // for (this tenant's staging project, target.objectId) (a pre-registry install). Anything else
-      // is refused 409 with ZERO records IO, no audit row and no workbook. The staging project is
-      // derived from the RESOLVED scope and nothing in the request; one registry read, no records.
-      await assertPrepLineExportTargetBelongsToTenant({
-        // The RAW host surface, as on the carry route: `getMultitableProvisioning()` would throw its
-        // own generic 503 for a host lacking `findObjectSheet`, masking this check's typed 501 about
-        // the ownership port it actually needs.
-        provisioning: context && context.api && context.api.multitable && context.api.multitable.provisioning,
-        targetProjectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
-        target: action.target,
-      })
-      // PR-5 — THE FORMAL-EXPORT GATE (stock-preparation-export-gate.cjs; design §11, §23.7 O-21 as replaced;
-      // plan §5.3 「第一期启用项目存在上述任一未完成状态，或状态无法可靠读取时，服务端拒绝正式导出」). The fixed
-      // order, every read FRESH and awaited: G0 (lock generation) -> C1 (derived state) -> the rows, then the
-      // settlement's own digest read, then the workbook IN MEMORY -> C2 (derived state + the settled machine
-      // digest) -> G1 (lock generation: same token AND epoch, no lease). A governed project exports only when it
-      // is complete AND settled and nothing moved in between; a not-governed project keeps today's rows, audit
-      // row and workbook bytes (C09) under the same G0 lease refusal and G0/G1 bracket (O-9). Every refusal
-      // streams nothing and audits `export_refused` with the code and tokens only. The governance service and
-      // the lock are REQUIRED here (501 by name when unwired, like every lane): a formal surface never
-      // falls back to "not governed".
-      const refreshServices = requireStockPreparationRefreshServices()
-      const exportLock = requireStockPreparationProjectWriteLock()
-      const refreshHandle = refreshGovernanceFor(tenantId)
-      const exportScope = { tenantId, projectNo, sheetId: action.target.sheetId }
-      if (!stockPreparationXlsxExport || typeof stockPreparationXlsxExport.buildWorkbookBuffer !== 'function') {
-        throw new HttpRouteError(501, 'PREP_LINE_EXPORT_XLSX_UNAVAILABLE', 'xlsx export capability is not available')
-      }
-      // The records surface is looked up HERE, with the other unwired-capability 501s and before the gate's try: an
-      // unwired host answers its 501 with no audit row, like an unwired governance / lock / xlsx (XR-07). An object
-      // lookup, not a read — G0 still precedes every read.
-      const exportRecordsApi = getMultitableRecordsApi()
-      let gate
-      try {
-        gate = await runFormalExportGate({
-          readGeneration: () => exportLock.readGeneration(sheetWriteScopeKey(action.target.sheetId)),
-          readRefreshState: () => refreshServices.governance.readRefreshState(exportScope),
-          readData: async (read, { governed }) => {
-            // A write that stopped part-way left only some of the rows: such a file would look complete.
-            // Inside the bracket, so a write that starts after this read is refused at G1. A governed project never takes
-            // that path; the state read above speaks for it.
-            const unfinished = !governed && await projectWriteUnfinished(action, tenantId, projectNo)
-            if (unfinished === null) {
-              throw new StockPreparationExportGateError(503, EXPORT_GATE_ERROR_CODES.STATE_UNREADABLE, 'the last write could not be verified; the formal export is refused', { reason: 'unreadable', partial: false })
-            }
-            if (unfinished) {
-              throw new StockPreparationExportGateError(409, EXPORT_GATE_ERROR_CODES.BLOCKED, 'the last pull of this project did not finish writing; pull again before exporting', { reason: 'write_unfinished', partial: false })
-            }
-            // The export rows FIRST (today's read, byte for byte for a not-governed project)...
-            const exportResult = await exportStockPreparationPrepLines({
-              recordsApi: exportRecordsApi,
-              target: action.target,
-              projectNo,
-              permission: 'admin',
-              ...(governed ? { continuation: continuationExportInputOf(read.consult) } : {}),
-            })
-            if (!governed) return { exportResult, sheetMachineDigest: null }
-            // ...THEN the settlement's own projection: the planner's reader, the strict pack band (TD-22) and the
-            // ONE shared digest — never the export's own column projection (design §9.2). A host-side machine
-            // write landing between the two reads moves this digest away from the settlement (409).
-            const existingRows = await tableActionInternals.readExistingStockPreparationRows(exportRecordsApi, action.target, projectNo, { pullBatchBand: pullBatchBandFor(tenantId, action.target) })
-            const planningInputs = planningInputsOrRefuse(await refreshHandle.planningInputs(action))
-            const machineFieldIds = machineBandFieldIds({ template: action.template, installedFieldProperties: planningInputs.installedFieldProperties })
-            return { exportResult, sheetMachineDigest: sheetMachineDigest(existingRows, { machineFieldIds }) }
-          },
-          buildFile: ({ exportResult }) => stockPreparationXlsxExport.buildWorkbookBuffer({
-            sheetName: stockPreparationExportSheetName(projectNo),
-            headers: exportResult.headers,
-            rows: exportResult.rows,
-          }),
+      // The audit timestamp belongs to the project whose rows went into the workbook.
+      const gate = await withExportActivity(tenantId, projectNo, async (release) => {
+        // READ THE TABLE APPLY WRITES. Resolved through the SAME seam every other stock-prep route
+        // uses to reach its target — getTableAction + assertStockPreparationTargetReady — so the read
+        // side cannot pick a different sheet from the write side. The first cut hardcoded the
+        // canonical objectId and resolved it through provisioning, which is empty on every default
+        // install: apply is sandbox-only unless an owner configured a production policy, so the rows
+        // are in the sandbox twin and every project answered 404.
+        //
+        // WHAT THE VERIFIED TENANT DECIDES HERE. It keys the ACTION LOOKUP — and so the persisted
+        // per-tenant SOURCE binding — and it keys the audit row, so a header-spoofed tenant can no
+        // longer steer either of those. It does NOT pick the SHEET: `action.target` is DEPLOY-TIME
+        // configuration shared by every tenant on the deployment (`getTableAction` is keyed by
+        // actionId alone, and the persisted source binding overrides only the source, never the
+        // target), and the only row-level scoping inside it is `projectNo`.
+        // S1: a READ purpose — an archived project's sheet still exports (ADR §6 read-only); the wall
+        // below then runs on the resolved project sheet exactly as it ran on the env target.
+        const action = assertStockPreparationTargetReady(
+          await tableActions.getTableAction({ tenantId, actionId: PLM_STOCK_PREPARATION_ACTION_ID, projectNo, targetPurpose: 'read' }),
+        )
+        // ...SO THE SHEET MUST BE PROVEN TO BE THE CALLER'S OWN before a single row is read — the SAME
+        // wall the 结转 write runs (assertStockPreparationTargetBelongsToTenant, above), answering in
+        // this route's own vocabulary (PREP_LINE_EXPORT_TARGET_*).
+        //
+        // Without it the binding on its own handed EVERY tenant on the deployment the same sheet: a
+        // tenant-B operator whose scope resolved cleanly to tenant B was served tenant A's material
+        // names and quantities by naming one of tenant A's project numbers, 200, because nothing
+        // between the verified tenant and the records read ever asked whose sheet it was. The carry
+        // route closed exactly this on its write side; the read side of the same sheet stayed open.
+        //
+        // The sheet is the caller's when the ownership registry says so (the 222 shape: a sheet the
+        // tenant's own ensure provisioned, bound by hand, whose id is not the one derived for the
+        // action's objectId), or — only when the registry has no row — when its id is the one derived
+        // for (this tenant's staging project, target.objectId) (a pre-registry install). Anything else
+        // is refused 409 with ZERO records IO, no audit row and no workbook. The staging project is
+        // derived from the RESOLVED scope and nothing in the request; one registry read, no records.
+        await assertPrepLineExportTargetBelongsToTenant({
+          logger: routeLogger,
+          // The RAW host surface, as on the carry route: `getMultitableProvisioning()` would throw its
+          // own generic 503 for a host lacking `findObjectSheet`, masking this check's typed 501 about
+          // the ownership port it actually needs.
+          provisioning: context && context.api && context.api.multitable && context.api.multitable.provisioning,
+          targetProjectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
+          target: action.target,
         })
-      } catch (error) {
-        // EVERY failure of the gate call leaves ONE values-free `export_refused` row (step-4 review follow-ups,
-        // item 2, #6566 N2): a refusal of the gate or of the reader (409 RETARGETED / TENANT_MISMATCH, 503
-        // unreadable), a lane-class refusal inside R (the pack-install ledger read), a host read failure, a
-        // failing build — the code and the closed reason / status / store tokens, never a message or a value.
-        await audit.append({
+        // PR-5 — THE FORMAL-EXPORT GATE (stock-preparation-export-gate.cjs; design §11, §23.7 O-21 as replaced;
+        // plan §5.3 「第一期启用项目存在上述任一未完成状态，或状态无法可靠读取时，服务端拒绝正式导出」). The fixed
+        // order, every read FRESH and awaited: G0 (lock generation) -> C1 (derived state) -> the rows, then the
+        // settlement's own digest read, then the workbook IN MEMORY -> C2 (derived state + the settled machine
+        // digest) -> G1 (lock generation: same token AND epoch, no lease). A governed project exports only when it
+        // is complete AND settled and nothing moved in between; a not-governed project keeps today's rows, audit
+        // row and workbook bytes (C09) under the same G0 lease refusal and G0/G1 bracket (O-9). Every refusal
+        // streams nothing and audits `export_refused` with the code and tokens only. The governance service and
+        // the lock are REQUIRED here (501 by name when unwired, like every lane): a formal surface never
+        // falls back to "not governed".
+        const refreshServices = requireStockPreparationRefreshServices()
+        const exportLock = requireStockPreparationProjectWriteLock()
+        const refreshHandle = refreshGovernanceFor(tenantId)
+        const exportScope = { tenantId, projectNo, sheetId: action.target.sheetId }
+        if (!stockPreparationXlsxExport || typeof stockPreparationXlsxExport.buildWorkbookBuffer !== 'function') {
+          throw new HttpRouteError(501, 'PREP_LINE_EXPORT_XLSX_UNAVAILABLE', 'xlsx export capability is not available')
+        }
+        // The records surface is looked up HERE, with the other unwired-capability 501s and before the gate's try: an
+        // unwired host answers its 501 with no audit row, like an unwired governance / lock / xlsx (XR-07). An object
+        // lookup, not a read — G0 still precedes every read.
+        const exportRecordsApi = getMultitableRecordsApi()
+        let gate
+        try {
+          gate = await runFormalExportGate({
+            readGeneration: () => exportLock.readGeneration(sheetWriteScopeKey(action.target.sheetId)),
+            readRefreshState: () => refreshServices.governance.readRefreshState(exportScope),
+            readData: async (read, { governed }) => {
+              // A write that stopped part-way left only some of the rows: such a file would look complete.
+              // Inside the bracket, so a write that starts after this read is refused at G1. A governed project never takes
+              // that path; the state read above speaks for it.
+              const unfinished = !governed && await projectWriteUnfinished(action, tenantId, projectNo)
+              if (unfinished === null) {
+                throw new StockPreparationExportGateError(503, EXPORT_GATE_ERROR_CODES.STATE_UNREADABLE, 'the last write could not be verified; the formal export is refused', { reason: 'unreadable', partial: false })
+              }
+              if (unfinished) {
+                throw new StockPreparationExportGateError(409, EXPORT_GATE_ERROR_CODES.BLOCKED, 'the last pull of this project did not finish writing; pull again before exporting', { reason: 'write_unfinished', partial: false })
+              }
+              // Read printed rows and their grid dates inside the same export gate.
+              const exportResult = await exportStockPreparationPrepLines({
+                recordsApi: exportRecordsApi,
+                dates: stockPreparationXlsxExport.datesFor?.(req, exportScope),
+                target: action.target,
+                projectNo,
+                permission: 'admin',
+                ...(governed ? { continuation: continuationExportInputOf(read.consult) } : {}),
+              })
+              if (!governed) return { exportResult, sheetMachineDigest: null }
+              // ...THEN the settlement's own projection: the planner's reader, the strict pack band (TD-22) and the
+              // ONE shared digest — never the export's own column projection (design §9.2). A host-side machine
+              // write landing between the two reads moves this digest away from the settlement (409).
+              const existingRows = await tableActionInternals.readExistingStockPreparationRows(exportRecordsApi, action.target, projectNo, { pullBatchBand: pullBatchBandFor(tenantId, action.target) })
+              const planningInputs = planningInputsOrRefuse(await refreshHandle.planningInputs(action))
+              const machineFieldIds = machineBandFieldIds({ template: action.template, installedFieldProperties: planningInputs.installedFieldProperties })
+              return { exportResult, sheetMachineDigest: sheetMachineDigest(existingRows, { machineFieldIds }) }
+            },
+            buildFile: ({ exportResult }) => stockPreparationXlsxExport.buildWorkbookBuffer({
+              sheetName: stockPreparationExportSheetName(projectNo),
+              headers: exportResult.headers,
+              rows: exportResult.rows,
+            }),
+          })
+        } catch (error) {
+          // EVERY failure of the gate call leaves ONE values-free `export_refused` row (step-4 review follow-ups,
+          // item 2, #6566 N2): a refusal of the gate or of the reader (409 RETARGETED / TENANT_MISMATCH, 503
+          // unreadable), a lane-class refusal inside R (the pack-install ledger read), a host read failure, a
+          // failing build — the code and the closed reason / status / store tokens, never a message or a value.
+          await audit.append({
+            tenantId,
+            projectId: projectNo,
+            action: 'prep_line_export',
+            actor: user.id || user.email,
+            mode: 'export_refused',
+            detail: stockPreparationExportRefusalAuditDetail(error),
+          })
+          throw error
+        }
+        const exportResult = gate.data.exportResult
+        // Record intent FIRST — the same "audit before the effect is observable" discipline the write
+        // routes use: if the audit store is unavailable or refuses the payload, no workbook may be
+        // streamed. Values-free: counts only, never a material name/quantity.
+        const entry = {
           tenantId,
           projectId: projectNo,
           action: 'prep_line_export',
           actor: user.id || user.email,
-          mode: 'export_refused',
-          detail: stockPreparationExportRefusalAuditDetail(error),
-        })
-        throw error
-      }
-      const exportResult = gate.data.exportResult
-      // Record intent FIRST — the same "audit before the effect is observable" discipline the write
-      // routes use: if the audit store is unavailable or refuses the payload, no workbook may be
-      // streamed. Values-free: counts only, never a material name/quantity.
-      await audit.append({
-        tenantId,
-        projectId: projectNo,
-        action: 'prep_line_export',
-        actor: user.id || user.email,
-        mode: exportResult.activeRowCount > 0 ? 'export' : 'export_empty',
-        detail: {
-          operation: 'prep_line_export',
-          totalRowCount: exportResult.totalRowCount,
-          activeRowCount: exportResult.activeRowCount,
-          columnCount: exportResult.headers.length,
-          // PR-5, GOVERNED projects only (a not-governed row is byte-identical to before this change): the state
-          // the gate passed on, the live relationships and the rows the 沿用说明 column names — counts and tokens.
-          ...(gate.governed ? {
-            refreshState: gate.state.status,
-            continuationCount: gate.state.counts ? gate.state.counts.continuations : 0,
-            continuedRowCount: Number.isInteger(exportResult.continuedRowCount) ? exportResult.continuedRowCount : 0,
-          } : {}),
-        },
+          mode: exportResult.activeRowCount > 0 ? 'export' : 'export_empty',
+          detail: {
+            operation: 'prep_line_export',
+            totalRowCount: exportResult.totalRowCount,
+            activeRowCount: exportResult.activeRowCount,
+            columnCount: exportResult.headers.length,
+            // PR-5, GOVERNED projects only (a not-governed row is byte-identical to before this change): the state
+            // the gate passed on, the live relationships and the rows the 沿用说明 column names — counts and tokens.
+            ...(gate.governed ? {
+              refreshState: gate.state.status,
+              continuationCount: gate.state.counts ? gate.state.counts.continuations : 0,
+              continuedRowCount: Number.isInteger(exportResult.continuedRowCount) ? exportResult.continuedRowCount : 0,
+            } : {}),
+          },
+        }
+        const database = context.api?.database
+        if (release && database?.transaction) {
+          await database.transaction(async tx => {
+            await release(tx)
+            await requireStockPreparationAuditWithin().appendWithin(require('./db.cjs').createDb({ database: tx }), entry)
+          })
+        } else {
+          await release?.()
+          await audit.append(entry)
+        }
+        return gate
       })
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       res.setHeader('Content-Disposition', `attachment; filename="${stockPreparationExportFilename(projectNo)}"`)
       // Lets the front end tell "downloaded, but this project has zero active material rows right now"
       // apart from a normally populated export, without parsing the binary body — see the UI notice.
-      res.setHeader('X-Stock-Prep-Export-Row-Count', String(exportResult.activeRowCount))
+      res.setHeader('X-Stock-Prep-Export-Row-Count', String(gate.data.exportResult.activeRowCount))
       return res.send(gate.file)
     },
 
@@ -16925,6 +17094,7 @@ function requireStockPreparationAudit() {
         return sendOk(res, {
           configured: false,
           projectNo,
+          expectedTargetId: null,
           steps: [],
           stepCount: 0,
           stepIndex: null,
@@ -16948,6 +17118,11 @@ function requireStockPreparationAudit() {
       // see the store and migration 084. `workspaceId` stays in the query allowlist for shape
       // compatibility with the rest of this family (the workbench spreads one scope object into every
       // call) and is deliberately NOT read here.
+      // Read the registration first. A cursor from before a deletion must never carry its successor's id.
+      const expectedTargetId = satisfiesStockPrepAccess(listUserPermissions(user), STOCK_PREP_OPERATE)
+        && chain.steps.some((_, index) => isHandlerOfStep(chain, index, scope.actorId))
+        ? await handoffTargetId(tenantId, projectNo)
+        : null
       const persisted = await store.get({ tenantId, projectNo })
       // No row == never handed off == the chain is at step 0. Absence and zero are the same state.
       const stepIndex = persisted ? persisted.stepIndex : 0
@@ -16956,33 +17131,33 @@ function requireStockPreparationAudit() {
       const notified = persisted ? persisted.notifiedStepIndex : null
       const notificationsConfigured = chainHasDestinationForHop(chain, false) || chainHasDestinationForHop(chain, true)
 
-      // J1(a) — IS THE TAIL HOP STILL RESENDABLE, BY THIS CALLER? Four conditions, each load-bearing:
+      // J1(a) — IS THE TAIL HOP STILL RESENDABLE, BY THIS CALLER?
       //   * there IS a tail hop (`stepIndex >= 1`) — at step 0 nothing has been handed off yet;
-      //   * it is unclaimed. `notified === null` means nothing was ever claimed, which leaves the tail
-      //     resendable only when the tail IS hop 0; otherwise the tail is unclaimed exactly when the
-      //     max sits one below it (`notified === stepIndex - 2`);
-      //   * the chain actually sends something for that hop — otherwise there is nothing to resend;
+      //   * the highest claim is absent or below the tail, even if several consecutive claims failed;
+      //   * the chain has a destination for that hop and this deployment can send to it;
       //   * and the caller is its configured handler, because `planStockPreparationHandoffAdvance`
       //     checks the roster of the step being REPLAYED. Inviting anybody else to click would be
       //     inviting them into a 403.
       const tailStepIndex = stepIndex - 1
-      const tailUnclaimed = notified === null ? stepIndex === 1 : notified === stepIndex - 2
+      const tailUnclaimed = notified === null || notified < tailStepIndex
+      const isCurrentHandler = !completed && isHandlerOfStep(chain, stepIndex, scope.actorId)
+      const isTailHandler = isHandlerOfStep(chain, tailStepIndex, scope.actorId)
       const resendableStepKey = (
         tailStepIndex >= 0
         && tailUnclaimed
+        && handoffNotifierWired()
         && chainHasDestinationForHop(chain, tailStepIndex === chain.steps.length - 1)
-        && isHandlerOfStep(chain, tailStepIndex, scope.actorId)
+        && isTailHandler
       )
         ? chain.steps[tailStepIndex].key
         : null
 
-      // J1(b) — WHICH HOPS ARE GONE FOR GOOD. Read from the trail, not inferred from the cursor: the
-      // advance route writes one `notification_lost` row per hop at the moment it becomes
-      // irreversible, and that row is the ONLY representation of an interior gap that exists.
-      //
-      // Fail-soft on purpose: this is a display hint on a values-free read, so a missing or unhappy
-      // audit store costs the banner, never the turn signal. Bounded, and scoped to this project.
-      let lostStepKeys = []
+      // Before a later claim commits, the cursor itself shows the skipped steps. After
+      // that claim their only record is the audit written in the same transaction.
+      const lostStepKeys = new Set()
+      for (let lost = (notified ?? -1) + 1; lost < tailStepIndex && lost < chain.steps.length; lost += 1) {
+        if (chainHasDestinationForHop(chain, lost === chain.steps.length - 1)) lostStepKeys.add(chain.steps[lost].key)
+      }
       const auditForLost = (services && services.stockPreparationAuditStore) || null
       if (notificationsConfigured && auditForLost && typeof auditForLost.list === 'function') {
         try {
@@ -16990,56 +17165,39 @@ function requireStockPreparationAudit() {
             tenantId,
             projectId: projectNo,
             action: 'handoff_advance',
+            sinceLastProjectDelete: true,
             limit: STOCK_PREPARATION_HANDOFF_LOST_LOOKBACK,
           })
-          const seen = new Set()
           for (const entry of (trail && trail.entries) || []) {
             if (!entry || entry.mode !== 'notification_lost') continue
             const lost = entry.detail && Number(entry.detail.lostStepIndex)
             if (!Number.isInteger(lost) || lost < 0 || lost >= chain.steps.length) continue
-            if (seen.has(lost)) continue
-            seen.add(lost)
-            lostStepKeys.push(chain.steps[lost].key)
+            lostStepKeys.add(chain.steps[lost].key)
           }
         } catch (error) {
           if (routeLogger && typeof routeLogger.warn === 'function') {
             routeLogger.warn('[plugin-integration-core] stock-prep handoff: could not read the lost-notification trail; the turn signal is unaffected')
           }
-          lostStepKeys = []
         }
       }
       return sendOk(res, {
         configured: true,
         projectNo,
+        expectedTargetId,
         steps: projectHandoffSteps(chain),
         stepCount: chain.steps.length,
         stepIndex,
         currentStepKey: currentStep ? currentStep.key : null,
         terminal: !completed && stepIndex === chain.steps.length - 1,
         completed,
-        isCurrentHandler: !completed && isHandlerOfStep(chain, stepIndex, scope.actorId),
+        isCurrentHandler,
         notifiedStepIndex: notified,
         // G6: whether this chain notifies at all. Without it the workbench cannot tell a hop whose
         // notice was LOST from a turn-state-only deployment, whose `notifiedStepIndex` is null
         // forever and correctly so.
         notificationsConfigured,
-        // J1 — THE TWO STATES, CARRIED SEPARATELY, BECAUSE THE COLUMN CANNOT TELL THEM APART.
-        //
-        // `notified_step_index` is a monotonic MAX. From it alone exactly one thing is derivable:
-        // whether the TAIL hop (the one just completed, `stepIndex - 1`) has been claimed. An
-        // INTERIOR unclaimed hop — one below the max — is not representable at all, because a later
-        // claim raises the max straight past it.
-        //
-        // G6 read that column and got both answers backwards. Its predicate fired on the tail hop,
-        // which is precisely the hop RC1 makes RECOVERABLE by the same handler's next click, and told
-        // the operator it could never be resent — copy that discourages the one action that fixes it.
-        // And it stayed silent for the superseded hop, which really is gone. So:
-        //
-        //   resendableStepKey — the tail hop, unclaimed, and YOU are its handler: press again.
-        //   lostStepKeys      — read back from the `notification_lost` audit rows the advance route
-        //                       writes, because that trail is the only place an interior gap exists.
         resendableStepKey,
-        lostStepKeys,
+        lostStepKeys: [...lostStepKeys],
       })
     },
 
@@ -17190,6 +17348,12 @@ function requireStockPreparationAudit() {
       const fromStepIndex = plan.fromStepIndex
       const terminal = fromStepIndex === chain.steps.length - 1
 
+      // fenceProjectWriters holds the activity lock through the advance, claim and send.
+      if (typeof input.expectedTargetId !== 'string' || !input.expectedTargetId.trim()
+        || input.expectedTargetId !== await handoffTargetId(tenantId, projectNo)) {
+        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', '请刷新页面，重新打开项目后再确认。 Reload the page and reopen the project before confirming.', { field: 'expectedTargetId' })
+      }
+
       // THE PROJECT MUST EXIST BEFORE ANYTHING IS WRITTEN. A well-shaped handle for a project nobody
       // has is still not a project, and starting a handoff chain on a typo would put a permanent row
       // in the audit trail, a permanent row in the cursor table, and a DingTalk ping about a project
@@ -17220,6 +17384,7 @@ function requireStockPreparationAudit() {
       // nothing in the request, exactly as the export derives it, so the claimless (demo-machine)
       // shape is walled on the directory-vouched tenant just as the claim-bearing one is.
       await assertHandoffAdvanceTargetBelongsToTenant({
+        logger: routeLogger,
         // The RAW host surface, as on the carry and the export: `getMultitableProvisioning()` would
         // throw its own generic 503 for a host lacking `findObjectSheet`, masking this check's typed
         // 501 about the ownership port it actually needs.
@@ -17298,15 +17463,8 @@ function requireStockPreparationAudit() {
       // `notify` nor `terminal` declared) — a typo can no longer land here — but the guard stays,
       // because the cost of being wrong is an unnotifiable step and the cost of the guard is a
       // boolean.
-      // J3 — AND THE SEAM COUNTS AS A DESTINATION. This asked the CHAIN CONFIG only, so on a
-      // deployment whose host wired no notifier — which the seam's own contract calls optional — the
-      // claim CAS fired, the dispatcher answered without attempting anything, and the hop became
-      // permanently unnotifiable with no trace: `applied.changed` is true, so the lost-row loop below
-      // (which only covers hops BEFORE this one) never saw it either. A claim may only be spent on a
-      // hop something could actually have been sent for.
-      const notifierWired = Boolean(
-        stockPreparationHandoffNotifier && typeof stockPreparationHandoffNotifier.sendToDestinations === 'function',
-      )
+      // A host without the optional notifier leaves the latest claim for a later deployment.
+      const notifierWired = handoffNotifierWired()
       const hopHasDestination = notifierWired && chainHasDestinationForHop(chain, terminal)
       if (!notifierWired && chainHasDestinationForHop(chain, terminal) && routeLogger && typeof routeLogger.warn === 'function') {
         routeLogger.warn(
@@ -17358,42 +17516,29 @@ function requireStockPreparationAudit() {
         },
       })
 
-      // G6 — A HOP WHOSE NOTICE CAN NEVER BE SENT LEAVES A RECORD.
-      //
-      // RC1's recovery is real but NARROW, and the prose used to state it without scope: it needs the
-      // SAME handler, before the chain moves on. When a co-handler advances first, their claim moves
-      // `notified_step_index` past the owed hop, the claim is monotonic, and that ping can never be
-      // sent by anyone. Nothing recorded it, so 「谁该被通知却没被通知」 was unanswerable afterwards.
-      //
-      // Detected here because this is the moment it becomes irreversible: this advance is about to
-      // claim `fromStepIndex`, so every hop strictly between the last claimed one and this one is now
-      // permanently unnotifiable. Values-free: a step key from the closed vocabulary plus integers.
-      if (applied.changed && hopHasDestination) {
-        const lastClaimed = applied.handoff.notifiedStepIndex
-        const firstUnclaimed = lastClaimed === null ? 0 : lastClaimed + 1
-        for (let lost = firstUnclaimed; lost < fromStepIndex; lost += 1) {
-          if (!chainHasDestinationForHop(chain, lost === chain.steps.length - 1)) continue
-          await audit.append({
+      // STEP 7 — The winning claim records skipped notices under the cursor lock, even on replay.
+      const claim = hopHasDestination
+        ? await store.claimNotification({
             tenantId,
-            projectId: projectNo,
-            action: 'handoff_advance',
-            subjectId: chain.steps[lost].key,
-            mode: 'notification_lost',
-            actor,
-            detail: {
-              operation: 'handoff_notification_lost',
-              lostStepIndex: lost,
-              stepCount: chain.steps.length,
+            projectNo,
+            stepIndex: fromStepIndex,
+            async recordLostWithin(trx, lost) {
+              if (!chainHasDestinationForHop(chain, lost === chain.steps.length - 1)) return
+              await audit.appendWithin(trx, {
+                tenantId,
+                projectId: projectNo,
+                action: 'handoff_advance',
+                subjectId: chain.steps[lost].key,
+                mode: 'notification_lost',
+                actor,
+                detail: {
+                  operation: 'handoff_notification_lost',
+                  lostStepIndex: lost,
+                  stepCount: chain.steps.length,
+                },
+              })
             },
           })
-        }
-      }
-
-      // STEP 7 — THE CLAIM, its own compare-and-set. `claimed: false` means somebody already has it
-      // (an earlier click, or a concurrent writer who is sending right now), which is a 'skipped',
-      // never an error: the turn really did move.
-      const claim = hopHasDestination
-        ? await store.claimNotification({ tenantId, projectNo, stepIndex: fromStepIndex })
         : { claimed: false }
 
       // 'skipped' and 'not_configured' are DIFFERENT ANSWERS and the workbench renders them in
@@ -17409,11 +17554,9 @@ function requireStockPreparationAudit() {
           chain,
           projectNo,
           fromStepIndex,
-          // The APPROVER IS NAMED IN THE BODY and the message is sent by the SYSTEM. This is the
-          // relaxed form of "issued in the name of the last approver": no impersonation is attempted,
-          // because true send-as-a-person delegation needs DingTalk-side authorization and a security
-          // review that is out of this change's scope.
-          actorLabel: actor,
+          // A co-handler can claim on replay. Audit the caller above and name the recorded
+          // finisher in the system message (未知账号 if missing).
+          actorLabel: applied.handoff.updatedBy,
           terminal,
         })
         notifyOutcome = await dispatchStockPreparationHandoffNotification(notification)
@@ -18662,14 +18805,18 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
     const handler = handlers[handlerName]
     // Resolved once per route at registration: the S3 set, the stock-prep / table-action set, or none.
     const toValuesFree = valuesFreeRouteErrorMapperFor(handlerName)
+    const archive = handlerName === 'tableActionMvpPersist' || handlerName === 'stockPreparationMvpSyncPersist'
     context.api.http.addRoute(method, path, async (req, res) => {
+      const autoArchive = handlerName === 'stockPreparationPlmBomSourceRun' && stockPreparationPlmAutoPersistEnabled()
       try {
-        return await handler(req, res)
+        const response = await handler(req, res)
+        if (archive || autoArchive) logMvpPersistOutcome(logger || context.logger, path, res.statusCode)
+        return response
       } catch (error) {
-        if (handlerName === 'tableActionMvpPersist') {
-          const { status, error: body } = errorResponse(toValuesFree(error))
+        if (archive || autoArchive) {
+          const { status, error: body } = mvpPersistErrorResponse(toValuesFree(error))
           const response = sendJson(res, status, { ok: false, error: body })
-          logMvpPersistOutcome(logger || context.logger, status, body.code)
+          logMvpPersistOutcome(logger || context.logger, path, status, body.code)
           return response
         }
         // Fix round 1: a failure its handler already logged with a typed line is not logged twice.

@@ -152,6 +152,60 @@ describe('大 BOM 后台通道 — the pull run', () => {
     expect(state.applyCounts).toMatchObject({ created: 300, failed: 20 })
   })
 
+  it('reports failure after two chunks when all 125 writes were refused', async () => {
+    const refused = (status: string, failed: number) => applyJob({
+      status, counts: { created: 0, updated: 0, inactive: 0, skipped: 0, held: 0, failed },
+      evidence: { errorCodes: ['target_record_validation_failed'] },
+    })
+    const api = makeApi({ runApplyChunk: vi.fn()
+      .mockResolvedValueOnce(refused('paused', 100))
+      .mockResolvedValueOnce(refused('partial', 125)) })
+    const result = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait() })
+    expect(result).toMatchObject({
+      phase: 'failed', imported: false, applyStatus: 'partial', applyCounts: { failed: 125 },
+      errorCode: 'LARGE_BOM_APPLY_ALL_FAILED', rowErrorCode: 'TARGET_RECORD_VALIDATION_FAILED',
+    })
+  })
+
+  it.each(['updated', 'inactive'])('L-1: a partial write with only %s rows still lands', async (key) => {
+    const counts = { created: 0, updated: 0, inactive: 0, failed: 1, [key]: 1 }
+    const api = makeApi({ runApplyChunk: async () => applyJob({ status: 'partial', counts }) })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO)
+    expect(state).toMatchObject({ phase: 'done', imported: true })
+  })
+
+  it('does not announce an import for a partial job consisting entirely of held rows', async () => {
+    const counts = { created: 0, updated: 0, inactive: 0, failed: 0, held: 2 }
+    const api = makeApi({ runApplyChunk: async () => applyJob({ status: 'partial', counts }) })
+    expect(await runStockPreparationLargeBomPull(api, PROJECT_NO)).toMatchObject({ phase: 'failed', imported: false })
+  })
+
+  it('L-1: invalid row evidence is discarded and skipped or held rows do not count as writes', async () => {
+    const api = makeApi({
+      startApply: async () => applyJob({
+        status: 'partial',
+        counts: { created: 0, updated: 0, inactive: 0, skipped: 3, held: 2, failed: 1 },
+        evidence: { errorCodes: ['not an error code'] },
+      }),
+    })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO)
+    expect(state).toMatchObject({ phase: 'failed', imported: false, rowErrorCode: null, errorCode: 'LARGE_BOM_APPLY_ALL_FAILED' })
+  })
+
+  it.each([
+    undefined,
+    { created: 1, updated: 0, inactive: 0 },
+    { created: 1, updated: 0, inactive: 0, failed: '0' },
+    { created: 1, updated: 0, inactive: 0, failed: -1 },
+    { created: 0, updated: 0, inactive: 0, failed: 0.5 },
+    { created: 0, updated: 0, failed: 1 },
+    { created: NaN, updated: 0, inactive: 0, failed: 1 },
+  ])('L-1: unreadable partial counts fail closed (%#)', async (counts) => {
+    const api = makeApi({ runApplyChunk: vi.fn().mockResolvedValue({ status: 'partial', counts }) })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO)
+    expect(state).toMatchObject({ phase: 'failed', imported: false, applyCounts: null, errorCode: 'LARGE_BOM_APPLY_COUNTS_UNREADABLE' })
+  })
+
   // ---- L-2 -------------------------------------------------------------------------------------
   it('L-2: a plan holding rows for a person stops at confirm_required and NEVER starts apply', async () => {
     const api = makeApi({
@@ -232,6 +286,7 @@ describe('大 BOM 后台通道 — the pull run', () => {
     })
     const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait() })
     expect(state.phase).toBe('failed')
+    expect(state.errorCode).toBe('LARGE_BOM_APPLY_ALL_FAILED')
     expect(state.imported).toBe(false)
   })
 

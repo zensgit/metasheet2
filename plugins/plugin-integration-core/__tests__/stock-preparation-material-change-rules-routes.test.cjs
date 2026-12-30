@@ -96,6 +96,25 @@ test('one change audits only metadata inside its registry transaction, and a no-
   }])
 })
 
+test('a previous editor cannot replace a saved copy even with the current order revision', async ({ h, row, body, set }) => {
+  assert.equal((await set()).statusCode, 200)
+  const earlier = { ...rules.saved[0], overrides: {} }
+  const update = { ...body, expectedVersion: 1, rules: { active: earlier, saved: [earlier] } }
+  for (const request of [update, { ...update, editorVersion: 1 }, { ...update, editorVersion: '2' }]) {
+    const response = await set({ body: request })
+    refusal(response, 409, conflict)
+    assert.match(response.body.error.message, /刷新/)
+  }
+  const missing = await set({ body: { expectedTargetId: row.id, rules, editorVersion: 2 } })
+  refusal(missing, 400, invalid)
+  assert.match(missing.body.error.message, /刷新/)
+  assert.deepEqual(row.material_change_rules, rules)
+  assert.equal(h.auditAppends.length, 1)
+  const edited = await set({ body: { ...update, editorVersion: 2 } })
+  assert.equal(edited.statusCode, 200)
+  assert.deepEqual(row.material_change_rules, update.rules)
+})
+
 test('two registrations of the same sheet have distinct audit handles, even at the same version', async ({ h, set, body, row }) => {
   const first = await set()
   assert.equal(first.statusCode, 200)
@@ -125,7 +144,7 @@ test('history is an explicit read of this registration only, with no old copies 
   assert.deepEqual((await get({ query, user: puller })).body.data, initial)
   assert.equal((await set()).statusCode, 200)
   assert.deepEqual((await get({ query })).body.data, { ...initial, version: 1 })
-  const next = { ...body, expectedVersion: 1, rules: defaultRules }
+  const next = { ...body, expectedVersion: 1, editorVersion: 2, rules: defaultRules }
   const changed = await set({ body: next })
   assert.equal(changed.statusCode, 200)
   assert.equal(Object.hasOwn(changed.body.data, 'history'), false)

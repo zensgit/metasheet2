@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { Logger } from '../core/logger'
 import {
   resolveEnsureFieldsOverwriteMode,
@@ -121,6 +122,7 @@ export type PatchObjectFieldPropertyInput = {
   objectId: string
   fieldId: string
   propertyPatch: Record<string, unknown>
+  expectedSelectProperty?: Record<string, unknown>
 }
 
 export type CreateViewInput = {
@@ -705,7 +707,7 @@ export const PATCH_OBJECT_FIELD_PROPERTY_READ_SQL =
 
 export async function patchObjectFieldProperty(
   input: PatchObjectFieldPropertyInput,
-): Promise<MultitableProvisioningField> {
+): Promise<MultitableProvisioningField & { propertyPatchSkipped?: true }> {
   const sheetId = getObjectSheetId(input.projectId, input.objectId)
   const physicalFieldId = getObjectFieldId(input.projectId, input.objectId, input.fieldId)
   await fenceWriterEntry(input.query, sheetId)
@@ -720,7 +722,19 @@ export async function patchObjectFieldProperty(
     throw new Error(`Provisioned field not found: ${input.objectId}.${input.fieldId}`)
   }
 
-  const mergedProperty = mergeJsonObject(normalizeJson(row.property), normalizeJson(input.propertyPatch))
+  const current = normalizeJson(row.property)
+  // Compare the initialization snapshot only after locking the row. A saved list (even []) wins.
+  if (input.expectedSelectProperty !== undefined &&
+    (row.type !== 'select' || !isDeepStrictEqual(current, input.expectedSelectProperty))) {
+    if (row.type !== 'select' || !Array.isArray(current.options)) {
+      throw new Error('Select field changed during initialization. Retry the installation.')
+    }
+    return {
+      id: physicalFieldId, sheetId, name: String(row.name), type: 'select',
+      property: current, order: Number(row.order ?? 0), propertyPatchSkipped: true,
+    }
+  }
+  const mergedProperty = mergeJsonObject(current, normalizeJson(input.propertyPatch))
   // Mirror the HTTP field-PATCH write: normalize the property through the same sanitizer (so
   // `rich` survives only as a strict `=== true`, junk is dropped) ...
   const fieldType = mapFieldType(String(row.type))
@@ -802,14 +816,14 @@ export async function ensureView(
   await input.query(
     `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
-     ON CONFLICT (id) DO UPDATE SET
+     ON CONFLICT (id) DO ${descriptor.config?.stockPreparationCustomerPack ? 'NOTHING' : `UPDATE SET
        name = EXCLUDED.name,
        type = EXCLUDED.type,
        filter_info = EXCLUDED.filter_info,
        sort_info = EXCLUDED.sort_info,
        group_info = EXCLUDED.group_info,
        hidden_field_ids = EXCLUDED.hidden_field_ids,
-       config = EXCLUDED.config`,
+       config = EXCLUDED.config`}`,
     [
       viewId,
       input.sheetId,

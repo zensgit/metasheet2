@@ -310,6 +310,51 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(api.runApplyChunk).toHaveBeenCalledTimes(step === 'startApply' ? 0 : 1)
   })
 
+  it.each([
+    ['zh-CN', '拉取失败，未能确认写入结果', '请先核对备料表', '125 行写入结果待核对'],
+    ['en', 'Pull failed. The write result could not be confirmed', 'Check the stock-preparation sheet first', '125 rows need checking'],
+  ])('asks to check the sheet when no write was confirmed (%s)', async (locale, headline, next, failed) => {
+    h.locale = locale
+    const onStopped = vi.fn()
+    const onSynced = vi.fn()
+    const api = doneApi({
+      runApplyChunk: async () => applyJob({
+        status: 'partial',
+        counts: { created: 0, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 125 },
+        evidence: { errorCodes: ['target_record_validation_failed'] },
+      }),
+    })
+    const root = mountPanel({ api, onStopped, onSynced })
+    await flushUi()
+
+    expect(phaseOf(root)).toBe('failed')
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')?.textContent
+    expect(status).toContain(headline)
+    expect(status).toContain(next)
+    expect(root.textContent).not.toMatch(/未写入任何物料|没有写成|No BOM rows were written|rows did not write/)
+    expect(status).not.toContain('TARGET_RECORD_VALIDATION_FAILED')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-apply-counts"]')?.textContent).toContain(failed)
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-tech-error-code"]')?.textContent).toBe('TARGET_RECORD_VALIDATION_FAILED')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-open-multitable"]')).toBeNull()
+    expect(onStopped).toHaveBeenCalledTimes(1)
+    expect(onSynced).not.toHaveBeenCalled()
+  })
+
+  it('preserves the sheet link and asks which rows landed on a mixed result', async () => {
+    const api = doneApi({
+      runApplyChunk: async () => applyJob({
+        status: 'partial',
+        counts: { created: 2, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 3 },
+      }),
+    })
+    const root = mountPanel({ api })
+    await flushUi()
+    expect(phaseOf(root)).toBe('done')
+    expect(root.textContent).toContain('部分行已确认写入')
+    expect(root.textContent).toContain('3 行写入结果待核对')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-open-multitable"]')).not.toBeNull()
+  })
+
   it('keeps completed chunk counts and explains the review when a later chunk finds batch splits', async () => {
     const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
     const api = doneApi({

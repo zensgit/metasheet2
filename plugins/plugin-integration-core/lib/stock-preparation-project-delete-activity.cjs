@@ -32,11 +32,22 @@ async function withProjectDeleteActivity(activity, scope, operation) {
   return activity.withConnection(async session => {
     const [lock] = await session.query('SELECT pg_try_advisory_lock_shared($1::int, hashtext($2)) AS locked', key)
     if (lock?.locked !== true) throw projectBusy()
+    let unlocking = false
+    const release = async tx => {
+      // An export hands the same project to its audit transaction before releasing the session.
+      if (tx) {
+        const result = await tx.query('SELECT pg_try_advisory_xact_lock_shared($1::int, hashtext($2)) AS locked', key)
+        const [held] = Array.isArray(result) ? result : result.rows
+        if (held?.locked !== true) throw projectBusy()
+      }
+      unlocking = true
+      const [result] = await session.query('SELECT pg_advisory_unlock_shared($1::int, hashtext($2)) AS released', key)
+      if (result?.released !== true) throw projectBusy()
+    }
     try {
-      return await operation()
+      return await operation(release)
     } finally {
-      const [release] = await session.query('SELECT pg_advisory_unlock_shared($1::int, hashtext($2)) AS released', key)
-      if (release?.released !== true) throw projectBusy()
+      if (!unlocking) await release()
     }
   })
 }

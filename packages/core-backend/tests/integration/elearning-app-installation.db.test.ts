@@ -25,6 +25,8 @@ let schema: Kysely<unknown>
 let created = false
 const require = createRequire(import.meta.url)
 const { CLAIM_SQL } = require('../../../../plugins/plugin-elearning/lib/jobs.cjs') as { CLAIM_SQL: string }
+const version = expect.stringMatching(/^[a-f0-9]{64}$/)
+const OFF = { assignment: false, reminder: false, retake: false, completion: false, overdue: false, exception: false }
 
 function database(afterMembership?: () => Promise<void>): ElearningAdminAccessDb {
   return {
@@ -84,12 +86,93 @@ test('canonical registry: default absent, concurrent install, explicit enable an
   const db = database()
   expect(await readElearningAppInstallation(db, input.orgId)).toEqual({ status: 'not-installed', notificationsEnabled: false })
   expect(await Promise.all([changeElearningAppInstallation(db, input), changeElearningAppInstallation(db, input)]))
-    .toEqual(Array(2).fill({ status: 'inactive', notificationsEnabled: false }))
+    .toEqual(Array(2).fill({ status: 'inactive', notificationsEnabled: false, onboardingDingTalk: OFF, configurationVersion: version }))
   await changeElearningAppInstallation(db, input, { enabled: true, notificationsEnabled: true })
-  expect(await changeElearningAppInstallation(db, input)).toEqual({ status: 'active', notificationsEnabled: true })
+  expect(await changeElearningAppInstallation(db, input)).toEqual({
+    status: 'active', notificationsEnabled: true, onboardingDingTalk: OFF, configurationVersion: version,
+  })
   expect(await changeElearningAppInstallation(db, input, { enabled: false, notificationsEnabled: true }))
-    .toEqual({ status: 'inactive', notificationsEnabled: false })
+    .toEqual({ status: 'inactive', notificationsEnabled: false, onboardingDingTalk: OFF, configurationVersion: version })
   expect((await pool.query('SELECT count(*)::int n FROM platform_app_instances WHERE workspace_id=$1', [input.orgId])).rows).toEqual([{ n: 1 }])
+})
+
+test('legacy organizations inherit only an already active assignment choice, scoped to the current organization', async () => {
+  const db = database()
+  const on = await actor('legacy-on')
+  const off = await actor('legacy-off')
+  for (const input of [on, off]) {
+    await pool.query(`INSERT INTO platform_app_instances
+      (tenant_id,workspace_id,app_id,plugin_id,project_id,status,config_json)
+      VALUES ($1,$1,'elearning','plugin-elearning',$1,'active',
+        jsonb_build_object('notificationsEnabled',$2::boolean,'unrelated',true))`, [input.orgId, input === on])
+    expect(await readElearningAppInstallation(db, input.orgId))
+      .toEqual({ status: 'active', notificationsEnabled: input === on, configurationVersion: version })
+  }
+  const before = await snapshotRow(off.orgId)
+  const enable = { enabled: true, notificationsEnabled: true }
+  const selected = { ...OFF, assignment: true }
+  expect((await changeElearningAppInstallation(db, on, enable)).onboardingDingTalk).toEqual(selected)
+  expect((await snapshotRow(on.orgId))[0].config_json).toEqual({
+    unrelated: true, notificationsEnabled: true, onboardingDingTalk: selected,
+    onboardingDingTalkSince: { assignment: '1970-01-01T00:00:00.000Z' },
+  })
+  expect(await snapshotRow(off.orgId)).toEqual(before)
+  expect((await changeElearningAppInstallation(db, off, enable)).onboardingDingTalk).toEqual(OFF)
+})
+
+test('effective opt-ins get individual cutoffs, including legacy writes and reactivation', async () => {
+  const db = database()
+  const input = await actor('ding-switches')
+  const enable = { enabled: true, notificationsEnabled: true }
+  const preferences = { ...OFF, assignment: true, reminder: true }
+  const config = async () => (await snapshotRow(input.orgId))[0].config_json
+  const iso = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/)
+  await changeElearningAppInstallation(db, input)
+  await Promise.all([
+    changeElearningAppInstallation(db, input, { ...enable, onboardingDingTalk: preferences }),
+    changeElearningAppInstallation(db, input, enable),
+  ])
+  expect(await config()).toEqual({
+    notificationsEnabled: true, onboardingDingTalk: preferences, onboardingDingTalkSince: { assignment: iso, reminder: iso },
+  })
+  // Use a known old timestamp without relying on wall-clock sleeps or machine speed.
+  const old = '2020-01-01T00:00:00.000Z'
+  await pool.query(`UPDATE platform_app_instances
+    SET config_json = jsonb_set(config_json, '{onboardingDingTalkSince}', $2::jsonb)
+    WHERE tenant_id=$1 AND workspace_id=$1`, [input.orgId, JSON.stringify({ assignment: old, reminder: old })])
+  const edited = { ...preferences, assignment: false, exception: true }
+  await changeElearningAppInstallation(db, input, { ...enable, onboardingDingTalk: edited })
+  const since = (await config()).onboardingDingTalkSince
+  expect(since).toEqual({ reminder: old, exception: iso })
+  await changeElearningAppInstallation(db, input, { ...enable, onboardingDingTalk: preferences })
+  const changed = (await config()).onboardingDingTalkSince
+  expect(changed).toEqual({ assignment: iso, reminder: old })
+  expect(changed.assignment > old).toBe(true)
+  await changeElearningAppInstallation(db, input, { ...enable, notificationsEnabled: false })
+  expect(await config()).toEqual({ notificationsEnabled: false, onboardingDingTalk: preferences, onboardingDingTalkSince: {} })
+  await changeElearningAppInstallation(db, input, enable)
+  expect((await config()).onboardingDingTalkSince.reminder > old).toBe(true)
+  await changeElearningAppInstallation(db, input, { ...enable, enabled: false })
+  expect((await config()).onboardingDingTalkSince).toEqual({})
+  await changeElearningAppInstallation(db, input, enable)
+  expect((await config()).onboardingDingTalkSince).toEqual({ assignment: iso, reminder: iso })
+})
+
+test('an old page or a different organization cannot re-enable a disabled installation', async () => {
+  const db = database()
+  const a = await actor('concurrent-a')
+  const b = await actor('concurrent-b')
+  const command = { enabled: true, notificationsEnabled: true }
+  const old = await changeElearningAppInstallation(db, a)
+  const other = await changeElearningAppInstallation(db, b)
+  const current = await changeElearningAppInstallation(db, a, { ...command, expectedVersion: old.configurationVersion })
+  const stale = { ...command, onboardingDingTalk: { ...OFF, completion: true }, expectedVersion: current.configurationVersion }
+  const disabled = await changeElearningAppInstallation(db, a, { enabled: false, notificationsEnabled: false })
+  for (const target of [a, b]) {
+    await expect(changeElearningAppInstallation(db, target, stale)).rejects.toMatchObject({ code: 'configuration_changed' })
+  }
+  expect(await readElearningAppInstallation(db, a.orgId)).toEqual(disabled)
+  expect(await readElearningAppInstallation(db, b.orgId)).toEqual(other)
 })
 
 test('foreign tenant collision is not adopted or overwritten', async () => {
