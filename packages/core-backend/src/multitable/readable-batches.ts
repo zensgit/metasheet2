@@ -78,7 +78,7 @@ export async function firstReadable<Row extends ListedRow, Kept>(
   for (let size = READABLE_BATCH_SIZE; ; size = following(size)) {
     const rows = await read(after, size)
     if (rows.length > 0) for (const row of await keep(rows)) kept.push(row)
-    if (kept.length >= limit || rows.length < size) return kept.slice(0, limit)
+    if (rows.length >= limit || rows.length < size) return kept.slice(0, limit)
     const last = rows[rows.length - 1]!
     after = { listedAt: last.listed_at, id: last.id }
   }
