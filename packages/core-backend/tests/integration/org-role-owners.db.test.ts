@@ -390,6 +390,27 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     }
   })
 
+  it('is refused among the rights a copy finds only while it exists and is not this organization\'s', async () => {
+    const { assertPermissionSubjects } = await import('../../src/multitable/permission-principals')
+    const answer = (roleId: string, platformAdmin: boolean, stored: boolean) => inTransaction(run =>
+      assertPermissionSubjects(run, { sheetId: fx.objects.a.ids.sheet }, [{ subjectType: 'role', subjectId: roleId }], platformAdmin, stored))
+      .then(() => 'taken', (error: { code?: string }) => String(error.code))
+    const no = 'PRINCIPAL_NOT_IN_ORG'
+    // Named now: by a platform administrator, by somebody else. Found by a copy: the same two.
+    const answers = {
+      [roles.ours]: ['taken', 'taken', 'taken', 'taken'],
+      [roles.theirs]: [no, no, no, no],
+      [roles.nobodys]: ['taken', no, 'taken', no],
+      [roles.unknown]: [no, no, 'taken', 'taken'],
+      'stock-prep_puller': ['taken', 'taken', 'taken', 'taken'],
+    }
+    for (const [roleId, expected] of Object.entries(answers)) {
+      const all = async () => [await answer(roleId, true, false), await answer(roleId, false, false), await answer(roleId, true, true), await answer(roleId, false, true)]
+      expect.soft(await all(), roleId).toEqual(expected)
+      expect.soft(await compatibility(all), roleId).toEqual(['taken', 'taken', 'taken', 'taken'])
+    }
+  })
+
   describe('the migration', () => {
     /** Every made role of the scratch database is replaced; nothing is kept. `ran` is what has been run. */
     const attempt = async (work: (trx: any, ran: CompiledQuery[]) => Promise<void>): Promise<void> => {
