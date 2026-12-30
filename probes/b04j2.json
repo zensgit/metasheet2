@@ -1,0 +1,81 @@
+{
+  "id": "b04j2",
+  "items": [
+    {
+      "id": "h13-instance-key",
+      "slice": "H13",
+      "file": "packages/core-backend/src/services/PlatformAppInstanceRegistryService.ts",
+      "old": "AND instance_key = 'primary'",
+      "new": "AND instance_key = instance_key",
+      "how": "同一应用有多条实例时不再只取 primary",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-met-served",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "met: gate >= 0 && servedBeforeGate.length === 0",
+      "new": "met: gate >= 0",
+      "how": "门前面还有关闭路径在应答时，就绪仍算满足",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-mount-api-admin-snapshots",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/admin/snapshots'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/admin/snapshots",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-mount-api-changes",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "'/api/changes'",
+      "new": "'/no-such-surface'",
+      "how": "严格模式不再关闭 /api/changes",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "id": "b04j1",
+  "items": [
+    {
+      "id": "h13-bulk",
+      "slice": "H13",
+      "file": "packages/core-backend/src/routes/admin-routes.ts",
+      "old": "if (!isRequestStrict(req) || req.body?.table === DATA_SOURCES_TABLE) return next();",
+      "new": "if (true) return next();",
+      "how": "严格模式批量修改不再只放数据源表",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-engine",
+      "slice": "H13",
+      "file": "packages/core-backend/src/index.ts",
+      "old": "if (!this.multiOrgFence.isStrict()) startWorkflowEngine()",
+      "new": "if (true) startWorkflowEngine()",
+      "how": "严格模式也启动工作流引擎",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-events-admin",
+      "slice": "H13",
+      "file": "packages/core-backend/src/routes/events.ts",
+      "old": "if (!isRequestStrict(req) && hasLegacyAdminClaim) {",
+      "new": "if (hasLegacyAdminClaim) {",
+      "how": "严格模式仍认旧的管理员声明",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-gate-off",
+      "slice": "H13",
+      "file": "packages/core-backend/src/org/strict-mode-surface-gate.ts",
+      "old": "if (!isRequestStrict(req)) return false",
+      "new": "if (true) return false",
+      "how": "关闭入口的门在严格模式也不再拒绝",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

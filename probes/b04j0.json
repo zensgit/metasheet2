@@ -1,0 +1,81 @@
+{
+  "id": "b04j0",
+  "items": [
+    {
+      "id": "h13-apps-detail-org",
+      "slice": "H13",
+      "file": "packages/core-backend/src/routes/platform-apps.ts",
+      "old": "const orgId = isRequestStrict(req) ? requireActingOrg(req, res) : undefined\n      if (orgId === null) return\n      const apps = await collectPlatformApps({",
+      "new": "const orgId = undefined\n      if (orgId === null) return\n      const apps = await collectPlatformApps({",
+      "how": "平台应用详情在严格模式不再要求当前组织",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-apps-filter",
+      "slice": "H13",
+      "file": "packages/core-backend/src/routes/platform-apps.ts",
+      "old": ".filter(item => !orgId || item.tenantId === orgId)",
+      "new": ".filter(() => true)",
+      "how": "列表不再丢掉别的组织的实例",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-apps-list-org",
+      "slice": "H13",
+      "file": "packages/core-backend/src/routes/platform-apps.ts",
+      "old": "const orgId = isRequestStrict(req) ? requireActingOrg(req, res) : undefined\n      if (orgId === null) return\n      // The injected predicate is authoritative",
+      "new": "const orgId = undefined\n      if (orgId === null) return\n      // The injected predicate is authoritative",
+      "how": "平台应用列表在严格模式不再要求当前组织",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h13-apps-tenant",
+      "slice": "H13",
+      "file": "packages/core-backend/src/routes/platform-apps.ts",
+      "old": "if (orgId && attached.instance?.tenantId !== orgId) attached.instance = null",
+      "new": "if (false) attached.instance = null",
+      "how": "详情里别的组织的实例仍附在应用上",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ],
+      "db": [
+        "tests/integration/strict-mode-closed-surfaces.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

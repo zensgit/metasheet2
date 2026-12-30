@@ -11,24 +11,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  base-h3:
-    name: baseline H3
+  b04j0:
+    name: h13-apps-detail-org,h13-apps-filter,h13-apps-list-org,h13-apps-tenant
     runs-on: ubuntu-22.04
     timeout-minutes: 70
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           sparse-checkout: |
             /*
             !/packages/core-backend/.env
           sparse-checkout-cone-mode: false
-      - name: Setup Node.js 20.x
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20.x
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10.16.1
           run_install: false
@@ -36,21 +33,17 @@ jobs:
         run: |
           echo "" > /tmp/empty-npmrc
           echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
-      - name: Get pnpm store directory
-        id: pnpm-cache
+      - id: pnpm-cache
         shell: bash
         run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Setup pnpm cache
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Start Postgres
-        uses: ankane/setup-postgres@v1
+      - run: pnpm install --frozen-lockfile
+      - uses: ankane/setup-postgres@v1
         with:
           postgres-version: 14
           user: postgres
@@ -63,34 +56,29 @@ jobs:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
         run: pnpm --filter @metasheet/core-backend db:migrate
-      - name: Run the baseline
-        run: node scripts/ops/mutation-probe.mjs probes/base-h3.json
-      - name: Upload the probe result
-        if: always()
+      - run: node scripts/ops/mutation-probe.mjs probes/b04j0.json
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: probe-base-h3
-          path: artifacts/base-h3.json
+          name: probe-b04j0
+          path: artifacts/b04j0.json
           if-no-files-found: ignore
 
-  base-h13:
-    name: baseline H13
+  b04j1:
+    name: h13-bulk,h13-engine,h13-events-admin,h13-gate-off
     runs-on: ubuntu-22.04
     timeout-minutes: 70
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           sparse-checkout: |
             /*
             !/packages/core-backend/.env
           sparse-checkout-cone-mode: false
-      - name: Setup Node.js 20.x
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20.x
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10.16.1
           run_install: false
@@ -98,21 +86,17 @@ jobs:
         run: |
           echo "" > /tmp/empty-npmrc
           echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
-      - name: Get pnpm store directory
-        id: pnpm-cache
+      - id: pnpm-cache
         shell: bash
         run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Setup pnpm cache
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Start Postgres
-        uses: ankane/setup-postgres@v1
+      - run: pnpm install --frozen-lockfile
+      - uses: ankane/setup-postgres@v1
         with:
           postgres-version: 14
           user: postgres
@@ -125,34 +109,29 @@ jobs:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
         run: pnpm --filter @metasheet/core-backend db:migrate
-      - name: Run the baseline
-        run: node scripts/ops/mutation-probe.mjs probes/base-h13.json
-      - name: Upload the probe result
-        if: always()
+      - run: node scripts/ops/mutation-probe.mjs probes/b04j1.json
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: probe-base-h13
-          path: artifacts/base-h13.json
+          name: probe-b04j1
+          path: artifacts/b04j1.json
           if-no-files-found: ignore
 
-  base-h11:
-    name: baseline H11
+  b04j2:
+    name: h13-instance-key,h13-met-served,h13-mount-api-admin-snapshots,h13-moun
     runs-on: ubuntu-22.04
     timeout-minutes: 70
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           sparse-checkout: |
             /*
             !/packages/core-backend/.env
           sparse-checkout-cone-mode: false
-      - name: Setup Node.js 20.x
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20.x
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10.16.1
           run_install: false
@@ -160,21 +139,17 @@ jobs:
         run: |
           echo "" > /tmp/empty-npmrc
           echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
-      - name: Get pnpm store directory
-        id: pnpm-cache
+      - id: pnpm-cache
         shell: bash
         run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Setup pnpm cache
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Start Postgres
-        uses: ankane/setup-postgres@v1
+      - run: pnpm install --frozen-lockfile
+      - uses: ankane/setup-postgres@v1
         with:
           postgres-version: 14
           user: postgres
@@ -187,12 +162,10 @@ jobs:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
         run: pnpm --filter @metasheet/core-backend db:migrate
-      - name: Run the baseline
-        run: node scripts/ops/mutation-probe.mjs probes/base-h11.json
-      - name: Upload the probe result
-        if: always()
+      - run: node scripts/ops/mutation-probe.mjs probes/b04j2.json
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: probe-base-h11
-          path: artifacts/base-h11.json
+          name: probe-b04j2
+          path: artifacts/b04j2.json
           if-no-files-found: ignore
