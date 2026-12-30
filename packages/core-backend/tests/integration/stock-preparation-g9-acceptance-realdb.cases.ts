@@ -1700,6 +1700,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       // The listed body-validation stops, expanded per caller (the matrix list is exact both ways).
       const listedBodyStops = G9_MATRIX.u03BodyValidationStops.entries.flatMap((entry) => entry.callers.map((caller) => `${caller}:${entry.route}:${entry.leg}`))
       expect([...bodyStops].sort()).toEqual([...listedBodyStops].sort())
+      // Under the host's writer coordination these two resolve the caller's tenant before the body is parsed.
+      expect(['pull.apply', 'pull.reconcile'].map((id) => steering['tenantless:body'][id])).toEqual(['400:TENANT_REQUIRED', '400:TENANT_REQUIRED'])
       const decisionIds = ['refresh.confirm', 'refresh.end', 'refresh.changePlanConfirm', 'refresh.reviewComplete']
       const observed = {
         drilled: drilled.length,

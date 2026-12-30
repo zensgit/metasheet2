@@ -581,7 +581,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_view_personal_configs | packages/core-backend/src/multitable/personal-view-config.ts | upsertPersonalViewConfig | 4e46bebe': 'parent:view_id',
   'meta_views | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | 3ef82c59': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/multitable/provisioning.ts | createView | 4d51537d': 'parent:sheet_id',
-  'meta_views | packages/core-backend/src/multitable/provisioning.ts | ensureView | 001018d5': 'parent:sheet_id',
+  'meta_views | packages/core-backend/src/multitable/provisioning.ts | ensureView | 9ccb7380': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/routes/univer-meta.ts | recreateViewFromConfig | 6468cd09': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 49b8be7a': 'parent:sheet_id',
   'meta_views | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | b0fb0f92': 'parent:sheet_id',
