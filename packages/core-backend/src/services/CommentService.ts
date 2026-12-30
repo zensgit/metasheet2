@@ -18,6 +18,7 @@ import type { CollabService } from './CollabService'
 import { db } from '../db/db'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, fenceOrgOf } from '../org/object-org'
+import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
 import { nowTimestamp } from '../db/type-helpers'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
 import { insertCommittedAuditKysely, type OapiWriteAuditContext } from '../multitable/oapi-write-audit'
@@ -641,7 +642,7 @@ export class CommentService {
    *    by the G-8 sheet-read gate and the row-level read deny;
    *  - only on comments AUTHORED BY `authorId` (the only comments the UI lets that user edit), and
    *    each comment gets labels for its OWN mentions only;
-   *  - only ACTIVE users (`is_active = true`, the same set the mention search returns). A deactivated
+   *  - only ACTIVE users (`is_active = true`), even after they leave the organization. A deactivated
    *    or deleted user gets no entry, deterministically — the client shows a neutral placeholder;
    *  - at most MENTION_LABELS_MAX_IDS distinct ids per page (first appearance in page order), the
    *    mention search's own per-request ceiling. Later ids get no entry.
@@ -691,9 +692,7 @@ export class CommentService {
   /**
    * @-mention candidates: active users matching `q` (name / email / id substring).
    *
-   * #5795 — BOUNDED DISCLOSURE, ELIGIBILITY UNCHANGED. The candidate set is still "every active user
-   * in the deployment" (the predicate below is untouched: `is_active = true` plus the term); what
-   * changed is how much of it one call can see:
+   * In strict mode the membership filter precedes the page limit and its extra probe row.
    *  - no term ⇒ no rows. A term-less call used to return the first active users of the deployment
    *    (50 by default, up to 100 on request; label + email subtitle); it now returns an empty list
    *    WITHOUT issuing any query. The routes answer such a
@@ -724,7 +723,7 @@ export class CommentService {
    */
   async listMentionCandidates(
     spreadsheetId: string,
-    options?: { q?: string; limit?: number; match?: 'exact-email' },
+    options?: { q?: string; limit?: number; match?: 'exact-email'; authenticatedTenantId?: string },
   ): Promise<{ items: CommentMentionCandidate[] }> {
     const normalizedSheetId = spreadsheetId.trim()
     if (!normalizedSheetId) return { items: [] }
@@ -742,9 +741,15 @@ export class CommentService {
     const startsWithQuery = `${escapedQuery}%`
     const exactEmail = options?.match === 'exact-email'
 
-    const rows = await db
+    const orgId = fenceOrgOf(options ?? {})
+    if (orgId === null) return { items: [] }
+    let candidates = db
       .selectFrom('users')
       .where('is_active', '=', true)
+    if (orgId !== undefined) {
+      candidates = candidates.where(sql<boolean>`id IN (SELECT uo.user_id ${sql.raw(ACTIVE_ORG_MEMBERS)} AND uo.org_id = ${orgId})`)
+    }
+    const rows = await candidates
       .where((eb) => eb.or(exactEmail
         ? [sql<boolean>`lower(btrim(coalesce(email, ''), ${JS_TRIM_WHITESPACE})) = ${normalizedQuery}`]
         : [

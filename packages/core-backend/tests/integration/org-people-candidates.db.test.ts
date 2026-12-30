@@ -1,0 +1,460 @@
+import { randomUUID } from 'node:crypto'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+
+const strict = vi.hoisted(() => ({ value: true }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...await original<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.value,
+  isRequestStrict: () => strict.value,
+}))
+
+vi.mock('../../src/integrations/dingtalk/client', async (original) => {
+  const actual = await original<typeof import('../../src/integrations/dingtalk/client')>()
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...actual, ...fakeDingTalkClient(() => new actual.DingTalkBusinessError('Not an issued code', null)) }
+})
+
+const url = process.env.DATABASE_URL
+if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+const suite = url ? describe : describe.skip
+
+async function compatibility(check: () => Promise<void>): Promise<void> {
+  strict.value = false
+  try {
+    await check()
+  } finally {
+    strict.value = true
+  }
+}
+
+suite('People and member groups offered to the session organization', () => {
+  let fx: MultiOrgFixture
+  const groupA = randomUUID()
+  const groupB = randomUUID()
+  const person = randomUUID()
+  const restricted = randomUUID()
+  const stale = randomUUID()
+
+  async function get(actor: ActorKey, path: string): Promise<Reply> {
+    const reply = await fx.call(actor, 'GET', path)
+    expect(reply.status, path + ' ' + reply.text.slice(0, 300)).toBe(200)
+    return reply
+  }
+
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(url!)
+    const { aMember, bMember } = fx.users
+    await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, false)', [aMember, fx.orgs.b])
+    await fx.db.query(`INSERT INTO platform_member_groups (id, name, org_id)
+      VALUES ($1, $2, $3), ($4, $5, $6)`, [groupA, fx.objects.a.marker, fx.orgs.a, groupB, fx.objects.b.marker, fx.orgs.b])
+    // Old links in both directions must neither add to a count nor qualify a person for a restricted field.
+    await fx.db.query(`INSERT INTO platform_member_group_members (group_id, user_id)
+      VALUES ($1, $3), ($2, $4), ($1, $4), ($2, $3)`, [groupA, groupB, aMember, bMember])
+    await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
+      VALUES ($1, $4, 'Person', 'person', '{}', 1), ($2, $4, 'Reviewers', 'person', $5, 2),
+             ($3, $4, 'Former group', 'person', $6, 3)`, [
+      person, restricted, stale, fx.objects.b.ids.sheet,
+      JSON.stringify({ restrictToMemberGroupIds: [groupB] }), JSON.stringify({ restrictToMemberGroupIds: [groupA] }),
+    ])
+  }, 600_000)
+
+  afterAll(async () => { await fx?.close() }, 120_000)
+
+  it.each(['permission-candidates', 'form-share-candidates'])('filters users and groups before paging %s', async (route) => {
+    for (const actor of ['bMember', 'bAdmin'] as const) {
+      const search = async (q: string) => (await get(actor,
+        `/api/multitable/sheets/${fx.objects.b.ids.sheet}/${route}?limit=1&q=${encodeURIComponent(q)}`)).data.data
+      for (const id of [fx.users.aMember, groupA]) {
+        expect(await search(id)).toMatchObject({ items: [], total: 0 })
+        await compatibility(async () => {
+          expect(await search(id)).toMatchObject({ items: [{ subjectId: id }], total: 1 })
+        })
+      }
+      const local = await search('member_')
+      expect(local).toMatchObject({ items: [{ subjectId: fx.users.bMember }], total: 1 })
+      if (route === 'form-share-candidates') expect(local.hasMore).toBe(false)
+      expect(await search(groupB)).toMatchObject({ items: [{ subjectId: groupB, subtitle: '1 member' }], total: 1 })
+      await compatibility(async () => {
+        expect(await search(groupB)).toMatchObject({ items: [{ subjectId: groupB, subtitle: '2 members' }] })
+      })
+    }
+  })
+
+  it.each(['bMember', 'bAdmin'] as const)('limits person field search, exact matches and restricted browsing for %s', async (actor) => {
+    const { aMember, bMember } = fx.users
+    const directory = async (field: string, query = '') => (await get(actor,
+      `/api/multitable/sheets/${fx.objects.b.ids.sheet}/person-fields/${field}/directory${query}`)).data.data
+    for (const query of [`?q=${aMember}`, `?match=exact&q=${aMember}`, `?match=exact&q=${aMember}@s2a.test`]) {
+      expect(await directory(person, query)).toMatchObject({ items: [], total: 0, hasMore: false })
+      await compatibility(async () => {
+        expect(await directory(person, query)).toMatchObject({ items: [{ userId: aMember }], total: 1 })
+      })
+    }
+    expect(await directory(person, `?match=exact&q=${bMember}@s2a.test`)).toMatchObject({ items: [{ userId: bMember }] })
+    expect(await directory(restricted)).toMatchObject({ items: [{ userId: bMember }], total: 1, hasMore: false })
+    expect(await directory(stale)).toMatchObject({ items: [], total: 0, hasMore: false })
+    await compatibility(async () => { expect((await directory(stale)).total).toBe(2) })
+  })
+
+  it('still displays a stored person after membership ends', async () => {
+    const { record, sheet } = fx.objects.b.ids
+    await fx.db.query('UPDATE meta_records SET data = data || $2::jsonb WHERE id = $1', [
+      record, JSON.stringify({ [person]: [fx.users.aMember] }),
+    ])
+    await fx.db.query("UPDATE users SET name = 'Former colleague' WHERE id = $1", [fx.users.aMember])
+    try {
+      const reply = await get('bMember', `/api/multitable/records/${record}?sheetId=${sheet}`)
+      expect(reply.data.data.personSummaries[person]).toEqual([{ id: fx.users.aMember, display: 'Former colleague' }])
+    } finally {
+      await fx.db.query('UPDATE users SET name = id WHERE id = $1', [fx.users.aMember])
+    }
+  })
+
+  it('filters legacy People rows before the grid, cursor, link picker and summary counts', async () => {
+    const { sheet, base } = fx.objects.b.ids
+    const prepare = () => fx.call('bMember', 'POST', '/api/multitable/person-fields/prepare', { body: { sheetId: sheet } })
+    // Simulate a directory populated before the organization changed.
+    await compatibility(async () => { expect((await prepare()).status).toBe(200) })
+    const prepared = await prepare()
+    expect(prepared.status, prepared.text).toBe(200)
+    const people = prepared.data.data.targetSheet.id
+    const link = randomUUID()
+    await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, type, name, property, "order")
+      VALUES ($1, $2, 'link', 'Legacy person', $3, 4)`, [link, sheet, JSON.stringify(prepared.data.data.fieldProperty)])
+    const paths = [
+      `/api/multitable/records?sheetId=${people}`, `/api/multitable/view?sheetId=${people}`,
+      `/api/multitable/records-summary?sheetId=${people}`, `/api/multitable/fields/${link}/link-options?limit=50`,
+      `/api/multitable/people-search?baseId=${base}&limit=20`,
+    ]
+    for (const path of paths) {
+      for (const actor of ['bMember', 'bAdmin'] as const) {
+        const reply = await get(actor, path)
+        expect.soft(reply.text, path).not.toContain(fx.users.aMember)
+        expect.soft(reply.text, path).toContain(fx.users.bMember)
+        if (reply.data.data.page) expect.soft(reply.data.data.page, path).toMatchObject({ total: 6, hasMore: false })
+      }
+      await compatibility(async () => { expect.soft((await get('bAdmin', path)).text, path).toContain(fx.users.aMember) })
+    }
+  })
+
+  it.each(['bMember', 'bAdmin'] as const)('limits both comment mention pickers before the extra row for %s', async (actor) => {
+    const { aMember, bMember } = fx.users
+    const sheet = fx.objects.b.ids.sheet
+    const comments = `/api/comments/mention-candidates?spreadsheetId=${sheet}&limit=1`
+    const composer = `/api/multitable/${sheet}/mention-candidates?limit=1`
+    for (const [path, key] of [[comments, 'id'], [composer, 'userId']] as const) {
+      const result = await get(actor, `${path}&q=member_`)
+      expect(result.data.data).toMatchObject({ items: [{ [key]: bMember }], hasMore: false })
+      expect((await get(actor, `${path}&q=${aMember}`)).data.data.items).toEqual([])
+      await compatibility(async () => {
+        expect((await get(actor, `${path}&q=${aMember}`)).data.data.items).toMatchObject([{ [key]: aMember }])
+      })
+    }
+    const exact = `${comments}&match=exact-email&q=`
+    expect((await get(actor, `${exact}${aMember}@s2a.test`)).data.data).toMatchObject({ items: [], total: 0, hasMore: false })
+    expect((await get(actor, `${exact}${bMember}@s2a.test`)).data.data).toMatchObject({ items: [{ id: bMember }], total: 1 })
+    await compatibility(async () => {
+      expect((await get(actor, `${exact}${aMember}@s2a.test`)).data.data.items).toMatchObject([{ id: aMember }])
+    })
+  })
+
+  it('keeps labels on the author’s stored mentions after a membership ends', async () => {
+    const { sheet, comment } = fx.objects.b.ids
+    await fx.db.query('UPDATE meta_comments SET mentions = $1::jsonb WHERE id = $2', [JSON.stringify([fx.users.aMember]), comment])
+    const reply = await get('bMember', `/api/comments?spreadsheetId=${sheet}`)
+    expect(reply.data.data.items).toContainEqual(expect.objectContaining({
+      id: comment, mentionLabels: { [fx.users.aMember]: fx.users.aMember },
+    }))
+  })
+
+  it.each(['bMember', 'bAdmin'] as const)('scopes author and participant approval directories and exact names for %s', async (actor) => {
+    const { aMember, bMember } = fx.users
+    for (const path of ['/api/approval-templates/directory/users', '/api/approvals/directory/users']) {
+      expect((await get(actor, `${path}?q=${aMember}`)).data.users).toEqual([])
+      expect((await get(actor, `${path}?q=member_&limit=1`)).data.users).toMatchObject([{ id: bMember }])
+      await compatibility(async () => {
+        expect((await get(actor, `${path}?q=${aMember}`)).data.users).toMatchObject([{ id: aMember }])
+      })
+    }
+    for (const action of ['users', 'resolve']) {
+      const path = `/api/approvals/directory/${action}?userIds=`
+      expect((await get(actor, path + aMember)).data.users).toEqual([])
+      expect((await get(actor, `${path}${aMember},${bMember}`)).data.users).toMatchObject([{ id: bMember }])
+      await compatibility(async () => {
+        expect((await get(actor, path + aMember)).data.users).toMatchObject([{ id: aMember }])
+      })
+    }
+  })
+
+  it('limits approval groups by both binding and owner, and counts only current members', async () => {
+    await fx.db.query(`INSERT INTO approval_usable_member_groups (org_id, group_id)
+      VALUES ($1, $2), ($3, $4), ($3, $2)`, [fx.orgs.a, groupA, fx.orgs.b, groupB])
+    const path = '/api/approval-templates/directory/member-groups?orgId='
+    for (const actor of ['bMember', 'bAdmin'] as const) {
+      expect((await get(actor, path + fx.orgs.a)).data.groups).toEqual([])
+      expect((await get(actor, path + fx.orgs.b)).data.groups).toMatchObject([{ id: groupB, memberCount: 1 }])
+      await compatibility(async () => {
+        expect((await get(actor, path + fx.orgs.a)).data.groups).toMatchObject([{ id: groupA }])
+        expect((await get(actor, path + fx.orgs.b)).data.groups).toContainEqual(expect.objectContaining({ id: groupB, memberCount: 2 }))
+      })
+    }
+  })
+
+  it('constrains both selectors on approval group curation and the list it returns', async () => {
+    const path = '/api/approval-templates/directory/member-groups/bind'
+    const bind = (orgId: string, groupId: string) => fx.call('bAdmin', 'POST', path, { body: { orgId, groupId } })
+    for (const response of [await bind(fx.orgs.a, groupB), await bind(fx.orgs.b, groupA)]) {
+      expect(response).toMatchObject({ status: 404, code: 'PLATFORM_MEMBER_GROUP_NOT_FOUND' })
+    }
+    expect((await bind(fx.orgs.b, groupB)).data.groups).toMatchObject([{ id: groupB, memberCount: 1 }])
+    await compatibility(async () => {
+      expect((await bind(fx.orgs.a, groupA)).data.groups).toMatchObject([{ id: groupA }])
+    })
+  })
+
+  it('limits approval mentions to local instances and active members even for old assignments', async () => {
+    const { aMember, bMember } = fx.users
+    const approval = fx.objects.b.ids.approval
+    await fx.db.query(`INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, node_key, is_active)
+      VALUES ($1, 'user', $2, 'approve', false)`, [approval, aMember])
+    const path = `/api/approvals/${approval}/comments/mention-candidates`
+    for (const actor of ['bMember', 'bAdmin'] as const) {
+      expect((await get(actor, `${path}?q=${aMember}`)).data.data.users).toEqual([])
+      expect((await get(actor, `${path}?q=member_&limit=1`)).data.data.users).toMatchObject([{ id: bMember }])
+      expect((await fx.call(actor, 'GET', `/api/approvals/${fx.objects.a.ids.approval}/comments/mention-candidates`)).status).toBe(404)
+      await compatibility(async () => {
+        expect((await get(actor, `${path}?q=${aMember}`)).data.data.users).toMatchObject([{ id: aMember }])
+      })
+    }
+  })
+
+  it.each(['/api/admin/users', '/api/auth/users', '/api/admin/role-delegation/users'])(
+    'limits the administrator search and total at %s', async (path) => {
+      const search = (id: string) => get('bAdmin', `${path}?q=${id}%40s2a.test&pageSize=1`)
+      expect((await search(fx.users.aMember)).data.data).toMatchObject({ items: [], total: 0 })
+      expect((await search(fx.users.bMember)).data.data).toMatchObject({ items: [{ id: fx.users.bMember }], total: 1 })
+      await compatibility(async () => {
+        expect((await search(fx.users.aMember)).data.data).toMatchObject({ items: [{ id: fx.users.aMember }], total: 1 })
+      })
+    },
+  )
+
+  it('uses the same roster for an off-page pinned profile, summary and role options', async () => {
+    const id = fx.users.aMember
+    const list = async () => (await get('bAdmin', `/api/admin/users?meta=1&q=${id}&page=2&userId=${id}`)).data.data
+    expect(await list()).toMatchObject({ items: [], total: 0, summary: { total: 0 }, roleOptions: [], pinUserIncluded: false })
+    await compatibility(async () => {
+      expect(await list()).toMatchObject({ items: [{ id }], total: 1, summary: { total: 1 }, roleOptions: ['user'], pinUserIncluded: true })
+    })
+  })
+
+  it('counts only the role members visible on the roster, including on an empty page', async () => {
+    const roster = async (page: number) => (await get('bAdmin', `/api/admin/roles/s2a_member/members?pageSize=2&page=${page}`)).data.data
+    const catalog = async () => (await get('bAdmin', '/api/admin/roles')).data.data.items
+    expect(await roster(1)).toMatchObject({ total: 2, items: [{ id: fx.users.bAdmin }, { id: fx.users.bMember }] })
+    expect(await roster(2)).toMatchObject({ total: 2, items: [] })
+    expect(await catalog()).toContainEqual(expect.objectContaining({ id: 's2a_member', memberCount: 2 }))
+    await compatibility(async () => {
+      expect((await roster(1)).items).toContainEqual(expect.objectContaining({ id: fx.users.aMember }))
+      expect(await catalog()).toContainEqual(expect.objectContaining({ id: 's2a_member', memberCount: 8 }))
+    })
+  })
+
+  it.each(['users/:id/access', 'users/:id/member-admission', 'role-delegation/users/:id/scopes', 'role-delegation/users/:id/access'])(
+    'treats foreign profile ids as missing at /api/admin/%s', async (route) => {
+      const read = (id: string) => fx.call('bAdmin', 'GET', '/api/admin/' + route.replace(':id', id))
+      const missing = await read('unknown')
+      expect(missing.status).toBe(404)
+      expect((await read(fx.users.aMember)).data).toEqual(missing.data)
+      expect((await read(fx.users.bMember)).status).toBe(200)
+      await compatibility(async () => { expect((await read(fx.users.aMember)).status).toBe(200) })
+    },
+  )
+
+  it('requires the session organization for attendance searches even with another active membership', async () => {
+    const search = (scope: string) => fx.call('bAdmin', 'GET', `/api/attendance-admin/users/search?${scope}&q=${fx.users.aMember}`)
+    await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [fx.users.bAdmin, fx.orgs.a])
+    try {
+      const unknown = await search('orgId=unknown')
+      expect(unknown.status).toBe(403)
+      expect((await search(`orgId=${fx.orgs.a}`)).data).toEqual(unknown.data)
+      const invalid = await search('scope=unknown')
+      expect(invalid.status).toBe(400)
+      expect((await search('scope=global')).data).toEqual(invalid.data)
+      await compatibility(async () => {
+        expect((await search('scope=global')).data.data).toMatchObject({ items: [{ id: fx.users.aMember }], total: 1 })
+      })
+    } finally {
+      await fx.db.query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [fx.users.bAdmin, fx.orgs.a])
+    }
+  })
+
+  it('checks active membership for attendance search, batch resolution and profile lookup', async () => {
+    const { aMember, bMember } = fx.users
+    const pending = fx.targets.users.bind
+    const path = '/api/attendance-admin/users'
+    const search = async (id: string) => (await get('bAdmin', `${path}/search?orgId=${fx.orgs.b}&q=${id}`)).data.data
+    const batch = (scope: object) => fx.call('bAdmin', 'POST', path + '/batch/resolve', {
+      body: { ...scope, userIds: [aMember, bMember, pending] },
+    })
+    const profile = (id: string) => fx.call('bAdmin', 'GET', `${path}/${id}/access?orgId=${fx.orgs.b}`)
+    await fx.db.query("UPDATE users SET activation_status = 'pending_activation' WHERE id = $1", [pending])
+    try {
+      expect(await search(aMember)).toMatchObject({ total: 0, items: [] })
+      expect(await search(bMember)).toMatchObject({ total: 1, items: [{ id: bMember }] })
+      expect(await search(pending)).toMatchObject({ total: 0, items: [] })
+      expect((await batch({ orgId: fx.orgs.b })).data.data).toMatchObject({
+        found: 1, missingUserIds: [aMember, pending], items: [{ id: bMember }],
+      })
+      expect((await batch({ scope: 'global' })).status).toBe(400)
+      expect((await profile(aMember)).status).toBe(404)
+      expect((await profile(pending)).status).toBe(404)
+      expect((await profile(bMember)).status).toBe(200)
+      await compatibility(async () => {
+        expect((await batch({ scope: 'global' })).data.data.found).toBe(3)
+        expect((await profile(pending)).status).toBe(200)
+      })
+    } finally {
+      await fx.db.query("UPDATE users SET activation_status = 'activated' WHERE id = $1", [pending])
+    }
+  })
+
+  it('limits people reached through a delegated department and the directory profiles on their admission page', async () => {
+    const [first, second] = fx.targets.directoryAccounts
+    const local = fx.users.aMember
+    const foreign = fx.targets.users.localAccount
+    const dept = randomUUID()
+    await fx.db.query(`INSERT INTO directory_departments (id, integration_id, provider, external_department_id, name)
+      VALUES ($1, $2, 'dingtalk', 'delegated', 'Delegated')`, [dept, fx.objects.a.ids.integration])
+    await fx.db.query(`INSERT INTO delegated_role_admin_scopes (admin_user_id, namespace, directory_department_id)
+      VALUES ($1, 'stock-prep', $2)`, [fx.users.delegate, dept])
+    await fx.db.query(`INSERT INTO directory_account_departments (directory_account_id, directory_department_id)
+      VALUES ($1, $3), ($2, $3)`, [first, second, dept])
+    await fx.db.query(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+      VALUES ($1, $3, 'linked', 'manual'), ($2, $4, 'linked', 'manual')`, [first, second, local, foreign])
+    const path = '/api/admin/role-delegation/users'
+    const search = async (id: string) => (await get('delegate', `${path}?q=${id}`)).data.data
+    const memberships = async () => (await get('bAdmin', `/api/admin/users/${foreign}/member-admission`)).data.data.directoryMemberships
+    try {
+      expect(await search(local)).toMatchObject({ total: 1, items: [{ id: local }] })
+      expect(await search(foreign)).toMatchObject({ total: 0, items: [] })
+      expect(await fx.call('delegate', 'GET', `${path}/${foreign}/access`)).toMatchObject({
+        status: 403, code: 'ROLE_DELEGATION_USER_OUT_OF_SCOPE',
+      })
+      expect(await memberships()).toEqual([])
+      await compatibility(async () => {
+        expect(await search(foreign)).toMatchObject({ total: 1, items: [{ id: foreign }] })
+        expect(await memberships()).toMatchObject([{ directoryAccountId: second }])
+      })
+    } finally {
+      await fx.db.query('DELETE FROM directory_account_links WHERE directory_account_id IN ($1, $2)', [first, second])
+      await fx.db.query('DELETE FROM directory_account_departments WHERE directory_department_id = $1', [dept])
+      await fx.db.query('DELETE FROM delegated_role_admin_scopes WHERE directory_department_id = $1', [dept])
+      await fx.db.query('DELETE FROM directory_departments WHERE id = $1', [dept])
+    }
+  })
+
+  it('limits the stock-preparation role roster before counting members outside a delegated scope', async () => {
+    const saved = process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED
+    process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED = 'true'
+    try {
+      await fx.db.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'stock-prep_admin') ON CONFLICT DO NOTHING`, [fx.targets.users.delegated])
+      const read = async () => {
+        const reply = await get('bAdmin', '/api/integration/stock-preparation/members')
+        return reply.data.data.builtInRoles.find((role: { id: string }) => role.id === 'stock-prep_admin')
+      }
+      const role = await read()
+      expect(role.members.map((member: { userId: string }) => member.userId)).toEqual([fx.targets.users.delegated])
+      expect(role.outOfScopeMemberCount).toBe(0)
+      await compatibility(async () => {
+        expect((await read()).members).toContainEqual(expect.objectContaining({ userId: fx.users.delegate }))
+      })
+    } finally {
+      if (saved === undefined) delete process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED
+      else process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED = saved
+    }
+  })
+
+  it.each(['bMember', 'bAdmin'] as const)('reports only local automation recipients to %s', async (actor) => {
+    const read = async () => {
+      const reply = await fx.call(actor, 'POST', `/api/multitable/sheets/${fx.objects.b.ids.sheet}/automations/dingtalk-person-recipient-status`, {
+        body: { userIds: [fx.users.aMember, fx.users.bMember, 'missing'] },
+      })
+      expect(reply.status, reply.text).toBe(200)
+      return reply.data.data.items
+    }
+    const items = await read()
+    expect(items[0]).toEqual({ ...items[2], userId: fx.users.aMember })
+    expect(items[1]).toMatchObject({ userId: fx.users.bMember, exists: true, active: true })
+    await compatibility(async () => {
+      expect((await read())[0]).toMatchObject({ userId: fx.users.aMember, exists: true, active: true })
+    })
+  })
+
+  it('uses the session organization when a department picker has several linked integrations', async () => {
+    for (const key of ['b', 'a'] as const) {
+      const { ids, marker } = fx.objects[key]
+      await fx.db.query(`INSERT INTO directory_departments (integration_id, external_department_id, name)
+        VALUES ($1, $2, $2)`, [ids.integration, marker])
+      for (const actor of ['bMember', 'bAdmin'] as const) {
+        await fx.db.query(`WITH account AS (
+          INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name, updated_at)
+          SELECT id, provider, corp_id, $2, $2, $2, $3::timestamptz FROM directory_integrations WHERE id = $1 RETURNING id
+        ) INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+          SELECT id, $4, 'linked', 'manual' FROM account`, [ids.integration, `${marker}-${actor}`, key === 'a' ? '2026-02-01' : '2026-01-01', fx.users[actor]])
+      }
+    }
+    const path = '/api/approvals/directory/departments'
+    for (const actor of ['bMember', 'bAdmin'] as const) {
+      expect((await get(actor, path)).data.departments).toMatchObject([{ name: fx.objects.b.marker }])
+      await compatibility(async () => {
+        expect((await get(actor, path)).data.departments).toMatchObject([{ name: fx.objects.a.marker }])
+      })
+    }
+  })
+
+  it('resolves names in approval previews only for local users', async () => {
+    const key = `${fx.objects.b.marker}-preview`
+    const create = await fx.call('bMember', 'POST', '/api/approval-templates', { body: {
+      key, name: key, formSchema: { fields: [{ id: 'reason', type: 'text', label: 'Reason' }] },
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', config: {} },
+          { key: 'chosen', type: 'approval', config: {
+            assigneeSources: [{ kind: 'requester_choice', mode: 'single', scope: { type: 'company' } }], approvalMode: 'single',
+          } },
+          { key: 'end', type: 'end', config: {} },
+        ],
+        edges: [{ key: 'e1', source: 'start', target: 'chosen' }, { key: 'e2', source: 'chosen', target: 'end' }],
+      },
+    } })
+    expect(create.status, create.text).toBe(201)
+    const templateId = create.data.id
+    const published = await fx.call('bMember', 'POST', `/api/approval-templates/${templateId}/publish`, { body: { policy: { allowRevoke: true } } })
+    expect(published.status, published.text).toBe(200)
+    const foreign = fx.users.delegate
+    const local = fx.targets.users.bind
+    await fx.db.query(`UPDATE users SET name = 'Label ' || id WHERE id = ANY($1::text[])`, [[foreign, local]])
+    try {
+      for (const actor of ['bMember', 'bAdmin'] as const) {
+        for (const author of [true, false]) {
+          const preview = async (id: string) => {
+            const reply = author
+              ? await fx.call(actor, 'POST', `/api/approval-templates/${templateId}/route-preview`, { body: { sampleFormData: {}, sampleRequesterChoices: { chosen: [id] } } })
+              : await fx.call(actor, 'POST', '/api/approvals/preview', { body: { templateId, formData: {}, requesterChoices: { chosen: [id] } } })
+            expect(reply.status, reply.text).toBe(200)
+            return reply.data.route[0].assignees[0].name
+          }
+          expect(await preview(foreign)).toBe(foreign)
+          expect(await preview(local)).toBe(`Label ${local}`)
+          await compatibility(async () => {
+            expect(await preview(foreign)).toBe(`Label ${foreign}`)
+          })
+        }
+      }
+    } finally {
+      await fx.db.query('UPDATE users SET name = id WHERE id = ANY($1::text[])', [[foreign, local]])
+    }
+  })
+})

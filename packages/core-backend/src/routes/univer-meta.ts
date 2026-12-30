@@ -173,6 +173,7 @@ import {
   boundPageMeta,
   boundReadWindow,
   boundRecordSummaryPage,
+  peopleSheetMemberCondition,
   refuseBoundedSheetBulkRead,
   resolvePeopleSheetReadBound,
 } from '../multitable/people-sheet-read-bound'
@@ -8199,18 +8200,12 @@ async function loadRecordSummaries(
     effectiveDisplayFieldId = stringField?.id ?? selectableFields[0]?.id ?? null
   }
 
-  // Older directories can still contain rows for people who are no longer members.
-  const recordRes = args.peopleOrgId === undefined
-    ? await query(
-      'SELECT id, data FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
-      [sheetId],
-    )
-    : await query(
-      `SELECT id, data FROM meta_records WHERE sheet_id = $1
-         AND data ->> $2::text IN (SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $3)
-       ORDER BY created_at ASC, id ASC`,
-      [sheetId, fields.find(field => field.name.trim() === 'User ID')?.id ?? null, args.peopleOrgId],
-    )
+  const params: unknown[] = [sheetId]
+  const members = peopleSheetMemberCondition(args.peopleOrgId, fields, params)
+  const recordRes = await query(
+    `SELECT id, data FROM meta_records WHERE sheet_id = $1${members} ORDER BY created_at ASC, id ASC`,
+    params,
+  )
 
   let summaries = (recordRes.rows as Array<{ id: string; data: unknown }>).map((row) => {
     const data = normalizeJson(row.data)
@@ -11937,11 +11932,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageSheetAccess) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
-      const items = await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, { q, limit })
+      const items = await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, { q, limit }, access)
       return res.json({ ok: true, data: { items, total: items.length, limit, query: q } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -11957,7 +11952,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   // a record's person field), NOT canManageSheetAccess like /permission-candidates.
   //
   // #5781 — THIS CHANGE BOUNDS DISCLOSURE ONLY; IT DOES NOT NARROW WHO IS ELIGIBLE.
-  // Plainly: the underlying eligible set is DEPLOYMENT-WIDE, not sheet-scoped. It comes from
+  // In strict mode both the picker and the validator start with active members of the sheet organization.
+  // In compatibility mode the underlying eligible set is deployment-wide. It comes from
   // loadSheetMemberUserIdSet → listSheetPermissionCandidates, whose `user_candidates` CTE carries the
   // sheet id only in the LEFT JOIN ON clause and filters on nothing but the search term — so "sheet
   // members" is really "every active user in the deployment HOLDING A GLOBAL multitable:read/write
@@ -12082,7 +12078,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const exactMatch = req.query.match === 'exact'
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canEditRecord) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -12135,6 +12131,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         exactMatch
           ? { exact: q, limit: PERSON_DIRECTORY_MAX_ITEMS + 1 }
           : { search: q, limit: PERSON_DIRECTORY_MAX_ITEMS + 1 },
+        access,
       )
       const hasMore = page.length > PERSON_DIRECTORY_MAX_ITEMS
       const items = hasMore ? page.slice(0, PERSON_DIRECTORY_MAX_ITEMS) : page
@@ -18635,7 +18632,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
@@ -18657,7 +18654,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const page = (await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, {
         q: escapeLikeTerm(q),
         limit: limit + 1,
-      }))
+      }, access))
         .filter((candidate) => candidate.subjectType === 'user' || candidate.subjectType === 'member-group')
       const hasMore = page.length > limit
       const candidates = hasMore ? page.slice(0, limit) : page
@@ -20511,6 +20508,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let page: UniverMetaView['page'] | undefined
 
       const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly, batchRowIds)
+      if (readBound.bounded) selection.where += peopleSheetMemberCondition(fenceOrgOf(access), fields, selection.params)
       const hasSearch = search.length > 0
       const hasFilterOrSort = sortRules.length > 0 || !!filterInfo
       const hasSimpleSearchFastPath = hasSearch && !hasFilterOrSort
@@ -22348,6 +22346,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           sheetId,
           cursor: cursor || undefined,
           limit: boundedCursor.limit,
+          peopleOrgId: readBound.bounded ? fenceOrgOf(access) : undefined,
           sort,
           filter,
         })
@@ -22688,6 +22687,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const summary: RecordSummaryPage = boundedWindow.beyondWindow
         ? { records: [], displayMap: {}, page: { offset: boundedWindow.offset, limit: boundedWindow.limit ?? readBound.maxItems, total: 0, hasMore: false }, displayFieldId: null }
         : await loadRecordSummaries(pool.query.bind(pool), sheetId, {
+          peopleOrgId: readBound.bounded ? fenceOrgOf(access) : undefined,
           displayFieldId,
           allowedFieldIds,
           search,
@@ -22846,6 +22846,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const summary: RecordSummaryPage = foreignBoundedWindow.beyondWindow
         ? { records: [], displayMap: {}, page: { offset: foreignBoundedWindow.offset, limit: foreignBoundedWindow.limit ?? foreignReadBound.maxItems, total: 0, hasMore: false }, displayFieldId: null }
         : await loadRecordSummaries(pool.query.bind(pool), linkConfig.foreignSheetId, {
+          peopleOrgId: foreignReadBound.bounded ? fenceOrgOf(foreignAccess) : undefined,
           search,
           limit: foreignBoundedWindow.limit ?? limit,
           offset: foreignBoundedWindow.offset,

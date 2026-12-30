@@ -2,6 +2,7 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { query } from '../db/pg'
 import { authenticate } from '../middleware/auth'
+import { orgPeopleCondition } from '../org/org-directory-search'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
 import { ensurePlatformAdmin } from './admin-users'
 
@@ -10,11 +11,9 @@ const MAX_PAGE_SIZE = 100
 
 /**
  * One statement so role existence, member total, and the ordered page share a snapshot.
- * Membership is every persisted user_roles row, including inactive accounts and rows whose
- * user record has no name. No organization predicate: a platform admin may read across orgs.
- * The SELECT list is id plus display name only.
+ * Compatibility mode includes every persisted membership, even accounts with no name.
  */
-const ROLE_MEMBERS_SQL = `
+const roleMembersSql = (memberCondition: string) => `
 WITH target AS (
   SELECT r.id
   FROM roles r
@@ -25,7 +24,7 @@ members AS (
     ur.user_id AS id,
     COALESCE(NULLIF(BTRIM(u.name), ''), ur.user_id) AS display_name
   FROM target t
-  JOIN user_roles ur ON ur.role_id = t.id
+  JOIN user_roles ur ON ur.role_id = t.id${memberCondition}
   LEFT JOIN users u ON u.id = ur.user_id
 )
 SELECT
@@ -125,7 +124,9 @@ export function adminRoleMembersRouter(): Router {
       }
 
       const { page, pageSize, offset } = boundedPagination(req.query as Record<string, unknown>)
-      const result = await query<MemberQueryRow>(ROLE_MEMBERS_SQL, [roleId, pageSize, offset])
+      const params: unknown[] = [roleId, pageSize, offset]
+      const sql = roleMembersSql(orgPeopleCondition(req, 'ur.user_id', params))
+      const result = await query<MemberQueryRow>(sql, params)
       const row = result.rows[0]
       if (!row) {
         sendUnavailable(res)

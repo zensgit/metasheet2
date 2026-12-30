@@ -56,6 +56,7 @@
  */
 import type { Response } from 'express'
 
+import { orgPeopleCondition } from '../org/org-directory-search'
 import { isHiddenSystemSheet } from './system-sheet-predicate'
 import { sendForbidden } from './sheet-refusals'
 
@@ -71,6 +72,19 @@ export type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unkno
  * never fail, so the suite pins the NUMBER instead.)
  */
 export const PEOPLE_SHEET_READ_MAX_ITEMS = 50
+
+// The People mirror can retain rows after membership ends. Filter enumeration before paging, leaving stored links intact.
+export function peopleSheetMemberCondition(
+  orgId: string | null | undefined,
+  fields: readonly { id: string; name: string }[],
+  params: unknown[],
+): string {
+  if (orgId === undefined) return ''
+  const userIdField = fields.find(field => field.name.trim() === 'User ID')
+  if (!orgId || !userIdField) return ' AND FALSE'
+  params.push(userIdField.id)
+  return orgPeopleCondition({ actingOrgId: orgId }, `(data ->> $${params.length}::text)`, params)
+}
 
 export type PeopleSheetReadBound = {
   /** True iff the addressed sheet is the hidden People system sheet (kind OR sentinel). */

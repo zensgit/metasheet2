@@ -495,7 +495,7 @@ export interface ICommentService {
      */
     listMentionCandidates(
       spreadsheetId: string,
-      options?: { q?: string; limit?: number; match?: 'exact-email' },
+      options?: { q?: string; limit?: number; match?: 'exact-email'; authenticatedTenantId?: string },
     ): Promise<{ items: CommentMentionCandidate[] }>;
     /**
      * #5831 part B — the distinct sheets holding a comment the caller's inbox would list (by someone

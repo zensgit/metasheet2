@@ -104,6 +104,7 @@ export function approvalCommentsRouter(): Router {
         const result = await listMentionCandidates(pool, {
           instanceId: req.params.id,
           viewerId,
+          authenticatedTenantId: req.authenticatedTenantId,
           q,
           limit: Number.isFinite(limit) ? limit : undefined,
         })

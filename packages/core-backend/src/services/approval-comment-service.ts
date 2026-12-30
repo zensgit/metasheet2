@@ -25,6 +25,8 @@
 import { randomUUID } from 'crypto'
 import { canReadApprovalInstance, isPlmApprovalId } from './approval-instance-readability'
 import { visibleUserPredicate } from '../admin/user-visibility'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { orgPeopleCondition } from '../org/org-directory-search'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { transaction as runInTransaction } from '../db/pg'
 
@@ -486,7 +488,7 @@ export async function deleteApprovalComment(
 // for the resulting comment WRITE is still `canReadApprovalInstance` on the writer, never this
 // list.
 // ------------------------------------------------------------------------------------------------
-export interface ListMentionCandidatesInput {
+export interface ListMentionCandidatesInput extends OrgBoundAccess {
   instanceId: string
   viewerId: string
   q?: string
@@ -506,6 +508,12 @@ export async function listMentionCandidates(
   if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
   const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId)
   if (!readable) throw new ApprovalCommentNotFoundError()
+  const orgId = fenceOrgOf(input)
+  if (orgId !== undefined) {
+    if (!orgId) throw new ApprovalCommentNotFoundError()
+    const local = await db.query('SELECT 1 FROM approval_instances WHERE id = $1 AND org_id = $2', [input.instanceId, orgId])
+    if (!local.rows.length) throw new ApprovalCommentNotFoundError()
+  }
 
   const limit = Math.min(
     input.limit && Number.isFinite(input.limit) && input.limit > 0 ? Math.floor(input.limit) : APPROVAL_MENTION_CANDIDATE_MAX,
@@ -514,6 +522,7 @@ export async function listMentionCandidates(
   const q = (input.q ?? '').trim()
   const qParam = `%${q}%`
 
+  const params: unknown[] = [input.instanceId, q, qParam, limit]
   const result = await db.query(
     `WITH candidate_ids AS (
        -- arm 1: requester
@@ -567,11 +576,11 @@ export async function listMentionCandidates(
        FROM users u
        JOIN candidate_ids c ON c.user_id = u.id
       WHERE u.is_active = TRUE
-        AND ${visibleUserPredicate('u')}
+        AND ${visibleUserPredicate('u')}${orgPeopleCondition(input, 'u.id', params)}
         AND ($2 = '' OR u.name ILIKE $3 OR u.email ILIKE $3)
       ORDER BY u.name ASC
       LIMIT $4`,
-    [input.instanceId, q, qParam, limit],
+    params,
   )
   const users = (result.rows as Array<{ id: string; name: string | null; email: string | null }>).map((row) => ({
     id: row.id,

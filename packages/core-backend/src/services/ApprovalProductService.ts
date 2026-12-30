@@ -1,5 +1,6 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { orgPeopleCondition } from '../org/org-directory-search'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
@@ -8968,7 +8969,7 @@ export class ApprovalProductService {
       whitelistFormDataToSchema: true,
       requesterChoicePresence: 'optional',
     })
-    return this.walkPreviewRoute(runtimeGraph, executor)
+    return this.walkPreviewRoute(runtimeGraph, executor, actor)
   }
 
   /**
@@ -8994,12 +8995,13 @@ export class ApprovalProductService {
       requesterChoicePresence: 'optional',
       ...(options.sampleRequester ? { requesterOverride: options.sampleRequester } : {}),
     })
-    return this.walkPreviewRoute(runtimeGraph, executor)
+    return this.walkPreviewRoute(runtimeGraph, executor, actor)
   }
 
   private async walkPreviewRoute(
     runtimeGraph: RuntimeGraph,
     executor: ApprovalGraphExecutor,
+    actor: OrgBoundAccess,
   ): Promise<ApprovalRoutePreviewResult> {
     const nodeLabel = (key: string): string => {
       const node = runtimeGraph.nodes.find((entry) => entry.key === key)
@@ -9076,7 +9078,11 @@ export class ApprovalProductService {
     const roleIds = [...new Set(route.flatMap((n) => n.assignees.filter((a) => a.assignmentType === 'role').map((a) => a.id)))]
     const nameOf = new Map<string, string>()
     if (userIds.length > 0) {
-      const users = await pool!.query('SELECT id, name FROM users WHERE id = ANY($1::text[])', [userIds])
+      const params: unknown[] = [userIds]
+      const users = await pool!.query(
+        `SELECT id, name FROM users WHERE id = ANY($1::text[])${orgPeopleCondition(actor, 'id', params)}`,
+        params,
+      )
       for (const row of users.rows as Array<{ id: string; name: string | null }>) {
         if (row.name && row.name.trim()) nameOf.set(`user:${row.id}`, row.name)
       }

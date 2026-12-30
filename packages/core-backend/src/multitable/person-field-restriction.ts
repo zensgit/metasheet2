@@ -1,3 +1,5 @@
+import { actingForSheet, type OrgBoundAccess } from '../org/object-org'
+import { orgGroupCondition, orgPeopleCondition } from '../org/org-directory-search'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
 import { loadSheetMemberUserIdSet, type QueryFn } from './permission-service'
 
@@ -40,13 +42,16 @@ export function createPersonMemberResolver(
 
   const loadGroupUserIds = async (groupIds: string[]): Promise<Set<string>> => {
     if (groupIds.length === 0) return new Set<string>()
+    const params: unknown[] = [groupIds]
+    const groupOrg = orgGroupCondition(await actingForSheet(query, sheetId), 'g.org_id', params)
     const res = await query(
       `SELECT DISTINCT gm.user_id::text AS uid
          FROM platform_member_group_members gm
-         JOIN users u ON u.id = gm.user_id
+         JOIN users u ON u.id = gm.user_id${groupOrg ? `
+         JOIN platform_member_groups g ON g.id = gm.group_id${groupOrg}` : ''}
         WHERE gm.group_id::text = ANY($1::text[])
           AND u.is_active = TRUE`,
-      [groupIds],
+      params,
     )
     return new Set(
       (res.rows as Array<Record<string, unknown>>)
@@ -147,6 +152,7 @@ export async function resolvePersonAssignableDirectory(
   /** #5781 hydration bounds (search / LIMIT). Absent ⇒ hydrate the whole allowed set, the pre-#5781
    *  behavior every non-route caller still gets. Never affects the allowed set itself. */
   options?: PersonDirectoryHydrationOptions,
+  access?: OrgBoundAccess,
 ): Promise<PersonDirectoryEntry[]> {
   const exact = options?.exact?.trim() ?? ''
   // #5809: an exact lookup of nothing is an answer of nothing — decided before ANY query (the allowed
@@ -170,9 +176,10 @@ export async function resolvePersonAssignableDirectory(
     params.push(`%${escapeLikeTerm(search)}%`)
     conditions.push(`(COALESCE(name, '') ILIKE $${params.length} OR COALESCE(email, '') ILIKE $${params.length})`)
   }
+  const members = orgPeopleCondition(access ?? await actingForSheet(query, sheetId), 'id', params)
   let sql = `SELECT id::text AS uid, name, email
        FROM users
-      WHERE ${conditions.join('\n        AND ')}
+      WHERE ${conditions.join('\n        AND ')}${members}
       ORDER BY name NULLS LAST, id`
   const limit = options?.limit
   if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {

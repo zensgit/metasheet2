@@ -8,8 +8,9 @@
 import type { Injector } from '@wendellhu/redi'
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import { actingOrgOf } from '../org/acting-org'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgGroupCondition } from '../org/org-directory-search'
 import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
@@ -1712,7 +1713,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     try {
       const q = String(req.query.q || '').trim()
       const limit = Number.parseInt(String(req.query.limit ?? '20'), 10)
-      const users = await searchDirectoryUsers(q, Number.isFinite(limit) ? limit : 20)
+      const users = await searchDirectoryUsers(q, Number.isFinite(limit) ? limit : 20, approvalSessionOrg(req))
       res.json({ users })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DIRECTORY_USERS_FAILED', 'Failed to search directory users')
@@ -1746,17 +1747,14 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   // list itself (values-free re: member identity). Convenience only, same split as
   // /directory/formula-roles vs. the publish hard gate: the actual curation boundary is
   // `assertUserGroupSourcesBoundToOrg` + `ensurePlatformAdmin`-gated bind, independent of this
-  // route. `orgId` is REQUIRED (never an accidental unscoped view) but is a CALLER-SUPPLIED
-  // partition key, not an identity check — same guard as the shipped user/role lookups (§2.5), NOT
-  // a per-namespace authorization boundary (this codebase has no org-identity resolution to build
-  // one on; see the fix-round G-6 erratum).
+  // route. In strict mode the required partition key must match the session organization.
   r.get('/api/approval-templates/directory/member-groups', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
       const orgId = String(req.query.orgId || '').trim()
       if (!orgId) {
         return res.status(400).json(approvalErrorResponse('APPROVAL_ORG_ID_REQUIRED', 'orgId is required'))
       }
-      const groups = await listBoundMemberGroups(orgId)
+      const groups = await listBoundMemberGroups(orgId, approvalSessionOrg(req))
       res.json({ groups })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DIRECTORY_MEMBER_GROUPS_FAILED', 'Failed to list bound member groups')
@@ -1791,11 +1789,13 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       if (!groupId) {
         return res.status(400).json(approvalErrorResponse('APPROVAL_GROUP_ID_REQUIRED', 'groupId is required'))
       }
+      const access = approvalSessionOrg(req)
+      const params: unknown[] = [groupId]
       const groupExists = await query<{ id: string }>(
-        'SELECT id FROM platform_member_groups WHERE id = $1 LIMIT 1',
-        [groupId],
+        `SELECT id FROM platform_member_groups WHERE id = $1${orgGroupCondition(access, 'org_id', params)} LIMIT 1`,
+        params,
       )
-      if (!groupExists.rows.length) {
+      if (!groupExists.rows.length || (isMultiOrgStrict() && orgId !== access.authenticatedTenantId)) {
         return res.status(404).json(approvalErrorResponse('PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found'))
       }
       if (action === 'bind') {
@@ -1803,7 +1803,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       } else {
         await unbindApprovalUsableMemberGroup(orgId, groupId)
       }
-      const groups = await listBoundMemberGroups(orgId)
+      const groups = await listBoundMemberGroups(orgId, access)
       res.json({ groups })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DIRECTORY_MEMBER_GROUP_BIND_FAILED', 'Failed to update member group binding')
@@ -2448,6 +2448,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const scopeUserIds = parseScopeIds(req.query.userIds)
       const scopeRoleIds = parseScopeIds(req.query.roleIds)
       const users = await searchDirectoryUsers(q, Number.isFinite(limit) ? limit : 20, {
+        ...approvalSessionOrg(req),
         ...(scopeUserIds ? { userIds: scopeUserIds } : {}),
         ...(scopeRoleIds ? { roleIds: scopeRoleIds } : {}),
       })
@@ -2503,8 +2504,11 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       const actorId = resolveApprovalActorId(req)
       let relations: Awaited<ReturnType<typeof resolveApprovalRequesterOrgRelations>>
       try {
+        const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+        if (orgId === null) return
         relations = await resolveApprovalRequesterOrgRelations(actorId, query, {
           includeDepartmentFieldContext: true,
+          ...(orgId ? { orgId } : {}),
         })
       } catch (error) {
         // Only the missing-policy refusal gets its own answer here: 422 with the fixed sentence,
@@ -2571,7 +2575,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         return value.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0).slice(0, 200)
       }
       const userIds = parseIds(req.query.userIds)
-      const users = userIds.length > 0 ? await resolveDirectoryUsersByIds(userIds) : []
+      const users = userIds.length > 0 ? await resolveDirectoryUsersByIds(userIds, approvalSessionOrg(req)) : []
       res.json({ users })
     } catch (error) {
       handleApprovalsError(res, error, 'APPROVAL_DIRECTORY_RESOLVE_FAILED', 'Failed to resolve directory ids')

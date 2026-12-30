@@ -2984,6 +2984,7 @@ jobs:
             tests/integration/org-home.db.test.ts \
             tests/integration/org-home-isolation.db.test.ts \
             tests/integration/org-member-groups.db.test.ts \
+            tests/integration/org-people-candidates.db.test.ts \
             tests/integration/org-root-tables.db.test.ts \
             tests/integration/strict-session.db.test.ts \
             tests/integration/org-entry-points-matrix.db.test.ts \

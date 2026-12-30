@@ -21,6 +21,9 @@ import {
   unassignAttendanceGlobalRolesCommand,
 } from '../admin/attendance-role-commands'
 import { escapeLikePattern, visibleUserPredicate } from '../admin/user-visibility'
+import { actingOrgOf } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { orgPeopleCondition } from '../org/org-directory-search'
 import { redeliverFailedAttendanceNotification } from '../services/AttendanceNotificationRedelivery'
 import { ensurePlatformAdmin } from './admin-users'
 import { isDatabaseSchemaError } from '../utils/database-errors'
@@ -577,17 +580,13 @@ function readAttendanceAdminScopeField(req: Request, field: 'orgId' | 'scope'): 
  * Every attendance-admin user-directory request names its authority explicitly.
  *
  * `orgId` is the delegated path and requires the authenticated actor to be an active
- * member of that exact org. Platform status does not implicitly pierce this branch.
- * Platform administrators who need the global directory must instead ask for
- * `scope=global`, making the wider authority visible at every call site.
- *
- * Write routes call this helper with their transaction client and lock the actor's
- * membership row, so membership revocation cannot race the target check and role write.
+ * member of that exact org. Directory reads hold the actor's membership for the
+ * transaction. In strict mode the global scope is reserved for role writes.
  */
 async function resolveAttendanceAdminUserScope(
   req: Request,
-  runQuery: typeof query = query,
-  lockMembership = false,
+  runQuery: typeof query,
+  purpose: 'directory' | 'role-write',
 ): Promise<AttendanceAdminUserScope> {
   const actorId = getAttendanceAdminRequestUserId(req)
   if (!actorId) {
@@ -596,7 +595,8 @@ async function resolveAttendanceAdminUserScope(
 
   const orgId = readAttendanceAdminScopeField(req, 'orgId')
   const requestedScope = readAttendanceAdminScopeField(req, 'scope')
-  if (requestedScope && requestedScope !== 'org' && requestedScope !== 'global') {
+  const strictDirectory = purpose === 'directory' && isMultiOrgStrict()
+  if (requestedScope && requestedScope !== 'org' && (strictDirectory || requestedScope !== 'global')) {
     throw new AttendanceAdminUserScopeError(400, 'USER_SCOPE_INVALID', 'scope must be org or global')
   }
 
@@ -614,7 +614,10 @@ async function resolveAttendanceAdminUserScope(
     throw new AttendanceAdminUserScopeError(400, 'USER_SCOPE_REQUIRED', 'orgId or explicit global scope is required')
   }
 
-  const lockClause = lockMembership ? 'FOR SHARE OF u, uo' : ''
+  if (strictDirectory && orgId !== actingOrgOf(req)) {
+    throw new AttendanceAdminUserScopeError(403, 'FORBIDDEN', 'Active org membership required')
+  }
+  const lockClause = purpose === 'directory' ? 'FOR SHARE OF u, uo' : ''
   const membership = await runQuery(
     `SELECT 1
      FROM user_orgs uo
@@ -649,7 +652,7 @@ function hasLegacyAdminClaim(req: Request): boolean {
 }
 
 async function preflightAttendanceGlobalRoleWrite(req: Request, userIds: string[]): Promise<void> {
-  const preflightScope = await resolveAttendanceAdminUserScope(req, query, false)
+  const preflightScope = await resolveAttendanceAdminUserScope(req, query, 'role-write')
   deriveAttendanceRoleAssignmentScope(preflightScope)
   assertAllRoleTargetsEligible(userIds, await resolveBatchUsers(userIds, preflightScope, query, false))
 }
@@ -990,7 +993,7 @@ export function attendanceAdminRouter(): Router {
       })
       const result = await transaction(async (client) => {
         const runQuery = client.query as typeof query
-        const scope = await resolveAttendanceAdminUserScope(req, runQuery, true)
+        const scope = await resolveAttendanceAdminUserScope(req, runQuery, 'directory')
         const term = q ? `%${escapeLikePattern(q)}%` : '%'
         const from = scope.kind === 'org'
           ? `FROM users u
@@ -1015,7 +1018,7 @@ export function attendanceAdminRouter(): Router {
             OR u.id ILIKE $${termIndex} ESCAPE E'\\\\'
           )`)
         }
-        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+        const where = `WHERE ${clauses.join(' AND ')}${orgPeopleCondition(req, 'u.id', whereParams)}`
         const countSql = `SELECT COUNT(*)::int AS c ${from} ${where}`
         const projection = scope.kind === 'org'
           ? `u.id, u.email, u.name, u.employee_no AS "employeeNo", u.department,
@@ -1053,7 +1056,7 @@ export function attendanceAdminRouter(): Router {
 
       const resolved = await transaction(async (client) => {
         const runQuery = client.query as typeof query
-        const scope = await resolveAttendanceAdminUserScope(req, runQuery, true)
+        const scope = await resolveAttendanceAdminUserScope(req, runQuery, 'directory')
         return resolveBatchUsers(userIds, scope, runQuery, true)
       })
       return jsonOk(res, {
@@ -1219,7 +1222,7 @@ export function attendanceAdminRouter(): Router {
 
       const scoped = await transaction(async (client) => {
         const runQuery = client.query as typeof query
-        const scope = await resolveAttendanceAdminUserScope(req, runQuery, true)
+        const scope = await resolveAttendanceAdminUserScope(req, runQuery, 'directory')
         const resolved = await resolveBatchUsers([userId], scope, runQuery, true)
         assertAllRoleTargetsEligible([userId], resolved)
         if (scope.kind === 'org') {

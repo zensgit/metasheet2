@@ -248,6 +248,7 @@ const grantDbFiles = [
   'tests/integration/org-home.db.test.ts',
   'tests/integration/org-home-isolation.db.test.ts',
   'tests/integration/org-member-groups.db.test.ts',
+  'tests/integration/org-people-candidates.db.test.ts',
   'tests/integration/org-root-tables.db.test.ts',
   // MO-S1 strict sessions (own scratch database).
   'tests/integration/strict-session.db.test.ts',
