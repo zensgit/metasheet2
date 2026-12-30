@@ -61,6 +61,16 @@ class PipelineRunnerError extends Error {
   }
 }
 
+const SOURCE_INCREMENTAL_UNSUPPORTED = 'SOURCE_INCREMENTAL_UNSUPPORTED'
+
+class SourceIncrementalUnsupportedError extends Error {
+  constructor() {
+    super(`${SOURCE_INCREMENTAL_UNSUPPORTED}: the legacy read-only bridge does not support incremental reads. Set the pipeline mode to full.`)
+    this.name = 'SourceIncrementalUnsupportedError'
+    this.code = SOURCE_INCREMENTAL_UNSUPPORTED
+  }
+}
+
 // REST API request fields like dryRun / allowInactive arrive over JSON, but
 // admin tools, curl one-liners, and form helpers commonly serialize booleans
 // as strings ("true" / "false") or numerics (0 / 1). Strict `=== true` on
@@ -1410,8 +1420,12 @@ function createPipelineRunner(deps = {}) {
     // T-77: pending ERP feedback — re-sent (feedback only) before the first page, registered after each send. Declared
     // outside the try so a failed run still reports what its ledger did.
     const pendingErpFeedback = dryRun ? null : createPendingErpFeedbackLedger({ context, getRun: () => run })
+    const isLegacyBridge = context.sourceSystem.kind === 'bridge:legacy-sql-readonly'
 
     try {
+      if (isLegacyBridge && mode === 'incremental' && !dryRun && !Array.isArray(input.sourceRecords)) {
+        throw new SourceIncrementalUnsupportedError()
+      }
       const watermarkConfig = resolveWatermarkConfig(context.pipeline, {
         requireTiebreaker: shouldRequireWatermarkTiebreaker(context, mode),
       })
@@ -1608,7 +1622,7 @@ function createPipelineRunner(deps = {}) {
         seenCursors.add(String(cursor).trim())
       }
       const maxPagesReached = !exitedNormally && page >= maxPages
-      const watermarkMayAdvance = !dryRun && metrics.rowsFailed === 0 && !maxPagesReached
+      const watermarkMayAdvance = !isLegacyBridge && !dryRun && metrics.rowsFailed === 0 && !maxPagesReached
 
       if (watermarkMayAdvance && lastSuccessfulWatermark) {
         enterStage('write')
@@ -1667,7 +1681,11 @@ function createPipelineRunner(deps = {}) {
         run = await runLogger.finishRun(run, metrics, 'failed', {
           provenanceEvents,
           errorSummary: error.message || String(error),
-          details: { ...buildProvenanceDetails(), ...(pendingErpFeedback ? pendingErpFeedback.details() : {}) },
+          details: {
+            ...buildProvenanceDetails(),
+            ...(pendingErpFeedback ? pendingErpFeedback.details() : {}),
+            ...(isLegacyBridge ? { watermarkAdvanced: false } : {}),
+          },
         })
         // R-69 1c: one summary for this failed run, after finishRun returned; the class only, never the message.
         notifyFinishedRun(run, context, 'failed', metrics, triggeredBy, governedErrorClassOf(error))

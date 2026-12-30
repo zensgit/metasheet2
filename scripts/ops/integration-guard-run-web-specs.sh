@@ -213,6 +213,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationDiffSummaryExport \
   StockPreparationExceptionQueueView \
   StockPreparationHomeQueryLabels \
+  StockPreparationInstallView \
   StockPreparationManagedTableRelabelPanel \
   StockPreparationMappingConfirmView \
   StockPreparationMembers \
