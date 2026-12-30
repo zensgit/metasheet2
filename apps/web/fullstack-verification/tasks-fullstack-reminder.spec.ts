@@ -514,14 +514,21 @@ for (const scenario of [
   })
 }
 
-for (const [peer, first, finish, expectedTime] of [
+for (const [peer, first, finish, expectedTime, afterClear] of [
   ['moved', 'click', 'Escape', '08:45'],
   ['cleared', 'Enter', 'Escape', null],
   ['moved', '09:30', 'Escape', '08:45'],
   ['cleared', 'click', '09:30', '09:30'],
   ['moved', '09:15', 'date', '09:15'],
+  ['moved', '09:30', 'Escape', '08:45', 'insert'],
+  ['cleared', '09:15', 'Escape', null, 'insert'],
+  ['moved', '09:15', 'Escape', '08:45', 'retype'],
+  ['cleared', '09:30', 'Escape', null, 'retype'],
+  ['moved', '09:30', 'Enter', '09:30', 'retype'],
+  ['cleared', '09:15', 'Enter', '09:15', 'retype'],
 ] as const) {
-  test(`dual reminder drafts after a ${peer} reminder, ${first} then ${finish}`, async ({ page }, info) => {
+  const action = afterClear ? `clear time and ${afterClear} ${first}` : first
+  test(`dual reminder drafts after a ${peer} reminder, ${action} then ${finish}`, async ({ page }, info) => {
     const timeZone = 'America/Los_Angeles'
     const dueDate = '2031-01-15'
     const nextDueDate = '2031-01-16'
@@ -580,25 +587,41 @@ for (const [peer, first, finish, expectedTime] of [
     await expect(time).toHaveValue('09:3')
     await expect(save).toBeDisabled()
 
-    if (first === 'click' || first === 'Enter') {
+    async function selectDay(key: 'click' | 'Enter') {
       const calendar = page.locator('[data-ms-date]').filter({ has: date })
       await calendar.locator('[data-ms-date-button]').click()
       const day = calendar.locator(`[data-ms-date-popup] [data-date="${dueDate}"]`)
       await expect(day).toHaveAttribute('aria-selected', 'true')
-      if (first === 'click') await day.click()
+      if (key === 'click') await day.click()
       else await day.press('Enter')
       await expect(calendar.locator('[data-ms-date-popup]')).toHaveCount(0)
       await expect(date).toHaveValue(dueDate)
+    }
+
+    if (first === 'click' || first === 'Enter') {
+      await selectDay(first)
       await expect(time).toHaveValue('09:3')
       await expect(save).toBeDisabled()
       if (finish === 'Escape') await time.press('Escape')
       else await time.fill(finish)
     } else {
-      await time.fill(first)
+      if (afterClear) {
+        await time.press('ControlOrMeta+a')
+        await time.press('Backspace')
+        await expect(time).toHaveValue('')
+        await expect(date).toHaveValue(dueDate.slice(0, -1))
+        await expect(save).toBeDisabled()
+        expect(patches).toEqual([])
+        if (afterClear === 'insert') await page.keyboard.insertText(first)
+        else await time.pressSequentially(first)
+      } else {
+        await time.fill(first)
+      }
       await expect(time).toHaveValue(first)
       await expect(date).toHaveValue(dueDate.slice(0, -1))
       await expect(save).toBeDisabled()
       if (finish === 'Escape') await date.press('Escape')
+      else if (finish === 'Enter') await selectDay(finish)
       else await date.fill(dueDate)
     }
     await expect(save).toBeEnabled()
