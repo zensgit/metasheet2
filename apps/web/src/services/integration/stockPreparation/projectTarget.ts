@@ -57,7 +57,7 @@ import type { MetaField, MetaView } from '../../../multitable/types'
 import { apiFetch } from '../../../utils/api'
 import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import { isStockPreparationDispatchLocatorHandle } from './bomSnapshotDiff'
-import { readPrivatePage } from './privateRead'
+import { captureStockPrepSession, readPrivatePage } from './privateRead'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import {
   clampErrorCode,
@@ -917,7 +917,8 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     },
     async get(projectNo: string, ownerCurrent?: () => boolean) {
       if (ownerCurrent) return readPrivateTarget(projectNo, ownerCurrent)
-      return readEnvelope(await apiFetch(targetUrl(projectNo)), targetRoute, clampStockPrepProjectTargetState)
+      const response = await apiFetch(targetUrl(projectNo), { assertSession: captureStockPrepSession().assertSession })
+      return readEnvelope(response, targetRoute, clampStockPrepProjectTargetState)
     },
     readVerifiedTodo(projectNo, boundSheetId, current) {
       return readProjectView('todo', projectNo, boundSheetId, current)

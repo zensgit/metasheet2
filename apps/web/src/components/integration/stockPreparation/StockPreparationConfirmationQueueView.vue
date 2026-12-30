@@ -756,6 +756,7 @@ import {
   canStockPrepCapability,
 } from '../../../services/integration/stockPreparation/workbenchAccess'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
+import { captureStockPrepSession } from '../../../services/integration/stockPreparation/privateRead'
 import {
   STOCK_PREP_ASK_PULLER_TO_SYNC,
   STOCK_PREP_DECISION_FINAL,
@@ -1232,19 +1233,20 @@ let directoryRead = 0
 async function loadDirectory(when: 'opened' | 'asked' | 'decided' = 'asked'): Promise<void> {
   if (!can('confirmationQueue.projectDirectory')) return
   const mine = ++directoryRead
+  const sameSession = queueSessionCurrent()
   directoryBusy.value = true
   try {
     if (when !== 'opened') invalidateStockPreparationOperatorHomeDirectory(props.scope)
     const loaded = await (props.embedded
       ? readStockPreparationOperatorDirectory(props.scope)
       : readStockPreparationOperatorHomeDirectory(props.scope))
-    if (mine !== directoryRead) return
+    if (mine !== directoryRead || !sameSession()) return
     directory.value = loaded
     directoryStale.value = false
     // Its own earlier failure, not one of a project.
     if (failure.value?.projectNo === null) failure.value = null
   } catch (error) {
-    if (mine !== directoryRead) return
+    if (mine !== directoryRead || !sameSession()) return
     // The decision itself was saved, so no error line; the old counts are wrong now and must not stay.
     if (when === 'decided') {
       directory.value = null
@@ -1522,29 +1524,33 @@ function isQueueShaped(result: unknown): result is StockPreparationDecisionQueue
 }
 
 let queueRead = 0
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+
+function queueSessionCurrent() {
+  const session = captureStockPrepSession()
+  const { tenantId, workspaceId } = props.scope
+  return () => !disposed && session.current() && tenantId === props.scope.tenantId && workspaceId === props.scope.workspaceId
+}
 
 async function loadQueue(): Promise<void> {
   const mine = ++queueRead
+  const sameSession = queueSessionCurrent()
+  const current = () => mine === queueRead && sameSession()
   const requestedProjectNo = projectNo.value.trim()
   const requestedStatus = statusFilter.value
   triedProjectNo.value = requestedProjectNo
   await run(async () => {
     const turn = await loadHandoff(requestedProjectNo)
-    if (mine !== queueRead || turn === undefined) return
+    if (!current() || turn === undefined) return
     const turnRead = handoffRead
-    let result: unknown
-    try {
-      result = await listStockPreparationDecisions({
-        ...props.scope,
-        projectNo: requestedProjectNo,
-        status: requestedStatus === '' ? null : requestedStatus,
-      })
-    } catch (error) {
-      if (mine !== queueRead) return
-      throw error
-    }
+    const result = await listStockPreparationDecisions({
+      ...props.scope,
+      projectNo: requestedProjectNo,
+      status: requestedStatus === '' ? null : requestedStatus,
+    })
     // An older answer never replaces a newer one.
-    if (mine !== queueRead || turnRead !== handoffRead) return
+    if (!current() || turnRead !== handoffRead) return
     if (!isQueueShaped(result)) {
       // Thrown, not assigned: `run` turns it into the page's error line, and a THROW is what leaves
       // `queue.value` exactly as it was — a previous good read stays on screen rather than being
@@ -1572,7 +1578,7 @@ async function loadQueue(): Promise<void> {
       selected.value = rows.find((row) => row.decisionId === open.decisionId && row.status === 'pending') ?? null
       if (!selected.value) keepUnsavedDraft(open, before?.projectNo ?? requestedProjectNo)
     }
-  })
+  }, current)
 }
 
 async function loadReadiness(): Promise<void> {
@@ -1642,6 +1648,7 @@ async function advanceHandoff(): Promise<void> {
   if (!projectNo.value || !fromStepKey) return
   handoffAdvance.value = null
   const requested = projectNo.value.trim()
+  const sameSession = queueSessionCurrent()
   await run(async () => {
     const result = await advanceStockPreparationHandoff({
       ...props.scope,
@@ -1649,12 +1656,13 @@ async function advanceHandoff(): Promise<void> {
       fromStepKey,
       expectedTargetId: cursor.expectedTargetId,
     })
+    if (!sameSession()) return
     if (requested === projectNo.value.trim()) handoffAdvance.value = result
     if (loadedHandoff.value?.projectNo === requested) {
       const turn = await loadHandoff(requested)
-      if (turn !== undefined) loadedHandoff.value = turn
+      if (turn !== undefined && sameSession()) loadedHandoff.value = turn
     }
-  })
+  }, sameSession)
 }
 
 /**
@@ -1795,6 +1803,7 @@ async function submitConfirm(): Promise<void> {
   if (!row || !row.decisionId || !row.inputFingerprint) return
   refusedDecisionId.value = null
   const requested = projectNo.value.trim()
+  const sameSession = queueSessionCurrent()
   let answer = ''
   await run(async () => {
     try {
@@ -1808,6 +1817,7 @@ async function submitConfirm(): Promise<void> {
       })
       answer = SAVED_BUT_NOT_RELOADED_CODE
     } catch (error) {
+      if (!sameSession()) return
       if (!(error instanceof StockPreparationConfirmApiError) || !ROW_CHANGED_CODES.includes(error.code)) throw error
       answer = error.code
       keepUnsavedDraft(row, requested)
@@ -1815,11 +1825,12 @@ async function submitConfirm(): Promise<void> {
       // A filter on 「等您确认」 would hide the very row whose result is to be shown.
       statusFilter.value = ''
     }
+    if (!sameSession()) return
     selected.value = null
     void loadDirectory('decided')
     if (requested === projectNo.value.trim()) await loadQueue()
-  })
-  if (!answer) return
+  }, sameSession)
+  if (!answer || !sameSession()) return
   const moved = requested !== projectNo.value.trim()
   const unread = failure.value?.projectNo === requested
   // Without a newer list, the one from before still offers a row that no longer waits.

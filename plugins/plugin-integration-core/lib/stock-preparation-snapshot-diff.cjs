@@ -463,8 +463,8 @@ function addMatchedByPathDiffs({
   }
 }
 
-// A changed PLM id can mean a reissue. Only two distinct parts present in BOTH
-// complete batches disprove a move, including occurrences already paired by path.
+// Both parts can remain under the same drawing across revisions, including
+// occurrences already paired by path. Other drawings can reuse their path tokens.
 function distinctReviewParts({ previousLines, currentLines }) {
   const { pathTokensOf } = require('./stock-preparation-continuation-pairing.cjs')
   const partOf = line => {
@@ -474,7 +474,8 @@ function distinctReviewParts({ previousLines, currentLines }) {
     try { key = JSON.parse(path) } catch { return null }
     const tokens = pathTokensOf({ path: isPlainObject(key) ? key.path : key })
     const part = tokens?.at(-1)
-    return part && part.trim() === part ? JSON.stringify([identityKey(line), part]) : null
+    const drawing = optionalString(line.childDrawingNo)?.toLowerCase()
+    return drawing && part && part.trim() === part ? JSON.stringify([drawing, part]) : null
   }
   let before, after
   return (previousLine, currentLine) => {
@@ -505,7 +506,8 @@ function addMovedIdentityDiffs({
   const currentSingles = singletons(currentByIdentity.keyed)
   for (const [key, previousLine] of previousSingles.entries()) {
     const currentLine = currentSingles.get(key)
-    if (!currentLine || distinctParts?.(previousLine, currentLine)) continue
+    if (!currentLine) continue
+    if (distinctParts && (ambiguousMoveKeys.has(key) || distinctParts(previousLine, currentLine))) continue
     consumedPrevious.add(previousLine)
     consumedCurrent.add(currentLine)
     const changeTypes = compareMatchedRows(previousLine, currentLine)
@@ -631,9 +633,9 @@ function buildSnapshotDiff(input, { reviewTarget, compareSpecs = false } = {}) {
   for (const row of previousPathGroups.missing) consumedPrevious.add(row)
   for (const row of currentPathGroups.missing) consumedCurrent.add(row)
 
-  // A duplicate or missing path can make another occurrence of the same identity look like a
-  // unique move. Keep the planner's original move and hold, but skip the extra read annotations.
-  const ambiguousMoveKeys = compareSpecs
+  // A missing or duplicate path can hide a second candidate for the same move.
+  // The admin comparison keeps the remaining rows separate in both spec modes.
+  const ambiguousMoveKeys = reviewTarget
     ? new Set([...consumedPrevious, ...consumedCurrent].map(identityKey))
     : undefined
 

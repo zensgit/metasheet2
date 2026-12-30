@@ -15,6 +15,7 @@
 import { apiFetch } from '../../../utils/api'
 import { buildQuerySuffix, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import { StockPreparationConfirmApiError, parseStockPreparationConfirmResponse } from './confirmApi'
+import { captureStockPrepSession, readHandoffPage } from './privateRead'
 // TYPE-ONLY, so it is erased at compile time and cannot create a module cycle. The handle has ONE
 // definition on this surface — the board's — because the board and this directory return the very
 // same server-side object, and a second interface would be free to drift from it.
@@ -392,7 +393,9 @@ export async function readStockPreparationOperatorDirectory(
     ...(options?.recentProjectNos?.length ? { recentProjectNos: options.recentProjectNos.join(',') } : {}),
     ...(options?.includePullTargets ? { includePullTargets: '1' } : {}),
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/operator/projects${query}`)
+  const response = await apiFetch(`/api/integration/stock-preparation/operator/projects${query}`, {
+    assertSession: captureStockPrepSession().assertSession,
+  })
   return parseStockPreparationConfirmResponse<StockPreparationOperatorDirectory>(response)
 }
 
@@ -421,7 +424,9 @@ export async function listStockPreparationDecisions(
     projectNo: scope.projectNo,
     status: scope.status,
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/confirmation-decisions${query}`)
+  const response = await apiFetch(`/api/integration/stock-preparation/confirmation-decisions${query}`, {
+    assertSession: captureStockPrepSession().assertSession,
+  })
   return parseStockPreparationConfirmResponse<StockPreparationDecisionQueue>(response)
 }
 
@@ -583,14 +588,14 @@ export function stockPreparationHandoffAdvanceWasReplay(
  */
 export async function readStockPreparationHandoff(
   scope: IntegrationScope & { projectNo: string },
-): Promise<StockPreparationHandoffStatus> {
+): Promise<StockPreparationHandoffStatus | undefined> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     projectNo: scope.projectNo,
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/handoff${query}`)
-  return parseStockPreparationConfirmResponse<StockPreparationHandoffStatus>(response)
+  return readHandoffPage(`/api/integration/stock-preparation/handoff${query}`,
+    parseStockPreparationConfirmResponse<StockPreparationHandoffStatus>)
 }
 
 /**
@@ -690,6 +695,7 @@ export async function advanceStockPreparationHandoff(
   if (typeof scope.tenantId === 'string' && scope.tenantId.length > 0) body.tenantId = scope.tenantId
   if (typeof scope.workspaceId === 'string' && scope.workspaceId.length > 0) body.workspaceId = scope.workspaceId
   const response = await apiFetch('/api/integration/stock-preparation/handoff/advance', {
+    assertSession: captureStockPrepSession().assertSession,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -722,6 +728,7 @@ export async function confirmStockPreparationDecision(input: {
   if (typeof input.resolvedAuxValue === 'string' && input.resolvedAuxValue.length > 0) body.resolvedAuxValue = input.resolvedAuxValue
   if (typeof input.notes === 'string' && input.notes.length > 0) body.notes = input.notes
   const response = await apiFetch('/api/integration/stock-preparation/confirmation-decisions/confirm', {
+    assertSession: captureStockPrepSession().assertSession,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

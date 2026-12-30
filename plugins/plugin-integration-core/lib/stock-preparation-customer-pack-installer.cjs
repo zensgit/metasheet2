@@ -58,6 +58,7 @@
 // Values-free: the returned summary and every log line carry schema ids and
 // counts only — never an option value, a label or a row.
 
+const { isDeepStrictEqual } = require('node:util')
 const {
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
   STOCK_PREPARATION_FIELD_OWNERSHIPS,
@@ -438,6 +439,8 @@ function buildOptionPropertyPatch({ field, set, canonicalSource, pack }) {
         packId: pack.packId,
         packVersion: pack.packVersion,
         fieldId: field.id,
+        // Match extractSelectOptions in multitable/field-codecs.ts, including order.
+        installedOptions: set.options.map(({ value, color }) => color ? { value, color } : { value }),
       },
     },
   }
@@ -508,7 +511,7 @@ async function ensureExtensionFields({ provisioning, projectId, pack }) {
 
 // Check both template and extension selects, including a replay with a current ledger row.
 // The host compares the same property again under its field lock before initializing it.
-async function pendingPackOptionFields({ provisioning, projectId, pack, optionMode }) {
+async function pendingPackOptionFields({ provisioning, projectId, pack, optionMode, skippedOptionFields = [] }) {
   const pending = new Map()
   const fieldIds = []
   for (const { fieldId } of pack.optionSets) {
@@ -549,16 +552,20 @@ async function pendingPackOptionFields({ provisioning, projectId, pack, optionMo
     const source = existing.property.stockPreparation?.customerPack
     const older = source?.packId === pack.packId && source.fieldId === fieldId
       && Number.isInteger(source.packVersion) && source.packVersion > 0 && source.packVersion < pack.packVersion
-      && Array.isArray(existing.property.options) && existing.property.options.length > 0
+    if (older && (!Array.isArray(source.installedOptions) || !source.installedOptions.length
+      || !isDeepStrictEqual(existing.property.options, source.installedOptions))) {
+      skippedOptionFields.push(fieldId)
+      continue
+    }
     if (older || isPendingSelect(existing, inserted)) pending.set(fieldId, existing.property)
   }
   return pending
 }
 
-async function syncPackOptionSets({ provisioning, projectId, pack, pending }) {
+async function syncPackOptionSets({ provisioning, projectId, pack, pending, skippedOptionFields }) {
   const { optionFields, optionSets, canonicalSourceByFieldId } = buildOptionSyncInputs(pack, pending)
   if (optionFields.length === 0) return []
-  const { synced } = await syncFieldOptions({
+  const { synced, held } = await syncFieldOptions({
     provisioning,
     projectId,
     targetObjectId: pack.targetObjectId,
@@ -600,6 +607,7 @@ async function syncPackOptionSets({ provisioning, projectId, pack, pending }) {
         ),
     },
   })
+  for (const entry of held) skippedOptionFields.push(entry.field)
   return synced.map((entry) => entry.field)
 }
 
@@ -1675,14 +1683,16 @@ async function installCustomerPack({
   })
   const alreadyStampedFields = alreadyStamped.filter((fieldId) => skippedSet.has(fieldId))
 
+  const skippedOptionFields = []
   const pending = optionMode === 'replace' ? undefined : await pendingPackOptionFields({
-    provisioning: api, projectId: resolvedProjectId, pack: normalized, optionMode,
+    provisioning: api, projectId: resolvedProjectId, pack: normalized, optionMode, skippedOptionFields,
   })
   const syncedOptionFields = await syncPackOptionSets({
     provisioning: api,
     projectId: resolvedProjectId,
     pack: normalized,
     pending,
+    skippedOptionFields,
   })
   const ensuredViews = await ensureRoleViews({
     provisioning: api,
@@ -1820,6 +1830,7 @@ async function installCustomerPack({
     alreadyStampedFields,
     installedFields,
     syncedOptionFields,
+    ...(skippedOptionFields.length ? { skippedOptionFields } : {}),
     ensuredViews,
     // Counts and role ids only — no option values, no rows. `appliedWriteScopes: 0` with
     // `skipped: 'not_declared'` is the shape EVERY pack that exists today reports, and it

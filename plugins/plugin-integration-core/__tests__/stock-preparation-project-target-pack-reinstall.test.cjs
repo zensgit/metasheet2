@@ -54,6 +54,7 @@ const {
   buildProjectTargetBinding,
   installProjectSheetCustomerPacks,
   planProjectSheetCustomerPacks,
+  provisionProjectSheet,
   PROJECT_SHEET_TENANT_CLAIM_REQUIRED_CODE,
 } = require(path.join(LIB, 'stock-preparation-project-targets.cjs'))
 const {
@@ -372,6 +373,7 @@ for (const [name, repair, cleared, upgraded] of [
         const material = fields.get('materialType').property
         material.stockPreparation.customerPack.packVersion = PACK_VERSION - 1
         material.options = [{ value: 'Previous' }]
+        material.stockPreparation.customerPack.installedOptions = clone(material.options)
       }
       if (cleared) {
         fields.get(EXT_GRADE).property.options = []
@@ -388,6 +390,50 @@ for (const [name, repair, cleared, upgraded] of [
       assert.deepEqual(fields.get(EXT_GRADE).property.options, cleared ? [] : pack.optionSets[1].options)
       assert.deepEqual(fields.get('materialType').property.options, cleared ? [] : pack.optionSets[0].options)
       assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
+    } finally { h.restore() }
+  })
+}
+
+for (const change of ['manual', 'legacy', 'unchanged']) {
+  test(`PK-05 newer catalog after a ledger failure with ${change} select options`, async () => {
+    const pack = optionPack()
+    const h = mount({ packs: { [PACK_ID]: pack } })
+    try {
+      const scope = { projectId: STAGING, tenantId: TENANT, projectNo: PROJECT }
+      const { objectId } = await provisionProjectSheet({ ...scope, context: h.context })
+      const old = optionPack()
+      old.packVersion -= 1
+      old.optionSets[0].options = [{ value: 'Previous', label: 'Old label', enabled: false, color: '#123456' }]
+      old.optionSets[1].options = [{ value: 'Old grade' }]
+      await assert.rejects(installProjectSheetCustomerPacks({
+        ...scope, objectId, provisioning: h.provisioning, plan: { packs: [normalizeCustomerPack(old)] },
+        packInstallStore: { async recordInstall() { throw new Error('synthetic interruption') } },
+        logger: { info() {} },
+      }), error => error.details.installCode === 'CUSTOMER_PACK_LEDGER_WRITE_FAILED')
+      assert.deepEqual(h.ledgerRowsOn(objectId), [])
+      const fields = h.provisioning.objects.get(`${STAGING}/${objectId}`).fields
+      const material = fields.get('materialType').property
+      const grade = fields.get(EXT_GRADE).property
+      // The host merges the option patch into the existing ownership stamp.
+      Object.assign(grade.stockPreparation, { ownership: 'human_preserved', preserveOnRefresh: true })
+      // The host select codec stores only value and color.
+      material.options = [{ value: 'Previous', color: '#123456' }]
+      if (change === 'manual') {
+        material.options.push({ value: 'Local addition' })
+        grade.options[0].color = '#345678'
+      } else if (change === 'legacy') {
+        delete material.stockPreparation.customerPack.installedOptions
+        delete grade.stockPreparation.customerPack.installedOptions
+      }
+      const expected = change === 'unchanged' ? pack.optionSets.map(set => set.options) : clone([material.options, grade.options])
+      const skipped = change === 'unchanged' ? [] : ['materialType', EXT_GRADE]
+      for (const status of [201, 200]) {
+        const result = await createTarget(h)
+        assert.equal(result.statusCode, status)
+        assert.deepEqual([fields.get('materialType').property.options, fields.get(EXT_GRADE).property.options], expected)
+        assert.deepEqual(result.body.data.customerPacks.skippedOptionFields ?? [], skipped)
+        assert.doesNotMatch(JSON.stringify([result.body, h.ledgerRowsOn(objectId), h.auditAppends]), /Previous|Old grade|Local addition/)
+      }
     } finally { h.restore() }
   })
 }
@@ -450,7 +496,9 @@ test('PK-05g select initialization keeps edits saved between the probe and the l
       assert.deepEqual(input.expectedSelectProperty, before)
       return { propertyPatchSkipped: true, property: field.property }
     }
-    assert.equal((await createTarget(h)).statusCode, 201)
+    const created = await createTarget(h)
+    assert.equal(created.statusCode, 201)
+    assert.deepEqual(created.body.data.customerPacks.skippedOptionFields, ['materialType', EXT_GRADE])
     const fields = h.provisioning.objects.get(`${STAGING}/${objectId}`).fields
     assert.deepEqual(fields.get('materialType').property.options, [])
     assert.deepEqual(fields.get(EXT_GRADE).property.options, [{ value: 'custom' }])

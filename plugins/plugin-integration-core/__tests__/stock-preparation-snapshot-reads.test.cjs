@@ -2204,6 +2204,24 @@ async function main() {
     }
   })
 
+  await run('admin diff separates a replacement when a retained part changes version', async () => {
+    const lines = (snapshotBatchId, m8Version, m10Version, replacement) => [
+      ['A', 'M8', m8Version], ['B', 'M10', m10Version], ['C', replacement, 'A'],
+    ].map(([parent, part, childVersion]) => ({
+      snapshotBatchId, childDrawingNo: 'GB-5782', childVersion, designQty: 1, pathKey: JSON.stringify([parent, part]),
+    }))
+    for (const [before, after] of [['A', 'B'], ['B', 'A']]) {
+      const sheet_line = [...lines('b1', 'A', before, 'M8'), ...lines('b2', after, 'A', 'M10')]
+      for (const compareSpecs of [true, false]) {
+        const input = diffInput({ ...fullFixture(), sheet_line }, { reviewStatus: 'held', compareSpecs })
+        const { rows } = await listSnapshotDiffRows(input)
+        assert.deepEqual(rows.map(row => row.changeTypes).sort(), [['added'], ['removed'], ['version_changed']])
+        const { changeCounts } = await getSnapshotDiff(input)
+        assert.deepEqual([changeCounts.added, changeCounts.removed, changeCounts.versionChanged, changeCounts.pathChanged], [1, 1, 1, 0])
+      }
+    }
+  })
+
   await run('admin diff matches one drawing and version across positions used by other drawings', async () => {
     const lines = (snapshotBatchId, parent, part, designQty) => [
       ['A', '1', 'first', 1], ['B', '2', 'second', 1], [parent, part, 'moving', designQty],
