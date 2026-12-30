@@ -5,7 +5,7 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
-import { sessionAuditOrg } from '../audit/audit-org';
+import { insertAuditRow, sessionAuditOrg } from '../audit/audit-org';
 import { pool } from '../db/pg';
 import { isAdmin } from '../rbac/service';
 import { Logger } from '../core/logger';
@@ -71,7 +71,8 @@ export async function logSafetyOperation(entry: AuditEntry): Promise<void> {
       ...entry.details
     };
 
-    await pool.query(
+    await insertAuditRow(
+      (sql, values) => pool!.query(sql, values),
       `INSERT INTO operation_audit_logs (
         actor_id,
         actor_type,
