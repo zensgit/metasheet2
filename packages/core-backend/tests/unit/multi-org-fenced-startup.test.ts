@@ -49,6 +49,7 @@ import { MetaSheetServer } from '../../src/index'
 import type { MultiOrgLatch } from '../../src/org/multi-org-mode'
 import * as observability from '../../src/config/observability'
 import * as workflow from '../../src/routes/workflow'
+import * as observability from '../../src/config/observability'
 
 const servers: MetaSheetServer[] = []
 afterEach(async () => {
@@ -119,8 +120,8 @@ describe('MO-A2b fenced startup', () => {
   }, 60_000)
 
   it('refuses the metrics stream in strict mode before starting any consumer', async () => {
-    // Stop the permitted starts at the first consumer, before any worker or socket runs.
-    const first = vi.spyOn(workflow, 'startWorkflowEngine').mockImplementation(() => { throw new Error('first consumer') })
+    // Stop the permitted starts right behind the checks, in both modes, before any worker or socket runs.
+    const first = vi.spyOn(observability, 'loadObservabilityConfig').mockImplementation(() => { throw new Error('first consumer') })
     try {
       vi.stubEnv('MULTI_ORG_ENABLED', 'true')
       vi.stubEnv('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'true')
