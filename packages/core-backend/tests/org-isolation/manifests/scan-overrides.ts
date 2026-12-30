@@ -250,6 +250,7 @@ export const SCAN_RETIRED: Readonly<Record<string, ReadonlyArray<ScanRetired>>> 
   security_action_challenges: [used, { column: 'superseded_at', is: 'set' }, expired],
   user_external_identity_evidence: [revoked],
   user_external_identity_login_grants: [revoked],
+  user_invites: [{ column: 'accepted_at', is: 'set' }],
   user_notification_endpoints: [revoked],
   user_sessions: [revoked, expired],
 }

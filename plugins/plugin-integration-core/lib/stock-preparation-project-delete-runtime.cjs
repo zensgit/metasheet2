@@ -192,16 +192,26 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
   }
 }
 
-async function deleteRuntime(tx, _scope, plan, dedicatedSheetId) {
+// Where the host requires an organization, the new record says whose project it was: the tenant of the verified
+// session. A database without the column yet gets the record as before; the transaction must not see a failed statement.
+async function namesOrganization(tx, organizationRequired) {
+  if (!organizationRequired) return false
+  const found = await tx.query(
+    "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.plugin_kv') AND attname = 'org_id' AND NOT attisdropped")
+  return found.length > 0
+}
+
+async function deleteRuntime(tx, scope, plan, dedicatedSheetId, organizationRequired = false) {
   if (plan.keys.length) {
     const removed = await tx.query('DELETE FROM plugin_kv WHERE plugin = $1 AND key = ANY($2::text[]) RETURNING 1', [PLUGIN, plan.keys])
     if (removed.length !== plan.keys.length) throw refused('STALE')
   }
   if (dedicatedSheetId) {
-    await tx.query(`INSERT INTO plugin_kv (plugin, key, value)
-      VALUES ($1, $2, jsonb_build_object('generation', gen_random_uuid()))
+    const named = await namesOrganization(tx, organizationRequired)
+    await tx.query(`INSERT INTO plugin_kv (plugin, key, value${named ? ', org_id' : ''})
+      VALUES ($1, $2, jsonb_build_object('generation', gen_random_uuid())${named ? ', (SELECT org_id FROM orgs WHERE org_id = $3)' : ''})
       ON CONFLICT (plugin, key) DO UPDATE SET value = excluded.value, updated_at = clock_timestamp()`,
-    [PLUGIN, policyGenerationKey(dedicatedSheetId)])
+    [PLUGIN, policyGenerationKey(dedicatedSheetId), ...(named ? [scope.tenantId] : [])])
   }
 }
 

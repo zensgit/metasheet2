@@ -10,6 +10,7 @@ const { lockProjectActivity, projectBusy } = require('./stock-preparation-projec
 const { planSheets, deleteSheets, existsProjectRoot, discoverProjectDeleteSheetScope } = require('./stock-preparation-project-delete-sheets.cjs')
 const { planBusiness, deleteBusiness, businessDeleteFenceKeys } = require('./stock-preparation-project-delete-business.cjs')
 const { planRuntime, deleteRuntime, runtimeFenceKeys } = require('./stock-preparation-project-delete-runtime.cjs')
+const { requiresOrganization } = require('./multitable-sheet-org.cjs')
 
 const CHALLENGES = 'integration_stock_prep_project_delete_challenges'
 const TTL_SECONDS = 300
@@ -153,7 +154,7 @@ function mapError(error) {
   return refusal('failed')
 }
 
-function createStockPreparationProjectDelete({ database, auditStore, authorizeWithin } = {}) {
+function createStockPreparationProjectDelete({ database, auditStore, authorizeWithin, sheetOrgAuthority } = {}) {
   if (!database?.transaction || !auditStore?.appendWithin || typeof authorizeWithin !== 'function') throw refusal('failed')
 
   async function appendAudit(tx, entry) {
@@ -263,7 +264,7 @@ function createStockPreparationProjectDelete({ database, auditStore, authorizeWi
         await tx.query('ROLLBACK TO SAVEPOINT project_delete_sheet_versions')
         return { refused: 'stale' }
       }
-      await deleteRuntime(tx, scope, plan.runtime, plan.sheets.dedicatedSheetId)
+      await deleteRuntime(tx, scope, plan.runtime, plan.sheets.dedicatedSheetId, requiresOrganization(sheetOrgAuthority))
       await deleteBusiness(tx, scope, plan.business)
       await deleteSheets(tx, scope, plan.sheets, plan.sheetWrites)
       const audit = await appendAudit(tx, {

@@ -140,4 +140,7 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'meta_multitable_template_installs.owner_org_id': 'zzzz20261229232000_org_root_tables.ts',
   'role_home_org.org_id': 'zzzz20261229236000_role_home_org.ts',
   'multitable_webhooks.org_id': 'zzzz20261229237000_org_webhooks.ts',
+  'meta_automation_outbox.org_id': 'zzzz20261229238000_org_remaining_columns.ts',
+  'plugin_kv.org_id': 'zzzz20261229238000_org_remaining_columns.ts',
+  'user_invites.org_id': 'zzzz20261229238000_org_remaining_columns.ts',
 })

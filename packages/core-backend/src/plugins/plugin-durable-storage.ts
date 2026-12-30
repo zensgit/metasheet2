@@ -1,4 +1,5 @@
 import type { QueryResult } from 'pg'
+import { fieldsOf, rowOrgSql, sessionRowOrg, textOf, writeNamingRowOrg } from '../org/row-org'
 import type { PluginStorage } from '../types/plugin'
 
 export type PluginStorageQuery = (sql: string, params?: unknown[]) => Promise<Pick<QueryResult, 'rows'>>
@@ -64,6 +65,21 @@ async function runStorageQuery(
   }
 }
 
+/** The key under which the integration plugin keeps the reminder of a sheet: the sheet id follows. */
+const SHEET_KEY_PREFIX = 'stockPrepManualRows:lastPull:v1:'
+
+/** What a stored record points at, for the organization that strict mode names: its tenant and its sheets. */
+function recordPointers(key: string, value: unknown): [tenant: string | null, sheetIds: string[]] {
+  const record = fieldsOf(value)
+  const sheetIds = [
+    record.sheetId,
+    fieldsOf(record.target).sheetId,
+    fieldsOf(fieldsOf(record.actionSnapshot).target).sheetId,
+    key.startsWith(SHEET_KEY_PREFIX) ? key.slice(SHEET_KEY_PREFIX.length) : null,
+  ].map(textOf).filter((id): id is string => id !== null)
+  return [textOf(record.tenantId), sheetIds]
+}
+
 export function createMemoryPluginStorage(): MemoryPluginStorage {
   const storageCache = new Map<string, unknown>()
   return {
@@ -115,16 +131,17 @@ export function createPluginDurableStorage(options: DurableStorageOptions): Dura
     async set<T = unknown>(key: string, value: T): Promise<void> {
       const storageKey = normalizeStorageKey(key)
       const serialized = serializeStorageValue(value)
-      await runStorageQuery(
+      // The organization is named when a record is made and stays: a later write of the same key does not move it.
+      await writeNamingRowOrg((named) => runStorageQuery(
         pluginName,
         'set',
         query,
-        `INSERT INTO plugin_kv (plugin, key, value, updated_at)
-         VALUES ($1, $2, $3::jsonb, now())
+        `INSERT INTO plugin_kv (plugin, key, value, updated_at${named ? ', org_id' : ''})
+         VALUES ($1, $2, $3::jsonb, now()${named ? `, ${rowOrgSql({ tenant: '$4', sheets: '$5', session: '$6' })}` : ''})
          ON CONFLICT (plugin, key)
          DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-        [pluginName, storageKey, serialized],
-      )
+        [pluginName, storageKey, serialized, ...(named ? [...recordPointers(storageKey, value), sessionRowOrg()] : [])],
+      ))
     },
     async consume<T = unknown>(key: string): Promise<T | null> {
       const result = await runStorageQuery(
