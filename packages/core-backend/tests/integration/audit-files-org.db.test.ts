@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { outdoorPhotoOrgCases } from '../helpers/outdoor-photo-org-cases'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
 import { auditOrgWriters } from '../helpers/audit-org-writers'
 import { filesOrgCases } from '../helpers/files-org-cases'
@@ -45,6 +46,7 @@ describe.skipIf(!url)('audit and file ownership', () => {
 
   auditOrgWriters(() => fx, setStrict)
   filesOrgCases(() => fx, setStrict)
+  outdoorPhotoOrgCases(() => fx, setStrict)
 
   it('filters audit pages, counts and exports by the verified organization and explicit platform scope', async () => {
     const marker = 'audit-visibility-'

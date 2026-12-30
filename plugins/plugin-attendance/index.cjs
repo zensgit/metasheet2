@@ -35299,6 +35299,12 @@ module.exports = {
       }
     }
 
+    // The host knows whether organizations are kept apart, and whose a file is (MO-H12).
+    async function isPhotoOfOrg(trx, photoFileId, orgId) {
+      const files = context.services?.fileOrganization
+      return files ? files.isFileOfOrg(trx, photoFileId, orgId) : true
+    }
+
     async function prepareOutdoorRequestCreate(trx, rawInput) {
       const route = outdoorCreateRouteInputSchema.parse(rawInput)
       const { outdoorPolicy, eventType, workDate, note } = route
@@ -35329,7 +35335,8 @@ module.exports = {
           const photoContentType = typeof photoMeta.contentType === 'string' ? photoMeta.contentType : ''
           photoContentTypeValid = photoContentType.startsWith('image/')
         }
-        if (!photoRow || photoRow.owner_id !== route.actorId || !photoContentTypeValid) {
+        if (!photoRow || photoRow.owner_id !== route.actorId || !photoContentTypeValid
+          || !await isPhotoOfOrg(trx, rawPhotoFileId, route.orgId)) {
           throw new HttpError(422, 'OUTDOOR_PHOTO_INVALID', '照片证据无效')
         }
         photoFileId = rawPhotoFileId
@@ -35459,7 +35466,8 @@ module.exports = {
         const contentType = photoMeta.sniffed === true
           ? photoMeta.sniffedContentType
           : photoMeta.contentType
-        if (!photoRow || photoRow.owner_id !== route.actorId || typeof contentType !== 'string' || !contentType.startsWith('image/')) {
+        if (!photoRow || photoRow.owner_id !== route.actorId || typeof contentType !== 'string' || !contentType.startsWith('image/')
+          || !await isPhotoOfOrg(trx, photoFileId, route.orgId)) {
           throw new HttpError(409, 'OUTDOOR_SOURCE_CHANGED', 'Outdoor photo evidence changed during request creation')
         }
       }
