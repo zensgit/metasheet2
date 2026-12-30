@@ -60,7 +60,8 @@ import {
 import {
   approvalProjectionBaseCondition,
   restrictApprovalProjectionCapabilitiesPerRow,
-  isApprovalProjectionBaseId,
+  isApprovalProjectionBase,
+  isApprovalProjectionBaseIdCandidate,
   approvalProjectionParticipantPredicateSql,
 } from './approval-projection-constants'
 import {
@@ -1028,7 +1029,7 @@ export async function loadRowLevelReadDenyEnabled(query: QueryFn, sheetId: strin
       [sheetId],
     )
     const row = r.rows[0] as { enabled?: boolean; base_id?: string } | undefined
-    if (isApprovalProjectionBaseId(row?.base_id)) return true
+    if (isApprovalProjectionBaseIdCandidate(row?.base_id) && await isApprovalProjectionBase(query, row?.base_id)) return true
     return row?.enabled === true
   } catch (err) {
     if (
@@ -1062,15 +1063,17 @@ export async function loadApprovalProjectionParticipantSheetIds(
 ): Promise<Set<string>> {
   if (sheetIds.length === 0 || !userId) return new Set()
   try {
-    const inProjectionBase = approvalProjectionBaseCondition('s.base_id', '$2')
+    const params: unknown[] = [sheetIds]
+    const inProjectionBase = approvalProjectionBaseCondition('s.base_id', params)
+    params.push(userId)
     const result = await query(
       `SELECT DISTINCT s.id
          FROM meta_sheets s
          JOIN meta_records r ON r.sheet_id = s.id
         WHERE s.id = ANY($1::text[])
-          AND ${inProjectionBase.sql}
-          AND ${approvalProjectionParticipantPredicateSql('r.data', 'r.sheet_id', '$3')}`,
-      [sheetIds, inProjectionBase.value, userId],
+          AND ${inProjectionBase}
+          AND ${approvalProjectionParticipantPredicateSql('r.data', 'r.sheet_id', `$${params.length}`)}`,
+      params,
     )
     return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
   } catch {
@@ -1830,10 +1833,10 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
  */
 export async function loadApprovalProjectionSheetIds(query: QueryFn, sheetIds: string[]): Promise<Set<string>> {
   if (sheetIds.length === 0) return new Set()
-  const inProjectionBase = approvalProjectionBaseCondition('base_id', '$2')
+  const params: unknown[] = [sheetIds]
   const result = await query(
-    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${inProjectionBase.sql}`,
-    [sheetIds, inProjectionBase.value],
+    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${approvalProjectionBaseCondition('base_id', params)}`,
+    params,
   )
   return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
 }
@@ -2239,7 +2242,7 @@ async function resolveBaseWritableInsideFence(
  *
  * FAIL-CLOSED, for the admin too:
  *   - no identity / empty base id → false;
- *   - the approval projection base and any e-learning projection base id (id shape, stricter than the registry
+ *   - an approval projection base and any e-learning projection base id (id shape, stricter than the registry
  *     lookup `resolveBaseWritable` performs) → false, no matter who asks;
  *   - a missing / soft-deleted base → false (the same existence read `resolveBaseWritable` starts with — NIT-1).
  * Other callers of `resolveBaseWritable` keep the owner-or-code policy without the role arm.
@@ -2253,7 +2256,7 @@ export async function resolveCopyTargetWritable(
   if (!normalizedUserId) return false // fail-closed: no identity → no write (admin flag alone is not an identity)
   const normalizedBaseId = typeof baseId === 'string' ? baseId.trim() : ''
   if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
-  if (isApprovalProjectionBaseId(normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
+  if (await isApprovalProjectionBase(query, normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
 
   if (isMultiOrgStrict() && !(await isBaseInsideFence(query, normalizedBaseId, access))) return false
   if (!access.isAdminRole) return resolveBaseWritableInsideFence(normalizedUserId, query, normalizedBaseId)

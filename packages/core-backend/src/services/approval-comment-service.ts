@@ -28,7 +28,7 @@ import { commentPushRecipients } from './comment-push-recipients'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { orgPeopleCondition } from '../org/org-directory-search'
-import { keepPrincipals } from '../org/principal-wall'
+import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { transaction as runInTransaction } from '../db/pg'
 
@@ -185,9 +185,13 @@ function resolveMentions(body: string, explicit?: string[]): string[] {
   return explicit ? normalizeMentionList(explicit) : parseMentionsFromBody(body)
 }
 
-/** In strict mode a comment names active members of the approval's organization; anybody else is left out without a word. */
-async function memberMentions(db: Queryable, access: OrgBoundAccess, userIds: string[]): Promise<string[]> {
-  return (await keepPrincipals((text, params) => db.query(text, params), { orgId: fenceOrgOf(access) ?? '' }, { userIds })).userIds
+/**
+ * In strict mode a comment names active members of the approval's organization. A list of people that holds anybody else
+ * is refused; of the people found in the text (`explicit` is absent) anybody else is left out without a word.
+ */
+async function memberMentions(db: Queryable, access: OrgBoundAccess, userIds: string[], explicit?: string[]): Promise<string[]> {
+  const check = explicit ? assertPrincipals : keepPrincipals
+  return (await check((text, params) => db.query(text, params), { orgId: fenceOrgOf(access) ?? '' }, { userIds })).userIds
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -343,7 +347,7 @@ export async function createApprovalComment(
   const id = `acmt_${randomUUID()}`
 
   const row = await runInTransaction(async (client) => {
-    const mentions = await memberMentions(client, input, requested)
+    const mentions = await memberMentions(client, input, requested, input.mentions)
     const insertRes = await client.query(
       `INSERT INTO approval_comments (id, instance_id, parent_id, author_id, body, mentions)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb)
@@ -422,7 +426,8 @@ export async function editApprovalComment(
   const requested = resolveMentions(body, input.mentions)
   // Somebody named here before may have left since.
   const previous = new Set(normalizeMentionsColumn(existing.mentions))
-  const allowed = new Set([...previous, ...await memberMentions(db, input, requested.filter((id) => !previous.has(id)))])
+  const added = requested.filter((id) => !previous.has(id))
+  const allowed = new Set([...previous, ...await memberMentions(db, input, added, input.mentions)])
   const mentions = requested.filter((id) => allowed.has(id))
 
   // R8: updated_at + edited_at move; created_at + author_id NEVER do.

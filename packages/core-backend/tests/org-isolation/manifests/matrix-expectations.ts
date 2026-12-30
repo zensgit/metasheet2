@@ -780,8 +780,9 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/approval-action-org.db.test.ts',
-    test: 'decides on a card for the organization of the integration it came through',
+    test: 'decides on a card reported over the stream the server opened, for the organization of the integration',
     rows: [
+      'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
       'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
     ],
   },
@@ -847,7 +848,15 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'POST /api/attendance-admin/users/:userId/roles/unassign',
       'POST /api/attendance-admin/users/batch/roles/assign',
       'POST /api/attendance-admin/users/batch/roles/unassign',
+      // One case for both: the preview has to answer like the operation.
+      'POST /api/admin/authorization-operations',
+      'POST /api/admin/authorization-operations/preview',
     ],
+  },
+  {
+    file: 'integration/org-grant-writers.db.test.ts',
+    test: 'the receipt of an operation on somebody who has left is not there for the delegate, the platform administrator still reads it',
+    rows: ['GET /api/admin/authorization-operations/:clientOperationId'],
   },
   {
     file: 'integration/org-role-owners.db.test.ts',
@@ -923,6 +932,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'start src/index.ts MetaSheetServer.startOnce subscribeDingTalkTodoMirrorBus(eventBus)',
       'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
       'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
+      'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
     ],
   },
   {

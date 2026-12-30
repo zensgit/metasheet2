@@ -21,25 +21,40 @@ export const APPROVAL_PROJECTION_BASE_ID = 'base_apr_projection'
 /** Every projection sheet's id starts with this. */
 export const APPROVAL_PROJECTION_SHEET_ID_PREFIX = 'sht_apr_proj_'
 
-/**
- * Strict mode: every organization has a projection base of its own (`approval_projection_bases`), and the id alone tells
- * one. The table takes ids of this form only and the projection writes into registered bases only, so a base with another
- * id holds no projected row; one with such an id is a projection base from the moment it exists, registered or not, in
- * every process.
- */
+/** The only ids the table of projection bases takes (migration zzzz20261229239000). */
 const APPROVAL_PROJECTION_BASE_ID_PATTERN = /^base_apr_projection(_[0-9a-f]{24})?$/
 
-/** True iff `baseId` is an approval projection system base. */
-export function isApprovalProjectionBaseId(baseId: string | null | undefined): boolean {
+type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+
+/**
+ * Whether `baseId` can be the id of an approval projection base. Outside strict mode there is one such base and its id
+ * says it. In strict mode every organization has one of its own, and `approval_projection_bases` alone says which bases
+ * these are: ask `isApprovalProjectionBase`.
+ */
+export function isApprovalProjectionBaseIdCandidate(baseId: string | null | undefined): boolean {
   if (!isMultiOrgStrict()) return baseId === APPROVAL_PROJECTION_BASE_ID
   return typeof baseId === 'string' && APPROVAL_PROJECTION_BASE_ID_PATTERN.test(baseId)
 }
 
-/** The same in SQL: the condition on `column`, and the value of its placeholder `param`. */
-export function approvalProjectionBaseCondition(column: string, param: string): { sql: string; value: string } {
-  return isMultiOrgStrict()
-    ? { sql: `${column} ~ ${param}`, value: APPROVAL_PROJECTION_BASE_ID_PATTERN.source }
-    : { sql: `${column} = ${param}`, value: APPROVAL_PROJECTION_BASE_ID }
+/** Of the given bases, the approval projection bases. One statement in strict mode, and none if no id can be one. */
+export async function loadApprovalProjectionBaseIds(
+  query: QueryFn, baseIds: ReadonlyArray<string | null | undefined>,
+): Promise<ReadonlySet<string>> {
+  const candidates = new Set(baseIds.filter(isApprovalProjectionBaseIdCandidate) as string[])
+  if (!isMultiOrgStrict() || candidates.size === 0) return candidates
+  const { rows } = await query('SELECT base_id FROM approval_projection_bases WHERE base_id = ANY($1::text[])', [[...candidates]])
+  return new Set((rows as Array<{ base_id: string }>).map((row) => row.base_id))
+}
+
+export async function isApprovalProjectionBase(query: QueryFn, baseId: string | null | undefined): Promise<boolean> {
+  return typeof baseId === 'string' && (await loadApprovalProjectionBaseIds(query, [baseId])).has(baseId)
+}
+
+/** The same as a condition on `column` in a larger statement, whose parameters it adds to. */
+export function approvalProjectionBaseCondition(column: string, params: unknown[]): string {
+  if (isMultiOrgStrict()) return `${column} IN (SELECT base_id FROM approval_projection_bases)`
+  params.push(APPROVAL_PROJECTION_BASE_ID)
+  return `${column} = $${params.length}`
 }
 
 /**

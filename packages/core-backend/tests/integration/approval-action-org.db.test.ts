@@ -37,6 +37,20 @@ vi.mock('../../src/data-adapters/PLMAdapter', async (importOriginal) => {
   } }
 })
 
+/** The stream over which the platform reports clicks on cards: what the server registered on it when it started. */
+const CARD_CLICKS = '/v1.0/card/instances/callback'
+const stream = vi.hoisted(() => ({ open: 0, listeners: new Map<string, (frame: object) => void>(), acknowledged: [] as string[] }))
+vi.mock('dingtalk-stream', () => ({
+  TOPIC_CARD: '/v1.0/card/instances/callback',
+  DWClient: class {
+    config = { subscriptions: [{ type: 'EVENT', topic: '*' }] }
+    registerCallbackListener(topic: string, listener: (frame: object) => void) { stream.listeners.set(topic, listener) }
+    async connect() { stream.open += 1 }
+    disconnect() { stream.open -= 1 }
+    socketCallBackResponse(messageId: string) { stream.acknowledged.push(messageId) }
+  },
+}))
+
 const url = process.env.DATABASE_URL
 if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
 
@@ -86,7 +100,12 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     files = mkdtempSync(path.join(tmpdir(), 'approval-action-org-'))
     vi.stubEnv('APPROVAL_ATTACHMENT_STORAGE_DIR', files)
     vi.stubEnv('APPROVAL_CARD_LINK_SECRET', SECRET)
+    for (const [name, value] of Object.entries({ STREAM_ENABLED: 'true', CLIENT_ID: 'app', CLIENT_SECRET: 'secret', TEMPLATE_ID: 'template' })) {
+      vi.stubEnv(`DINGTALK_INTERACTIVE_CARD_${name}`, value)
+    }
     fx = await createMultiOrgFixture(url!)
+    // The stream is open now. Off again, so that a decided card is not updated at the platform.
+    vi.stubEnv('DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED', 'false')
     await fx.db.query(`INSERT INTO permissions (code, name) VALUES ('approvals:admin', 'approvals:admin') ON CONFLICT DO NOTHING`)
     for (const person of ['aMember', 'bMember', 'suspended'] as const) {
       await fx.db.query(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:admin') ON CONFLICT DO NOTHING`, [fx.users[person]])
@@ -234,7 +253,8 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     ['POST', `/api/approval-card-deliveries/card-${id}/actions`, { t: link(`card-${id}`), decision, comment: 'x' }]
   const target = () => fx.users.delegate
   const refund: Kind = { prefix: 'afs:', source: 'after-sales', workflow: 'after-sales-refund', plain: true }
-  const ENTRIES: ReadonlyArray<{ name: string; ask: (id: string) => Ask; kind?: Kind }> = [
+  /** With `refused`, the code for an approval that is not there, where it is not the usual one. */
+  const ENTRIES: ReadonlyArray<{ name: string; ask: (id: string) => Ask; kind?: Kind; refused?: string }> = [
     { name: 'approve', ask: act(() => ({ action: 'approve' })) },
     { name: 'reject', ask: act(() => ({ action: 'reject', comment: 'x' })) },
     { name: 'transfer', ask: act(() => ({ action: 'transfer', targetUserId: target() })) },
@@ -254,18 +274,19 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     { name: 'the older reject without a template', ask: old('reject'), kind: { plain: true } },
     { name: 'jump', ask: id => ['POST', `/api/approvals/${id}/jump`, { version: 1, targetNodeKey: 'second', reason: 'x' }] },
     { name: 'remind', ask: id => ['POST', `/api/approvals/${id}/remind`, {}], kind: { started: true } },
-    { name: 'approve on a card', ask: press('approve') },
-    { name: 'reject on a card', ask: press('reject') },
+    { name: 'approve on a card', ask: press('approve'), refused: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' },
+    { name: 'reject on a card', ask: press('reject'), refused: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' },
   ]
 
   describe('requests', () => {
-    it.each(ENTRIES)('$name: a foreign approval is answered like an unknown id and stays as it was', async ({ ask, kind }) => {
+    it.each(ENTRIES)('$name: a foreign approval is answered like an unknown id and stays as it was', async ({ ask, kind, refused = 'APPROVAL_NOT_FOUND' }) => {
       const unknown = `${kind?.prefix ?? ''}${UNKNOWN}`
       for (const person of PEOPLE) {
         const id = await make(kind)
         const before = await stateOf(id)
-        const expected = answer(await send(person, ask(unknown)), unknown)
-        expect(expected[0]).toBeGreaterThanOrEqual(400)
+        const refusal = await send(person, ask(unknown))
+        expect([refusal.status, refusal.code], person).toEqual([404, refused])
+        const expected = answer(refusal, unknown)
         const [reply, notices] = await listen(() => send(person, ask(id)))
         expect.soft(answer(reply, id), person).toEqual(expected)
         expect.soft(notices, person).toEqual([])
@@ -283,6 +304,24 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
         const other = await make({ ...kind, org })
         const today = await compatible(() => send('bMember', ask(other)))
         expect.soft(today.status, `${org} ${today.text}`).toBe(200)
+      }
+    })
+
+    /** The approvals above have a seat for the person and one for the role. Here one of them is the whole claim. */
+    it.each(['user', 'role'] as const)('a seat of the kind %s alone decides in the own organization only', async (type) => {
+      const deciding = ['approve', 'reject', 'handle', 'the older approve', 'the older reject']
+      for (const { name, ask, kind } of ENTRIES.filter(entry => deciding.includes(entry.name))) {
+        const seated = (holder: 'aMember' | 'bMember') => make({ ...kind, holder, seats: [[type, type === 'user' ? fx.users[holder] : 's2a_member']] })
+        const foreign = await seated('bMember')
+        const before = await stateOf(foreign)
+        const refused = await send('bMember', ask(foreign))
+        expect.soft([refused.status, refused.code], name).toEqual([404, 'APPROVAL_NOT_FOUND'])
+        expect.soft(await stateOf(foreign), name).toEqual(before)
+        const today = await compatible(() => send('bMember', ask(foreign)))
+        expect.soft(today.status, `${name} ${today.text}`).toBe(200)
+        const own = await seated('aMember')
+        const reply = await send('aMember', ask(own))
+        expect.soft(reply.status, `${name} ${reply.text}`).toBe(200)
       }
     })
 
@@ -330,7 +369,9 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       const decide = (id: string): Ask => ['POST', route(id), { action: 'approve', expected }]
       const before = await stateOf(made.data.id)
       for (const person of PEOPLE) {
-        expect.soft(answer(await send(person, decide(made.data.id)), made.data.id)).toEqual(answer(await send(person, decide(UNKNOWN)), UNKNOWN))
+        const unknown = await send(person, decide(UNKNOWN))
+        expect([unknown.status, unknown.code], person).toEqual([404, 'APPROVAL_DECISION_UNAVAILABLE'])
+        expect.soft(answer(await send(person, decide(made.data.id)), made.data.id)).toEqual(answer(unknown, UNKNOWN))
       }
       expect.soft(await stateOf(made.data.id)).toEqual(before)
       expect((await send('aAdmin', decide(made.data.id))).status).toBe(200)
@@ -338,39 +379,59 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
 
     it('hands over the seats of the own approvals only', async () => {
       const seats: Kind = { seats: [['user', 'leaving']] }
-      const [own, later, foreign, unowned] = [await make(seats), await make(seats), await make({ ...seats, org: 'b' }), await make({ ...seats, org: null })]
-      const move = async (instanceIds?: string[]) => (await send('aMember', ['POST', '/api/approvals/admin/reassign',
-        { fromUserId: 'leaving', toUserId: target(), reason: 'x', ...(instanceIds ? { instanceIds } : {}) }])).data.data
-      const before = [await stateOf(foreign), await stateOf(unowned)]
-      const [unknown, told] = await listen(() => move([UNKNOWN]))
-      const [{ reason }] = unknown.skipped
-      const [refused, notices] = await listen(() => move([foreign, unowned]))
-      expect.soft(refused).toEqual({ succeeded: [], skipped: [foreign, unowned].map(id => ({ id, reason })), affectedRequesterIds: [] })
-      expect.soft(notices).toEqual(told)
-      expect.soft(await move([own, foreign])).toMatchObject({ succeeded: [own], skipped: [{ id: foreign, reason }] })
+      const ids = [await make(seats), await make(seats), await make({ ...seats, org: 'b' }), await make({ ...seats, org: null })]
+      const [own, later, foreign, unowned] = ids as [string, string, string, string]
+      const ask = (instanceIds?: string[]) => send('aMember', ['POST', '/api/approvals/admin/reassign',
+        { fromUserId: 'leaving', toUserId: target(), reason: 'x', ...(instanceIds ? { instanceIds } : {}) }])
+      const move = async (instanceIds?: string[]) => (await ask(instanceIds)).data.data
+      const before = await Promise.all(ids.map(stateOf))
+      const unknown = await ask([UNKNOWN])
+      expect([unknown.status, unknown.code]).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      // One of them refuses the whole request, in the same words.
+      for (const named of [[foreign], [unowned], [own, foreign], [own, unowned], [own, UNKNOWN]]) {
+        const [refused, notices] = await listen(() => ask(named))
+        expect.soft([refused.status, refused.text], String(named)).toEqual([unknown.status, unknown.text])
+        expect.soft(notices, String(named)).toEqual([])
+      }
+      expect.soft(await Promise.all(ids.map(stateOf))).toEqual(before)
+      expect.soft(await move([own])).toMatchObject({ succeeded: [own], skipped: [] })
       // Without ids the server looks for them itself.
       expect.soft(await move()).toMatchObject({ succeeded: [later], skipped: [] })
-      expect.soft([await stateOf(foreign), await stateOf(unowned)]).toEqual(before)
-      expect.soft((await compatible(() => move())).succeeded.sort()).toEqual([foreign, unowned].sort())
+      expect.soft([await stateOf(foreign), await stateOf(unowned)]).toEqual(before.slice(2))
+      expect.soft(await compatible(() => move([foreign, UNKNOWN]))).toMatchObject({ succeeded: [foreign], skipped: [{ id: UNKNOWN, reason: 'not-found' }] })
+      expect.soft((await compatible(() => move())).succeeded).toEqual([unowned])
     })
   })
 
   describe('what an action stores', () => {
-    it('keeps the mentioned people of the organization of the approval', async () => {
+    it('names in a comment only people of the organization of the approval', async () => {
       const id = await make({ org: 'b' })
       const { bAdmin, bMember, aMember, suspended } = fx.users
+      const ask = (method: string, tail: string, body: object) => send('bMember', [method, `/api/approvals/${id}/comments${tail}`, body])
       const write = async (method: string, tail: string, body: object): Promise<{ id: string; mentions: string[] }> => {
-        const reply = await send('bMember', [method, `/api/approvals/${id}/comments${tail}`, body])
+        const reply = await ask(method, tail, body)
         expect(reply.status, reply.text).toBeLessThan(300)
         const { rows: [{ mentions }] } = await fx.db.query('SELECT mentions FROM approval_comments WHERE id = $1', [reply.data.data.comment.id])
         return { id: reply.data.data.comment.id, mentions }
       }
-      const made = await write('POST', '', { body: 'x', mentions: [aMember, bAdmin, 'nobody', suspended] })
+      const made = await write('POST', '', { body: 'x', mentions: [bAdmin] })
       expect.soft(made.mentions).toEqual([bAdmin])
+      // People found in the text are kept or left out; a list of people is taken whole or refused.
       expect.soft((await write('POST', '', { body: `@[a](${aMember}) @[b](${bAdmin})` })).mentions).toEqual([bAdmin])
       // A change is asked about the people it adds. Somebody who has left since stays where they were named.
       await fx.db.query('UPDATE approval_comments SET mentions = $2 WHERE id = $1', [made.id, JSON.stringify(['former', bAdmin])])
-      expect.soft((await write('PATCH', `/${made.id}`, { body: 'y', mentions: ['former', aMember, bMember] })).mentions).toEqual(['former', bMember])
+      expect.soft((await write('PATCH', `/${made.id}`, { body: 'y', mentions: ['former', bMember] })).mentions).toEqual(['former', bMember])
+      const before = await stateOf(id)
+      const unknown = await ask('POST', '', { body: 'x', mentions: ['nobody'] })
+      expect([unknown.status, unknown.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+      for (const [method, tail] of [['POST', ''], ['PATCH', `/${made.id}`]] as const) {
+        for (const mentions of [['nobody'], [aMember], [suspended], [bAdmin, aMember], ['former', bMember, aMember]]) {
+          const [refused, notices] = await listen(() => ask(method, tail, { body: 'z', mentions }))
+          expect.soft([refused.status, refused.text], `${method} ${mentions}`).toEqual([unknown.status, unknown.text])
+          expect.soft(notices, `${method} ${mentions}`).toEqual([])
+        }
+      }
+      expect.soft(await stateOf(id)).toEqual(before)
       expect.soft((await compatible(() => write('POST', '', { body: 'x', mentions: [aMember, 'nobody'] }))).mentions).toEqual([aMember, 'nobody'])
     })
 
@@ -422,8 +483,8 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     })
   })
 
-  /** A person clicks a card that came through an integration of `org`. */
-  async function click(org: 'a' | 'b' | 'c', instance: string, person: ActorKey) {
+  /** A card that came through an integration of `org`, and what the platform reports when the person clicks it. */
+  async function clicked(org: 'a' | 'b' | 'c', instance: string, person: ActorKey): Promise<{ delivery: string; report: object }> {
     const [integration, account, delivery] = [randomUUID(), randomUUID(), randomUUID()]
     const corp = `corp-${integration}`
     await fx.db.query(`INSERT INTO directory_integrations (id, name, provider, status, corp_id, config, org_id) VALUES ($1, $2, 'dingtalk', 'active', $2, '{}', $3)`,
@@ -432,10 +493,16 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       VALUES ($1, $2, 'dingtalk', $3, 'operator', $4, 'operator', true)`, [account, integration, corp, `operator-${account}`])
     await fx.db.query(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status) VALUES ($1, $2, 'linked')`, [account, fx.users[person]])
     await card(delivery, instance, 'first', fx.users[person], integration)
+    return { delivery, report: {
+      outTrackId: delivery, userId: 'operator', userIdType: 1, corpId: corp, content: JSON.stringify({ cardPrivateData: { actionIds: ['approve'], params: {} } }),
+    } }
+  }
+  /** The person clicks it, and the server is handed the report. */
+  async function click(org: 'a' | 'b' | 'c', instance: string, person: ActorKey) {
+    const { report } = await clicked(org, instance, person)
     const query = (sql: string, params?: unknown[]) => modules.pool.query(sql, params)
     return async (): Promise<string> => (await modules.callback(
-      { query, transaction: work => modules.pool.transaction(work), approvals: modules.approvals } as Parameters<typeof modules.callback>[0],
-      { outTrackId: delivery, userId: 'operator', userIdType: 1, corpId: corp, content: JSON.stringify({ cardPrivateData: { actionIds: ['approve'], params: {} } }) },
+      { query, transaction: work => modules.pool.transaction(work), approvals: modules.approvals } as Parameters<typeof modules.callback>[0], report,
     )).outcome
   }
 
@@ -453,6 +520,36 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
       }
       const own = await make({ org: 'b' })
       expect(await (await click('b', own, 'bMember'))()).toBe('executed')
+    })
+
+    it('decides on a card reported over the stream the server opened, for the organization of the integration', async () => {
+      // One connection, and on it clicks on cards only.
+      expect([stream.open, [...stream.listeners.keys()]]).toEqual([1, [CARD_CLICKS]])
+      const { Logger } = await import('../../src/core/logger')
+      const info = vi.spyOn(Logger.prototype, 'info')
+      /** The stream takes no answer but the receipt, so the outcome is read where the worker notes it. */
+      const press = async (instance: string): Promise<string> => {
+        const { delivery, report } = await clicked('b', instance, 'bMember')
+        stream.listeners.get(CARD_CLICKS)!({ type: 'CALLBACK', headers: { messageId: delivery, topic: CARD_CLICKS }, data: JSON.stringify(report) })
+        expect(stream.acknowledged).toContain(delivery)
+        return vi.waitFor(() => {
+          const outcome = info.mock.calls.map(([text]) => /callback handled \((\S+) delivery=(\S+)\)/.exec(text)).find(noted => noted?.[2] === delivery)
+          expect(outcome).toBeTruthy()
+          return outcome![1]!
+        }, { timeout: 10_000, interval: 50 })
+      }
+      const nodeOf = async (id: string) => (await fx.db.query('SELECT current_node_key FROM approval_instances WHERE id = $1', [id])).rows[0].current_node_key
+      try {
+        for (const org of ['a', null] as const) {
+          const id = await make({ org })
+          expect.soft([await press(id), await nodeOf(id)], String(org)).toEqual(['wrapper_not_found', 'first'])
+          expect.soft([await compatible(() => press(id)), await nodeOf(id)], `${org}, compatibility`).toEqual(['executed', 'second'])
+        }
+        const own = await make({ org: 'b' })
+        expect([await press(own), await nodeOf(own)]).toEqual(['executed', 'second'])
+      } finally {
+        info.mockRestore()
+      }
     })
 
     it('does not decide for somebody who left the organization of the integration', async () => {

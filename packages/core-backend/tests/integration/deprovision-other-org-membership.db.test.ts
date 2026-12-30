@@ -1,7 +1,7 @@
 /**
  * Somebody leaves the directory of one organization and may still be a member of another one: what a departure run
- * ends, what a restore gives back, and what the evidence and the preview say about it. In strict mode the membership
- * elsewhere keeps the account; without it that membership counts for nothing.
+ * ends, what a restore gives back, and what the evidence and the preview say about it. The membership elsewhere keeps the
+ * account, with strict mode and without it.
  *
  * Runs in its own scratch database through the real sync, preview and restore. The directory client is replaced, so no
  * request leaves the machine.
@@ -232,16 +232,14 @@ suite('departure from one of several organizations', () => {
 
     it.each([
       'no other membership', 'an ended membership elsewhere', 'a membership in a closed organization',
-      ...(strict ? [] : ['a membership elsewhere', 'a membership in a suspended organization', 'a membership in the default organization']),
     ])('switches the account off with %s', async (what) => {
-      const left = await newOrg()
-      const other = what === 'a membership in the default organization' ? 'default' : await newOrg()
+      const [left, other] = [await newOrg(), await newOrg()]
       const userId = await newUser()
       if (what !== 'no other membership') await join(userId, other, what !== 'an ended membership elsewhere')
       const connection = await connect(left)
       const ext = await employ(connection, userId)
       await firstRun(connection)
-      for (const status of ['suspended', 'closed']) if (what.includes(status)) await setOrg(other, status)
+      if (what.includes('closed')) await setOrg(other, 'closed')
       const elsewhere = (await activeOrgs(userId)).filter((orgId) => orgId !== left)
 
       const { plan } = await evidence.previewDeprovisionForUser(userId, connection.id)
@@ -311,19 +309,18 @@ suite('departure from one of several organizations', () => {
         const ext = await employ(connection, userId)
         await firstRun(connection)
         await leave(connection, ext)
-        const kept = strict && staysElsewhere
-        expect(await accountOn(userId)).toBe(kept)
+        expect(await accountOn(userId)).toBe(staysElsewhere)
         if (how === 'rehire') await comeBack(connection, ext)
         const event = await lastEvent(userId)
         await restore(event.id, how)
         expect(await accountOn(userId)).toBe(true)
         expect(await activeOrgs(userId)).toEqual((staysElsewhere ? [left, other] : [left]).sort())
-        expect((await localAccounts(userId)).map((row) => row.org_id)).toEqual(strict && how === 'admin_force' ? [left] : [])
+        expect((await localAccounts(userId)).map((row) => row.org_id)).toEqual(how === 'admin_force' ? [left] : [])
         const resolved = await lastEvent(userId)
         const text = how === 'rehire' ? 'rehire restore after the directory source became active' : NOTE
         expect(resolved).toMatchObject({
           id: event.id, status: 'fully_resolved',
-          resolve_note: kept ? `${KEPT_NOTE}; ${text}` : text,
+          resolve_note: staysElsewhere ? `${KEPT_NOTE}; ${text}` : text,
         })
       }
     })
@@ -359,7 +356,7 @@ suite('departure from one of several organizations', () => {
 
     it.each([
       ['rehire', 'suspended'], ['rehire', 'closed'], ['admin_force', 'suspended'], ['admin_force', 'closed'],
-    ] as const)('%s in an organization that is %s', async (how, status) => {
+    ] as const)('%s gives nothing back in an organization that is %s', async (how, status) => {
       const left = await newOrg()
       const userId = await newUser()
       const connection = await connect(left)
@@ -370,13 +367,7 @@ suite('departure from one of several organizations', () => {
       const { id } = await lastEvent(userId)
       await setOrg(left, status)
       const answer = await restore(id, how).then(() => 'restored', (error: { code?: string }) => error.code)
-      if (!strict && status === 'suspended') {
-        expect([answer, await activeOrgs(userId), await localAccounts(userId)]).toEqual(['restored', [left], []])
-        return
-      }
-      // Without strict mode a closed organization refuses too: its directory is detached, and the database itself
-      // takes no membership of it back.
-      expect(answer).toBe(strict || how === 'rehire' ? 'SOURCE_INACTIVE' : '23514')
+      expect(answer).toBe('SOURCE_INACTIVE')
       expect([await accountOn(userId), await activeOrgs(userId), await localAccounts(userId)]).toEqual([false, [], []])
       expect((await lastEvent(userId)).status).toBe('applied')
     })
@@ -401,11 +392,12 @@ suite('departure from one of several organizations', () => {
 
     it.each([
       ['a manual member', 'mark_inactive'], ['in the directory', 'mark_inactive'], ['a manual member', 'disable_grant_only'],
+      ['no longer a member', 'mark_inactive'],
     ])('hands open approval seats to the manager in the organization somebody left: %s of another one, %s', async (what, policy) => {
       const [left, other] = [await newOrg(), await newOrg()]
       const [userId, managerId] = [await newUser(), await newUser()]
-      if (what === 'a manual member') {
-        await join(userId, other)
+      if (what !== 'in the directory') {
+        await join(userId, other, what === 'a manual member')
       } else {
         const there = await connect(other)
         await employ(there, userId)
@@ -418,53 +410,89 @@ suite('departure from one of several organizations', () => {
       const seats = [await seat(userId, left), await seat(userId, other), await seat(userId, null)]
       await leave(connection, ext)
       const holders = await holdersOf(seats)
+      const off = what === 'no longer a member'
       if (strict) {
-        // Only what belongs to the organization they left, whatever kept the account.
-        expect([await accountOn(userId), holders]).toEqual([true, [[managerId], [userId], [userId]]])
+        // Only what belongs to the organization they left, whether or not the account was kept.
+        expect([await accountOn(userId), holders]).toEqual([!off, [[managerId], [userId], [userId]]])
         return
       }
       // The seats follow the account: all of them when it was switched off, none when it was not.
-      const off = what === 'a manual member' && policy === 'mark_inactive'
       expect([await accountOn(userId), holders]).toEqual([!off, seats.map(() => [off ? managerId : userId])])
     })
-  })
 
-  it('without strict mode a membership given back by force ends again with the next departure, and nobody became a manual member', async () => {
-    const left = await newOrg()
-    const userId = await newUser()
-    const connection = await connect(left)
-    const ext = await employ(connection, userId)
-    await run(connection)
-    await leave(connection, ext)
-    await restore((await lastEvent(userId)).id, 'admin_force')
-    expect([await accountOn(userId), await activeOrgs(userId), await localAccounts(userId)]).toEqual([true, [left], []])
-    expect(await q(`SELECT provider FROM directory_integrations WHERE org_id = $1`, [left])).toEqual([{ provider: 'dingtalk' }])
+    it.each(['rehire', 'admin_force'] as const)('%s gives nothing back in an organization that is suspended while it waits for the person', async (how) => {
+      const left = await newOrg()
+      const [userId, colleague] = [await newUser(), await newUser()]
+      const connection = await connect(left)
+      const ext = await employ(connection, userId)
+      await run(connection)
+      // The local directory is there already: making it would hold the organization.
+      await local.createLocalAccount({ orgId: left, localUserId: colleague })
+      await leave(connection, ext)
+      if (how === 'rehire') await comeBack(connection, ext)
+      const { id } = await lastEvent(userId)
+      const holder = new Client({ connectionString: scratch.url })
+      await holder.connect()
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId])
+        const answer = restore(id, how).then(() => 'restored', (error: { code?: string }) => error.code)
+        await blocked(1)
+        await setOrg(left, 'suspended')
+        await holder.query('COMMIT')
+        expect(await answer).toBe('SOURCE_INACTIVE')
+      } finally {
+        await holder.end()
+      }
+      expect([await access(userId), await activeOrgs(userId), await localAccounts(userId)]).toEqual([ENDED, [], []])
+      expect((await lastEvent(userId)).status).toBe('applied')
+    })
 
-    await comeBack(connection, ext)
-    await leave(connection, ext)
-    expect([await accountOn(userId), await activeOrgs(userId), (await events(userId)).length]).toEqual([false, [], 2])
-  })
-
-  describe('strict mode only', () => {
-    beforeAll(() => { mode.strict = true })
-    afterAll(() => { mode.strict = false })
+    it('an organization is not suspended between the check of a restore and its end', async () => {
+      const left = await newOrg()
+      const userId = await newUser()
+      const connection = await connect(left)
+      const ext = await employ(connection, userId)
+      await run(connection)
+      // No membership to give back: then no other statement of the restore holds the organization.
+      await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+      await leave(connection, ext)
+      const { id } = await lastEvent(userId)
+      const holder = new Client({ connectionString: scratch.url })
+      await holder.connect()
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT 1 FROM user_external_auth_grants WHERE local_user_id = $1 FOR UPDATE', [userId])
+        const restored = restore(id, 'admin_force')
+        await blocked(1)
+        const suspended = setOrg(left, 'suspended')
+        await blocked(2)
+        await holder.query('COMMIT')
+        await Promise.all([restored, suspended])
+      } finally {
+        await holder.end()
+      }
+      expect([await accountOn(userId), (await lastEvent(userId)).status]).toEqual([true, 'fully_resolved'])
+    })
 
     it.each([
-      'active', 'suspended',
-    ])('leaves the account on for a member of another organization that is %s: only the membership they left ends', async (status) => {
-      const [left, other] = [await newOrg(), await newOrg()]
+      'active', 'suspended', 'the default one',
+    ])('leaves the account on for a member of another organization that is %s: only the membership they left ends', async (which) => {
+      const [left, other] = [await newOrg(), which === 'the default one' ? 'default' : await newOrg()]
       const userId = await newUser()
       await join(userId, other)
       const connection = await connect(left)
       const ext = await employ(connection, userId)
       await firstRun(connection)
       expect(await activeOrgs(userId)).toEqual([left, other].sort())
-      await setOrg(other, status)
+      if (which === 'suspended') await setOrg(other, which)
+      // The word stands in the name of a setting as well.
+      const itsName = other === 'default' ? '"default"' : other
 
       const preview = await evidence.previewDeprovisionForUser(userId, connection.id)
       expect(preview.plan).toMatchObject({ memberElsewhere: true, effects: [{ type: 'membership_changed', orgId: left }] })
       expect(preview.plan.effects).toHaveLength(1)
-      expect(JSON.stringify(preview)).not.toContain(other)
+      expect(JSON.stringify(preview)).not.toContain(itsName)
       // A departure that only waits for a decision ends nothing here, so it says nothing about where they stay.
       const setPolicy = (policy: string) =>
         q(`UPDATE directory_integrations SET default_deprovision_policy = $2 WHERE id = $1`, [connection.id, policy])
@@ -480,21 +508,7 @@ suite('departure from one of several organizations', () => {
       expect(event).toMatchObject({
         org_id: left, policy: 'mark_inactive', status: 'applied', globally_clear: false, resolve_note: KEPT_NOTE,
       })
-      expect(JSON.stringify(event)).not.toContain(other)
-    })
-
-    it.each(['mark_inactive', 'disable_grant_only'])('hands over only the seats of the organization somebody left also when no other membership is left: %s', async (policy) => {
-      const [left, former] = [await newOrg(), await newOrg()]
-      const [userId, managerId] = [await newUser(), await newUser()]
-      await join(userId, former, false)
-      const connection = await connect(left, undefined, policy)
-      const ext = await employ(connection, userId)
-      await employ(connection, managerId, true)
-      await run(connection)
-      const seats = [await seat(userId, left), await seat(userId, former), await seat(userId, null)]
-      await leave(connection, ext)
-      expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([policy !== 'mark_inactive', []])
-      expect(await holdersOf(seats)).toEqual([[managerId], [userId], [userId]])
+      expect(JSON.stringify(event)).not.toContain(itsName)
     })
 
     it('leaving the last organization takes the account, and the first event still says why it was kept then', async () => {
@@ -553,74 +567,6 @@ suite('departure from one of several organizations', () => {
       ])
     })
 
-    it.each(['the admission', 'the departure'])('an admission at home and a departure from another organization wait for each other: %s comes first', async (first) => {
-      const [left, home] = [await newOrg(), await newOrg()]
-      const userId = await newUser()
-      await join(userId, home)
-      await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
-      const connection = await connect(left)
-      const ext = await employ(connection, userId)
-      await firstRun(connection)
-      expect(await activeOrgs(userId)).toEqual([left])
-
-      const admit = () => local.createLocalAccount({ orgId: home, localUserId: userId }).then(() => 'admitted', (error: Error) => error.message)
-      const depart = () => leave(connection, ext).then(() => 'left')
-      const holder = new Client({ connectionString: scratch.url })
-      await holder.connect()
-      const answers: Array<Promise<string>> = []
-      try {
-        await holder.query('BEGIN')
-        await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId])
-        for (const step of first === 'the admission' ? [admit, depart] : [depart, admit]) {
-          answers.push(step())
-          await blocked(answers.length)
-        }
-        await holder.query('COMMIT')
-      } finally {
-        await holder.end()
-      }
-      const admittedFirst = first === 'the admission'
-      expect(await Promise.all(answers)).toEqual(admittedFirst ? ['admitted', 'left'] : ['left', 'local user is inactive'])
-      expect([await access(userId), await activeOrgs(userId)]).toEqual(admittedFirst ? [KEPT, [home]] : [ENDED, []])
-    })
-
-    it.each(['rehire', 'admin_force'] as const)('%s gives nothing back to somebody at home elsewhere by now, whatever the departure ended', async (how) => {
-      const [left, home] = [await newOrg(), await newOrg()]
-      for (const endsMembership of [true, false]) {
-        const userId = await newUser()
-        const connection = await connect(left)
-        const ext = await employ(connection, userId)
-        await run(connection)
-        if (!endsMembership) await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
-        await leave(connection, ext)
-        const event = await lastEvent(userId)
-        expect(effectsOf(event)).toEqual(['grant_changed:-', ...(endsMembership ? [`membership_changed:${left}`] : []), 'user_changed:-'])
-        await q(`UPDATE user_home_org SET org_id = $2, set_by = 'test' WHERE user_id = $1`, [userId, home])
-        if (how === 'rehire') await comeBack(connection, ext)
-        await expect(restore(event.id, how)).rejects.toMatchObject({ code: 'HOME_ORG_ELSEWHERE' })
-        expect([await access(userId), await activeOrgs(userId), (await lastEvent(userId)).status]).toEqual([ENDED, [], 'applied'])
-      }
-    })
-
-    it('after departures from two organizations only the last one is undone, and only where the person is at home', async () => {
-      const [first, last] = [await connect(await newOrg()), await connect(await newOrg())]
-      const userId = await newUser()
-      const exts: string[] = []
-      for (const connection of [first, last]) {
-        exts.push(await employ(connection, userId))
-        await firstRun(connection)
-      }
-      await leave(first, exts[0])
-      await leave(last, exts[1])
-      const [one, two] = (await events(userId)).map((event) => String(event.id))
-      const undo = (id: string) => restore(id, 'admin_force').then(() => 'restored', (error: { code?: string }) => error.code)
-      expect([await undo(one), await undo(two)]).toEqual(['EVENT_NOT_APPLIED', 'HOME_ORG_ELSEWHERE'])
-      expect([await access(userId), await activeOrgs(userId)]).toEqual([ENDED, []])
-      await q(`UPDATE user_home_org SET org_id = $2, set_by = 'test' WHERE user_id = $1`, [userId, last.orgId])
-      expect([await undo(one), await undo(two)]).toEqual(['EVENT_NOT_APPLIED', 'restored'])
-      expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([true, [last.orgId]])
-    })
-
     it('force makes nobody a manual member when the departure ended no membership', async () => {
       const left = await newOrg()
       const userId = await newUser()
@@ -662,6 +608,121 @@ suite('departure from one of several organizations', () => {
       await restore((await lastEvent(userId)).id, 'admin_force')
       expect(await localAccounts(userId)).toEqual([manual])
       expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([true, [left]])
+    })
+  })
+
+  describe('strict mode only', () => {
+    beforeAll(() => { mode.strict = true })
+    afterAll(() => { mode.strict = false })
+
+    it.each(['mark_inactive', 'disable_grant_only'])('hands over only the seats of the organization somebody left also when no other membership is left: %s', async (policy) => {
+      const [left, former] = [await newOrg(), await newOrg()]
+      const [userId, managerId] = [await newUser(), await newUser()]
+      await join(userId, former, false)
+      const connection = await connect(left, undefined, policy)
+      const ext = await employ(connection, userId)
+      await employ(connection, managerId, true)
+      await run(connection)
+      const seats = [await seat(userId, left), await seat(userId, former), await seat(userId, null)]
+      await leave(connection, ext)
+      expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([policy !== 'mark_inactive', []])
+      expect(await holdersOf(seats)).toEqual([[managerId], [userId], [userId]])
+    })
+
+    it.each(['the admission', 'the departure'])('an admission at home and a departure from another organization wait for each other: %s comes first', async (first) => {
+      const [left, home] = [await newOrg(), await newOrg()]
+      const userId = await newUser()
+      await join(userId, home)
+      await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+      const connection = await connect(left)
+      const ext = await employ(connection, userId)
+      await firstRun(connection)
+      expect(await activeOrgs(userId)).toEqual([left])
+
+      const admit = () => local.createLocalAccount({ orgId: home, localUserId: userId }).then(() => 'admitted', (error: Error) => error.message)
+      const depart = () => leave(connection, ext).then(() => 'left')
+      const holder = new Client({ connectionString: scratch.url })
+      await holder.connect()
+      const answers: Array<Promise<string>> = []
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId])
+        for (const step of first === 'the admission' ? [admit, depart] : [depart, admit]) {
+          answers.push(step())
+          await blocked(answers.length)
+        }
+        await holder.query('COMMIT')
+      } finally {
+        await holder.end()
+      }
+      const admittedFirst = first === 'the admission'
+      expect(await Promise.all(answers)).toEqual(admittedFirst ? ['admitted', 'left'] : ['left', 'local user is inactive'])
+      expect([await access(userId), await activeOrgs(userId)]).toEqual(admittedFirst ? [KEPT, [home]] : [ENDED, []])
+    })
+
+    it('rehire gives nothing back when the enterprise is taken from the organization while it waits for the person', async () => {
+      const left = await newOrg()
+      const userId = await newUser()
+      const connection = await connect(left)
+      const ext = await employ(connection, userId)
+      await run(connection)
+      await leave(connection, ext)
+      await comeBack(connection, ext)
+      const { id } = await lastEvent(userId)
+      const holder = new Client({ connectionString: scratch.url })
+      const unbinder = new Client({ connectionString: scratch.url })
+      await Promise.all([holder.connect(), unbinder.connect()])
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId])
+        const answer = restore(id, 'rehire').then(() => 'restored', (error: { code?: string }) => error.code)
+        await blocked(1)
+        // Past the rule that switches the connection off first, so that the source is all that changes.
+        await unbinder.query(`SET session_replication_role = replica`)
+        await unbinder.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1 AND provider = 'dingtalk'`, [left])
+        await holder.query('COMMIT')
+        expect(await answer).toBe('SOURCE_INACTIVE')
+      } finally {
+        await Promise.all([holder.end(), unbinder.end()])
+      }
+      expect([await access(userId), await activeOrgs(userId), (await lastEvent(userId)).status]).toEqual([ENDED, [], 'applied'])
+    })
+
+    it.each(['rehire', 'admin_force'] as const)('%s gives nothing back to somebody at home elsewhere by now, whatever the departure ended', async (how) => {
+      const [left, home] = [await newOrg(), await newOrg()]
+      for (const endsMembership of [true, false]) {
+        const userId = await newUser()
+        const connection = await connect(left)
+        const ext = await employ(connection, userId)
+        await run(connection)
+        if (!endsMembership) await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+        await leave(connection, ext)
+        const event = await lastEvent(userId)
+        expect(effectsOf(event)).toEqual(['grant_changed:-', ...(endsMembership ? [`membership_changed:${left}`] : []), 'user_changed:-'])
+        await q(`UPDATE user_home_org SET org_id = $2, set_by = 'test' WHERE user_id = $1`, [userId, home])
+        if (how === 'rehire') await comeBack(connection, ext)
+        await expect(restore(event.id, how)).rejects.toMatchObject({ code: 'HOME_ORG_ELSEWHERE' })
+        expect([await access(userId), await activeOrgs(userId), (await lastEvent(userId)).status]).toEqual([ENDED, [], 'applied'])
+      }
+    })
+
+    it('after departures from two organizations only the last one is undone, and only where the person is at home', async () => {
+      const [first, last] = [await connect(await newOrg()), await connect(await newOrg())]
+      const userId = await newUser()
+      const exts: string[] = []
+      for (const connection of [first, last]) {
+        exts.push(await employ(connection, userId))
+        await firstRun(connection)
+      }
+      await leave(first, exts[0])
+      await leave(last, exts[1])
+      const [one, two] = (await events(userId)).map((event) => String(event.id))
+      const undo = (id: string) => restore(id, 'admin_force').then(() => 'restored', (error: { code?: string }) => error.code)
+      expect([await undo(one), await undo(two)]).toEqual(['EVENT_NOT_APPLIED', 'HOME_ORG_ELSEWHERE'])
+      expect([await access(userId), await activeOrgs(userId)]).toEqual([ENDED, []])
+      await q(`UPDATE user_home_org SET org_id = $2, set_by = 'test' WHERE user_id = $1`, [userId, last.orgId])
+      expect([await undo(one), await undo(two)]).toEqual(['EVENT_NOT_APPLIED', 'restored'])
+      expect([await accountOn(userId), await activeOrgs(userId)]).toEqual([true, [last.orgId]])
     })
   })
 })

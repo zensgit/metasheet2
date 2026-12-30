@@ -295,7 +295,7 @@ const templateOfA = async ({ db, objects }: MultiOrgFixture): Promise<Template> 
  */
 function namingTemplate(
   row: string, state: StateQuery, request: (fx: MultiOrgFixture, sheet: string, template: Template) => Promise<{ path: string; body?: unknown }>,
-  sealedStatus = 403,
+  sealedStatus = 422,
 ): Crossing {
   return {
     row,
@@ -328,7 +328,7 @@ async function batchOfB(fx: MultiOrgFixture, sheet: string): Promise<{ batch: st
 /** On a sheet of one's own, a batch takes the approval template of another organization. */
 const TEMPLATE_CROSSINGS: readonly Crossing[] = [
   namingTemplate('GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId', rowsOf('meta_sheets', 'id', 'sheet'),
-    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` })),
+    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` }), 404),
   namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-result-config', rowsOf('multitable_batch_result_configs', 'sheet_id', 'sheet'),
     async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-result-config`, body: { version: 0, fields: [], workflow: { templateId } } })),
   namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-workflow-links', rowsOf('multitable_batch_workflow_links', 'sheet_id', 'sheet'),
@@ -661,7 +661,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'POST /api/admin/directory/local/accounts',
-    sealedStatus: 404,
+    sealedStatus: 422,
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'POST', '/api/admin/directory/local/accounts',
         { body: { localUserId: fx.targets.users.localAccount, name: 'taken-in-by-a' } })

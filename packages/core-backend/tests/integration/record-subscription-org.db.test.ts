@@ -11,7 +11,7 @@ import {
   notifyRecordSubscribersWithKysely,
   subscribeRecord,
 } from '../../src/multitable/record-subscription-service'
-import { batchPostPath } from '../../src/services/approval-batch-inbox'
+import { batchPostPath, notifyBatchPostInbox } from '../../src/services/approval-batch-inbox'
 import { buildApprovalRemindNotificationMessage } from '../../src/services/approval-remind-notification'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
 
@@ -136,6 +136,34 @@ describe.skipIf(!url)('record subscriptions and notifications by organization', 
     expect(await mark('mark-all-read')).toBe(visible.length - 1)
     const unread = await query('SELECT id FROM meta_record_subscription_notifications WHERE user_id = $1 AND read_at IS NULL', [userId])
     expect(unread.rows.map(row => row.id).sort()).toEqual([...hidden].sort())
+  })
+
+  it.each([1, 2])('writes the notices of a batch with %i seats in one statement, and each recipient finds theirs in the inbox', async seats => {
+    const instanceId = randomUUID()
+    const sheetId = fx.objects.a.ids.sheet!
+    const recipients = [fx.users.aMember, fx.users.aAdmin].slice(0, seats)
+    const posts = recipients.map((userId, index) => ({ nodeKey: `post-${index}`, userId, label: `Post ${index}` }))
+    await query("INSERT INTO approval_instances (id, status, org_id) VALUES ($1, 'pending', $2)", [instanceId, fx.orgs.a])
+    await query(`WITH push AS (
+      INSERT INTO multitable_batch_pushes (id, sheet_id, actor_id, selection_hash, group_field_ids)
+      VALUES (gen_random_uuid(), $1, $2, 'selection', '[]') RETURNING id
+    ) INSERT INTO multitable_batch_push_groups (id, push_id, position, group_values, records, instance_id, handler_results)
+      SELECT gen_random_uuid(), id, 0, '[]', '[{"id":"deleted"}]', $3, $4::jsonb FROM push`,
+    [sheetId, fx.users.aAdmin, instanceId, JSON.stringify({ posts })])
+    for (const post of posts) {
+      await query(`INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, node_key, entry_epoch)
+        VALUES ($1, 'user', $2, $3, 1)`, [instanceId, post.userId, post.nodeKey])
+    }
+    const run = vi.fn(query)
+    await notifyBatchPostInbox(run, instanceId, 'pending')
+    // The seats, the organization of the sheet, the notices.
+    expect.soft(run).toHaveBeenCalledTimes(3)
+    await notifyBatchPostInbox(query, instanceId, 'pending')
+    const written = await query('SELECT user_id, message FROM meta_record_subscription_notifications WHERE message LIKE $1 ORDER BY message',
+      ['%' + batchPostPath(sheetId, instanceId)])
+    expect(written.rows).toEqual(posts.map(post => ({ user_id: post.userId, message: expect.stringContaining(`【${post.label}待填写】`) })))
+    const items = (await fx.call('aMember', 'GET', inbox)).data.data.items as Array<{ message: string | null }>
+    expect(items.filter(item => item.message?.endsWith(batchPostPath(sheetId, instanceId)))).toHaveLength(1)
   })
 
   it('sends a button notice to the recipients who belong to the organization', async () => {

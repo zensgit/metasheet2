@@ -294,10 +294,10 @@ export async function resolveSheetCapabilitiesForUser(
   // (index.ts / routes/api-tokens.ts), NOT just REST. An approval projection base is admin-only, so a
   // non-admin with global multitable:read must be denied here too (same guard + query shape as the REST chokes).
   if (!isAdminRole) {
-    const inProjectionBase = approvalProjectionBaseCondition('base_id', '$2')
+    const params: unknown[] = [[sheetId]]
     const proj = await query(
-      `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${inProjectionBase.sql}`,
-      [[sheetId], inProjectionBase.value],
+      `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${approvalProjectionBaseCondition('base_id', params)}`,
+      params,
     )
     if ((proj.rows as Array<{ id: string }>).length > 0) {
       // T36-1 (Plan A): participants keep the read plane here too (this choke serves the Yjs

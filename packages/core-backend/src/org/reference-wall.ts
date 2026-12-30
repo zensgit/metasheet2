@@ -10,7 +10,7 @@
  * In compatibility mode nothing here issues a statement and nothing is refused.
  */
 import { isMultiOrgStrict } from './multi-org-mode'
-import type { ObjectOrgQuery } from './object-org'
+import { approvalInstancesInsideFence, type ObjectOrgQuery, type OrgBoundAccess } from './object-org'
 
 export const CROSS_ORG_REFERENCE = 'CROSS_ORG_REFERENCE'
 
@@ -34,40 +34,57 @@ const GROUP_DESTINATIONS_BESIDE = 'SELECT d.id FROM dingtalk_group_destinations 
 /** The object that carries the references: a sheet, or the base of a sheet that is not stored yet. */
 export type ReferenceOwner = { readonly sheetId: string } | { readonly baseId: string }
 
-async function assertBeside(
+/** Those not beside the owner, but for ids that are gone and were in `stored`. */
+async function notBeside(
   query: ObjectOrgQuery, statement: string, table: string, owner: ReferenceOwner | { readonly orgId: string },
   ids: readonly string[], stored: readonly string[],
-): Promise<void> {
+): Promise<string[]> {
   const wanted = [...new Set(ids)]
-  if (!isMultiOrgStrict() || wanted.length === 0) return
+  if (!isMultiOrgStrict() || wanted.length === 0) return []
   const [org, id] = 'orgId' in owner ? ['$2::text', owner.orgId]
     : 'sheetId' in owner ? [ORG_OF_SHEET, owner.sheetId] : [ORG_OF_BASE, owner.baseId]
   const { rows } = await query(statement + org, [wanted, id])
-  if (rows.length === wanted.length) return
+  if (rows.length === wanted.length) return []
   const beside = new Set((rows as Array<{ id: string }>).map(row => row.id))
   const rest = wanted.filter(wantedId => !beside.has(wantedId))
-  if (rest.some(restId => !stored.includes(restId))) throw new CrossOrgReferenceError()
-  const existing = await query(`SELECT 1 FROM ${table} WHERE id = ANY($1::text[]) LIMIT 1`, [rest])
-  if (existing.rows.length) throw new CrossOrgReferenceError()
+  const kept = rest.filter(restId => stored.includes(restId))
+  if (kept.length === 0) return rest
+  const existing = new Set(((await query(`SELECT id FROM ${table} WHERE id = ANY($1::text[])`, [kept])).rows as Array<{ id: string }>).map(row => row.id))
+  return rest.filter(restId => existing.has(restId) || !stored.includes(restId))
+}
+
+/** The sheets {@link assertSheetReferences} refuses. */
+export function refusedSheets(
+  query: ObjectOrgQuery, owner: ReferenceOwner | { readonly orgId: string }, sheetIds: readonly string[], stored: readonly string[] = [],
+): Promise<string[]> {
+  return notBeside(query, SHEETS_BESIDE, 'meta_sheets', owner, sheetIds, stored)
 }
 
 /** Refuses unless every sheet (deleted ones included) belongs to the organization of the owner, or is gone and was in `stored`. */
-export function assertSheetReferences(
+export async function assertSheetReferences(
   query: ObjectOrgQuery, owner: ReferenceOwner | { readonly orgId: string }, sheetIds: readonly string[], stored: readonly string[] = [],
 ): Promise<void> {
-  return assertBeside(query, SHEETS_BESIDE, 'meta_sheets', owner, sheetIds, stored)
+  if ((await refusedSheets(query, owner, sheetIds, stored)).length > 0) throw new CrossOrgReferenceError()
 }
 
 /** Refuses unless every base (deleted ones included) belongs to the organization of the owner, or is gone and was in `stored`. */
-export function assertBaseReferences(
+export async function assertBaseReferences(
   query: ObjectOrgQuery, owner: ReferenceOwner, baseIds: readonly string[], stored: readonly string[] = [],
 ): Promise<void> {
-  return assertBeside(query, BASES_BESIDE, 'meta_bases', owner, baseIds, stored)
+  if ((await notBeside(query, BASES_BESIDE, 'meta_bases', owner, baseIds, stored)).length > 0) throw new CrossOrgReferenceError()
+}
+
+/** Refuses unless every approval instance a request names belongs to the organization of the access. */
+export async function assertApprovalInstanceReferences(
+  query: ObjectOrgQuery, access: OrgBoundAccess, instanceIds: readonly string[],
+): Promise<void> {
+  const inside = await approvalInstancesInsideFence(query, instanceIds, access)
+  if (instanceIds.some(id => !inside.has(id))) throw new CrossOrgReferenceError()
 }
 
 /** Refuses unless every DingTalk group destination belongs to the organization of the owner, or is gone and was in `stored`. */
-export function assertGroupDestinationReferences(
+export async function assertGroupDestinationReferences(
   query: ObjectOrgQuery, owner: ReferenceOwner, destinationIds: readonly string[], stored: readonly string[] = [],
 ): Promise<void> {
-  return assertBeside(query, GROUP_DESTINATIONS_BESIDE, 'dingtalk_group_destinations', owner, destinationIds, stored)
+  if ((await notBeside(query, GROUP_DESTINATIONS_BESIDE, 'dingtalk_group_destinations', owner, destinationIds, stored)).length > 0) throw new CrossOrgReferenceError()
 }

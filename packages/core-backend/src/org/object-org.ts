@@ -30,6 +30,7 @@ export function fenceOrgOf(access: OrgBoundAccess): string | null | undefined {
 export const SHEETS_OF_ORG_SQL =
   'SELECT s.id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE s.id = ANY($1::text[]) AND b.org_id = $2'
 export const BASES_OF_ORG_SQL = 'SELECT id FROM meta_bases WHERE id = ANY($1::text[]) AND org_id = $2'
+const APPROVALS_OF_ORG_SQL = 'SELECT id FROM approval_instances WHERE id = ANY($1::text[]) AND org_id = $2'
 
 async function insideFence(
   query: ObjectOrgQuery, statement: string, ids: readonly string[], access: OrgBoundAccess,
@@ -57,6 +58,13 @@ export function basesInsideFence(query: ObjectOrgQuery, baseIds: readonly string
 
 export async function isBaseInsideFence(query: ObjectOrgQuery, baseId: string, access: OrgBoundAccess): Promise<boolean> {
   return (await basesInsideFence(query, [baseId], access)).has(baseId)
+}
+
+/** Of the given approval instances, those inside the fence of the access. One without an organization is in none. */
+export function approvalInstancesInsideFence(
+  query: ObjectOrgQuery, instanceIds: readonly string[], access: OrgBoundAccess,
+): Promise<ReadonlySet<string>> {
+  return insideFence(query, APPROVALS_OF_ORG_SQL, instanceIds, access)
 }
 
 /**

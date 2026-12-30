@@ -685,7 +685,7 @@ suite('People and member groups offered to the session organization', () => {
             return reply.data.route[0].assignees[0].name
           }
           const [refused, unknown] = [await preview(foreign), await preview(randomUUID())]
-          expect([refused.status, refused.code]).toEqual([422, 'APPROVAL_REQUESTER_CHOICE_OUT_OF_SCOPE'])
+          expect([refused.status, refused.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
           expect(refused.text).toBe(unknown.text)
           expect(await shown(local)).toBe(`Label ${local}`)
           await compatibility(async () => {

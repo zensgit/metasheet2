@@ -693,7 +693,9 @@ class Builder {
         if (!table) throw new Error(`hard-rule scan: ${check.id}: unknown kind ${kind}`)
         try {
           const lookup = this.lookup([{ table }], 'x.v', 'text', true)
-          parts.push(this.countObjects(values, rowOrg, only, lookup, null, table))
+          const objects = this.countObjects(values, rowOrg, only, lookup, null, table)
+          // A role without an organization is the deployment's, or a made one that `v:V-36` counts.
+          parts.push(kind === 'role' ? `SELECT violations, 0 AS dangling, unresolved, listed FROM (${objects}) c` : objects)
         } catch (error) {
           if (!(error instanceof Pending)) throw error
           this.partial = true
@@ -757,13 +759,13 @@ class Builder {
 }
 
 /** The notifications of an approval, which live in the sheets' notification table with no sheet and no record. */
-function isApprovalNotice(alias: string): string {
+export function isApprovalNotice(alias: string): string {
   return `${alias}.sheet_id = '' AND ${alias}.record_id = '' AND ${alias}.event_type = 'notification.sent'`
 }
 
 /** The approval a notice is about, from the internal route on its last line: the detail page, or the batch filling
  *  page of a pending task (the two forms of tests/org-isolation/ownership.ts). */
-function noticeInstance(alias: string): string {
+export function noticeInstance(alias: string): string {
   const path = `split_part(${alias}.message, E'\\n', -1)`
   const detail = literal('^/approvals/([^/[:space:]]+)$')
   const batch = literal("^/multitable/[A-Za-z0-9%._~!*'()-]+/batch\\?batchInstance=([A-Za-z0-9_-]{1,128})$")

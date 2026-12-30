@@ -491,6 +491,7 @@ export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
   ...ruleWrites('/api/univer-meta/sheets'),
   'POST /api/multitable/webhooks': {
     owner: 'aMember', body: webhookBody,
+    refusedAs: reply => reply.status === 422 && reply.code === 'CROSS_ORG_REFERENCE',
     state: rowsOf('multitable_webhooks', 'sheet_id', 'sheet'),
     shows: (rows, sent, fx) => rows.some(row => row.org_id === fx.orgs.a && row.name === sent.name),
   },

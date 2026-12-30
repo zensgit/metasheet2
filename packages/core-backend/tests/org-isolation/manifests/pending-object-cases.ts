@@ -294,8 +294,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer plugins/plugin-elearning/lib/jobs.cjs startJobsWorker setInterval((function))',
   'timer plugins/plugin-elearning/lib/notification-runtime.cjs startNotificationRuntime setInterval((function))',
   'timer plugins/plugin-elearning/lib/stats-daily-producer-runtime.cjs startStatsDailyProducerRuntime setInterval((function))',
-  // MX-37
-  'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
   // MX-38
   'FORM GET /api/multitable/form-context',
   'FORM POST /api/multitable/views/:viewId/submit',
@@ -611,7 +609,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   // MX-62
   // MX-65
   'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
-  'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
   // MX-66
   'start src/index.ts MetaSheetServer.startOnce startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies())',
   'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',
