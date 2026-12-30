@@ -50,6 +50,7 @@ import { isElearningProjectionBaseIdCandidate } from './elearning-projection-con
 import { normalizeJson, normalizeJsonArray } from './field-codecs'
 import { extractFormulaRefs, insertResolvedFormulaDependencies } from './formula-references'
 import { assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
+import { assertPermissionSubjects } from './permission-principals'
 import { parseConditionalRules, type ConditionalRule } from './permission-rule-evaluator'
 import {
   canReadWithSheetGrant,
@@ -959,6 +960,16 @@ async function copyInsideTransaction(
   }
 
   // ⑧ 授权行逐行复制（主体照抄、id remap），逐条 permission create 修订共用 batchId。
+  const viewIdMap = new Map(plan.viewPlans.map((v) => [v.sourceViewId, v.newViewId]))
+  const inherited = [
+    ...plan.permissions.sheet,
+    ...plan.permissions.field.filter(row => !plan.ctx.unbuiltFieldIds.has(row.field_id) && plan.ctx.fieldIdMap.has(row.field_id)),
+    ...plan.permissions.view.filter(row => viewIdMap.has(row.view_id)),
+    ...plan.permissions.record.filter(row => recordIdMap.has(row.record_id)),
+  ]
+  await assertPermissionSubjects(query, { sheetId: plan.newSheetId }, inherited.map(row => ({
+    subjectType: row.subject_type, subjectId: row.subject_id,
+  })))
   let permissionRowCount = 0
   const bySubject = new Map<string, string[]>()
   for (const row of plan.permissions.sheet) {
@@ -1008,7 +1019,6 @@ async function copyInsideTransaction(
       actorId: actor.actorId,
     })
   }
-  const viewIdMap = new Map(plan.viewPlans.map((v) => [v.sourceViewId, v.newViewId]))
   for (const row of plan.permissions.view) {
     const newViewId = viewIdMap.get(row.view_id)
     if (!newViewId) continue

@@ -11,6 +11,7 @@ import {
   type EnsureFieldsOverwriteMode,
 } from './ensureFieldsOverwriteMode'
 import { assertRichLongTextToggleAllowed, mapFieldType, sanitizeFieldProperty } from './field-codecs'
+import { assertFormSharePrincipals } from './form-share-principals'
 import { assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
 import { fenceWriterEntry } from './canonical-sheet-fence'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions } from './authz-version-protocol'
@@ -894,7 +895,12 @@ export async function ensureView(
     throw new Error(`Failed to ensure view: ${descriptor.id}`)
   }
   await fenceWriterEntry(input.query, input.sheetId)
-  await input.query(
+  const config = JSON.stringify(normalizeJson(descriptor.config))
+  const strict = isMultiOrgStrict()
+  if (strict) await assertFormSharePrincipals(input.query, input.sheetId, JSON.parse(config), { viewId })
+  // The conflict target must still belong to the sheet whose sharing list was checked.
+  const guard = strict ? ' WHERE meta_views.sheet_id = EXCLUDED.sheet_id RETURNING id' : ''
+  const written = await input.query(
     `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
      ON CONFLICT (id) DO UPDATE SET
@@ -904,7 +910,7 @@ export async function ensureView(
        sort_info = EXCLUDED.sort_info,
        group_info = EXCLUDED.group_info,
        hidden_field_ids = EXCLUDED.hidden_field_ids,
-       config = EXCLUDED.config${isMultiOrgStrict() ? ' WHERE meta_views.sheet_id = EXCLUDED.sheet_id' : ''}`,
+       config = EXCLUDED.config${guard}`,
     [
       viewId,
       input.sheetId,
@@ -914,9 +920,10 @@ export async function ensureView(
       JSON.stringify(normalizeJson(descriptor.sortInfo)),
       JSON.stringify(normalizeJson(descriptor.groupInfo)),
       JSON.stringify(Array.isArray(descriptor.hiddenFieldIds) ? descriptor.hiddenFieldIds : []),
-      JSON.stringify(normalizeJson(descriptor.config)),
+      config,
     ],
   )
+  if (strict && written.rows.length === 0) throw new CrossOrgReferenceError()
 
   const view = await loadActiveView(input.query, viewId)
   if (!view || (isMultiOrgStrict() && view.sheetId !== input.sheetId)) {
@@ -929,6 +936,8 @@ export async function createView(
   input: CreateViewInput,
 ): Promise<CreateViewResult> {
   await fenceWriterEntry(input.query, input.sheetId)
+  const config = JSON.stringify(normalizeJson(input.config))
+  if (isMultiOrgStrict()) await assertFormSharePrincipals(input.query, input.sheetId, JSON.parse(config))
   const insert = await input.query(
     `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, now() + (COALESCE($10::int, 0) * interval '1 microsecond'))
@@ -942,7 +951,7 @@ export async function createView(
       JSON.stringify(normalizeJson(input.sortInfo)),
       JSON.stringify(normalizeJson(input.groupInfo)),
       JSON.stringify(Array.isArray(input.hiddenFieldIds) ? input.hiddenFieldIds : []),
-      JSON.stringify(normalizeJson(input.config)),
+      config,
       input.createdAtOffsetMicros ?? null,
     ],
   )

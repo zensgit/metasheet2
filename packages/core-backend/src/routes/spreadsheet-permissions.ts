@@ -60,6 +60,7 @@ import { rbacGuard } from '../rbac/rbac'
 import { auditLog } from '../audit/audit'
 import { pool, query as dbQuery, transaction } from '../db/pg'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
+import { assertPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
 import { resolveSheetCapabilities } from '../multitable/permission-service'
 import { SheetNotLiveError, assertSheetLiveForUpdate } from '../multitable/sheet-liveness'
 import { bumpSheetPermissionVersions } from '../multitable/authz-version-protocol'
@@ -189,6 +190,7 @@ export function spreadsheetPermissionsRouter(): Router {
       try {
         await transaction(async ({ query }) => {
           await assertSheetLiveForUpdate(query, req.params.id)
+          await assertPrincipals(query, { sheetId: req.params.id }, { userIds: [userId] })
           // D21 (Y5a): sheet permission version row before the grant row.
           await bumpSheetPermissionVersions(query, [req.params.id])
           await query(
@@ -199,6 +201,9 @@ export function spreadsheetPermissionsRouter(): Router {
           )
         })
       } catch (error) {
+        if (error instanceof PrincipalNotInOrgError) {
+          return res.status(error.statusCode).json({ ok: false, error: { code: error.code, message: error.message } })
+        }
         // O2-S2: spreadsheet_permissions is a recovery-authority table — a marker 40001
         // under a held recovery lease is a retryable 409. Every other error rethrows
         // unchanged (the handler had no catch before, so that path is byte-identical).

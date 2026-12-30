@@ -12,6 +12,8 @@
 import { createHash } from 'node:crypto'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { CrossOrgReferenceError } from '../org/reference-wall'
+import { assertFormSharePrincipals } from './form-share-principals'
+import { lockViewOnSheet } from './permission-principals'
 import { assertFieldReferences } from './field-reference-wall'
 
 import { carryHumanWriteLock, humanWriteLockKindOfProperty } from './human-write-lock'
@@ -432,6 +434,10 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   if (field) {
     const type = rev.changed_keys.includes('type') ? String(before.type) : field.type
     await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, revertsFieldProperty ? targetProperty : field.property)
+  }
+  if (isMultiOrgStrict() && rev.entity_type === 'view' && rev.changed_keys.includes('config')) {
+    await lockViewOnSheet((sql, args = []) => query(sql, args), rev.sheet_id, rev.entity_id)
+    await assertFormSharePrincipals((sql, args = []) => query(sql, args), rev.sheet_id, before.config)
   }
   params.push(rev.entity_id)
   const update = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`

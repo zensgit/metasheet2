@@ -17,6 +17,9 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
 import { CrossOrgReferenceError, assertSheetReferences } from '../org/reference-wall'
+import { PrincipalNotInOrgError } from '../org/principal-wall'
+import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
+import { assertFormSharePrincipals } from '../multitable/form-share-principals'
 import { assertLinkValueReferences, preflightPartialLinkWrites } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
@@ -8652,7 +8655,7 @@ function serializeWriterFenceConflict(err: unknown): WriterFenceConflictPayload 
 }
 
 function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
-  if (err instanceof CrossOrgReferenceError) {
+  if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) {
     return res.status(err.statusCode).json({ ok: false, error: { code: err.code, message: err.message } })
   }
   if ((err as { code?: string } | null)?.code === 'SPH01') {
@@ -9784,6 +9787,7 @@ async function recreateViewFromConfig(query: TxnQuery, opts: {
   sheetId: string; viewId: string; before: Record<string, unknown>; actorId: string | null; source?: 'mutation' | 'restore'; restoredFromId?: string | null
 }): Promise<void> {
   const { sheetId, viewId, before, actorId } = opts
+  await assertFormSharePrincipals((sql, params = []) => query(sql, params), sheetId, before.config)
   try {
     await query(
       'INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)',
@@ -9833,17 +9837,29 @@ async function applyPermissionDeEscalation(query: TxnQuery, opts: { scope: Permi
     if (!target) await query('DELETE FROM field_permissions WHERE sheet_id = $1 AND field_id = $2 AND subject_type = $3 AND subject_id = $4', [sheetId, fieldId, subjectType, subjectId])
     // Stamped for the same reason as the forward authoring write above: a restored grant is an
     // operator decision too, and leaving it unattributed would make it retirable by a pack reconcile.
-    else await query('INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sheet_id, field_id, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, read_only = EXCLUDED.read_only, created_by = EXCLUDED.created_by', [sheetId, fieldId, subjectType, subjectId, target.visible !== false, target.readOnly === true, operatorFieldPermissionCreatedBy(actorId)])
+    else {
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+      await query('INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sheet_id, field_id, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, read_only = EXCLUDED.read_only, created_by = EXCLUDED.created_by', [sheetId, fieldId, subjectType, subjectId, target.visible !== false, target.readOnly === true, operatorFieldPermissionCreatedBy(actorId)])
+    }
   } else if (scope === 'view') {
     const [viewId, subjectType, subjectId] = parts
+    const permission = target?.permission
+    const granting = typeof permission === 'string' && permission !== 'none'
+    if (granting && subjectType !== 'role') await lockViewOnSheet(query, sheetId, viewId)
     await query('DELETE FROM meta_view_permissions WHERE view_id = $1 AND subject_type = $2 AND subject_id = $3', [viewId, subjectType, subjectId])
-    if (target && typeof target.permission === 'string' && target.permission !== 'none') await query('INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission) VALUES ($1,$2,$3,$4)', [viewId, subjectType, subjectId, target.permission])
+    if (granting) {
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+      await query('INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission) VALUES ($1,$2,$3,$4)', [viewId, subjectType, subjectId, permission])
+    }
   } else {
     const [subjectType, subjectId] = parts
     await query('DELETE FROM spreadsheet_permissions WHERE sheet_id = $1 AND subject_type = $2 AND subject_id = $3 AND perm_code = ANY($4::text[])', [sheetId, subjectType, subjectId, MANAGED_SHEET_PERMISSION_CODES])
     const al = target && typeof target.accessLevel === 'string' ? target.accessLevel : null
     const code = al && al !== 'none' ? (CANONICAL_SHEET_PERMISSION_CODE_BY_ACCESS_LEVEL as Record<string, string>)[al] : undefined
-    if (code) await query('INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1,$2,$3,$4,$5)', [sheetId, subjectType === 'user' ? subjectId : null, subjectType, subjectId, code])
+    if (code) {
+      await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
+      await query('INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1,$2,$3,$4,$5)', [sheetId, subjectType === 'user' ? subjectId : null, subjectType, subjectId, code])
+    }
   }
   const keys = (scope === 'field' ? FIELD_PERMISSION_HISTORY_KEYS : scope === 'view' ? VIEW_PERMISSION_HISTORY_KEYS : SHEET_PERMISSION_HISTORY_KEYS) as unknown as ReadonlyArray<string>
   const diff = live && target ? configUpdateDiff(live, target, keys) : live ? configDeleteDiff(live, keys) : target ? configCreateDiff(target, keys) : null
@@ -11127,7 +11143,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let statusCode: number
       let errorCode: string
       let message: string
-      if (err instanceof CrossOrgReferenceError) {
+      if (err instanceof CrossOrgReferenceError || err instanceof PrincipalNotInOrgError) {
         statusCode = err.statusCode
         errorCode = err.code
         message = err.message
@@ -12189,31 +12205,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'write-own is only supported for direct user grants' } })
       }
 
-      if (subjectType === 'user') {
-        const userResult = await pool.query(
-          'SELECT id FROM users WHERE id = $1',
-          [subjectId],
-        )
-        if (userResult.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-        }
-      } else if (subjectType === 'role') {
-        const roleResult = await pool.query(
-          'SELECT id FROM roles WHERE id = $1',
-          [subjectId],
-        )
-        if (roleResult.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-        }
-      } else {
-        const groupResult = await pool.query(
-          'SELECT id FROM platform_member_groups WHERE id::text = $1',
-          [subjectId],
-        )
-        if (groupResult.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-        }
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
 
       await pool.transaction(async ({ query }) => {
         // Never-escalate-under-concurrency (#3389 follow-up): take the SAME meta_sheets row lock the
@@ -12250,6 +12243,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           [sheetId, subjectType, subjectId, MANAGED_SHEET_PERMISSION_CODES],
         )
         if (parsed.data.accessLevel !== 'none') {
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
           await query(
             `INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code)
              VALUES ($1, $2, $3, $4, $5)`,
@@ -12302,6 +12296,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: the in-transaction liveness re-check (under the row lock) found the sheet gone. Same
       // values-free body the pre-transaction gate answers, so the window is not an existence oracle.
@@ -12643,22 +12638,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res, { sheetLiveness })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
-      if (subjectType === 'user') {
-        const userCheck = await pool.query('SELECT id FROM users WHERE id = $1', [subjectId])
-        if (userCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-        }
-      } else if (subjectType === 'role') {
-        const roleCheck = await pool.query('SELECT id FROM roles WHERE id = $1', [subjectId])
-        if (roleCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-        }
-      } else {
-        const groupCheck = await pool.query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-        if (groupCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-        }
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
 
       await pool.transaction(async ({ query }) => {
         // Never-escalate-under-concurrency (#3389 follow-up): lock the owning sheet row (the SAME lock the
@@ -12670,6 +12651,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // once it is HELD, so the verdict has to be re-taken here. `meta_view_permissions` rows outlive a
         // soft-deleted sheet exactly as `spreadsheet_permissions` rows do.
         await assertSheetLiveForUpdate(query, sheetId)
+        if (parsed.data.permission !== 'none' && subjectType !== 'role') await lockViewOnSheet(query, sheetId, viewId)
         const configBatchId = randomUUID()
         const beforeResult = await query(
           'SELECT permission FROM meta_view_permissions WHERE view_id = $1 AND subject_type = $2 AND subject_id = $3',
@@ -12681,6 +12663,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           [viewId, subjectType, subjectId],
         )
         if (parsed.data.permission !== 'none') {
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
           await query(
             `INSERT INTO meta_view_permissions(view_id, subject_type, subject_id, permission)
              VALUES ($1, $2, $3, $4)`,
@@ -12717,6 +12700,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { viewId, subjectType, subjectId, permission: parsed.data.permission } })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       // #5938: in-transaction liveness re-check (under the owning sheet's row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       const hint = getDbNotReadyMessage(err)
@@ -12872,22 +12856,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Field ${fieldId} not found in sheet ${sheetId}` } })
       }
 
-      if (subjectType === 'user') {
-        const userCheck = await pool.query('SELECT id FROM users WHERE id = $1', [subjectId])
-        if (userCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-        }
-      } else if (subjectType === 'role') {
-        const roleCheck = await pool.query('SELECT id FROM roles WHERE id = $1', [subjectId])
-        if (roleCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-        }
-      } else {
-        const groupCheck = await pool.query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-        if (groupCheck.rows.length === 0) {
-          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-        }
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
 
       await pool.transaction(async ({ query }) => {
         // Never-escalate-under-concurrency (#3389 follow-up): take the SAME meta_sheets row lock the
@@ -12934,6 +12904,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           // stock-preparation-field-permissions.ts's `operator` classification a property of the
           // data. Rows written before this shipped stay NULL, which that classifier also treats as
           // an operator row — that is the fallback, not the design.
+          await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
           await query(
             `INSERT INTO field_permissions(sheet_id, field_id, subject_type, subject_id, visible, read_only, created_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -12991,6 +12962,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         data: { sheetId, fieldId, subjectType, subjectId, visible: parsed.data.visible ?? true, readOnly: parsed.data.readOnly ?? false },
       })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: in-transaction liveness re-check (under the sheet row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
@@ -13447,19 +13419,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         orgId === undefined ? [baseId] : [baseId, orgId],
       )
       if (baseCheck.rows.length === 0) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
-      // Subject must exist — mirror the field_permissions route's subject validation.
-      if (subjectType === 'user') {
-        const found = orgId === undefined
-          ? (await pool.query('SELECT id FROM users WHERE id = $1', [subjectId])).rows.length > 0
-          : orgId && await isActiveMember(pool.query.bind(pool), subjectId, orgId)
-        if (!found) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `User not found: ${subjectId}` } })
-      } else if (subjectType === 'role') {
-        const r = await pool.query('SELECT id FROM roles WHERE id = $1', [subjectId])
-        if (r.rows.length === 0) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Role not found: ${subjectId}` } })
-      } else {
-        const g = await pool.query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-        if (g.rows.length === 0) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` } })
-      }
+      const missing = await missingPermissionSubject(pool.query.bind(pool), subjectType, subjectId)
+      if (missing) return res.status(404).json({ ok: false, error: missing })
+
       // LOCK-2c atomicity: the grant INSERT and its audit row commit together or not at all — a failed audit
       // write rolls back the grant, so there is never a grant without its audit record.
       const grant = await pool.transaction(({ query }) =>
@@ -13472,6 +13434,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       )
       return res.status(201).json({ ok: true, data: grant })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (err instanceof HistoryAuditGrantError) {
         return res.status(err.code === 'SELF_GRANT' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
@@ -16282,22 +16245,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         const { subjectType, subjectId, accessLevel } = parsed.data
-        if (subjectType === 'user') {
-          const userCheck = await query('SELECT id FROM users WHERE id = $1', [subjectId])
-          if (userCheck.rows.length === 0) {
-            return { kind: 'error', status: 404, code: 'NOT_FOUND', message: `User not found: ${subjectId}` }
-          }
-        } else if (subjectType === 'role') {
-          const roleCheck = await query('SELECT id FROM roles WHERE id = $1', [subjectId])
-          if (roleCheck.rows.length === 0) {
-            return { kind: 'error', status: 404, code: 'NOT_FOUND', message: `Role not found: ${subjectId}` }
-          }
-        } else {
-          const groupCheck = await query('SELECT id FROM platform_member_groups WHERE id::text = $1', [subjectId])
-          if (groupCheck.rows.length === 0) {
-            return { kind: 'error', status: 404, code: 'NOT_FOUND', message: `Member group not found: ${subjectId}` }
-          }
-        }
+        const missing = await missingPermissionSubject(query, subjectType, subjectId)
+        if (missing) return { kind: 'error', status: 404, ...missing }
+        await assertPermissionSubjects(query, { sheetId }, [{ subjectType, subjectId }])
 
         await query(
           `INSERT INTO record_permissions(sheet_id, record_id, subject_type, subject_id, access_level, created_by)
@@ -16321,6 +16271,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       return res.json({ ok: true, data: outcome.data })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
@@ -18002,6 +17953,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // D-H1: view create is a config/view source writer. Fence-before-check, then INSERT.
         // Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
+        await assertFormSharePrincipals(query, sheetId, incomingConfig)
         await query(
           `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
            VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)`,
@@ -18032,6 +17984,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, (await resolveRequestAccess(req)).userId, capabilities)
       return res.status(201).json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -18151,6 +18104,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           hiddenFieldIds: nextHiddenFieldIds ?? [],
           config: nextConfig ?? {},
         }
+        await assertFormSharePrincipals(query, sheetId, nextConfig, { config: beforeView.config })
         await query(
           `UPDATE meta_views
            SET name = $2, type = $3, filter_info = $4::jsonb, sort_info = $5::jsonb, group_info = $6::jsonb, hidden_field_ids = $7::jsonb, config = $8::jsonb
@@ -18187,6 +18141,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       invalidateViewConfigCache(viewId)
       return res.json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
@@ -18346,7 +18301,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           },
         })
       }
-      if (allowedUserIds.length > 0) {
+      if (!isMultiOrgStrict() && allowedUserIds.length > 0) {
         const userCheck = await pool.query(
           'SELECT id, is_active FROM users WHERE id = ANY($1::text[])',
           [allowedUserIds],
@@ -18378,7 +18333,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           })
         }
       }
-      if (allowedMemberGroupIds.length > 0) {
+      if (!isMultiOrgStrict() && allowedMemberGroupIds.length > 0) {
         const groupCheck = await pool.query(
           'SELECT id::text AS id FROM platform_member_groups WHERE id::text = ANY($1::text[])',
           [allowedMemberGroupIds],
@@ -18446,6 +18401,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       await pool.transaction(async ({ query }) => {
         // D-H1: form-share writes view.config. Fence-before-check, then UPDATE. Flag-off ⇒ no-op.
         await fenceWriterEntry(query, sheetId)
+        await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18470,6 +18426,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       metaViewConfigCache.set(viewId, view)
       return res.json({ ok: true, data: await serializePublicFormShareConfig(pool.query.bind(pool), view) })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -18545,6 +18502,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // D-H1: form-share token regenerate writes view.config. Fence-before-check, then UPDATE.
         // Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
+        await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18574,6 +18532,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }

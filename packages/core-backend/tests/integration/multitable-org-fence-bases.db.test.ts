@@ -560,7 +560,7 @@ suite('Multitable bases in strict mode', () => {
     }
     const owner = await requestAs('aMember')
     const wrongSubject = await owner('POST', grants, { subjectType: 'user', subjectId: fx.users.bMember })
-    expect.soft(wrongSubject.status).toBe(404)
+    expect.soft(wrongSubject).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
     const issued = await owner('POST', grants, { subjectType: 'user', subjectId: fx.users.aAdmin, reason: 'test grant' })
     expect(issued.status, issued.text).toBe(201)
     const id = issued.data.data.id

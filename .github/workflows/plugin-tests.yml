@@ -3001,6 +3001,7 @@ jobs:
             tests/integration/strict-mode-closed-surfaces.db.test.ts \
             tests/integration/multitable-cross-org-reference-wall.db.test.ts \
             tests/integration/multitable-cross-org-values-wall.db.test.ts \
+            tests/integration/org-people-grants.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \
