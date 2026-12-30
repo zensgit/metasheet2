@@ -192,7 +192,7 @@ onBeforeUnmount(() => lifetime.abort())
 const autosave = useYidaTargetEditDraft({
   client: props.client, sheetId: props.sheetId, registrationId: props.registrationId,
   targetRef: props.existing?.targetRef ?? '', restored: props.restored,
-  enabled: props.state.setupDraftsEnabled && !versionChanged, signal: lifetime.signal,
+  enabled: props.state.setupDraftsEnabled, versionChanged, signal: lifetime.signal,
   update: (key, item) => emit('draft-change', key, item),
   refresh: reason => emit('refresh-required', reason),
   snapshot() {
@@ -223,11 +223,11 @@ watch(rows, (value, old) => { if (value === old) autosave.changed() }, { deep: t
 async function close() {
   if (autosave.syncing()) {
     saving.value = true; emit('busy', true)
-    const synced = await autosave.flush()
+    await autosave.flush()
     if (lifetime.signal.aborted) return
     saving.value = false; emit('busy', false)
-    if (!synced) return
   }
+  if (autosave.unsynced.value && !window.confirm('还有修改未同步，返回列表可能会丢失。确定返回吗？')) return
   emit('close')
 }
 let registrationUncertain = false

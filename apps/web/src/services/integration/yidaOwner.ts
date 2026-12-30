@@ -235,11 +235,13 @@ function integer(value: unknown, min: number, max: number): number {
 function boolean(value: unknown): boolean { if (typeof value !== 'boolean') invalid(); return value }
 function optionalId(value: unknown) { return value === '' ? '' : uuid(value) }
 // An unfinished selection may be empty. No catalog, credentials, proof or confirmation crosses this boundary.
-function editContent(value: unknown): YidaEditDraftContent {
+// Only size limits return null. A local refusal is distinguishable from an invalid server reply.
+function editContent(value: unknown): YidaEditDraftContent | null {
   const content = object(value, ['name', 'viewId', 'enabled', 'reviewRef', 'connectionId', 'appType', 'formUuid', 'baseVersion', 'rows'])
   const strings = (values: unknown) => Array.isArray(values) && values.length <= 64 && values.every(item => typeof item === 'string')
   if (!strings([content.name, content.viewId, content.reviewRef, content.appType, content.formUuid])
-    || !Array.isArray(content.rows) || content.rows.length > 64) invalid()
+    || !Array.isArray(content.rows)) invalid()
+  if (content.rows.length > 64) return null
   boolean(content.enabled)
   integer(content.baseVersion, 0, 2147483647)
   optionalId(content.connectionId)
@@ -260,7 +262,7 @@ function editContent(value: unknown): YidaEditDraftContent {
       if (typeof entry.from !== 'string' || !strings(entry.values)) invalid()
     }
   }
-  if (new TextEncoder().encode(JSON.stringify(content)).length > 56 * 1024) invalid()
+  if (new TextEncoder().encode(JSON.stringify(content)).length > 56 * 1024) return null
   return content as YidaEditDraftContent
 }
 function checkedInput<T>(parse: () => T): T { try { return parse() } catch { throw new YidaOwnerClientError('YIDA_OWNER_INPUT_INVALID') } }
@@ -631,7 +633,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         const items = drafts.map(item => {
           const row = object(item, ['targetRef', 'version', 'connectionRevoked', 'draft'])
           const draft = editContent(row.draft)
-          if ((!row.targetRef && draft.baseVersion) || (row.connectionRevoked && draft.connectionId)) invalid()
+          if (!draft || (!row.targetRef && draft.baseVersion) || (row.connectionRevoked && draft.connectionId)) invalid()
           return { targetRef: optionalId(row.targetRef), version: integer(row.version, 1, 2147483647),
             connectionRevoked: boolean(row.connectionRevoked), draft }
         })
@@ -645,6 +647,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         return { kind: 'save', sheetId: canonical(row.sheetId), registrationId: canonical(row.registrationId), targetRef: optionalId(row.targetRef),
           expectedVersion: integer(row.expectedVersion, 0, 2147483646), draft: editContent(row.draft) }
       })
+      if (!body.draft) throw new YidaOwnerClientError('YIDA_EDIT_DRAFT_TOO_LARGE')
       return request(editDraftPath, 'POST', 200, value => {
         const { version } = object(value, ['version'])
         return body.expectedVersion === 0 ? integer(version, 1, 2147483647)

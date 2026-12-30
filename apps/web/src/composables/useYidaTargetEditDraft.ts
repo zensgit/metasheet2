@@ -8,6 +8,7 @@ interface EditSession {
   targetRef: string
   restored?: YidaEditDraft
   enabled: boolean
+  versionChanged: boolean
   signal: AbortSignal
   snapshot: () => YidaEditDraftContent
   update: (targetRef: string, item?: YidaEditDraft) => void
@@ -21,7 +22,7 @@ export function useYidaTargetEditDraft(session: EditSession) {
   let targetRef = session.targetRef
   let saved = session.restored
   const status = ref(saved ? '草稿已保存' : '')
-  const stopped = ref(false)
+  const stopped = ref(session.versionChanged)
   const unsynced = ref(false)
   let pending = false, invalid = false
   let writing: Promise<void> | undefined
@@ -36,9 +37,10 @@ export function useYidaTargetEditDraft(session: EditSession) {
     session.refresh(reason)
   }
   function changed() {
-    if (!session.enabled || signal.aborted || stopped.value) return
-    status.value = '尚未同步'
+    if (!session.enabled || signal.aborted) return
     unsynced.value = true
+    if (stopped.value) return
+    status.value = '尚未同步'
     pending = true
     clearTimeout(timer)
     timer = setTimeout(() => { void flush() }, 1500)
@@ -55,7 +57,10 @@ export function useYidaTargetEditDraft(session: EditSession) {
     } catch (reason) {
       if (signal.aborted) return
       const code = reason instanceof YidaOwnerClientError ? reason.code : ''
-      if (code === 'YIDA_SETUP_DRAFT_INPUT' || code === 'YIDA_OWNER_INPUT_INVALID') {
+      if (code === 'YIDA_EDIT_DRAFT_TOO_LARGE') {
+        // No request was sent. Formal saves can still check the last acknowledged version.
+        if (!pending) status.value = '内容过大，本次修改未保存为草稿。可直接保存配置。'
+      } else if (code === 'YIDA_SETUP_DRAFT_INPUT' || code === 'YIDA_OWNER_INPUT_INVALID') {
         invalid = true
         if (!pending) status.value = '尚未同步。请检查草稿内容或缩短选项。'
       } else stop(code.endsWith('_CONFLICT') || code.endsWith('_REFRESH_REQUIRED') ? 'conflict' : 'unknown')

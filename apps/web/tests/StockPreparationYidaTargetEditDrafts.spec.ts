@@ -162,6 +162,48 @@ describe('YiDa shared target editor across page loads', () => {
     expect(find('yida-target-editor')).toBeNull()
   })
 
+  it('registers and saves large option lists with the last acknowledged draft version, including a re-read', async () => {
+    form = catalog(2).fields.slice(0, 3).map(field => ({ ...field, componentName: 'SelectField' }))
+    await add(); await tick()
+    const options = Array.from({ length: 64 }, (_, i) => '甲'.repeat(110) + i)
+    for (const i of [0, 1, 2]) {
+      await type('choice-mode-component' + i, 'original')
+      await type('choice-options-component' + i, options.join('\n'))
+    }
+    await tick()
+    expect(q('target-draft-status').textContent).toContain('本次修改未保存为草稿')
+    expect(edits()).toHaveLength(1)
+    const leave = vi.fn(() => false)
+    vi.stubGlobal('confirm', leave)
+    await click('target-cancel')
+    expect(leave).toHaveBeenCalledOnce()
+    reread = vi.fn()
+    await click('target-confirm'); await click('target-register-confirm'); await click('target-save')
+    expect(sent('/targets')).toMatchObject([{ registrationId, expectedDraftVersion: 1000000 }])
+    expect(saves()).toMatchObject([{ expectedDraftVersion: 1000000 }, { expectedDraftVersion: 1000000, reread: 'retry' }])
+    expect(saves()[1].config.fieldCatalog.map((field: { options: string[] }) => field.options)).toEqual([options, options, options])
+    expect(stored.size).toBe(0)
+    expect(find('yida-target-editor')).toBeNull()
+  })
+
+  it('saves a newly matched field even when 64 explicit clears already fill the draft', async () => {
+    const choices = Array.from({ length: 64 }, (_, i) => ({
+      fieldId: 'optional' + i, componentName: 'SelectField', label: '选项' + i, parentId: null,
+    }))
+    form = [catalog(2).fields[0], ...choices]
+    stored.set(id(2), { targetRef: id(2), version: 7, connectionRevoked: false, draft: {
+      name: '大表单', viewId: '', enabled: true, reviewRef: '', connectionId: connection.connectionId,
+      appType: connection.appType, formUuid: 'FORM-2', baseVersion: 0,
+      rows: choices.map(({ fieldId }, i) => ({ fieldId: '', target: fieldId, source: 'col' + (i + 1),
+        control: 'select', optionsText: '', yidaRequired: false })),
+    } })
+    await mount(); await click('target-resume'); await click('target-auto-match')
+    await click('target-confirm'); await click('target-save')
+    expect(edits()).toEqual([])
+    expect(saves()).toMatchObject([{ expectedDraftVersion: 7, config: { fieldMap: [{ target: 'component0' }] } }])
+    expect(find('yida-target-editor')).toBeNull()
+  })
+
   it('persists a deliberate removal even when it clears the last auto-matched row', async () => {
     form = [{ ...catalog(2).fields[0], componentName: 'SelectField' },
       { fieldId: 'optional', componentName: 'SelectField', label: '选项', parentId: null }]
@@ -326,6 +368,11 @@ describe('YiDa shared target editor across page loads', () => {
     expect(q('target-save').disabled).toBe(true)
     await type('target-name', '旧页'); await tick()
     expect(edits()).toEqual([])
+    const leave = vi.fn(() => false)
+    vi.stubGlobal('confirm', leave)
+    await click('target-cancel')
+    expect(leave).toHaveBeenCalledOnce()
+    expect(q('target-name').value).toBe('旧页')
   })
 
   it('retains the old base after a configuration change and checks discard against the observed version', async () => {
@@ -334,7 +381,11 @@ describe('YiDa shared target editor across page loads', () => {
     await mount(); await click('target-edit-3'); await click('target-confirm')
     expect(q('target-save').disabled).toBe(true)
     expect(root.textContent).toContain('配置已在别处修改')
+    const leave = vi.fn(() => true)
+    vi.stubGlobal('confirm', leave)
+    await type('target-name', '临时修改')
     await click('target-cancel'); stored.get(id(3))!.version++
+    expect(leave).toHaveBeenCalledOnce()
     await click('target-discard')
     expect(controller.draftIssue.value).toBe('conflict')
     await click('target-reload'); await click('target-discard')
@@ -352,10 +403,45 @@ describe('YiDa shared target editor across page loads', () => {
     expect(controller.draftIssue.value).toBe('unknown')
     expect(edits()).toHaveLength(1)
     expect(saves()).toEqual([])
+    const leave = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal('confirm', leave)
     await click('target-cancel')
+    expect(leave).toHaveBeenCalledOnce()
+    expect(q('target-name').value).toBe('目标3')
+    await click('target-cancel')
+    expect(leave).toHaveBeenCalledTimes(2)
     expect(q('target-edit-3').disabled).toBe(true)
     lose = undefined; await click('target-reload'); await click('target-resume')
     expect(q('target-name').value).toBe('已提交')
+  })
+
+  it('asks on the first return when flushing finds a conflict and keeps the edit if declined', async () => {
+    const leave = vi.fn(() => false)
+    vi.stubGlobal('confirm', leave)
+    await open(); await type('target-name', '待保留')
+    fetchSpy.mockResolvedValueOnce(conflict('YIDA_SETUP_DRAFT_CONFLICT'))
+    await click('target-cancel')
+    expect(leave).toHaveBeenCalledOnce()
+    expect(q('target-name').value).toBe('待保留')
+    await click('target-confirm')
+    expect(q('target-save').disabled).toBe(true)
+    expect(saves()).toEqual([])
+  })
+
+  it('blocks a non-size refusal, asks on cancel, then returns without asking once corrected and synced', async () => {
+    const leave = vi.fn(() => false)
+    vi.stubGlobal('confirm', leave)
+    await open(); await type('target-name', '待修改')
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SETUP_DRAFT_INPUT' } }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    await tick(); await click('target-confirm'); await click('target-save')
+    expect(saves()).toEqual([])
+    root.querySelector<HTMLButtonElement>('.target-edit__actions button')!.click(); await flush()
+    expect(leave).toHaveBeenCalledOnce()
+    await type('target-name', '已修改'); await click('target-cancel')
+    expect(stored.get(id(2))?.draft.name).toBe('已修改')
+    expect(leave).toHaveBeenCalledOnce()
+    expect(find('yida-target-editor')).toBeNull()
   })
 
   it('edits and retries the registered draft after a definite save refusal without registering twice', async () => {
