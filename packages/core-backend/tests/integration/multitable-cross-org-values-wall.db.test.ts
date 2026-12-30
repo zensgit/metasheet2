@@ -647,7 +647,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         .toEqual([{ panels: refused ? panels : [keep] }])
     })
 
-    it.runIf(strict)('rewrites another sheet’s dashboard when deleting a chart only inside the organization', async () => {
+    if (strict) it('rewrites another sheet’s dashboard when deleting a chart only inside the organization', async () => {
       const id = randomUUID()
       const dash = randomUUID()
       const panels = [{ id: 'remove', chartId: id }]
