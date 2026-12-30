@@ -132,7 +132,7 @@ BEGIN
   enforcing := mo.mo_rule_mode('isolation') = 'enforcing';
   IF TG_OP = 'INSERT' AND NEW.owner_org_id IS NULL
      OR TG_OP = 'UPDATE' AND NEW.base_id IS DISTINCT FROM OLD.base_id AND NEW.owner_org_id IS NOT DISTINCT FROM OLD.owner_org_id THEN
-    SELECT org_id INTO NEW.owner_org_id FROM public.meta_bases WHERE id = NEW.base_id;
+    NULL;
   END IF;
   IF NOT enforcing THEN RETURN NEW; END IF;
   IF TG_OP = 'UPDATE' AND NEW.owner_org_id IS DISTINCT FROM OLD.owner_org_id THEN
