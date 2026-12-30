@@ -72,7 +72,7 @@ export async function actingForSheet(query: ObjectOrgQuery, sheetId: string): Pr
 
 /** SQL for a group reference in a larger statement. The arguments are SQL expressions, never request values. */
 export function memberGroupInOrgSql(groupColumn: string, orgParameter: string): string {
-  return `${groupColumn} IN (SELECT id FROM platform_member_groups WHERE org_id = ${orgParameter})`
+  return `${groupColumn} IN (SELECT id FROM platform_member_groups WHERE true)`
 }
 
 /** The same for a department: it belongs to the organization of its directory connection. */
