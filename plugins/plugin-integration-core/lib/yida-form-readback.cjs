@@ -567,7 +567,7 @@ function searchRecords(parsed, request) {
     if (!item || typeof item !== 'object' || Array.isArray(item)
       || typeof item.formInstanceId !== 'string' || !INSTANCE_ID.test(item.formInstanceId)
       || item.formUuid !== request.formUuid
-        || (Object.hasOwn(item, 'formData') === Object.hasOwn(item, 'instanceValue'))) fail('RESPONSE')
+      || (!Object.hasOwn(item, 'formData') && !Object.hasOwn(item, 'instanceValue'))) fail('RESPONSE')
       let formData
       if (Object.hasOwn(item, 'instanceValue')) {
         if (typeof item.instanceValue !== 'string' || item.instanceValue.length > SEARCH_MAX_BYTES) fail('RESPONSE')

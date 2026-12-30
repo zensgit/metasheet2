@@ -659,6 +659,14 @@ test('RC6: normalizes YiDa zero-based first-page response', async () => {
   assert.equal(result.records[0].formInstanceId, 'FINST-1')
 })
 
+test('RC6: accepts official responses that include both formData and instanceValue', async () => {
+  const result = await searcher(async () => response({ pageNumber: 0, totalCount: 1, data: [{
+    formInstanceId: 'FINST-1', formUuid: 'synthetic-form',
+    formData: { stale: 'ignored' }, instanceValue: JSON.stringify({ project: 'DEMO-P1' }),
+  }] })).search(searchInput(), { signal: signal() })
+  assert.deepEqual(result.records[0].formData, { project: 'DEMO-P1' })
+})
+
 test('RC6: throttling (429 or a documented code in the body) is THROTTLED, never RESPONSE', async () => {
   const run = (body, options) => searcher(async () => response(body, options)).search(searchInput(), { signal: signal() })
   await assert.rejects(run({ code: 'x' }, { status: 429 }), code('THROTTLED'))
