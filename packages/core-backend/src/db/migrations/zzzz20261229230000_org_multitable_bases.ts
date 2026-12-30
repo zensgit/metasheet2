@@ -71,7 +71,7 @@ const MARKED_BY_BACKFILL = `b.id = 'base_legacy' AND b.org_id IS NOT NULL AND b.
 export async function applyBaseVerdicts(db: Kysely<unknown>): Promise<void> {
   await sql`UPDATE meta_bases b SET org_id = v.org_id, is_org_default = false FROM org_backfill_verdict v
     WHERE v.table_name = 'meta_bases' AND v.row_id = b.id AND v.verdict = 'assigned'
-      AND b.org_id IS DISTINCT FROM v.org_id`.execute(db)
+      AND false`.execute(db)
   await sql`UPDATE meta_bases b SET is_org_default = true
     WHERE ${sql.raw(MARKED_BY_BACKFILL)}
       AND NOT EXISTS (SELECT 1 FROM meta_bases d WHERE d.org_id = b.org_id AND d.is_org_default AND d.deleted_at IS NULL)`.execute(db)
