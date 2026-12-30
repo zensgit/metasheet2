@@ -190,9 +190,9 @@ export function spreadsheetPermissionsRouter(): Router {
       try {
         await transaction(async ({ query }) => {
           await assertSheetLiveForUpdate(query, req.params.id)
-          await assertPrincipals(query, { sheetId: req.params.id }, { userIds: [userId] })
           // D21 (Y5a): sheet permission version row before the grant row.
           await bumpSheetPermissionVersions(query, [req.params.id])
+          await assertPrincipals(query, { sheetId: req.params.id }, { userIds: [userId] })
           await query(
             `INSERT INTO spreadsheet_permissions(sheet_id, user_id, subject_type, subject_id, perm_code)
              VALUES ($1, $2, 'user', $2, $3)
