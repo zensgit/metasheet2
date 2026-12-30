@@ -294,18 +294,29 @@ suite('member groups belong to one organization', () => {
       const searched = await get('delegate', '/users?q=member').expect(200)
       expect(searched.body.data.total).toBe(1)
       expect(list.text).toContain('member@example.test')
-      const admission = (user: string) => request(server.url()).patch(root + '/users/' + user + '/namespaces/stock-prep/admission')
-        .auth(tokens.get('delegate')!, { type: 'bearer' }).send({ enabled: true })
+      const admission = (user: string, actor = 'delegate') => request(server.url()).patch(root + '/users/' + user + '/namespaces/stock-prep/admission')
+        .auth(tokens.get(actor)!, { type: 'bearer' }).send({ enabled: true })
       const operation = '/api/admin/authorization-operations'
       const auth = tokens.get('delegate')!
       const change = (targetUserId: string) => ({ targetUserId, action: { kind: 'admission.set' }, admissionChanges: [{ namespace, enabled: true }] })
       const preview = (target: string) => request(server.url()).post(operation + '/preview')
         .auth(auth, { type: 'bearer' }).send(change(target))
-      for (const user of ['member-b', 'outsider']) {
+      // To the delegate and to a platform admin somebody of another organization is nobody.
+      const answers = async (actor: string, user: string) => {
+        const access = await get(actor, '/users/' + user + '/access')
+        const role = await post(actor, '/users/' + user + '/roles/assign', { roleId: 'stock-prep_puller' })
+        const admitted = await admission(user, actor)
+        return [access, role, admitted].map(({ status, body }) => ({ status, code: body.error?.code, message: body.error?.message }))
+      }
+      const nobody = { status: 404, code: 'NOT_FOUND', message: 'User not found' }
+      for (const user of ['nobody', 'member-b']) {
+        for (const actor of ['delegate', 'owner']) expect([user, actor, await answers(actor, user)]).toEqual([user, actor, [nobody, nobody, nobody]])
+      }
+      // Somebody of the organization, reached only through the foreign group, is there and out of scope.
+      expect((await answers('delegate', 'outsider')).map(({ status, code }) => [status, code]))
+        .toEqual(Array(3).fill([403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE']))
+      for (const user of ['nobody', 'member-b', 'outsider']) {
         expect(list.text).not.toContain(user + '@example.test')
-        await get('delegate', '/users/' + user + '/access').expect(403)
-        await post('delegate', '/users/' + user + '/roles/assign', { roleId: 'stock-prep_puller' }).expect(403)
-        await admission(user).expect(403)
         await preview(user).expect(403)
       }
       await get('delegate', '/users/member/access').expect(200)

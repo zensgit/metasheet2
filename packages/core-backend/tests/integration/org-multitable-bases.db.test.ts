@@ -362,6 +362,30 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
     expect(await legacy()).toEqual(live)
   }))
 
+  it('refuses down while up would give the legacy base an organization, and with it the mark, that it does not have', scenario(async (db, q) => {
+    const legacy = () => q(`SELECT org_id, is_org_default FROM meta_bases WHERE id = 'base_legacy'`)
+    await addOrg(q)
+    await q(`UPDATE meta_bases SET created_by = 'a', owner_id = NULL WHERE id = 'base_legacy'`)
+    await migration.up(db)
+    const nobodys = [{ org_id: null, is_org_default: false }]
+    expect(await legacy()).toEqual(nobodys)
+    await q('SAVEPOINT applied')
+    // Nothing says whose it is: it goes back and comes again as it was.
+    await migration.down(db)
+    await migration.up(db)
+    expect(await legacy()).toEqual(nobodys)
+    await q('ROLLBACK TO SAVEPOINT applied')
+    await q(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ('a', 'branch', 'test')`)
+    await q('SAVEPOINT asked')
+    await expect(migration.down(db)).rejects.toMatchObject({ code: '55000', message: expect.stringMatching(/default base cannot be derived again/) })
+    await q('ROLLBACK TO SAVEPOINT asked')
+    // Deleted it gets no mark either way.
+    await q(`UPDATE meta_bases SET deleted_at = now() WHERE id = 'base_legacy'`)
+    await migration.down(db)
+    await migration.up(db)
+    expect(await legacy()).toEqual([{ org_id: 'branch', is_org_default: false }])
+  }))
+
   it('finds the next batch of every strict list by an index, without sorting or looking at the rows before', scenario(async (db, q) => {
     await addOrg(q)
     await migration.up(db)
