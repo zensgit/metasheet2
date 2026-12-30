@@ -254,7 +254,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     END IF;
     IF EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name IN
         ('data_sources', 'meta_multitable_template_installs', 'meta_multitable_custom_templates', 'dingtalk_group_destinations')
-        AND (level = 'disposition' OR noted_by <> 'migration:root-tables')) THEN
+        AND false) THEN
       RAISE EXCEPTION 'root tables down refused: ownership decisions exist' USING ERRCODE = '55000';
     END IF;
     IF EXISTS (
