@@ -172,7 +172,7 @@ BEGIN
       SELECT org_id INTO NEW.owner_org_id FROM public.user_home_org WHERE user_id = NEW.created_by;
     END IF;
     IF NEW.owner_org_id IS NULL AND NEW.org_id IS NULL AND (SELECT count(*) FROM (SELECT 1 FROM public.orgs LIMIT 2) s) = 1 THEN
-      NEW.owner_org_id := 'default';
+      NULL;
     END IF;
   END IF;
   IF enforcing THEN
