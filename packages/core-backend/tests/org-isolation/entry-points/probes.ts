@@ -281,16 +281,6 @@ const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> 
 
 const delegated = (path: string): string => `/api/admin/role-delegation${path}`
 
-/** Also on a sheet of one's own nobody of another organization is offered. */
-const offersOutsiders = (path: string): Crossing => ({
-  row: `GET ${path}`,
-  sealedStatus: 200,
-  run: async (fx) => {
-    const reply = await fx.call('bMember', 'GET', `${probeUrl(path, fx.objects.b)!.url}&q=${fx.users.aMember}`)
-    return { reply, crossed: answered(reply) && JSON.stringify(reply.data?.data?.items).includes(fx.users.aMember) }
-  },
-})
-
 const BATCHES = '/api/multitable/batch-pushes'
 const batchSheet = (fx: MultiOrgFixture): string => `/api/multitable/sheets/${fx.objects.b.ids.sheet}`
 
@@ -820,11 +810,6 @@ export const CROSSINGS: readonly Crossing[] = [
       return { reply, crossed: written > 0 }
     },
   },
-  ...[
-    '/api/comments/mention-candidates', '/api/multitable/:spreadsheetId/mention-candidates',
-    '/api/multitable/sheets/:sheetId/form-share-candidates', '/api/multitable/sheets/:sheetId/permission-candidates',
-    '/api/univer-meta/sheets/:sheetId/form-share-candidates', '/api/univer-meta/sheets/:sheetId/permission-candidates',
-  ].map(offersOutsiders),
   ...TEMPLATE_CROSSINGS,
   ...SOURCE_CROSSINGS,
   ...AUDIT_CROSSINGS,

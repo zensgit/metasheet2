@@ -236,6 +236,7 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('routes/univer-meta.ts :: PATCH /sheets/:sheetId :: fenceWriterEntry', '27', 'sheet rename / update.'),
   VIA(NONWRITER('routes/univer-meta.ts :: POST /sheets :: fenceWriterEntry', '27 / 20', 'sheet create; with seed=true it calls createSeededSheet in the same transaction, which writes records of the sheet created in that transaction, keyed only by field ids minted in it (ADR row 20).'), ['createSeededSheet']),
   NONWRITER('routes/univer-meta.ts :: POST /records/:recordId/lock :: fenceWriterEntry', '27', 'record lock / unlock: writes only the locked* columns.', 2),
+  NONWRITER('multitable/template-library.ts :: installSheet :: createSheet', 'new (26-like)', 'Template setup checks the base and creates the sheet metadata before linked fields can name it. No record data is written.'),
   NONWRITER('routes/univer-meta.ts :: POST /templates/:templateId/install :: runInstall', 'new (26-like)', 'template install: provisioning only (base / sheets / fields / views); template-library.ts has no meta_records statement.'),
   NONWRITER('routes/univer-meta.ts :: install :: runInstall', 'new (26-like)', 'the dedupe-replay leg of the same template install.'),
   NONWRITER('multitable/object-display-name-relabel.ts :: runRelabelObjectDisplayNamesWith :: relabelObjectDisplayNames', '35', 'relabel writes meta_fields.name / meta_sheets.name only (增补 A).'),

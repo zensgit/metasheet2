@@ -104,6 +104,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'GET /api/admin/users/profile-options': 'session',
   'POST /api/admin/users/dingtalk-openid/review': 'session',
   'GET /api/roles': 'session',
+  'GET /api/admin/roles/:roleId/members': 'session',
   'GET /api/permissions': 'none',
   'POST /api/permissions/check': 'none',
   'GET /api/permissions/health': 'none',
