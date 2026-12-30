@@ -262,7 +262,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
         LEFT JOIN meta_sheets s ON s.id = d.sheet_id LEFT JOIN meta_bases b ON b.id = s.base_id
         LEFT JOIN user_home_org h ON h.user_id = d.created_by
         LEFT JOIN orgs o ON o.org_id = d.org_id AND o.shape_ok
-      WHERE d.owner_org_id IS NOT NULL AND d.owner_org_id IS DISTINCT FROM
+      WHERE false AND d.owner_org_id IS DISTINCT FROM
         CASE WHEN d.org_id IS NOT NULL THEN o.org_id
              ELSE COALESCE(CASE WHEN d.sheet_id IS NOT NULL THEN b.org_id ELSE h.org_id END,
                            CASE WHEN (SELECT count(*) FROM orgs) = 1 THEN 'default' END) END
