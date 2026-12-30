@@ -147,7 +147,7 @@ describe.skipIf(!url)('audit and file ownership', () => {
     expect((await get()).data.data).not.toHaveProperty('multiOrgStrict')
   })
 
-  it('labels pre-migration rows legacy across down and up', async () => {
+  it('keeps whose an audit event was across down and up, and labels what an older image writes legacy', async () => {
     const { rows } = await fx.db.query(`SELECT table_name FROM information_schema.columns
       WHERE table_schema = 'public' AND column_name = 'org_attribution'
         AND table_name IN ('audit_logs','audit_logs_archive','operation_audit_logs')`)
@@ -185,21 +185,27 @@ describe.skipIf(!url)('audit and file ownership', () => {
       await sql`ROLLBACK TO SAVEPOINT single`.execute(trx)
       await sql`UPDATE files SET org_id = NULL`.execute(trx)
       await sql`INSERT INTO files (id, owner_id, org_id) VALUES (${randomUUID()}, ${fx.users.aMember}, ${fx.orgs.a})`.execute(trx)
+      await sql`INSERT INTO operation_audit_logs (action, org_id, org_attribution) VALUES ('pre-up', ${fx.orgs.b}, 'org')`.execute(trx)
+      await sql`INSERT INTO audit_logs (event_type, event_category, action, org_attribution) VALUES ('UPDATE', 'SYSTEM', 'pre-up', 'platform')`.execute(trx)
       await migration.down(trx)
       await sql`INSERT INTO operation_audit_logs (action) VALUES ('pre-up')`.execute(trx)
       await sql`INSERT INTO audit_logs (event_type, event_category, action) VALUES ('UPDATE', 'SYSTEM', 'pre-up')`.execute(trx)
       await sql`INSERT INTO files (id) VALUES (${randomUUID()})`.execute(trx)
       const columns = await sql`SELECT table_name FROM information_schema.columns WHERE table_schema = 'public'
         AND table_name IN ('audit_logs','audit_logs_archive','operation_audit_logs','files')
-        AND column_name IN ('org_id','org_attribution')`.execute(trx)
-      expect(columns.rows).toEqual([])
+        AND column_name IN ('org_id','org_attribution') ORDER BY table_name`.execute(trx)
+      expect(columns.rows.map(row => (row as { table_name: string }).table_name))
+        .toEqual(['audit_logs', 'audit_logs', 'audit_logs_archive', 'audit_logs_archive', 'operation_audit_logs', 'operation_audit_logs'])
       await migration.up(trx)
       const scoped = await sql`SELECT table_name, checked, unattributed > 0 AS missing FROM mo.mo_scoped_table_blockers()
         WHERE table_name IN ('audit_logs', 'operation_audit_logs', 'files')`.execute(trx)
       expect(scoped.rows).toEqual([{ table_name: 'files', checked: true, missing: true }])
       const previous = await sql`SELECT org_id, org_attribution FROM operation_audit_logs WHERE action = 'pre-up'
-        UNION ALL SELECT org_id, org_attribution FROM audit_logs WHERE action = 'pre-up'`.execute(trx)
-      expect(previous.rows).toEqual([{ org_id: null, org_attribution: 'legacy' }, { org_id: null, org_attribution: 'legacy' }])
+        UNION ALL SELECT org_id, org_attribution FROM audit_logs WHERE action = 'pre-up' ORDER BY 2, 1`.execute(trx)
+      expect(previous.rows).toEqual([
+        { org_id: null, org_attribution: 'legacy' }, { org_id: null, org_attribution: 'legacy' },
+        { org_id: fx.orgs.b, org_attribution: 'org' }, { org_id: null, org_attribution: 'platform' },
+      ])
       await sql`INSERT INTO audit_logs_archive SELECT * FROM audit_logs WHERE action = 'pre-up'`.execute(trx)
       throw rollback
     })).rejects.toBe(rollback)

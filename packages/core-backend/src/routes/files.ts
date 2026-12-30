@@ -20,6 +20,8 @@ import { loadMulter, createUploadMiddleware } from '../types/multer'
 import type { RequestWithFiles } from '../types/multer'
 
 const logger = new Logger('FilesRouter')
+/** Rows of one page of the list in strict mode. */
+const FILES_PAGE_MAX = 200
 
 interface FilesRowRaw {
   owner_id: string | null
@@ -516,22 +518,26 @@ export function filesRouter(): Router {
     try {
       const callerId = getFilesRequestUserId(req)
       const admin = await isFilesRequestAdmin(req)
-      const limit = parseInt(req.query.limit as string) || 100
-      const offset = parseInt(req.query.offset as string) || 0
+      const strict = isMultiOrgStrict()
+      const asked = { limit: parseInt(req.query.limit as string) || 100, offset: parseInt(req.query.offset as string) || 0 }
+      // Strict mode: at most 200 rows, and nothing that is no page.
+      const limit = strict ? Math.min(Math.max(asked.limit, 1), FILES_PAGE_MAX) : asked.limit
+      const offset = strict ? Math.max(asked.offset, 0) : asked.offset
+      const tie = strict ? sql`, id` : sql``
 
       const result = admin
         ? await sql<FilesListRow>`
             SELECT id, url, owner_id, meta, created_at
             FROM files
             WHERE deleted_at IS NULL${fileOrgFilter(req)}
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC${tie}
             LIMIT ${limit} OFFSET ${offset}
           `.execute(db)
         : await sql<FilesListRow>`
             SELECT id, url, owner_id, meta, created_at
             FROM files
             WHERE deleted_at IS NULL AND owner_id = ${callerId} AND owner_id <> 'anonymous'${fileOrgFilter(req)}
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC${tie}
             LIMIT ${limit} OFFSET ${offset}
           `.execute(db)
 

@@ -356,7 +356,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/attendance/records/:recordId/calculation-detail',
     'GET /api/attendance-admin/roster',
     'PUT /api/attendance-admin/roster/:id/department',
-    ['listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)', { auth: 'server', org: 'none' }],
+    ['listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)', { auth: 'server' }],
   ],
   // MX-10 企业档案
   'MX-10': [

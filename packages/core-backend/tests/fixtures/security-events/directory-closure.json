@@ -3219,7 +3219,7 @@
       "symbol": "UP",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "f4cecbc70ccd93b0b9eb59b8c87f4e3102e3f822af2bdac38afa106cd9c18482",
+      "sha256": "13780abae30ea4f35dafae6ab9452020c9a4d9e45eee6ed15100c15a73dee11e",
       "coverage": "pending_other_source"
     },
     {
@@ -3227,23 +3227,7 @@
       "symbol": "UP",
       "category": "audit-sql-text",
       "ordinal": 2,
-      "sha256": "71690bdaa0c2c2697282bd82472c74d5e969567d8fc27cc2f227bf2fdeb5fab9",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/db/migrations/zzzz20261229235000_audit_files_org.ts",
-      "symbol": "DOWN",
-      "category": "audit-sql-text",
-      "ordinal": 1,
-      "sha256": "1a250e27d1453486d1f7e57699a9724061ac71ffcde5310ce45aa40264894908",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/db/migrations/zzzz20261229235000_audit_files_org.ts",
-      "symbol": "DOWN",
-      "category": "audit-sql-text",
-      "ordinal": 2,
-      "sha256": "95402c00f5ae48cd53eb03ed548d2803b4a803c06457b65725f4eddbae4a4e69",
+      "sha256": "b6e283b2a2314d31cbe45cba3723899071ecd5f94a1db1fb90983d839f389a65",
       "coverage": "pending_other_source"
     },
     {
@@ -3648,7 +3632,7 @@
       "symbol": "attendanceAuditMiddleware",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "dc80009d4677246fe3919cacbf9e4ac361f0b7f42bba91102cd72ffd2911e97a",
+      "sha256": "89bcaf86cc117decc641be008952d681b3b6b0f58f8c7e47b1a6a1b3ebc88610",
       "coverage": "pending_other_source"
     },
     {
@@ -3656,7 +3640,7 @@
       "symbol": "attendanceAuditMiddleware",
       "category": "audit-sql-or-wrapper",
       "ordinal": 2,
-      "sha256": "aed84827c58e679fd2c3b853dea09b83c622d9ef3cfb6500780dec7572cece4d",
+      "sha256": "5164ff2c9d9f4b04a20970edd02162a30294dcd26c6f54359d38bd815a9e882f",
       "coverage": "pending_other_source"
     },
     {
@@ -3664,7 +3648,7 @@
       "symbol": "attendanceAuditMiddleware",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "8b9eaa96a2fdcdcf477d614fffca00f485ae076b02b61c68f7fede0a6724b15e",
+      "sha256": "f3e32d97a3392b281fc9ee774978489efdaf90f95a32ddee1713c25716031328",
       "coverage": "pending_other_source"
     },
     {

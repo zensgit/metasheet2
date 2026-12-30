@@ -91,6 +91,29 @@ export function filesOrgCases(fixture: () => MultiOrgFixture, setStrict: (strict
       expect((await call('aAdmin', 'DELETE', route)).status).toBe(200)
     })
 
+    it('lists files in bounded pages of a fixed order in strict mode, whatever page is asked for', async () => {
+      const { call, db, orgs, users } = fixture()
+      const owner = users.bMember
+      // Three more than a page, all of one moment: only the id puts them in an order.
+      await db.query(`INSERT INTO files (id, owner_id, org_id, created_at)
+        SELECT 'page-' || lpad(n::text, 4, '0'), $1, $2, '2099-01-01' FROM generate_series(1, 203) n`, [owner, orgs.b])
+      try {
+        const page = async (query: string) => {
+          const reply = await call('bMember', 'GET', '/api/files?' + query)
+          expect(reply.status, reply.text).toBe(200)
+          return { ...reply.data, data: reply.data.data.map((file: { id: string }) => file.id).filter((id: string) => id.startsWith('page-')) }
+        }
+        const ids = Array.from({ length: 203 }, (_, n) => 'page-' + String(n + 1).padStart(4, '0'))
+        expect(await page('limit=100000')).toMatchObject({ limit: 200, offset: 0, data: ids.slice(0, 200) })
+        expect((await page('limit=200&offset=200')).data).toEqual(ids.slice(200))
+        expect(await page('limit=-5&offset=-5')).toMatchObject({ limit: 1, offset: 0, data: ids.slice(0, 1) })
+        setStrict(false)
+        expect((await page('limit=203')).data).toHaveLength(203)
+      } finally {
+        await db.query("DELETE FROM files WHERE id LIKE 'page-%'")
+      }
+    })
+
     it('hides unassigned files and disables the administrator fallback to the storage index', async () => {
       const { call, db } = fixture()
       const id = await upload()

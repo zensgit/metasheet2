@@ -4,25 +4,30 @@ import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts
 // The archive copies whole audit rows. Keep its column order identical to the partitioned table.
 // A row of operation_audit_logs may name an organization without an attribution: a writer that knows only the first
 // column is still taken.
+// The columns of the three audit tables outlive down: nothing else says whose an event was, and an older image writes
+// beside them and gets the default. So up takes them as they are.
 const UP = [
   `SELECT mo.mo_rule_mode('isolation')`,
   `ALTER TABLE audit_logs
-    ADD COLUMN org_id text,
-    ADD COLUMN org_attribution text NOT NULL DEFAULT 'legacy',
+    ADD COLUMN IF NOT EXISTS org_id text,
+    ADD COLUMN IF NOT EXISTS org_attribution text NOT NULL DEFAULT 'legacy',
+    DROP CONSTRAINT IF EXISTS audit_logs_org_shape,
     ADD CONSTRAINT audit_logs_org_shape CHECK (
       (org_attribution = 'org' AND org_id IS NOT NULL AND btrim(org_id) <> '')
       OR (org_attribution IN ('platform', 'legacy') AND org_id IS NULL)
     ) NOT VALID`,
   `ALTER TABLE audit_logs_archive
-    ADD COLUMN org_id text,
-    ADD COLUMN org_attribution text NOT NULL DEFAULT 'legacy',
+    ADD COLUMN IF NOT EXISTS org_id text,
+    ADD COLUMN IF NOT EXISTS org_attribution text NOT NULL DEFAULT 'legacy',
+    DROP CONSTRAINT IF EXISTS audit_logs_archive_org_shape,
     ADD CONSTRAINT audit_logs_archive_org_shape CHECK (
       (org_attribution = 'org' AND org_id IS NOT NULL AND btrim(org_id) <> '')
       OR (org_attribution IN ('platform', 'legacy') AND org_id IS NULL)
     ) NOT VALID`,
   `ALTER TABLE operation_audit_logs
     ADD COLUMN IF NOT EXISTS org_id text,
-    ADD COLUMN org_attribution text NOT NULL DEFAULT 'legacy',
+    ADD COLUMN IF NOT EXISTS org_attribution text NOT NULL DEFAULT 'legacy',
+    DROP CONSTRAINT IF EXISTS operation_audit_logs_org_shape,
     ADD CONSTRAINT operation_audit_logs_org_shape CHECK (
       (org_attribution = 'org' AND org_id IS NOT NULL AND btrim(org_id) <> '')
       OR (org_attribution = 'platform' AND org_id IS NULL)
@@ -91,9 +96,6 @@ const DOWN = [
   `DROP TRIGGER files_org_immutable ON files`,
   `DROP TRIGGER files_org_fill ON files`,
   `ALTER TABLE files DROP COLUMN org_id`,
-  `ALTER TABLE operation_audit_logs DROP COLUMN org_attribution, DROP COLUMN org_id`,
-  `ALTER TABLE audit_logs_archive DROP COLUMN org_attribution, DROP COLUMN org_id`,
-  `ALTER TABLE audit_logs DROP COLUMN org_attribution, DROP COLUMN org_id`,
 ]
 
 // Validation and concurrent index builds run after this transaction releases its DDL locks.

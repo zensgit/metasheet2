@@ -44,9 +44,6 @@ const WRITERS = [
   'src/services/elearning-gradebook.ts readElearningGradebook',
 ]
 
-/** Names no organization yet: whose a request of attendance is follows with the session organization of attendance. */
-const UNATTRIBUTED = 'src/middleware/attendance-production.ts attendanceAuditMiddleware'
-
 /** Texts that spell a table without reading from it and without being a writer above, with the word in front of it. */
 const OTHER_MENTIONS = {
   // Asks for the partitions of the table by name.
@@ -104,7 +101,7 @@ describe('audit insert attribution', () => {
   it('knows every writer, and each of them names the attribution', () => {
     const { sites, others, unreadable } = scan()
     expect(sites.map(named)).toEqual(WRITERS)
-    expect(sites.filter(site => !attributed(site)).map(named)).toEqual([UNATTRIBUTED])
+    expect(sites.filter(site => !attributed(site)).map(named)).toEqual([])
     expect(others).toEqual(OTHER_MENTIONS)
     // Targets that nobody can read are pinned by the shared census. These two create synthetic rows elsewhere.
     expect(unreadable.map(named)).toEqual(['scripts/spike-b1b-mysql.ts main', 'scripts/spike-b1b-mysql.ts main'])

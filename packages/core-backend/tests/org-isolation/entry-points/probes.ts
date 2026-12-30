@@ -482,9 +482,10 @@ const AUDIT_CROSSINGS: readonly Crossing[] = [
     row: 'delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))',
     sealedStatus: 403,
     run: async (fx) => {
-      const snapshot = randomUUID()
-      const reply = await fx.call('bAdmin', 'POST', `/api/admin/snapshots/${snapshot}/restore`, { headers: { 'x-tenant-id': fx.orgs.a }, body: {} })
-      return { reply, crossed: await auditedFor(fx, 'operation_audit_logs', "metadata->'params'->>'id'", snapshot) !== fx.orgs.b }
+      // Stopped by the safety check, which asks for a confirmation first: nothing is reloaded.
+      const once = randomUUID()
+      const reply = await fx.call('bAdmin', 'POST', '/api/admin/plugins/reload-all', { headers: { 'x-tenant-id': fx.orgs.a }, body: { [once]: true } })
+      return { reply, crossed: await auditedFor(fx, 'operation_audit_logs', "metadata->'bodyKeys'->>0", once) !== fx.orgs.b }
     },
   },
   {

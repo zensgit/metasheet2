@@ -265,12 +265,14 @@ export function auditOrgWriters(fixture: () => MultiOrgFixture, setStrict: (stri
         .toEqual([owned(orgs.a)])
     })
 
-    it('leaves a request of attendance unattributed', async () => {
-      const { call } = fixture()
+    it.each([true, false])('records a request of attendance for the verified session, whatever it names (strict %s)', async strict => {
+      setStrict(strict)
+      const { call, orgs } = fixture()
       const requestId = randomUUID()
-      await call('bMember', 'POST', '/api/attendance/punch', { body: {}, headers: { 'x-request-id': requestId } })
+      await call('bMember', 'POST', `/api/attendance/punch?orgId=${orgs.a}`,
+        { body: { orgId: orgs.a }, headers: { 'x-request-id': requestId, 'x-tenant-id': orgs.a } })
       await vi.waitFor(async () => {
-        expect(await operationRows("request_id = $1 AND resource_type = 'attendance'", [requestId])).toEqual([UNATTRIBUTED])
+        expect(await operationRows("request_id = $1 AND resource_type = 'attendance'", [requestId])).toEqual([owned(orgs.b)])
       }, { timeout: 3000 })
     })
 
