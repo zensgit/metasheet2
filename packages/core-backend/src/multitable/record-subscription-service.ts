@@ -68,30 +68,34 @@ export interface InsertRecordSubscriptionNotificationsInput {
 const ACTIVE_SHEETS = `FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
     JOIN orgs o ON o.org_id = b.org_id AND o.status = 'active'`
 
+/**
+ * One statement for the input and for those of the same event in `others`: their recipients, message and key are their
+ * own, all the rest is that of the input.
+ */
 export async function insertRecordSubscriptionNotifications(
   query: QueryFn,
   input: InsertRecordSubscriptionNotificationsInput,
+  others: ReadonlyArray<Pick<InsertRecordSubscriptionNotificationsInput, 'userIds' | 'message' | 'idempotencyKey'>> = [],
 ): Promise<{ inserted: number; userIds?: string[] }> {
   const strict = isMultiOrgStrict()
-  const userIds = input.userIds
+  const recordId = input.recordId ?? ''
+  const values = [input, ...others].flatMap(({ userIds, message, idempotencyKey }) => userIds
     .map((userId) => (typeof userId === 'string' ? userId.trim() : ''))
     .filter((userId) => userId.length > 0)
-  if (userIds.length === 0) return strict ? { inserted: 0, userIds: [] } : { inserted: 0 }
-
-  const recordId = input.recordId ?? ''
-  const values = userIds.map((userId) => ({
-    id: input.idempotencyKey
-      ? createHash('sha256').update(JSON.stringify(['inbox', input.idempotencyKey, userId])).digest('hex').slice(0, 32)
-      : randomUUID(),
-    sheet_id: input.sheetId,
-    record_id: recordId,
-    user_id: userId,
-    event_type: input.eventType,
-    actor_id: input.actorId ?? null,
-    revision_id: input.revisionId ?? null,
-    comment_id: input.commentId ?? null,
-    message: input.message ?? null,
-  }))
+    .map((userId) => ({
+      id: idempotencyKey
+        ? createHash('sha256').update(JSON.stringify(['inbox', idempotencyKey, userId])).digest('hex').slice(0, 32)
+        : randomUUID(),
+      sheet_id: input.sheetId,
+      record_id: recordId,
+      user_id: userId,
+      event_type: input.eventType,
+      actor_id: input.actorId ?? null,
+      revision_id: input.revisionId ?? null,
+      comment_id: input.commentId ?? null,
+      message: message ?? null,
+    })))
+  if (values.length === 0) return strict ? { inserted: 0, userIds: [] } : { inserted: 0 }
 
   const params = [JSON.stringify(values)]
   let recipients = ''
@@ -144,7 +148,7 @@ export async function insertRecordSubscriptionNotifications(
     const written = (result.rows as Array<{ user_id: string }>).map(row => row.user_id)
     return { inserted: written.length, userIds: written }
   }
-  return { inserted: input.idempotencyKey ? result.rowCount ?? userIds.length : userIds.length }
+  return { inserted: input.idempotencyKey ? result.rowCount ?? values.length : values.length }
 }
 
 export async function subscribeRecord(
