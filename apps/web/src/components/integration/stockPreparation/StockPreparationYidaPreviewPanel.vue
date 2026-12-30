@@ -147,7 +147,7 @@
           <p v-if="row.selection?.mode === 'raw'" class="sp-yida-setup__note">直接写入「{{ stockPrepYidaSourceField(row.source)?.label || '备料列' }}」的内容，不检查是否在宜搭选项中。</p>
           <template v-else>
             <label>选项（一行一项，与宜搭里完全一致）
-              <textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false" @input="row.filled = undefined"></textarea>
+              <textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false" @input="row.filled = undefined; row.optionsEdited = draftsOn || undefined"></textarea>
             </label>
             <p v-if="optionsNote(row)" class="sp-yida-setup__note" :data-testid="`sp-yida-map-options-note-${index}`">{{ optionsNote(row) }}</p>
           </template>
@@ -596,7 +596,7 @@ watch(
     }
     if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
       // Component IDs and their settings belong to the previous form, including manually chosen IDs.
-      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source), { filled: undefined, selection: undefined })
+      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source), { filled: undefined, selection: undefined, optionsEdited: undefined })
     }
   },
   { flush: 'sync' },
@@ -610,7 +610,7 @@ function formOptionsOf(row: YidaSetupMappingRow): readonly string[] | undefined 
 // Fills an empty list from the form. Only text this page filled in itself is replaced, or cleared when the row moves
 // to another field; typed or restored text stays, also when it equals the form's list.
 function fillOptions(row: YidaSetupMappingRow): void {
-  if (row.selection?.mode === 'raw') return
+  if (row.selection?.mode === 'raw' || (draftsOn.value && row.optionsEdited)) return
   const text = formOptionsOf(row)?.join('\n')
   if (row.optionsText !== row.filled?.text) row.filled = undefined
   else if (text || row.target !== row.filled.target) row.optionsText = ''
@@ -991,13 +991,15 @@ let draftVersion = 0, draftLoaded = false, draftTouched = false, draftTimer: Ret
 let draftWriting = false, draftAgain = false, draftLoading = false, lastSavedText = ''
 let draftWriteUncertain = false
 const DRAFT_DELAY = 1500
+// Earlier releases read the same text field. An empty string inherits the catalog,
+// while a single newline represents an explicit clear and validates as zero options.
+const clearedOptions = '\n'
 function draftContent(): YidaSetupDraftContent {
   return { appType: appType.value, formUuid: formUuid.value, organizationId: usingConnection.value ? '' : organizationId.value,
     connectionId: usingConnection.value && selectedConnection.value ? selectedConnection.value.connectionId : '',
-    // Drafts cannot distinguish an automatic list from a manual edit. Refill untouched lists on the next read.
     mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control,
       ...(row.selection?.mode === 'raw' ? { selection: row.selection } : {}),
-      optionsText: row.optionsText === row.filled?.text ? '' : row.optionsText,
+      optionsText: row.optionsEdited && !row.optionsText ? clearedOptions : row.optionsText === row.filled?.text ? '' : row.optionsText,
       yidaRequired: row.yidaRequired })),
     rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
 }
@@ -1028,7 +1030,8 @@ const draftStatusText = computed(() => {
   if (draftState.value === 'error') return bi('尚未同步，无法确认草稿是否已保存。下次修改时会自动重试。', 'Save unconfirmed. Your next edit will retry.')
   if (draftState.value === 'conflict') return bi('另一个窗口已保存草稿。本页修改未保存，请刷新后核对。', 'Another window saved the draft. Your edits are unsaved. Refresh to check.')
   if (draftState.value === 'refresh') return bi('草稿未同步，请刷新页面后重试。', 'Draft not synced. Refresh the page and try again.')
-  if (draftState.value === 'unavailable') return '草稿暂时读不到：本页内容这次不会自动保存，刷新会丢失；稍后重新打开本页再试。'
+  if (draftState.value === 'unavailable') return bi('无法读取草稿，暂不能同步或保存启用。请保留本页修改，刷新后核对。',
+    'Could not read the draft. Sync and activation are paused. Keep a copy of your edits and refresh to check.')
   return ''
 })
 function clock(iso: string): string {
@@ -1081,7 +1084,8 @@ function applyDraft(content: YidaSetupDraftContent): void {
   // Last: a change of application or form above blanks the mapping rows of the previous form.
   const restored = content.mappingRows.map(row => ({ ...blankMappingRow(row.source), target: row.target,
     ...(row.selection ? { selection: row.selection } : {}),
-    control: row.control as YidaSetupMappingRow['control'], optionsText: row.optionsText, yidaRequired: row.yidaRequired }))
+    control: row.control as YidaSetupMappingRow['control'], optionsText: row.optionsText === clearedOptions ? '' : row.optionsText,
+    ...(row.optionsText && !row.optionsText.trim() ? { optionsEdited: true as const } : {}), yidaRequired: row.yidaRequired }))
   mappingRows.splice(0, mappingRows.length, ...restored)
 }
 function scheduleDraft(): void {

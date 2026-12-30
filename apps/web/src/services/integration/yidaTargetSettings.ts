@@ -29,6 +29,8 @@ export interface YidaTargetSetting {
 }
 export type YidaTargetSave = Omit<YidaTargetSetting, 'version' | 'closedReason' | 'notice'> & {
   expectedVersion: number
+  registrationId?: string
+  expectedDraftVersion?: number
   confirmRequired: true
   reread?: 'retry' | 'failed' | 'changed'
 }
@@ -39,6 +41,7 @@ export type YidaTargetCatalog = Readonly<{
 }>
 export interface YidaSheetMapping extends YidaSetupMappingRow {
   label: string
+  edited?: true
   fieldId: string
   requiredByForm: boolean
   /** The form's own list from the latest read, when it could be read. */
@@ -222,8 +225,8 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
     if (typed?.control === control) {
       return { ...typed, label, requiredByForm, formOptions, yidaRequired: requiredByForm || typed.yidaRequired,
         // Hidden while writing as is: a list this page copied follows the form, a typed one waits for the way back.
-        optionsText: typed.optionsText.trim() && !(typed.selection?.mode === 'raw'
-          && typed.optionsText === typed.formOptions?.join('\n')) ? typed.optionsText : formText }
+        optionsText: typed.optionsEdited || (typed.optionsText.trim() && !(typed.selection?.mode === 'raw'
+          && typed.optionsText === typed.formOptions?.join('\n'))) ? typed.optionsText : formText }
     }
     // A field that changed type starts blank. Its saved mapping was made for the old type too.
     const oldField = previous?.config.fieldCatalog.find(entry => entry.id === target)

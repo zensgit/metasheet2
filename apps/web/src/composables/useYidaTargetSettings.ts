@@ -2,7 +2,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { createYidaInitializationClient, type YidaInitializationState } from '../services/integration/yidaInitialization'
 import { yidaRotationFailure } from '../services/integration/yidaCredentialRotation'
 import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../services/integration/yidaOwnerActivity'
-import { createYidaOwnerClient, YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../services/integration/yidaOwner'
+import { createYidaOwnerClient, YidaOwnerClientError, type YidaEditDraft, type YidaOwnerClient, type YidaOwnerTarget } from '../services/integration/yidaOwner'
 import { yidaClosedReasons, type YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 import type { MetaField } from '../multitable/types'
 
@@ -42,7 +42,10 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   const ownerRoleEnabled = ref(false)
   const state = shallowRef<YidaInitializationState>(), client = shallowRef<YidaOwnerClient>()
   const targets = shallowRef<readonly YidaOwnerTarget[]>([]), settings = shallowRef<readonly YidaTargetSetting[]>([])
-  const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting } | null>(null)
+  const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting; draft?: YidaEditDraft } | null>(null)
+  const editDrafts = shallowRef<YidaEditDraft[]>([])
+  const registrationId = ref('')
+  const draftIssue = ref<'read' | 'conflict' | 'unknown'>()
   // Keep the generation the owner saw, including on a retry. Never take it from a later list.
   const rotating = shallowRef<YidaOwnerTarget | null>(null)
   const rotationNotice = shallowRef<readonly [string, string]>()
@@ -68,6 +71,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     lifetime.abort()
     initialization?.dispose(); client.value?.dispose()
     state.value = undefined; client.value = undefined
+    editDrafts.value = []; registrationId.value = ''; draftIssue.value = undefined
     editing.value = null; rotating.value = null; targets.value = []; settings.value = []; columnIds.value = new Set()
     loaded.value = false; busy.value = false; error.value = ''; notice.value = ''
   }
@@ -139,17 +143,31 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     initialization.assertCurrentSession()
     return initialization
   }
+  async function readDrafts() {
+    editDrafts.value = []; registrationId.value = ''; draftIssue.value = undefined
+    if (!state.value?.setupDraftsEnabled || !canEdit.value || !client.value) return
+    try {
+      const list = await client.value.listEditDrafts(options.sheetId(), signal)
+      if (!signal.aborted && options.active()) {
+        registrationId.value = list.registrationId
+        editDrafts.value = list.drafts
+      }
+    } catch {
+      if (!signal.aborted && options.active()) draftIssue.value = 'read'
+    }
+  }
   // The project has just read status on entry. The sheet menu already has the list,
   // but its status may date back to page mount. A refresh needs both.
-  async function load(scope: 'list' | 'status' | 'both' = 'list') {
+  async function load(scope: 'list' | 'status' | 'both' | 'menu' = 'list') {
     if (!client.value || blocked.value) return
     // Checking the switches alone must not discard a preview when moving from push to settings.
     if (scope !== 'status') loaded.value = false
     reading.value = true; busy.value = true; error.value = ''; notice.value = ''
     try {
-      if (scope !== 'list') {
+      if (scope !== 'list' && scope !== 'menu') {
         await readStatus()
-        if (signal.aborted || !options.active() || scope === 'status') return
+        if (signal.aborted || !options.active()) return
+        if (scope === 'status') return await readDrafts()
       }
       ownerProven = false
       const list = await client.value.targets(signal)
@@ -159,6 +177,8 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
       if (signal.aborted || !options.active()) return
       if (configured.some(s => !list.some(t => t.targetRef === s.targetRef && t.appType === s.config.target.appType
         && t.formUuid === s.config.target.formUuid))) throw new Error()
+      if (scope !== 'menu') await readDrafts()
+      if (signal.aborted || !options.active()) return
       targets.value = list; settings.value = configured; columnIds.value = readable
       options.onListLoaded?.(configured)
       loaded.value = true
@@ -173,8 +193,33 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     } finally { busy.value = false; reading.value = false }
   }
   function edit(target?: YidaOwnerTarget, setting?: YidaTargetSetting) {
-    if (blocked.value || !loaded.value || !canEdit.value) return
-    editing.value = { target, setting }; notice.value = ''; error.value = ''
+    if (blocked.value || !loaded.value || !canEdit.value || draftIssue.value) return
+    const draft = editDrafts.value.find(item => item.targetRef === (target?.targetRef ?? ''))
+    editing.value = { target, setting, draft }; notice.value = ''; error.value = ''
+  }
+  function resume(item: YidaEditDraft) {
+    if (!editDrafts.value.includes(item)) return
+    const target = targets.value.find(t => t.targetRef === item.targetRef)
+    if (item.targetRef && !target) { draftIssue.value = 'conflict'; return }
+    edit(target, settings.value.find(s => s.targetRef === item.targetRef))
+  }
+  function updateDraft(key: string, item?: YidaEditDraft) {
+    if (signal.aborted) return
+    const remaining = editDrafts.value.filter(row => row.targetRef !== key)
+    editDrafts.value = item ? [...remaining, item] : remaining
+  }
+  async function discard(item: YidaEditDraft) {
+    if (!client.value || blocked.value || draftIssue.value || !editDrafts.value.includes(item)) return
+    busy.value = true; notice.value = ''
+    try {
+      await client.value.discardEditDraft({ sheetId: options.sheetId(), registrationId: registrationId.value,
+        targetRef: item.targetRef, expectedVersion: item.version }, signal)
+      updateDraft(item.targetRef)
+    } catch (reason) {
+      if (!signal.aborted) draftIssue.value = reason instanceof YidaOwnerClientError
+        && (reason.code === 'YIDA_SETUP_DRAFT_CONFLICT' || reason.code.endsWith('_REFRESH_REQUIRED'))
+        ? 'conflict' : 'unknown'
+    } finally { busy.value = false }
   }
   function rotate(target: YidaOwnerTarget) {
     if (rotating.value || editing.value || blocked.value || !loaded.value || !state.value?.credentialRotationEnabled || !canEdit.value
@@ -222,6 +267,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   return {
     access, state, client, sessionClient, signal, ownerRoleEnabled, targets, settings, columns, entries, enabledEntries, loaded, busy, blocked, saving,
     error, notice, canEdit, missingEditSwitches, editing, rotating, rotationNotice, rotate, rotated,
+    editDrafts, registrationId, draftIssue, updateDraft, resume, discard,
     start, load, edit, saved, toggle, membershipRequired, dispose: () => end('idle'),
   }
 }

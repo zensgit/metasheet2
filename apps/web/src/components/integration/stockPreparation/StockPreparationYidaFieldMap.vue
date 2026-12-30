@@ -44,7 +44,7 @@ v-if="!row.yidaRequired && remaining.length" :value="row.target"
           <label class="ym__required" :class="{ 'ym__required--on': row.yidaRequired }">
             <input
 v-model="row.yidaRequired" type="checkbox" :aria-label="label(row) + ' 宜搭必填'"
-              :data-testid="'sp-target-required-' + row.target" :disabled="disabled || row.requiredByForm">
+              :data-testid="'sp-target-required-' + row.target" :disabled="disabled || row.requiredByForm" @change="markEdited(row)">
             {{ row.yidaRequired ? '必填' : '选填' }}
           </label>
           <span class="ym__example"><span class="ym__mobile">示例值 </span>{{ example(row) }}</span>
@@ -55,7 +55,7 @@ v-if="!row.yidaRequired" type="button" class="ym__remove" :disabled="disabled"
         <p v-if="!row.fieldId && !choices(row).length" class="ym__warning">没有可用的{{ row.control === 'number' ? '数字' : '文本' }}列，请核对列的类型，以及当前账号能否查看。</p>
         <StockPreparationYidaOptions
           v-if="row.fieldId && isYidaChoice(row.control)"
-          :row="row" :disabled="disabled" :source-label="sourceLabel(row)" :identity="identity(row)" @change="Object.assign(row, $event)"
+          :row="row" :disabled="disabled" :track-edits="trackEdits" :source-label="sourceLabel(row)" :identity="identity(row)" @change="Object.assign(row, $event)"
         />
         <label v-if="primary && row.fieldId && (advanced || !row.source || conflicting(row))" class="ym__options">
           这一列表示
@@ -118,6 +118,7 @@ const props = defineProps<{
   fields: readonly MetaField[]
   primary: boolean
   saved: boolean
+  trackEdits?: boolean
   reread?: boolean
   disabled: boolean
   issue: string
@@ -184,7 +185,11 @@ function conflicting(row: YidaSheetMapping) {
   return row.source !== inferYidaSource(row, props.fields)
     || mapped.value.some(other => other !== row && other.source === row.source)
 }
+function markEdited(row: YidaSheetMapping) {
+  if (props.trackEdits) row.edited = true
+}
 function setColumn(row: YidaSheetMapping, id: string) {
+  markEdited(row)
   if (row.fieldId !== id && row.selection?.mode !== 'raw') delete row.selection
   row.fieldId = id
   if (props.primary) { row.source = inferYidaSource(row, props.fields); dropRawForProject(row) }

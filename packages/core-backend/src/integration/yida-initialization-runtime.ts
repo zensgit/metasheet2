@@ -4,6 +4,7 @@ import { getRequestContextStorage } from '../context/request-context'
 import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
 import { DEFAULT_ENCRYPTION_KEY, DEFAULT_ENCRYPTION_SALT, getEncryptionMaterialIssues } from '../security/encrypted-secrets'
 import { AutomationActorAuthorityError } from './automation-live-authority'
+import { pendingYidaRegistration } from './yida-target-edit-draft-runtime'
 import { appendYidaConfigAction } from './yida-config-actions'
 import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaMembership } from './yida-owner-identity'
 import { readYidaCredentialGeneration, type YidaBindingVerifier, type YidaCredentialGeneration } from './yida-effective-binding'
@@ -366,8 +367,11 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
       if (mode === 'rotate') requireRotationEnabled()
       const rotation = mode === 'rotate' ? captureRotation(supplied) : undefined
       const suppliedInput = (mode === 'initialize' || mode === 'register') && !savedMode ? captureInput(supplied) : undefined
-      const parsed = record(options, mode === 'initialize' ? ['signal', 'expectedDraftVersion'] : ['signal'], [])
-      const expectedDraftVersion = parsed.expectedDraftVersion
+      const parsed = record(options, mode === 'initialize' ? ['signal', 'expectedDraftVersion']
+        : mode === 'register' ? ['signal', 'sheetId', 'registrationId', 'expectedDraftVersion'] : ['signal'], [])
+      const sheetId = parsed.sheetId === undefined ? undefined : id(parsed.sheetId)
+      const registrationId = parsed.registrationId === undefined ? undefined : id(parsed.registrationId)
+      const expectedDraftVersion = parsed.expectedDraftVersion as number | undefined
       if (expectedDraftVersion !== undefined && (typeof expectedDraftVersion !== 'number'
         || !Number.isInteger(expectedDraftVersion) || expectedDraftVersion < 0 || expectedDraftVersion > 2147483647)) fail('INPUT')
       const caller = signal(parsed), state = active
@@ -569,6 +573,13 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               let registered: YidaTargetsView['registered'] = null
               if (mode === 'register' && input) {
                 if (input.commandId === commandId) fail('CONFLICT')
+                const draftsOn = readSetupDrafts() === 'true'
+                if (draftsOn ? !sheetId || !registrationId || expectedDraftVersion === undefined
+                  : sheetId !== undefined || registrationId !== undefined || expectedDraftVersion !== undefined) {
+                  fail('DRAFT_CHANGED')
+                }
+                const moveDraft = draftsOn ? await checked(() => pendingYidaRegistration(trx, dependencies.security, identity,
+                  sheetId!, registrationId!, expectedDraftVersion!, connectionInput?.connectionId, (input!.draft as { config: Row }).config.target)) : undefined
                 const prior = await trx.query('SELECT command_id FROM integration_yida_target_registrations WHERE command_id=$1', [input.commandId])
                 if (prior.rows.length !== 0) fail('CONFLICT')
                 // Same permanent-seal material refusals as slot 1 (both checks), before the producer.
@@ -594,6 +605,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                   tenant_id: tenantId, workspace_id: null, operation_id: draft.operationId, credential_ref: credentialRef, credential_generation: 1 }
                 if (inserted.rows.length !== 1 || inserted.rowCount !== 1
                   || Object.entries(expected).some(([key, value]) => inserted.rows[0][key] !== value)) fail('UNAVAILABLE')
+                if (moveDraft) await checked(() => moveDraft(targetRef))
                 registered = Object.freeze({ commandId: input.commandId, slot: Number(slot), targetRef, draft })
               }
               const targets: YidaTargetSummary[] = []
@@ -605,6 +617,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                 && !target.credentialUnavailable && target.credentialGeneration === undefined)) fail('UNAVAILABLE')
               if (registered) await appendYidaConfigAction(trx, identity, { action: 'register_target',
                 targetRef: registered.targetRef, commandId: registered.commandId, resultVersion: 1 })
+              if (registered && (readSetupDrafts() === 'true') !== (expectedDraftVersion !== undefined)) fail('DRAFT_CHANGED')
               checkpoint()
               return Object.freeze({ targets: Object.freeze(targets), registered, canSend: false, tokenIssued: false, externalWriteAttempted: false }) as YidaTargetsView
             }
@@ -767,7 +780,10 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
     credentialRotationEnabled,
     // Y2, multi-target switch ON only: list the anchor owner's targets / register one more (slot 2..16).
     targets(actor: YidaInitializationActor, options: { signal?: AbortSignal } = {}) { return execute(actor, undefined, options, 'targets') as Promise<YidaTargetsView> },
-    registerTarget(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'register') as Promise<YidaTargetsView> },
+    registerTarget(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput,
+      options: { signal?: AbortSignal; sheetId?: string; registrationId?: string; expectedDraftVersion?: number } = {}) {
+      return execute(actor, input, options, 'register') as Promise<YidaTargetsView>
+    },
     multiTargetEnabled(): boolean { return multiTargetOn() },
     deactivate() { ++generation; return active ? drain(active) : Promise.resolve() },
     stop() { if (terminalDrain) return terminalDrain; terminal = true; ++generation; return terminalDrain = active ? drain(active) : Promise.resolve() },

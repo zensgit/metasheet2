@@ -15,6 +15,7 @@ import { YIDA_SETUP_DRAFTS_UP_SQL } from '../../src/db/migrations/zzzz2026120418
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
 import * as authority from '../../src/integration/automation-live-authority'
+import * as targetEditDrafts from '../../src/integration/yida-target-edit-draft-runtime'
 import * as configActions from '../../src/integration/yida-config-actions'
 import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
 import * as effectiveBinding from '../../src/integration/yida-effective-binding'
@@ -296,6 +297,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
       if (specifier === './yida-effective-binding') return effectiveBinding
       if (specifier === './yida-owner-identity') return ownerIdentity
       if (specifier === './yida-config-actions') return configActions
+      if (specifier === './yida-target-edit-draft-runtime') return targetEditDrafts
       if (specifier === './yida-credential-rotation-runtime') return credentialRotation
       if (specifier === './yida-initialization-bootstrap') return bootstrap
       if (specifier === '../security/encrypted-secrets') return encryptedSecrets

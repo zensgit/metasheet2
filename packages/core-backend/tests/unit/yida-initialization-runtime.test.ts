@@ -6,6 +6,7 @@ import ts from 'typescript'
 import winston from 'winston'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authority from '../../src/integration/automation-live-authority'
+import * as targetEditDrafts from '../../src/integration/yida-target-edit-draft-runtime'
 import * as configActions from '../../src/integration/yida-config-actions'
 import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
 import * as effectiveBinding from '../../src/integration/yida-effective-binding'
@@ -70,6 +71,7 @@ function loadMutant(source: string, logger = coreLogger): typeof import('../../s
     if (specifier === './yida-effective-binding') return effectiveBinding
     if (specifier === './yida-owner-identity') return ownerIdentity
     if (specifier === './yida-config-actions') return configActions
+    if (specifier === './yida-target-edit-draft-runtime') return targetEditDrafts
     if (specifier === './yida-credential-rotation-runtime') return credentialRotation
     if (specifier === './yida-initialization-bootstrap') return bootstrap
     if (specifier === '../security/encrypted-secrets') return encryptedSecrets

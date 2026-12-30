@@ -262,7 +262,7 @@ async function toggleMenu(open: boolean) {
   if (!open) return
   panel.value = 'settings'
   void nextTick(() => menu.value?.focus())
-  await load()
+  await load('menu')
   // The popover was positioned while its contents were still loading. Keep
   // the last options reachable on small screens once all targets arrive.
   await nextTick()
@@ -301,7 +301,7 @@ async function open(next: Panel, freshStatus = false) {
     && visible.value && panel.value === next && !signal.aborted) void delivery.value?.preview()
 }
 function close() {
-  if (blocked.value) return
+  if (blocked.value || (editing.value && state.value?.setupDraftsEnabled && !settingsPanel.value?.mayLeave())) return
   editing.value = null; visible.value = false; loaded.value = false; picked.value = []
   maximized.value = false
   manualIds.value = null

@@ -96,6 +96,39 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await click('sp-approve', row(slot))
   }
 
+  it('reads edit drafts only on entering settings from the sheet menu', async () => {
+    await mount({ setupDraftsEnabled: true })
+    fetchSpy.mockResolvedValueOnce(ok(list([1, 2]))).mockResolvedValueOnce(ok(settingsList([setting(2)])))
+    await click('sp-push-open')
+    expect(sent('/target-settings/edit-drafts')).toEqual([])
+    fetchSpy.mockResolvedValueOnce(ok({ ...initialized, setupDraftsEnabled: true })).mockResolvedValueOnce(ok({ registrationId: 'reg', drafts: [] }))
+    await click('sp-push-settings')
+    expect(sent('/target-settings/edit-drafts')).toEqual([{ kind: 'list', sheetId: 'sheet1' }])
+    expect(q('sp-target-edit-2').disabled).toBe(false)
+  })
+  it.each(['button', 'Escape', 'backdrop'])('asks before losing a pending mapping via %s', async action => {
+    await mount({ setupDraftsEnabled: true })
+    fetchSpy.mockResolvedValueOnce(ok(list([1, 2]))).mockResolvedValueOnce(ok(settingsList([setting(2)])))
+      .mockResolvedValueOnce(ok({ ...initialized, setupDraftsEnabled: true })).mockResolvedValueOnce(ok({ registrationId: 'reg', drafts: [] }))
+      .mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-push-open'); await click('sp-push-settings'); await click('sp-target-edit-2'); await readForm(2)
+    await type('sp-target-column-component0', 'column5')
+    const dialog = q('sp-target-dialog')
+    const leave = () => {
+      if (action === 'button') q('sp-target-close').click()
+      else if (action === 'Escape') dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      else dialog.parentElement!.click()
+    }
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    try {
+      leave(); await flush()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(q('sp-target-column-component0').value).toBe('column5')
+      leave(); await flush()
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(find('sp-yida-target-editor')).toBeNull()
+    } finally { confirm.mockRestore() }
+  })
   it('keeps the entry hidden while multi-target is off', async () => {
     await mount({ multiTargetEnabled: false })
     expect(find('sp-target-open')).toBeNull()

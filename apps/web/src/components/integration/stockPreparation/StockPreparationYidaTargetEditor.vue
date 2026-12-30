@@ -2,8 +2,14 @@
   <section class="target-edit" data-testid="sp-yida-target-editor">
     <header>
       <strong>{{ !target ? '添加宜搭目标' : previous ? '编辑推送配置' : '关联本表' }}</strong>
-      <button type="button" :disabled="saving" data-testid="sp-target-cancel" @click="emit('close')">返回列表</button>
+      <button type="button" :disabled="saving" data-testid="sp-target-cancel" @click="close">返回列表</button>
     </header>
+    <p v-if="draftStatus && !versionChanged" role="status" data-testid="sp-target-draft-status">{{ draftStatus }}</p>
+    <p v-if="restored" role="status">已恢复草稿。请核对最新字段，重新确认。</p>
+    <p v-if="restored?.connectionRevoked && !destination.connectionId" role="alert">原连接不可用，请重新选择连接。</p>
+    <p v-else-if="restored && !destination.connectionId" role="status">请选择连接。新增连接需重新填写凭据。</p>
+    <p v-if="sourceChanged" role="alert">部分来源列不可用或类型已变，请重新选择。</p>
+    <p v-if="versionChanged" role="alert">配置已在别处修改，草稿已停止同步。请返回列表核对。</p>
     <div class="target-edit__info">
       <label>目标名称<input v-model.trim="name" data-testid="sp-target-name" placeholder="如 备料测试表" maxlength="64" :disabled="saving"></label>
       <label>推送范围
@@ -29,7 +35,7 @@ type="button" :disabled="saving" data-testid="sp-target-connection-toggle"
       v-show="!catalog || showConnection"
       :state="state" :session-client="sessionClient" :locked="saving" for-target
       :preset="target ? { ...target, connectionId: previous?.connectionId } : undefined"
-      @catalog-change="readCatalog"
+      :restore="restoreDestination" @destination-change="selectDestination" @catalog-change="readCatalog"
     />
     <p v-if="!catalog && draft" role="status" data-testid="sp-target-draft-kept">已填的对应和选项暂时保留。重新读取同一张表单后，仍适用的会恢复。</p>
     <template v-if="catalog">
@@ -38,7 +44,7 @@ type="button" :disabled="saving" data-testid="sp-target-connection-toggle"
       <p v-if="rereadNote" role="status" data-testid="sp-target-reread">{{ rereadNote }}</p>
       <StockPreparationYidaFieldMap
         v-model="rows" :fields="fields" :primary="primary" :saved="!!previous" :reread="!!rereadNote" :disabled="saving"
-        :issue="mapping.issue" :unsupported="catalog.fields.length - rows.length"
+        :issue="mapping.issue" :unsupported="catalog.fields.length - rows.length" :track-edits="state.setupDraftsEnabled"
       />
       <div class="target-edit__checks">
         <template v-if="!target">
@@ -60,7 +66,7 @@ v-model.trim="reviewRef" data-testid="sp-target-review"
       <p v-if="error" ref="errorNote" role="alert" tabindex="-1" class="target-edit__error" data-testid="sp-target-error">{{ error }}</p>
       <div class="target-edit__actions">
         <small>{{ saveHint || '仅保存到当前这张表，不会向宜搭发送记录。' }}</small>
-        <button type="button" :disabled="saving" @click="emit('close')">取消</button>
+        <button type="button" :disabled="saving" @click="close">取消</button>
         <button class="primary" type="button" data-testid="sp-target-save" :disabled="!maySave" @click="save">
           {{ saving ? '正在保存…' : target ? '保存配置' : '登记并保存配置' }}
         </button>
@@ -70,13 +76,14 @@ v-model.trim="reviewRef" data-testid="sp-target-review"
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, watch } from 'vue'
 import { randomUuid } from '../../../utils/uuid'
-import { YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../../../services/integration/yidaOwner'
+import { useYidaTargetEditDraft } from '../../../composables/useYidaTargetEditDraft'
+import { YidaOwnerClientError, type YidaEditDestination, type YidaEditDraft, type YidaOwnerClient, type YidaOwnerTarget } from '../../../services/integration/yidaOwner'
 import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
 import { validYidaConnectionName, YidaInitializationClientError, type createYidaInitializationClient, type YidaInitializationState } from '../../../services/integration/yidaInitialization'
 import StockPreparationYidaFieldMap from './StockPreparationYidaFieldMap.vue'
-import { buildTargetMapping, changedYidaFields, droppedYidaRows, targetMappingRows, type YidaSheetMapping,
+import { buildTargetMapping, changedYidaFields, droppedYidaRows, sourceColumnType, targetMappingRows, type YidaSheetMapping,
   type YidaTargetCatalog, type YidaTargetSave, type YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
 import StockPreparationYidaConnectionReuse from './StockPreparationYidaConnectionReuse.vue'
@@ -86,26 +93,37 @@ const props = defineProps<{
   sessionClient: () => ReturnType<typeof createYidaInitializationClient>
   client: YidaOwnerClient
   sheetId: string
+  registrationId: string
   fields: readonly MetaField[]
   views: readonly MetaView[]
   targets: readonly YidaOwnerTarget[]
   existing?: YidaOwnerTarget
   previous?: YidaTargetSetting
+  restored?: YidaEditDraft
 }>()
 const emit = defineEmits<{
   close: []
   busy: [busy: boolean]
   saved: [setting: YidaTargetSetting, review?: boolean]
   registered: [targets: readonly YidaOwnerTarget[]]
+  'draft-change': [targetRef: string, draft?: YidaEditDraft]
+  'refresh-required': [reason: 'conflict' | 'unknown']
 }>()
+const initial = props.restored?.draft
+let baseVersion = initial?.baseVersion ?? props.previous?.version ?? 0
+const versionChanged = !!initial && baseVersion !== (props.previous?.version ?? 0)
+const restoreDestination = initial && { appType: initial.appType, formUuid: initial.formUuid, connectionId: initial.connectionId }
+const destination = shallowRef<YidaEditDestination>(restoreDestination ?? {
+  connectionId: props.previous?.connectionId ?? '', appType: props.existing?.appType ?? '', formUuid: props.existing?.formUuid ?? '',
+})
 const target = shallowRef(props.existing)
 const primary = computed(() => target.value?.slot === 1)
 const showConnection = ref(false)
-const name = ref(props.previous?.name ?? (primary.value ? '产品资料表' : ''))
+const name = ref(initial?.name ?? props.previous?.name ?? (primary.value ? '产品资料表' : ''))
 const initialEnabled = props.previous?.closedReason ? true : props.previous?.enabled ?? true
-const viewId = ref(props.previous?.viewId ?? ''), enabled = ref(initialEnabled)
+const viewId = ref(initial?.viewId ?? props.previous?.viewId ?? ''), enabled = ref(initial?.enabled ?? initialEnabled)
 const rereading = ref(false)
-const reviewRef = ref(''), confirmed = ref(false), register = ref(false), saving = ref(false), error = ref('')
+const reviewRef = ref(initial?.reviewRef ?? ''), confirmed = ref(false), register = ref(false), saving = ref(false), error = ref('')
 const catalog = shallowRef<YidaTargetCatalog | null>(null)
 const connection = ref<InstanceType<typeof StockPreparationYidaConnectionReuse>>()
 const initialName = name.value
@@ -115,8 +133,19 @@ const unknownView = computed(() => !!viewId.value && !props.views.some(view => v
 const duplicate = computed(() => !target.value && props.targets.some(item => item.appType === catalog.value?.appType && item.formUuid === catalog.value?.formUuid))
 const unavailable = computed(() => props.previous?.config.fieldMap.some(entry => !rows.value.some(row => row.target === entry.target)))
 // A manual re-read clears the catalog first. Keep what was filled in until the same form is read again.
-const draft = shallowRef<{ appType: string; formUuid: string; rows: YidaSheetMapping[] } | null>(null)
-const dirty = computed(() => name.value !== initialName || viewId.value !== (props.previous?.viewId ?? '')
+const draft = shallowRef<{ appType: string; formUuid: string; rows: YidaSheetMapping[]; partial?: true } | null>(null)
+const sourceChanged = computed(() => props.state.setupDraftsEnabled && (catalog.value ? rows.value : draft.value?.rows)?.some(row =>
+  row.fieldId && !props.fields.some(field => field.id === row.fieldId
+    && sourceColumnType(field) === (row.control === 'number' ? 'number' : 'string'))))
+if (initial?.rows.length) {
+  draft.value = { appType: initial.appType, formUuid: initial.formUuid, partial: true,
+    rows: initial.rows.map(row => {
+      const restored = { ...row, edited: true as const, label: row.target, requiredByForm: false }
+      if (row.selection) restored.selection = structuredClone(toRaw(row.selection))
+      return restored
+    }) }
+}
+const dirty = computed(() => autosave.unsynced.value || name.value !== initialName || viewId.value !== (props.previous?.viewId ?? '')
   || enabled.value !== initialEnabled || !!connection.value?.dirty || !!catalog.value || !!draft.value)
 defineExpose({ dirty, saving })
 const rereadNote = ref(''), needsReread = ref(false)
@@ -131,10 +160,11 @@ function readCatalog(value: YidaTargetCatalog | null) {
 }
 function describeReread(kept: readonly YidaSheetMapping[]) {
   const dropped = droppedYidaRows(kept, rows.value)
-  const added = rows.value.filter(row => !kept.some(old => old.target === row.target)).length
+  // A persisted edit omits untouched fields. Only two full reads can prove a field is new.
+  const added = draft.value?.partial ? 0 : rows.value.filter(row => !kept.some(old => old.target === row.target)).length
   return (dropped.length
     ? `已重新读取表单。${dropped.map(label => `「${label}」`).join('')}已不在表单中或改了类型，原来的对应和选项已清除，其余已保留。`
-    : '已重新读取表单，已填的对应和选项都已保留。') + (added ? `表单新增 ${added} 个字段，请核对。` : '')
+    : sourceChanged.value ? '已重新读取表单，请核对对应关系。' : '已重新读取表单，已填的对应和选项都已保留。') + (added ? `表单新增 ${added} 个字段，请核对。` : '')
 }
 const mapping = computed(() => {
   if (!catalog.value) return { issue: '', value: null }
@@ -142,6 +172,7 @@ const mapping = computed(() => {
   catch (reason) { return { issue: reason instanceof Error ? reason.message : '请核对字段映射。', value: null } }
 })
 const saveHint = computed(() => {
+  if (versionChanged || autosave.stopped.value) return '请返回列表刷新后核对。'
   if (connection.value?.revoking) return '正在撤销连接，请稍候。'
   if (needsReread.value) return '请重新读取表单，再核对字段。'
   if (!validYidaConnectionName(name.value)) return '请填写有效的目标名称。'
@@ -158,10 +189,53 @@ watch([name, viewId, enabled, reviewRef, catalog, rows], () => {
 }, { deep: true, flush: 'sync' })
 const lifetime = new AbortController()
 onBeforeUnmount(() => lifetime.abort())
+const autosave = useYidaTargetEditDraft({
+  client: props.client, sheetId: props.sheetId, registrationId: props.registrationId,
+  targetRef: props.existing?.targetRef ?? '', restored: props.restored,
+  enabled: props.state.setupDraftsEnabled && !versionChanged, signal: lifetime.signal,
+  update: (key, item) => emit('draft-change', key, item),
+  refresh: reason => emit('refresh-required', reason),
+  snapshot() {
+    const { connectionId, appType, formUuid } = destination.value
+    const kept = catalog.value ? rows.value
+      : draft.value?.appType === appType && draft.value.formUuid === formUuid ? draft.value.rows : []
+    return { name: name.value, viewId: viewId.value, enabled: enabled.value, reviewRef: reviewRef.value,
+      connectionId, appType, formUuid, baseVersion,
+      rows: kept.filter(row => row.fieldId || row.edited || row.yidaRequired || (primary.value && row.source))
+        .map(({ fieldId, source, target, control, optionsText, optionsEdited, formOptions, yidaRequired, selection }) => ({
+          fieldId, source, target, control, yidaRequired,
+          optionsText: !optionsEdited && optionsText === formOptions?.join('\n') ? '' : optionsText,
+          ...(optionsEdited ? { optionsEdited } : {}),
+          ...(selection ? { selection: JSON.parse(JSON.stringify(selection)) as typeof selection } : {}),
+        })) }
+  },
+})
+const draftStatus = autosave.status
+function selectDestination(value: YidaEditDestination, edited: boolean) {
+  const previous = destination.value
+  if (previous.connectionId === value.connectionId && previous.appType === value.appType && previous.formUuid === value.formUuid) return
+  destination.value = value
+  if (edited) autosave.changed()
+}
+watch([name, viewId, enabled, reviewRef], autosave.changed, { flush: 'sync' })
+// A form read replaces the array. Only changes inside it are user edits.
+watch(rows, (value, old) => { if (value === old) autosave.changed() }, { deep: true, flush: 'sync' })
+async function close() {
+  if (autosave.syncing()) {
+    saving.value = true; emit('busy', true)
+    const synced = await autosave.flush()
+    if (lifetime.signal.aborted) return
+    saving.value = false; emit('busy', false)
+    if (!synced) return
+  }
+  emit('close')
+}
 let registrationUncertain = false
 const errorNote = ref<HTMLElement | null>(null)
 // The server answers with a closed code only. Each sentence names what the owner can do about that code.
 const saveFailures: Readonly<Record<string, string>> = {
+  YIDA_OWNER_HTTP_REFRESH_REQUIRED: '请刷新页面后重试。',
+  YIDA_SETUP_DRAFT_REFRESH_REQUIRED: '草稿已变，请返回列表刷新核对。',
   [YIDA_MEMBERSHIP_REQUIRED]: '没有保存。' + yidaMembershipMessage.zh,
   YIDA_INITIALIZATION_CONFLICT: '没有保存。当前信息可能与登记此目标时不一致，也可能是配置已在别处改过。请返回列表刷新后核对。',
   YIDA_INITIALIZATION_FORM_READ_REQUIRED: '没有保存。请点「查看连接」重新读取表单字段，核对后再保存。',
@@ -242,9 +316,10 @@ async function save() {
   saving.value = true; emit('busy', true); error.value = ''
   let result: Saved | undefined
   try {
+    if (props.state.setupDraftsEnabled && !await autosave.flush()) return
     const { connectionId } = directory
     if (!target.value) {
-      if (registrationUncertain) {
+      if (registrationUncertain && !props.state.setupDraftsEnabled) {
         const latest = await props.client.targets(signal)
         if (signal.aborted) return
         emit('registered', latest)
@@ -253,14 +328,15 @@ async function save() {
       if (!target.value) {
         registrationUncertain = true
         const created = await props.client.registerTarget({ commandId: randomUuid(), connectionId, reviewRef: reviewRef.value,
-          config: data.config }, signal)
+          config: data.config, ...(props.state.setupDraftsEnabled ? { sheetId: props.sheetId, ...autosave.observed() } : {}) }, signal)
         if (signal.aborted) return
         target.value = created.target
+        autosave.registered(created.target.targetRef)
         emit('registered', created.targets)
       }
     }
     result = await saveSetting({
-      sheetId: props.sheetId, targetRef: target.value.targetRef, expectedVersion: props.previous?.version ?? 0,
+      sheetId: props.sheetId, targetRef: target.value.targetRef, expectedVersion: baseVersion, ...autosave.observed(),
       name: name.value, enabled: enabled.value, connectionId, ...data, confirmRequired: true,
       ...(viewId.value ? { viewId: viewId.value } : {}),
     }, directory, signal)
@@ -268,6 +344,11 @@ async function save() {
     if (signal.aborted) return
     const refusal: { code: string; reason?: string } = reason instanceof YidaOwnerClientError ? reason : { code: '' }
     const code = refusal.reason ?? refusal.code
+    if (code.endsWith('_REFRESH_REQUIRED') || code === 'YIDA_SETTING_CHANGED' || code === 'YIDA_SETTING_EXISTS') {
+      autosave.stop('conflict')
+    } else if (!Object.hasOwn(saveFailures, code) && !code.endsWith('_DENIED') && code !== 'YIDA_SETTING_TARGET_MISMATCH') {
+      autosave.stop('unknown')
+    }
     error.value = code === 'YIDA_SETTING_TARGET_MISMATCH' && primary.value ? primaryMismatch
       : Object.hasOwn(saveFailures, code) ? saveFailures[code]
         : code.endsWith('_DENIED') ? '没有保存此配置的权限，请联系管理员。'
@@ -281,7 +362,11 @@ async function save() {
     if (!signal.aborted) { saving.value = false; emit('busy', false) }
   }
   // Last, because the host closes this editor on it: an unmounted editor can no longer report that it is done.
-  if (result && !signal.aborted) emit('saved', result.setting, result.review)
+  if (result && !signal.aborted) {
+    autosave.committed()
+    baseVersion = result.setting.version
+    emit('saved', result.setting, result.review)
+  }
 }
 </script>
 

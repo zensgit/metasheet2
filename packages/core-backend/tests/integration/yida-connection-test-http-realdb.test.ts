@@ -30,6 +30,8 @@ import { YIDA_TARGET_SETTINGS_UP_SQL } from '../../src/db/migrations/zzzz2026121
 import { YIDA_MATERIAL_REVIEWS_DOWN_SQL, YIDA_MATERIAL_REVIEWS_UP_SQL } from '../../src/db/migrations/zzzz20261217120000_create_integration_yida_material_reviews'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_CONFIG_ACTIONS_DOWN_SQL, YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
+import { createYidaSetupDraftRuntime } from '../../src/integration/yida-setup-draft-runtime'
+import { YIDA_TARGET_EDIT_DRAFTS_DOWN_SQL, YIDA_TARGET_EDIT_DRAFTS_UP_SQL } from '../../src/db/migrations/zzzz20261230100000_create_integration_yida_target_edit_drafts'
 import { YIDA_TARGET_SETTING_CLOSED_REASON_DOWN_SQL, YIDA_TARGET_SETTING_CLOSED_REASON_UP_SQL } from '../../src/db/migrations/zzzz20261229100000_add_integration_yida_target_setting_closed_reason'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
@@ -85,10 +87,12 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     { id: 'source5', type: 'string' }, { id: 'source6', type: 'string' },
     { id: 'memo', type: 'string' }, { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
   const delivered: Row[] = []
+  let editSwitch = 'false'
   let multi = false, readable = true, sheetLive = true
   let controls = components, loseReceipt = false, reviewExport = true, ownerSend = true
   let observeSourceLocks: (() => Promise<void>) | undefined
   let afterTargetVerification: (() => Promise<void>) | undefined
+  let beforeCommit: (() => Promise<void>) | undefined
   let duringTokenExchange: (() => Promise<void>) | undefined
   let beforeReviewLock: (() => Promise<void>) | undefined
   let hiddenAtReview: string | undefined
@@ -180,6 +184,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       await client.query('BEGIN'); sql.push('BEGIN')
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
       const result = await work({ async query(text, params) { sql.push(text); const r = await client.query(multi ? text.replaceAll('public.', ident(schema) + '.') : text, params); return { rows: r.rows, rowCount: r.rowCount } } })
+      await beforeCommit?.()
       await client.query('COMMIT'); committed = true; sql.push('COMMIT')
       return result
     } catch (error) { if (!committed) await client.query('ROLLBACK'); throw error } finally { client.release() }
@@ -194,7 +199,9 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   async function start() {
     const savedSwitch = () => savedEnabled ? 'true' : 'false'
     const multiSwitch = () => multi ? 'true' : 'false'
-    const shared = { database, readMultiTargetEnablement: multiSwitch, readSavedConnectionsEnablement: savedSwitch, readFormFieldsEnablement: savedSwitch,
+    const readSetupDraftsEnablement = () => editSwitch
+    const drafts = createYidaSetupDraftRuntime({ database, security, readEnablement: readSetupDraftsEnablement })
+    const shared = { database, readSetupDraftsEnablement, readMultiTargetEnablement: multiSwitch, readSavedConnectionsEnablement: savedSwitch, readFormFieldsEnablement: savedSwitch,
       resolveSavedConnection: createYidaSavedConnectionResolver(security) }
     const probeRuntime = createYidaConnectionTestRuntime({ ...shared, fetch: syntheticFetch, readEnablement: () => enablement,
       verifyBinding: (trx, scope, targetRef) => initRuntime.verifyBinding(trx, scope, targetRef) })
@@ -237,8 +244,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       stops.push(() => runtime.stop(), () => registration.stop())
       send = runtime
     }
-    app.use(PREFIX, createIntegrationYidaOwnerRouter(send, initRuntime, probeRuntime, sheet, undefined, savedRuntime, undefined,
-      createYidaTargetSettings({ database, security, reauthorizeSourceBinding, enabled: () => multi, resolveSavedConnection: shared.resolveSavedConnection,
+    app.use(PREFIX, createIntegrationYidaOwnerRouter(send, initRuntime, probeRuntime, sheet, undefined, savedRuntime, drafts,
+      createYidaTargetSettings({ database, security, readSetupDraftsEnablement, reauthorizeSourceBinding, enabled: () => multi, resolveSavedConnection: shared.resolveSavedConnection,
         async verifyTargetConnection(actor, input, options) {
           const verified = await initRuntime.verifyTargetConnection(actor, input, options)
           await afterTargetVerification?.()
@@ -359,6 +366,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       await admin.query('INSERT INTO user_orgs VALUES($1,$2,true)', [actor.actorId, owner.tenantId])
     }
     sql.length = 0; tokenBodies.length = 0; foreignFetch.length = 0; logs.length = 0
+    editSwitch = 'false'
     principal = owner; enablement = 'false'; tokenOutcome = 'ok'
     controls = components; loseReceipt = false; reviewExport = true; ownerSend = true
     savedEnabled = false; fieldReads.length = 0; multi = false; readable = true; sheetLive = true; delivered.length = 0
@@ -367,6 +375,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     unreadableMaterial = undefined
     observeSourceLocks = undefined
     afterTargetVerification = undefined
+    beforeCommit = undefined
     beforeReviewLock = undefined
     duringTokenExchange = undefined
     hiddenAtReview = undefined
@@ -580,8 +589,197 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
         return { thirdRef, thirdConfig }
       } finally { clock.mockRestore() }
     }
-    return { commandId: initial.commandId, old, appType, targetRef, settings, config, fieldMap, fieldCatalog, values, save, post, list, prepare, addTarget }
+    return { commandId: initial.commandId, old, appType, targetRef, settings, config, fieldMap, fieldCatalog, example, values, save, post, list, prepare, addTarget }
   }
+
+  async function editableTarget() {
+    // Upgrade with an initialized slot, a saved connection and a registered second form.
+    const current = await managedTarget()
+    await admin.query(YIDA_TARGET_EDIT_DRAFTS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
+    editSwitch = 'true'
+    const registrationId = data(await current.post('edit-drafts', { sheetId, kind: 'list' }), 200).registrationId
+    expect(registrationId).toBe('reg')
+    const edit = (body: Row) => current.post('edit-drafts', { sheetId, ...(body.kind === 'list' ? {} : { registrationId }), ...body })
+    const draft = { ...current.config.target, name: '合成编辑', viewId: '', enabled: true, reviewRef: 'synthetic-review',
+      connectionId: current.settings.connectionId, baseVersion: 0, rows: [] }
+    const write = { kind: 'save', targetRef: current.targetRef, expectedVersion: 0, draft }
+    const drafts = async () => data(await edit({ kind: 'list' }), 200).drafts as Row[]
+    return { ...current, registrationId, edit, write, drafts }
+  }
+
+  it('removes pending and registered edits on project deletion and rejects the old window after recreation', async () => {
+    const { edit, write, post, save, registrationId } = await editableTarget()
+    const pending = { ...write, targetRef: '' }
+    const { version } = data(await edit(pending), 200)
+    data(await edit(write), 200)
+    await admin.query('DELETE FROM integration_stock_prep_project_target WHERE tenant_id=$1 AND sheet_id=$2', [owner.tenantId, sheetId])
+    expect((await counts()).integration_yida_target_edit_drafts).toBe(0)
+    await admin.query(`INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id)
+      VALUES('new-reg',$1,'project',$2,'synthetic-object')`, [owner.tenantId, sheetId])
+    const fresh = data(await edit({ kind: 'list' }), 200)
+    expect(fresh).toEqual({ registrationId: 'new-reg', drafts: [] })
+    for (const body of [pending, { ...pending, expectedVersion: version }, write, { kind: 'discard', targetRef: '', expectedVersion: version }]) {
+      expect((await edit(body)).status).toBe(409)
+    }
+    expect((await post('save', { ...save, registrationId, expectedDraftVersion: 0 })).status).toBe(409)
+    expect(Number(data(await edit({ ...pending, registrationId: fresh.registrationId }), 200).version)).toBeGreaterThan(Number(version))
+  }, 30000)
+
+  it('upgrades an initialized site, keeps the prior settings format and only drops an empty edit table', async () => {
+    const { edit, write, drafts, save, post, targetRef, registrationId } = await editableTarget()
+    const down = YIDA_TARGET_EDIT_DRAFTS_DOWN_SQL.replaceAll('public.', ident(schema) + '.')
+    const grants = await admin.query(`SELECT 1 FROM pg_class c,
+      LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
+      WHERE c.oid='integration_yida_target_edit_drafts'::regclass AND a.grantee=0`)
+    expect(grants.rows).toHaveLength(0)
+    const { version } = data(await edit(write), 200)
+    await expect(admin.query(`INSERT INTO integration_yida_target_edit_drafts SELECT * FROM integration_yida_target_edit_drafts`))
+      .rejects.toMatchObject({ code: '23505' })
+    await expect(admin.query("UPDATE integration_yida_target_edit_drafts SET target_ref=$1", [randomUUID()]))
+      .rejects.toMatchObject({ code: '23503' })
+    await expect(admin.query("UPDATE integration_yida_target_edit_drafts SET payload_encrypted='plain'")).rejects.toMatchObject({ code: '23514' })
+    await expect(admin.query(down)).rejects.toMatchObject({ code: '55000' })
+    editSwitch = 'false'
+    denied(await edit({ kind: 'list' }), 404, 'NOT_FOUND')
+    data(await post('save', save), 200)
+    editSwitch = 'true'
+    expect(await drafts()).toMatchObject([{ version, draft: { baseVersion: 0 } }])
+    denied(await edit({ ...write, expectedVersion: version }), 409, 'YIDA_SETUP_DRAFT_CONFLICT')
+    const rebased = await post('save', { ...save, registrationId, expectedVersion: 1, expectedDraftVersion: version })
+    expect(rebased.body).toMatchObject({ error: { message: '请刷新页面后重试。' } })
+    data(await edit({ kind: 'discard', targetRef, expectedVersion: version }), 200)
+    await admin.query(down)
+    editSwitch = 'false'
+    expect(data(await post('save', { ...save, expectedVersion: 1 }), 200)).toMatchObject({ version: 2 })
+  })
+
+  it('serializes two windows and consumes only the observed version with the committed setting and its one audit', async () => {
+    const { post, save, edit, write, drafts, list, registrationId } = await editableTarget()
+    const race = await Promise.all([edit(write), edit(write)])
+    expect(race.map(r => r.status).sort()).toEqual([200, 409])
+    const first = Number((await drafts())[0].version)
+    const newer = { ...write.draft, name: '另一窗口' }
+    afterTargetVerification = async () => {
+      afterTargetVerification = undefined
+      expect(data(await edit({ ...write, expectedVersion: first, draft: newer }), 200)).toEqual({ version: first + 1 })
+    }
+    const stale = await post('save', { ...save, registrationId, expectedDraftVersion: first })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ error: { message: '请刷新页面后重试。' } })
+    expect(data(await list(), 200)).toEqual({ settings: [] })
+    const latest = { ...save, registrationId, expectedDraftVersion: first + 1, reread: 'failed' }
+    await admin.query("ALTER TABLE integration_yida_config_actions ADD CONSTRAINT block_save CHECK (action <> 'save_setting')")
+    expect((await post('save', latest)).status).toBe(503)
+    expect(await drafts()).toMatchObject([{ version: first + 1, draft: newer }])
+    expect(data(await list(), 200)).toEqual({ settings: [] })
+    await admin.query('ALTER TABLE integration_yida_config_actions DROP CONSTRAINT block_save')
+    expect(data(await post('save', latest), 200)).toMatchObject({ enabled: false, version: 1, closedReason: 'FORM_READ_REQUIRED' })
+    expect(await drafts()).toEqual([])
+    expect((await post('save', latest)).status).toBe(409)
+    denied(await edit(write), 409, 'YIDA_SETUP_DRAFT_CONFLICT')
+    const actions = await admin.query(`SELECT action FROM integration_yida_config_actions
+      WHERE action IN ('save_setting','discard_setup_draft','save_setup_draft') ORDER BY created_at`)
+    expect(actions.rows.map(row => row.action)).toEqual(['save_setup_draft', 'save_setup_draft', 'save_setting'])
+    expect(delivered).toEqual([])
+  }, 30000)
+
+  it('keeps the registration and its pending edit together across interruption and retry', async () => {
+    const { commandId, appType, config, example, save, edit, write, drafts, post, registrationId } = await editableTarget()
+    const formUuid = 'FORM-SYNTHETIC-C', connectionId = save.connectionId
+    const third = { ...config, target: { appType, formUuid } }
+    const register = { connectionId, commandId: randomUUID(),
+      draft: { config: third, rowsText: JSON.stringify([example]), allocation: { mode: 'original' } },
+      attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review' } }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
+    try {
+      data(await http('POST', '/initialization/connection-test', { commandId, connectionId, mode: 'saved',
+        form: { appType, formUuid } }), 200)
+      const pending = { ...write, targetRef: '', draft: { ...write.draft, formUuid } }
+      const { version } = data(await edit(pending), 200)
+      const observed = { ...register, sheetId, registrationId, expectedDraftVersion: version }
+      for (const body of [register, { ...observed, registrationId: undefined }, { ...observed, registrationId: 'previous' },
+        { ...observed, expectedDraftVersion: 0 }]) {
+        const refused = await http('POST', '/targets', body)
+        expect(refused.status).toBe(409)
+        expect(refused.body).toMatchObject({ error: { message: '请刷新页面后重试。' } })
+      }
+      // The preliminary sheet lookup still reports the active project while the transaction sees the archive.
+      await admin.query("UPDATE integration_stock_prep_project_target SET status='archived',archived_at=now() WHERE id='reg'")
+      expect((await http('POST', '/targets', observed)).status).toBe(409)
+      expect((await counts()).integration_yida_target_registrations).toBe(1)
+      expect((await edit({ ...pending, expectedVersion: version })).status).toBe(409)
+      expect((await edit({ kind: 'discard', targetRef: '', expectedVersion: version })).status).toBe(409)
+      expect((await post('save', { ...save, registrationId, expectedDraftVersion: 0 })).status).toBe(409)
+      await admin.query("UPDATE integration_stock_prep_project_target SET status='active',archived_at=NULL WHERE id='reg'")
+      expect(await drafts()).toMatchObject([{ version, targetRef: '' }])
+      await expect(admin.query('INSERT INTO integration_yida_target_edit_drafts SELECT * FROM integration_yida_target_edit_drafts'))
+        .rejects.toMatchObject({ code: '23505' })
+      await admin.query(`ALTER TABLE integration_yida_target_edit_drafts ADD CONSTRAINT pending_only CHECK (target_ref IS NULL)`)
+      expect((await http('POST', '/targets', observed)).status).toBe(503)
+      expect(await drafts()).toMatchObject([{ version, targetRef: '' }])
+      expect((await counts()).integration_yida_target_registrations).toBe(1)
+      await admin.query('ALTER TABLE integration_yida_target_edit_drafts DROP CONSTRAINT pending_only')
+      // An archive needs a non-key update lock. A foreign key alone would let it through.
+      let checked = false
+      beforeCommit = async () => {
+        await expect(admin.query("SELECT id FROM integration_stock_prep_project_target WHERE id='reg' FOR NO KEY UPDATE NOWAIT"))
+          .rejects.toMatchObject({ code: '55P03' })
+        checked = true
+      }
+      expect((await http('POST', '/targets', observed)).status).toBe(201)
+      beforeCommit = undefined
+      expect(checked).toBe(true)
+      // Resume using only fresh lists, without any data from the registration reply.
+      const targets = data(await http('GET', '/targets'), 200).targets as Row[]
+      const targetRef = targets.find(row => row.formUuid === formUuid)!.targetRef
+      expect(await drafts()).toEqual([{ version, targetRef, draft: pending.draft, connectionRevoked: false }])
+      expect((await http('POST', '/targets', { ...observed, commandId: randomUUID() })).status).toBe(409)
+      expect((await counts()).integration_yida_target_registrations).toBe(2)
+      data(await post('save', { ...save, registrationId, config: third, targetRef, expectedDraftVersion: version }), 200)
+      expect(await drafts()).toEqual([])
+      expect(delivered).toEqual([])
+    } finally { clock.mockRestore() }
+  }, 30000)
+
+  it('shares the fixed owner scope with the current operator and ages only this tenant', async () => {
+    const { edit, write, drafts, targetRef, post, save, registrationId } = await editableTarget()
+    const original = data(await edit(write), 200)
+    const read = { kind: 'list' }
+    sheetLive = false
+    for (const body of [read, write, { kind: 'discard', targetRef, expectedVersion: original.version }]) {
+      denied(await edit(body), 403, 'YIDA_INITIALIZATION_DENIED')
+    }
+    sheetLive = true
+    principal = secondAdmin
+    denied(await edit(read), 403, 'YIDA_INITIALIZATION_DENIED')
+    await admin.query("INSERT INTO role_permissions VALUES ('operators','admin:yida-operate')")
+    await admin.query("INSERT INTO user_roles VALUES ($1,'operators')", [secondAdmin.actorId])
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      expect(await drafts()).toMatchObject([original])
+      const discard = { kind: 'discard', targetRef, expectedVersion: original.version }
+      data(await edit(discard), 200)
+      data(await edit(discard), 200)
+      const second = data(await edit(write), 200)
+      expect(Number(second.version)).toBeGreaterThan(Number(original.version))
+      denied(await edit(discard), 409, 'YIDA_SETUP_DRAFT_CONFLICT')
+      const actions = await admin.query(`SELECT owner_id, operator_id, action FROM integration_yida_config_actions
+        WHERE operator_id=$1 ORDER BY created_at`, [secondAdmin.actorId])
+      expect(actions.rows).toEqual(['discard_setup_draft', 'save_setup_draft'].map(action =>
+        ({ owner_id: owner.actorId, operator_id: secondAdmin.actorId, action })))
+      await admin.query(`INSERT INTO integration_yida_target_edit_drafts (tenant_id,owner_id,sheet_id,target_ref,version,payload_encrypted)
+        SELECT 'synthetic-other',owner_id,sheet_id,target_ref,version,payload_encrypted FROM integration_yida_target_edit_drafts`)
+      expect(await drafts()).toMatchObject([second])
+      await admin.query("UPDATE integration_yida_target_edit_drafts SET updated_at=NOW()-INTERVAL '31 days'")
+      const expired = await post('save', { ...save, registrationId, expectedDraftVersion: second.version })
+      expect(expired.body).toMatchObject({ error: { message: '请刷新页面后重试。' } })
+      expect(await drafts()).toEqual([])
+      expect((await admin.query('SELECT tenant_id FROM integration_yida_target_edit_drafts')).rows).toEqual([{ tenant_id: 'synthetic-other' }])
+      expect(Number(data(await edit(write), 200).version)).toBeGreaterThan(Number(second.version))
+      await admin.query("DELETE FROM user_roles WHERE role_id='operators'")
+      expect((await edit(read)).status).toBe(403)
+    } finally { vi.unstubAllEnvs() }
+  })
 
   const roleHeaders = { 'X-MetaSheet-Yida-Owner-Role-Version': '1' }
   const activity = () => http('GET', '/owner-activity', undefined, roleHeaders)

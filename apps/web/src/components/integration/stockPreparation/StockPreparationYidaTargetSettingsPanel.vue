@@ -5,6 +5,7 @@
   <StockPreparationYidaTargetEditor
     v-if="c.editing && c.state && c.client" ref="editor" :state="c.state" :client="c.client" :session-client="c.sessionClient"
     :sheet-id="sheetId" :views="views" :fields="c.columns" :targets="c.targets" :existing="c.editing.target" :previous="c.editing.setting"
+    :registration-id="c.registrationId" :restored="c.editing.draft" @draft-change="c.updateDraft" @refresh-required="c.draftIssue = $event"
     @registered="c.targets = $event" @busy="saving" @close="c.editing = null" @saved="c.saved"
   />
   <div v-else-if="manage" class="sp-target-settings__tools">
@@ -12,9 +13,14 @@
     <button type="button" data-testid="sp-target-reload" :disabled="c.blocked" @click="c.load('both')">刷新列表</button>
     <button
       v-if="c.canEdit" type="button" class="primary" data-testid="sp-target-add"
-      :disabled="c.blocked || !c.loaded || c.targets.length >= 16" @click="c.edit()"
+      :disabled="c.blocked || !c.loaded || !!c.draftIssue || c.targets.length >= 16" @click="c.edit()"
     >＋ 添加目标</button>
   </div>
+  <p v-if="manage && !c.editing && c.draftIssue" role="alert">
+    {{ c.draftIssue === 'read' ? bi('无法读取草稿，请刷新列表后再编辑。', 'Could not load drafts. Refresh the list before editing.')
+      : c.draftIssue === 'conflict' ? bi('草稿或配置已变，请刷新列表。', 'The draft or settings changed. Refresh the list.')
+        : bi('操作结果未确认，请刷新列表核对。', 'Result unknown. Refresh the list to check.') }}
+  </p>
   <p v-if="c.error" role="alert">{{ c.error }}</p>
   <p v-if="c.busy && !c.loaded" role="status">正在读取当前表配置…</p>
   <div v-if="manage" v-show="!c.editing" class="sp-target-settings__content">
@@ -25,6 +31,15 @@
       {{ bi('更换凭据也需要开启上述功能。', 'Changing credentials also requires saved connections, connection testing and form field reading.') }}
     </p>
     <template v-if="c.loaded">
+      <div v-for="item in c.editDrafts" :key="item.targetRef" class="sp-target-settings__tools">
+        <strong>{{ bi('未完成的编辑', 'Unfinished edit') }} · {{ item.draft.name || item.draft.formUuid || bi('新目标', 'New target') }}</strong>
+        <button type="button" :disabled="c.blocked || !!c.draftIssue" data-testid="sp-target-resume" @click="c.resume(item)">
+          {{ bi('继续填写', 'Resume') }}
+        </button>
+        <button type="button" :disabled="c.blocked || !!c.draftIssue" data-testid="sp-target-discard" @click="c.discard(item)">
+          {{ bi('丢弃草稿', 'Discard draft') }}
+        </button>
+      </div>
       <p v-if="c.canEdit" class="sp-target-settings__guide">
         使用已有宜搭表单，请点「关联本表」或「编辑」。要推送到另一张表单，请点「添加目标」。
       </p>
@@ -37,7 +52,7 @@
             {{ !setting ? '已登记，未关联本表' : setting.closedReason ? '暂未启用' : setting.enabled ? '已启用' : '已停用' }}
           </span>
           <button
-            v-if="c.canEdit" type="button" :disabled="c.blocked" :data-testid="'sp-target-edit-' + target.slot"
+            v-if="c.canEdit" type="button" :disabled="c.blocked || !!c.draftIssue" :data-testid="'sp-target-edit-' + target.slot"
             @click="c.edit(target, setting)"
           >{{ setting ? '编辑' : '关联本表' }}</button>
           <button
@@ -125,6 +140,9 @@ function mayLeave(): boolean {
   if (rotationUnresolved.value) return window.confirm(bi(
     '更换凭据的结果尚未确认。离开后将无法重试原请求。确定离开吗？',
     'The outcome of the credential change is unknown. Leaving will prevent you from retrying the same request. Leave anyway?'))
+  if (dirty.value && c.value.editing && c.value.state?.setupDraftsEnabled) return window.confirm(bi(
+    '离开后只能恢复已同步的草稿。未保存的凭据会丢失。确定离开吗？',
+    'Only synced edits can be restored. Unsaved credentials will be lost. Leave anyway?'))
   return !dirty.value || window.confirm(bi('宜搭配置还没有保存，离开会丢失。确定离开吗？',
     'The YiDa settings are not saved and will be lost. Leave anyway?'))
 }
