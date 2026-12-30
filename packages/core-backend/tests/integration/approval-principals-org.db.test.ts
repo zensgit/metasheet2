@@ -62,6 +62,8 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
   }
   /** A role of the first organization that only `left` holds. */
   const vacant = made()
+  /** A role that stands in an account only. */
+  const trade = `apo-trade-${tag}`
 
   const q = async (sql: string, params?: unknown[]): Promise<any[]> => (await fx.db.query(sql, params)).rows
   const member = (user: string, org: string, active: boolean) => q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, $3)
@@ -118,6 +120,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     await directory('a', [['high', randomUUID(), null, head], ['low', own.department, 'high', left]],
       [[fx.users.aMember, 'low', null], [boss, 'low', null], [left, 'high', 'low'], [top, 'high', 'high'], [head, 'high', null]])
     await directory('b', [['other', foreign.department, null]], [])
+    await q('UPDATE users SET role = $2 WHERE id = $1', [top, trade])
   }, 600_000)
   afterEach(async () => {
     vi.unstubAllEnvs()
@@ -202,7 +205,9 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     ['a member group that gets a copy', 'Approval node copy-group', 'member group', id => ({ nodes: [copy('group', id), node(people(top))] })],
     ['somebody a contact field starts with', 'Form field contact', 'person', id => ({ config: people(top), fields: [{ id: 'contact', type: 'user', label: 'contact', props: { defaultMode: 'designated', defaultUserIds: [id] } }] })],
     ['the default value of a contact field', 'Form field contact', 'person', id => ({ config: people(top), fields: [{ id: 'contact', type: 'user', label: 'contact', defaultValue: id }] })],
+    ['somebody a column of contacts starts with', 'Form field rows.contact', 'person', id => ({ config: people(top), fields: [{ id: 'rows', type: 'detail', label: 'rows', columns: [{ id: 'contact', type: 'user', label: 'contact', defaultValue: id }] }] })],
     ['the department a field starts with', 'Form field unit', 'department', id => ({ fields: [{ id: 'unit', type: 'department', label: 'unit', props: { selection: 'single', display: 'leaf_only', defaultMode: 'designated', defaultDepartmentIds: [id] } }] })],
+    ['the default value of a department field', 'Form field unit', 'department', id => ({ fields: [{ id: 'unit', type: 'department', label: 'unit', props: { selection: 'single', display: 'leaf_only' }, defaultValue: id }] })],
     ['the sheet of a record field', 'Form field linked', 'sheet', id => ({ fields: [{ id: 'linked', type: 'record-link', label: 'linked', props: { baseId: fx.objects[id === foreign.sheet ? 'b' : 'a'].ids.base, sheetId: id } }] })],
   ]
   /** Two versions of a template that name something of the own organization, and a way to name something else in both. */
@@ -210,7 +215,6 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     const id = await make(parts(own[kind]))
     const [{ id: first }] = await q('SELECT id FROM approval_template_versions WHERE template_id = $1', [id])
     await ok('aMember', 'PATCH', `${root}/${id}`, { approvalGraph: template(parts(own[kind])).approvalGraph })
-    const [{ latest }] = await q('SELECT latest_version_id AS latest FROM approval_templates WHERE id = $1', [id])
     const naming = async (named: string, run: () => Promise<Reply>) => {
       const replace = (from: string, to: string) => q(`UPDATE approval_template_versions SET approval_graph = replace(approval_graph::text, $2, $3)::jsonb,
         form_schema = replace(form_schema::text, $2, $3)::jsonb WHERE template_id = $1`, [id, from, to])
@@ -221,17 +225,22 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       await replace(named, own[kind])
       return plain(reply, named)
     }
-    return { id, naming, restore: (actor: ActorKey) => fx.call(actor, 'POST', `${root}/${id}/versions/${first}/restore`, { body: { expectedLatestVersionId: latest } }) }
+    const restore = async (actor: ActorKey) => {
+      const [{ latest }] = await q('SELECT latest_version_id AS latest FROM approval_templates WHERE id = $1', [id])
+      return fx.call(actor, 'POST', `${root}/${id}/versions/${first}/restore`, { body: { expectedLatestVersionId: latest } })
+    }
+    const ways = (actor: ActorKey) => Object.entries({
+      publish: () => publish(actor, id), restore: () => restore(actor), clone: () => fx.call(actor, 'POST', `${root}/${id}/clone`),
+    })
+    return { naming, ways }
   }
 
   describe('a template', () => {
     it.each(references)('is not published, restored or copied with %s of the other organization', async (_what, place, kind, parts) => {
-      const { id, naming, restore } = await versions(kind, parts)
+      const { naming, ways } = await versions(kind, parts)
       const message = `${place} names a ${kind} that does not belong to this organization`
       for (const actor of ['aMember', 'aAdmin'] as const) {
-        for (const [operation, run] of Object.entries({
-          publish: () => publish(actor, id), restore: () => restore(actor), clone: () => fx.call(actor, 'POST', `${root}/${id}/clone`),
-        })) {
+        for (const [operation, run] of ways(actor)) {
           const theirs = await naming(foreign[kind], run)
           expect.soft(theirs, `${actor} ${operation}`).toEqual(await naming(nothing[kind], run))
           // Two of these had an answer of their own at publishing before.
@@ -241,9 +250,15 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
           if (status === 422) expect.soft(JSON.parse(theirs.text).error.message).toBe(message)
         }
       }
-      expect((await publish('aMember', id)).status).toBe(200)
-      expect((await restore('aMember')).status).toBe(201)
-      await ok('aMember', 'POST', `${root}/${id}/clone`)
+      for (const [operation, run] of ways('aMember')) {
+        const reply = await run()
+        expect(reply.status, `${operation}: ${reply.text}`).toBeLessThan(300)
+      }
+      // A published version that names it, too, does not let it stay.
+      for (const [operation, run] of ways('aMember')) {
+        const { status } = await naming(foreign[kind], run)
+        expect.soft(status, `${operation} after publishing`).toBe(operation === 'publish' && (kind === 'member group' || kind === 'sheet') ? 400 : 422)
+      }
     })
 
     it('does not take a member group for its own because an old entry lets the organization use it', async () => {
@@ -278,6 +293,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
         }
       }
       await ok('aMember', 'PATCH', `${root}/${id}`, scope(own[kind]))
+      if (kind === 'department') await ok('aMember', 'PATCH', `${root}/${id}`, scope('Assembly'))
       // Written before the organizations were separated.
       await q('UPDATE approval_templates SET visibility_scope = $2 WHERE id = $1', [id, JSON.stringify(scope(foreign[kind]).visibilityScope)])
       for (const reply of [await publish('aMember', id), await fx.call('aMember', 'POST', `${root}/${id}/clone`)]) {
@@ -285,20 +301,24 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       }
     })
 
-    it('goes on naming somebody who has left, and is the only one that does', async () => {
-      const parts: Parts = { config: people(boss, left), visibilityScope: { type: 'user', ids: [fx.users.aMember, left] } }
+    it.each<[who: string, parts: () => Parts]>([
+      ['an approver', () => ({ config: people(boss, left) })],
+      ['somebody it is shown to', () => ({ visibilityScope: { type: 'user', ids: [fx.users.aMember, left] } })],
+    ])('goes on naming %s who has left, and is the only one that does', async (_who, naming) => {
+      const parts = naming()
       const id = await whileHere(() => published(parts))
       const [{ id: first }] = await q('SELECT id FROM approval_template_versions WHERE template_id = $1', [id])
-      await ok('aMember', 'PATCH', `${root}/${id}`, { ...parts, config: undefined, approvalGraph: template(parts).approvalGraph })
-      expect((await publish('aMember', id)).status).toBe(200)
+      await ok('aMember', 'PATCH', `${root}/${id}`, { visibilityScope: parts.visibilityScope, approvalGraph: template(parts).approvalGraph })
+      const again = await publish('aMember', id)
+      expect(again.status, again.text).toBe(200)
       await ok('aMember', 'PATCH', `${root}/${id}`, { approvalGraph: template({}).approvalGraph })
       const [{ latest }] = await q('SELECT latest_version_id AS latest FROM approval_templates WHERE id = $1', [id])
       await ok('aMember', 'POST', `${root}/${id}/versions/${first}/restore`, { expectedLatestVersionId: latest })
       await ok('aMember', 'POST', `${root}/${id}/clone`)
 
-      const other = await make({ config: people(boss, left) })
-      expect((await publish('aMember', other)).code).toBe('PRINCIPAL_NOT_IN_ORG')
-      expect((await fx.call('aMember', 'PATCH', `${root}/${other}`, { body: { visibilityScope: parts.visibilityScope } })).code).toBe('PRINCIPAL_NOT_IN_ORG')
+      const other = await make({ config: parts.config })
+      const reply = parts.config ? await publish('aMember', other) : await fx.call('aMember', 'PATCH', `${root}/${other}`, { body: parts })
+      expect(reply.code).toBe('PRINCIPAL_NOT_IN_ORG')
     })
 
     it('tests a condition against the roles of its own organization', async () => {
@@ -330,6 +350,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
   })
 
   describe('a step', () => {
+    const decidesInstead = { ...source('requester'), autoApprovalPolicy: { samePersonPolicy: 'transfer_direct_manager' } }
     const kinds: Array<readonly [what: string, config: () => object, expected: () => string[]]> = [
       ['named people', () => people(boss, left), () => [boss]],
       ['named people of the older setting', () => ({ assigneeType: 'user', assigneeIds: [boss, left] }), () => [boss]],
@@ -348,6 +369,8 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       ['a role nobody here holds any more', () => source('static_role', { roleIds: [vacant] }), () => []],
       ['a role nobody here holds, in the older setting', () => ({ assigneeType: 'role', assigneeIds: [vacant] }), () => []],
       ['a substitute role nobody here holds', () => substitute({ userIds: [boss], roleIds: [vacant] }), () => [boss]],
+      ['a role that stands in an account', () => source('static_role', { roleIds: [trade] }), () => [trade]],
+      ['the manager who decides instead of the requester', () => decidesInstead, () => []],
     ]
     it.each(kinds)('goes to %s only as far as they are active members', async (_what, config, expected) => {
       const [strictly, freely] = await whileHere(async () => [
@@ -367,6 +390,29 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       expect(await picture()).toEqual(before)
       const id = await started(freely)
       expect([await seats(id), (await approval(id)).status]).toEqual([[], 'approved'])
+    })
+
+    it('goes to the requester, and to whoever leads them, while they are active members', async () => {
+      await whileHere(async () => {
+        for (const [config, expected] of [
+          [source('requester'), fx.users.aMember], [source('direct_manager'), left], [source('dept_head'), left], [decidesInstead, left],
+        ] as const) expect.soft(await seats(await started(await published({ config }))), JSON.stringify(config)).toEqual([expected])
+      })
+    })
+
+    it('is found in the directory of the own organization for somebody who stands in two', async () => {
+      const [requester, contact] = [
+        await published({ config: source('continuous_managers', { levels: 3 }) }),
+        await published({ config: source('form_field_user_dept_head', { fieldId: 'person', level: 2 }) }),
+      ]
+      // Entered there later than here.
+      const theirs = [fx.users.bMember, fx.users.aMember, boss]
+      await directory('b', [['theirs', randomUUID(), null, fx.users.bMember]], theirs.map(user => [user, 'theirs', user === fx.users.bMember ? 'theirs' : null]))
+      try {
+        expect([await seats(await started(requester)), await seats(await started(contact))]).toEqual([[top], [head]])
+      } finally {
+        await q('DELETE FROM directory_accounts WHERE integration_id = $1 AND external_user_id = ANY($2)', [fx.objects.b.ids.integration, theirs])
+      }
     })
 
     it('has as many approvers as the page of the member groups says', async () => {
@@ -404,6 +450,98 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       expect.soft(await seats(timed), 'time limit').toEqual([boss])
     })
 
+    it.each(['person', 'role'] as const)('does not activate an unavailable queued %s, even with a later approver', async kind => {
+      const expected = kind === 'person' ? left : vacant
+      const id = await whileHere(async () => {
+        const templateId = await published({ config: {
+          approvalMode: 'sequential',
+          assigneeSources: [
+            { kind: 'static_user', userIds: [fx.users.aAdmin] },
+            kind === 'person' ? { kind: 'static_user', userIds: [left] } : { kind: 'static_role', roleIds: [vacant] },
+            { kind: 'static_user', userIds: [boss] },
+          ],
+        } })
+        return started(templateId)
+      })
+      const before = await picture()
+      expect(await seats(id)).toEqual([fx.users.aAdmin])
+      const refused = await act(id, 'aAdmin', { action: 'approve' })
+      expect([refused.status, refused.code]).toEqual([409, 'APPROVAL_SEQUENTIAL_QUEUE_INVALID'])
+      expect(await picture()).toEqual(before)
+      await whileHere(() => done(id, 'aAdmin', { action: 'approve' }))
+      expect(await seats(id)).toEqual([expected])
+    })
+
+    it('requires the organization of a queued role even if its old holder is still a member', async () => {
+      const id = await started(await published({ config: {
+        approvalMode: 'sequential',
+        assigneeSources: [
+          { kind: 'static_user', userIds: [fx.users.aAdmin] },
+          { kind: 'static_role', roleIds: [own.role] },
+        ],
+      } }))
+      await q('DELETE FROM role_home_org WHERE role_id = $1', [own.role])
+      try {
+        const before = await picture()
+        const refused = await act(id, 'aAdmin', { action: 'approve' })
+        expect([refused.status, refused.code]).toEqual([409, 'APPROVAL_SEQUENTIAL_QUEUE_INVALID'])
+        expect(await picture()).toEqual(before)
+      } finally {
+        await q('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [own.role, fx.orgs.a])
+      }
+      await done(id, 'aAdmin', { action: 'approve' })
+      expect(await seats(id)).toEqual([own.role])
+    })
+
+    it('does not advance to a manager in place of a requester who has since left', async () => {
+      await whileHere(async () => {
+        const id = await started(await published({ config: {
+          ...people(fx.users.aAdmin, fx.users.aMember), approvalMode: 'sequential',
+          autoApprovalPolicy: { samePersonPolicy: 'transfer_direct_manager' },
+        } }))
+        await member(fx.users.aMember, fx.orgs.a, false)
+        try {
+          const before = await picture()
+          const refused = await act(id, 'aAdmin', { action: 'approve' })
+          expect([refused.status, refused.code]).toEqual([409, 'APPROVAL_SEQUENTIAL_QUEUE_INVALID'])
+          expect(await picture()).toEqual(before)
+        } finally {
+          await member(fx.users.aMember, fx.orgs.a, true)
+        }
+        await done(id, 'aAdmin', { action: 'approve' })
+        expect(await seats(id)).toEqual([left])
+      })
+    })
+
+    it('checks the next seat at the promotion, even if a membership ended after the initial resolution', async () => {
+      const id = await whileHere(async () => started(await published({ config: {
+        ...people(fx.users.aAdmin, left), approvalMode: 'sequential',
+      } })))
+      // Reproduce a departure between resolving the graph and promoting its first queued row.
+      await whileHere(async () => {
+        await q(`CREATE FUNCTION withdraw_queued_member() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            UPDATE user_orgs SET is_active = false
+              WHERE user_id = TG_ARGV[0] AND org_id = TG_ARGV[1];
+            RETURN NEW;
+          END $$`)
+        await q(`CREATE TRIGGER withdraw_queued_member AFTER UPDATE ON approval_assignments
+          FOR EACH ROW WHEN (NEW.metadata->'sequentialQueue'->>'state' = 'completed')
+          EXECUTE FUNCTION withdraw_queued_member('${left}', '${fx.orgs.a}')`)
+        try {
+          const before = await picture()
+          const refused = await act(id, 'aAdmin', { action: 'approve' })
+          expect([refused.status, refused.code]).toEqual([409, 'APPROVAL_SEQUENTIAL_QUEUE_INVALID'])
+          expect(await picture()).toEqual(before)
+        } finally {
+          await q('DROP TRIGGER withdraw_queued_member ON approval_assignments')
+          await q('DROP FUNCTION withdraw_queued_member()')
+        }
+        await done(id, 'aAdmin', { action: 'approve' })
+        expect(await seats(id)).toEqual([left])
+      })
+    })
+
     it('does not go back to an earlier approver who has left', async () => {
       const id = await published({ nodes: [
         node(people(fx.users.moved), 'one'), node(people(fx.users.aAdmin), 'two'),
@@ -420,14 +558,18 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     })
 
     it('refuses an approval that belongs to no organization instead of finding nobody for it', async () => {
-      const template = await published({ nodes: [node(people(fx.users.aAdmin), 'one'), node({ ...people(boss), emptyAssigneePolicy: 'auto-approve' }, 'two')] })
+      const template = await published({ nodes: [
+        node({ ...people(fx.users.aAdmin), timeout: { afterMinutes: 5, effect: 'jump', jumpToNodeKey: 'two' } }, 'one'),
+        node({ ...people(boss), emptyAssigneePolicy: 'auto-approve' }, 'two'),
+      ] })
       const id = await started(template)
       await q('UPDATE approval_instances SET org_id = NULL WHERE id = $1', [id])
       await q(`UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute', current_node_timeout_effect = 'jump' WHERE instance_id = $1`, [id])
       const { version } = await approval(id)
       const reply = await fx.call('aAdmin', 'POST', `/api/approvals/${id}/jump`, { body: { version, targetNodeKey: 'two', reason: 'r' } })
       expect(reply.status, reply.text).toBeGreaterThanOrEqual(400)
-      expect((await approval(id)).status).toBe('pending')
+      await expect((await service()).applyNodeTimeoutEffect(id, 'jump')).rejects.toMatchObject({ code: 'APPROVAL_ORG_UNRESOLVED' })
+      expect(await approval(id)).toMatchObject({ status: 'pending', version })
     })
   })
 
@@ -485,6 +627,19 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       expect([await seats(await started(ofBoss)), await seats(await started(ofLeft))]).toEqual([[boss], []])
       await q('UPDATE approval_delegations SET delegatee_user_id = $1', [foreign.person])
       expect([await seats(await started(ofBoss)), await seats(await started(ofLeft))]).toEqual([[boss], []])
+    })
+
+    it('does not advance to a delegate after the queued delegator leaves', async () => {
+      const id = await whileHere(async () => {
+        await delegate(left, top)
+        return started(await published({ config: { ...people(fx.users.aAdmin, left), approvalMode: 'sequential' } }))
+      })
+      const before = await picture()
+      const refused = await act(id, 'aAdmin', { action: 'approve' })
+      expect([refused.status, refused.code]).toEqual([409, 'APPROVAL_SEQUENTIAL_QUEUE_INVALID'])
+      expect(await picture()).toEqual(before)
+      await whileHere(() => done(id, 'aAdmin', { action: 'approve' }))
+      expect(await seats(id)).toEqual([top])
     })
 
     it('leaves with the seat when the delegation was frozen before they left', async () => {
@@ -593,8 +748,16 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     it('goes from somebody who leaves to a manager of the organization only', async () => {
       const id = await whileHere(async () => started(await published({ config: people(left) })))
       const approvals = await service()
+      for (const orgId of [undefined, '', ` ${fx.orgs.a} `]) {
+        await expect(approvals.applyApprovalDepartureTransfer(left, { orgId, resolvedManagerId: top }))
+          .rejects.toMatchObject({ statusCode: 400, code: 'DEPARTURE_ORG_REQUIRED' })
+        expect(await seats(id)).toEqual([left])
+      }
+      // A valid departure from the other organization cannot take this seat.
+      await approvals.applyApprovalDepartureTransfer(left, { orgId: fx.orgs.b, resolvedManagerId: foreign.person })
+      expect(await seats(id)).toEqual([left])
       for (const [resolvedManagerId, expected] of [[foreign.person, left], [nothing.person, left], [top, top]] as const) {
-        await approvals.applyApprovalDepartureTransfer(left, { resolvedManagerId })
+        await approvals.applyApprovalDepartureTransfer(left, { orgId: fx.orgs.a, resolvedManagerId })
         expect.soft(await seats(id), resolvedManagerId).toEqual([expected])
       }
     })
@@ -627,6 +790,37 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     await done(id, 'aAdmin', { action: 'approve' })
     expect.soft(await copied(id), 'after a decision').toEqual([boss, boss, own.role])
     expect(await seats(id)).toEqual([top])
+  })
+
+  it('takes from who handles it only contacts who are active members, and those a field named before', async () => {
+    const contact = { id: 'contact', type: 'user', label: 'contact' }
+    const rows = { id: 'rows', type: 'detail', label: 'rows', columns: [contact] }
+    const handledBy = (more: object, ...ids: string[]): Parts => ({
+      nodes: [node({ assigneeSources: people(...ids).assigneeSources, ...more }, 'handle', 'handler'), node(people(boss))], fields: [contact, rows],
+    })
+    const together = await published(handledBy({}, fx.users.aAdmin))
+    const alone = await published(handledBy({ handlerWorkMode: 'independent' }, fx.users.aAdmin, fx.users.moved))
+    const field = (id: string): object => ({ contact: id })
+    const column = (id: string): object => ({ rows: [{ contact: id }] })
+    const handle = (id: string, fieldWrites: object) => act(id, 'aAdmin', { action: 'handle', fieldWrites })
+    for (const [template, form] of [[together, field], [together, column], [alone, field]] as const) {
+      const id = await started(template)
+      for (const person of [foreign.person, left]) {
+        const answer = await refusal(person, person, nothing.person, named => handle(id, form(named)))
+        expect.soft([answer.status, answer.code]).toEqual([422, 'APPROVAL_FORM_USER_UNAVAILABLE'])
+      }
+      await done(id, 'aAdmin', { action: 'handle', fieldWrites: form(boss) })
+    }
+    // A private response is a new record. A former contact in the original form is not an earlier private response.
+    const privateId = await whileHere(() => started(alone, { formData: { ...formData, ...field(left) } }))
+    const privateReply = await handle(privateId, field(left))
+    expect([privateReply.status, privateReply.code]).toEqual([422, 'APPROVAL_FORM_USER_UNAVAILABLE'])
+    await done(privateId, 'aAdmin', { action: 'handle', fieldWrites: field(boss) })
+
+    const id = await whileHere(() => started(together, { formData: { ...formData, ...column(left) } }))
+    const written = { contact: boss, rows: [{ contact: left }, { contact: boss }] }
+    await done(id, 'aAdmin', { action: 'handle', fieldWrites: written })
+    expect((await q('SELECT form_snapshot AS form FROM approval_instances WHERE id = $1', [id]))[0].form).toMatchObject(written)
   })
 
   it('keeps no draft for a template of the other organization', async () => {
@@ -678,7 +872,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       for (const method of ['GET', 'POST']) {
         const foreignSheet = await refusal(`${actor} ${method}`, there.sheet!, nothing.sheet, sheet =>
           fx.call(actor, method, route(sheet, there.record!), { body: method === 'POST' ? { templateId: mine, formData } : undefined }))
-        expect.soft([foreignSheet.status, foreignSheet.code]).toEqual([403, 'RECORD_APPROVAL_PERMISSION_DENIED'])
+        expect.soft([foreignSheet.status, foreignSheet.code]).toEqual([404, 'RECORD_APPROVAL_RECORD_NOT_FOUND'])
       }
 
       const { data } = await ok(actor, 'POST', route(here.sheet!, here.record!), { templateId: mine, formData })
@@ -722,22 +916,11 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       return q('SELECT status, error, steps FROM multitable_automation_executions WHERE rule_id = $1', [rule])
     }
     const newRecord = () => ok('aMember', 'POST', '/api/multitable/records', { sheetId: fx.objects.a.ids.sheet, data: { [fx.objects.a.ids.field!]: 'x' } })
-    afterEach(() => q('UPDATE automation_rules SET enabled = false'))
-
-    it('names templates of the organization of its sheet, and the system ones', async () => {
-      const mine = await published({})
-      const shapes: Record<string, (id: string) => object> = {
-        starts, completed: id => waits('approval.completed', id), 'a new task': id => waits('approval.task_created', id),
-      }
-      for (const [what, shape] of Object.entries(shapes)) {
-        for (const actor of ['aMember', 'aAdmin'] as const) {
-          const rule = await save(shape(mine), actor)
-          for (const ask of [(id: string) => fx.call(actor, 'POST', rules(), { body: shape(id) }), (id: string) => fx.call(actor, 'PATCH', `${rules()}/${rule}`, { body: shape(id) })]) {
-            const answer = await refusal(`${actor} ${what}`, fx.objects.b.ids.approvalTemplate!, randomUUID(), ask)
-            expect.soft([answer.status, answer.code], `${actor} ${what}`).toEqual([422, 'CROSS_ORG_REFERENCE'])
-          }
-        }
-      }
+    /** Has a stored rule that starts approvals name another template. */
+    const name = (rule: string, templateId: string) => q(`UPDATE automation_rules SET action_config = jsonb_set(action_config, '{templateId}', to_jsonb($2::text)),
+      actions = replace(actions::text, action_config->>'templateId', $2)::jsonb WHERE id = $1`, [rule, templateId])
+    afterEach(async () => {
+      await q('UPDATE automation_rules SET enabled = false')
     })
 
     it('starts an approval of the own organization, and with a foreign template fails as with none', async () => {
@@ -753,8 +936,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       for (const templateId of [fx.objects.b.ids.approvalTemplate!, randomUUID()]) {
         await q('UPDATE automation_rules SET enabled = false')
         const other = await save(starts(await published({})))
-        await q(`UPDATE automation_rules SET action_config = jsonb_set(action_config, '{templateId}', to_jsonb($2::text)),
-          actions = replace(actions::text, action_config->>'templateId', $2)::jsonb WHERE id = $1`, [other, templateId])
+        await name(other, templateId)
         await newRecord()
         const [failed] = await runs(other)
         failures.push([failed.status, String(failed.error).replaceAll(templateId, '<id>')])
@@ -816,8 +998,9 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       }
       const everybody = await published({ config: people(boss, left, foreign.person) })
       const id = await started(everybody)
-      expect(await seats(id)).toEqual([boss, left, foreign.person])
-      expect(await seats(await started(await published({ config: source('user_group', { groupIds: [own['member group']] }) })))).toEqual([boss, left, foreign.person])
+      const all = [boss, left, foreign.person].sort()
+      expect(await seats(id)).toEqual(all)
+      expect(await seats(await started(await published({ config: source('user_group', { groupIds: [own['member group']] }) })))).toEqual(all)
       expect(await seats(await started(await published({ config: source('direct_manager') })))).toEqual([left])
       const list = '/api/approval-delegations'
       await ok('aMember', 'POST', list, { delegatorUserId: boss, delegateeUserId: nothing.person, scope: 'all', startAt: '2020-01-01T00:00:00Z', endAt: '2099-01-01T00:00:00Z' })

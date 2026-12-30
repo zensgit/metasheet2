@@ -171,7 +171,7 @@ import { resolveApprovalRequesterRoleIds } from './ApprovalRequesterRoles'
 import { isApprovalTemplateManager } from './approval-actor-roles'
 import { fetchCuratedApprovalRoleIds, fetchCuratedApprovalMemberGroupIds, fetchMemberGroupSnapshot } from './approval-directory'
 import { resolveActiveDelegationMap } from './ApprovalDelegations'
-import { assertApprovalTemplateNames, keepApprovalCopies, loadApprovalSeatHolders, type ApprovalSeatHolders } from './approval-org-principals'
+import { assertApprovalTemplateNames, assertWrittenContacts, keepApprovalCopies, loadApprovalSeatHolders, queuedApprovalSeatCondition, type ApprovalSeatHolders } from './approval-org-principals'
 import type {
   ApprovalAssignmentDTO,
   ApprovalAssignmentRow,
@@ -13372,6 +13372,7 @@ export class ApprovalProductService {
               formSchema: frozenFormSchema,
               frozenSnapshot: formSnapshot,
               independent,
+              orgId: instance.org_id ?? '',
             })
           }
           // Lock-7B §1.3 step 3 (OD-L7B-5/12/13) — the required-at-node check, on the EFFECTIVE
@@ -13787,6 +13788,7 @@ export class ApprovalProductService {
         const queueAdvance = await this.advanceSequentialQueue(
           client,
           id,
+          instance.org_id,
           currentNodeKey,
           actorAssignments[0],
           currentNodeEpoch,
@@ -15048,6 +15050,7 @@ export class ApprovalProductService {
   private async advanceSequentialQueue(
     client: ApprovalDbClient,
     instanceId: string,
+    orgId: string | null | undefined,
     nodeKey: string,
     activeAssignment: ApprovalAssignmentRow,
     entryEpoch: number | null,
@@ -15147,19 +15150,21 @@ export class ApprovalProductService {
       nodeKey,
       metadata: next.metadata,
     }])
+    const params: unknown[] = [next.id]
+    const available = queuedApprovalSeatCondition(next.assignment_type, orgId, params)
     const activated = await client.query<{ id: string }>(
       `UPDATE approval_assignments
           SET is_active = TRUE,
               metadata = jsonb_set(metadata, '{sequentialQueue,state}', to_jsonb('active'::text), false),
               updated_at = now()
         WHERE id = $1
-          AND is_active = FALSE
+          AND is_active = FALSE${available}
         RETURNING id`,
-      [next.id],
+      params,
     )
     if (activated.rows.length !== 1) {
       throw new ServiceError(
-        'Sequential approval queue head could not be activated',
+        available ? '下一位审批人或其委托人已不可用，请联系管理员处理。' : 'Sequential approval queue head could not be activated',
         409,
         'APPROVAL_SEQUENTIAL_QUEUE_INVALID',
       )
@@ -15681,6 +15686,7 @@ export class ApprovalProductService {
       formSchema: FormSchema
       frozenSnapshot: Record<string, unknown>
       independent?: boolean
+      orgId: string
     },
   ): Promise<{ changedFieldIds: string[]; revisions: Array<{ fieldId: string; before: unknown; after: unknown }> }> {
     // Payload must be a plain object of fieldId → value. `null` / array / scalar ⇒ values-free 400.
@@ -15766,11 +15772,11 @@ export class ApprovalProductService {
       if (errors.length > 0) {
         throw new ServiceError('Field write value is invalid', 400, 'APPROVAL_FIELD_WRITE_INVALID', { nodeKey, fieldId })
       }
-      revisions.push({
-        fieldId,
-        before: !context.independent && Object.prototype.hasOwnProperty.call(context.frozenSnapshot, fieldId) ? context.frozenSnapshot[fieldId] : null,
-        after: value,
-      })
+      const before = !context.independent && Object.prototype.hasOwnProperty.call(context.frozenSnapshot, fieldId)
+        ? context.frozenSnapshot[fieldId]
+        : null
+      await assertWrittenContacts(client.query.bind(client), context.orgId, field, value, before)
+      revisions.push({ fieldId, before, after: value })
       merge[fieldId] = value
     }
     // Personal responses live in the actor- and round-scoped revision rows only.

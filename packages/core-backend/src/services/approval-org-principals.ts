@@ -10,10 +10,11 @@
  */
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { fenceOrgOf, type ObjectOrgQuery, type OrgBoundAccess } from '../org/object-org'
-import { ACTIVE_ORG_MEMBERS, filterActiveMembers } from '../org/org-membership'
+import { ACTIVE_ORG_MEMBERS, activeMemberInOrgSql, filterActiveMembers } from '../org/org-membership'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { assertPrincipals, assertRolePrincipals, keepPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
 import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
-import { MADE_ROLE_ID } from '../org/role-home-org'
+import { MADE_ROLE_ID, roleOfOrgSql } from '../org/role-home-org'
 import type { ApprovalGraph, ApprovalNode, ApprovalTemplateVisibilityScope, FormField, FormSchema } from '../types/approval-product'
 import { resolveFormUserValues as idsIn } from './ApprovalAssigneeResolver'
 import { ServiceError } from './ApprovalBridgeService'
@@ -133,11 +134,62 @@ export async function assertApprovalTemplateNames(
   for (const place of placesIn(parts)) await assertPlace(query, orgId ?? '', place, stored)
 }
 
+/** Whom the value of a contact field names, or each contact column of its rows. */
+function contactsIn(field: FormField, value: unknown): Array<{ fieldId: string; userIds: string[] }> {
+  if (field.type === 'user') return [{ fieldId: field.id, userIds: idsIn(value) }]
+  const rows = Array.isArray(value) ? value.map(objectOf) : []
+  return (field.columns ?? []).filter(column => column.type === 'user')
+    .map(column => ({ fieldId: `${field.id}.${column.id}`, userIds: rows.flatMap(row => idsIn(row[column.id])) }))
+}
+
+/** Refuses a value a step writes into the form when it names somebody who is no active member. Who was there before may stay. */
+export async function assertWrittenContacts(
+  query: ObjectOrgQuery, orgId: string, field: FormField, value: unknown, before: unknown,
+): Promise<void> {
+  if (!isMultiOrgStrict() || (field.type !== 'user' && field.type !== 'detail')) return
+  const stored = contactsIn(field, before)
+  for (const [at, { fieldId, userIds }] of contactsIn(field, value).entries()) {
+    try {
+      await assertPrincipals(query, { orgId }, { userIds }, { userIds: stored[at]?.userIds ?? [] })
+    } catch (error) {
+      if (!(error instanceof PrincipalNotInOrgError)) throw error
+      throw new ServiceError('A selected contact is unavailable', 422, 'APPROVAL_FORM_USER_UNAVAILABLE', { fieldId })
+    }
+  }
+}
+
 /** Of those the steps of an approval may go to, who can take a seat: active members, and the roles one of them holds. */
 export interface ApprovalSeatHolders { readonly userIds: ReadonlySet<string>; readonly roleIds: ReadonlySet<string> }
 
 const stringsIn = (value: unknown): string[] =>
   typeof value === 'string' ? [value.trim()] : value && typeof value === 'object' ? Object.values(value).flatMap(stringsIn) : []
+
+// A stored grant can predate the role's organization. It cannot put a foreign role back into the queue.
+function heldRoleInOrgSql(role: string, org: string): string {
+  return `${roleOfOrgSql(role, org)} AND EXISTS (SELECT 1 ${ACTIVE_ORG_MEMBERS}
+    AND uo.org_id = ${org} AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
+    AND (u.role = ${role} OR EXISTS (SELECT 1 FROM user_roles held WHERE held.user_id = u.id AND held.role_id = ${role})))`
+}
+
+/**
+ * A queued seat can outlive a membership. Repeat the resolver's eligibility checks on the row being activated,
+ * including the people whose authority the delegate or manager would exercise. Refuse the whole decision if a
+ * required seat is lost. Skipping it could turn a required approval into an automatic approval.
+ */
+export function queuedApprovalSeatCondition(
+  type: 'user' | 'role', orgId: string | null | undefined, params: unknown[],
+): string {
+  if (!isMultiOrgStrict()) return ''
+  if (!orgId) throw new ServiceError('Approval instance org could not be resolved', 422, 'APPROVAL_ORG_UNRESOLVED')
+  params.push(orgId)
+  const org = `$${params.length}::text`
+  const id = 'approval_assignments.assignee_id'
+  if (type === 'role') return ` AND ${heldRoleInOrgSql(id, org)}`
+  const metadata = 'approval_assignments.metadata'
+  return ` AND ${activeMemberInOrgSql(id, org)}
+    AND (NOT (${metadata} ? 'delegatedFrom') OR ${activeMemberInOrgSql(`(${metadata}->>'delegatedFrom')`, org)})
+    AND (NOT (${metadata} ? 'samePersonTransfer') OR ${activeMemberInOrgSql(`(${metadata}->'samePersonTransfer'->>'from')`, org)})`
+}
 
 /** Undefined in compatibility mode: a seat goes to whomever the step names. */
 export async function loadApprovalSeatHolders(
@@ -162,8 +214,8 @@ export async function loadApprovalSeatHolders(
       if (source.kind === 'form_field_user') userIds.push(...idsIn(named.formSnapshot[String(source.fieldId)]))
     }
   }
-  const held = roleIds.length === 0 ? [] : (await query(`SELECT r.id FROM unnest($1::text[]) AS r(id) WHERE EXISTS (SELECT 1 ${ACTIVE_ORG_MEMBERS}
-    AND uo.org_id = $2 AND (u.role = r.id OR EXISTS (SELECT 1 FROM user_roles held WHERE held.user_id = u.id AND held.role_id = r.id)))`,
+  const held = roleIds.length === 0 ? [] : (await query(`SELECT r.id FROM unnest($1::text[]) AS r(id)
+    WHERE ${heldRoleInOrgSql('r.id', '$2::text')}`,
   [[...new Set(roleIds)], orgId])).rows as Array<{ id: string }>
   return { userIds: new Set(await filterActiveMembers(query, orgId, userIds)), roleIds: new Set(held.map(role => role.id)) }
 }
