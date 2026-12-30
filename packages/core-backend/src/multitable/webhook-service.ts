@@ -19,6 +19,7 @@ import { CompiledQuery, sql, type Kysely } from 'kysely'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, fenceOrgOf, isSheetInsideFence, type ObjectOrgQuery } from '../org/object-org'
 import { readSessionOrgState } from '../org/org-membership'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { Logger } from '../core/logger'
 import type { Database } from '../db/types'
 import { nowTimestamp, toJsonValue } from '../db/type-helpers'
@@ -320,8 +321,10 @@ export class WebhookService {
     }
 
     const org = fenceOrgOf({ authenticatedTenantId })
-    if (org !== undefined && (!org || !await isSheetInsideFence(this.query, sheetId, { authenticatedTenantId })
-      || await readSessionOrgState(this.query, userId, org) !== 'active')) throw new Error('Not authorized')
+    if (org !== undefined) {
+      if (org && !await isSheetInsideFence(this.query, sheetId, { authenticatedTenantId })) throw new CrossOrgReferenceError()
+      if (!org || await readSessionOrgState(this.query, userId, org) !== 'active') throw new Error('Not authorized')
+    }
 
     const id = generateId()
     const now = new Date().toISOString()
@@ -403,7 +406,7 @@ export class WebhookService {
     const requestedSheetId = typeof input.sheetId === 'string' ? input.sheetId.trim() : ''
     if (requestedSheetId) {
       const storedSheetId = typeof row.sheet_id === 'string' && row.sheet_id.length > 0 ? row.sheet_id : null
-      if (!await isSheetInsideFence(this.query, requestedSheetId, { authenticatedTenantId })) throw new Error('Not authorized')
+      if (!await isSheetInsideFence(this.query, requestedSheetId, { authenticatedTenantId })) throw new CrossOrgReferenceError()
       if (storedSheetId === null) updates.sheet_id = requestedSheetId
       else if (storedSheetId !== requestedSheetId) throw new Error('Webhook sheetId cannot be changed')
     }

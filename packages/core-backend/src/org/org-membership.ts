@@ -30,9 +30,9 @@ export async function filterActiveMembers(query: OrgQuery, orgId: string, userId
   return [...new Set(userIds)].filter(userId => members.has(userId))
 }
 
-/** Is the organization registered and `active`, whoever asks. */
-export async function isOrgActive(query: OrgQuery, orgId: string): Promise<boolean> {
-  const result = await query(`SELECT 1 FROM orgs WHERE org_id = $1 AND status = 'active'`, [orgId])
+/** Is the organization registered and `active`, whoever asks. `hold`: it stays so until the transaction ends. */
+export async function isOrgActive(query: OrgQuery, orgId: string, hold = false): Promise<boolean> {
+  const result = await query(`SELECT 1 FROM orgs WHERE org_id = $1 AND status = 'active'${hold ? ' FOR SHARE' : ''}`, [orgId])
   return result.rows.length === 1
 }
 

@@ -4,10 +4,10 @@
 
 import { HomeOrgElsewhereError, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { isOrgActive } from '../org/org-membership'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
+import { isOrgActive } from '../org/org-membership'
 import { invalidateUserPerms } from '../rbac/service'
 import {
   resolveLeastDestructiveDirectoryDeprovisionPolicy,
@@ -646,49 +646,33 @@ export async function compensateSupersededDenyGrant(options: {
   }
 }
 
+type RestoreClient = Parameters<Parameters<typeof transaction>[0]>[0]
+
+const orgNotActive = () => restoreError('SOURCE_INACTIVE', 'The organization is not active')
+
 /**
- * Strict mode: what a restore settles before it locks a row; the organization and the connection of an
- * event never change.
- *
- * The organization must be active, and for `rehire` the enterprise of the connection must be the
- * organization's own. `admin_force` gives back a membership that no directory account vouches for, so
- * the person becomes a manual member of the organization's local directory: returns the anchor of that
- * directory, which comes before the lock on the person like everywhere a local account is written. Null
- * when there is nothing to vouch for.
+ * The directory in which somebody becomes a manual member when `admin_force` gives back a membership that no directory
+ * account vouches for. It comes before the lock on the person, like everywhere a local account is written. An
+ * organization that is not active is refused here already, because it takes no new directory; what counts is
+ * `holdSourceInForce`.
  */
-async function prepareRestore(
-  client: Parameters<Parameters<typeof transaction>[0]>[0],
-  options: { eventId: string; mode: 'rehire' | 'admin_force' },
-): Promise<LocalIntegrationAnchorResult | null> {
-  if (!isMultiOrgStrict()) return null
-  const named = await client.query(
-    `SELECT event.org_id,
-            event.integration_id::text AS integration_id,
-            EXISTS (
-              SELECT 1
-                FROM directory_deprovision_effects effect
-               WHERE effect.event_id = event.id
-                 AND effect.effect_type = 'membership_changed'
-            ) AS ended_membership
-       FROM directory_deprovision_events event
-      WHERE event.id = $1::uuid`,
-    [options.eventId],
-  )
-  const event = named.rows[0] as { org_id: string; integration_id: string; ended_membership: boolean }
-  const open = options.mode === 'rehire'
-    ? await isDirectoryAdmitting(client, event.org_id, [event.integration_id])
-    : await isOrgActive((sql, params) => client.query(sql, params), event.org_id)
-  if (!open) {
-    throw restoreError(
-      'SOURCE_INACTIVE',
-      options.mode === 'rehire'
-        ? 'The organization is not active, or its directory source is not in force'
-        : 'The organization is not active',
-    )
-  }
-  if (options.mode === 'rehire' || !event.ended_membership) return null
+async function anchorManualMembers(client: RestoreClient, orgId: string): Promise<LocalIntegrationAnchorResult> {
+  if (!await isOrgActive((sql, params) => client.query(sql, params), orgId)) throw orgNotActive()
   const { getOrCreateLocalIntegrationInTransaction } = await import('./directory-sync')
-  return getOrCreateLocalIntegrationInTransaction(client, event.org_id)
+  return getOrCreateLocalIntegrationInTransaction(client, orgId)
+}
+
+/**
+ * The organization of the event is active and stays so until the restore has committed. In strict mode the same holds, for
+ * `rehire`, for the enterprise of the connection being the organization's own. Read after the wait for the person: either
+ * may have changed in the meantime.
+ */
+async function holdSourceInForce(client: RestoreClient, event: RestoreEventRow, mode: 'rehire' | 'admin_force'): Promise<void> {
+  if (mode === 'rehire' && isMultiOrgStrict()) {
+    if (await isDirectoryAdmitting(client, event.org_id, [event.integration_id], true)) return
+    throw restoreError('SOURCE_INACTIVE', 'The organization is not active, or its directory source is not in force')
+  }
+  if (!await isOrgActive((sql, params) => client.query(sql, params), event.org_id, true)) throw orgNotActive()
 }
 
 const LOGIN_GRANT_KEPT_OFF_NOTE = 'sign-in permission kept off: the person has to confirm it'
@@ -700,7 +684,7 @@ const LOGIN_GRANT_KEPT_OFF_NOTE = 'sign-in permission kept off: the person has t
  * refuses it.
  */
 async function loginGrantComesBack(
-  client: Parameters<Parameters<typeof transaction>[0]>[0],
+  client: RestoreClient,
   eventId: string,
   effect: RestoreEffectRow,
 ): Promise<boolean> {
@@ -750,8 +734,16 @@ export async function restoreDeprovisionEvent(options: {
     // access-graph writer.
     // The account is declared before any other lock of the transaction.
     if (declaredOwner) await declareUsersForAccessGraphWrite(client, [declaredOwner])
+    // The organization of an event and the kinds of its effects do not change either.
     const ownerResult = await client.query(
-      `SELECT local_user_id
+      `SELECT local_user_id,
+              org_id,
+              EXISTS (
+                SELECT 1
+                  FROM directory_deprovision_effects effect
+                 WHERE effect.event_id = directory_deprovision_events.id
+                   AND effect.effect_type = 'membership_changed'
+              ) AS ended_membership
          FROM directory_deprovision_events
         WHERE id = $1::uuid`,
       [options.eventId],
@@ -765,7 +757,9 @@ export async function restoreDeprovisionEvent(options: {
     if (eventOwner !== declaredOwner) {
       throw restoreError('DRIFT_CONFLICT', 'Deprovision event changed; retry')
     }
-    const localAnchor = await prepareRestore(client, options)
+    const localAnchor = options.mode === 'admin_force' && ownerResult.rows[0].ended_membership === true
+      ? await anchorManualMembers(client, String(ownerResult.rows[0].org_id))
+      : null
 
     // D21 (Y5a): the owner's subject authorization version row BEFORE the users-row lock (an
     // admission locks subject → users); this restore writes `users` / `user_orgs` authority columns
@@ -889,6 +883,7 @@ export async function restoreDeprovisionEvent(options: {
         && String(source.integration_status).toLowerCase() === 'active'
         && source.link_matches === true
     }
+    await holdSourceInForce(client, event, options.mode)
 
     const currentMatchesAfter: Record<string, boolean> = {}
     for (const effect of applied) {
@@ -1126,7 +1121,7 @@ export async function restoreDeprovisionEvent(options: {
           SET status = 'fully_resolved',
               resolved_at = NOW(),
               resolved_by = $2::text,
-              resolve_note = ${isMultiOrgStrict() ? `concat_ws('; ', resolve_note, $3::text)` : '$3::text'},
+              resolve_note = concat_ws('; ', resolve_note, $3::text),
               restore_mode = $4::text,
               updated_at = NOW()
         WHERE id = $1::uuid

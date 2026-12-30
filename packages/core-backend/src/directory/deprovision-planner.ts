@@ -118,8 +118,8 @@ export type DirectoryDeprovisionPlanInput = {
   /** Whether ANY grant row exists for that provider (enabled or not) — drives the Rev 4.4 creation effect. */
   loginGrantRowExists: boolean
   /**
-   * No other active linked directory account exists anywhere and, in strict mode,
-   * the person is not an active member of another organization. This gates the
+   * No other active linked directory account exists anywhere, and the person is
+   * not an active member of another organization. This gates the
    * grant/user effects only; the source-org membership is independently scoped.
    */
   globallyClear: boolean

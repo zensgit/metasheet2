@@ -72,7 +72,7 @@ export interface MultiOrgFixture {
 }
 
 const BACKEND_DIR = path.resolve(__dirname, '../..')
-const PASSWORD = 'MoS2aFixture!2345'
+export const PASSWORD = 'MoS2aFixture!2345'
 
 /** Ordinary codes: everything the server's guards ask for that a capable non-administrator may hold. */
 export const MEMBER_PERMISSIONS: readonly string[] = [
