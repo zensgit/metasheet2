@@ -69,8 +69,8 @@
   "runtimeFiles": {
     "pluginPackageJson": "4cd227957910381d06701bdbd95a33b2276c4c735f364ab415efdf8d4d113dc9",
     "pnpmLock": "5167d04ec0a447087e5f7ccc30c529f179b1254eb3cbb2e761b5a5ecea30d8c2",
-    "pluginIndex": "3cc5710be2a72299ee9c47490d39ace2ad458af67c5b077f74a9846a002d23fc",
-    "pluginHttpRoutes": "9d58a75ec104cb9e7ff0feaff0baad567a335d718913ac3c8bb54049641bf225",
+    "pluginIndex": "12116e8f4a5376b31da152904da590769d343e0d576f8ca6174c95fff86a5818",
+    "pluginHttpRoutes": "0acb5e9fecacc89aaeb717a6721e27f1c4d267a721edba2bf6d1e9990232dfd1",
     "testChainRunner": "c6ce4f00b412038b7f4473802f9d0b0df408d693c0b117f5b9dd23e0a7b1b82d",
     "s6aProvisioningCli": "d3320b27da7ab358ca068a3766a375e669fb6922f24ba0186ba0828c3e1d9da8",
     "s6aAcceptanceRunner": "eb58824cba1ab03361a6a4fba409f3f7a120dcda61d4c3d6cad2b82311d62624",
