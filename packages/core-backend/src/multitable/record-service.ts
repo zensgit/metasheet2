@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertPersonCells } from './person-cell-wall'
-import { assertLinkValueReferences } from './link-value-references'
+import { assertLinkValueReferences, refuseMissingLinkTargets } from './link-value-references'
 
 import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
@@ -861,6 +861,7 @@ export class RecordService {
                   .filter((id) => id.length > 0),
               )
               const missing = ids.filter((id) => !found.has(id))
+              refuseMissingLinkTargets(missing)
               if (missing.length > 0) {
                 throw new RecordValidationError(
                   `Linked record(s) not found in sheet ${field.link.foreignSheetId}: ${missing.join(', ')}`,
@@ -1795,6 +1796,7 @@ export class RecordService {
               .filter((id) => id.length > 0),
           )
           const missing = ids.filter((id) => !found.has(id))
+          refuseMissingLinkTargets(missing)
           if (missing.length > 0) {
             fieldErrors[fieldId] = `Linked record not found: ${missing.join(', ')}`
             continue
@@ -1902,6 +1904,7 @@ export class RecordService {
               .map((row) => (typeof row.id === 'string' ? row.id : ''))
               .filter((id) => id.length > 0),
           )
+          refuseMissingLinkTargets(ids.filter((id) => !found.has(id)))
           if (ids.some((id) => !found.has(id))) {
             throw new RecordPatchFieldValidationError({ [fieldId]: 'Linked record not found' })
           }

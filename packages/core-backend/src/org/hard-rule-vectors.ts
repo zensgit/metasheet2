@@ -23,6 +23,18 @@ const relationCall = (names: string, fields: number): string =>
   String.raw`^\s*=?\s*(?:${names})\s*\(\s*${Array.from({ length: fields }, () => String.raw`"([^"]+)"\s*,\s*`).join('')}"[^"]+"\s*,\s*(?:[^"(),]|"[^"]*")+\)\s*$`
 const RELATION_FIELDS = [relationCall('RELSUMIF|RELAVGIF|RELLOOKUP|RELVALUES', 3), relationCall('RELCOUNTIF', 2)]
 
+/** Each field a formula names, with the two organizations. `rows` are the formulas: `id`, `field_id`, `sheet_id`, `property`. */
+const namedByFormulas = (rows: string): string => `(
+      SELECT DISTINCT f.id, ref.id AS ref, own_base.org_id AS own_org, ref_base.org_id AS ref_org,
+             EXISTS (SELECT 1 FROM public.formula_dependencies d WHERE d.sheet_id = f.sheet_id AND d.field_id = f.field_id AND d.depends_on_field_id = ref.id) AS recorded
+        FROM (${rows}) f
+        CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(f.property) WHEN 'object' THEN f.property ->> 'expression' ELSE f.property #>> '{}' END AS text) e
+        CROSS JOIN LATERAL (SELECT m[1] AS id FROM regexp_matches(e.text, '\\{(fld_[A-Za-z0-9_-]+)\\}', 'g') AS m
+          ${RELATION_FIELDS.map(call => `UNION SELECT unnest(regexp_match(e.text, '${call}', 'i'))`).join(' ')}) named
+        JOIN public.meta_fields ref ON ref.id = named.id
+        LEFT JOIN public.meta_sheets own ON own.id = f.sheet_id LEFT JOIN public.meta_bases own_base ON own_base.id = own.base_id
+        LEFT JOIN public.meta_sheets other ON other.id = ref.sheet_id LEFT JOIN public.meta_bases ref_base ON ref_base.id = other.base_id) x`
+
 /** Hand-written checks, beside the ones generated from the manifests. */
 export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
   {
@@ -36,17 +48,19 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
   {
     id: 'v:V-04.expression', kind: 'sql', owner: 'MO-H2',
     needs: ['meta_fields.property', 'meta_fields.sheet_id', 'formula_dependencies.depends_on_field_id', 'meta_sheets.base_id', 'meta_bases.org_id'],
-    sql: counts({ violations: 'count(*) FILTER (WHERE own_org <> ref_org)', listed: 'count(*) FILTER (WHERE NOT recorded)' }, `(
-      SELECT DISTINCT f.id, ref.id AS ref, own_base.org_id AS own_org, ref_base.org_id AS ref_org,
-             EXISTS (SELECT 1 FROM public.formula_dependencies d WHERE d.sheet_id = f.sheet_id AND d.field_id = f.id AND d.depends_on_field_id = ref.id) AS recorded
-        FROM public.meta_fields f
-        CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(f.property) WHEN 'object' THEN f.property ->> 'expression' ELSE f.property #>> '{}' END AS text) e
-        CROSS JOIN LATERAL (SELECT m[1] AS id FROM regexp_matches(e.text, '\\{(fld_[A-Za-z0-9_-]+)\\}', 'g') AS m
-          ${RELATION_FIELDS.map(call => `UNION SELECT unnest(regexp_match(e.text, '${call}', 'i'))`).join(' ')}) named
-        JOIN public.meta_fields ref ON ref.id = named.id
-        LEFT JOIN public.meta_sheets own ON own.id = f.sheet_id LEFT JOIN public.meta_bases own_base ON own_base.id = own.base_id
-        LEFT JOIN public.meta_sheets other ON other.id = ref.sheet_id LEFT JOIN public.meta_bases ref_base ON ref_base.id = other.base_id
-       WHERE f.type = 'formula') x`),
+    sql: counts({ violations: 'count(*) FILTER (WHERE own_org <> ref_org)', listed: 'count(*) FILTER (WHERE NOT recorded)' },
+      namedByFormulas("SELECT id, id AS field_id, sheet_id, property FROM public.meta_fields WHERE type = 'formula'")),
+  },
+  // A conversion keeps the settings of the field before and after; undoing it writes the earlier ones back.
+  {
+    id: 'v:V-04.expression-of-conversion', kind: 'sql', owner: 'MO-H2',
+    needs: ['meta_field_retype_conversions.source_property', 'meta_field_retype_conversions.target_property', 'meta_fields.sheet_id',
+      'formula_dependencies.depends_on_field_id', 'meta_sheets.base_id', 'meta_bases.org_id'],
+    sql: counts({ violations: 'count(*) FILTER (WHERE own_org <> ref_org)' },
+      namedByFormulas(`SELECT c.convert_revision_id::text || side.name AS id, c.field_id, c.sheet_id, side.property
+        FROM public.meta_field_retype_conversions c CROSS JOIN LATERAL (VALUES
+          ('source', c.source_type, c.source_property), ('target', c.target_type, c.target_property)) AS side(name, type, property)
+       WHERE side.type = 'formula'`)),
   },
   { id: 'v:V-13.rule-owner', kind: 'p-live', table: 'automation_rules', column: 'created_by', owner: 'MO-H5', person: { kind: 'user' } },
   // V-14 asks for more than one organization: a chart's view and fields, and a panel's chart and fields, belong to the
@@ -167,7 +181,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-01': of(fieldProperty),
   'V-02': of('x:meta_links.record_id', 'x:meta_links.foreign_record_id', 'x:meta_links.field_id'),
   'V-03': of(fieldProperty),
-  'V-04': of('x:formula_dependencies.depends_on_sheet_id', 'x:formula_dependencies.depends_on_field_id', 'v:V-04.sheet-not-recorded', 'v:V-04.expression'),
+  'V-04': of('x:formula_dependencies.depends_on_sheet_id', 'x:formula_dependencies.depends_on_field_id', 'v:V-04.sheet-not-recorded', 'v:V-04.expression', 'v:V-04.expression-of-conversion'),
   'V-05': of('x:meta_links.foreign_record_id'),
   'V-06': of(actions, action, 'x:automation_rules.sheet_id'),
   'V-07': of(actions, action),

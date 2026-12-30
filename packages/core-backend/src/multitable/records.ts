@@ -1,7 +1,7 @@
 import { actingForSheet } from '../org/object-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { randomUUID } from 'crypto'
-import { assertLinkValueReferences } from './link-value-references'
+import { assertLinkValueReferences, refuseMissingLinkTargets } from './link-value-references'
 import { assertPersonCells } from './person-cell-wall'
 import { recordRecordRevision } from './record-history-service'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -363,6 +363,7 @@ async function validateLinkIds(
     if (fencePlanActive) {
       throw new LinkWriterFencePlanChangedError('Linked records changed concurrently; retry the write')
     }
+    refuseMissingLinkTargets(missing)
     throw new MultitableRecordValidationError(
       `Linked record(s) not found in sheet ${config.foreignSheetId}: ${missing.join(', ')}`,
     )
