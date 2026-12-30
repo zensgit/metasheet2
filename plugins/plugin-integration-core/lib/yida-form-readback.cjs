@@ -5,6 +5,9 @@ const { ReadableStream, ReadableStreamDefaultReader } = require('node:stream/web
 const { types: { isProxy, isPromise } } = require('node:util')
 
 const ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/instances/'
+// Some YiDa tenants return an empty JSON object from the documented single-instance
+// GET. The batch-by-id endpoint is a read-only compatibility path for that response.
+const IDS_QUERY_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/instances/ids/query'
 const MAX_BYTES = 128 * 1024
 const MAX_READS = MAX_BYTES + 1
 const MAX_DEPTH = 12
@@ -103,7 +106,8 @@ function requestInput(input) {
   if (![request.appType, request.systemToken, request.userId].every(wellFormedUnicode)) fail('INPUT')
   const url = new URL(ENDPOINT + request.instanceId)
   url.search = new URLSearchParams({ appType: request.appType, systemToken: request.systemToken, userId: request.userId }).toString()
-  return { url: url.href, instanceId: request.instanceId, accessToken: request.accessToken }
+  return { url: url.href, instanceId: request.instanceId, accessToken: request.accessToken,
+    appType: request.appType, systemToken: request.systemToken, userId: request.userId }
 }
 
 function cancelBody(response) {
@@ -292,6 +296,62 @@ function parseLosslessJson(text, limits = DEFAULT_LIMITS) {
   return result
 }
 
+async function readJsonResponse(response, signal) {
+  let reader
+  let complete = false
+  try {
+    checkAbort(signal)
+    const inspected = inspectResponse(response)
+    reader = ReadableStream.prototype.getReader.call(inspected.body)
+    const chunks = []
+    let byteLength = 0
+    let reads = 0
+    // eslint-disable-next-line no-constant-condition -- MAX_READS bounds all attempts, including empty chunks; EOF exits and MAX_BYTES bounds buffered data.
+    while (true) {
+      checkAbort(signal)
+      if (reads >= MAX_BYTES + 1) fail('TOO_LARGE')
+      reads += 1
+      const { done, value } = await ReadableStreamDefaultReader.prototype.read.call(reader)
+      checkAbort(signal)
+      if (done) break
+      if (isProxy(value) || !(value instanceof Uint8Array)) fail('RESPONSE')
+      const chunkLength = typedArrayByteLength.call(value)
+      byteLength += chunkLength
+      if (byteLength > MAX_BYTES) fail('TOO_LARGE')
+      if (chunkLength > 0) {
+        const chunk = new Uint8Array(chunkLength)
+        Uint8Array.prototype.set.call(chunk, value)
+        chunks.push(chunk)
+      }
+    }
+    complete = true
+    return Object.freeze({ statusCode: inspected.statusCode, parsed: parseLosslessJson(decode(chunks, byteLength)) })
+  } finally {
+    if (!complete) { if (reader) cancelReader(reader); else cancelBody(response) }
+    if (reader) { try { ReadableStreamDefaultReader.prototype.releaseLock.call(reader) } catch { /* Already released. */ } }
+  }
+}
+
+function parseBatchInstance(parsed, request) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || Object.keys(parsed).some((key) => key !== 'result')
+    || !Array.isArray(parsed.result) || parsed.result.length < 1 || parsed.result.length > MAX_ITEMS) fail('RESPONSE')
+  const item = parsed.result.find((candidate) => candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+    && (candidate.formInstanceId === request.instanceId || candidate.formInstId === request.instanceId))
+  if (!item) fail('RESPONSE')
+  let formData
+  if (Object.hasOwn(item, 'instanceValue')) {
+    if (typeof item.instanceValue !== 'string' || item.instanceValue.length > MAX_BYTES) fail('RESPONSE')
+    formData = parseLosslessJson(item.instanceValue)
+  } else if (Object.hasOwn(item, 'formData')) {
+    formData = item.formData
+  } else {
+    fail('RESPONSE')
+  }
+  if (!formData || typeof formData !== 'object' || Array.isArray(formData)) fail('RESPONSE')
+  return Object.freeze({ instanceId: request.instanceId, formData })
+}
+
 function decode(chunks, byteLength) {
   const bytes = new Uint8Array(byteLength)
   let offset = 0
@@ -302,11 +362,16 @@ function decode(chunks, byteLength) {
 function createYidaFormReadback(options) {
   let fetchImpl
   let readEnablement
+  let formUuid
   try {
-    const settings = record(options, ['fetch'], ['readEnablement'])
+    const settings = record(options, ['fetch'], ['readEnablement', 'formUuid'])
     fetchImpl = settings.fetch
     readEnablement = Object.hasOwn(settings, 'readEnablement') ? settings.readEnablement : () => undefined
     if (typeof fetchImpl !== 'function' || typeof readEnablement !== 'function') fail('INPUT')
+    if (Object.hasOwn(settings, 'formUuid')) {
+      if (!boundedId(settings.formUuid, 128)) fail('INPUT')
+      formUuid = settings.formUuid
+    }
   } catch { fail('INPUT') }
 
   async function read(input, options) {
@@ -381,6 +446,24 @@ function createYidaFormReadback(options) {
         }
       }
       const parsed = parseLosslessJson(decode(chunks, byteLength))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0) {
+        if (!formUuid) fail('RESPONSE')
+        const batchUrl = new URL(IDS_QUERY_ENDPOINT).href
+        const batchPending = fetchImpl(batchUrl, {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'x-acs-dingtalk-access-token': request.accessToken },
+          body: JSON.stringify({ formUuid, appType: request.appType, systemToken: request.systemToken,
+            formInstanceIdList: [request.instanceId], needFormInstanceValue: true, userId: request.userId }),
+          redirect: 'error', signal,
+        })
+        if (isProxy(batchPending)) fail('RESPONSE')
+        const batchResponse = isPromise(batchPending) ? await batchPending : batchPending
+        const batch = await readJsonResponse(batchResponse, signal)
+        const match = parseBatchInstance(batch.parsed, request)
+        checkAbort(signal)
+        complete = true
+        return Object.freeze({ statusCode: batch.statusCode, instanceId: match.instanceId, formData: match.formData })
+      }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
         || Object.keys(parsed).some((key) => !TOP_FIELDS.includes(key))
         || !Object.hasOwn(parsed, 'formInstId') || parsed.formInstId !== request.instanceId

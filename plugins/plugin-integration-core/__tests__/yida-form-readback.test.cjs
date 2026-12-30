@@ -72,6 +72,37 @@ test('fixed GET path/query/header uses exact credential strings and no body or o
   assert.equal(Object.isFrozen(readback), true)
 })
 
+test('empty single-instance JSON uses the read-only batch-by-id compatibility endpoint', async () => {
+  const controller = new AbortController()
+  const calls = []
+  const readback = reader(async (url, options) => {
+    calls.push({ url, options })
+    if (calls.length === 1) {
+      assert.equal(new URL(url).pathname, '/v1.0/yida/forms/instances/synthetic-instance')
+      assert.equal(options.method, 'GET')
+      return new Response('{}')
+    }
+    const actual = new URL(url)
+    assert.equal(actual.origin, 'https://api.dingtalk.com')
+    assert.equal(actual.pathname, '/v1.0/yida/forms/instances/ids/query')
+    assert.equal(options.method, 'POST')
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.signal, controller.signal)
+    assert.deepEqual(Object.keys(options.headers).sort(), ['Accept', 'Content-Type', 'x-acs-dingtalk-access-token'].sort())
+    assert.deepEqual(JSON.parse(options.body), {
+      formUuid: 'synthetic-form', appType: 'synthetic-app', systemToken: 'synthetic-private-system',
+      formInstanceIdList: ['synthetic-instance'], needFormInstanceValue: true, userId: 'synthetic-private-user',
+    })
+    return new Response(JSON.stringify({ result: [{ formInstanceId: 'synthetic-instance',
+      instanceValue: JSON.stringify({ projectNo: 'R94-RAW-PROJECTNO-20261230', quantity: 1 }) }] }))
+  }, { formUuid: 'synthetic-form' })
+  assert.deepEqual(await readback.read(input(), { signal: controller.signal }), {
+    statusCode: 200, instanceId: 'synthetic-instance',
+    formData: { projectNo: 'R94-RAW-PROJECTNO-20261230', quantity: 1 },
+  })
+  assert.equal(calls.length, 2)
+})
+
 test('query refuses unpaired UTF16 surrogates rather than silently replacing credential bytes', async () => {
   let calls = 0
   const readback = reader(async () => { calls += 1; return response() })
