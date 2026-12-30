@@ -197,20 +197,14 @@ export class DashboardService {
     await dashboardWrite(async (tx) => {
       await tx.deleteFrom('multitable_charts').where('id', '=', chartId).execute()
 
-      // Also remove from any dashboard panels. In strict mode only from the ones of this organization.
-      if (orgId !== undefined) {
-        await sql`UPDATE multitable_dashboards d
-          SET panels = (
-            SELECT coalesce(jsonb_agg(panel ORDER BY position), '[]'::jsonb)
-            FROM jsonb_array_elements(d.panels) WITH ORDINALITY AS p(panel, position)
-            WHERE panel->>'chartId' IS DISTINCT FROM ${chartId}
-          )
-          FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
-          WHERE d.sheet_id = s.id AND b.org_id = ${orgId}
-            AND d.panels @> ${JSON.stringify([{ chartId }])}::jsonb`.execute(tx)
-        return
-      }
-      const dashboards = await tx.selectFrom('multitable_dashboards').selectAll().execute()
+      // Also remove from any dashboard panels. In strict mode only from the ones of this organization, and only where
+      // the panels that stay refer to nothing outside their sheet: otherwise the chart stays too.
+      const dashboards = orgId === undefined
+        ? await tx.selectFrom('multitable_dashboards').selectAll().execute()
+        : (await sql<{ id: string; sheet_id: string; panels: unknown }>`SELECT d.id, d.sheet_id, d.panels
+            FROM multitable_dashboards d JOIN meta_sheets s ON s.id = d.sheet_id JOIN meta_bases b ON b.id = s.base_id
+            WHERE b.org_id = ${orgId} AND d.panels @> ${JSON.stringify([{ chartId }])}::jsonb
+            ORDER BY d.id FOR UPDATE OF d`.execute(tx)).rows
 
       for (const dash of dashboards) {
         const panels = (typeof dash.panels === 'string'
@@ -220,7 +214,7 @@ export class DashboardService {
         if (filtered.length !== panels.length) {
           await tx
             .updateTable('multitable_dashboards')
-            .set({ panels: panelsValue(filtered) })
+            .set({ panels: await checkedPanels(tx, dash.sheet_id, filtered) })
             .where('id', '=', dash.id)
             .execute()
         }

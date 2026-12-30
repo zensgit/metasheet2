@@ -343,6 +343,42 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       await checkStored(fieldId, refused ? 0 : 1)
     })
 
+    it('checks the sheet a form field of an approval links to on publication and on submission', async () => {
+      const post = (path: string, body: unknown) => fx.call('aAdmin', 'POST', path, { body })
+      const props = { baseId: target.base, sheetId: target.sheet }
+      const made = await post('/api/approval-templates', {
+        key: randomUUID(), name: 'Linked', formSchema: { fields: [{ id: 'linked', type: 'record-link', label: 'Linked', required: true, props }] },
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', config: {} },
+            { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.aMember] } },
+            { key: 'end', type: 'end', config: {} },
+          ],
+          edges: [{ key: 'e1', source: 'start', target: 'approve' }, { key: 'e2', source: 'approve', target: 'end' }],
+        },
+      })
+      expect(made.status, made.text).toBe(201)
+      const templateId = made.data.id
+      const publish = () => post(`/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
+      const published = await publish()
+      expect(published.status, published.text).toBe(refused ? 400 : 200)
+      if (refused) {
+        expect((await fx.db.query('SELECT active_version_id FROM approval_templates WHERE id = $1', [templateId])).rows).toEqual([{ active_version_id: null }])
+        // Published before the switch: the submission is asked again.
+        mode.strict = false
+        expect((await publish()).status).toBe(200)
+        mode.strict = true
+      }
+      const submit = (recordId: string) => post('/api/approvals', { templateId, formData: { linked: { recordId } } })
+      const reply = await submit(target.record!)
+      expect(reply.status, reply.text).toBe(refused ? 400 : 201)
+      const absent = await submit(randomUUID())
+      expect(absent.status).toBe(400)
+      if (refused) expect(reply.text).toBe(absent.text)
+      expect((await fx.db.query('SELECT count(*)::int AS made FROM approval_instances WHERE template_id = $1', [templateId])).rows)
+        .toEqual([{ made: refused ? 0 : 1 }])
+    })
+
     it.each(['view', 'aggregation', 'groupByFieldId', 'extraFieldId'] as const)('checks a chart’s %s on create', async (kind) => {
       const ref = other ? target : owner
       const name = randomUUID()
@@ -400,7 +436,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       if (strict) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
     })
 
-    it('takes a deleted chart out of the panels and leaves the others as they are, whatever they refer to', async () => {
+    it('rechecks the remaining panels when deleting a chart and rolls back the deletion on refusal', async () => {
       const id = randomUUID()
       const dash = randomUUID()
       const keep = { id: 'keep', chartId: (other ? target : owner).chart }
@@ -410,9 +446,11 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         [dash, owner.sheet, JSON.stringify(panels)])
       const reply = await fx.call('aAdmin', 'DELETE', `/api/multitable/sheets/${owner.sheet}/charts/${id}`)
       // In compatibility mode the deletion commits before the panel rewrite fails.
-      expect(reply.status, reply.text).toBe(strict ? 204 : 500)
-      expect((await fx.db.query('SELECT id FROM multitable_charts WHERE id = $1', [id])).rows).toEqual([])
-      expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [dash])).rows).toEqual([{ panels: strict ? [keep] : panels }])
+      expect(reply.status, reply.text).toBe(!strict ? 500 : refused ? 422 : 204)
+      if (refused) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
+      expect((await fx.db.query('SELECT id FROM multitable_charts WHERE id = $1', [id])).rows).toEqual(refused ? [{ id }] : [])
+      expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [dash])).rows)
+        .toEqual([{ panels: strict && !refused ? [keep] : panels }])
     })
 
     it.runIf(strict)('rewrites another sheet’s dashboard when deleting a chart only inside the organization', async () => {
