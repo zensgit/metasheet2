@@ -66,7 +66,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, shall
 import EmployeePhoneSettings from '../components/directory/EmployeePhoneSettings.vue'
 import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
-import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/authPrincipal'
+import { onAuthSessionSwitch, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 
 const props = defineProps<{ quickSearch?: boolean }>()
 
@@ -198,6 +198,10 @@ async function load(options: DirectoryRead = {}): Promise<void> {
   editing.value = ''
   readError.value = ''
   try {
+    if (!readStoredToken()) {
+      total.value = 0
+      return
+    }
     const params = new URLSearchParams({ q: appliedKeyword, department: department.value, page: String(page.value) })
     const response = await apiFetch('/api/employee-directory?' + params, { cache: 'no-store', assertSession })
     const payload = response.ok ? await response.json() : null
