@@ -966,13 +966,14 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     })
 
     const { AfterSalesApprovalBridgeService } = await import('../../src/services/AfterSalesApprovalBridgeService')
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
     const refunds = new AfterSalesApprovalBridgeService(fx.db as never)
     const refund = async (project: string) => {
-      const { approvalId } = await refunds.submitRefundApproval({
+      const { approvalId } = await tenantContext.runAsync(project.split(':')[0]!, () => refunds.submitRefundApproval({
         bridge: 'after-sales-refund', sourceSystem: 'after-sales', topic: 'refund', title: 'Refund', businessKey: randomUUID(),
         requester: { id: fx.users.bMember },
         subject: { projectId: project, ticketId: '1', ticketNo: 'T-1', title: 'Refund', refundAmount: 1 },
-      })
+      }))
       return (await query('SELECT org_id FROM approval_instances WHERE id = $1', [approvalId])).rows[0].org_id
     }
     expect(await refund(`${fx.orgs.b}:after-sales`)).toBe(fx.orgs.b)

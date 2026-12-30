@@ -210,8 +210,13 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
         const active = await read('breaches')
         expect(active).toHaveLength(rows[0].active)
         expect(seen(JSON.stringify(active))).toEqual(named([owner], ARMS.filter(arm => arm !== 'decided')))
-        // The reader asked for two of the instances: one line, under the name that sorts first.
-        expect(seen(JSON.stringify(await read('people')))).toEqual(named([owner], ARMS.filter(arm => arm !== 'own')))
+        // The reader asked for several of the instances: one line, under one of the names they have there.
+        const people = await read('people')
+        const theirs = await fx.db.query(`SELECT count(*)::int AS n FROM approval_metrics m JOIN approval_instances i ON i.id = m.instance_id
+          WHERE i.org_id = $1 AND i.requester_snapshot->>'id' = $2`, [fx.orgs[owner], fx.users.bMember])
+        expect(people.filter((row: { key: string }) => row.key === fx.users.bMember)).toMatchObject([{ total: theirs.rows[0].n }])
+        const others = people.filter((row: { key: string }) => row.key !== fx.users.bMember)
+        expect(seen(JSON.stringify(others))).toEqual(named([owner], ARMS.filter(arm => arm !== 'own' && arm !== 'decided')))
         expect(seen(JSON.stringify(await read('teams')))).toEqual(named([owner], ARMS))
       }
     })

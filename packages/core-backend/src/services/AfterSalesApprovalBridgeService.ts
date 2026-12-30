@@ -397,7 +397,9 @@ export class AfterSalesApprovalBridgeService {
     approvalId: string,
   ): Promise<AfterSalesApprovalSummary | null> {
     // Explicit null: internal plugin path has no authenticated viewer and must not invent one.
-    const full = await this.approvalBridge.getApproval(approvalId, AFTER_SALES_NO_VIEWER)
+    const full = isMultiOrgStrict()
+      ? await this.approvalBridge.getApproval(approvalId, AFTER_SALES_NO_VIEWER, undefined, { actingOrgId: tenantContext.getTenantId() })
+      : await this.approvalBridge.getApproval(approvalId, AFTER_SALES_NO_VIEWER)
     if (!full) return null
     return toAfterSalesApprovalSummary(full)
   }
