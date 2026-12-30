@@ -523,12 +523,12 @@ export async function runDeduplicatedIntent(
     `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
       WHERE scope_digest IN (
         SELECT scope_digest FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
-         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')${strict ? ' AND owner_org_id = $2' : ''}
+         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')
          ORDER BY installed_at
          LIMIT ${TEMPLATE_INSTALL_SWEEP_LIMIT}
          FOR UPDATE SKIP LOCKED
       )`,
-    strict ? [windowMs, scope.tenantId] : [windowMs],
+    [windowMs],
   )
 
   return { replayed: false, baseId: fresh.baseId, body: fresh.body, lockHeld }
