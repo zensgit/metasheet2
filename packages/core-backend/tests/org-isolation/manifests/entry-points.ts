@@ -2582,7 +2582,7 @@ export const MIDDLEWARE_LAYERS: Readonly<Record<string, number>> = {
   '/api/plm | /api/plm-workbench | /api/plm-embed | /api/federation/plm | /api/federation/import/plm requireCommercialEdition src/middleware/commercial-license.ts': 1,
   '/api/schemas <anonymous> src/routes/change-management.ts': 1,
   '/api/data-sources <anonymous> src/routes/data-sources.ts': 1,
-  '/api/multitable/webhooks | /api/multitable/webhooks/:id | /api/multitable/webhooks/:id/deliveries | /api/multitable/dingtalk-groups | /api/multitable/dingtalk-groups/:id | /api/multitable/dingtalk-groups/:id/deliveries | /api/multitable/dingtalk-groups/:id/test-send <anonymous> src/routes/api-tokens.ts': 1,
+  '/api/multitable/webhooks | /api/multitable/webhooks/:id | /api/multitable/webhooks/:id/deliveries | /api/multitable/dingtalk-groups | /api/multitable/dingtalk-groups/:id | /api/multitable/dingtalk-groups/:id/deliveries | /api/multitable/dingtalk-groups/:id/test-send requireStrictActingOrg src/routes/api-tokens.ts': 1,
   '/api/multitable/templates <anonymous> src/routes/univer-meta.ts': 1,
   '/api/univer-meta/templates <anonymous> src/routes/univer-meta.ts': 1,
   '/api/workflow requireBpmnRuntimeEnabled src/routes/workflow.ts': 1,
