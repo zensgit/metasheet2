@@ -133,7 +133,8 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     })
     const emit = events.eventBus.emit.bind(events.eventBus)
     vi.spyOn(events.eventBus, 'emit').mockImplementation((...args: Parameters<typeof emit>) => {
-      told.push(`event ${args[0]}`)
+      // The sample plugin says this once, some time after the server has started.
+      if (args[0] !== 'demo:event') told.push(`event ${args[0]}`)
       return emit(...args)
     })
   }, 600_000)
