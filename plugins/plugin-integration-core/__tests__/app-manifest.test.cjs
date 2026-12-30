@@ -43,6 +43,8 @@ const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'))
 
 const {
   assertSandboxObjectId,
+  buildStockPreparationTargetDescriptor,
+  sandboxStockPreparationTemplate,
   StockPreparationTargetProvisioningError,
 } = require('../lib/stock-preparation-target-provisioning.cjs')
 const { OBJECT_ID: CONFIRMATION_LEDGER_OBJECT_ID } = require('../lib/stock-preparation-confirmation-decisions.cjs')
@@ -165,7 +167,9 @@ assert.equal(
   'the guard must still refuse an id outside the declared namespace',
 )
 assert.ok(sandbox.objectIdNamespace.startsWith(APP_OBJECT_ID_PREFIX), 'the sandbox namespace stays in the app namespace')
-assert.equal(sandbox.columnCount, 25)
+const sandboxTemplate = sandboxStockPreparationTemplate({ objectId: sandbox.objectIdNamespace })
+const sandboxDescriptor = buildStockPreparationTargetDescriptor({ template: sandboxTemplate })
+assert.equal(sandbox.columnCount, sandboxDescriptor.fields.length, 'the installer must advertise the provisioned base column count')
 
 // The dependency is expressed, not hard-coded: the id comes from a named field of a named config
 // surface. Proven live — a pack is built using the manifest's OWN field name and handed to the

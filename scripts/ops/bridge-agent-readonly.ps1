@@ -1,4 +1,4 @@
-#requires -Version 5.0
+﻿#requires -Version 5.0
 <#
 .SYNOPSIS
   MetaSheet legacy SQL readonly Bridge Agent (BA-M1 MVP).
