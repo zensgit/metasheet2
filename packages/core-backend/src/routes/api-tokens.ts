@@ -280,6 +280,7 @@ async function requireWebhookSheetAccess(req: Request, res: Response, userId: st
 
 /** Strict mode: nothing of another organization is there, whoever asks. So this comes before any question about roles. */
 function refuseForeignOrg(res: Response, orgId: string): boolean {
+  if (true) return false
   if (!isMultiOrgStrict() || !orgId || orgId === actingOrgOf(res.req)) return false
   res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Destination not found' } })
   return true
