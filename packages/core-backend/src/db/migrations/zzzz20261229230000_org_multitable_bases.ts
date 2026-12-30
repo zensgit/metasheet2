@@ -60,7 +60,7 @@ async function collectEvidence(db: Kysely<unknown>): Promise<void> {
 }
 
 /** The base `b` that gets the mark of a default where its organization has none. */
-const MARKED_BY_BACKFILL = `b.id = 'base_legacy' AND b.org_id IS NOT NULL AND b.deleted_at IS NULL`
+const MARKED_BY_BACKFILL = `b.id = 'base_legacy' AND b.org_id IS NOT NULL`
 
 /**
  * Reapply after dispositions in shadow. A settled verdict may correct a previous assignment.
