@@ -205,27 +205,41 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     })
     beforeEach(() => query('DELETE FROM dingtalk_person_deliveries'))
 
-    it('is filled from the rule, else from the record, stays empty where neither is left, and is never changed', async () => {
+    it('is filled from the rule and the record, or the one that is left, stays empty where they disagree or are gone, and is never changed', async () => {
       await record('1-rule', 'rule-b')
-      await record('2-rule-before-record', 'rule-b', 'record-a')
+      await record('2-disputed', 'rule-b', 'record-a')
+      await record('2-of-one-mind', 'rule-b', 'record-b')
       await record('3-record', 'deleted', 'record-a')
       await record('4-both-deleted', 'deleted', 'deleted')
       await record('5-neither')
       // Recorded while the base was in another organization.
       await record('6-other', 'rule-b', null, orgA)
       await record('7-settled', 'deleted', 'deleted', orgA)
+      await record('8-decided', 'rule-b', 'record-a', orgA)
       const before = await recorded()
-      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2 })).toEqual({ eligible: 3, updated: 0, conflicting: 1, unresolved: 2 })
+      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2 })).toEqual({ eligible: 3, updated: 0, conflicting: 1, disputed: 1, unresolved: 2 })
       expect(await recorded()).toEqual(before)
       const command = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/backfill-dingtalk-person-delivery-orgs.ts', '--apply'],
         { cwd: path.resolve(__dirname, '../..'), env: { ...process.env, DATABASE_URL: scratch.url }, encoding: 'utf8' })
-      expect(command.stdout.trim(), command.stderr).toBe('{"apply":true,"eligible":3,"updated":3,"conflicting":1,"unresolved":2}')
+      expect(command.stdout.trim(), command.stderr).toBe('{"apply":true,"eligible":3,"updated":3,"conflicting":1,"disputed":1,"unresolved":2}')
       expect(await recorded()).toEqual([
-        ['1-rule', orgB], ['2-rule-before-record', orgB], ['3-record', orgA], ['4-both-deleted', null], ['5-neither', null],
+        ['1-rule', orgB], ['2-disputed', null], ['2-of-one-mind', orgB], ['3-record', orgA], ['4-both-deleted', null], ['5-neither', null],
         // The message went out for the other organization, whatever its rule says today.
-        ['6-other', orgA], ['7-settled', orgA],
+        ['6-other', orgA], ['7-settled', orgA], ['8-decided', orgA],
       ])
-      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2, apply: true })).toEqual({ eligible: 0, updated: 0, conflicting: 1, unresolved: 2 })
+      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2, apply: true })).toEqual({ eligible: 0, updated: 0, conflicting: 1, disputed: 1, unresolved: 2 })
+      // What is left of them holds the readiness scan up in none of its checks: rules and records that are gone, moved or
+      // in two organizations, and messages that say nobody.
+      const { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } = await import('../../src/org/hard-rule-scanner')
+      const scan = (text: string, params?: unknown[]) => db.query(text, params)
+      const catalog = await readScanCatalog(scan)
+      const checks = HARD_RULE_SPEC.checks.filter(check => 'table' in check && check.table === 'dingtalk_person_deliveries')
+      expect(checks.map(check => check.id).sort()).toEqual([
+        'org:dingtalk_person_deliveries.org_id', 'x:dingtalk_person_deliveries.automation_rule_id', 'x:dingtalk_person_deliveries.record_id',
+      ])
+      const counts = await Promise.all(checks.map(async check => ({ id: check.id, ...await runHardRuleCheck(scan, HARD_RULE_SPEC, catalog, check) })))
+      for (const { id, ...run } of counts) expect(run, id).toMatchObject({ state: 'ran', counts: { violations: 0, dangling: 0, unresolved: 0 } })
+      expect(counts.map(run => 'counts' in run && run.counts.listed > 0).filter(Boolean)).toHaveLength(2)
     })
 
     it('goes back only while the fill could say the same again', async () => {
@@ -241,8 +255,8 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       await record('2-record', 'deleted', 'record-a', orgA)
       await record('3-nobodys', 'deleted', 'deleted')
       expect(await goesBack()).toBe('back and again')
-      for (const [rule, org] of [['deleted', orgA], ['rule-b', orgA]] as const) {
-        await record('4-lost', rule, null, org)
+      for (const [rule, about, org] of [['deleted', null, orgA], ['rule-b', null, orgA], ['rule-b', 'record-a', orgA], ['rule-b', 'record-a', orgB]] as const) {
+        await record('4-lost', rule, about, org)
         expect(await goesBack()).toMatch(/^55000 .*cannot be derived again$/)
         await query("DELETE FROM dingtalk_person_deliveries WHERE id = '4-lost'")
       }
