@@ -146,6 +146,7 @@ import {
   resolveSheetCapabilitiesForUserOnQuery,
 } from '../services/approval-record-link-txn-auth'
 import { loadHistoryBatchSummaries, loadHistoryBatchDetail, estimateHistoryHasMore } from '../multitable/history-projection'
+import { withholdFieldsOnceOutside } from '../multitable/history-field-origin'
 import { reconstructRecordsAtT } from '../multitable/record-reconstructor'
 // The `operator:` provenance stamp for the two field_permission writers below. It lives with the
 // stock-preparation port because that port is the only reader that has to tell an operator's row
@@ -6984,7 +6985,7 @@ async function buildHistoryAllowedFieldsBySheet(
   req: Request,
   query: QueryFn,
   sheetIds: string[],
-  userId: string,
+  access: ResolvedRequestAccess,
   reveal: boolean,
   links: HistoricalLinkTargets,
 ): Promise<Map<string, Set<string>>> {
@@ -6995,10 +6996,11 @@ async function buildHistoryAllowedFieldsBySheet(
     // system fields stay excluded, and row-level deny (projection row layer) is untouched.
     const baseAllowed = reveal
       ? await loadRevealedFieldIds(query, sheetId, capabilities, links)
-      : await loadAllowedFieldIds(query, sheetId, userId, capabilities, links)
+      : await loadAllowedFieldIds(query, sheetId, access.userId, capabilities, links)
     const readable = await maskStoredRecordFieldIds(req, query, sheetId, undefined, baseAllowed)
     // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
     await withholdAttendanceMirrorFieldIds(req, query, sheetId, readable)
+    await withholdFieldsOnceOutside(query, access, sheetId, readable)
     map.set(sheetId, readable)
   }
   return map
@@ -13224,7 +13226,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), baseId, access, revealRequested, reason, ticket, 'history.events')
       // LOCK-3 field layer: a base-level list can show any readable sheet, so resolve allowed fields for all.
       const links: HistoricalLinkTargets = new Map()
-      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), readableSheetIds, access.userId, revealActive, links)
+      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), readableSheetIds, access, revealActive, links)
       const fieldIdFilter = str(req.query.fieldId)
       const searchFilter = str(req.query.q)
       const cursorParam = str(req.query.cursor)
@@ -13300,7 +13302,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (revealRequested && !dReason) return res.status(400).json({ ok: false, error: { code: 'REASON_REQUIRED', message: 'A field-audit reveal requires a reason' } })
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), baseId, access, revealRequested, dReason, dTicket, `history.batch:${batchId}`)
       const links: HistoricalLinkTargets = new Map()
-      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), batchSheetIds, access.userId, revealActive, links)
+      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), batchSheetIds, access, revealActive, links)
       const detail = await loadHistoryBatchDetail(pool.query.bind(pool), readableSheetIds, batchId, access, allowedFieldsBySheet)
       // Denied and missing share the SAME 404 shape (LOCK-3: no existence oracle).
       if (!detail) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'History batch not found' } })
@@ -13365,6 +13367,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
 
       const visible: Array<{ recordId: string; version: number | null; data: Record<string, unknown> }> = []
       for (const id of liveIds) {
@@ -13462,6 +13465,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowedFieldIds)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowedFieldIds)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowedFieldIds)
       const items = (await listRecordRevisions(pool.query.bind(pool), { sheetId, recordId, limit, offset }))
         .map((item) => redactRecordRevisionEntry(item, allowedFieldIds))
       await redactHistoricalLinks(pool.query.bind(pool), access, links, items.flatMap(item => [item.patch, item.snapshot]))
@@ -14502,6 +14506,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const links: HistoricalLinkTargets = new Map()
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const visibleChanges = changes.filter((c) => allowed.has(c.fieldId))
       // Per-field: filter the ALREADY-MASKED diff to the selection (mask-then-filter, so a hidden requested field is
       // already gone — no 403-vs-no-op probe). Order/dups are irrelevant — a Set membership over the masked diff.
@@ -14569,6 +14574,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const links: HistoricalLinkTargets = new Map()
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const asRec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
       // batch-load per-record live data + version + the target revision in 2 queries (not 2·N). The VERSION is the
       // per-record optimistic-concurrency anchor bound into the scopeHash (#2) — the FE submits it back to BS-3.
@@ -14769,7 +14775,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // Faithful set ∪ unset diff over restorable fields.
       // T6 P3 unify: the canonical raw diff (shared computeRecordRestoreDiff). Masking / gate / schema-drift /
       // expectedVersion stay below in this route — the helper only produces the raw diff.
-      const diff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
+      const storedDiff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
+      // What a field had when it led outside the organization is neither shown nor written back (history-field-origin.ts).
+      const restorable = new Set(storedDiff.map((ch) => ch.fieldId))
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, restorable)
+      const diff = storedDiff.filter((ch) => restorable.has(ch.fieldId))
 
       // Per-field (column-level) restore: when the caller passes `fieldIds`, restrict the diff to that
       // selection. The atomic gate below then runs over only the selected subset — so a user can restore
@@ -14934,6 +14944,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const diff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const maskedDiff = diff.filter((c) => allowed.has(c.fieldId))
       // Per-field: filter the ALREADY-MASKED diff to the selection (mask-then-filter, symmetric with the preview),
       // so the hash is over the SAME filtered set the preview minted. Order/dups irrelevant (Set membership).
@@ -15053,6 +15064,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const rawTypeById = new Map<string, string>(((await pool.query('SELECT id, type FROM meta_fields WHERE sheet_id = $1', [sheetId])).rows as Array<{ id: string; type: unknown }>).map((r) => [String(r.id), String(r.type ?? '').trim().toLowerCase()]))
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const deniedIds = (!access.isAdminRole && (await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)))
         ? await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         : new Set<string>()
@@ -24581,6 +24593,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const visibleFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visibleFields, allowedFieldIds)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, visibleFieldIds)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, visibleFieldIds)
       // 2b-S2: records AND total are already deny-aware (excluded in SQL via excludeRecordIds above), so no
       // post-filter is needed here — both the row set and the count hide rule-denied / grant-denied trashed
       // records (LOCK-3 list-hide + LOCK-4 count-exclude). Field-read mask still applies to the survivors.
