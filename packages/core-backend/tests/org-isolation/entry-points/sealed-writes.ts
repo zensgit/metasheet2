@@ -17,7 +17,7 @@ export interface SealedWrite {
   /** The rows the write changes. */
   state: StateQuery
   /** The code the organization check answers its 404 with; absent where the route has more than one word for "not there". */
-  refusal?: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND' | 'REVOKE_FAILED' | 'ROTATE_FAILED'
+  refusal?: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND'
   /** How the route says "there is no such object" where that is neither a 403 nor a 404. */
   refusedAs?: (reply: Reply) => boolean
   /** The route takes no `orgId` from anyone: named in the query or the body it answers 400 `ORG_ID_NOT_ACCEPTED`. */
@@ -400,7 +400,7 @@ const scopedToken = (kind: 'base' | 'sheet'): SealedWrite => ({
 
 const tokenChange = (rotate: boolean): SealedWrite => ({
   owner: 'aMember',
-  refusal: rotate ? 'ROTATE_FAILED' : 'REVOKE_FAILED',
+  refusal: 'NOT_FOUND',
   state: objects => [[
     `SELECT to_jsonb(t) AS row FROM (SELECT id, org_id, revoked, created_by FROM multitable_api_tokens
       WHERE name = (SELECT name FROM multitable_api_tokens WHERE id = $1)) t`, objects.ids.apiToken,
