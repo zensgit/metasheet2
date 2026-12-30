@@ -365,6 +365,36 @@ describeIfDatabase('approval personal notices with real transactions', () => {
     expect(await status()).toEqual([{ status: 'skipped', attempts: 1, reason: 'ineligible' }])
   })
 
+  it.each([
+    ['member', 'requester', 'remind'],
+    ['requester', 'member', 'approve'],
+  ])('uses the current legacy administrator role for %s without a separate grant', async (recipient, actor, action) => {
+    state.actor = actor
+    await post(action, { version: 7 }).expect(200)
+    await db.query('DELETE FROM user_permissions WHERE user_id = $1', [recipient])
+    await db.query("UPDATE users SET role = 'admin' WHERE id = $1", [recipient])
+    await run()
+    expect(await status()).toEqual([{ status: 'sent', attempts: 1, reason: null }])
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks the legacy administrator role after directory lookup', async () => {
+    await post().expect(200)
+    await db.query("DELETE FROM user_permissions WHERE user_id = 'member'")
+    await db.query("UPDATE users SET role = 'admin' WHERE id = 'member'")
+    prepare.mockResolvedValueOnce({
+      ok: true, send,
+      revalidate: async () => {
+        await db.query("UPDATE users SET role = 'user', is_admin = true WHERE id = 'member'")
+        return true
+      },
+    })
+    await run()
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+    expect(await status()).toEqual([{ status: 'skipped', attempts: 1, reason: 'ineligible' }])
+  })
+
   it('checks read access before preparing a result even when the requester snapshot still matches', async () => {
     state.actor = 'member'
     await post('approve', { version: 7 }).expect(200)

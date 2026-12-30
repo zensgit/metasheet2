@@ -59,8 +59,11 @@ async function eligible(db: Pool | PoolClient, row: ApprovalNoticeRow): Promise<
   const query = db.query.bind(db)
   if (await isAdmin(id, query)) return true
   const permissions = await listUserPermissions(id, query)
-  return hasPermissionCode(permissions, 'approvals:read')
-    && (row.kind !== 'remind' || hasPermissionCode(permissions, 'approvals:act'))
+  if (hasPermissionCode(permissions, 'approvals:read')
+    && (row.kind !== 'remind' || hasPermissionCode(permissions, 'approvals:act'))) return true
+  // AuthService also preserves users.role for administrators without a user_roles grant.
+  const legacy = await db.query("SELECT 1 FROM users WHERE id = $1 AND role = 'admin' AND is_active", [id])
+  return legacy.rows.length > 0
 }
 
 // Serialize the final seat check with approval decisions and transfers. Commit the unique
