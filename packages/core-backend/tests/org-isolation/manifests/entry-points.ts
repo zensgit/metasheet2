@@ -2465,6 +2465,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'host-service governedAi',
     'host-service integrationRun',
     'host-service integrationRunEvents',
+    'host-service multitableSheetReadAuthority',
     'host-service notification',
     'host-service platformAppInstances',
     'host-service rbacProvisioning',
