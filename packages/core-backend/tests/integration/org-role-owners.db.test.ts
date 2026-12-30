@@ -519,16 +519,19 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
         VALUES ('CREATE', 'test', 'info', 'create', 'role', ${id}, ${JSON.stringify({ adminUserId: maker })}::jsonb)`.execute(trx)
     }
 
-    it('takes the home its holders share, else the home of the maker, else nothing; and can be taken back', () => attempt(async (trx) => {
+    it('takes the home of the maker while no holder has another one or none, else nothing; and can be taken back', () => attempt(async (trx) => {
       await migration.down(trx)
       const { aMember, bMember, bAdmin, aAdmin, noOrg } = fx.users
-      await role(trx, 'stock-prep_c_00000001', [aMember, noOrg], bAdmin)
+      await role(trx, 'stock-prep_c_00000001', [aMember, aAdmin], aAdmin)
       await role(trx, 'stock-prep_c_00000002', [aMember, bMember], bAdmin)
-      await role(trx, 'stock-prep_c_00000003', [aMember, bMember])
+      await role(trx, 'stock-prep_c_00000003', [aMember])
       await role(trx, 'stock-prep_c_00000004', [], aAdmin)
       await role(trx, 'stock-prep_c_00000005', [])
+      await role(trx, 'stock-prep_c_00000006', [aMember, noOrg], aAdmin)
+      await role(trx, 'stock-prep_c_00000007', [aMember], bAdmin)
+      await role(trx, 'stock-prep_c_00000008', [aMember], noOrg)
       await role(trx, `stock-prep_${suffix}`, [aMember], aAdmin)
-      const expected = { 1: fx.orgs.a, 2: fx.orgs.b, 4: fx.orgs.a }
+      const expected = { 1: fx.orgs.a, 4: fx.orgs.a }
       await migration.up(trx)
       expect(await filled(trx)).toEqual(expected)
       await migration.down(trx)
@@ -542,11 +545,11 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       for (const user of [aMember, aAdmin]) {
         await sql`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES (${user}, ${fx.orgs.b}, FALSE)`.execute(trx)
       }
-      await role(trx, 'stock-prep_c_00000001', [aMember], bAdmin)
-      await role(trx, 'stock-prep_c_00000002', [aMember, bMember])
-      await role(trx, 'stock-prep_c_00000003', [aMember], aAdmin)
+      await role(trx, 'stock-prep_c_00000001', [], aAdmin)
+      await role(trx, 'stock-prep_c_00000002', [aMember], bAdmin)
+      await role(trx, 'stock-prep_c_00000003', [bMember], bAdmin)
       await migration.up(trx)
-      expect(await filled(trx)).toEqual({ 1: fx.orgs.b, 2: fx.orgs.b })
+      expect(await filled(trx)).toEqual({ 3: fx.orgs.b })
     }))
 
     it('takes the only organization there is, also for a role nobody holds', () => attempt(async (trx) => {
@@ -558,7 +561,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     }))
 
     // The audit log may be the largest table of a deployment, and every pending migration waits for this one.
-    it('asks the audit log about a role only when its holders do not settle it', () => attempt(async (trx) => {
+    it('does not ask the audit log while there is one organization', () => attempt(async (trx) => {
       await migration.down(trx)
       const reads = async (): Promise<number> => Number((await sql<{ n: string }>`
         SELECT sum(s.seq_scan + COALESCE(s.idx_scan, 0)) AS n FROM pg_stat_xact_user_tables s
@@ -568,10 +571,11 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
         await step(trx)
         return await reads() - before
       }
-      await role(trx, 'stock-prep_c_00000001', [fx.users.aMember], fx.users.bAdmin)
-      expect([await readsOf(migration.up), await readsOf(migration.down)]).toEqual([0, 0])
-      await role(trx, 'stock-prep_c_00000002', [], fx.users.aAdmin)
+      await role(trx, 'stock-prep_c_00000001', [fx.users.aMember], fx.users.aAdmin)
       expect(await readsOf(migration.up)).toBeGreaterThan(0)
+      await migration.down(trx)
+      await asReplica(trx, () => sql`DELETE FROM orgs WHERE org_id <> ${fx.orgs.a}`.execute(trx))
+      expect([await readsOf(migration.up), await readsOf(migration.down)]).toEqual([0, 0])
     }))
 
     it('runs within the bounds of a migration and puts back the ones it found', () => attempt(async (trx, ran) => {
@@ -588,6 +592,11 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       ['an organization could not be told again', async (trx: any) => {
         await role(trx, 'stock-prep_c_00000006', [])
         await sql`INSERT INTO role_home_org (role_id, org_id) VALUES ('stock-prep_c_00000006', ${fx.orgs.b})`.execute(trx)
+      }],
+      ['a role was deleted that has an organization stored', async (trx: any) => {
+        await role(trx, 'stock-prep_c_00000006', [], fx.users.aAdmin)
+        await sql`INSERT INTO role_home_org (role_id, org_id) VALUES ('stock-prep_c_00000006', ${fx.orgs.a})`.execute(trx)
+        await sql`DELETE FROM roles WHERE id = 'stock-prep_c_00000006'`.execute(trx)
       }],
       ['isolation is in force', (trx: any) => asReplica(trx,
         () => sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'isolation'`.execute(trx))],
