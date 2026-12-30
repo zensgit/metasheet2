@@ -210,7 +210,7 @@ export function withDataSourceRequestOrg<T>(orgId: string | null, work: () => T)
 function inSourceOrg(stored: string | null | undefined, workOrg?: string | null): boolean {
   if (!isMultiOrgStrict()) return true
   const session = requestOrg.getStore()
-  if (!stored || (session !== undefined && session !== stored)) return false
+  if (session !== undefined && session !== stored) return false
   return (workOrg === undefined ? session : workOrg) === stored
 }
 
