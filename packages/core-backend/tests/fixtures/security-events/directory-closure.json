@@ -2851,7 +2851,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8d05274f2dcc6ccbf6bed97e883252a754544573c05a6d46910c8d831a72f058",
+      "sha256": "a3a2afef8aed1e844d427baca718ab11a2e62687241e29c78559b689a354eb23",
       "coverage": "pending_other_source"
     },
     {
@@ -8506,6 +8506,14 @@
       "symbol": "runPluginHandlerAtBaseline",
       "category": "warning-or-error",
       "ordinal": 1,
+      "sha256": "16e6908fd0c233640ef01fe736066038eb8bc8b42c2af73156d2c3ec51be92b4",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "runPluginHandlerAtBaseline",
+      "category": "warning-or-error",
+      "ordinal": 2,
       "sha256": "8a671996c0c235325267b2ce60b4f22f576aa62d60276b2aec77d941c7ca8510",
       "coverage": "pending_other_source"
     },
@@ -8551,7 +8559,7 @@
     },
     {
       "file": "packages/core-backend/src/services/CommentService.ts",
-      "symbol": "eventSource",
+      "symbol": "eventOrganization",
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "b18ca2cf56d8991457b28014b9331cbee97b71dae36c16c47e3650f605ec0a56",
@@ -10235,6 +10243,14 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "1d16a298bf85281775365b3a3f07ee04bc3fc4dfb35314730634fe4e9cb3bc54",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/plugin-websocket-rooms.ts",
+      "symbol": "assertPluginRoom",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "ebc7f2308aa499aaccbd4f9f3fc95679c4bf795e2d3612cb9b3efb2d7bcb4f66",
       "coverage": "pending_other_source"
     },
     {

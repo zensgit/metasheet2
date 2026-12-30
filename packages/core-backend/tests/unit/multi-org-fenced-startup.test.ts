@@ -49,7 +49,6 @@ import { MetaSheetServer } from '../../src/index'
 import type { MultiOrgLatch } from '../../src/org/multi-org-mode'
 import * as observability from '../../src/config/observability'
 import * as workflow from '../../src/routes/workflow'
-import * as observability from '../../src/config/observability'
 
 const servers: MetaSheetServer[] = []
 afterEach(async () => {

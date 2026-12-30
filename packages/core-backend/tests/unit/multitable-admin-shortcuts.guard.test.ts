@@ -196,7 +196,6 @@ const omissions: Inventory = {
   'index.ts': {
     'setSheetRoomAuthChecker → loadSheetLiveness': [rooms],
     'setCommentRoomAuthChecker → loadSheetLiveness': [rooms],
-    'setCommentTargetReadChecker → resolveSheetCapabilitiesForUser (conditional)': [compatibility('resolveSessionTenantId')],
     'setCommentTargetReadChecker → loadSheetLiveness': [user],
     'setAuthChecker → loadSheetLiveness': [yjs],
     'YjsRecordBridge → assertSheetLive (conditional)': [compatibility('contributionOrganization')],
@@ -259,6 +258,13 @@ const omissions: Inventory = {
     'GET /api/multitable/dingtalk-groups/:id/deliveries → getDestinationById (conditional)': [destination],
     'GET /api/multitable/dingtalk-groups/:id/deliveries → listDeliveries (conditional)': [destination],
     'POST /api/multitable/dingtalk-groups/:id/test-send → testSend (conditional)': [destination],
+    'GET /api/multitable/webhooks → listWebhooks (conditional)': [destination],
+    'POST /api/multitable/webhooks → createWebhook (conditional)': [destination],
+    'PATCH /api/multitable/webhooks/:id → getWebhookById (conditional)': [destination],
+    'PATCH /api/multitable/webhooks/:id → updateWebhook (conditional)': [destination],
+    'DELETE /api/multitable/webhooks/:id → deleteWebhook (conditional)': [destination],
+    'GET /api/multitable/webhooks/:id/deliveries → getWebhookById (conditional)': [destination],
+    'GET /api/multitable/webhooks/:id/deliveries → listDeliveries (conditional)': [destination],
     'GET /api/multitable/webhooks/:id/deliveries → authorizeWebhookOwnerCurrentAccess (conditional)': [compatibility('authorizeWebhookOwnerCurrentAccess')],
   },
   'routes/approvals.ts': {
