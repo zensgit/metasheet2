@@ -1253,8 +1253,4 @@ test('L20h a store failure inside the bump is 503 STORE_FAILED (bump, partial:fa
   }
 })
 
-async function main() {
-  await require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('project write lease', tests)
-}
-
-require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('stock-preparation-project-write-lock.test.cjs', main)
+require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-project-write-lock.test.cjs', tests, { passLine: '✓ stock-preparation-project-write-lock' })
