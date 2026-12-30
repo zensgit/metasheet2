@@ -246,6 +246,7 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     const [plain, row] = [randomUUID(), randomUUID()]
     await fx.db.query('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $1, $2)', [lookalike, fx.orgs.b])
     await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [plain, lookalike])
+    await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $2, 'Name', 'string')`, [randomUUID(), plain])
     await fx.db.query(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, '{}')`, [row, plain])
     const { base, sheet } = await placeOf(fx.objects.b.ids.approval!)
     // An ordinary sheet of the organization: whoever may read its tables reads all of it.

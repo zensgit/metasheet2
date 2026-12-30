@@ -756,6 +756,8 @@ export const FUNCTION_INSERT_SITES: Readonly<Record<string, HandRow>> = {
     { from: 'input', owner: 'MO-A1a', why: 'the numbered-claim loop: p_org, from the same triggers' },
   'mo.mo_ods_note | org_directory_source_shadow_log | 856ea77f':
     { from: 'input', owner: 'MO-A1a', why: 'p_org: every caller passes the organization of the row it judges' },
+  'mo.mo_projection_base_register | approval_projection_bases | a38941ea':
+    { from: 'row', owner: 'MO-H7b', why: 'NEW.org_id of the base the trigger fires for: the first projection base, once it belongs to default' },
   'mo.mo_uo_home | user_home_org | e21b6f4a':
     { from: 'row', owner: 'MO-A3a', why: 'NEW.org_id of the membership row the trigger fires for: a first membership becomes the home' },
   'public.archive_old_audit_logs | audit_logs_archive | 2d6c6851':
