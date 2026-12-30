@@ -554,8 +554,7 @@ export function dataSourcesRouter(): Router {
       // nothing to see, the body stays byte-identical to what it was before this field existed.
       // Strict mode: the same page of both lists, and each says on its own whether more of it follows.
       const failures = manager.listLoadFailedDataSources({ actor })
-      const { rows: loadFailed, hasMore: loadFailedHasMore } = isMultiOrgStrict()
-        ? pageOf(failures.slice(page.offset), page) : { rows: failures, hasMore: undefined }
+      const { rows: loadFailed, hasMore: loadFailedHasMore } = { rows: failures, hasMore: undefined }
       return res.json({
         ok: true,
         data: {
