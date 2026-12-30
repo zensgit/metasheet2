@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
 import type { ObjectOrgQuery } from '../org/object-org'
 import type { YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
@@ -20,9 +21,8 @@ export async function syncOrganizationPeople(query: ObjectOrgQuery, people: {
   userIdFieldId: string
   nameFieldId: string
   retiredFieldIds: readonly string[]
-  newRecordId: () => string
 }): Promise<YjsRecordIncarnation[]> {
-  const { orgId, sheetId, userIdFieldId, nameFieldId, retiredFieldIds, newRecordId } = people
+  const { orgId, sheetId, userIdFieldId, nameFieldId, retiredFieldIds } = people
   const rewritten: YjsRecordIncarnation[] = []
   for (let after = ''; ;) {
     const members = (await query(
@@ -56,7 +56,7 @@ export async function syncOrganizationPeople(query: ObjectOrgQuery, people: {
       await query(
         `INSERT INTO meta_records (id, sheet_id, data, version)
          SELECT person.id, $1, person.data::jsonb, 1 FROM unnest($2::text[], $3::text[]) AS person (id, data)`,
-        [sheetId, missing.map(() => newRecordId()), missing.map(data => JSON.stringify(data))],
+        [sheetId, missing.map(() => `rec_${randomUUID()}`), missing.map(data => JSON.stringify(data))],
       )
     }
     if (stale.length > 0) {

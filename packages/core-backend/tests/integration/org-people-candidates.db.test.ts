@@ -157,7 +157,7 @@ suite('People and member groups offered to the session organization', () => {
             FROM (SELECT 'bulk_' || lpad(n::text, 4, '0') AS id FROM generate_series(1, $1::int) n) bulk`, [members])
         await query("INSERT INTO user_orgs (user_id, org_id, is_active) SELECT id, $1, true FROM users WHERE id LIKE 'bulk%'", [fx.orgs.b])
         await check(query, () => syncOrganizationPeople(query, {
-          orgId: fx.orgs.b, sheetId, userIdFieldId: 'uid', nameFieldId: 'name', retiredFieldIds: ['email'], newRecordId: randomUUID,
+          orgId: fx.orgs.b, sheetId, userIdFieldId: 'uid', nameFieldId: 'name', retiredFieldIds: ['email'],
         }), sheetId)
       } finally {
         await client.query('ROLLBACK')

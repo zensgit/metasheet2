@@ -75,6 +75,7 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   bd624b8f017b4fc6: { where: 'routes/univer-meta.ts key of a deleted field', klass: 'field-removed' },
   a057729a0bfb582a: { where: 'services/elearning-assignment-results-snapshot.ts refresh', klass: 'system-sheet' },
   'e426edb96b3ddea6': { where: 'routes/univer-meta.ts people directory sync', klass: 'system-sheet' },
+  cb471e280f20acd0: { where: 'multitable/people-sheet-sync.ts people directory of one organization', klass: 'system-sheet' },
 }
 
 const LEAVES_THE_VERSION_ALONE: readonly WriterClass[] = ['derived', 'system-field', 'field-removed']
