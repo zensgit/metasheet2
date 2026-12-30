@@ -18,7 +18,7 @@ const READ_EVIDENCE = [
   `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
    SELECT 'platform_member_groups', g.id::text, h.org_id, 'created_by_home', 'migration:member-groups'
      FROM platform_member_groups g JOIN user_home_org h ON h.user_id = g.created_by
-    WHERE g.description IS NULL OR g.description NOT LIKE 'dingtalk-sync-group:%:_%'`,
+    WHERE true`,
   `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
    SELECT 'platform_member_groups', id::text, 'default', 'single_org', 'migration:member-groups'
      FROM platform_member_groups WHERE (SELECT count(*) FROM orgs) = 1`,
