@@ -7,6 +7,7 @@ import { listPage, pageOf } from '../util/response'
 import { membershipAtHomeSql, namedOrgId } from '../org/org-membership-at-home'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isSheetInsideFence } from '../org/object-org'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -180,7 +181,7 @@ async function requireSheetOutboundDestinationAccess(
   res: Response,
   userId: string,
   sheetId: string,
-  options: { requireRead: boolean; refuseHiddenSystemSheet: boolean },
+  options: { requireRead: boolean; refuseHiddenSystemSheet: boolean; namedInBody?: boolean },
 ): Promise<boolean> {
   if (!sheetId) {
     res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'sheetId is required' } })
@@ -211,6 +212,8 @@ async function requireSheetOutboundDestinationAccess(
     })
     return false
   }
+  // The request carries this sheet as a reference: one outside the organization is refused as such, there or not.
+  if (options.namedInBody && !inside) throw new CrossOrgReferenceError()
   if (!canManageAutomation) {
     // Strict mode: outside the organization fence there is no such sheet, so no authority over it to refuse.
     if (!inside) sendSheetNotLive(res, 'absent')
@@ -272,9 +275,16 @@ async function requireSheetAutomationAccess(req: Request, res: Response, userId:
   return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: false, refuseHiddenSystemSheet: false })
 }
 
-/** Subscription webhooks: create/bind/enable/retarget need automation management AND read on a live, visible sheet. */
-async function requireWebhookSheetAccess(req: Request, res: Response, userId: string, sheetId: string): Promise<boolean> {
-  return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true })
+/**
+ * Subscription webhooks: create/bind/enable/retarget need automation management AND read on a live, visible sheet.
+ * `namedInBody`: the sheet comes from the request, not from the stored webhook.
+ */
+async function requireWebhookSheetAccess(
+  req: Request, res: Response, userId: string, sheetId: string, namedInBody: boolean,
+): Promise<boolean> {
+  return requireSheetOutboundDestinationAccess(
+    req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true, namedInBody },
+  )
 }
 
 /** Strict mode: nothing of another organization is there, whoever asks. So this comes before any question about roles. */
@@ -409,7 +419,8 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     })
     return
   }
-  if (err instanceof StrictCredentialChainError && err.code === 'API_TOKEN_REVOKED_CONCURRENTLY') {
+  if (err instanceof CrossOrgReferenceError
+    || (err instanceof StrictCredentialChainError && err.code === 'API_TOKEN_REVOKED_CONCURRENTLY')) {
     res.status(err.statusCode).json({
       ok: false,
       error: { code: err.code, message: err.message },
@@ -616,7 +627,7 @@ export function apiTokensRouter(): Router {
     try {
       const input = CreateWebhookSchema.parse(req.body)
       const sheetId = getSheetId(input.sheetId)
-      if (!await requireWebhookSheetAccess(req, res, userId, sheetId)) return
+      if (!await requireWebhookSheetAccess(req, res, userId, sheetId, true)) return
       const webhook = await webhookService.createWebhook(userId, {
         name: input.name,
         url: input.url,
@@ -666,7 +677,7 @@ export function apiTokensRouter(): Router {
         })
         return
       }
-      if (plan.recheckSheetId && !await requireWebhookSheetAccess(req, res, userId, plan.recheckSheetId)) return
+      if (plan.recheckSheetId && !await requireWebhookSheetAccess(req, res, userId, plan.recheckSheetId, plan.bindSheetId !== null)) return
       const webhook = await webhookService.updateWebhook(req.params.id, userId, {
         name: input.name,
         url: input.url,
