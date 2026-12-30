@@ -5,6 +5,7 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { expand, part, project } = require('./support/stock-preparation-continuation-fixtures.cjs')
 
 const {
   LINE_STATUSES,
@@ -308,37 +309,36 @@ run('mapped lines feed generateStockPreparationMvp without a shape error and rea
   )
 })
 
-run('mapped happy-path line generates a draft stock-prep line when mapping + unit rule resolve', () => {
-  const mapped = mapExpansionRowsToSnapshotLines([expansionRow()], {
-    snapshotBatchId: 'batch-happy',
-    defaultDesignUnit: 'piece',
+async function testExpandedIssueQuantities() {
+  const drawings = ['A', 'B', 'C']
+  const expansion = await expand(project({
+    orders: [{ part: 'A', qty: 2 }],
+    parts: drawings.map(id => part(id, id, id)),
+    boms: {
+      A: [{ part: 'B', usage: 3 }, { part: 'C', usage: 4 }],
+      B: [{ part: 'C', usage: 4 }],
+    },
+  }))
+  const { snapshotBatchId, lines } = mapExpansionRowsToSnapshotLines(expansion, {
+    snapshotBatchId: 'batch-happy', defaultDesignUnit: 'piece',
   })
-  const generated = generateStockPreparationMvp({
-    projectId: 'proj-2',
-    snapshotBatchId: 'batch-happy',
-    bomSnapshotLines: mapped.lines,
-    erpMaterials: [
-      { erpMaterialId: 'MAT-1', erpMaterialCode: 'M-CODE', erpMaterialInternalId: 'M-INT', issueUnit: 'each' },
-    ],
-    materialMappings: [
-      {
-        mappingId: 'MAP-1',
-        plmDrawingNo: 'DRW-CHILD',
-        versionPolicy: 'drawing_only',
-        matchStatus: 'matched',
-        erpMaterialCode: 'M-CODE',
-        erpMaterialInternalId: 'M-INT',
-      },
-    ],
-    unitConversionRules: [
-      { plmUnit: 'piece', erpIssueUnit: 'each', scopeType: 'generic', conversionFactor: 1 },
-    ],
-  })
-  assert.equal(generated.exceptions.length, 0)
-  assert.equal(generated.lines.length, 1)
-  assert.equal(generated.lines[0].childDrawingNo, 'DRW-CHILD')
-  assert.equal(generated.lines[0].prepStatus, 'draft')
-})
+  function issue(bomSnapshotLines) {
+    const generated = generateStockPreparationMvp({
+      projectId: 'proj-2', snapshotBatchId, bomSnapshotLines,
+      erpMaterials: [{ erpMaterialCode: 'M-CODE', erpMaterialInternalId: 'M-INT', issueUnit: 'each' }],
+      materialMappings: drawings.map(plmDrawingNo => ({
+        plmDrawingNo, matchStatus: 'matched', erpMaterialCode: 'M-CODE', erpMaterialInternalId: 'M-INT',
+      })),
+      unitConversionRules: [{ plmUnit: 'piece', erpIssueUnit: 'each', scopeType: 'generic', conversionFactor: 1 }],
+    })
+    assert.deepEqual(generated.exceptions, [])
+    for (const line of generated.lines) assert.equal(line.prepStatus, 'draft')
+    return generated.lines.map(line => [line.parentDrawingNo, line.childDrawingNo, line.designQty, line.issueQtyFinal])
+  }
+  const children = [['B', 'C', 4, 24], ['A', 'C', 4, 8]]
+  assert.deepEqual(issue(lines), [[undefined, 'A', 2, 2], ['A', 'B', 3, 6], ...children])
+  assert.deepEqual(issue(lines.filter(line => line.childDrawingNo === 'C')), children)
+}
 
 // ---------------------------------------------------------------------------
 // 4. Guards + values-free evidence
@@ -521,4 +521,9 @@ run('named occurrences keep unique snapshot line IDs and resolve their actual pa
   }
 })
 
-process.stdout.write('all stock-preparation-expansion-snapshot-mapper tests passed\n')
+testExpandedIssueQuantities().then(() => {
+  process.stdout.write('all stock-preparation-expansion-snapshot-mapper tests passed\n')
+}).catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})

@@ -173,6 +173,9 @@ function testStoredConversionQuantities() {
   }
   const small = line({ designQty: '1' })
   const large = line({ snapshotLineId: 'large', designQty: 4 })
+  assertHeld(result({ bomSnapshotLines: [{ ...small, totalQuantity: Number.MAX_SAFE_INTEGER }] }), HELD_REASONS.RULE_MISSING)
+  assertHeld(result({ bomSnapshotLines: [line({ designQty: Number.MAX_SAFE_INTEGER, totalQuantity: ' ' })] }), HELD_REASONS.RULE_MISSING)
+  assert.equal(result({ bomSnapshotLines: [line({ designQty: Number.MAX_SAFE_INTEGER, totalQuantity: 1 })] }).status, 'ready')
   for (const bomSnapshotLines of [[small, large], [large, small]]) {
     const plan = result({ bomSnapshotLines, unitConversionRules: [rule({ conversionFactor: 1e308 })] })
     assertHeld(plan, HELD_REASONS.RULE_MISSING)
