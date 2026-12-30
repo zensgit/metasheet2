@@ -127,14 +127,28 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     { body: { scope: 'global', roleId: 'attendance_approver', ...(single ? {} : { userIds }) } })
 
   const checked: Writer[] = [
-    ...personal('delegate'),
     { name: 'authorization operation: give a role', actor: 'delegate',
       send: (by, user) => operation(by, user, { action: { kind: 'role.assign', roleId: PULLER } }) },
     { name: 'authorization operation: take a role', actor: 'delegate', before: user => holds(user, PULLER),
       send: (by, user) => operation(by, user, { action: { kind: 'role.revoke', roleId: PULLER } }) },
     { name: 'authorization operation: open a namespace', actor: 'delegate',
       send: (by, user) => operation(by, user, { action: { kind: 'admission.set' }, admissionChanges: [{ namespace: 'stock-prep', enabled: true }] }) },
-    // The surface acts for the organization of the session, whoever asks.
+    { name: 'attendance administration: give a role', actor: 'aAdmin', keepsCache: true, send: (_by, user) => attendance('assign', [user], true) },
+    { name: 'attendance administration: take a role', actor: 'aAdmin', keepsCache: true, before: user => holds(user, 'attendance_approver'),
+      send: (_by, user) => attendance('unassign', [user], true) },
+    { name: 'attendance administration: give a role to several', actor: 'aAdmin', keepsCache: true,
+      send: (_by, user) => attendance('assign', [user], false) },
+    { name: 'attendance administration: take a role from several', actor: 'aAdmin', keepsCache: true,
+      before: user => holds(user, 'attendance_approver'),
+      send: (_by, user) => attendance('unassign', [user], false) },
+  ]
+
+  /**
+   * The pages of role delegation show the people of the organization. Everybody else is answered there like somebody who
+   * does not exist, also to a platform administrator: the surface acts for the organization of the session, whoever asks.
+   */
+  const listed: Writer[] = [
+    ...personal('delegate'),
     ...personal('aAdmin'),
     { name: 'role delegation: give a department scope', actor: 'aAdmin', keepsCache: true, before: user => holds(user, 'stock-prep_admin'),
       send: (by, user) => delegation(by, 'POST', user, 'scopes/assign', { namespace: 'stock-prep', directoryDepartmentId: department }) },
@@ -146,17 +160,9 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
         const [current] = await readDelegationActivations((sql, params) => fx.db.query(sql, params), fx.users[by], user, ['stock-prep'], mode.strict ? fx.orgs.a : undefined)
         return delegation(by, 'POST', user, 'scopes/activation', { namespace: 'stock-prep', enabled: false, expectedVersion: current!.version })
       } },
-    { name: 'attendance administration: give a role', actor: 'aAdmin', keepsCache: true, send: (_by, user) => attendance('assign', [user], true) },
-    { name: 'attendance administration: take a role', actor: 'aAdmin', keepsCache: true, before: user => holds(user, 'attendance_approver'),
-      send: (_by, user) => attendance('unassign', [user], true) },
-    { name: 'attendance administration: give a role to several', actor: 'aAdmin', keepsCache: true,
-      send: (_by, user) => attendance('assign', [user], false) },
-    { name: 'attendance administration: take a role from several', actor: 'aAdmin', keepsCache: true,
-      before: user => holds(user, 'attendance_approver'),
-      send: (_by, user) => attendance('unassign', [user], false) },
   ]
 
-  /** These answer 404 for everybody who is no active member, as for somebody who does not exist. */
+  /** The same, and the membership is asked for once more under the locks. */
   const grouped: Writer[] = [
     { name: 'role delegation: give a member group as a scope', actor: 'aAdmin', before: user => holds(user, 'stock-prep_admin'),
       send: (by, user) => delegation(by, 'POST', user, 'scope-groups/assign', { namespace: 'stock-prep', groupId: group }) },
@@ -209,9 +215,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
   beforeAll(async () => {
     vi.stubEnv('DELEGATED_SCOPE_ACTIVATION_ENABLED', 'true')
     vi.stubEnv('AUTH_SELF_REGISTRATION_ENABLED', 'true')
-    fx = await createMultiOrgFixture(url!)
-    // PostgreSQL 14 lets everybody create objects in this schema; the fence of the authorization operations does not.
-    await q('REVOKE CREATE ON SCHEMA public FROM PUBLIC')
+    fx = await createMultiOrgFixture(url!, { authorizationOperations: true })
     await q(`INSERT INTO directory_departments (id, integration_id, provider, external_department_id, name)
       VALUES ($1, $2, 'dingtalk', $3, 'Delegated'), ($4, $2, 'dingtalk', $3 || '-2', 'Second')`,
     [department, fx.objects.a.ids.integration, `grant-${suffix}`, second])
@@ -269,11 +273,10 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     expect(reply.status, reply.text).toBe(200)
     const after = await stored(people.local)
     expect({ ...after, audits: 0, version: 0 }).not.toEqual({ ...before, audits: 0, version: 0 })
-    if (!writer.name.startsWith('attendance') && !writer.name.startsWith('authorization')) expect(after.audits).toBeGreaterThan(before.audits as number)
     if (!writer.keepsCache) expect(dropped).toContain(people.local)
   })
 
-  it.each([...checked, ...grouped, ...taken])('$actor – $name: compatibility mode reaches the same people as before', async (writer) => {
+  it.each([...checked, ...listed, ...grouped, ...taken])('$actor – $name: compatibility mode reaches the same people as before', async (writer) => {
     await reset(people.foreign)
     await writer.before?.(people.foreign)
     const before = await stored(people.foreign)
@@ -291,25 +294,32 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     expect({ ...await stored(people.foreign), audits: 0, version: 0 }).not.toEqual({ ...before, audits: 0, version: 0 })
   })
 
-  it.each(grouped)('$actor – $name: only for a member at home here', async (writer) => {
+  it.each([...listed, ...grouped])('$actor – $name: only for a member at home here', async (writer) => {
     const bodies = new Set<string>()
     for (const user of OUTSIDE) {
       await reset(user)
       if (user !== people.unknown) await writer.before?.(user)
       const before = await stored(user)
+      dropped.length = 0
       const reply = await writer.send(writer.actor, user)
       expect.soft({ status: reply.status, code: reply.code }, `${user} ${reply.text.slice(0, 200)}`)
         .toEqual(user === people.guest ? REFUSED : { status: 404, code: 'NOT_FOUND' })
       expect.soft(await stored(user), user).toEqual(before)
+      expect.soft(dropped, user).toEqual([])
       if (user !== people.guest) bodies.add(reply.text)
     }
     expect(bodies.size).toBe(1)
     await reset(people.local)
     await writer.before?.(people.local)
     const before = await stored(people.local)
+    dropped.length = 0
     const reply = await writer.send(writer.actor, people.local)
     expect(reply.status, reply.text).toBe(200)
-    expect({ ...await stored(people.local), audits: 0, version: 0 }).not.toEqual({ ...before, audits: 0, version: 0 })
+    const after = await stored(people.local)
+    expect({ ...after, audits: 0, version: 0 }).not.toEqual({ ...before, audits: 0, version: 0 })
+    if (!listed.includes(writer)) return
+    expect(after.audits).toBeGreaterThan(before.audits as number)
+    if (!writer.keepsCache) expect(dropped).toContain(people.local)
   })
 
   describe.each(taken)('$name', (writer) => {
@@ -375,7 +385,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     })
   })
 
-  it.each([...checked, ...grouped])('$actor – $name: refused when the home moves while the write waits for the person', async (writer) => {
+  it.each([...checked, ...listed, ...grouped])('$actor – $name: refused when the home moves while the write waits for the person', async (writer) => {
     await reset(people.local)
     await writer.before?.(people.local)
     const before = await stored(people.local)
@@ -429,7 +439,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
     }
   })
 
-  it.each([...checked, ...grouped].filter(({ before }) => before))('$actor – $name: the refusal does not say what a member at home elsewhere holds', async (writer) => {
+  it.each([...checked, ...listed, ...grouped].filter(({ before }) => before))('$actor – $name: the refusal does not say what a member at home elsewhere holds', async (writer) => {
     await reset(people.guest)
     const reply = await writer.send(writer.actor, people.guest)
     expect({ status: reply.status, code: reply.code }, reply.text).toEqual(REFUSED)
