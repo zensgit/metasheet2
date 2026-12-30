@@ -89,6 +89,7 @@ const PROJECT_FIELD_COLUMNS = Object.freeze({
 })
 const PROJECT_FIELD_TEXT_LIMITS = Object.freeze({ responsibleLabel: 80, note: 500 })
 const PROJECT_FIELDS_INVALID_CODE = 'STOCK_PREPARATION_PROJECT_FIELDS_INVALID'
+const PROJECT_FIELDS_CONFLICT_CODE = 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT'
 // `planned_finish_on` is a DATE column: a calendar day, never a timestamp, never free text.
 const PLANNED_FINISH_ON_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 // S3 fix round 1 (R13): the two free texts are single-line cell values. C0 / DEL / C1 control characters
@@ -336,6 +337,8 @@ function rowToProjectFields(row) {
   if (!row) return null
   return {
     projectNo: row.project_no,
+    // A re-created project can have the same sheet and empty fields. Bind the edit to this registration.
+    registrationVersion: crypto.createHash('sha256').update('project-fields:').update(row.id).digest('hex'),
     status: row.status,
     sheetId: row.sheet_id,
     responsibleLabel: typeof row.responsible_label === 'string' && row.responsible_label ? row.responsible_label : null,
@@ -352,7 +355,7 @@ function rowToProjectFields(row) {
  * the date — a `YYYY-MM-DD` calendar day that really exists. An unknown key, an empty patch, an
  * over-long text or a malformed day is a typed 422 that names the FIELD and never echoes the value.
  */
-function normalizeProjectFieldsPatch(input = {}) {
+function normalizeProjectFieldValues(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, 'project fields must be an object', { field: 'body' })
   }
@@ -396,6 +399,19 @@ function normalizeProjectFieldsPatch(input = {}) {
     throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, 'at least one project field is required', { field: 'body' })
   }
   return { set, changed }
+}
+
+function normalizeProjectFieldsPatch(input = {}, expected, expectedRegistrationVersion) {
+  const patch = normalizeProjectFieldValues(input)
+  if (expected === undefined || typeof expectedRegistrationVersion !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRegistrationVersion)) {
+    throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED', '请刷新页面，核对项目信息后再保存。 Refresh the page and check the project details before saving.')
+  }
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected)
+    || Object.keys(expected).length !== patch.changed.length
+    || patch.changed.some((key) => !Object.hasOwn(expected, key) || expected[key] === undefined)) {
+    throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, '请刷新页面，核对原值后再保存。 Refresh the page and check the original values before saving.', { field: 'body' })
+  }
+  return { ...patch, expected: normalizeProjectFieldValues(expected).set }
 }
 
 /**
@@ -561,12 +577,17 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     const { expectedTargetId, expectedVersion, recheckAccess, onUpdated } = input
     const rules = parseMaterialChangeRules(input.rules)
     if (!rules || !optionalString(expectedTargetId) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
-      throw new StockPreparationProjectTargetStoreError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid material change rules or registration version')
+      throw new StockPreparationProjectTargetStoreError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', '规则或版本无效，请刷新页面后重试。')
     }
     if (typeof recheckAccess !== 'function' || typeof onUpdated !== 'function') {
       throw new StockPreparationProjectTargetStoreError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'the settings transaction requires access and audit callbacks')
     }
     return writeMaterialRules({ tenantId, projectNo, expectedTargetId, expectedVersion, recheckAccess, onUpdated }, async (_trx, row, current) => {
+      // Older editors can replace a saved copy by name when restoring history. They can still
+      // activate or append a plan if every existing copy stays intact.
+      if (input.editorVersion !== 2 && current.rules.saved.some((copy, i) => !isDeepStrictEqual(copy, rules.saved[i]))) {
+        throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT', '请刷新页面后再修改已有副本。')
+      }
       if (isDeepStrictEqual(current.rules, rules)) return null
       // A sheet that now works from another plan no longer follows the shared one. An edit under the same name does.
       const leaves = optionalString(row.material_rule_plan_id)
@@ -883,6 +904,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function') {
         throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock and selectOneForUpdate')
       }
+      if (input.lockTimeoutMs !== undefined) await trx.setLocalLockTimeout(input.lockTimeoutMs)
       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
       const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })
       if (!current) {
@@ -906,7 +928,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   async function updateProjectFields(input = {}) {
     const { tenantId, projectNo } = scope(input)
     const actorId = optionalString(input.actorId)
-    const { set, changed } = normalizeProjectFieldsPatch(input.fields)
+    const { expectedRegistrationVersion } = input
+    const { set, changed, expected } = normalizeProjectFieldsPatch(input.fields, input.expected, expectedRegistrationVersion)
     const at = now()
     return db.transaction(async (trx) => {
       if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function' || typeof trx.updateRow !== 'function') {
@@ -921,10 +944,18 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       if (current.status !== 'active') {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ARCHIVED_CODE, 'this project\'s stock-preparation sheet is archived; restore it before changing its project-level fields', { field: 'projectNo' })
       }
+      // Compare the same representation as GET (including nullable DATE) under the row lock.
+      const fields = rowToProjectFields(current)
+      if (fields.registrationVersion !== expectedRegistrationVersion) {
+        throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', '项目已重新建立，请刷新页面。 The project was recreated. Refresh the page.')
+      }
+      if (changed.some((key) => fields[key] !== expected[PROJECT_FIELD_COLUMNS[key]])) {
+        throw new StockPreparationProjectTargetStoreError(409, PROJECT_FIELDS_CONFLICT_CODE, 'project fields changed since they were read')
+      }
       const updated = firstRow(await trx.updateRow(
         PROJECT_TARGET_TABLE,
         { ...set, project_fields_updated_by: actorId, project_fields_updated_at: at, updated_at: at },
-        { ...key, status: 'active' },
+        { ...key, id: current.id, status: 'active' },
       ))
       if (!updated) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ARCHIVED_CODE, 'this project\'s stock-preparation sheet is archived; restore it before changing its project-level fields', { field: 'projectNo' })
@@ -963,9 +994,9 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * number). Values-free by shape: the outcome is a closed enum, the code must have error-code shape.
    * Returns whether a row was stamped (false = no registry row, or nothing to stamp; never a throw for that).
    *
-   * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a failed or held write left
-   * incomplete: that mark stays until an apply ends, or until a complete preview finds nothing left to write
-   * (`nothingToWrite`). A stopped apply cannot finish an earlier write either.
+   * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a failed or held write
+   * left incomplete. A complete preview or all-skip apply must have started strictly after that mark to clear it
+   * without writing. A stopped apply cannot finish an earlier write either.
    *
    * A pull that stopped at held rows stays the last word as well until a `complete` preview or an apply: an attempt that
    * could not read the source, a first look at a large project, or a pull that began reading before that one ended
@@ -987,7 +1018,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     const at = input.at instanceof Date ? input.at : now()
     const key = { tenant_id: tenantId, project_no: projectNo }
     const marking = outcome === 'failed' && code === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED
-    const noWrite = outcome === 'refused' || (outcome === 'previewed' && input.nothingToWrite !== true)
+    const unchanged = outcome === 'previewed' && code === null && input.complete === true && input.nothingToWrite === true
     // A competing stamp can change the answer even when both outcomes are 'failed'.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const row = await db.selectOne(PROJECT_TARGET_TABLE, key)
@@ -1004,13 +1035,21 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const markedAt = where.last_pull_at === null ? NaN : new Date(where.last_pull_at).getTime()
       const ownMark = input.writtenThrough instanceof Date && input.writtenThrough.getTime() >= markedAt
       const newerPull = input.startedAt instanceof Date && input.startedAt.getTime() > markedAt
+      // A row failure in place of our unfinished mark belongs to another write. Recheck on every
+      // retry, including a timestamp tie. An apply without a mark must have started later.
+      if (failed && !unfinished && outcome === 'applied' && (input.writtenThrough !== undefined || !newerPull)) return false
       const olderPull = input.startedAt instanceof Date && input.startedAt.getTime() < markedAt
       const canFinish = !input.stopped && (ownMark || newerPull)
       const held = where.last_pull_outcome === 'previewed' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD
       const preview = outcome === 'previewed' && code === null
       const saysLess = outcome === 'refused' || (preview && input.complete !== true) || (olderPull && (preview || input.wroteNothing === true))
-      // An older look says nothing about a write that came after it.
-      const keep = (incomplete && (noWrite || (preview && olderPull))) || (held && saysLess) || (unfinished && !marking && !canFinish)
+      // Without a write, only a complete comparison known to have started after that mark can supersede it.
+      const keepIncomplete = incomplete && (
+        outcome === 'refused'
+        || (outcome === 'previewed' && !(unchanged && newerPull))
+        || (outcome === 'applied' && input.wroteNothing === true && (!newerPull || input.stopped))
+      )
+      const keep = keepIncomplete || (held && saysLess) || (unfinished && !marking && !canFinish)
       const set = { updated_at: at }
       if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
         set.missing_components_count = input.missingComponentsCount
@@ -1257,6 +1296,7 @@ module.exports = {
   PROJECT_FIELD_KEYS,
   PROJECT_FIELD_TEXT_LIMITS,
   PROJECT_FIELDS_INVALID_CODE,
+  PROJECT_FIELDS_CONFLICT_CODE,
   PROJECT_TARGET_PULL_OUTCOMES,
   PROJECT_TARGET_PULL_CODE_UNKNOWN,
   PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,

@@ -152,6 +152,7 @@ const EVENT_SENTENCES: Readonly<Record<TaskNotifiableEvent, (title: string) => s
   reopened: (t) => `任务「${t}」已重启`,
   deleted: (t) => `任务「${t}」已被删除`,
   commented: (t) => `任务「${t}」有新评论`,
+  nudged: (t) => `创建人提醒你完成任务「${t}」`,
 })
 
 /** Family 3: 「任务动态」 + one sentence per event type + the tag. */

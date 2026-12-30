@@ -270,6 +270,7 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
   // -------------------------------------------------------------------------
 
   it('S-03: Save asks for confirmation first, then POSTs only the chosen external system id', async () => {
+    installRoutes({ afterSave: bindingPayload({ effectiveExternalSystemId: CUSTOMER_PLM, origin: 'persisted' }) })
     const root = await mountPanel()
     const select = node(root, 'stock-prep-source-select') as HTMLSelectElement
     const save = node(root, 'stock-prep-source-save') as HTMLButtonElement
@@ -545,5 +546,30 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
     expect(getCount).toBeGreaterThan(1)
     expect(text(root, 'stock-prep-source-current-name')).toContain('客户 PLM 只读库')
     expect(root.querySelector('[data-testid="stock-prep-source-refresh"]')).toBeNull()
+  })
+
+  it.each([
+    { effectiveExternalSystemId: DEMO_SOURCE },
+    { takesEffectWithoutRestart: false, effectiveSourceProblem: 'not_active' },
+    { takesEffectWithoutRestart: false },
+    { effectiveSourceProblem: 'not_active' },
+    { effectiveSourceProblem: undefined },
+  ])('withholds the live message unless the chosen source is confirmed usable (%#)', async overrides => {
+    installRoutes({ afterSave: bindingPayload({ origin: 'persisted', effectiveExternalSystemId: CUSTOMER_PLM, ...overrides }) })
+    const root = await mountPanel()
+    const select = node(root, 'stock-prep-source-select') as HTMLSelectElement
+    select.value = CUSTOMER_PLM
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
+    node(root, 'stock-prep-source-save')!.click()
+    await nextTick()
+    node(root, 'stock-prep-source-confirm-save')!.click()
+    await flush()
+
+    expect(getCount).toBe(2)
+    expect(node(root, 'stock-prep-source-saved')).toBeNull()
+    expect(node(root, 'stock-prep-source-no-restart')).toBeNull()
+    expect(node(root, 'stock-prep-source-origin')).toBeNull()
+    expect(root.textContent).toContain('无法确认新来源已生效，请核对当前来源')
   })
 })

@@ -53,7 +53,7 @@
           <ul>
             <li><code>{{ bi('展开任务', 'expansion job') }}</code> <code data-testid="stock-prep-large-bom-tech-job-id">{{ state.jobId ?? '—' }}</code> <code>{{ state.expansionStatus ?? '—' }}</code></li>
             <li><code>{{ bi('写入任务', 'apply job') }}</code> <code data-testid="stock-prep-large-bom-tech-apply-job-id">{{ state.applyJobId ?? '—' }}</code> <code>{{ state.applyStatus ?? '—' }}</code></li>
-            <li v-if="state.errorCode"><code>{{ bi('错误码', 'error code') }}</code> <code data-testid="stock-prep-large-bom-tech-error-code">{{ state.errorCode }}</code></li>
+            <li v-if="state.errorCode"><code>{{ bi('错误码', 'error code') }}</code> <code data-testid="stock-prep-large-bom-tech-error-code">{{ state.rowErrorCode ?? state.errorCode }}</code></li>
           </ul>
         </dd>
       </dl>
@@ -98,6 +98,7 @@ import type { StockPreparationFillTarget } from '../../../services/integration/s
 import {
   STOCK_PREP_ERROR_GENERIC,
   STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN,
+  STOCK_PREP_SYNC_REASON_PLAIN,
   stockPrepIdentityChangesWaitText,
   stockPrepLargeBomErrorPlain,
   stockPrepLargeBomPhasePlain,
@@ -150,9 +151,7 @@ const emit = defineEmits<{
    * button, no row count, an empty state still telling the operator to ask an administrator to sync
    * a project they had just synced themselves.
    *
-   * Emitted once, when the channel reaches 'done' — the phase a landed apply produces, which
-   * includes a PARTIAL write (`runStockPreparationLargeBomPull` folds 'succeeded' and 'partial' into
-   * it), because a partial write still put rows in the sheet.
+   * Emitted once for 'done', including a partial write that put rows in the sheet.
    */
   (e: 'synced'): void
   /** The run ended without landing. The server may have recorded something about the project meanwhile: re-read it. */
@@ -176,6 +175,7 @@ const state = reactive<StockPreparationLargeBomPullState>({
   manualConfirmCount: 0,
   identityRows: 0,
   errorCode: null,
+  rowErrorCode: null,
   errorReason: null,
   imported: false,
   pullBatch: null,
@@ -194,16 +194,21 @@ const failurePlain = computed(() => {
   return state.applyJobId && plain === STOCK_PREP_ERROR_GENERIC ? STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN : plain
 })
 
+const phasePlain = computed(() => state.phase === 'done' && state.applyStatus === 'partial'
+  ? STOCK_PREP_SYNC_REASON_PLAIN.WRITE_PARTIAL : stockPrepLargeBomPhasePlain(state.phase))
+
 const statusText = computed<string>(() => {
   if (state.phase === 'failed') {
     return bi(failurePlain.value.zh, failurePlain.value.en)
   }
-  const plain = stockPrepLargeBomPhasePlain(state.phase)
+  const plain = phasePlain.value
   return plain ? bi(plain.zh, plain.en) : ''
 })
 
 /** The failures that say what to do next. */
 const FAILURES_WITH_NEXT_STEP: readonly string[] = [
+  'LARGE_BOM_APPLY_ALL_FAILED',
+  'LARGE_BOM_APPLY_COUNTS_UNREADABLE',
   STOCK_PREP_READ_PAGE_INCOMPLETE_CODE,
   'LARGE_BOM_DUPLICATE_PREP_FIELDS_REQUIRED',
   'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED',
@@ -221,7 +226,7 @@ const statusNext = computed<string>(() => {
     if (plain !== STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN && !FAILURES_WITH_NEXT_STEP.includes(state.errorCode ?? '')) return ''
     return bi(plain.zhNext ?? '', plain.enNext ?? '')
   }
-  const plain = stockPrepLargeBomPhasePlain(state.phase)
+  const plain = phasePlain.value
   const next = plain ? bi(plain.zhNext ?? '', plain.enNext ?? '') : ''
   if (state.phase !== 'confirm_required' || state.identityRows === 0) return next
   const renamed = stockPrepIdentityChangesWaitText(state.identityRows)
@@ -240,7 +245,7 @@ const appliedCountsSentence = computed<string>(() => {
   if (counts.created > 0) parts.push(bi(`新增 ${counts.created} 行`, `${counts.created} rows added`))
   if (counts.updated > 0) parts.push(bi(`更新 ${counts.updated} 行`, `${counts.updated} rows updated`))
   if (counts.inactive > 0) parts.push(bi(`标成无效 ${counts.inactive} 行`, `${counts.inactive} rows marked inactive`))
-  if (counts.failed > 0) parts.push(bi(`${counts.failed} 行没有写成`, `${counts.failed} rows did not write`))
+  if (counts.failed > 0) parts.push(bi(`${counts.failed} 行写入结果待核对`, `${counts.failed} ${counts.failed === 1 ? 'row needs' : 'rows need'} checking`))
   if (parts.length === 0) return ''
   return bi(`已处理:${parts.join('、')}。`, `Processed so far: ${parts.join(', ')}.`)
 })
@@ -271,10 +276,7 @@ onMounted(async () => {
       // ROWS ARE IN THE SHEET -> tell the parent, so the board re-reads. Guarded by `cancelled` for
       // the same reason the poll loop is: a component that is gone must not drive its parent.
       if (cancelled || announcedCompletion) return
-      // 'done' IS the landing phase for a partial write too: `runStockPreparationLargeBomPull` folds
-      // both 'succeeded' and 'partial' apply statuses into it (APPLY_LANDED), because a partial write
-      // still put rows in the sheet — the same test the parent panel's own sheet link uses. There is
-      // no separate 'partial' phase to check for, and checking for one was a type error CI caught.
+      // The run has already checked whether a partial job actually wrote rows.
       if (state.phase === 'done') {
         announcedCompletion = true
         emit('synced')

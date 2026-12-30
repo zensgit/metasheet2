@@ -290,13 +290,11 @@ async function resolveOwnBoundSheet(provisioning, stagingProjectId, boundTarget)
   // The port answers a yes/no about the project we ASK about, so it never hands back another
   // tenant's project id — an id-returning form could not be made safe here, because plugin project
   // namespaces are per-PLUGIN and every stock-prep tenant shares one.
-  if (typeof provisioning.isSheetOwnedByProject === 'function') {
-    let owned = false
-    try {
-      owned = await provisioning.isSheetOwnedByProject(boundSheetId, stagingProjectId) === true
-    } catch {
-      owned = false
-    }
+  try {
+    const owned = provisioning.isSheetOwnedByProject === undefined
+      ? false
+      : await provisioning.isSheetOwnedByProject(boundSheetId, stagingProjectId)
+    if (typeof owned !== 'boolean') return null
     // A "no" is not a refusal — an unclaimed sheet answers the same way — so it falls through to the
     // second proof rather than ending the resolution.
     if (owned) {
@@ -308,16 +306,18 @@ async function resolveOwnBoundSheet(provisioning, stagingProjectId, boundTarget)
       if (liveness === 'deleted') return null
       return { sheetId: boundSheetId, objectId }
     }
-  }
 
-  // PROOF 2 — THE DETERMINISTIC ID, plus an existence check. Unchanged from the first cut.
-  if (typeof provisioning.getObjectSheetId !== 'function') return null
-  if (typeof provisioning.findObjectSheet !== 'function') return null
-  if (provisioning.getObjectSheetId(stagingProjectId, objectId) !== boundSheetId) return null
-  const sheet = await provisioning.findObjectSheet({ projectId: stagingProjectId, objectId })
-  const sheetId = sheet && sheet.id ? String(sheet.id) : ''
-  if (!sheetId || sheetId !== boundSheetId) return null
-  return { sheetId, objectId }
+    // PROOF 2 — THE DETERMINISTIC ID, plus an existence check. Unchanged from the first cut.
+    if (typeof provisioning.getObjectSheetId !== 'function') return null
+    if (typeof provisioning.findObjectSheet !== 'function') return null
+    if (provisioning.getObjectSheetId(stagingProjectId, objectId) !== boundSheetId) return null
+    const sheet = await provisioning.findObjectSheet({ projectId: stagingProjectId, objectId })
+    const sheetId = sheet && sheet.id ? String(sheet.id) : ''
+    if (!sheetId || sheetId !== boundSheetId) return null
+    return { sheetId, objectId }
+  } catch {
+    return null
+  }
 }
 
 /**

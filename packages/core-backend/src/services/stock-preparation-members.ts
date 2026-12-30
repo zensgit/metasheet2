@@ -377,6 +377,15 @@ export function normalizeStockPrepCustomRoleCodes(raw: unknown): string[] {
   return out
 }
 
+/** Compare the complete stored set. */
+function normalizeExpectedRoleCodes(raw: unknown): Set<string> {
+  if (!Array.isArray(raw) || raw.length > STOCK_PREP_CUSTOM_ROLE_MAX_CODES
+    || raw.some((code) => typeof code !== 'string' || !code.trim())) {
+    throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID', 'Refresh permissions and try again.', { field: 'expectedPermissionCodes' })
+  }
+  return new Set(raw.map((code: string) => code.trim()))
+}
+
 /**
  * The comparison form of a role name: Unicode-compatibility folded (full-width brackets and letters
  * become their ASCII forms), every space / invisible format character removed, lower-cased, and a
@@ -547,13 +556,13 @@ export interface StockPrepMembersCaller {
 export interface StockPrepMembersGrantTarget {
   sheetId: string
   /** The plugin's G1 call for THIS sheet and THIS role (grantSheetRoleWrite through plugin-scope). */
-  grant: () => Promise<{ granted: boolean }>
+  grant: (checkBudget: () => number) => Promise<{ granted: boolean }>
 }
 
 export interface StockPrepMembersPort {
   describe(input: { actorId: unknown }): Promise<Record<string, unknown>>
   createCustomRole(input: { actorId: unknown; name: unknown; permissionCodes: unknown }): Promise<Record<string, unknown>>
-  updateCustomRole(input: { actorId: unknown; roleId: unknown; name?: unknown; permissionCodes?: unknown }): Promise<Record<string, unknown>>
+  updateCustomRole(input: { actorId: unknown; roleId: unknown; name?: unknown; permissionCodes?: unknown; expectedPermissionCodes?: unknown }): Promise<Record<string, unknown>>
   grantCustomRoleProjectSheets(input: {
     actorId: unknown
     roleId: unknown
@@ -1159,11 +1168,12 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       return { roleId, name: roleName, permissionCodes: codes }
     },
 
-    async updateCustomRole({ actorId, roleId, name, permissionCodes }) {
+    async updateCustomRole({ actorId, roleId, name, permissionCodes, expectedPermissionCodes }) {
       assertEnabled()
       const id = assertStockPrepCustomRoleIdWritable(roleId)
       const nextName = name === undefined ? undefined : normalizeStockPrepCustomRoleName(name)
       const nextCodes = permissionCodes === undefined ? undefined : normalizeStockPrepCustomRoleCodes(permissionCodes)
+      const expectedCodes = nextCodes === undefined ? undefined : normalizeExpectedRoleCodes(expectedPermissionCodes)
       if (nextName === undefined && nextCodes === undefined) {
         throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_PATCH_EMPTY', 'name or permissionCodes is required')
       }
@@ -1181,13 +1191,17 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
         if (nextCodes !== undefined) {
           // Decided again under the locks, on the transaction's connection: the grantor's codes and
           // every member's scope.
-          await assertCodesWithinGrantor(caller, nextCodes, query)
           await assertRoleMembersWithinScope(caller, id, query)
-          await assertCodesInCatalog(query, nextCodes)
           // ONLY `stock-prep:*` rows are this port's to change (a role with any other row was refused
           // by loadWritableCustomRole above; the filter stays as a second fence).
           const currentStockPrep = current.codes.filter((code) => code.startsWith(`${STOCK_PREP_MEMBERS_NAMESPACE}:`))
-          added = nextCodes.filter((code) => !currentStockPrep.includes(code))
+          const currentSet = new Set(currentStockPrep)
+          if (!expectedCodes || expectedCodes.size !== currentSet.size || currentStockPrep.some((code) => !expectedCodes.has(code))) {
+            throw new StockPrepMembersError(409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT', 'Role permissions changed. Reload before saving.')
+          }
+          await assertCodesWithinGrantor(caller, [...new Set([...currentStockPrep, ...nextCodes])], query)
+          await assertCodesInCatalog(query, nextCodes)
+          added = nextCodes.filter((code) => !currentSet.has(code))
           removed = currentStockPrep.filter((code) => !nextCodes.includes(code))
           if (removed.length > 0) {
             await query('DELETE FROM role_permissions WHERE role_id = $1 AND permission_code = ANY($2::text[])', [id, removed])
@@ -1264,10 +1278,14 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
             await loadWritableCustomRole(query, id)
             await assertRoleMembersWithinScope(caller, id, query)
             await assertSheetsWritable(caller, sheetIds, query)
-            const lockedAt = Date.now()
+            const deadline = Date.now() + grantBudgetMs
+            const checkBudget = () => {
+              const remaining = deadline - Date.now()
+              if (remaining <= 0) throw membersBusyError()
+              return Math.min(remaining, STOCK_PREP_MEMBERS_LOCK_TIMEOUT_MS)
+            }
             for (const target of targets) {
-              if (Date.now() - lockedAt > grantBudgetMs) throw membersBusyError()
-              const outcome = await deps.boundGrantLockWaits(STOCK_PREP_MEMBERS_LOCK_TIMEOUT_MS, () => target.grant())
+              const outcome = await deps.boundGrantLockWaits(checkBudget(), () => target.grant(checkBudget))
               landed.push({ sheetId: target.sheetId, granted: Boolean(outcome && outcome.granted === true) })
             }
           })

@@ -981,6 +981,62 @@ test.describe('工作台落地页', () => {
     expectNoUnmockedRoutes(log)
   })
 
+  test('角色权限保存冲突后可在页面内重试读取，核对前不自动保存', async ({ page }) => {
+    const log = await installStockPrepRoutes(page, 'ready')
+    const id = 'stock-prep_c_00000001'
+    const base = '**/stock-preparation/members'
+    const read = 'stock-prep:read'
+    const operate = 'stock-prep:operate'
+    const pull = 'stock-prep:pull'
+    let codes = [read]
+    let failRead = false
+    const patches: unknown[] = []
+    await page.route(base, route => {
+      if (failRead) return route.fulfill({ status: 503, json: { ok: false, error: { code: 'STOCK_PREP_MEMBERS_BUSY' } } })
+      return route.fulfill({ json: { ok: true, data: {
+        enabled: true, actor: { delegated: false, isPlatformAdmin: true },
+        grantableCodes: [read, operate, pull], selectableCodes: [read, operate, pull],
+        builtInRoles: [], otherRoles: [],
+        customRoles: [{ id, name: '备料员', kind: 'custom', installed: true, editable: true, members: [], permissionCodes: codes }],
+      } } })
+    })
+    await page.route(`${base}/custom-roles/${id}`, route => {
+      const patch = route.request().postDataJSON()
+      patches.push(patch)
+      if (patches.length === 1) {
+        return route.fulfill({ status: 409, json: { ok: false, error: { code: 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT' } } })
+      }
+      codes = patch.permissionCodes
+      return route.fulfill({ json: { ok: true, data: { roleId: id } } })
+    })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=stockadmin&scenario=ready&tab=members`)
+    const role = page.getByTestId(`stock-prep-members-role-${id}`)
+    const box = (code: string) => role.getByTestId(`stock-prep-members-custom-role-code-${id}-${code}`)
+    const save = role.getByTestId('stock-prep-members-custom-role-save')
+    const reload = page.getByTestId('stock-prep-members-reload')
+    const error = page.getByTestId('stock-prep-members-error')
+    await box(operate).check()
+    codes = [read, pull]
+    await save.click()
+    await expect(error).toContainText('本次未保存')
+    await expect(box(operate)).toBeChecked()
+    failRead = true
+    await reload.click()
+    await expect(error).toContainText('稍后重试')
+    await expect(box(operate)).toBeChecked()
+    failRead = false
+    await reload.click()
+    await expect(role.getByTestId('stock-prep-members-role-changed-by-others')).toBeVisible()
+    await expect(box(operate)).toBeChecked()
+    await expect(box(pull)).toBeChecked()
+    const stale = { permissionCodes: [read, operate], expectedPermissionCodes: [read] }
+    expect(patches).toEqual([stale])
+    await save.click()
+    await expect(page.getByTestId('stock-prep-members-notice')).toContainText('已保存')
+    expect(patches).toEqual([stale, { permissionCodes: [read, operate, pull], expectedPermissionCodes: [read, pull] }])
+    expectNoUnmockedRoutes(log)
+  })
+
   test('批次标识 BI-3 · 开关打开时项目备料页显示最近拉取批次和一次含义说明', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'pullBatch', projectNo: SYN_PROJECT_A })
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_A)

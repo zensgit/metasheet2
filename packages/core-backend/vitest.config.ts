@@ -531,6 +531,7 @@ export default defineConfig({
       'tests/integration/notification-verification-test-send.db.test.ts',
       'tests/integration/notification-verification-production.db.test.ts',
       'tests/integration/notification-capability-production.db.test.ts',
+      'tests/integration/approval-personal-notices.db.test.ts',
       // Approval routing multi-source rule against real PostgreSQL: the requester resolver's
       // policy-required refusal, its organisation boundary, its read-only probe and the leaf count
       // statement (db file), and the same rule through the HTTP surface of a real server (api file).
@@ -2179,6 +2180,7 @@ export default defineConfig({
       'tests/integration/elearning-assignment-results-source.db.test.ts',
       'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
       'tests/integration/elearning-assignment-results-http.db.test.ts',
+      'tests/integration/elearning-onboarding-followup.db.test.ts',
       // E-learning L3.5 objective practice authority requires real PostgreSQL
       // for immutable sessions/answers, request replay, and wrong-book projection.
       // Excluded from no-DB collection and wired whole-file post-migrate.

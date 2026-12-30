@@ -167,7 +167,7 @@
             data-testid="tasks-group-drag-handle"
             role="img"
             :aria-label="t.groupsDragHandle"
-            :draggable="movesEnabled ? 'true' : 'false'"
+            :draggable="dragEnabled ? 'true' : 'false'"
             @dragstart="onDragStart(taskId, $event)"
             @dragend="onDragEnd"
           ></span>
@@ -415,6 +415,7 @@ const props = defineProps<{
   /** G2-core: the host filtered the rows by status, so a placement whose task is not a row is a
    *  hidden entry of the server's index space (design task-g2-core-design-20261011.md §4.1). */
   rowsFiltered?: boolean
+  dragDisabled?: boolean
   /** The rows are also narrowed by the list page's title search, so the line about hidden entries
    *  names the search rather than the status filter. */
   rowsSearched?: boolean
@@ -580,6 +581,8 @@ const movesAllowed = computed(
   () => props.canManage && model.value !== null && model.value.consistent && !props.truncated,
 )
 const movesEnabled = computed(() => movesAllowed.value && !props.pending)
+const dragEnabled = computed(() => movesEnabled.value && !props.dragDisabled)
+watch(dragEnabled, enabled => { if (!enabled) dragTaskId.value = null })
 const reorderOffNotice = computed(() => props.canManage && model.value !== null && !props.pending && !movesAllowed.value)
 const groupOrderAllowed = computed(
   () => movesAllowed.value && boardGroups.value.length > 1 && boardGroups.value.every((group) => group.id !== null),
@@ -684,14 +687,17 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
   const applied = applyMove(board, move)
   // The place the user sees: the shown index, which the PUT position exceeds by the hidden entries
   // before it.
+  // Sorting inside a group says nothing about which group the task belongs to: if a colleague has moved
+  // it since this board was read, the server refuses. Choosing another group is a decision of its own.
+  const expected = from !== null && from.key === move.key ? move.groupId : undefined
   const shownPlace = shownIds(applied, move.key).indexOf(move.taskId) + 1
   override.value = applied
   liveMessage.value = t.value.groupsSaving
   try {
     const result =
       props.scope === 'list'
-        ? await placeTaskInListGroup(props.listId ?? '', move.taskId, move.groupId, move.position)
-        : await placeTaskInUserGroup(move.taskId, move.groupId, move.position)
+        ? await placeTaskInListGroup(props.listId ?? '', move.taskId, move.groupId, move.position, expected)
+        : await placeTaskInUserGroup(move.taskId, move.groupId, move.position, expected)
     if (!writeIsCurrent(token)) return
     if (result.kind === 'ok') {
       // The server renumbers the target group and may land the default group's row: both reads.
@@ -709,7 +715,7 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
     if (result.kind === 'validation' || result.kind === 'conflict') {
       // [fe-43] both codes read the code table's copy and re-read the groups and the placements.
       banner.value = { kind: 'code', code: result.code }
-      if (result.code === 'INVALID_POSITION' || result.code === 'INVALID_GROUP') await props.reload()
+      if (['INVALID_POSITION', 'INVALID_GROUP', 'TASK_GROUP_CHANGED'].includes(result.code)) await props.reload()
       return
     }
     await applyFailure(result, () => undefined)
@@ -859,7 +865,7 @@ function onPickGroup(taskId: string, currentKey: string, event: Event): void {
 // [fe-36] the handle starts a drag; a row takes a drop before it, or after it on its lower half;
 // a group's free space and the unsorted tail take a drop at the end of the group's order.
 function onDragStart(taskId: string, event: DragEvent): void {
-  if (!movesEnabled.value) {
+  if (!dragEnabled.value) {
     event.preventDefault()
     return
   }

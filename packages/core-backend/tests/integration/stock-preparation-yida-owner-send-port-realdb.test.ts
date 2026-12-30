@@ -864,6 +864,26 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     return { f, primary, retry, ledgerId: result.delivery!.id }
   }
 
+  it('keeps an older unbound token failure visible without offering a retry', async () => {
+    const { f, primary, ledgerId } = await failedExchange(), fake = http()
+    const grant = (await tableRows(APPROVAL))[0]
+    const snapshot = JSON.parse(await security.decrypt(String(grant.snapshot_encrypted))) as {
+      selection: { source: { projectionVersion?: number } }
+    }
+    expect(snapshot.selection.source.projectionVersion).toBe(1)
+    delete snapshot.selection.source.projectionVersion
+    await corrupt(APPROVAL, 'trg_yida_send_approvals_immutable', 'snapshot_encrypted', await security.encrypt(JSON.stringify(snapshot)))
+    const port = primary.port(fake)
+    const observed = await port.inspect({ grantId: f.request.grantId })
+    expect(observed.delivery).toMatchObject({ id: ledgerId, status: 'prepared' })
+    expect(observed).not.toHaveProperty('retryAvailable')
+    const replay = await port.submit(f.request)
+    expect(replay).toMatchObject({ reused: true, delivery: observed.delivery })
+    expect(replay).not.toHaveProperty('retryAvailable')
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toHaveLength(1)
+  })
+
   it('#7251: a sign-in that uses up the time of the run leaves the row its one retry, once it has really ended', async () => {
     const f = await fixture(), primary = await multiSession(), peer = await multiSession(), slow = http(), working = http()
     const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
@@ -1441,6 +1461,17 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   }
   const draftCounts = async () => Promise.all(['integration_yida_draft_targets', OP, 'integration_yida_draft_rows', 'integration_yida_draft_audit']
     .map(async table => (await tableRows(table)).length))
+
+  it('reports an omitted mandatory mapping before writing a manual draft', async () => {
+    await slot()
+    const next = input()
+    next.config.fieldCatalog = (next.config.fieldCatalog as Row[]).filter(field => field.id !== 'qty')
+    next.config.fieldMap = (next.config.fieldMap as Row[]).filter(field => field.target !== 'qty')
+    next.rowsText = JSON.stringify([{ projectNo: 'DEMO-P1', lineId: 'LINE-1', parentCode: null }])
+    const before = await draftCounts()
+    await rejected(first.authority.prepareDraft(next), 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY')
+    expect(await draftCounts()).toEqual(before)
+  })
 
   it('R-71 ⑦.3: a v3 draft for the v2-initialized slot is drafted, previewed, approved, admitted and sent once; the form body is the preview payload', async () => {
     await slot()
