@@ -104,7 +104,7 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME = 'data_sources' AND NEW.tenant_id IS NULL
      AND (SELECT count(*) FROM (SELECT 1 FROM public.orgs LIMIT 2) s) = 1 THEN
-    NEW.tenant_id := 'default';
+    NULL;
     NEW.tenant_backfilled := true;
   END IF;
   IF NOT enforcing THEN RETURN NEW; END IF;
