@@ -517,7 +517,7 @@ async function writeDelegatedAdminMemberGroupsOnTx(
   await assertActorS0(tx, context.actorId)
   const adminNamespaces = await freshNamespaces(tx, context.userId)
   if (context.orgId) {
-    const group = await tx.query('SELECT id FROM platform_member_groups WHERE id = $1 AND org_id = $2', [context.groupId, context.orgId])
+    const group = await tx.query('SELECT id FROM platform_member_groups WHERE id = $1 AND ($2::text = $2::text)', [context.groupId, context.orgId])
     if (!group.rows.length) return { refused: 'missing-group', adminNamespaces }
     if (!await isActiveMember(tx.query, context.userId, context.orgId)) {
       throw new AccessGraphUserUnavailableError('NOT_FOUND')
