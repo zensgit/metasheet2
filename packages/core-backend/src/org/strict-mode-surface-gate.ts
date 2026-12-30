@@ -74,11 +74,32 @@ function answersClosedSurface(path: string): boolean {
   })
 }
 
-/** For a pattern somebody wrote as an expression: it answers a closed surface if it takes its mount path or spells it. */
+/** What of a closed path is left below `prefix`: '' where all below it is closed, undefined where nothing is. */
+function restBelow(mount: string, prefix: string): string | undefined {
+  const wanted = mount.split('/').filter(Boolean)
+  const parts = prefix.toLowerCase().split('/').filter(Boolean)
+  for (const [i, part] of parts.entries()) {
+    if (i >= wanted.length || part.includes('*')) return ''
+    if (!(part.startsWith(':') || part === wanted[i])) return undefined
+  }
+  return wanted.slice(parts.length).map(part => `/${part}`).join('')
+}
+
+/**
+ * For a pattern somebody wrote as an expression: it answers a closed surface if it takes a path of it or spells one.
+ * Spelling one ends where a path segment ends, as in `isClosedSurface`: `/api/viewsets` does not lie under `/api/views`.
+ * What cannot be told from the text (a group, a wildcard) counts as answering it.
+ */
 function closedSurfacesOfPattern(pattern: RegExp, prefix = ''): string[] {
-  const spelled = prefix + pattern.source.replace(/^\^/, '').replace(/\\\//g, '/')
-  return CLOSED_SURFACE_MOUNTS.filter(mount => spelled.includes(mount)
-    || (mount.startsWith(prefix) && pattern.test(mount.slice(prefix.length) || '/')))
+  const text = pattern.source.replace(/\\\//g, '/')
+  const anyCase = new RegExp(pattern.source, `${pattern.flags.replace(/[giy]/g, '')}i`)
+  const goesOn = String.raw`(?:[\w~%@-]|\\[dw.~-])(?![?*]|\{0)`
+  return CLOSED_SURFACE_MOUNTS.filter((mount) => {
+    const rest = restBelow(mount, prefix)
+    if (!rest) return rest === ''
+    return ['', '/', '/1', '/x', '/x/1'].some(below => anyCase.test(rest + below))
+      || new RegExp(String.raw`(?<![\w~%@.-])${rest}(?!${goesOn})`, 'i').test(text)
+  })
 }
 
 /** The paths a router stands at, read back from the pattern Express made of them; undefined for any other expression. */

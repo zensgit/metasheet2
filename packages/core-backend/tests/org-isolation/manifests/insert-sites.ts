@@ -547,6 +547,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_records | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.reconcile | 0f6c9c7c': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/automation-executor.ts | AutomationExecutor.executeCreateRecord | 7c3bc1b6': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/automation-executor.ts | AutomationExecutor.executeWriteApprovalFormValuesCreateAction | 253b5ce9': 'parent:sheet_id',
+  'meta_records | packages/core-backend/src/multitable/people-sheet-sync.ts | syncOrganizationPeople | 301fb205': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/record-service.ts | RecordService.createRecord | d383caa5': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/record-service.ts | RecordService.createRecord | e4dc02a3': 'parent:sheet_id',
   'meta_records | packages/core-backend/src/multitable/record-service.ts | RecordService.restoreRecord | 6247f01f': 'parent:sheet_id',

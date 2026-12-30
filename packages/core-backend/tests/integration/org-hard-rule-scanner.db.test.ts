@@ -835,6 +835,11 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await seeder.insert('formula_dependencies', { sheet_id: 's', depends_on_sheet_id: 's' }) },
         expected: { unresolved: 1 },
       },
+      'v:V-04.expression': {
+        bad: async () => { await formulas(B) },
+        good: async () => { await formulas(A) },
+        expected: { violations: 2 },
+      },
       'v:V-18.plugin-table-on-shared-base': {
         bad: async () => { await pluginSheet(B) },
         good: async () => { await pluginSheet('default') },
@@ -915,6 +920,15 @@ suite('MO-H0 hard-rule scan', () => {
       },
     }
 
+    /** Two formulas of A that name a field of `org`, in braces and as an argument of a relation call. */
+    async function formulas(org: string, recorded = true): Promise<void> {
+      const sheet = await object('meta_sheets', A)
+      await seeder.row('meta_fields', org, { id: 'fld_h0-named', type: 'string', property: '{}' })
+      for (const [id, expression] of [['fld_h0-sum', '={fld_h0-named}+1+{fld_h0-gone}'], ['fld_h0-rel', '=RELCOUNTIF("fld_h0-gone", "fld_h0-named", "is", 1)']] as const) {
+        await seeder.insert('meta_fields', { id, sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression }) })
+        if (recorded) await seeder.insert('formula_dependencies', { sheet_id: sheet, field_id: id, depends_on_field_id: 'fld_h0-named', depends_on_sheet_id: sheet })
+      }
+    }
     /** A chart of `h0-sheet-one` showing a view of `sheet`. */
     async function viewChart(sheet: string): Promise<void> {
       await seeder.insert('meta_views', { id: 'h0-view', sheet_id: sheet })
@@ -969,6 +983,17 @@ suite('MO-H0 hard-rule scan', () => {
       for (const [name, n] of Object.entries(seeded.expected)) expect(bad[name as keyof HardRuleCounts], `${id}: ${name}`).toBe(n)
       const good = await planted(check, seeded.good)
       expect(good, `${id}: the same plant where nothing is wrong`).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it('lists a formula whose dependencies were never recorded, and holds nothing up for it', async () => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'v:V-04.expression')!
+      expect(await planted(check, () => formulas(A, false))).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 2 })
+      // Text of another function that happens to look like an id names nothing.
+      expect(await planted(check, async () => {
+        const sheet = await object('meta_sheets', A)
+        await seeder.row('meta_fields', B, { id: 'fld_h0-named', type: 'string', property: '{}' })
+        await seeder.insert('meta_fields', { id: 'fld_h0-text', sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression: '=CONCAT("fld_h0-named")' }) })
+      })).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
     })
 
     it('counts a value that two paths of one row find only once', async () => {
