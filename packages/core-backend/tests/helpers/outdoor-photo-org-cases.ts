@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreAttendanceSettingsRow, snapshotAttendanceSettingsRow, type AttendanceSettingsRowSnapshot } from '../utils/attendance-settings-row'
 import { PASSWORD, type MultiOrgFixture, type Reply } from './multi-org-fixture'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 
-/** One person of two organizations, who punches outdoors in the first with a photo as evidence. */
+/**
+ * One person who uploads photos in two organizations and punches outdoors in the first. The request of somebody who is
+ * active in both has no organization, so the membership of the second lasts for the upload only.
+ */
 export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: (strict: boolean) => void): void {
   describe('the photo of an outdoor punch', () => {
     const plugin = createRequire(import.meta.url)('../../../../plugins/plugin-attendance/index.cjs') as { resetAttendanceSettingsCacheForTests?: () => void }
@@ -49,10 +52,16 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
       await db.query('DELETE FROM attendance_requests WHERE user_id = $1', [users.aMember])
     })
 
+    const memberOfB = async (active: boolean) => {
+      const { db, orgs, users } = fixture()
+      await db.query('UPDATE user_orgs SET is_active = $3 WHERE user_id = $1 AND org_id = $2', [users.aMember, orgs.b, active])
+    }
     const photo = async (org: 'a' | 'b'): Promise<string> => {
+      await memberOfB(org === 'b')
       const body = new FormData()
       body.append('file', new Blob([PNG], { type: 'image/png' }), 'evidence.png')
       const reply = await fixture().call(null, 'POST', '/api/files/upload', { body, headers: { authorization: session[org] } })
+      await memberOfB(false)
       expect(reply.status, reply.text).toBe(200)
       return reply.data.file.id
     }
@@ -95,9 +104,11 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
         await other.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext(((now() AT TIME ZONE 'UTC')::date + day)::text || ':outdoor_punch'))
           FROM generate_series(-1, 1) AS day`, [`${orgs.a}:${users.aMember}`])
         const waiting = punch(own)
-        await expect.poll(async () => (await db.query(
-          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`)).rows[0].n,
-        { timeout: 10_000 }).toBeGreaterThan(0)
+        await vi.waitFor(async () => {
+          const { rows } = await db.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`)
+          expect(rows[0].n).toBeGreaterThan(0)
+        }, { timeout: 10_000, interval: 100 })
         await other.query('UPDATE files SET org_id = $2 WHERE id = $1', [own, orgs.b])
         await other.query('COMMIT')
         const reply = await waiting
