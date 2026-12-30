@@ -56,6 +56,7 @@ import { randomUUID } from 'node:crypto'
 import { Logger } from '../core/logger'
 import type { ApprovalCompletionEventV1, ApprovalCompletionOutcome } from '../services/ApprovalCompletionEvent'
 import type { OrgBoundAccess } from '../org/object-org'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { approvalTemplateInSheetOrg, loadReadableApprovalTemplateNames } from './automation-approval-template-access'
 import { insertRecordSubscriptionNotifications } from './record-subscription-service'
 import { publishMultitableSheetRealtime } from './realtime-publish'
@@ -440,9 +441,7 @@ export async function submitRecordApproval(
   const completionDeps = deps.completion ?? {}
 
   // In strict mode the template is one of the organization of the record's sheet, or a system one.
-  if (!(await approvalTemplateInSheetOrg(query, input.templateId, input.sheetId))) {
-    throw new RecordApprovalError(403, RECORD_APPROVAL_ERROR_CODES.templateForbidden, 'Approval template is not readable')
-  }
+  if (!(await approvalTemplateInSheetOrg(query, input.templateId, input.sheetId))) throw new CrossOrgReferenceError()
 
   // STEP 1 — the durable `creating` row. This is the in-flight claim: it races on the partial unique
   // index BEFORE any approval instance exists, so a duplicate submit costs nothing but a 409.

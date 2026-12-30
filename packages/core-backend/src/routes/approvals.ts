@@ -72,11 +72,13 @@ import {
   canReadApprovalInstance,
   canAccessBoundHandoffOrg,
   isOrgPinEnabled,
+  readableApprovalInstances,
   viewerActiveOrgIds,
   viewerRolesFailClosed,
 } from '../services/approval-instance-readability'
 import {
   isApprovalTemplateManager,
+  loadApprovalRoleIdsOfUsers,
   resolveApprovalActorRoleClaims,
   resolveApprovalActorRoles,
   resolveApprovalPushRecipientRoles,
@@ -85,7 +87,7 @@ import {
   isApprovalCcUnreadBadgeEnabled,
   isApprovalMineOutcomeBadgeEnabled,
 } from '../services/approval-notify-badge-flags'
-import { countApprovalPendingForViewer } from '../services/approval-pending-query'
+import { countApprovalPendingForViewer, countApprovalPendingForViewers } from '../services/approval-pending-query'
 import { loadAttendanceApprovalRequestIds } from '../services/attendance-approval-request-links'
 import { APPROVAL_PENDING_SOURCE_NAME } from '../services/approval-pending-source'
 import { commentPushRecipients } from '../services/comment-push-recipients'
@@ -112,8 +114,8 @@ import {
   type UnifiedApprovalDTO,
 } from '../services/approval-bridge-types'
 import { sanitizeCsvRow, CSV_LINE_TERMINATOR } from '../services/csv-cell'
-import { publishApprovalCountsUpdate } from '../services/approval-realtime'
-import { publishTodoCountsUpdate } from '../services/todo-realtime'
+import { publishApprovalCountsUpdate, type ApprovalCountsReader } from '../services/approval-realtime'
+import { publishTodoCountsUpdate, type TodoCountFetcher } from '../services/todo-realtime'
 import {
   searchDirectoryUsers,
   listDirectoryRoles,
@@ -169,22 +171,10 @@ const MAX_APPROVAL_PAGE_SIZE = 200
 // Bounded per contract §5: never silently truncated — `X-Approval-Export-Capped` reports whether
 // the underlying scoped query itself hit this bound.
 //
-// Fix round (P2-1, gate finding): lowered from 5000 to 500. `canReadApprovalInstance` (§1.5's
-// per-row admission check below) costs THREE queries per row — `viewerRoles`'s two lookups
-// (`SELECT role FROM users …`, `SELECT ur.role_id, r.name FROM user_roles …`) plus the main
-// admission `SELECT` — and FOUR with `APPROVAL_S1_ORG_PIN_ENABLED=true` (an extra
-// `viewerActiveOrgIds` lookup). The admission loop runs these SEQUENTIALLY, on one pooled
-// connection, for a `viewerId` that never changes across the whole loop. The gate measured
-// 1.20 ms/row on loopback against near-empty tables — a best case — and projected 30-75 s per
-// export at a realistic 2-5 ms DB round-trip, against a pool whose default is `max: 20`
-// (`src/integration/db/connection-pool.ts`): a handful of concurrent exports would starve every
-// other request on the instance.
-//
-// Second fix round (P3-E, gate-2 finding) — corrected arithmetic: with `APPROVAL_S1_ORG_PIN_
-// ENABLED=true` the admission check is FOUR queries/row, so the worst case at this cap is
-// 500 * 4 * 5ms = 10s at the TOP of the stated 2-5ms RTT range, not "single-digit seconds" as
-// this comment previously claimed (10s is not single-digit). Honest range: roughly 4s (pin off,
-// 3 queries/row, 2ms RTT) to 10s (pin on, 4 queries/row, 5ms RTT).
+// Fix round (P2-1, gate finding): lowered from 5000 to 500, when the admission check (§1.5, below)
+// asked the database three or four times for every row. It now asks the same few statements for
+// the whole export (`readableApprovalInstances`); the cap stays as the bound on the rows one
+// request loads and serializes.
 //
 // Second fix round (P3-E, gate-2 finding) — this cap was asserted ONLY by
 // `tests/integration/approval-export-csv.db.test.ts`, which runs in the `approval-realdb-
@@ -203,12 +193,8 @@ const MAX_APPROVAL_PAGE_SIZE = 200
 // `test (18.x)`) is the required context. So a regression in this cap or its clamping now also
 // fails a REQUIRED check, not only the advisory real-DB lane.
 //
-// Do NOT fix this by adding an export-local roles/admission cache: that would FORK the canonical
-// predicate the mutation-tested §2 row A relies on (contract §1 forbids a second path; "不接受
-// 「注释声明复用」" applies exactly as much to a memoized copy as to a rewritten query). Raising
-// this cap back up is gated on a Lock-10 follow-up that memoizes the role lookup INSIDE
-// `canReadApprovalInstance` itself (or adds an optional pre-resolved-roles parameter), touching
-// all 9 existing call sites under its own authorization — not on this slice.
+// The export takes its admission from the module of `canReadApprovalInstance` and keeps no copy of
+// the predicate or of the roles: contract §1 forbids a second path.
 export const APPROVAL_EXPORT_ROW_CAP = 500
 
 /**
@@ -1423,6 +1409,17 @@ function sanitizeLegacyDecisionMetadata(
   return sanitized
 }
 
+/** What the approval source of the todo center answers for a user whose counts are read by `readCounts`. */
+function approvalSourceCount(readCounts: ApprovalCountsReader): TodoCountFetcher {
+  return async () => {
+    try {
+      return { count: (await readCounts()).all.count, sources: { [APPROVAL_PENDING_SOURCE_NAME]: 'ok' } }
+    } catch {
+      return { count: 0, sources: { [APPROVAL_PENDING_SOURCE_NAME]: 'unavailable' } }
+    }
+  }
+}
+
 // Exported (additive-only; no behavior change) so gate `impl-gate-B2-round1-20260918.md`'s P1-1
 // finding can be gated directly: all eight approval-action call sites funnel through this ONE
 // function to fire both `publishApprovalCountsUpdate` and `publishTodoCountsUpdate` on the same
@@ -1437,7 +1434,8 @@ function sanitizeLegacyDecisionMetadata(
 // attendance-side cancel-round entry passes it (`approval-cancel-round-entry-port.ts`).
 //
 // `owner` is the approval the event is about, or the organization of the session when the action
-// covers several approvals. In strict organization mode only its active members are told.
+// covers several approvals. In strict organization mode only its active members are told, and their
+// roles and counts are read together: the number of statements does not grow with the recipients.
 export async function publishApprovalCountsForUsers(
   options: ApprovalRouterOptions | undefined,
   users: Array<{ userId: string; roles?: string[]; permissions?: string[] }>,
@@ -1454,18 +1452,23 @@ export async function publishApprovalCountsForUsers(
     })
   }
   const recipients = await commentPushRecipients(owner, [...uniqueUsers.keys()])
+  const strict = isMultiOrgStrict()
 
   // A recipient handed over WITHOUT a role set (every other user an action touches — the next
   // handlers, the requester, reminded assignees) gets the role set their own count read resolves
   // (`resolveApprovalPushRecipientRoles`: `users.role` ∪ `user_roles` role ids), so a pending item
   // seated on any of their roles is counted in the push as it is in GET. If that read fails, THAT
   // recipient's push is skipped and logged — never sent with a narrower number.
+  const storedRoles = strict
+    ? loadApprovalRoleIdsOfUsers(recipients.map(({ userId }) => userId).filter((userId) => !uniqueUsers.get(userId).roles))
+    : null
   const resolved = (await Promise.all(recipients.map(
     async ({ userId }): Promise<[string, { roles: string[]; permissions?: string[] }] | null> => {
       const entry = uniqueUsers.get(userId)
       if (entry.roles) return [userId, { ...entry, roles: entry.roles }]
       try {
-        return [userId, { ...entry, roles: await resolveApprovalPushRecipientRoles(userId) }]
+        const roles = storedRoles ? (await storedRoles).get(userId) ?? [] : await resolveApprovalPushRecipientRoles(userId)
+        return [userId, { ...entry, roles }]
       } catch (error) {
         logger.error(
           `Approval count push skipped for one recipient (${reason}): role read failed`,
@@ -1478,6 +1481,13 @@ export async function publishApprovalCountsForUsers(
 
   // One owner has one organization, the same for every recipient.
   const organizationId = recipients[0]?.actingOrgId
+  let counts: ReturnType<typeof countApprovalPendingForViewers> | undefined
+  const countsOf = (userId: string): ApprovalCountsReader => async () => {
+    counts ??= countApprovalPendingForViewers(
+      pool, resolved.map(([actorId, { roles, permissions }]) => ({ actorId, roles, permissions: permissions ?? [] })), organizationId ?? null,
+    )
+    return (await counts).get(userId)
+  }
   await Promise.all(resolved.map(([userId, { roles, permissions }]) => Promise.all([
     publishApprovalCountsUpdate({
       injector: options?.injector,
@@ -1487,6 +1497,7 @@ export async function publishApprovalCountsForUsers(
       ...(permissions ? { permissions } : {}),
       reason,
       organizationId,
+      ...(strict ? { readCounts: countsOf(userId) } : {}),
     }),
     // Use the same pending source registry as GET /api/todo/count.
     publishTodoCountsUpdate({
@@ -1499,6 +1510,7 @@ export async function publishApprovalCountsForUsers(
       organizationId,
       // An approval action can only change the approval source's number.
       sources: [APPROVAL_PENDING_SOURCE_NAME],
+      ...(strict ? { countPendingForUser: approvalSourceCount(countsOf(userId)) } : {}),
     }),
   ])))
 }
@@ -2943,25 +2955,17 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         // recorded list⊋detail defect, not a feature — a row can appear in the feed and still
         // 404 on open. A CSV export is a persistent artifact that LEAVES the system, so it must
         // NOT inherit that gap: it takes the NARROWER of the two planes, i.e.
-        // `export ⊆ read(detail)`. Every candidate row is re-checked, one at a time, through the
-        // SAME `canReadApprovalInstance` that gates detail/history/metrics/comments/attachments —
+        // `export ⊆ read(detail)`. All candidate rows are re-checked at once through
+        // `readableApprovalInstances`, the batched form of the SAME `canReadApprovalInstance` that
+        // gates detail/history/metrics/comments/attachments (one statement builder for both) —
         // never a second predicate, never "trust the list scope". No resolvable actor id ⇒ admit
         // nothing (fail-closed, the same posture the list scope itself takes for an unresolved
         // actor).
-        //
-        // Cost, stated rather than hidden: one admission probe per candidate row. Bounded by
-        // `limit` (≤ `APPROVAL_EXPORT_ROW_CAP`) above, so this is O(cap), never O(table).
         const exportViewerId = actorId || null
-        const admitted: UnifiedApprovalDTO[] = []
-        if (exportViewerId && pool) {
-          for (const dto of result.data) {
-            // eslint-disable-next-line no-await-in-loop -- sequential, deliberately: bounded by the
-            // row cap, and keeps this a plain per-row admission check rather than a burst of
-            // concurrent queries against the same pool for one export request.
-            const readable = await canReadApprovalInstance(pool, exportViewerId, dto.id, approvalSessionOrg(req))
-            if (readable) admitted.push(dto)
-          }
-        }
+        const readableIds = exportViewerId && pool
+          ? await readableApprovalInstances(pool, exportViewerId, result.data.map((dto) => dto.id), approvalSessionOrg(req))
+          : new Set<string>()
+        const admitted = result.data.filter((dto) => readableIds.has(dto.id))
 
         // §5 — bounded, never silently truncated: `result.total` is the COUNT for the SAME
         // (wider) list-scope query `result.data` came from, so `result.total > limit` means the
@@ -3699,6 +3703,12 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         params,
       )
       if (markReadResult.rows.length === 0) {
+        // Strict organization mode has no external source to wait for: the approval is not there for this session.
+        if (isMultiOrgStrict()) {
+          return res.status(404).json(
+            approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
+          )
+        }
         // Unsynced PLM / external reference — no-op so the detail view's
         // fire-and-forget call never toasts an error.
         return res.json({ ok: true, skipped: true, reason: 'instance_not_materialized' })
@@ -4159,6 +4169,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
    * fewer rows than that answer implies, and a client that renders "this approver has nothing
    * pending" off an empty list is making a claim this endpoint does not support. Not reachable on
    * the shipped default.
+   *
+   * IN STRICT ORGANIZATION MODE `true` REACHES NO FURTHER THAN THE ACTING ORGANIZATION. Every list,
+   * read and action then stays inside the organization of the session, for an administrator too and
+   * whatever the pin says; approvals of other organizations are never part of what `true` promises.
    */
   r.get('/api/approvals/admin/capability', authenticate, async (req: Request, res: Response) => {
     try {

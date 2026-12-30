@@ -895,17 +895,23 @@ export class ApprovalMetricsService {
    * legacy rows where `sla_breached_at` was never recorded at the front
    * rather than starving them.
    *
-   * Strict mode: the organizations take turns, so that reminders of one that
-   * has no channel, which stay pending, do not fill the limit.
+   * Strict mode: only the approvals of `orgIds`, the organizations that have a
+   * channel. Nothing else can be sent now, so it takes no place in the list.
+   * The organizations take turns, each with its oldest breach first, and the
+   * list has at least one place for each of them: every one of them is in every
+   * list, however many reminders of others wait or fail.
    */
-  async listBreachesPendingNotification(limit: number = 200): Promise<string[]> {
+  async listBreachesPendingNotification(limit: number = 200, orgIds: readonly string[] = []): Promise<string[]> {
     const clamped = Math.max(1, Math.min(Number.isFinite(limit) ? limit : 200, 1000))
+    const strict = isMultiOrgStrict()
+    if (strict && orgIds.length === 0) return []
     const result = await this.query<{ instance_id: string }>(
-      isMultiOrgStrict() ? `SELECT m.instance_id
+      strict ? `SELECT m.instance_id
          FROM approval_metrics m
-         LEFT JOIN approval_instances i ON i.id = m.instance_id
+         JOIN approval_instances i ON i.id = m.instance_id
         WHERE m.sla_breached = TRUE
           AND m.breach_notified_at IS NULL
+          AND i.org_id = ANY($2::text[])
         ORDER BY row_number() OVER (PARTITION BY i.org_id ORDER BY m.sla_breached_at NULLS FIRST, m.started_at),
                  m.sla_breached_at NULLS FIRST, m.started_at ASC
         LIMIT $1` : `SELECT instance_id
@@ -914,7 +920,7 @@ export class ApprovalMetricsService {
           AND breach_notified_at IS NULL
         ORDER BY sla_breached_at NULLS FIRST, started_at ASC
         LIMIT $1`,
-      [clamped],
+      strict ? [Math.max(clamped, orgIds.length), [...orgIds]] : [clamped],
     )
     return result.rows.map((row) => row.instance_id)
   }

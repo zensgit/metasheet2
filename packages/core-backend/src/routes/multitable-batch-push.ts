@@ -29,6 +29,7 @@ import { canReadApprovalInstance } from '../services/approval-instance-readabili
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery, lockRecordLinkMultiTargetCreatePathOnQuery } from '../services/approval-record-link-txn-auth'
 import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import { ApprovalProductService } from '../services/ApprovalProductService'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { BATCH_GROUP_TYPES, BatchPushError, BatchStaleError, batchGroupRevision, createBatchPlan, isSavedBatchPlan, pendingBatchOverlaps, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
 
 const id = z.string().min(1).max(200)
@@ -114,6 +115,7 @@ function failure(res: Response, error: unknown) {
   if (error instanceof BatchPushError || error instanceof InvalidStoredBatchConfigProposalError) {
     return res.status(error.status).json({ ok: false, error: { code: error.code, message: error.message } })
   }
+  if (error instanceof CrossOrgReferenceError) return res.status(error.status).json({ ok: false, error: { code: error.code, message: '流程不属于当前组织，请重新选择流程' } })
   const known = error as { statusCode?: number; code?: string }
   // Values-free public failures; form validation remains enforced by the approval engine.
   const status = [400, 403, 404, 409, 422].includes(known?.statusCode ?? 0) ? known.statusCode! : 500
@@ -267,7 +269,8 @@ export function createMultitableBatchPushRoutes(): Router {
         const fields = normalizeFields(input.data.fields)
         if ((current?.version ?? 0) !== input.data.version) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取后修改')
         if (new Set(groups).size !== groups.length || groups.some(id => !source.fields.some(field => field.id === id && BATCH_GROUP_TYPES.has(field.type)))) throw new BatchPushError(400, 'BATCH_GROUP_FIELD_INVALID', '请选择可用的分组字段')
-        const template = workflow.templateId ? await workflowTemplate(query, workflow.templateId, source.access.userId!, source.access) : null
+        const template = workflow.templateId
+          ? await workflowTemplate(query, workflow.templateId, source.access.userId!, source.access, input.data.workflow ? 'body' : 'stored') : null
         if (checksDefinition && workflow.templateId) {
           if (workflow.templateId !== lockedTemplateId) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取后修改')
           if (!template || template.definitionId !== input.data.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新确认当前流程后再保存')
@@ -371,7 +374,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const source = await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)
         const auth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, source.access)
         if (!auth.capabilities.canManageAutomation && !auth.capabilities.canSubmitApproval) denied()
-        const template = await workflowTemplate(query, req.params.templateId, source.access.userId!, source.access)
+        const template = await workflowTemplate(query, req.params.templateId, source.access.userId!, source.access, 'path')
         return template
       })
       return res.json({ ok: true, data })
@@ -394,7 +397,7 @@ export function createMultitableBatchPushRoutes(): Router {
         if ((config?.version ?? 0) !== input.configVersion) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取设置后试跑')
         const workflow = await loadWorkflow(query, req.params.sheetId, source)
         if (workflow.templateId && workflow.templateId !== input.templateId) throw new BatchPushError(400, 'BATCH_DRY_RUN_TEMPLATE', '请使用当前配置的常用流程试跑')
-        const template = await workflowTemplate(query, input.templateId, source.access.userId!, source.access)
+        const template = await workflowTemplate(query, input.templateId, source.access.userId!, source.access, 'body')
         checkHandlerConfiguration(config, template)
         if (template.definitionId !== input.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_CHANGED', '流程已重新发布，请关闭试跑并重新打开')
         if (workflow.ownerFieldId && (!template.supportsOwners || !(workflow.groupFieldIds ?? []).includes(workflow.ownerFieldId))) throw new BatchPushError(400, 'BATCH_OWNER_CONFIG_INVALID', '请检查负责人列、默认分组和流程设置')
@@ -447,7 +450,7 @@ export function createMultitableBatchPushRoutes(): Router {
       return res.json({ ok: true, data: { configVersion: before.configVersion, definitionId: before.definitionId,
         recordCount: before.records.length, groupFields: before.groupFields, resultFields: before.resultFields, handlerResultSteps: before.handlerResultSteps, groups } })
     } catch (error) {
-      if (error instanceof BatchPushError) return failure(res, error)
+      if (error instanceof BatchPushError || error instanceof CrossOrgReferenceError) return failure(res, error)
       const status = (error as { statusCode?: number })?.statusCode
       return res.status([400, 403, 404, 409, 422].includes(status ?? 0) ? status! : 500).json({ ok: false, error: { code: 'BATCH_DRY_RUN_FAILED', message: '试跑未完成，请核对配置和权限后重试' } })
     }
@@ -688,7 +691,7 @@ export function createMultitableBatchPushRoutes(): Router {
           checkDeleted(group, loaded.source)
           return group
         })
-        await assertWorkflowReadable(query, input.data.templateId, access.userId!, access)
+        await assertWorkflowReadable(query, input.data.templateId, access.userId!, access, 'body')
         const overlaps = await pendingBatchOverlaps(query, loaded.plan.sheet_id, input.data.groupIds)
         return { loaded, groups, overlaps }
       })
@@ -744,7 +747,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const effective = effectiveRequest(loaded.plan.workflow_config, group, request)
       const chosen = effective ?? group.request
       if (!chosen) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程')
-      await assertWorkflowReadable(query, chosen.templateId, access.userId!, access)
+      await assertWorkflowReadable(query, chosen.templateId, access.userId!, access, effective ? 'body' : 'stored')
       const requester = { ...await loadAuthorizedApprovalActor(access.userId!), authenticatedTenantId: access.authenticatedTenantId }
       await submitBatchGroup(query, group, effective, {
         createApproval: (body, binding) => product.createApproval(body, requester, binding),

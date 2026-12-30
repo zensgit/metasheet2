@@ -81,6 +81,9 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'POST /api/auth/refresh-token': 'none',
   'POST /api/auth/register': 'none',
   // MX-08
+  'GET /api/admin/authorization-operations/:clientOperationId': 'session',
+  'POST /api/admin/authorization-operations': 'session',
+  'POST /api/admin/authorization-operations/preview': 'session',
   'GET /api/admin/role-delegation/member-groups': 'session',
   'GET /api/admin/role-delegation/member-groups/:groupId': 'session',
   'GET /api/admin/role-delegation/scope-templates': 'session',

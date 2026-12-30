@@ -4,7 +4,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import express, { type Router } from 'express'
-import { Pool } from 'pg'
+import { Client, Pool } from 'pg'
+import { vi } from 'vitest'
 import { seedDirectorySource, type SeedDirectorySourceOptions, type SeededDirectorySource } from './directory-source-fixtures'
 import { createMigratedScratchDatabase } from './migrated-scratch-database'
 
@@ -26,6 +27,21 @@ export function member(tag: string, extra: Partial<DirectoryMember> = {}): Direc
   const base = `${tag}-${uid()}`
   return { ext: `${base}-ext`, name: `Member ${base}`, unionId: `${base}-union`, openId: `${base}-open`, email: `${base}@people.test`, ...extra }
 }
+
+/** The statements sent to the database while `run` works, each on one line. */
+export async function statementsOf(run: () => PromiseLike<unknown>): Promise<string[]> {
+  const sent = vi.spyOn(Client.prototype, 'query')
+  try {
+    await run()
+    return (sent.mock.calls as unknown[][]).map(([first]) =>
+      String(typeof first === 'string' ? first : (first as { text?: string } | undefined)?.text).replace(/\s+/g, ' ').trim())
+  } finally {
+    sent.mockRestore()
+  }
+}
+
+/** The organization of a connection, as the writers of links and memberships read it. */
+export const CONNECTION_ORG_READ = 'SELECT org_id FROM directory_integrations WHERE id = $1::uuid LIMIT 1'
 
 export async function createDirectoryPeople(baseUrl: string, label: string) {
   const saved = Object.fromEntries(SETTINGS.map((key) => [key, process.env[key]]))

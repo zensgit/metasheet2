@@ -1,8 +1,8 @@
 import { sql, type Kysely } from 'kysely'
 import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts } from '../migration-timeouts'
 
-// The projection base of a deployment is the one of 'default'. Any other organization gets a base of its own, and its
-// id has a fixed form: the id alone says that a base holds projected approvals.
+// The projection base of a deployment is the one of 'default'. Any other organization gets a base of its own. This table
+// says which bases hold projected approvals; their ids have a fixed form, but an id of that form alone says nothing.
 const DEFAULT_BASE = 'base_apr_projection'
 
 const UP: readonly string[] = [
@@ -38,12 +38,22 @@ END $$`,
     FOR EACH ROW EXECUTE FUNCTION mo.mo_org_immutable()`,
   `CREATE TRIGGER approval_projection_bases_org_open BEFORE INSERT ON approval_projection_bases
     FOR EACH ROW EXECUTE FUNCTION mo.mo_org_open()`,
-  // A deployment without that base gets its row with its first projected approval in strict mode.
   `INSERT INTO approval_projection_bases (org_id, base_id)
    SELECT org_id, id FROM meta_bases WHERE id = '${DEFAULT_BASE}' AND org_id = 'default'`,
+  // A deployment without that base gets it later, from a server in single-organization mode that does not know this
+  // table. So the base is registered the moment it belongs to 'default', whoever makes it or names its organization.
+  `CREATE FUNCTION mo.mo_projection_base_register() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO public.approval_projection_bases (org_id, base_id) VALUES (NEW.org_id, NEW.id) ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END $$`,
+  `CREATE TRIGGER meta_bases_projection_register AFTER INSERT OR UPDATE OF org_id ON meta_bases
+    FOR EACH ROW WHEN (NEW.id = '${DEFAULT_BASE}' AND NEW.org_id = 'default')
+    EXECUTE FUNCTION mo.mo_projection_base_register()`,
 
   `ALTER FUNCTION mo.mo_scoped_table_blockers() RENAME TO mo_scoped_table_blockers_before_projection_bases`,
-  // A row is only ever written with its organization, so there is no evidence to settle.
+  // A row is only ever written with its organization, so there is no evidence to settle. The first base given to another
+  // organization than 'default' cannot be registered, and would pass for an ordinary one there: it counts as drift.
   `CREATE FUNCTION mo.mo_scoped_table_blockers()
    RETURNS TABLE (table_name text, checked boolean, unattributed bigint, unresolved bigint, drift bigint)
    LANGUAGE sql STABLE AS $$
@@ -54,6 +64,8 @@ END $$`,
             count(t.org_id) FILTER (WHERE o.org_id IS NULL),
             0::bigint,
             count(*) FILTER (WHERE b.org_id IS DISTINCT FROM t.org_id)
+              + (SELECT count(*) FROM public.meta_bases f WHERE f.id = '${DEFAULT_BASE}' AND f.org_id <> 'default'
+                   AND NOT EXISTS (SELECT 1 FROM public.approval_projection_bases r WHERE r.base_id = f.id))
        FROM public.org_scoped_tables s
        LEFT JOIN public.approval_projection_bases t ON true
        LEFT JOIN public.orgs o ON o.org_id = t.org_id AND o.shape_ok
@@ -82,6 +94,8 @@ const DOWN: readonly string[] = [
   `DELETE FROM org_backfill_evidence WHERE noted_by = 'migration:approval-projection-bases'`,
   `DROP FUNCTION mo.mo_scoped_table_blockers()`,
   `ALTER FUNCTION mo.mo_scoped_table_blockers_before_projection_bases() RENAME TO mo_scoped_table_blockers`,
+  'DROP TRIGGER meta_bases_projection_register ON meta_bases',
+  'DROP FUNCTION mo.mo_projection_base_register()',
   `DROP TABLE approval_projection_bases`,
   `DROP FUNCTION mo.mo_projection_base_guard()`,
 ]

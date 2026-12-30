@@ -261,6 +261,39 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       }
     })
 
+    it('is checked with as many statements however many steps and fields it has, and the first wrong place is named', async () => {
+      const { assertApprovalTemplateNames, assertWrittenContacts } = await import('../../src/services/approval-org-principals')
+      let statements = 0
+      const query = async (sql: string, params?: unknown[]) => { statements += 1; return fx.db.query(sql, params) }
+      const counted = async (run: () => Promise<void>): Promise<number> => { statements = 0; await run(); return statements }
+      const everything = (at: number, kinds = own): object[] => [
+        node({ assigneeSources: [
+          { kind: 'static_user', userIds: [kinds.person] }, { kind: 'static_role', roleIds: [kinds.role] }, { kind: 'user_group', groupIds: [kinds['member group']] },
+        ] }, `step-${at}`),
+      ]
+      const unit = (at: number): object => ({ id: `unit-${at}`, type: 'department', label: 'unit', defaultValue: own.department })
+      const linked = (at: number): object => ({ id: `linked-${at}`, type: 'record-link', label: 'linked', props: { sheetId: own.sheet } })
+      const parts = (steps: number, more: object[] = []) => {
+        const places = Array.from({ length: steps }, (_, at) => at)
+        return { graph: graph([...places.flatMap(at => everything(at)), ...more]), form: { fields: [...places.map(unit), ...places.map(linked)] } } as never
+      }
+      const check = (of: never) => () => assertApprovalTemplateNames(query, fx.orgs.a, of)
+      const few = await counted(check(parts(1)))
+      expect(few).toBeGreaterThan(0)
+      expect(await counted(check(parts(20)))).toBe(few)
+      await expect(check(parts(2, [...everything(7, foreign), ...everything(8, foreign)]))()).rejects
+        .toMatchObject({ statusCode: 422, code: 'PRINCIPAL_NOT_IN_ORG', details: { nodeKey: 'step-7', kind: 'person' } })
+
+      const columns = Array.from({ length: 10 }, (_, at) => ({ id: `c${at}`, type: 'user', label: 'contact' }))
+      const rows = { id: 'rows', type: 'detail', label: 'rows', columns } as never
+      const written = (of: typeof columns, id: string) =>
+        [{ field: rows, value: [Object.fromEntries(of.map(column => [column.id, column === of.at(-1) ? id : boss]))], before: null }]
+      const contacts = (of: typeof columns, id = boss) => () => assertWrittenContacts(query, fx.orgs.a, written(of, id))
+      expect(await counted(contacts(columns))).toBe(await counted(contacts(columns.slice(0, 1))))
+      await expect(contacts(columns, foreign.person)()).rejects
+        .toMatchObject({ statusCode: 422, code: 'PRINCIPAL_NOT_IN_ORG', details: { fieldId: 'rows.c9' } })
+    })
+
     it('does not take a member group for its own because an old entry lets the organization use it', async () => {
       await usable(fx.orgs.a, foreign['member group'])
       try {
@@ -586,7 +619,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       const id = await whileHere(() => published({ config: source('requester_choice', { mode: 'single', scope }) }))
       for (const person of [foreign.person, left]) {
         const answer = await refusal(person, person, nothing.person, choose(id))
-        expect([answer.status, answer.code]).toEqual([422, 'APPROVAL_REQUESTER_CHOICE_OUT_OF_SCOPE'])
+        expect([answer.status, answer.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
       }
       expect(await seats(await started(id, { requesterChoices: { approve: [boss] } }))).toEqual([boss])
     })
@@ -597,7 +630,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       for (const person of [foreign.person, left]) {
         for (const form of [(named: string) => ({ reason: 'x', person: named }), (named: string) => ({ ...formData, rows: [{ contact: named }] })]) {
           const answer = await refusal(person, person, nothing.person, named => begin(id, { formData: form(named) }))
-          expect([answer.status, answer.code]).toEqual([422, 'APPROVAL_FORM_USER_UNAVAILABLE'])
+          expect([answer.status, answer.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
         }
       }
       expect(await seats(await started(id))).toEqual([boss])
@@ -710,7 +743,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
         for (const instanceIds of [undefined, [id]]) {
           const answer = await refusal('reassign', person, nothing.person, to =>
             fx.call('aAdmin', 'POST', '/api/approvals/admin/reassign', { body: { fromUserId: fx.users.aAdmin, toUserId: to, reason: 'r', instanceIds } }))
-          expect.soft([answer.status, answer.code]).toEqual([400, 'APPROVAL_REASSIGN_TARGET_INVALID'])
+          expect.soft([answer.status, answer.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
         }
       }
       await done(id, 'aAdmin', { action: 'add_sign', targetUserIds: [boss], addSignMode: 'parallel' })
@@ -815,14 +848,14 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       const id = await started(template)
       for (const person of [foreign.person, left]) {
         const answer = await refusal(person, person, nothing.person, named => handle(id, form(named)))
-        expect.soft([answer.status, answer.code]).toEqual([422, 'APPROVAL_FORM_USER_UNAVAILABLE'])
+        expect.soft([answer.status, answer.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
       }
       await done(id, 'aAdmin', { action: 'handle', fieldWrites: form(boss) })
     }
     // A private response is a new record. A former contact in the original form is not an earlier private response.
     const privateId = await whileHere(() => started(alone, { formData: { ...formData, ...field(left) } }))
     const privateReply = await handle(privateId, field(left))
-    expect([privateReply.status, privateReply.code]).toEqual([422, 'APPROVAL_FORM_USER_UNAVAILABLE'])
+    expect([privateReply.status, privateReply.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
     await done(privateId, 'aAdmin', { action: 'handle', fieldWrites: field(boss) })
 
     const id = await whileHere(() => started(together, { formData: { ...formData, ...column(left) } }))
@@ -876,7 +909,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     for (const actor of ['aMember', 'aAdmin'] as const) {
       const answer = await refusal(actor, there.approvalTemplate!, randomUUID(), templateId =>
         fx.call(actor, 'POST', route(here.sheet!, here.record!), { body: { templateId, formData } }))
-      expect.soft([answer.status, answer.code]).toEqual([403, 'RECORD_APPROVAL_TEMPLATE_FORBIDDEN'])
+      expect.soft([answer.status, answer.code]).toEqual([422, 'CROSS_ORG_REFERENCE'])
       for (const method of ['GET', 'POST']) {
         const foreignSheet = await refusal(`${actor} ${method}`, there.sheet!, nothing.sheet, sheet =>
           fx.call(actor, method, route(sheet, there.record!), { body: method === 'POST' ? { templateId: mine, formData } : undefined }))
@@ -901,7 +934,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       sheetId: here.sheet!, recordId: here.record!, templateId: there.approvalTemplate!, formData, submittedBy: fx.users.aMember, recordVersion: 1, recordSnapshot: {},
     }, { userId: fx.users.aMember, authenticatedTenantId: fx.orgs.a } as never, {
       createApproval: async () => { throw new Error('not reached') }, loadApprovalStatus: async () => null, completion: {},
-    } as never)).rejects.toMatchObject({ code: 'RECORD_APPROVAL_TEMPLATE_FORBIDDEN' })
+    } as never)).rejects.toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
     expect(await picture()).toEqual(before)
   })
 

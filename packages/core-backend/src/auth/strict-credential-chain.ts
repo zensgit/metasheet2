@@ -354,7 +354,7 @@ export async function finishDeprovisionCredentials(
     departAll: boolean
     clear: boolean
     grant: boolean
-    /** Strict mode: the person is still an active member of another organization than the one they left. */
+    /** The person is still an active member of another organization than the one they left. */
     memberElsewhere?: boolean
   },
 ): Promise<{ grantIds: readonly string[]; legs: CredentialLegs }> {

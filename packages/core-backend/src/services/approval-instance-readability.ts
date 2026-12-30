@@ -226,6 +226,61 @@ export async function canAccessBoundHandoffOrg(
 }
 
 /**
+ * The admission statement: for one instance (`$1` its id), or for several (`$1` their ids), which then answers with the
+ * ids it admits. The viewer's roles and organizations are looked up here, once.
+ */
+async function admissionStatement(
+  db: Queryable, viewerId: string, target: string | readonly string[], access: OrgBoundAccess,
+): Promise<{ sql: string; params: unknown[] }> {
+  const several = typeof target !== 'string'
+  const roles = await viewerRoles(db, viewerId)
+  const rolesParam = roles.length > 0 ? roles : ['__approval_instance_readability_no_role__']
+  const organization = fenceOrgOf(access)
+  const pinEnabled = organization === undefined && isOrgPinEnabled()
+  // P1-1 fix: Postgres resolves column names at PARSE time, so a `$N::boolean = FALSE OR ...`
+  // conjunct referencing `i.org_id` still requires that column to exist even when the runtime
+  // value makes the OR short-circuit — a missing/renamed column would then deny every request
+  // through every S1 consumer regardless of the flag. The org conjunct (and its parameter) is
+  // therefore assembled into the SQL STRING only when `pinEnabled`, so the column is never
+  // named in the query text while the pin is off.
+  const params: unknown[] = [target, viewerId, rolesParam]
+  let orgClause = approvalInstanceOrgCondition(organization, 'i', params)
+  if (pinEnabled) {
+    const orgIds = await viewerActiveOrgIds(db, viewerId)
+    const orgIdsParam = orgIds.length > 0 ? orgIds : ['__approval_instance_readability_no_org__']
+    params.push(orgIdsParam)
+    orgClause = `\n          AND i.org_id = ANY($4::text[])`
+  }
+  const sql =
+    `SELECT ${several ? 'i.id' : '1'} FROM approval_instances i
+        WHERE i.id = ${several ? 'ANY($1::text[])' : '$1'}
+          AND (
+            i.requester_snapshot->>'id' = $2
+            OR EXISTS (
+              SELECT 1 FROM approval_assignments a
+               WHERE a.instance_id = i.id
+                 AND ((a.assignment_type = 'user' AND a.assignee_id = $2)
+                   OR (a.assignment_type = 'role' AND a.assignee_id = ANY($3::text[])))
+            )
+            OR EXISTS (
+              SELECT 1 FROM approval_records r
+               WHERE r.instance_id = i.id AND r.actor_id = $2
+            )
+            OR EXISTS (
+              SELECT 1 FROM approval_records r
+               WHERE r.instance_id = i.id AND r.action = 'cc'
+                 AND ((r.metadata->>'targetType' = 'user' AND r.metadata->>'targetId' = $2)
+                   OR (r.metadata->>'targetType' = 'role' AND r.metadata->>'targetId' = ANY($3::text[])))
+            )
+            OR EXISTS (
+              SELECT 1 FROM users u WHERE u.id = $2 AND u.is_active = TRUE AND (u.is_admin = TRUE OR u.role = 'admin')
+            )
+          )${orgClause}
+          AND ${handoffApprovalOrgCondition('i', 2)}${several ? '' : '\n        LIMIT 1'}`
+  return { sql, params }
+}
+
+/**
  * S1 — the unified per-instance readability admission predicate (OD-S1-1). Every consumer this
  * slice touches (attachment download/refs — C-1 retirement, metrics — C-2 replacement, detail,
  * history) calls this ONE function; `isInstanceParticipant` no longer exists as a separate
@@ -249,53 +304,8 @@ export async function canReadApprovalInstance(
   if (isPlmApprovalId(instanceId)) return false
 
   try {
-    const roles = await viewerRoles(db, viewerId)
-    const rolesParam = roles.length > 0 ? roles : ['__approval_instance_readability_no_role__']
-    const organization = fenceOrgOf(access)
-    const pinEnabled = organization === undefined && isOrgPinEnabled()
-    // P1-1 fix: Postgres resolves column names at PARSE time, so a `$N::boolean = FALSE OR ...`
-    // conjunct referencing `i.org_id` still requires that column to exist even when the runtime
-    // value makes the OR short-circuit — a missing/renamed column would then deny every request
-    // through every S1 consumer regardless of the flag. The org conjunct (and its parameter) is
-    // therefore assembled into the SQL STRING only when `pinEnabled`, so the column is never
-    // named in the query text while the pin is off.
-    const params: unknown[] = [instanceId, viewerId, rolesParam]
-    let orgClause = approvalInstanceOrgCondition(organization, 'i', params)
-    if (pinEnabled) {
-      const orgIds = await viewerActiveOrgIds(db, viewerId)
-      const orgIdsParam = orgIds.length > 0 ? orgIds : ['__approval_instance_readability_no_org__']
-      params.push(orgIdsParam)
-      orgClause = `\n          AND i.org_id = ANY($4::text[])`
-    }
-    const result = await db.query(
-      `SELECT 1 FROM approval_instances i
-        WHERE i.id = $1
-          AND (
-            i.requester_snapshot->>'id' = $2
-            OR EXISTS (
-              SELECT 1 FROM approval_assignments a
-               WHERE a.instance_id = i.id
-                 AND ((a.assignment_type = 'user' AND a.assignee_id = $2)
-                   OR (a.assignment_type = 'role' AND a.assignee_id = ANY($3::text[])))
-            )
-            OR EXISTS (
-              SELECT 1 FROM approval_records r
-               WHERE r.instance_id = i.id AND r.actor_id = $2
-            )
-            OR EXISTS (
-              SELECT 1 FROM approval_records r
-               WHERE r.instance_id = i.id AND r.action = 'cc'
-                 AND ((r.metadata->>'targetType' = 'user' AND r.metadata->>'targetId' = $2)
-                   OR (r.metadata->>'targetType' = 'role' AND r.metadata->>'targetId' = ANY($3::text[])))
-            )
-            OR EXISTS (
-              SELECT 1 FROM users u WHERE u.id = $2 AND u.is_active = TRUE AND (u.is_admin = TRUE OR u.role = 'admin')
-            )
-          )${orgClause}
-          AND ${handoffApprovalOrgCondition('i', 2)}
-        LIMIT 1`,
-      params,
-    )
+    const { sql, params } = await admissionStatement(db, viewerId, instanceId, access)
+    const result = await db.query(sql, params)
     return result.rows.length > 0
   } catch (error) {
     // Fail-closed (OD-S1-1): any lookup error denies, never admits. Logged (not silent) so a
@@ -305,5 +315,30 @@ export async function canReadApprovalInstance(
       error instanceof Error ? error : new Error(String(error)),
     )
     return false
+  }
+}
+
+/**
+ * The same answer for many instances at once: those of `instanceIds` that `canReadApprovalInstance` admits. The roles are
+ * read once and the instances in one statement, so the cost does not grow with their number. A failed lookup admits none.
+ */
+export async function readableApprovalInstances(
+  db: Queryable,
+  viewerId: string,
+  instanceIds: readonly string[],
+  access: OrgBoundAccess = {},
+): Promise<ReadonlySet<string>> {
+  const ids = [...new Set(instanceIds)].filter((id) => id && !isPlmApprovalId(id))
+  if (!viewerId || ids.length === 0) return new Set()
+  try {
+    const { sql, params } = await admissionStatement(db, viewerId, ids, access)
+    const result = await db.query(sql, params)
+    return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
+  } catch (error) {
+    logger.error(
+      `readableApprovalInstances lookup failed for ${ids.length} instance(s) — denying (fail-closed)`,
+      error instanceof Error ? error : new Error(String(error)),
+    )
+    return new Set()
   }
 }

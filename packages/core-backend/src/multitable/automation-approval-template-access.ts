@@ -42,13 +42,18 @@ export async function automationUserHasApprovalRead(
   }
 }
 
-/** Does this approval template belong to the organization of the sheet, or to everybody? Asked in strict mode only. */
-export async function approvalTemplateInSheetOrg(query: QueryFn, templateId: string, sheetId: string): Promise<boolean> {
+/** Does this approval template belong to the organization that acts, or to everybody? Asked in strict mode only. */
+export async function approvalTemplateInOrg(query: QueryFn, templateId: string, access: OrgBoundAccess): Promise<boolean> {
   if (!isMultiOrgStrict()) return true
   const params: unknown[] = [templateId]
-  const inside = approvalTemplateOrgCondition(await actingForSheet(query, sheetId), params)
+  const inside = approvalTemplateOrgCondition(access, params)
   const { rows } = await query(`SELECT 1 FROM approval_templates WHERE id::text = lower($1)${inside}`, params)
   return rows.length > 0
+}
+
+/** The same for the organization of the sheet. */
+export async function approvalTemplateInSheetOrg(query: QueryFn, templateId: string, sheetId: string): Promise<boolean> {
+  return !isMultiOrgStrict() || approvalTemplateInOrg(query, templateId, await actingForSheet(query, sheetId))
 }
 
 /** One user's template-visibility actor plus the `approvals:read` verdict from the SAME code fetch. */

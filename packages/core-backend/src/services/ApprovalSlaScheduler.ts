@@ -12,6 +12,7 @@ import { Logger } from '../core/logger'
 import { pool as defaultPool } from '../db/pg'
 import { getRedisClient } from '../db/redis'
 import { RedisLeaderLock, type RedisLeaderLockClient } from '../multitable/redis-leader-lock'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { getApprovalMetricsService, type ApprovalMetricsService } from './ApprovalMetricsService'
 
 const DEFAULT_INTERVAL_MS = 15 * 60 * 1000
@@ -29,6 +30,12 @@ export interface ApprovalSlaSchedulerOptions {
    * (notifications only); audit-event emission on breach is not yet wired.
    */
   onBreach?: (instanceIds: string[]) => Promise<void> | void
+  /**
+   * Strict organization mode: the organizations whose reminders can be sent now. Pending breaches of
+   * others are not tried again until they are among them. Wired in index.ts to
+   * `ApprovalBreachNotifier.organizationsWithChannel`.
+   */
+  reachableOrganizations?: () => Promise<string[]>
   /**
    * T1-1 node-level SLA: DB handle used to resolve a metrics row's active assignees for node-timeout
    * reminders. Defaults to the shared internal pool; inject a fake in tests. `null` disables the
@@ -102,6 +109,7 @@ export class ApprovalSlaScheduler {
   private readonly retryIntervalMs: number
   private readonly leaderStateGauge: ApprovalSlaSchedulerLeaderGauge | null
   private readonly onBreach: ApprovalSlaSchedulerOptions['onBreach']
+  private readonly reachableOrganizations: ApprovalSlaSchedulerOptions['reachableOrganizations']
   private readonly pool: ApprovalSlaSchedulerPool | null
   private readonly onNodeReminder: ApprovalSlaSchedulerOptions['onNodeReminder']
   private readonly onNodeEffect: ApprovalSlaSchedulerOptions['onNodeEffect']
@@ -126,6 +134,7 @@ export class ApprovalSlaScheduler {
     this.retryIntervalMs = this.leaderOptions?.retryIntervalMs ?? Math.max(1_000, Math.floor(this.ttlMs / 3))
     this.leaderStateGauge = options.runtime?.leaderStateGauge ?? null
     this.onBreach = options.onBreach
+    this.reachableOrganizations = options.reachableOrganizations
     // `undefined` (option omitted) → shared pool; explicit `null` → no assignee lookup.
     this.pool = options.pool === undefined ? defaultPool : options.pool
     this.onNodeReminder = options.onNodeReminder
@@ -203,7 +212,9 @@ export class ApprovalSlaScheduler {
       if (this.onBreach) {
         let pending: string[] = []
         try {
-          pending = await this.metrics.listBreachesPendingNotification()
+          pending = isMultiOrgStrict()
+            ? await this.metrics.listBreachesPendingNotification(undefined, await this.reachableOrganizations?.())
+            : await this.metrics.listBreachesPendingNotification()
         } catch (error) {
           this.logger.warn(`SLA pending-breach lookup failed: ${error instanceof Error ? error.message : String(error)}`)
         }

@@ -4,7 +4,7 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql } from '../org/org-membership'
 import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
-import { assertApprovalInstanceReferences } from '../org/reference-wall'
+import { assertApprovalInstanceReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { orgRoleCondition } from '../org/role-home-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
@@ -173,7 +173,7 @@ import { resolveApprovalRequesterRoleIds } from './ApprovalRequesterRoles'
 import { isApprovalTemplateManager } from './approval-actor-roles'
 import { fetchCuratedApprovalRoleIds, fetchCuratedApprovalMemberGroupIds, fetchMemberGroupSnapshot } from './approval-directory'
 import { resolveActiveDelegationMap } from './ApprovalDelegations'
-import { assertApprovalTemplateNames, assertWrittenContacts, keepApprovalCopies, loadApprovalSeatHolders, queuedApprovalSeatCondition, type ApprovalSeatHolders } from './approval-org-principals'
+import { assertApprovalTemplateNames, assertWrittenContacts, keepApprovalCopies, loadApprovalSeatHolders, notInOrg, queuedApprovalSeatCondition, type ApprovalSeatHolders } from './approval-org-principals'
 import type {
   ApprovalAssignmentDTO,
   ApprovalAssignmentRow,
@@ -8383,7 +8383,10 @@ export class ApprovalProductService {
           )
         }
         // Baseline for every scope: each chosen id is an ACTIVE local user.
-        if (ids.some((id) => !activeIds.has(id))) outOfScope(source.scope.type)
+        if (ids.some((id) => !activeIds.has(id))) {
+          if (isMultiOrgStrict()) throw notInOrg({ nodeKey })
+          outOfScope(source.scope.type)
+        }
         if (source.scope.type === 'members') {
           const allowed = new Set(source.scope.userIds.map((id) => id.trim()))
           if (ids.some((id) => !allowed.has(id))) outOfScope('members')
@@ -8497,6 +8500,7 @@ export class ApprovalProductService {
     const activeIds = new Set(activeResult.rows.map((row) => row.id))
     const unavailable = values.find((entry) => entry.ids.some((id) => !activeIds.has(id)))
     if (unavailable) {
+      if (isMultiOrgStrict()) throw notInOrg({ fieldId: unavailable.fieldId })
       throw new ServiceError(
         'A selected contact is unavailable',
         422,
@@ -8566,6 +8570,11 @@ export class ApprovalProductService {
       actingOrgId: actor.actingOrgId,
     })
     if (!bundle) {
+      // The author's dry-run has the template in its path; everything else names it in what is asked or stored.
+      if (isMultiOrgStrict() && !previewFromDraft) {
+        const refusal = new CrossOrgReferenceError()
+        throw new ServiceError(refusal.message, refusal.statusCode, refusal.code)
+      }
       throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
     }
     // The published gate applies to the real create + B3-05 (which route on the frozen published
@@ -11162,6 +11171,7 @@ export class ApprovalProductService {
       targetParams,
     )
     if (targetUser.rows.length === 0) {
+      if (isMultiOrgStrict()) throw notInOrg()
       throw new ServiceError('Target user is not active', 400, 'APPROVAL_REASSIGN_TARGET_INVALID')
     }
 
@@ -15700,6 +15710,7 @@ export class ApprovalProductService {
     // this guard is reached (§2.1 — no formula reaches here that has not already been re-parsed OK).
     const routingDriverFieldIds = collectRoutingDriverFieldIds(context.runtimeGraph.nodes)
     const revisions: Array<{ fieldId: string; before: unknown; after: unknown }> = []
+    const written: Array<{ field: FormField; value: unknown; before: unknown }> = []
     const merge: Record<string, unknown> = {}
     for (const [fieldId, value] of writeEntries) {
       const field = schemaFields.get(fieldId)
@@ -15761,10 +15772,11 @@ export class ApprovalProductService {
       const before = !context.independent && Object.prototype.hasOwnProperty.call(context.frozenSnapshot, fieldId)
         ? context.frozenSnapshot[fieldId]
         : null
-      await assertWrittenContacts(client.query.bind(client), context.orgId, field, value, before)
+      written.push({ field, value, before })
       revisions.push({ fieldId, before, after: value })
       merge[fieldId] = value
     }
+    await assertWrittenContacts(client.query.bind(client), context.orgId, written)
     // Personal responses live in the actor- and round-scoped revision rows only.
     if (context.independent) return { changedFieldIds: revisions.map(revision => revision.fieldId), revisions }
     // IN-PLACE UPDATE (OD-L7-6(a), R-10) — the first and only UPDATE of `form_snapshot`. `||` merges
