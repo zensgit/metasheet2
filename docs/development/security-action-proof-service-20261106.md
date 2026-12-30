@@ -169,9 +169,9 @@ password verification attempts. Only `verify` can issue a proof.
 In strict mode, the single and bulk switches require an acting organization. A platform
 administrator can still switch a permission for a confirmed account holder in another
 organization. Switching one on takes the account holder's proof, also for an account that
-waits for activation, which has no password of its own to give one with: without a proof
-the permission is written only together with an account made in the same request. Switching
-one off takes no proof. Only local roster members have a directory snapshot in the response. For other accounts the single switch acknowledges
+waits for activation, which has no password of its own to give one with: these switches
+write no permission without a proof. The request that makes an account, and the activation
+of a waiting one, write theirs as before. Switching one off takes no proof. Only local roster members have a directory snapshot in the response. For other accounts the single switch acknowledges
 the user, administrator, provider and resulting grant. Bulk changes stay atomic.
 
 The optional `proofs` field on a bulk enable is an object keyed by selected user id. A

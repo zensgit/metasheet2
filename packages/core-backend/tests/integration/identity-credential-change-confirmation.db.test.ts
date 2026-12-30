@@ -620,8 +620,16 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       }
       const userId = String((await people.linkOf(account.id))?.local_user_id)
       expect(await identityOf({ id: userId } as Person)).toMatchObject({ provider_union_id: account.unionId })
-      expect(await permissionOf({ id: userId } as Person)).toBe(true)
       expect(await people.q('SELECT activation_status FROM users WHERE id = $1', [userId])).toEqual([{ activation_status: 'pending_activation' }])
+      // It waits without the permission, which its activation writes.
+      expect(await permissionOf({ id: userId } as Person)).toBeUndefined()
+    })
+
+    it('an account made in the same request, ready to use, gets the permission without one', async () => {
+      const account = await people.account(source)
+      expect((await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })).status).toBe(200)
+      const userId = String((await people.linkOf(account.id))?.local_user_id)
+      expect(await permissionOf({ id: userId } as Person)).toBe(true)
     })
 
     it('is asked for with a password the person set themselves, and with no other', async () => {

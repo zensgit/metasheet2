@@ -23,8 +23,8 @@ export async function assertUsersCanEnableDingTalkGrant(
   if (userIds.length === 0) return
 
   if (isMultiOrgStrict()) {
-    // Switching the permission on is the person's to confirm, also for one who still waits for activation. Without a
-    // confirmation it is written only with an account that is made in the same request, by whatever makes it.
+    // Switching the permission on is the person's to confirm, also for one who still waits for activation. This switch
+    // writes none without a confirmation; the request that makes an account, and its activation, write their own.
     const toConfirm = await client.query(
       `SELECT u.id FROM users u
         WHERE u.id = ANY($2::text[])
