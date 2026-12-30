@@ -90,7 +90,8 @@ import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, normalizeNotificati
 import { loadSheetMemberUserIdSet } from './permission-service'
 import { insertRecordSubscriptionNotifications } from './record-subscription-service'
 import { ALL_ACTION_TYPES, type AutomationAction } from './automation-actions'
-import { validateBatchRule } from './automation-batch-config'
+import { parseMergeApproval, validateBatchRule } from './automation-batch-config'
+import { BatchPushError } from './batch-push'
 import type { AutomationTrigger } from './automation-triggers'
 import {
   AutomationScheduler,
@@ -822,7 +823,39 @@ function validateSendEmailActionConfigs(
   return null
 }
 
+// Both action representations are validated together before stamping. A client
+// cannot nominate a different creator or supply a stale publication as authority.
+async function pinMergedApproval(
+  query: AutomationQueryFn, sheetId: string, creator: string | null | undefined, editor: string | null | undefined,
+  config: Record<string, unknown>, actions: AutomationAction[] | null | undefined, reselect: boolean,
+) {
+  if (!creator || creator !== editor) throw new AutomationRuleValidationError('请由规则创建人设置或启用合并审批。')
+  const parsed = parseMergeApproval(config)
+  if (typeof parsed === 'string') throw new AutomationRuleValidationError(parsed)
+  const { readBatchApprovalChoice } = await import('./automation-batch-approval')
+  try {
+    const { pin } = await readBatchApprovalChoice(query, sheetId, creator, parsed.templateId)
+    // A full PATCH echoing a saved config is not consent to follow a new
+    // publication. Explicit selection sends only mergeRows, without an old pin.
+    const configs = [config, ...(actions ?? []).map(action => action.config)]
+    if (configs.some(item => (!reselect || Object.hasOwn(item, 'batchApprovalPin')) && item.batchApprovalPin !== pin)) {
+      throw new AutomationRuleValidationError('批量下推流程或发布版本已变化，请重新选择流程。')
+    }
+    return {
+      actionConfig: { ...config, batchApprovalPin: pin },
+      actions: actions?.map(action => ({ ...action, config: { ...action.config, batchApprovalPin: pin } })) ?? null,
+    }
+  } catch (error) {
+    if (error instanceof BatchPushError) throw new AutomationRuleValidationError(error.message)
+    throw error
+  }
+}
+
 export function validateStartApprovalConfig(config: Record<string, unknown>, path: string): string | null {
+  if (Object.hasOwn(config, 'mergeRows')) {
+    const parsed = parseMergeApproval(config)
+    return typeof parsed === 'string' ? parsed : null
+  }
   const templateId = typeof config.templateId === 'string' ? config.templateId.trim() : ''
   if (!templateId) return `${path}.templateId is required`
   const mapping = isRecord(config.formDataMapping) ? config.formDataMapping : null
@@ -1265,7 +1298,11 @@ function readBranchActions(value: unknown, path: string): AutomationAction[] {
   if (!Array.isArray(value)) {
     throw new AutomationRuleValidationError(`${path} must be an array`)
   }
-  return value.map((action, index) => validateActionObject(action, `${path}[${index}]`))
+  const actions = value.map((action, index) => validateActionObject(action, `${path}[${index}]`))
+  if (actions.some(action => action.type === 'start_approval' && Object.hasOwn(action.config, 'mergeRows'))) {
+    throw new AutomationRuleValidationError('合并审批必须是规则中唯一的动作，不能放在分支中。')
+  }
+  return actions
 }
 
 function validateConditionBranchConfig(config: unknown, path: string): AutomationAction[] {
@@ -1425,6 +1462,11 @@ function collectNestedAutomationActions(
       || action.type === 'start_approval'
       || action.type === 'parallel_branch'
     ))
+  if ((actionType === 'start_approval' && Object.hasOwn(actionConfig ?? {}, 'mergeRows'))
+    || collected.some(action => action.type === 'start_approval' && Object.hasOwn(action.config, 'mergeRows'))) {
+    if (collected.length > 1) throw new AutomationRuleValidationError('合并审批必须是规则中唯一的动作，不能搭配其他步骤。')
+    if (executionMode !== 'workflow_job_v1') throw new AutomationRuleValidationError('合并审批需要工作流执行模式（workflow_job_v1）。')
+  }
   if (hasWorkflowAction && executionMode !== 'workflow_job_v1') {
     throw new AutomationRuleValidationError('condition_branch/start_approval/parallel_branch requires execution_mode workflow_job_v1')
   }
@@ -2017,6 +2059,11 @@ export class AutomationService {
       actionType: input.actionType, actionConfig, actions,
     })
     if (mergeError) throw new AutomationRuleValidationError(mergeError)
+    if (input.actionType === 'start_approval' && Object.hasOwn(actionConfig, 'mergeRows')) {
+      const stamped = await pinMergedApproval(this.queryFn, sheetId, input.createdBy, input.createdBy, actionConfig, actions, true)
+      actionConfig = stamped.actionConfig
+      actions = stamped.actions
+    }
     const actionConfigValidationError = validateDingTalkAutomationActionConfigs(input.actionType, actionConfig, actionsForValidation)
     if (actionConfigValidationError) throw new AutomationRuleValidationError(actionConfigValidationError)
     const sendEmailValidationError = validateSendEmailActionConfigs(input.actionType, actionConfig, actionsForValidation)
@@ -2857,6 +2904,12 @@ export class AutomationService {
         ...pair, actions: resultingShape.actions,
       })
       if (mergeError) throw new AutomationRuleValidationError(mergeError)
+      if (pair.actionType === 'start_approval' && Object.hasOwn(pair.actionConfig, 'mergeRows')) {
+        const stamped = await pinMergedApproval(this.queryFn, sheetId, boundRule.created_by, authoringActorId,
+          pair.actionConfig, resultingShape.actions, input.actionConfig !== undefined || input.actions !== undefined)
+        updates.action_config = JSON.stringify(stamped.actionConfig)
+        updates.actions = stamped.actions ? JSON.stringify(stamped.actions) : null
+      }
     }
     await this.assertRunIntegrationJobEditorAuthority({
       actorId: authoringActorId,
@@ -4713,6 +4766,12 @@ export class AutomationService {
     dispatchMode: AutomationDispatchMode = 'live',
     executionIdentity?: { rootExecutionId?: string; ledgerKind?: ExecutionLedgerKind },
   ): Promise<AutomationExecution> {
+    // A merged approval preview is a pure description. It must not allocate
+    // a workflow job, a row-level approval bridge, a plan or a run log.
+    if (dispatchMode === 'simulate' && rule.actions.length === 1 && rule.actions[0].type === 'start_approval'
+      && Object.hasOwn(rule.actions[0].config ?? {}, 'mergeRows')) {
+      return this.executor.execute(rule, triggerEvent, undefined, undefined, dispatchMode)
+    }
     const persistJobs = rule.executionMode === 'workflow_job_v1'
     const rootExecutionId = executionIdentity?.rootExecutionId ?? retryMeta?.rootExecutionId
     const ledgerKind = executionIdentity?.ledgerKind ?? 'execution'
@@ -6199,9 +6258,11 @@ export class AutomationService {
         throw new AutomationTestRunRejectedError(
           409,
           eligibility.code,
-          execRule.actions.some((action) => action.config && Object.hasOwn(action.config, 'mergeRows'))
-            ? '含合并消息的规则只能模拟运行，不能发送测试消息。'
-            : 'The rule cannot run in real-fire test mode under the current safety gates',
+          execRule.actions.some(action => action.type === 'start_approval' && Object.hasOwn(action.config ?? {}, 'mergeRows'))
+            ? '合并审批只能模拟运行，不能发起测试审批。'
+            : execRule.actions.some((action) => action.config && Object.hasOwn(action.config, 'mergeRows'))
+              ? '含合并消息的规则只能模拟运行，不能发送测试消息。'
+              : 'The rule cannot run in real-fire test mode under the current safety gates',
         )
       }
       if (!isReadableAutomationTestRunSampleRecord(options.sampleRecord)) {

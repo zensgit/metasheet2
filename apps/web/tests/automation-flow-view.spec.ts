@@ -4,6 +4,7 @@ import { createApp, h, nextTick } from 'vue'
 import {
   buildAutomationFlow,
   flowStepCategory,
+  hasMergedApproval,
   ruleActions,
   savedConfigSnapshot,
 } from '../src/multitable/automationFlowView'
@@ -31,6 +32,35 @@ describe('automationFlowView (integration assistant 1a, R-99 ③)', () => {
   it('uses the legacy single action when the rule carries no actions array', () => {
     const actions = ruleActions(rule())
     expect(actions).toEqual([{ type: 'send_notification', config: { userIds: ['user_1'], message: 'Hello' } }])
+  })
+
+  it('labels batch approval in both saved shapes without exposing the pin or an ordinary mapping', () => {
+    const config = { mergeRows: { templateId: 'workflow' }, batchApprovalPin: 'stored-pin' }
+    const single = rule({ actionType: 'start_approval', actionConfig: config })
+    const multi = rule({ actions: [{ type: 'start_approval', config }] })
+    expect(hasMergedApproval(single)).toBe(true)
+    expect(hasMergedApproval(multi)).toBe(true)
+    expect(hasMergedApproval(rule({ actionType: 'start_approval', actionConfig: { templateId: 'workflow' } }))).toBe(false)
+    expect(buildAutomationFlow(single, { isZh: true }).steps[0]).toMatchObject({
+      category: 'approval', label: '整批审批', summary: '整批审批',
+    })
+    expect(buildAutomationFlow(multi, { isZh: false }).steps[0]).toMatchObject({
+      category: 'approval', label: 'Batch approval', summary: 'Batch approval',
+    })
+  })
+
+  it('summarizes merged group messages with their fixed title or the merge label alone', () => {
+    const config = { destinationId: 'group', mergeRows: { viewId: 'grid' } }
+    const flow = buildAutomationFlow(rule({
+      actions: [
+        { type: 'send_dingtalk_group_message', config: { ...config, title: 'Reminder' } },
+        { type: 'send_dingtalk_group_message', config },
+      ],
+    }), { isZh: true })
+    expect(flow.steps.map(step => step.summary)).toEqual([
+      '发送群消息给 1 个群：合并多行 · Reminder',
+      '发送群消息给 1 个群：合并多行',
+    ])
   })
 
   it('prefers the multi-action array and keeps executor order with top-level step keys', () => {

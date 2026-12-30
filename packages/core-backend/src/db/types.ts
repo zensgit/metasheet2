@@ -1426,7 +1426,10 @@ export interface AutomationBatchesTable {
   sheet_id: string
   rule_id: string
   action_key: string
-  action_type: 'send_notification' | 'send_dingtalk_person_message'
+  action_type: 'send_notification' | 'send_dingtalk_person_message' | 'send_dingtalk_group_message' | 'start_approval'
+  approval_plan_id: string | null
+  approval_revision: NullableTimestamp
+  approval_instance_id: string | null
   status: Generated<'open' | 'sealed' | 'sending' | 'sent' | 'partly' | 'failed' | 'cancelled' | 'unknown'>
   opened_at: CreatedAt
   due_at: UpdatedAt
@@ -1455,7 +1458,8 @@ interface AutomationBatchRowsTable {
 interface AutomationBatchDeliveriesTable {
   id: string
   batch_id: string
-  recipient_id: string
+  recipient_id: string | null
+  destination_id: string | null
   view_id: string
   status: 'skipped' | 'attempted' | 'sent' | 'failed' | 'unknown'
   reason: string | null
