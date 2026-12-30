@@ -1,0 +1,13 @@
+{
+  "id": "h3-db-names",
+  "items": [
+    {
+      "id": "acting-alone",
+      "db": ["tests/integration/realtime-acting-org.db.test.ts"]
+    },
+    {
+      "id": "authority-alone",
+      "db": ["tests/integration/realtime-authority-read.db.test.ts"]
+    }
+  ]
+}

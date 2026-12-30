@@ -45,17 +45,23 @@ function classify(jsonText, stderr) {
   if (passed + failed === 0) return { kind: 'infra', detail: 'zero tests', passed, failed, pending, total }
   if (failed === 0 && passed > 0) return { kind: 'green', passed, failed, pending, total }
   const messages = []
+  const failedNames = []
   for (const file of raw.testResults || []) {
     if (file.message) messages.push(file.message)
     for (const assertion of file.assertionResults || []) {
-      if (assertion.status === 'failed') messages.push((assertion.failureMessages || []).join('\n'))
+      if (assertion.status !== 'failed') continue
+      const text = (assertion.failureMessages || []).join('\n')
+      messages.push(text)
+      const first = text.split('\n').map((line) => line.trim()).find(Boolean) || ''
+      failedNames.push(`${assertion.fullName || assertion.title} :: ${first.slice(0, 220)}`)
     }
   }
   const blob = `${messages.join('\n')}\n${stderr}`
   const assertion = /AssertionError|Assertion|expected |Expected |toEqual|toBe\(|toThrow|toMatch/i.test(blob)
   const infra = /Transform failed|Failed to load|Cannot find module|ECONNREFUSED|Connection terminated|password authentication failed|ENOENT|SyntaxError|error TS\d|PROBE_TIMEOUT|connect ECONN|database .* does not exist|role "postgres" does not exist/i.test(blob)
-  if (!assertion && infra) return { kind: 'infra', detail: 'env or compile', passed, failed, pending, total }
-  return { kind: 'kill', passed, failed, pending, total }
+  const detail = failedNames.join(' | ').slice(0, 1400)
+  if (!assertion && infra) return { kind: 'infra', detail: detail || 'env or compile', passed, failed, pending, total }
+  return { kind: 'kill', detail, passed, failed, pending, total }
 }
 
 async function vitest(kind, files, nameFilter, timeoutMs) {
