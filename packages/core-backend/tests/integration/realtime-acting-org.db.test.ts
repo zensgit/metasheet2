@@ -7,6 +7,7 @@ import * as sync from 'y-protocols/sync'
 import * as Y from 'yjs'
 import type { ICollabService } from '../../src/di/identifiers'
 import type { MetaSheetServer } from '../../src/index'
+import type { CollabService } from '../../src/services/CollabService'
 import { buildCommentRecordRoom, buildCommentSheetRoom } from '../../src/services/commentRooms'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { collect, connectClient, once, settle, until } from '../helpers/realtime-protection-harness'
@@ -21,8 +22,9 @@ vi.mock('../../src/org/multi-org-mode', async (load) => ({
 const databaseUrl = process.env.DATABASE_URL
 if (!databaseUrl && process.env.EXPECT_DB === '1') throw new Error('Realtime organization tests require DATABASE_URL')
 const suite = process.env.EXPECT_DB === '1' ? describe : describe.skip
-const actors = { memberA: 'default', adminA: 'default', memberB: 'other', peerB: 'other' }
+const actors = { memberA: 'default', adminA: 'default', memberB: 'other', peerB: 'other', 'gantt:viewer': 'default' }
 type Actor = keyof typeof actors
+type Session = Actor | 'adminOther'
 
 suite('realtime acting organization', () => {
   let scratch: MigratedScratchDatabase
@@ -31,7 +33,7 @@ suite('realtime acting organization', () => {
   let url: string
   let collab: ICollabService
   let bus: typeof import('../../src/integration/events/event-bus').eventBus
-  const tokens = new Map<Actor | 'unbound', string>()
+  const tokens = new Map<Session | 'unbound', string>()
   const clients: Socket[] = []
   const pluginUsers: string[] = []
 
@@ -67,8 +69,12 @@ suite('realtime acting organization', () => {
       if (role === 'admin') await db.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [id])
       const user = { id, name: id, role, email, permissions, created_at: new Date(), updated_at: new Date() }
       tokens.set(id, authService.createToken({ ...user, tenantId: actors[id] }))
+      if (id === 'adminA') tokens.set('adminOther', authService.createToken({ ...user, tenantId: 'other' }))
       if (id === 'memberB') tokens.set('unbound', authService.createToken(user))
     }
+    await db.query(`INSERT INTO approval_instances (id, status, org_id) VALUES ('ia', 'pending', 'default'), ('ib', 'pending', 'other');
+      INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, is_active)
+      VALUES ('ia', 'user', 'adminA', true), ('ib', 'user', 'adminA', true)`)
     server = new MetaSheetServer({ port: 0, host: '127.0.0.1', manageProcessSignals: false })
     await server.start()
     const address = server.getAddress()
@@ -81,6 +87,9 @@ suite('realtime acting organization', () => {
   afterEach(async () => {
     for (const socket of clients.splice(0)) socket.close()
     mode.strict = true
+    await db.query("DELETE FROM user_orgs WHERE user_id = 'adminA' AND org_id = 'other'")
+    await db.query('DELETE FROM approval_reads')
+    await db.query("UPDATE user_orgs SET is_active = true WHERE user_id = 'adminA' AND NOT is_active")
     await db.query("UPDATE user_orgs SET is_active = true WHERE user_id = 'memberB' AND NOT is_active")
     await db.query("UPDATE orgs SET status = 'active' WHERE org_id = 'other' AND status = 'suspended'")
     await db.query("UPDATE meta_sheets SET base_id = 'bb' WHERE id = 'sb' AND base_id IS DISTINCT FROM 'bb'")
@@ -104,15 +113,22 @@ suite('realtime acting organization', () => {
     }
   }, 60_000)
 
-  function open(actor: Actor | 'unbound', namespace = '') {
+  function open(actor: Session | 'unbound', namespace = '') {
     const socket = connectClient(url + namespace, tokens.get(actor), { query: { tenantId: 'default' } })
     clients.push(socket)
     return socket
   }
 
-  async function connect(actor: Actor, namespace = '') {
+  async function connect(actor: Session, namespace = '') {
     const socket = open(actor, namespace)
     await once(socket, 'connect', 5000)
+    return socket
+  }
+
+  async function inbox(actor: Session) {
+    const socket = await connect(actor)
+    socket.emit('join-comment-inbox')
+    await once(socket, 'joined-comment-inbox')
     return socket
   }
 
@@ -169,7 +185,7 @@ suite('realtime acting organization', () => {
       await until(() => pluginUsers.includes('memberB'))
       const received = collect(b, 'personal')
       const others = collect(a, 'personal')
-      for (const room of ['memberB', 'auth-user:memberB', 'comments-inbox:memberB']) collab.broadcastTo(room, 'personal', room)
+      for (const room of ['memberB', 'auth-user:memberB', 'comments-inbox:memberB']) collab.broadcastTo(room, 'personal', room, 'other')
       await until(() => received.length === 3)
       expect(others).toEqual([])
       b.emit('leave-comment-inbox')
@@ -186,11 +202,129 @@ suite('realtime acting organization', () => {
       if (reason === 'suspension') await db.query("UPDATE orgs SET status = 'suspended' WHERE org_id = 'other'")
       else await db.query("UPDATE user_orgs SET is_active = false WHERE user_id = 'memberB'")
       collab.broadcastTo('sheet:sb', 'private', {})
-      collab.sendTo('memberB', 'private', {})
+      collab.sendTo('memberB', 'private', {}, 'other')
       socket.emit('yjs:message', { recordId: 'rb', data: [0, 0, 1, 0] })
       await Promise.all(ends)
       expect(pushes).toEqual([])
       expect(messages).toEqual([])
+    })
+  })
+
+  describe('personal room delivery', () => {
+    it.each([true, false])('keeps queued mentions and inbox activity in their original organization (strict=%s)', async strict => {
+      mode.strict = strict
+      const { ICommentService } = await import('../../src/di/identifiers')
+      const comments = server['injector'].get(ICommentService)
+      const previous = await inbox('adminA')
+      const queues = (collab as CollabService)['roomDeliveryQueues']
+      const rooms = ['adminA', 'comments-inbox:adminA']
+      let release!: () => void
+      const blocked = new Promise<void>(resolve => { release = resolve })
+      for (const room of rooms) queues.set(room, blocked)
+      try {
+        await comments.createComment({
+          spreadsheetId: 'sa', rowId: 'ra', authorId: 'memberA', content: 'first', mentions: ['adminA'],
+        })
+        for (const room of rooms) {
+          expect(queues.has(room)).toBe(true)
+          expect(queues.get(room)).not.toBe(blocked)
+        }
+        previous.close()
+        await db.query(`UPDATE user_orgs SET is_active = false WHERE user_id = 'adminA';
+          INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('adminA', 'other', true)`)
+        const current = await inbox('adminOther')
+        const mentions = collect<{ comment: { content: string } }>(current, 'comment:mention')
+        const activity = collect<{ spreadsheetId: string }>(current, 'comment:activity')
+        await comments.createComment({
+          spreadsheetId: 'sb', rowId: 'rb', authorId: 'peerB', content: 'second', mentions: ['adminA'],
+        })
+        release()
+        await until(() => mentions.some(m => m.comment.content === 'second') && activity.some(m => m.spreadsheetId === 'sb'))
+        expect.soft(mentions.map(m => m.comment.content)).toEqual(strict ? ['second'] : ['first', 'second'])
+        expect(activity.map(m => m.spreadsheetId)).toEqual(strict ? ['sb'] : ['sa', 'sb'])
+      } finally {
+        release()
+      }
+    })
+
+    it.each([true, false])('checks each live session and preserves each subscription and its order (strict=%s)', async strict => {
+      mode.strict = strict
+      await db.query("INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('adminA', 'other', true)")
+      const a = await inbox('adminA')
+      const b = await inbox('adminOther')
+      for (const room of ['adminA', 'auth-user:adminA', 'comments-inbox:adminA']) {
+        const left = collect(a, room)
+        const right = collect(b, room)
+        collab.broadcastTo(room, room, 'missing')
+        collab.broadcastTo(room, room, 'foreign', 'unknown')
+        collab.broadcastTo(room, room, 'B1', 'other')
+        collab.broadcastTo(room, room, 'A1', 'default')
+        collab.broadcastTo(room, room, 'B2', 'other')
+        collab.broadcastTo(room, room, 'A2', 'default')
+        await until(() => left.includes('A2') && right.includes('B2'))
+        const all = ['missing', 'foreign', 'B1', 'A1', 'B2', 'A2']
+        expect.soft(left).toEqual(strict ? ['A1', 'A2'] : all)
+        expect.soft(right).toEqual(strict ? ['B1', 'B2'] : all)
+      }
+    })
+
+    it.each([true, false])('checks plugin pushes to a registered room that is also a user id (strict=%s)', async strict => {
+      mode.strict = strict
+      const room = 'gantt:viewer'
+      const viewer = await connect(room)
+      const plugin = server['createCoreAPI']().websocket
+      const received = collect(viewer, 'plugin:update')
+      plugin.sendTo(room, 'plugin:update', { organizationId: 'default' })
+      plugin.broadcastTo(room, 'plugin:update', 'foreign', 'other')
+      plugin.sendTo(room, 'plugin:update', 'own', 'default')
+      plugin.broadcastTo(room, 'plugin:update', 'last', 'default')
+      await until(() => received.includes('last'))
+      expect(received).toEqual(strict ? ['own', 'last'] : [{ organizationId: 'default' }, 'foreign', 'own', 'last'])
+    })
+
+    it('keeps approval mentions, both count snapshots and task refreshes in the event organization', async () => {
+      const { notifyApprovalCommentMentions } = await import('../../src/services/approval-comment-service')
+      const { publishApprovalCountsForUsers } = await import('../../src/routes/approvals')
+      const { taskCountsSignal } = await import('../../src/services/task-counts-realtime')
+      await db.query("INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('adminA', 'other', true)")
+      const events = ['approval-comment:mention', 'approval:counts-updated', 'todo:counts-updated', 'tasks:counts-updated']
+      const a = await connect('adminA')
+      const b = await connect('adminOther')
+      const refused = events.map(event => collect(a, event))
+      const received = events.map(event => collect(b, event))
+      await notifyApprovalCommentMentions({ instanceId: 'ib', commentId: 'cb', authorId: 'peerB', mentions: ['adminA'] })
+      await publishApprovalCountsForUsers({ injector: server['injector'] }, [{ userId: 'adminA', roles: [] }], 'remind', { instanceId: 'ib' })
+      const signal = taskCountsSignal().forOrganization('other')
+      signal.note({ before: ['adminA'], after: [] })
+      signal.publish()
+      await until(() => received.every(list => list.length > 0))
+      await settle()
+      expect.soft(refused).toEqual([[], [], [], []])
+      expect(received).toMatchObject([
+        [{ instanceId: 'ib', commentId: 'cb', authorId: 'peerB' }],
+        [{ count: 1, unreadCount: 1, countsBySourceSystem: { all: { count: 1 } } }],
+        [{ count: 1, sources: { approval: 'ok' } }],
+        [{}],
+      ])
+    })
+
+    it.each([true, false])('sends the counts after a request to the sessions of its organization (strict=%s)', async strict => {
+      mode.strict = strict
+      await db.query("INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('adminA', 'other', true)")
+      const events = ['approval:counts-updated', 'todo:counts-updated']
+      const [a, b] = (await Promise.all([connect('adminA'), connect('adminOther')]))
+        .map(client => events.map(event => collect<{ reason: string; count: number }>(client, event)))
+      for (const path of ['ib/mark-read', 'mark-all-read']) {
+        const answer = await fetch(`${url}/api/approvals/${path}`, {
+          method: 'POST', headers: { authorization: `Bearer ${tokens.get('adminOther')}` },
+        })
+        expect(answer.status).toBe(200)
+      }
+      await until(() => b.every(list => list.length === 2))
+      await settle()
+      const told = Array(2).fill(['mark-read', 'mark-all-read'].map(reason => ({ reason, count: strict ? 1 : 2 })))
+      expect.soft(a).toMatchObject(strict ? [[], []] : told)
+      expect(b).toMatchObject(told)
     })
   })
 
@@ -393,7 +527,7 @@ suite('realtime acting organization', () => {
       const personal = collect(b, 'direct')
       await until(async () => (await collab.getRoomMembers('memberB')).includes('memberB'))
       server['createCoreAPI']().websocket.broadcast('global', {})
-      collab.sendTo('memberB', 'direct', {})
+      collab.sendTo('memberB', 'direct', {}, 'other')
       await until(() => personal.length === 1)
       await settle()
       expect(all).toEqual([])

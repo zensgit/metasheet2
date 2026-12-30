@@ -307,7 +307,7 @@ export async function createTask(input: {
   if (source !== null && !isTaskSourceRef(source)) fail(422, 'INVALID_SOURCE')
   if (dispatchKey !== null && (source === null || !isDispatchKey(dispatchKey))) fail(422, 'INVALID_DISPATCH_KEY')
   const id = newTaskId()
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const created = await transaction(async (client): Promise<CreatedTask> => {
     const q = asQuery(client)
     const db: Db = { query: async (sql, params) => ({ rows: (await client.query(sql, params)).rows as Row[] }) }
@@ -1084,7 +1084,7 @@ export async function completeTask(input: {
   pending?: unknown
   wholeTaskConfirmed?: unknown
 }): Promise<{ done: boolean; version: number }> {
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const result = await withOrgStructure(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
     const { roles, assignees: rows } = await loadRowRoles(db, { ...input, createdBy: task.createdBy })
@@ -1139,7 +1139,7 @@ export async function reopenTask(input: {
   scope?: TaskReopenScope
   wholeTaskConfirmed?: unknown
 }): Promise<{ ok: true; version: number }> {
-  const counts = taskCountsSignal()
+  const counts = taskCountsSignal().forOrganization(input.orgId)
   const result = await withOrgStructure<{ ok: true; version: number }>(input.orgId, async (db) => {
     const task = await loadTask(db, input.taskId, input.orgId)
     const { roles, assignees: rows } = await loadRowRoles(db, { ...input, createdBy: task.createdBy })

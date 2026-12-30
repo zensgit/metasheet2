@@ -30,10 +30,10 @@ describe('plugin websocket room names', () => {
     const internal = vi.spyOn(injector.get(ICollabService), 'broadcastTo').mockImplementation(() => {})
     const pluginSend = vi.spyOn(injector.get(ICoreAPI).websocket, 'broadcastTo')
     try {
-      const signal = taskCountsSignal()
+      const signal = taskCountsSignal().forOrganization('other')
       signal.note({ before: [], after: ['assignee'] })
       signal.publish()
-      expect(internal).toHaveBeenCalledWith('auth-user:assignee', 'tasks:counts-updated', {})
+      expect(internal).toHaveBeenCalledWith('auth-user:assignee', 'tasks:counts-updated', {}, 'other')
       expect(pluginSend).not.toHaveBeenCalled()
     } finally {
       resetTaskCountsBroadcasterForTests()

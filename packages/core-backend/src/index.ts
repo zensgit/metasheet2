@@ -14,7 +14,7 @@ import crypto from 'crypto'
 import { EventEmitter } from 'eventemitter3'
 import { Injector } from '@wendellhu/redi' // IoC Container
 import { createContainer } from './di/container'
-import { IConfigService, ILogger, ICollabService, ICoreAPI, IPluginLoader, ICollectionManager, IPLMAdapter, IAthenaAdapter, IDedupCADAdapter, ICADMLAdapter, IVisionAdapter, IFormulaService, ICommentService } from './di/identifiers'
+import { IConfigService, ILogger, ICollabService, ICoreAPI, IPluginLoader, ICollectionManager, IPLMAdapter, IAthenaAdapter, IDedupCADAdapter, ICADMLAdapter, IVisionAdapter, IFormulaService, ICommentService, type MessageOrganization } from './di/identifiers'
 import { PluginLoader, type LoadedPlugin } from './core/plugin-loader'
 import { Logger, runWithLogContext, runWithRootTraceContext, setLogContext } from './core/logger'
 import { getRequestContextStorage } from './context/request-context'
@@ -922,7 +922,8 @@ export class MetaSheetServer {
     this.injector.add([ICoreAPI, { useValue: coreAPI }])
     // Task counts use internal authenticated user rooms, which plugins cannot address in strict mode.
     if (isMultiOrgStrict()) {
-      setTaskCountsBroadcaster((room, event, payload) => this.injector.get(ICollabService).broadcastTo(room, event, payload))
+      setTaskCountsBroadcaster((room, event, payload, organizationId) =>
+        this.injector.get(ICollabService).broadcastTo(room, event, payload, organizationId))
     } else {
       setTaskCountsBroadcaster((room, event, payload) => coreAPI.websocket.broadcastTo(room, event, payload))
     }
@@ -1782,13 +1783,13 @@ export class MetaSheetServer {
         broadcast: (event: string, data: unknown) => {
           this.injector.get(ICollabService).broadcast(event, data)
         },
-        broadcastTo: (room: string, event: string, data: unknown) => {
+        broadcastTo: (room: string, event: string, data: unknown, ...organization: MessageOrganization) => {
           assertPluginRoom(room, this.logger)
-          this.injector.get(ICollabService).broadcastTo(room, event, data)
+          this.injector.get(ICollabService).broadcastTo(room, event, data, ...organization)
         },
-        sendTo: (userId: string, event: string, data: unknown) => {
+        sendTo: (userId: string, event: string, data: unknown, ...organization: MessageOrganization) => {
           assertPluginRoom(userId, this.logger)
-          this.injector.get(ICollabService).sendTo(userId, event, data)
+          this.injector.get(ICollabService).sendTo(userId, event, data, ...organization)
         },
         join: async (room: string, options?: { userId?: string; socketId?: string }) => {
           assertPluginRoom(room, this.logger)
@@ -3237,8 +3238,8 @@ export class MetaSheetServer {
         approvalCancelRoundEntry:
           manifest.name === 'plugin-attendance'
             ? buildApprovalCancelRoundEntryPort({
-                publishCounts: (users, reason) =>
-                  publishApprovalCountsForUsers({ injector: this.injector }, users, reason),
+                publishCounts: (users, reason, instanceId) =>
+                  publishApprovalCountsForUsers({ injector: this.injector }, users, reason, { instanceId }),
               })
             : undefined,
         // E-learning L2: core owns eligibility and delivery-ledger insertion.
@@ -5549,7 +5550,8 @@ export class MetaSheetServer {
       // (a mentioned user can be notified iff they could read the instance).
       setApprovalCommentNotifyChecker(async ({ instanceId, userId }) =>
         canReadApprovalInstance(poolManager.get(), userId, instanceId))
-      setApprovalCommentMentionDelivery((userId, event, payload) => collabService.sendTo(userId, event, payload))
+      setApprovalCommentMentionDelivery((userId, event, payload, organizationId) =>
+        collabService.sendTo(userId, event, payload, organizationId))
       // Realtime protection. The first read of the local switches and of the installation
       // generations completes before any connection is accepted; while the result is the baseline
       // row the collaboration service runs its pre-existing paths.

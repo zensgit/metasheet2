@@ -4,18 +4,26 @@ import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { isFnNode } from '../utils/sheet-liveness-route-scan'
 
-type Site = [owner: string, method: string, event: string, recipient: string]
-type Review = [...Site, organization: string]
+/** `handed` is what a call passes after the payload: the organization of the content, or the sending connection. */
+type Site = [owner: string, method: string, event: string, recipient: string, handed?: string]
+type Review = [owner: string, method: string, event: string, recipient: string, organization: string, handed?: string]
 
 const sheet = 'The sheet belongs to its base. Its room admits readers of that sheet.'
-const comment = 'The comment belongs to its sheet. Record and sheet rooms require read access to the corresponding scope.'
-const mention = 'The comment sheet supplies the organization for membership and target read checks.'
-const approval = 'The approval instance supplies the organization for approval-comment:mention recipients.'
-const tasks = 'tasks:counts-updated asks current and former assignees to refresh their own pending count. It carries no task or count.'
+const cursor = 'The sending connection names the organization. The room admits readers of that sheet.'
+const comment = 'The comment sheet supplies the organization. Record and sheet rooms require read access to the corresponding scope.'
+const mention = 'The comment sheet supplies the organization for membership and target read checks, and for the connections of the recipient.'
+const approval = 'The approval instance supplies the organization for approval-comment:mention recipients and their connections.'
+const counts = 'The approval supplies the organization, or the session when one action covers several approvals. The numbers cover its approvals only.'
+const tasks = 'The task write supplies the organization. tasks:counts-updated asks current and former assignees to refresh their own pending count. It carries no task or count.'
+const compatibility = 'Used outside strict organization mode only, where a push names no organization.'
 const session = 'The authenticated connection identifies the user. Publishers supply the organization of each item.'
+const reply = 'A plugin answers the connection it serves. The organization of a connection does not change.'
 const control = 'Connection control reply to the requester, with no tenant content.'
-const room = 'The caller supplies the content and room. The room scope identifies the sheet, comment or user to check.'
+const ended = 'Personal: tells one connection that its own session ended. It carries a code and whether a retry helps.'
+const room = 'The caller supplies the content, the room and, for a room of one person, the organization. The room scope identifies the sheet, comment or user to check.'
 const plugin = 'The plugin supplies both content and destination. Strict mode admits only registered room prefixes.'
+const pluginPush = 'The plugin supplies content, destination and organization. Strict mode admits only registered room prefixes.'
+const pluginSocket = 'The connection the plugin sends through supplies the organization. Strict mode admits only registered room prefixes.'
 const unscoped = 'A global plugin broadcast has no organization or room scope.'
 const record = 'The record belongs to its sheet. The adapter checks record access for the subscriber.'
 const yjsControl = 'Protocol reply or invalidation for this record, with no document content.'
@@ -34,44 +42,44 @@ const ganttSocket: Review[] = [
 const reviewed: Record<string, Review[]> = {
   'index.ts': [
     ['constructor', 'setTaskCountsBroadcaster', '$event', 'room', tasks],
-    ['constructor → setTaskCountsBroadcaster', 'broadcastTo', '$event', 'room', tasks],
-    ['constructor', 'setTaskCountsBroadcaster', '$event', 'room', tasks],
-    ['constructor → setTaskCountsBroadcaster', 'broadcastTo', '$event', 'room', tasks],
+    ['constructor → setTaskCountsBroadcaster', 'broadcastTo', '$event', 'room', tasks, 'organizationId'],
+    ['constructor', 'setTaskCountsBroadcaster', '$event', 'room', compatibility],
+    ['constructor → setTaskCountsBroadcaster', 'broadcastTo', '$event', 'room', compatibility],
     ['createCoreAPI → broadcast', 'broadcast', '$event', 'everyone', unscoped],
-    ['createCoreAPI → broadcastTo', 'broadcastTo', '$event', 'room', plugin],
-    ['createCoreAPI → sendTo', 'sendTo', '$event', 'userId', plugin],
+    ['createCoreAPI → broadcastTo', 'broadcastTo', '$event', 'room', pluginPush, '...organization'],
+    ['createCoreAPI → sendTo', 'sendTo', '$event', 'userId', pluginPush, '...organization'],
     ['createCoreAPI → join', 'join', 'join', 'this.injector.get(ICollabService).join(room, options)', plugin],
     ['startOnce', 'setCommentTargetReadChecker', 'comment:mention / comment:activity', '{ spreadsheetId, rowId, userId, actingOrgId }', mention],
     ['startOnce', 'setApprovalCommentNotifyChecker', 'approval-comment:mention', '{ instanceId, userId }', approval],
     ['startOnce', 'setApprovalCommentMentionDelivery', '$event', 'userId', approval],
-    ['startOnce → setApprovalCommentMentionDelivery', 'sendTo', '$event', 'userId', approval],
+    ['startOnce → setApprovalCommentMentionDelivery', 'sendTo', '$event', 'userId', approval, 'organizationId'],
   ],
   'services/approval-comment-service.ts': [
-    ['notifyApprovalCommentMentions', 'approvalCommentMentionDelivery', 'approval-comment:mention', 'userId', approval],
+    ['notifyApprovalCommentMentions', 'approvalCommentMentionDelivery', 'approval-comment:mention', 'userId', approval, 'actingOrgId'],
   ],
   'services/approval-realtime.ts': [
-    ['publishApprovalCountsUpdate', 'broadcastTo', 'approval:counts-updated', 'buildAuthenticatedUserRoom(input.userId)',
-      'The viewer’s pending and unread approval assignments, overall and by source system.'],
+    ['publishApprovalCountsUpdate', 'broadcastTo', 'approval:counts-updated', 'buildAuthenticatedUserRoom(input.userId)', counts,
+      '...fromOrganization(input.organizationId)'],
   ],
   'services/todo-realtime.ts': [
-    ['publishTodoCountsUpdate', 'broadcastTo', 'todo:counts-updated', 'buildAuthenticatedUserRoom(input.userId)',
-      'The pending registry counts the viewer’s work by source, optionally limited to the sources of this event.'],
+    ['publishTodoCountsUpdate', 'broadcastTo', 'todo:counts-updated', 'buildAuthenticatedUserRoom(input.userId)', counts,
+      '...fromOrganization(input.organizationId)'],
   ],
   'services/task-counts-realtime.ts': [
-    ['sendOne', 'broadcaster', 'tasks:counts-updated', 'buildAuthenticatedUserRoom(userId)', tasks],
+    ['sendOne', 'broadcaster', 'tasks:counts-updated', 'buildAuthenticatedUserRoom(userId)', tasks, 'organizationId'],
   ],
   'services/CommentService.ts': [
-    ['updateComment', 'sendTo', 'comment:mention', 'mentionUserId', mention],
-    ['createComment', 'broadcastTo', 'comment:created', 'buildCommentRecordRoom({ spreadsheetId: data.spreadsheetId, rowId: data.rowId })', comment],
-    ['createComment', 'broadcastTo', 'comment:created', 'buildCommentSheetRoom({ spreadsheetId: data.spreadsheetId })', comment],
-    ['createComment', 'sendTo', 'comment:mention', 'mentionUserId', mention],
-    ['resolveComment', 'broadcastTo', 'comment:resolved', 'buildCommentRecordRoom({ spreadsheetId: result.spreadsheet_id, rowId: result.row_id })', comment],
-    ['resolveComment', 'broadcastTo', 'comment:resolved', 'buildCommentSheetRoom({ spreadsheetId: result.spreadsheet_id })', comment],
-    ['publishCommentActivity', 'broadcastTo', 'comment:activity', 'buildCommentInboxRoom({ userId })', mention],
-    ['publishCommentUpdated', 'broadcastTo', 'comment:updated', 'buildCommentRecordRoom({ spreadsheetId: comment.spreadsheetId, rowId: comment.rowId })', comment],
-    ['publishCommentUpdated', 'broadcastTo', 'comment:updated', 'buildCommentSheetRoom({ spreadsheetId: comment.spreadsheetId })', comment],
-    ['publishCommentDeleted', 'broadcastTo', 'comment:deleted', 'buildCommentRecordRoom({ spreadsheetId: row.spreadsheet_id, rowId: row.row_id })', comment],
-    ['publishCommentDeleted', 'broadcastTo', 'comment:deleted', 'buildCommentSheetRoom({ spreadsheetId: row.spreadsheet_id })', comment],
+    ['updateComment', 'sendTo', 'comment:mention', 'mentionUserId', mention, '...organization'],
+    ['createComment', 'broadcastTo', 'comment:created', 'buildCommentRecordRoom({ spreadsheetId: data.spreadsheetId, rowId: data.rowId })', comment, '...organization'],
+    ['createComment', 'broadcastTo', 'comment:created', 'buildCommentSheetRoom({ spreadsheetId: data.spreadsheetId })', comment, '...organization'],
+    ['createComment', 'sendTo', 'comment:mention', 'recipient.userId', mention, '...organization'],
+    ['resolveComment', 'broadcastTo', 'comment:resolved', 'buildCommentRecordRoom({ spreadsheetId: result.spreadsheet_id, rowId: result.row_id })', comment, '...organization'],
+    ['resolveComment', 'broadcastTo', 'comment:resolved', 'buildCommentSheetRoom({ spreadsheetId: result.spreadsheet_id })', comment, '...organization'],
+    ['publishCommentActivity', 'broadcastTo', 'comment:activity', 'buildCommentInboxRoom({ userId })', mention, '...organization'],
+    ['publishCommentUpdated', 'broadcastTo', 'comment:updated', 'buildCommentRecordRoom({ spreadsheetId: comment.spreadsheetId, rowId: comment.rowId })', comment, '...organization'],
+    ['publishCommentUpdated', 'broadcastTo', 'comment:updated', 'buildCommentSheetRoom({ spreadsheetId: comment.spreadsheetId })', comment, '...organization'],
+    ['publishCommentDeleted', 'broadcastTo', 'comment:deleted', 'buildCommentRecordRoom({ spreadsheetId: row.spreadsheet_id, rowId: row.row_id })', comment, '...organization'],
+    ['publishCommentDeleted', 'broadcastTo', 'comment:deleted', 'buildCommentSheetRoom({ spreadsheetId: row.spreadsheet_id })', comment, '...organization'],
   ],
   'services/CollabService.ts': [
     ['onSocketAdmitted', 'join', 'join', 'socket.join(userRoom)', session],
@@ -83,11 +91,11 @@ const reviewed: Record<string, Review[]> = {
     ['deliverToRoom', 'emit', '$event', 'except.to(room)', room],
     ['deliverToRoom', 'emit', '$event', 'this.io.to(room)', room],
     ['deliverToRoom', 'emit', '$event', 'socket', room],
-    ['setupEventListeners', 'emitToRoom', 'sheet:op', '`sheet:${data.spreadsheetId}`', sheet],
+    ['setupEventListeners', 'emitToRoom', 'sheet:op', '`sheet:${data.spreadsheetId}`', sheet, 'undefined'],
     ['joinAuthenticatedUserRoom', 'join', 'join', 'socket.join(buildAuthenticatedUserRoom(userId))', session],
     ['joinAuthenticatedUserRoom', 'join', 'join', 'socket.join(userId)', session],
-    ['broadcastCursor', 'emitToRoom', 'sheet:cursor', 'this.buildSheetRoom(sheetId)', sheet],
-    ['emitSheetPresence', 'emitToRoom', 'sheet:presence', 'this.buildSheetRoom(sheetId)', sheet],
+    ['broadcastCursor', 'emitToRoom', 'sheet:cursor', 'this.buildSheetRoom(sheetId)', cursor, 'undefined, socket'],
+    ['emitSheetPresence', 'emitToRoom', 'sheet:presence', 'this.buildSheetRoom(sheetId)', sheet, 'undefined'],
     ['denySheetJoin', 'emit', 'join-denied', 'socket', control],
     ['handleJoinSheet', 'join', 'join', 'socket.join(room)', sheet],
     ['handleJoinSheet', 'emit', 'joined', 'socket', sheet],
@@ -100,16 +108,16 @@ const reviewed: Record<string, Review[]> = {
     ['initialize → ping', 'emit', 'pong', 'socket', control],
     ['broadcast', 'emit', '$event', 'socket', unscoped],
     ['broadcast', 'emit', '$event', 'this.io', unscoped],
-    ['broadcastTo', 'emitToRoom', '$event', 'room', room],
-    ['sendTo', 'emitToRoom', '$event', 'userId', session],
+    ['broadcastTo', 'emitToRoom', '$event', 'room', room, 'organizationId'],
+    ['sendTo', 'emitToRoom', '$event', 'userId', room, 'organizationId'],
     ['join', 'join', 'join', '(socket as Socket).join(room)', plugin],
     ['join', 'socketsJoin', 'join', 'this.io.in(target).socketsJoin(room)', plugin],
-    ['constrainedPluginSocket → emit', 'emit', '$event', 'target', session],
+    ['constrainedPluginSocket → emit', 'emit', '$event', 'target', reply],
     ['constrainedPluginSocket → join', 'join', 'join', '(target as Socket).join(room)', plugin],
-    ['constrainedPluginSocket → to → emit', 'emitToRoom', '$event', 'room', plugin],
+    ['constrainedPluginSocket → to → emit', 'emitToRoom', '$event', 'room', pluginSocket, 'undefined, socket'],
   ],
   'realtime-authz/protected-connections.ts': [
-    ['end', 'emit', 'realtime:session-ended', 'socket', control],
+    ['end', 'emit', 'realtime:session-ended', 'socket', ended],
   ],
   'collab/yjs-websocket-adapter.ts': [
     ['dropSubscription', 'emit', 'yjs:error', 'socket', yjsControl],
@@ -124,16 +132,16 @@ const reviewed: Record<string, Review[]> = {
     ['acceptIncomingUpdate', 'emit', 'yjs:error', 'socket', yjsControl],
     ['acceptIncomingUpdate', 'emit', 'yjs:error', 'socket', yjsControl],
     ['applyGuardedUpdate', 'emit', 'yjs:error', 'socket', yjsControl],
-    ['applyGuardedUpdate', 'emitToRecordRoom', 'yjs:update', 'recordId', record],
+    ['applyGuardedUpdate', 'emitToRecordRoom', 'yjs:update', 'recordId', record, 'socket'],
     ['relayServerUpdate', 'emitToRecordRoom', 'yjs:update', 'recordId', record],
+    ['notifyCurrent', 'emit', 'yjs:invalidated', 'socket', yjsControl],
     ['notifyInvalidated', 'emit', 'yjs:invalidated', 'this.namespace.to(room)', yjsControl],
     ['emitPresence', 'emitToRecordRoom', 'yjs:presence', 'recordId', record],
     ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
     ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
     ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
-    ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
-    ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
-    ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
+    ['register → yjs:subscribe → checkAccess', 'emit', 'yjs:error', 'socket', yjsControl],
+    ['register → yjs:subscribe → checkAccess', 'emit', 'yjs:error', 'socket', yjsControl],
     ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
     ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
     ['register → yjs:subscribe', 'emit', 'yjs:error', 'socket', yjsControl],
@@ -159,9 +167,9 @@ const reviewed: Record<string, Review[]> = {
   ],
   'services/WebSocketService.ts': [
     ['broadcast', 'emit', '$event', 'emitter', legacy],
-    ['sendTo', 'sendToSocket', '$event', 'socketId', legacy],
-    ['sendTo', 'sendToSocket', '$event', 'targetId', legacy],
-    ['sendToMany', 'sendTo', '$event', 'id', legacy],
+    ['sendTo', 'sendToSocket', '$event', 'socketId', legacy, 'options'],
+    ['sendTo', 'sendToSocket', '$event', 'targetId', legacy, 'options'],
+    ['sendToMany', 'sendTo', '$event', 'id', legacy, 'options'],
     ['sendToSocket', 'emit', '$event', 'emitter', legacy],
     ['join', 'join', 'join', 'ioSocket.join(room)', legacy],
     ['joinMany', 'join', 'join', 'this.join(id, room)', legacy],
@@ -269,15 +277,16 @@ function inspect(file: string, code: string): Site[] {
     const callee = unwrap(call.expression)
     const direct = ts.isIdentifier(callee)
     const method = methodOf(callee, scope)
-    const [first, second] = call.arguments
-    const add = (event: string, target: string) => sites.push([enclosing(call), method, event, target])
+    const [first, second, , ...rest] = call.arguments
+    const add = (event: string, target: string, ...handed: [string?]) => sites.push([enclosing(call), method, event, target, ...handed])
+    const handed: [string?] = rest.length ? [rest.map(text).join(', ')] : []
     if (!methods.has(method)) {
       if (method.startsWith('set') && first && targeted.has(methodOf(first, scope))) add('delegate', text(first))
       return
     }
     const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee) ? text(callee.expression) : ''
     if (targeted.has(method)) {
-      add(eventOf(second), text(first))
+      add(eventOf(second), text(first), ...handed)
     } else if (setters.has(method)) {
       if (first && (ts.isArrowFunction(first) || ts.isFunctionExpression(first))) {
         const target = text(first.parameters[0]?.name)
@@ -327,6 +336,13 @@ function inspect(file: string, code: string): Site[] {
   return sites
 }
 
+// Readers share these rooms. Any other room or id may be one person, whose connections can belong to several organizations.
+const shared = /^(`sheet:|this\.buildSheetRoom\(|buildComment(Record|Sheet)Room\(|recordId$)/
+
+function lacksOrganization([, method, , recipient, handed]: Site): boolean {
+  return targeted.has(method) && !shared.test(recipient) && !/org|\bsocket$/i.test(handed ?? '')
+}
+
 function census() {
   const actual: Record<string, Site[]> = {}
   for (const [dir, prefix] of [['../../src', ''], ['../../plugins', 'core-plugins/'], ['../../../../plugins', 'plugins/']] as const) {
@@ -350,9 +366,9 @@ describe('realtime push sites', () => {
         const text = "socket.join(room)"
         const { sendTo: send } = ws
         send(user, 'ping', {})
-        ws['sendTo'](user, 'ping', {})
+        ws['sendTo'](user, 'ping', {}, organizationId)
         const post = ws.broadcastTo
-        post(room, 'pong', {})
+        post(room, 'pong', {}, undefined, ...organization)
         let bound
         bound = ws.broadcastTo.bind(ws)
         bound(room, 'pong', {})
@@ -365,8 +381,8 @@ describe('realtime push sites', () => {
       }
     `)).toEqual([
       ['publish', 'sendTo', 'ping', 'user'],
-      ['publish', 'sendTo', 'ping', 'user'],
-      ['publish', 'broadcastTo', 'pong', 'room'],
+      ['publish', 'sendTo', 'ping', 'user', 'organizationId'],
+      ['publish', 'broadcastTo', 'pong', 'room', 'undefined, ...organization'],
       ['publish', 'broadcastTo', 'pong', 'room'],
       ['publish', 'setAnotherDelivery', 'delegate', 'ws.sendTo'],
       ['publish', 'join', 'join', 's.join(room)'],
@@ -379,12 +395,30 @@ describe('realtime push sites', () => {
   it('matches every reviewed event, destination and enclosing function in both directions', () => {
     const expected: Record<string, Site[]> = {}
     for (const [file, rows] of Object.entries(reviewed)) {
-      expected[file] = rows.map(([owner, method, event, recipient, organization]) => {
-        const site = [file, owner, method, event, recipient, organization]
+      expected[file] = rows.map(([owner, method, event, recipient, organization, ...handed]) => {
+        const site = [file, owner, method, event, recipient, organization, ...handed]
         expect(site.every(field => field.trim()), site.join(' ')).toBe(true)
-        return [owner, method, event, recipient]
+        return [owner, method, event, recipient, ...handed]
       })
     }
     expect(census()).toEqual(expected)
   }, 120_000)
+
+  it('requires an organization from every push that can reach the room of one person', () => {
+    const sites = inspect('new.ts', `
+      function publish() {
+        ws.sendTo(user, 'content', {})
+        ws.broadcastTo(buildAuthenticatedUserRoom(user), 'content', {}, undefined)
+        ws.broadcastTo(room, 'content', {}, organizationId)
+        ws.broadcastTo(buildCommentSheetRoom(scope), 'content', {})
+      }
+    `)
+    expect(sites.map(lacksOrganization)).toEqual([true, true, false, false])
+    for (const [file, rows] of Object.entries(reviewed)) {
+      for (const [owner, method, event, recipient, organization, ...handed] of rows) {
+        if (organization === compatibility || organization === legacy) continue
+        expect(lacksOrganization([owner, method, event, recipient, ...handed]), [file, owner, method, event].join(' ')).toBe(false)
+      }
+    }
+  })
 })

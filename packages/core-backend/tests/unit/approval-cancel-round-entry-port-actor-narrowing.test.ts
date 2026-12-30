@@ -34,6 +34,8 @@ vi.mock('../../src/services/ApprovalProductService', () => ({
   },
 }))
 
+vi.mock('../../src/services/approval-actor-roles', () => ({ resolveApprovalPushRecipientRoles: async () => [] }))
+
 import {
   buildApprovalCancelRoundEntryPort,
   dispatchOnLatestCancelRound,
@@ -106,4 +108,17 @@ describe('cancel-round entry port — the actor handed to the service entry', ()
     expect(captured.createActor).toEqual({ userId: 'actor-1' })
     expect(Object.keys(captured.createActor as object)).toEqual(['userId'])
   })
+})
+
+describe('cancel-round entry port — the count publisher', () => {
+  it.each(['approve', 'reject', 'revoke'] as const)(
+    'learns after %s which approval the counts come from',
+    async (action) => {
+      const publishCounts = vi.fn().mockResolvedValue(undefined)
+      await dispatchOnLatestCancelRound(roundQuery(), 'doc-1', actor, action, null, publishCounts)
+      expect(publishCounts.mock.calls).toEqual([
+        [[expect.objectContaining({ userId: 'actor-1' })], `cancel-round:${action}`, 'engine-1'],
+      ])
+    },
+  )
 })

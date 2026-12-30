@@ -96,11 +96,13 @@ const logger = new Logger('ApprovalCancelRoundEntryPort')
  *
  * `permissions` is the per-user permission context the count is computed on (the shared query's
  * permission-queue arm). The approval-side routes do not pass it; this entry does (see
- * `publishCancelRoundCounts`).
+ * `publishCancelRoundCounts`). `instanceId` is the round's engine instance: the push comes from its
+ * organization.
  */
 export type CancelRoundCountPublisherV1 = (
   users: Array<{ userId: string; roles?: string[]; permissions?: string[] }>,
   reason: string,
+  instanceId: string,
 ) => Promise<void>
 
 export interface CancelRoundEntryPortDepsV1 {
@@ -206,6 +208,7 @@ async function publishCancelRoundCounts(
   actor: { readonly userId: string; readonly roles?: readonly string[]; readonly permissions?: readonly string[] },
   otherUserIds: Array<string | null | undefined>,
   reason: string,
+  instanceId: string,
 ): Promise<void> {
   if (!publishCounts) return
   try {
@@ -232,7 +235,7 @@ async function publishCancelRoundCounts(
       ...otherEntries,
     ]
     if (users.length === 0) return
-    await publishCounts(users, reason)
+    await publishCounts(users, reason, instanceId)
   } catch (error) {
     try {
       logger.warn(`cancel-round todo count publish failed (${reason})`, error instanceof Error ? error : undefined)
@@ -906,7 +909,9 @@ export async function dispatchOnLatestCancelRound(
   const round = await readActedRoundOutcome(query, row.round_id,row.document_request_type)
   if (publishCounts) {
     const seatsAfter = await listActiveUserSeatIds(query, row.engine_instance_id).catch(() => [] as string[])
-    await publishCancelRoundCounts(publishCounts, actor, [...seatsBefore, ...seatsAfter], `cancel-round:${action}`)
+    await publishCancelRoundCounts(
+      publishCounts, actor, [...seatsBefore, ...seatsAfter], `cancel-round:${action}`, row.engine_instance_id,
+    )
   }
   return { ok: true, round }
 }
@@ -1082,7 +1087,7 @@ export function buildApprovalCancelRoundEntryPort(deps: CancelRoundEntryPortDeps
       const summary = await readCancelRoundSummaryForDocumentV1(db(), documentInstanceId, actor.userId)
       if (deps.publishCounts && summary.round?.engineInstanceId) {
         const seats = await listActiveUserSeatIds(db(), summary.round.engineInstanceId).catch(() => [] as string[])
-        await publishCancelRoundCounts(deps.publishCounts, actor, seats, 'cancel-round:launch')
+        await publishCancelRoundCounts(deps.publishCounts, actor, seats, 'cancel-round:launch', summary.round.engineInstanceId)
       }
       return { ok: true, summary }
     },

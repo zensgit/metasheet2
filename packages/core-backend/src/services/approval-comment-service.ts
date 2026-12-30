@@ -618,7 +618,10 @@ async function canNotifyAboutApprovalInstance(instanceId: string, userId: string
   }
 }
 
-export type ApprovalCommentMentionDelivery = (userId: string, event: string, payload: unknown) => void
+/** `organizationId` is the organization of the approval; outside strict organization mode there is none. */
+export type ApprovalCommentMentionDelivery = (
+  userId: string, event: string, payload: unknown, organizationId: string | undefined,
+) => void
 
 let approvalCommentMentionDelivery: ApprovalCommentMentionDelivery = () => {}
 
@@ -648,13 +651,13 @@ export async function notifyApprovalCommentMentions(input: {
 }): Promise<void> {
   const previous = new Set(input.previousMentions ?? [])
   const added = input.mentions.filter(id => id && id !== input.authorId && !previous.has(id))
-  for (const { userId } of await commentPushRecipients({ instanceId: input.instanceId }, added)) {
+  for (const { userId, actingOrgId } of await commentPushRecipients({ instanceId: input.instanceId }, added)) {
     const allowed = await canNotifyAboutApprovalInstance(input.instanceId, userId)
     if (!allowed) continue
     approvalCommentMentionDelivery(userId, APPROVAL_COMMENT_MENTION_EVENT, {
       commentId: input.commentId,
       instanceId: input.instanceId,
       authorId: input.authorId,
-    })
+    }, actingOrgId)
   }
 }

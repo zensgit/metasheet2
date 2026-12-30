@@ -1399,8 +1399,13 @@ export interface WebSocketRoomTarget {
  */
 export interface WebSocketAPI {
   broadcast(event: string, data: unknown): void
-  broadcastTo(room: string, event: string, data: unknown): void
-  sendTo(userId: string, event: string, data: unknown): void
+  /**
+   * In strict organization mode a message that names an organization reaches only the connections of
+   * that organization, and a message to one person that names none reaches nobody.
+   */
+  broadcastTo(room: string, event: string, data: unknown, organizationId?: string): void
+  /** `organizationId` as for `broadcastTo`. */
+  sendTo(userId: string, event: string, data: unknown, organizationId?: string): void
   join(room: string, options?: WebSocketRoomTarget): Promise<void>
   leave(room: string, options?: WebSocketRoomTarget): Promise<void>
   onConnection(handler: WebSocketConnectionHandler): void

@@ -56,6 +56,8 @@ export interface ApprovalPendingViewer {
   actorId: string
   roles: string[]
   permissions: string[]
+  /** Limits the work to approvals of this organization; `null` leaves none. Absent: no limit. */
+  organizationId?: string | null
 }
 
 export type ApprovalPendingSourceSystemFilter = 'platform' | 'plm' | null
@@ -125,7 +127,8 @@ interface ApprovalPendingConditions {
  * The five WHERE conditions (+ optional `source_system` conjunct) over `approval_assignments a
  * INNER JOIN approval_instances i ON i.id = a.instance_id`; conditions 1-4 exactly as `/pending-count`
  * built them pre-extraction. `params` is always `[actorId, rolesParam, permissionsParam]`, plus `sourceSystem`
- * appended when a filter is requested — same order the original route used.
+ * appended when a filter is requested — same order the original route used — and the viewer's
+ * organization after it when they name one.
  */
 export function buildApprovalPendingConditions(
   viewer: ApprovalPendingViewer,
@@ -147,6 +150,10 @@ export function buildApprovalPendingConditions(
   if (sourceSystem) {
     conditions.push(`COALESCE(i.source_system, 'platform') = $${params.length + 1}`)
     params.push(sourceSystem)
+  }
+  if (viewer.organizationId !== undefined) {
+    conditions.push(`i.org_id = $${params.length + 1}`)
+    params.push(viewer.organizationId)
   }
 
   return { whereSql: conditions.join(' AND '), params }

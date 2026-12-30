@@ -11,7 +11,7 @@
  *
  * Shape of a write (design §4.2):
  *
- *   const counts = taskCountsSignal()
+ *   const counts = taskCountsSignal().forOrganization(orgId)
  *   const result = await withOrgStructure(orgId, async (db) => {
  *     ... rows read under the structure lock, pure functions, writes ...
  *     if (changed) counts.note({ before, after })
@@ -37,7 +37,9 @@ export const TASK_COUNTS_UPDATED_EVENT = 'tasks:counts-updated'
 /** ASSUMPTION(task-m4): [own-3c-01] the payload is a new empty object on every send. */
 export type TaskCountsPayload = Record<string, never>
 
-export type TaskCountsBroadcaster = (room: string, event: string, payload: TaskCountsPayload) => void
+export type TaskCountsBroadcaster = (
+  room: string, event: string, payload: TaskCountsPayload, organizationId: string | undefined,
+) => void
 
 const noBroadcast: TaskCountsBroadcaster = () => {}
 
@@ -71,9 +73,9 @@ function warnSendFailed(): void {
  * One send to one user. ASSUMPTION(task-m4): [own-3c-10] a failure is logged and dropped: never
  * rethrown, never retried, never queued. A returned promise's rejection is caught the same way.
  */
-function sendOne(userId: string): void {
+function sendOne(userId: string, organizationId: string | undefined): void {
   try {
-    const outcome: unknown = broadcaster(buildAuthenticatedUserRoom(userId), TASK_COUNTS_UPDATED_EVENT, {})
+    const outcome: unknown = broadcaster(buildAuthenticatedUserRoom(userId), TASK_COUNTS_UPDATED_EVENT, {}, organizationId)
     if (outcome && typeof (outcome as PromiseLike<unknown>).then === 'function') {
       (outcome as PromiseLike<unknown>).then(undefined, warnSendFailed)
     }
@@ -96,13 +98,21 @@ export interface TaskCountsSignal {
   publish(): void
 }
 
-/** One collector per write. */
-export function taskCountsSignal(): TaskCountsSignal {
+/** `sendOne` for the organization of one write. */
+const senderFor = (organizationId: string | undefined) => (userId: string): void => sendOne(userId, organizationId)
+
+/** One collector per write. The type asks for the organization of the write before anything is noted. */
+export function taskCountsSignal(): { forOrganization(organizationId: string): TaskCountsSignal } {
   const before: string[] = []
   const after: string[] = []
+  let sendOne = senderFor(undefined)
   let noted = false
   let published = false
-  return {
+  const signal: TaskCountsSignal & ReturnType<typeof taskCountsSignal> = {
+    forOrganization(organizationId) {
+      sendOne = senderFor(organizationId)
+      return signal
+    },
     note(input) {
       noted = true
       before.push(...input.before)
@@ -114,4 +124,5 @@ export function taskCountsSignal(): TaskCountsSignal {
       for (const userId of countsUpdateRecipients(before, after)) sendOne(userId)
     },
   }
+  return signal
 }

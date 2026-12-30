@@ -193,9 +193,11 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       })
       expect(edit.status).toBe(200)
       const activity = broadcasts.mock.calls.filter(([, event]) => event === 'comment:activity')
-      expect.soft(activity.map(([room]) => room)).toEqual(['comments-inbox:' + aAdmin, 'comments-inbox:' + aAdmin])
-      expect.soft(sends.mock.calls.filter(([, event]) => event === 'comment:mention').map(([id]) => id))
-        .toEqual([aAdmin, moved])
+      expect.soft(activity.map(([room, , , org]) => [room, org])).toEqual([
+        ['comments-inbox:' + aAdmin, fx.orgs.a], ['comments-inbox:' + aAdmin, fx.orgs.a],
+      ])
+      expect.soft(sends.mock.calls.filter(([, event]) => event === 'comment:mention').map(([id, , , org]) => [id, org]))
+        .toEqual([[aAdmin, fx.orgs.a], [moved, fx.orgs.a]])
       const batches = queries.mock.calls.filter(([sql, args]) =>
         sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === sheet)
       expect(batches.map(([, args]) => args?.[0])).toEqual([recipients, recipients, recipients, [moved]])
@@ -231,7 +233,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     try {
       vi.stubEnv('APPROVAL_S1_ORG_PIN_ENABLED', 'false')
       await notifyApprovalCommentMentions(input)
-      expect.soft(sends.mock.calls.map(([id]) => id)).toEqual([bAdmin])
+      expect.soft(sends.mock.calls.map(([id, , , org]) => [id, org])).toEqual([[bAdmin, fx.orgs.b]])
       const batches = () => queries.mock.calls.filter(([sql, args]) =>
         sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === input.instanceId)
       expect.soft(batches()).toHaveLength(1)

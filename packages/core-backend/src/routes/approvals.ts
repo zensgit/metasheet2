@@ -82,6 +82,7 @@ import {
 import { countApprovalPendingForViewer } from '../services/approval-pending-query'
 import { loadAttendanceApprovalRequestIds } from '../services/attendance-approval-request-links'
 import { APPROVAL_PENDING_SOURCE_NAME } from '../services/approval-pending-source'
+import { commentPushRecipients } from '../services/comment-push-recipients'
 import {
   assignmentMatchesActor,
   decidableNodeKeysForInstance,
@@ -1418,10 +1419,14 @@ function sanitizeLegacyDecisionMetadata(
 // both publishers compute that user's count with it. No approval-side call site passes it, so for them
 // nothing changes — the publishers are called exactly as before, with no `permissions` key. The
 // attendance-side cancel-round entry passes it (`approval-cancel-round-entry-port.ts`).
+//
+// `owner` is the approval the event is about, or the organization of the session when the action
+// covers several approvals. In strict organization mode only its active members are told.
 export async function publishApprovalCountsForUsers(
   options: ApprovalRouterOptions | undefined,
   users: Array<{ userId: string; roles?: string[]; permissions?: string[] }>,
   reason: string,
+  owner: { instanceId: string } | { organizationId: string | undefined },
 ): Promise<void> {
   const uniqueUsers = new Map<string, { roles?: string[]; permissions?: string[] }>()
   for (const user of users) {
@@ -1432,14 +1437,16 @@ export async function publishApprovalCountsForUsers(
       ...(Array.isArray(user.permissions) ? { permissions: user.permissions } : {}),
     })
   }
+  const recipients = await commentPushRecipients(owner, [...uniqueUsers.keys()])
 
   // A recipient handed over WITHOUT a role set (every other user an action touches — the next
   // handlers, the requester, reminded assignees) gets the role set their own count read resolves
   // (`resolveApprovalPushRecipientRoles`: `users.role` ∪ `user_roles` role ids), so a pending item
   // seated on any of their roles is counted in the push as it is in GET. If that read fails, THAT
   // recipient's push is skipped and logged — never sent with a narrower number.
-  const resolved = (await Promise.all([...uniqueUsers.entries()].map(
-    async ([userId, entry]): Promise<[string, { roles: string[]; permissions?: string[] }] | null> => {
+  const resolved = (await Promise.all(recipients.map(
+    async ({ userId }): Promise<[string, { roles: string[]; permissions?: string[] }] | null> => {
+      const entry = uniqueUsers.get(userId)
       if (entry.roles) return [userId, { ...entry, roles: entry.roles }]
       try {
         return [userId, { ...entry, roles: await resolveApprovalPushRecipientRoles(userId) }]
@@ -1453,6 +1460,8 @@ export async function publishApprovalCountsForUsers(
     },
   ))).filter((entry): entry is [string, { roles: string[]; permissions?: string[] }] => entry !== null)
 
+  // One owner has one organization, the same for every recipient.
+  const organizationId = recipients[0]?.actingOrgId
   await Promise.all(resolved.map(([userId, { roles, permissions }]) => Promise.all([
     publishApprovalCountsUpdate({
       injector: options?.injector,
@@ -1461,6 +1470,7 @@ export async function publishApprovalCountsForUsers(
       roles,
       ...(permissions ? { permissions } : {}),
       reason,
+      organizationId,
     }),
     // Use the same pending source registry as GET /api/todo/count.
     publishTodoCountsUpdate({
@@ -1470,6 +1480,7 @@ export async function publishApprovalCountsForUsers(
       roles,
       ...(permissions ? { permissions } : {}),
       reason,
+      organizationId,
       // An approval action can only change the approval source's number.
       sources: [APPROVAL_PENDING_SOURCE_NAME],
     }),
@@ -3664,6 +3675,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         options,
         [{ userId, roles: actorRoles }],
         'mark-read',
+        { instanceId: id },
       )
       res.json({ ok: true })
     } catch (error) {
@@ -3755,6 +3767,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         options,
         [{ userId, roles: await resolveApprovalActorRoles(req) }],
         'mark-all-read',
+        { organizationId: approvalSessionOrg(req).authenticatedTenantId },
       )
       res.json({ markedCount: result.rows.length })
     } catch (error) {
@@ -3995,6 +4008,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
             ...remindedDirectAssigneeIds.map((assigneeId) => ({ userId: assigneeId })),
           ],
           'remind',
+          { instanceId: id },
         )
         res.json({
           ok: true,
@@ -4082,6 +4096,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           ...activeDirectAssignees.map((assigneeId) => ({ userId: assigneeId })),
         ],
         'admin-jump',
+        { instanceId: req.params.id },
       )
       res.json(approval)
     } catch (error) {
@@ -4205,6 +4220,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           ...result.affectedRequesterIds.map((requesterId) => ({ userId: requesterId })),
         ],
         'bulk-reassign',
+        { organizationId: approvalSessionOrg(req).authenticatedTenantId },
       )
       res.json({ ok: true, data: result })
     } catch (error) {
@@ -4512,6 +4528,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           ...activeDirectAssignees.map((assigneeId) => ({ userId: assigneeId })),
         ],
         `action:${action}`,
+        { instanceId: req.params.id },
       )
       res.json(approval)
     } catch (error) {
@@ -4721,6 +4738,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               ...settledAssignees.map((assigneeId) => ({ userId: assigneeId })),
             ],
             'legacy-approve',
+            { instanceId: id },
           )
           // The legacy envelope is unchanged in SHAPE. `status` is now whatever the settlement
           // reached — `approved`/`rejected` when this decision was terminal, and `pending` when the
@@ -4803,6 +4821,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
             ...activeDirectAssignees.map((assigneeId) => ({ userId: assigneeId })),
           ],
           'legacy-approve',
+          { instanceId: id },
         )
         res.json({
           ok: true,
@@ -5049,6 +5068,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               ...settledAssignees.map((assigneeId) => ({ userId: assigneeId })),
             ],
             'legacy-reject',
+            { instanceId: id },
           )
           // The legacy envelope is unchanged in SHAPE. `status` is now whatever the settlement
           // reached — `approved`/`rejected` when this decision was terminal, and `pending` when the
@@ -5132,6 +5152,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
             ...activeDirectAssignees.map((assigneeId) => ({ userId: assigneeId })),
           ],
           'legacy-reject',
+          { instanceId: id },
         )
         res.json({
           ok: true,

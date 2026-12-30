@@ -1,7 +1,7 @@
 import type { Socket } from 'socket.io';
 import { Server as SocketServer } from 'socket.io'
 import type { Server as HttpServer } from 'http'
-import type { ILogger } from '../di/identifiers'
+import type { ILogger, MessageOrganization } from '../di/identifiers'
 import type { EventBus } from '../integration/events/event-bus'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
@@ -10,7 +10,7 @@ import { realtimeHandshakeError, type ProtectedConnections, type ProtectedSocket
 import type { RealtimeSessionBinding } from '../realtime-authz/session-binding'
 import { assertPluginRoom } from './plugin-websocket-rooms'
 
-export function buildAuthenticatedUserRoom(userId: string): string {
+export function buildAuthenticatedUserRoom(userId: string): `auth-user:${string}` {
   return `auth-user:${userId}`
 }
 
@@ -71,9 +71,6 @@ export interface ConstrainedPluginSocket {
 
 /** How many room requests of one connection may wait while they cannot be decided. */
 export const MAX_HELD_JOINS_PER_CONNECTION = 32
-
-/** Whose an event of the server is. */
-type EventSource = { readonly organizationId: string }
 
 export class CollabService {
   /**
@@ -317,9 +314,11 @@ export class CollabService {
 
   /**
    * Sends to a room. Baseline: the pre-existing Socket.IO room emit. Protected: the delivery
-   * boundary, one delivery at a time per room so that the order of events in a room is kept.
+   * boundary, one delivery at a time per room so that the order of events in a room is kept. In
+   * strict organization mode the organization of the content waits in the queue with it: the one the
+   * caller names, or the one of the sending connection (`except`).
    */
-  private emitToRoom(room: string, event: string, payload: unknown, except?: Socket, source?: EventSource): void {
+  private emitToRoom(room: string, event: string, payload: unknown, organizationId: string | undefined, except?: Socket): void {
     if (!this.io) return
     if (!this.isProtected()) {
       if (except) except.to(room).emit(event, payload)
@@ -329,11 +328,12 @@ export class CollabService {
     // Cursor clears may wait in this queue after their sender has disconnected, and the clear of a
     // sender whose session ended is sent after the end: its organization is still the one it was bound to.
     // An event of the server says its organization itself: whoever it is for may belong to another one by the time it is sent.
-    const senderOrg = !isMultiOrgStrict() ? undefined : except ? this.connections?.boundOrganizationOf(except) : source?.organizationId
-    if (except && isMultiOrgStrict() && !senderOrg) return
+    const contentOrg = !isMultiOrgStrict() ? undefined
+      : except ? this.connections?.boundOrganizationOf(except) : organizationId
+    if (except && isMultiOrgStrict() && !contentOrg) return
     const previous = this.roomDeliveryQueues.get(room) ?? Promise.resolve()
     const next = previous
-      .then(() => this.deliverToRoom(room, event, payload, except, senderOrg))
+      .then(() => this.deliverToRoom(room, event, payload, except, contentOrg))
       .catch((error) => {
         this.logger.warn('Protected room delivery failed', error instanceof Error ? error : undefined)
       })
@@ -343,7 +343,7 @@ export class CollabService {
     this.roomDeliveryQueues.set(room, next)
   }
 
-  private async deliverToRoom(room: string, event: string, payload: unknown, except?: Socket, senderOrg?: string | null): Promise<void> {
+  private async deliverToRoom(room: string, event: string, payload: unknown, except?: Socket, contentOrg?: string | null): Promise<void> {
     if (!this.io || !this.connections) return
     if (!this.isProtected()) {
       // Protection went back to baseline while this delivery waited its turn.
@@ -352,11 +352,13 @@ export class CollabService {
       return
     }
     const scope = this.scopeOfRoom(room)
+    // The room of a person does not tell for which organization each of their connections is.
+    if (scope.kind === 'user' && isMultiOrgStrict() && !contentOrg) return
     const members = this.localRoomSockets(room).filter((socket) => socket !== except)
     const presence = isMultiOrgStrict() && scope.kind === 'sheet' && event === 'sheet:presence'
       ? new Map<string, ReturnType<CollabService['sheetPresenceSnapshot']>>() : null
     await this.connections.deliver(members, (socket, binding) => {
-      if (senderOrg && senderOrg !== binding.organizationId) return
+      if (contentOrg && contentOrg !== binding.organizationId) return
       let message = payload
       if (presence && scope.kind === 'sheet' && binding.organizationId) {
         const snapshot = presence.get(binding.organizationId) ?? this.sheetPresenceSnapshot(scope.sheetId, binding.organizationId)
@@ -407,7 +409,7 @@ export class CollabService {
       this.emitToRoom(`sheet:${data.spreadsheetId}`, 'sheet:op', {
         type: 'cell-update',
         data: payload,
-      })
+      }, undefined)
       this.logger.debug(`Broadcasting update for sheet ${data.spreadsheetId}`)
     })
   }
@@ -532,7 +534,7 @@ export class CollabService {
     recordId: string | null,
     fieldId: string | null,
   ): void {
-    this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:cursor', { sheetId, userId, recordId, fieldId }, socket)
+    this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:cursor', { sheetId, userId, recordId, fieldId }, undefined, socket)
   }
 
   private trackSocketSheetMembership(socketId: string, sheetId: string) {
@@ -592,7 +594,7 @@ export class CollabService {
 
   private emitSheetPresence(sheetId: string) {
     if (!this.io) return
-    this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:presence', isMultiOrgStrict() ? undefined : this.sheetPresenceSnapshot(sheetId))
+    this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:presence', isMultiOrgStrict() ? undefined : this.sheetPresenceSnapshot(sheetId), undefined)
   }
 
   private denySheetJoin(socket: Socket, sheetId: string, reason: string): void {
@@ -947,17 +949,21 @@ export class CollabService {
     this.io.emit(event, data)
   }
 
-  broadcastTo(room: string, event: string, data: unknown, source?: EventSource): void {
+  /**
+   * In strict organization mode a message that names an organization reaches only the connections of
+   * that organization, and a room that addresses one person delivers no message without one.
+   */
+  broadcastTo<Room extends string>(room: Room, event: string, data: unknown, ...[organizationId]: MessageOrganization<Room>): void {
     if (!this.io) {
       this.logger.warn('Attempted to broadcastTo before initialization')
       return
     }
-    this.emitToRoom(room, event, data, undefined, source)
+    this.emitToRoom(room, event, data, organizationId)
   }
 
-  sendTo(userId: string, event: string, data: unknown, source?: EventSource): void {
+  sendTo(userId: string, event: string, data: unknown, organizationId: string): void {
     if (!this.io) return
-    this.emitToRoom(userId, event, data, undefined, source)
+    this.emitToRoom(userId, event, data, organizationId)
   }
 
   async join(room: string, options?: { userId?: string; socketId?: string }): Promise<void> {
@@ -1102,7 +1108,7 @@ export class CollabService {
       to: (room) => ({
         emit: (event, payload) => {
           assertPluginRoom(room, this.logger)
-          this.emitToRoom(room, event, payload, socket)
+          this.emitToRoom(room, event, payload, undefined, socket)
           return true
         },
       }),

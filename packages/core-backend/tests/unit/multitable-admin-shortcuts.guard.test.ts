@@ -19,7 +19,6 @@ const platform = 'platform'
 const rooms = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session organization before role)')
 const yjs = behind('resolveSheetCapabilitiesForUser → isSheetInsideFence (session or Yjs contribution organization)')
 const approvals = 'open: MO-H6a MX-12'
-const pending = 'open: MO-H6a MX-15'
 const sheet = behind('isSheetInsideFence')
 const sheets = behind('sheetsInsideFence')
 const base = behind('isBaseInsideFence')
@@ -366,7 +365,6 @@ const omissions: Inventory = {
     ],
     'describe → deps.resolveReadableSheetIds': [compatibility('resolveReadableSheetIds')],
   },
-  'services/todo-realtime.ts': { 'publishTodoCountsUpdate → countPendingForUser': [pending, pending] },
 }
 
 function counts(inventory: Inventory): Counts {

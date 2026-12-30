@@ -3,6 +3,7 @@ import { ICollabService, type ICollabService as CollabServicePort, type ILogger 
 import { pool } from '../db/pg'
 import { buildApprovalPendingConditions } from './approval-pending-query'
 import { buildAuthenticatedUserRoom } from './CollabService'
+import { fromOrganization } from './comment-push-recipients'
 
 export type ApprovalCountSourceSystem = 'all' | 'platform' | 'plm'
 
@@ -30,6 +31,7 @@ export async function computeApprovalPendingCounts(
     roles?: string[]
     permissions?: string[]
     sourceSystem?: ApprovalCountSourceSystem
+    organizationId?: string
   },
 ): Promise<ApprovalCounts> {
   const sourceSystem = input.sourceSystem === 'platform' || input.sourceSystem === 'plm'
@@ -38,7 +40,7 @@ export async function computeApprovalPendingCounts(
   const roles = input.roles?.filter((role) => role.trim().length > 0) ?? []
   const permissions = input.permissions?.filter((permission) => permission.trim().length > 0) ?? []
   const { whereSql, params } = buildApprovalPendingConditions(
-    { actorId: input.userId, roles, permissions },
+    { actorId: input.userId, roles, permissions, organizationId: input.organizationId },
     sourceSystem,
   )
   const result = await query<{ count: string | number; unread_count: string | number }>(
@@ -63,16 +65,18 @@ export async function buildApprovalCountsUpdatedPayload(
     roles?: string[]
     permissions?: string[]
     reason: string
+    organizationId?: string
     query?: ApprovalCountQuery
   },
 ): Promise<ApprovalCountsUpdatedPayload | null> {
   const query = input.query ?? pool?.query.bind(pool)
   if (!query) return null
 
+  const viewer = { userId: input.userId, roles: input.roles, permissions: input.permissions, organizationId: input.organizationId }
   const [all, platform, plm] = await Promise.all([
-    computeApprovalPendingCounts(query, { userId: input.userId, roles: input.roles, permissions: input.permissions, sourceSystem: 'all' }),
-    computeApprovalPendingCounts(query, { userId: input.userId, roles: input.roles, permissions: input.permissions, sourceSystem: 'platform' }),
-    computeApprovalPendingCounts(query, { userId: input.userId, roles: input.roles, permissions: input.permissions, sourceSystem: 'plm' }),
+    computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'all' }),
+    computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'platform' }),
+    computeApprovalPendingCounts(query, { ...viewer, sourceSystem: 'plm' }),
   ])
 
   return {
@@ -93,6 +97,8 @@ export async function publishApprovalCountsUpdate(
     roles?: string[]
     permissions?: string[]
     reason: string
+    /** Where the event comes from. The push is for its connections, and its numbers count only its approvals. */
+    organizationId: string | undefined
     query?: ApprovalCountQuery
   },
 ): Promise<void> {
@@ -101,7 +107,9 @@ export async function publishApprovalCountsUpdate(
     if (!collabService) return
     const payload = await buildApprovalCountsUpdatedPayload(input)
     if (!payload) return
-    collabService.broadcastTo(buildAuthenticatedUserRoom(input.userId), 'approval:counts-updated', payload)
+    collabService.broadcastTo(
+      buildAuthenticatedUserRoom(input.userId), 'approval:counts-updated', payload, ...fromOrganization(input.organizationId),
+    )
   } catch (error) {
     input.logger?.warn(
       'Failed to publish approval count update',

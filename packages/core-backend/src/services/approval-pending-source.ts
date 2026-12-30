@@ -22,6 +22,7 @@ import {
 import type { PendingItem, PendingSource, PendingViewer } from './pending-source-registry'
 import { APPROVAL_CANCEL_ROUND_WORKFLOW_KEY } from '../attendance/w4c3b-central-approval-hooks'
 import type { Pool } from '../db/pg'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { loadAttendanceApprovalRequestIds } from './attendance-approval-request-links'
 
 export const APPROVAL_PENDING_SOURCE_NAME = 'approval'
@@ -31,6 +32,7 @@ function toApprovalPendingViewer(viewer: PendingViewer): ApprovalPendingViewer {
     actorId: viewer.actorId,
     roles: viewer.roles,
     permissions: viewer.permissions,
+    ...(isMultiOrgStrict() ? { organizationId: viewer.orgId || null } : {}),
   }
 }
 

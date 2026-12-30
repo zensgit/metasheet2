@@ -51,6 +51,13 @@ export interface ILogger {
   debug(message: string, ...args: unknown[]): void;
 }
 
+/**
+ * The organization a message comes from. A room of one person requires it, because their connections
+ * can be for several. Outside strict organization mode a message names none (`fromOrganization`).
+ */
+export type MessageOrganization<Room extends string = string> =
+  Room extends `auth-user:${string}` | `comments-inbox:${string}` ? [organizationId: string] : [organizationId?: string];
+
 export interface ICollabService {
   initialize(httpServer: HttpServer): void;
   setTokenVerifier(verifier: (token: string) => Promise<string | null>): void;
@@ -62,9 +69,8 @@ export interface ICollabService {
     connections: import('../realtime-authz/protected-connections').ProtectedConnections,
   ): void;
   broadcast(event: string, data: unknown): void;
-  /** `source` names whose event it is. In strict mode it waits with the event and only connections of that organization get it. */
-  broadcastTo(room: string, event: string, data: unknown, source?: { readonly organizationId: string }): void;
-  sendTo(userId: string, event: string, data: unknown, source?: { readonly organizationId: string }): void;
+  broadcastTo<Room extends string>(room: Room, event: string, data: unknown, ...organization: MessageOrganization<Room>): void;
+  sendTo(userId: string, event: string, data: unknown, organizationId: string): void;
   join(room: string, options?: { userId?: string; socketId?: string }): Promise<void>;
   leave(room: string, options?: { userId?: string; socketId?: string }): Promise<void>;
   onConnection(handler: (socket: Socket) => void): void;

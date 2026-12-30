@@ -668,16 +668,10 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     ],
   },
   {
-    file: 'unit/approval-realtime.test.ts',
-    test: 'publishes all/platform/plm count snapshots to the current user room',
+    file: 'integration/realtime-acting-org.db.test.ts',
+    test: 'keeps approval mentions, both count snapshots and task refreshes in the event organization',
     rows: [
       'push src/services/approval-realtime.ts publishApprovalCountsUpdate collabService.broadcastTo(buildAuthenticatedUserRoom(input.userId))',
-    ],
-  },
-  {
-    file: 'unit/todo-realtime.test.ts',
-    test: 'defaults roles/permissions to empty arrays rather than throwing when the trigger site does not carry them',
-    rows: [
       'push src/services/todo-realtime.ts publishTodoCountsUpdate collabService.broadcastTo(buildAuthenticatedUserRoom(input.userId))',
     ],
   },
