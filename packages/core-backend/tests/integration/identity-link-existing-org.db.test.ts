@@ -10,7 +10,7 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { HighPrivilegeReason } from '../../src/auth/security-action-privilege'
 import {
-  createDirectoryPeople, member, uid, type DirectoryAccount, type DirectoryMember, type DirectoryPeople, type Person,
+  CONNECTION_ORG_READ, createDirectoryPeople, member, statementsOf, uid, type DirectoryAccount, type DirectoryMember, type DirectoryPeople, type Person,
 } from '../helpers/directory-people-fixture'
 import type { SeededDirectorySource } from '../helpers/directory-source-fixtures'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -136,7 +136,7 @@ suite('linking a directory account to an account that exists (real tables, stric
       const who = await ELSEWHERE[kind]()
       await people.identity(who.id, account)
       await people.grant(who.id, true)
-      const ask = (ref: string) => refused(() => bind(way, account, ref), 422, 'LINK_TARGET_NOT_IN_ORG')
+      const ask = (ref: string) => refused(() => bind(way, account, ref), 422, 'PRINCIPAL_NOT_IN_ORG')
       const unknown = await ask(`nobody-${uid()}`)
       for (const ref of [who.id, who.email, who.username, who.mobile]) expect(await ask(ref)).toBe(unknown)
     })
@@ -230,23 +230,43 @@ suite('linking a directory account to an account that exists (real tables, stric
     expect([answer.status, answer.body.data.updatedCount, answer.body.data.failedCount]).toEqual([200, 1, 2])
     expect(answer.body.data.failed).toEqual([
       { accountId: accounts[1].id, code: 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED', error: expect.any(String) },
-      { accountId: accounts[2].id, code: 'LINK_TARGET_NOT_IN_ORG', error: expect.any(String) },
+      { accountId: accounts[2].id, code: 'PRINCIPAL_NOT_IN_ORG', error: expect.any(String) },
     ])
     expect(JSON.stringify(answer.body)).not.toContain(foreigner.id)
     expect(await people.linkOf(accounts[0].id)).toMatchObject({ local_user_id: fine.id, link_status: 'linked' })
   })
 
-  it('a new account that waits for activation is given its first identity, as before', async () => {
-    const account = await people.account(source)
-    process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
-    try {
-      const answer = await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })
-      expect(answer.status, JSON.stringify(answer.body)).toBe(200)
-    } finally {
-      delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
+  it('a batch looks its people up once for the connection, whatever its size', async () => {
+    const lookups = async (count: number) => {
+      const accounts = await Promise.all(Array.from({ length: count }, () => people.account(source)))
+      const who = await Promise.all(accounts.map((account) => signsInAs(account)))
+      // One name of each kind, and one that nobody has: each finds its own person.
+      const names = who.map((person, i) => [person.email.toUpperCase(), person.username, person.mobile, person.id][i % 4])
+      const nobody = await people.account(source)
+      const bindings = [...accounts.map((account, i) => ({ accountId: account.id, localUserRef: names[i] })), { accountId: nobody.id, localUserRef: `nobody-${uid()}` }]
+      const statements = await statementsOf(async () => {
+        const answer = await send('post', '/directory/accounts/batch-bind', { bindings })
+        expect([answer.status, answer.body.data?.updatedCount, answer.body.data?.failed]).toEqual([
+          200, count, [{ accountId: nobody.id, code: 'PRINCIPAL_NOT_IN_ORG', error: expect.any(String) }],
+        ])
+      })
+      expect(await Promise.all(accounts.map(async (account) => (await people.linkOf(account.id))?.local_user_id))).toEqual(who.map(({ id }) => id))
+      return [statements.filter((sql) => /FROM users .*regexp_replace\(mobile/.test(sql)).length, statements.filter((sql) => sql === CONNECTION_ORG_READ).length]
     }
+    // Besides the look-up, every link reads the organization in its own transaction.
+    expect([await lookups(1), await lookups(4)]).toEqual([[1, 2], [1, 5]])
+  })
+
+  it('an account made for the member is given its first identity, waits for activation, and has no permission to sign in until then', async () => {
+    const account = await people.account(source)
+    const answer = await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200)
+    expect(answer.body.data).toMatchObject({ activationStatus: 'pending_activation', enableDingTalkGrantApplied: false, onboarding: null })
     const userId = String((await people.linkOf(account.id))?.local_user_id)
     expect(await identityOf(userId)).toMatchObject({ corp_id: account.corpId, provider_open_id: account.openId, provider_union_id: account.unionId })
+    expect(await grantOf(userId)).toBeUndefined()
+    // From now on it is an account that exists: the switch of an administrator writes no permission for it.
+    await refused(() => setGrant(userId, true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
   })
 
   describe('the permission to sign in with DingTalk, by itself', () => {
@@ -282,14 +302,14 @@ suite('linking a directory account to an account that exists (real tables, stric
       expect(await people.written()).toBe(before)
     })
 
-    it('stays on, can be switched off, and is free for an account that waits for activation', async () => {
+    it('stays on and can be switched off, and is not switched on for an account that waits for activation', async () => {
       const who = await signsInAs(await people.account(source))
       const waiting = await people.person([], { pending: true })
       await people.identity(waiting.id, await people.account(source))
       expect((await setGrant(who.id, true)).status).toBe(200)
-      expect((await setGrant(waiting.id, true)).status).toBe(200)
-      expect((await setGrants([who.id, waiting.id], true)).status).toBe(200)
-      expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([true, true])
+      await refused(() => setGrant(waiting.id, true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+      await refused(() => setGrants([who.id, waiting.id], true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+      expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([true, undefined])
       expect((await setGrant(who.id, false)).status).toBe(200)
       expect((await setGrants([who.id, waiting.id], false)).status).toBe(200)
       expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([false, false])

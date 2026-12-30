@@ -45,6 +45,21 @@ describe.skipIf(!baseUrl)('overdue reminders of several organizations', () => {
   let scheduler: ApprovalSlaScheduler
   const warnings: string[] = []
 
+  /** The statements that are sent while this runs, with their white space folded. */
+  const statementsOf = async (work: () => Promise<unknown>) => {
+    const statements: string[] = []
+    const send = Client.prototype.query as (...args: unknown[]) => unknown
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+      if (typeof args[0] === 'string') statements.push(args[0].replace(/\s+/g, ' ').trim())
+      return send.apply(this, args) as never
+    })
+    try {
+      await work()
+    } finally {
+      spy.mockRestore()
+    }
+    return statements
+  }
   /** An overdue approval; its id is in the link of its reminder. */
   const overdue = async (orgId: string | null, startedAt = '2026-01-01T00:00:00Z') => {
     const id = randomUUID()
@@ -71,7 +86,9 @@ describe.skipIf(!baseUrl)('overdue reminders of several organizations', () => {
     vi.spyOn(logger, 'warn').mockImplementation((message: string) => { warnings.push(message) })
     metrics = new ApprovalMetricsService()
     notifier = new ApprovalBreachNotifier({ channels: createApprovalBreachChannelsFromEnv(CHANNELS), metrics, logger })
-    scheduler = new ApprovalSlaScheduler({ metrics, onBreach: async (ids) => { await notifier.notifyBreaches(ids) } })
+    scheduler = new ApprovalSlaScheduler({
+      metrics, onBreach: async (ids) => { await notifier.notifyBreaches(ids) }, reachableOrganizations: () => notifier.organizationsWithChannel(),
+    })
   }
 
   beforeAll(async () => {
@@ -168,7 +185,45 @@ describe.skipIf(!baseUrl)('overdue reminders of several organizations', () => {
     for (const day of ['01', '02', '03']) await overdue(C, `2025-01-${day}T00:00:00Z`)
     const own = await overdue('default')
     await metrics.checkSlaBreaches(new Date('2026-06-01T00:00:00Z'))
-    expect(await metrics.listBreachesPendingNotification(2)).toContain(own)
+    expect(await notifier.organizationsWithChannel()).toEqual(['default', B])
+    expect(await metrics.listBreachesPendingNotification(2, await notifier.organizationsWithChannel())).toEqual([own])
+  })
+
+  it('tries the reminders of every organization with a channel, whatever waits without one or fails', async () => {
+    // More organizations without a channel than a list is long, each with an older breach than anybody else.
+    await db.query(`INSERT INTO orgs (org_id, origin, created_by) SELECT 'crowd-' || n, 'backfill', 'test' FROM generate_series(1, 201) n`)
+    await db.query(`INSERT INTO approval_instances (id, org_id, status, title) SELECT 'crowd-' || n, 'crowd-' || n, 'pending', 'waiting' FROM generate_series(1, 201) n`)
+    await db.query(`INSERT INTO approval_metrics (instance_id, started_at, sla_hours) SELECT 'crowd-' || n, '2020-01-01', 1 FROM generate_series(1, 201) n`)
+    const approvals = { a1: await overdue('default', '2025-01-01T00:00:00Z'), a2: await overdue('default', '2025-01-02T00:00:00Z'), b: await overdue(B) }
+    failing.add('environment').add('group-b')
+    await tick()
+    sent.length = 0
+    // What is tried now was found before, so it comes from the list of pending ones alone.
+    await tick()
+    expect(received(approvals)).toEqual(['environment <- a1', 'environment <- a2', 'group-b <- b'])
+    // One place for each of them at least: neither the failing ones of 'default' nor a short list leaves anybody out.
+    expect((await metrics.listBreachesPendingNotification(1, ['default', B])).sort()).toEqual([approvals.a1, approvals.b].sort())
+    // Once an organization has a channel, its oldest reminder is tried like the others.
+    await db.query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, owner_org_id, org_id, enabled)
+      VALUES ('missing', 'missing', $1, 'operator', 'crowd-201', 'crowd-201', true)`, [`${ROBOTS}missing`])
+    try {
+      sent.length = 0
+      failing.clear()
+      await tick()
+      expect(received({ ...approvals, crowd: 'crowd-201' })).toEqual(
+        ['environment <- a1', 'environment <- a2', 'group-b <- b', 'missing <- crowd'])
+    } finally {
+      await db.query('DELETE FROM dingtalk_group_deliveries')
+      await db.query(`DELETE FROM dingtalk_group_destinations WHERE id = 'missing'`)
+    }
+  })
+
+  it('reads whose the destinations are once for a batch, for any number of organizations and destinations', async () => {
+    await db.query(`UPDATE dingtalk_group_destinations SET enabled = false WHERE id = 'group-b'`)
+    const approvals = [await overdue(B), await overdue(C), await overdue(null)]
+    const statements = await statementsOf(() => notifier.notifyBreaches(approvals))
+    expect(statements.filter(text => text.includes('dingtalk_group_destinations'))).toHaveLength(1)
+    expect(sent).toEqual([])
   })
 
   it('sends a reminder of a step the same way', async () => {
@@ -183,17 +238,7 @@ describe.skipIf(!baseUrl)('overdue reminders of several organizations', () => {
     vi.stubEnv('MULTI_ORG_ENABLED', 'false')
     await wire()
     const approvals = { a: await overdue('default'), b: await overdue(B), none: await overdue(null) }
-    const statements: string[] = []
-    const send = Client.prototype.query as (...args: unknown[]) => unknown
-    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
-      if (typeof args[0] === 'string') statements.push(args[0].replace(/\s+/g, ' ').trim())
-      return send.apply(this, args) as never
-    })
-    try {
-      await tick()
-    } finally {
-      spy.mockRestore()
-    }
+    const statements = await statementsOf(tick)
     expect(received(approvals)).toEqual(['environment <- a', 'environment <- b', 'environment <- none'])
     expect(await marked()).toEqual(Object.values(approvals).sort())
     expect(statements).toEqual([

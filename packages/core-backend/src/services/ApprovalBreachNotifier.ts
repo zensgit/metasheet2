@@ -19,7 +19,8 @@
  * restarts and leader takeovers.
  *
  * Strict mode: a reminder goes to the channels of the approval's organization
- * and to no other. Without one it is skipped and stays pending.
+ * and to no other. Without one it is skipped and stays pending; the scheduler
+ * tries it again once its organization has a channel (`organizationsWithChannel`).
  */
 
 import { Logger } from '../core/logger'
@@ -29,6 +30,7 @@ import {
   type ApprovalBreachContext,
   type ApprovalMetricsService,
 } from './ApprovalMetricsService'
+import { organizationsOfDestinations } from './breach-channels'
 import type {
   BreachChannelResult,
   BreachMessage,
@@ -131,10 +133,7 @@ export class ApprovalBreachNotifier {
     }
 
     const strict = isMultiOrgStrict()
-    const channelsByOrg = new Map<string | undefined, BreachNotificationChannel[]>()
-    if (strict) {
-      for (const orgId of new Set(contexts.map((ctx) => ctx.orgId))) channelsByOrg.set(orgId, await this.channelsOf(orgId))
-    }
+    const channelsByOrg = strict ? await this.channelsByOrganization() : null
 
     let notified = 0
     let totalSent = 0
@@ -143,7 +142,7 @@ export class ApprovalBreachNotifier {
     const successfulIds: string[] = []
     for (const id of unique) {
       const ctx = contextById.get(id)
-      const channels = strict ? channelsByOrg.get(ctx?.orgId) ?? [] : this.channels
+      const channels = channelsByOrg ? channelsByOrg.get(ctx?.orgId) ?? [] : this.channels
       if (channels.length === 0) {
         withoutChannel += 1
         continue
@@ -220,7 +219,7 @@ export class ApprovalBreachNotifier {
       this.logger.warn(`Node reminder context fetch failed for ${id}: ${error instanceof Error ? error.message : String(error)}`)
     }
 
-    const channels = isMultiOrgStrict() ? await this.channelsOf(ctx?.orgId) : this.channels
+    const channels = isMultiOrgStrict() ? (await this.channelsByOrganization()).get(ctx?.orgId) ?? [] : this.channels
     if (channels.length === 0) {
       this.logger.warn(`No node reminder for ${id}: no channel configured for its organization`)
       return { ...empty, requested: 1, skipped: 1 }
@@ -245,18 +244,31 @@ export class ApprovalBreachNotifier {
     return { requested: 1, notified: sent > 0 ? 1 : 0, skipped: 0, sent, failed, perChannel }
   }
 
-  /** Strict mode: the channels that are the organization's own. One that cannot say so now is not asked to send. */
-  private async channelsOf(orgId: string | undefined): Promise<BreachNotificationChannel[]> {
-    if (!orgId) return []
-    const serves = await Promise.all(this.channels.map(async (channel) => {
+  /** Strict mode: the organizations that have a channel now. */
+  async organizationsWithChannel(): Promise<string[]> {
+    return [...(await this.channelsByOrganization()).keys()]
+  }
+
+  /**
+   * Strict mode: the channels of every organization that has one of its own, read in one statement however many
+   * organizations and destinations there are. While that read fails, no group destination is asked to send.
+   */
+  private async channelsByOrganization(): Promise<Map<string | undefined, BreachNotificationChannel[]>> {
+    const destinationIds = this.channels.flatMap((channel) => (channel.destinationId === undefined ? [] : [channel.destinationId]))
+    let organizations = new Map<string, string>()
+    if (destinationIds.length > 0) {
       try {
-        return channel.serves ? await channel.serves(orgId) : orgId === 'default'
+        organizations = await organizationsOfDestinations(destinationIds)
       } catch (error) {
-        this.logger.warn(`Breach channel ${channel.name} not available: ${error instanceof Error ? error.message : String(error)}`)
-        return false
+        this.logger.warn(`Breach destinations not available: ${error instanceof Error ? error.message : String(error)}`)
       }
-    }))
-    return this.channels.filter((_, index) => serves[index])
+    }
+    const channels = new Map<string | undefined, BreachNotificationChannel[]>()
+    for (const channel of this.channels) {
+      const orgId = channel.destinationId === undefined ? 'default' : organizations.get(channel.destinationId)
+      if (orgId) channels.set(orgId, [...(channels.get(orgId) ?? []), channel])
+    }
+    return channels
   }
 
   private async dispatch(

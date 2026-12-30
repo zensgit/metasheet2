@@ -115,7 +115,7 @@ export async function saveWorkflowLinks(
   if ((await readWorkflowLinks(query, sheetId)).version !== input.version) throw linkChanged()
   const links: Link[] = []
   for (const link of input.links) {
-    const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, access.userId, access)
+    const { definitionId, template } = await loadBatchWorkflowTemplate(query, link.templateId, access.userId, access, 'body')
     if (definitionId !== link.definitionId) throw linkChanged()
     links.push({ templateId: link.templateId, definitionId, posts: normalizeWorkflowPosts(link.posts, template.approvalGraph, editor.readableEchoFields, editor) })
   }

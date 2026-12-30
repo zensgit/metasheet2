@@ -285,7 +285,9 @@ import {
   isElearningProjectionSheetIdCandidate,
 } from '../multitable/elearning-projection-constants'
 import { isPluginSystemBaseIdCandidate } from '../multitable/plugin-scope'
-import { APPROVAL_PROJECTION_SHEET_ID_PREFIX, isApprovalProjectionBaseId } from '../multitable/approval-projection-constants'
+import {
+  APPROVAL_PROJECTION_SHEET_ID_PREFIX, isApprovalProjectionBase, loadApprovalProjectionBaseIds,
+} from '../multitable/approval-projection-constants'
 import { hashPreviewChanges, hashScope, mintRestorePreviewIdentity, mintScopedRestorePreviewIdentity, verifyRestorePreviewIdentity, verifyScopedRestorePreviewIdentity, verifyExactAnchorRecoveryIdentity, mintConfigRestorePreviewIdentity, verifyConfigRestorePreviewIdentity, hashLossSummary, type UncreatePlan, hashUncreatePlan, mintConfigUncreatePreviewIdentity, verifyConfigUncreatePreviewIdentity, type UndeletePlan, hashUndeletePlan, mintConfigUndeletePreviewIdentity, verifyConfigUndeletePreviewIdentity, hashPermissionGrant, mintConfigPermissionRevertPreviewIdentity, verifyConfigPermissionRevertPreviewIdentity, hashFieldRetypeConvertPlan, mintFieldRetypeConvertPreviewIdentity, readFieldRetypeConvertPreviewIdentity } from '../multitable/restore-preview-identity'
 import {
   checkExactAnchorRecoveryTrust,
@@ -10438,15 +10440,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const orgId = fenceOrgOf(access)
       const counts = req.query.includeRecordCounts === 'true'
       const list = async (query: QueryFn) => {
-        const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(
-          query,
-          filterVisibleSheetRows(rows).map((row: any) => ({
-            id: String(row.id),
-            denyEnabled: row.row_level_read_permissions_enabled === true || isApprovalProjectionBaseId(row.base_id),
-            base_id: typeof row.base_id === 'string' ? row.base_id : null,
-          })),
-          access,
-        )
+        const readableOf = async (rows: any[]) => {
+          const projectionBaseIds = await loadApprovalProjectionBaseIds(query, rows.map((row: any) => row.base_id))
+          return filterReadableSheetRowsForAccess(
+            query,
+            filterVisibleSheetRows(rows).map((row: any) => ({
+              id: String(row.id),
+              denyEnabled: row.row_level_read_permissions_enabled === true || projectionBaseIds.has(row.base_id),
+              base_id: typeof row.base_id === 'string' ? row.base_id : null,
+            })),
+            access,
+          )
+        }
         const totals = new Map<string, number>()
         const countRecords = async (pageSheets: Array<{ id: string; denyEnabled: boolean; base_id: string | null }>) => {
           if (pageSheets.length === 0) return
@@ -10556,7 +10561,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const access = await resolveRequestAccess(req)
       if (!access.userId) return res.status(401).json({ error: 'Authentication required' })
-      if (isElearningProjectionBaseIdCandidate(baseId) || isApprovalProjectionBaseId(baseId)) return sendForbidden(res)
+      if (isElearningProjectionBaseIdCandidate(baseId) || await isApprovalProjectionBase(pool.query.bind(pool), baseId)) return sendForbidden(res)
       const globalCapabilities = deriveCapabilities(access.permissions, access.isAdminRole)
       const limit = parsed.data.limit ?? 20
       const data = await pool.transaction(async ({ query }) => {
@@ -11607,7 +11612,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const baseRow = !access.isAdminRole
         && readableSheetRows.length === 0
         && typeof resolvedBaseId === 'string'
-        && (isApprovalProjectionBaseId(resolvedBaseId) || isElearningProjectionBaseIdCandidate(resolvedBaseId))
+        && (await isApprovalProjectionBase(pool.query.bind(pool), resolvedBaseId) || isElearningProjectionBaseIdCandidate(resolvedBaseId))
         ? undefined
         : loadedBaseRow
 

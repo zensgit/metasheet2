@@ -30,12 +30,12 @@ export interface BreachChannelResult {
 
 export interface BreachNotificationChannel {
   readonly name: string
-  /** Strict mode: whether this is a channel of the organization. One that does not say is the deployment's own and serves `default`. */
-  serves?(orgId: string): Promise<boolean>
+  /** Strict mode: the group destination it sends to, whose organization it serves. Without one it is the deployment's own and serves `default`. */
+  readonly destinationId?: string
   send(message: BreachMessage): Promise<BreachChannelResult>
 }
 
-export { ApprovalBreachDestinationChannel } from './destination-channel'
+export { ApprovalBreachDestinationChannel, organizationsOfDestinations } from './destination-channel'
 export { ApprovalBreachDingTalkChannel, createApprovalBreachDingTalkChannel } from './dingtalk-channel'
 export { ApprovalBreachEmailChannel, createApprovalBreachEmailChannel } from './email-channel'
 
