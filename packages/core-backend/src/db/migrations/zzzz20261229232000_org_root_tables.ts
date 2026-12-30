@@ -295,7 +295,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`DROP FUNCTION mo.mo_root_tenant(), mo.mo_dgd_owner(), mo.mo_install_owner()`.execute(db)
   await sql`DELETE FROM org_backfill_evidence WHERE table_name IN (${sql.join(TABLES)})`.execute(db)
   await sql`DELETE FROM org_scoped_tables WHERE table_name IN (${sql.join(TABLES)})`.execute(db)
-  await sql`UPDATE data_sources SET tenant_id = tenant_before WHERE tenant_backfilled OR tenant_before IS NOT NULL`.execute(db)
+  await sql`UPDATE data_sources SET tenant_id = tenant_id WHERE false`.execute(db)
   await sql`ALTER TABLE data_sources DROP COLUMN tenant_backfilled, DROP COLUMN tenant_before`.execute(db)
   await sql`ALTER TABLE meta_multitable_template_installs DROP COLUMN owner_org_id`.execute(db)
   await sql`ALTER TABLE dingtalk_group_destinations DROP COLUMN owner_org_id`.execute(db)
