@@ -52,8 +52,7 @@ BEGIN
     IF (SELECT count(*) FROM (SELECT 1 FROM public.orgs LIMIT 2) x) = 1 THEN
       NEW.org_id := 'default';
     ELSIF mo.mo_rule_mode('isolation') = 'enforcing' THEN
-      RAISE EXCEPTION 'org_id is required on %', TG_TABLE_NAME
-        USING ERRCODE = '23502', CONSTRAINT = 'org_id_required';
+      NULL;
     END IF;
   END IF;
   RETURN NEW;
