@@ -156,6 +156,7 @@ test('scope is required at the top and inherits only for omitted row fields', ()
 
 test('empty or malformed input and upstream results without ready status never imply zero demand', () => {
   for (const input of [null, undefined, {}]) assert.deepEqual(calculate(input), review('scope_incomplete'))
+  assert.deepEqual(calculate(Object.assign([], base)), review('partial_input'))
   for (const change of [
     { lines: [] }, { lines: [null] }, { lines: {} }, { inventory: undefined }, { inventory: [null] },
     { upstream: 'blocked' }, { upstream: undefined }, { upstream: 'secret' },
@@ -183,6 +184,8 @@ test('required input and quantities must belong to the record itself', () => {
   for (const field of ['upstream', 'lines', 'inventory']) {
     assert.deepEqual(calculate(inherited(base, field)), review('partial_input'))
   }
+  assert.deepEqual(calculate({ ...base, lines: [inherited(line, 'issueUnit')] }), review('missing_unit'))
+  assert.deepEqual(calculate({ ...base, inventory: [inherited(stock, 'issueUnit')] }), review('missing_unit'))
   const lines = [inherited(line, 'issueQtyFinal')]
   assert.deepEqual(calculate({ ...base, lines }), review('invalid_quantity'))
   for (const field of ['netAvailable', 'inTransit']) {
@@ -233,14 +236,99 @@ test('delimiters, prototype names and control characters are ordinary tuple comp
   checkOrders({ ...base, lines: [lines[1], lines[2], lines[0]], inventory }, expected)
 })
 
-test('a bad group suppresses the whole result and multiple errors have a stable reason', () => {
-  const lines = [line, { ...second, warehouse: 'W2' }]
-  checkOrders({ ...base, lines }, review('missing_stock'))
+function reviewGroup(reason, fields = {}) {
+  return { erpMaterialInternalId: 'M1', warehouse: 'W1', issueUnit: 'pcs', ...fields, status: 'review', reason }
+}
+
+test('partial counts only distinct calculated lines and exposes no quantities for missing stock', () => {
+  for (const change of [{ erpMaterialInternalId: 'M2' }, { warehouse: 'W2' }]) {
+    const lines = [line, { ...second, stockPrepLineId: 'L3', ...change }, second, { ...line, issueQtyFinal: '60.00' }]
+    checkOrders({ ...base, lines }, {
+      status: 'partial', lineCount: 2,
+      groups: [{ ...shared.groups[0], status: 'ready' }, reviewGroup('missing_stock', change)],
+    })
+  }
+})
+
+test('bad demand or stock without a unit affects all units of just that material and warehouse', () => {
+  const box = { ...second, issueUnit: 'box' }
+  const other = { ...line, warehouse: 'W2', stockPrepLineId: 'L3' }
+  const inventory = [stock, { ...stock, issueUnit: 'box' }, { ...stock, warehouse: 'W2' }]
+  for (const [reason, rows, extraStock, unit] of [
+    ['invalid_quantity', [{ ...box, issueQtyFinal: '-1' }], [], 'box'],
+    ['conflicting_line', [box, { ...box, issueQtyFinal: '41' }], [], 'box'],
+    ['missing_unit', [{ ...box, issueUnit: ' ', unitName: 'box' }], [], ''],
+    ['missing_unit', [box], [{ ...stock, issueUnit: undefined }], 'box'],
+  ]) {
+    checkOrders({ ...base, lines: [line, ...rows, other], inventory: [...inventory, ...extraStock] }, {
+      status: 'partial', lineCount: 1, groups: [
+        reviewGroup(reason, { issueUnit: unit }),
+        reviewGroup(reason),
+        { ...shared.groups[0], warehouse: 'W2', demand: '60', shortage: '0', status: 'ready' },
+      ],
+    })
+  }
+})
+
+test('all materials and warehouses claimed by a conflicting identity need review in any order', () => {
+  const moved = { ...line, warehouse: 'W2' }
+  const changed = { ...line, erpMaterialInternalId: 'M2' }
+  const good = { ...second, erpMaterialInternalId: 'M3' }
+  const inventory = [
+    stock, { ...stock, warehouse: 'W2' }, { ...stock, erpMaterialInternalId: 'M2' }, { ...stock, erpMaterialInternalId: 'M3' },
+  ]
+  const expected = {
+    status: 'partial', lineCount: 1, groups: [
+      reviewGroup('conflicting_line'),
+      reviewGroup('conflicting_line', { warehouse: 'W2' }),
+      reviewGroup('conflicting_line', { erpMaterialInternalId: 'M2' }),
+      { ...shared.groups[0], erpMaterialInternalId: 'M3', demand: '40', shortage: '0', status: 'ready' },
+    ],
+  }
+  checkOrders({ ...base, lines: [line, moved, changed, good], inventory }, expected)
+  const shuffled = [inventory[2], stock, inventory[3], inventory[1]]
+  checkOrders({ ...base, lines: [changed, good, line, moved], inventory: shuffled }, expected)
+})
+
+test('stock problems affect only the matching unit, even alongside a valid retransmission', () => {
+  const lines = [line, { ...second, issueUnit: 'box' }]
+  const box = { ...stock, issueUnit: 'box' }
+  for (const [reason, rows] of [
+    ['unit_mismatch', []],
+    ['stale_stock', [box, { ...box, fresh: false }]],
+    ['invalid_quantity', [box, { ...box, reservedAlreadyDeducted: '-1' }]],
+    ['conflicting_stock', [box, { ...box, netAvailable: '71' }]],
+    ['stale_stock', [box, { ...box, fresh: false }, { ...box, inTransit: '-1' }, { ...box, netAvailable: '71' }]],
+  ]) {
+    checkOrders({ ...base, lines, inventory: [...rows, stock] }, {
+      status: 'partial', lineCount: 1, groups: [
+        reviewGroup(reason, { issueUnit: 'box' }),
+        { ...shared.groups[0], demand: '60', shortage: '0', status: 'ready' },
+      ],
+    })
+  }
+})
+
+test('unused inventory is ignored only after checking scope and attribution', () => {
+  const unused = { ...stock, erpMaterialInternalId: 'M2' }
+  const inventory = [
+    stock, unused, { ...unused, netAvailable: '1' }, { ...unused, fresh: false },
+    { ...unused, issueUnit: '' }, { ...unused, inTransit: '-1' }, { ...stock, issueUnit: 'box', fresh: false },
+  ]
+  checkOrders({ ...base, inventory }, shared)
+  checkOrders({ ...base, inventory: [stock, { ...unused, ledger: 'other' }] }, review('scope_mismatch'))
+  checkOrders({ ...base, inventory: [stock, { ...unused, warehouse: '' }] }, review('partial_input'))
+})
+
+test('batch failures take precedence and multiple review reasons have a stable priority', () => {
   const invalid = { ...line, issueQtyFinal: '-5' }
   const foreign = { ...second, inventorySnapshot: 'other' }
   checkOrders({ ...base, lines: [invalid, foreign] }, review('scope_mismatch'))
   const mixed = { ...base, lines: [invalid, { ...second, issueUnit: '' }] }
   checkOrders(mixed, review('missing_unit'))
+  const lines = [line, { ...second, warehouse: 'W2' }]
+  const inventory = [{ ...stock, warehouse: 'W2', fresh: false }]
+  checkOrders({ ...base, lines, inventory }, review('stale_stock'))
 })
 
 test('frozen input stays intact, including row order, and results share no mutable state', () => {

@@ -6,6 +6,18 @@ const { issueUnitOf } = require('./stock-preparation-unit-context.cjs')
 const SCOPE = ['tenant', 'ledger', 'inventorySnapshot']
 const LINE_ID = ['projectInstance', 'snapshotBatchId', 'stockPrepLineId']
 const DECIMAL = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/
+const REVIEW_PRIORITY = [
+  'missing_unit', 'stale_stock', 'invalid_quantity', 'conflicting_line',
+  'conflicting_stock', 'unit_mismatch', 'missing_stock',
+]
+
+function firstReason(...reasons) {
+  return REVIEW_PRIORITY.find(reason => reasons.includes(reason))
+}
+
+function markForReview(target, reason) {
+  target.reason = firstReason(target.reason, reason)
+}
 
 function review(reason) {
   return { status: 'review', reason, groups: null }
@@ -25,7 +37,7 @@ function hasText(row, field) {
 function validateInput(input) {
   if (!input || own(input, 'completeScope') !== true
     || !SCOPE.every(field => hasText(input, field))) return 'scope_incomplete'
-  if (own(input, 'upstream') !== 'ready') return 'partial_input'
+  if (typeof input !== 'object' || Array.isArray(input) || own(input, 'upstream') !== 'ready') return 'partial_input'
   const lines = own(input, 'lines')
   const inventory = own(input, 'inventory')
   if (!Array.isArray(lines) || !lines.length || !Array.isArray(inventory)) return 'partial_input'
@@ -37,8 +49,6 @@ function validateInput(input) {
   }
   if (lines.some(row => !LINE_ID.every(field => hasText(row, field)))
     || rows.some(row => !hasText(row, 'erpMaterialInternalId') || !hasText(row, 'warehouse'))) return 'partial_input'
-  if (rows.some(row => !hasText(row, 'issueUnit'))) return 'missing_unit'
-  if (inventory.some(row => own(row, 'fresh') !== true)) return 'stale_stock'
   return null
 }
 
@@ -63,8 +73,14 @@ function quantity(value) {
   return { units, places, text: format(units, places) }
 }
 
-function groupOf({ erpMaterialInternalId, warehouse, issueUnit }) {
-  return { erpMaterialInternalId, warehouse, issueUnit: issueUnitOf({ issueUnit }) }
+function groupOf(row) {
+  const { erpMaterialInternalId, warehouse } = row
+  const issueUnit = issueUnitOf({ issueUnit: own(row, 'issueUnit') }) || ''
+  return { erpMaterialInternalId, warehouse, issueUnit }
+}
+
+function pairKey({ erpMaterialInternalId, warehouse }) {
+  return JSON.stringify([erpMaterialInternalId, warehouse])
 }
 
 function groupKey({ erpMaterialInternalId, warehouse, issueUnit }) {
@@ -86,70 +102,103 @@ function summarize({ group, amounts }, { netAvailable, inTransit }) {
   }
 }
 
+function indexDemand(lines) {
+  const seen = new Map()
+  const pairs = new Map()
+  const demand = new Map()
+  for (const row of lines) {
+    // Register every claimed group, even a malformed or conflicting version.
+    const group = groupOf(row)
+    const pairId = pairKey(group)
+    if (!pairs.has(pairId)) pairs.set(pairId, { hasStock: false })
+    const pair = pairs.get(pairId)
+    const key = groupKey(group)
+    if (!demand.has(key)) demand.set(key, { group, pair, amounts: [] })
+    const entry = demand.get(key)
+
+    const amount = quantity(own(row, 'issueQtyFinal'))
+    if (!group.issueUnit) markForReview(pair, 'missing_unit')
+    if (!amount) markForReview(pair, 'invalid_quantity')
+
+    const id = JSON.stringify(LINE_ID.map(field => row[field]))
+    const previous = seen.get(id)
+    if (previous) {
+      if (previous.key !== key || previous.amount !== amount?.text) {
+        markForReview(previous.pair, 'conflicting_line')
+        markForReview(pair, 'conflicting_line')
+      }
+      continue
+    }
+    seen.set(id, { key, pair, amount: amount?.text })
+    if (amount) entry.amounts.push(amount)
+  }
+  return { pairs, demand }
+}
+
+function addStock(entry, row) {
+  if (own(row, 'fresh') !== true) {
+    markForReview(entry, 'stale_stock')
+    return
+  }
+  const netAvailable = quantity(own(row, 'netAvailable'))
+  const inTransit = quantity(own(row, 'inTransit'))
+  const reserved = Object.hasOwn(row, 'reservedAlreadyDeducted') ? quantity(row.reservedAlreadyDeducted) : undefined
+  if (!netAvailable || !inTransit || reserved === null) {
+    markForReview(entry, 'invalid_quantity')
+    return
+  }
+  const previous = entry.stock
+  if (previous) {
+    if (previous.netAvailable.text !== netAvailable.text || previous.inTransit.text !== inTransit.text
+      || (previous.reserved && reserved && previous.reserved.text !== reserved.text)) {
+      markForReview(entry, 'conflicting_stock')
+    }
+    // Keep any explicit reservation for comparison with later retransmissions.
+    if (!reserved) return
+  }
+  entry.stock = { netAvailable, inTransit, reserved }
+}
+
 // The caller supplies the current lines and trusted scope/freshness evidence.
 // No project allocation, unit conversion or approval state is inferred here.
 function calculateStockPreparationShortage(input) {
   const reason = validateInput(input)
   if (reason) return review(reason)
 
-  const lines = input.lines.map(row => ({
-    id: JSON.stringify(LINE_ID.map(field => row[field])),
-    group: groupOf(row),
-    amount: quantity(own(row, 'issueQtyFinal')),
-  }))
-  const inventory = input.inventory.map(row => ({
-    group: groupOf(row),
-    netAvailable: quantity(own(row, 'netAvailable')),
-    inTransit: quantity(own(row, 'inTransit')),
-    reserved: Object.hasOwn(row, 'reservedAlreadyDeducted') ? quantity(row.reservedAlreadyDeducted) : undefined,
-  }))
-  if (lines.some(line => !line.amount)
-    || inventory.some(stock => !stock.netAvailable || !stock.inTransit || stock.reserved === null)) {
-    return review('invalid_quantity')
-  }
-
-  const seen = new Map()
-  const demand = new Map()
-  for (const { id, group, amount } of lines) {
-    const key = groupKey(group)
-    const previous = seen.get(id)
-    if (previous) {
-      if (previous.key !== key || previous.amount !== amount.text) return review('conflicting_line')
+  const { pairs, demand } = indexDemand(input.lines)
+  for (const row of input.inventory) {
+    const pair = pairs.get(pairKey(row))
+    if (!pair) continue
+    const group = groupOf(row)
+    if (!group.issueUnit) {
+      markForReview(pair, 'missing_unit')
       continue
     }
-    seen.set(id, { key, amount: amount.text })
-    if (!demand.has(key)) demand.set(key, { group, amounts: [] })
-    demand.get(key).amounts.push(amount)
-  }
-
-  const stocks = new Map()
-  for (const stock of inventory) {
-    const key = groupKey(stock.group)
-    const previous = stocks.get(key)
-    if (previous) {
-      if (previous.netAvailable.text !== stock.netAvailable.text || previous.inTransit.text !== stock.inTransit.text
-        || (previous.reserved && stock.reserved && previous.reserved.text !== stock.reserved.text)) {
-        return review('conflicting_stock')
-      }
-      // Keep any explicit reservation for comparison with later retransmissions.
-      if (!stock.reserved) continue
-    }
-    stocks.set(key, stock)
+    pair.hasStock = true
+    const entry = demand.get(groupKey(group))
+    if (entry) addStock(entry, row)
   }
 
   const groups = []
+  let reviewReason
+  let lineCount = 0
   for (const key of [...demand.keys()].sort()) {
     const entry = demand.get(key)
-    const stock = stocks.get(key)
-    if (!stock) {
-      const { erpMaterialInternalId, warehouse } = entry.group
-      const otherUnit = inventory.some(({ group }) =>
-        group.erpMaterialInternalId === erpMaterialInternalId && group.warehouse === warehouse)
-      return review(otherUnit ? 'unit_mismatch' : 'missing_stock')
+    let issue = firstReason(entry.pair.reason, entry.reason)
+    if (!issue && !entry.stock) issue = entry.pair.hasStock ? 'unit_mismatch' : 'missing_stock'
+    if (issue) {
+      reviewReason = firstReason(reviewReason, issue)
+      groups.push({ ...entry.group, status: 'review', reason: issue })
+    } else {
+      // Count only distinct lines that contributed to a calculated group.
+      lineCount += entry.amounts.length
+      groups.push(summarize(entry, entry.stock))
     }
-    groups.push(summarize(entry, stock))
   }
-  return { status: 'ready', lineCount: seen.size, groups }
+  if (!reviewReason) return { status: 'ready', lineCount, groups }
+  if (!lineCount) return review(reviewReason)
+  for (const group of groups) group.status ??= 'ready'
+  return { status: 'partial', lineCount, groups }
 }
 
 module.exports = { calculateStockPreparationShortage }
