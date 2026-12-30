@@ -17,7 +17,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
 import { CrossOrgReferenceError, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
-import { assertLinkValueReferences, preflightPartialLinkWrites } from '../multitable/link-value-references'
+import { assertLinkValueReferences, preflightPartialLinkWrites, refuseMissingLinkTargets } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import { requireActingOrg, actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
@@ -489,7 +489,7 @@ import { StorageServiceImpl } from '../services/StorageService'
 import { createUploadMiddleware, loadMulter } from '../types/multer'
 import type { RequestWithFile } from '../types/multer'
 import { MultitableFormulaEngine } from '../multitable/formula-engine'
-import { insertResolvedFormulaDependencies, type FormulaReference } from '../multitable/formula-references'
+import { insertResolvedFormulaDependencies, replaceResolvedFormulaDependencies, type FormulaReference } from '../multitable/formula-references'
 import { relationReferences } from '../multitable/relation-field-references'
 import {
   expressionHasRelationAggregationButNotSole,
@@ -9722,13 +9722,15 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
-  await assertFieldReferences((sql, params = []) => query(sql, params), sheetId, type, property, { stored: property })
+  const formulaReferences = await assertFieldReferences((sql, params = []) => query(sql, params), sheetId, type, property, { stored: property })
   try {
     await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [fieldId, sheetId, name, type, JSON.stringify(property), order])
   } catch (e) {
     if ((e as { code?: string })?.code === '23505') throw new RecordServiceRestoreConflictError(`Config entity id is occupied, cannot undelete: ${fieldId}`)
     throw e
   }
+  // Strict mode: what the formula names now, not what was recorded when the field was deleted.
+  if (formulaReferences) await replaceResolvedFormulaDependencies(query, sheetId, fieldId, formulaReferences)
   // DEFINITION-ONLY (U4-L3) baseline: column values / meta_links / auto-number are NOT recovered by
   // default; the field is NOT re-added to any view config (lazy view re-integration, unaffected by 4c-2).
   // Record the recreate as a `create` revision (source='restore').
@@ -19451,7 +19453,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         const built = buildXlsxImportRecords(parsed, columnMapping.mapping)
         // Each accepted row commits separately. Refuse an unavailable link before importing earlier rows.
-        if (built.records.length > 1) await assertLinkValueReferences(pool.query.bind(pool), sheetId, built.records)
+        if (built.records.length > 1) await assertLinkValueReferences(pool.query.bind(pool), sheetId, built.records, [], undefined, true)
         const recordService = new RecordService(pool, eventBus)
         // A-min-create (#2255): import-xlsx inherits create-time formula-over-lookup recalc via createRecord.
         recordService.setFormulaRecalcHook((q, sid, ids) => recalcNewRecordFormulas(req, q, sid, ids))
@@ -21561,6 +21563,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             const exists = await loadLinkTargetRows(pool.query.bind(pool), field.link.foreignSheetId, ids, effectiveAccess)
             const found = new Set((exists.rows as any[]).map((row: any) => String(row.id)))
             const missing = ids.filter((id) => !found.has(id))
+            refuseMissingLinkTargets(missing)
             if (missing.length > 0) {
               fieldErrors[fieldId] = `Linked record not found: ${missing.join(', ')}`
               continue

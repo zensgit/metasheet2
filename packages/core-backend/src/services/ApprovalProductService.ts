@@ -1,5 +1,7 @@
 import { notifyBatchPostInbox } from './approval-batch-inbox'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
@@ -6335,6 +6337,13 @@ export function cancelRoundSeatArmsWithinFence(assignments: ReadonlyArray<{ assi
   )
 }
 
+/** What a template or a form links to and may not be used: in strict mode a wrong reference, whatever the reason; else `before`. */
+function referenceRefusal(before: ServiceError): ServiceError {
+  if (!isMultiOrgStrict()) return before
+  const { message, statusCode, code } = new CrossOrgReferenceError()
+  return new ServiceError(message, statusCode, code)
+}
+
 export class ApprovalProductService {
   /** Source-result writes share the runtime's seats, frozen graph and round resolver. */
   async batchResultHandler(query: BatchQuery, instanceId: string, userId: string, lock = false) {
@@ -7890,12 +7899,12 @@ export class ApprovalProductService {
           sheetId: target.sheetId,
         })
         if (!auth.ok) {
-          throw new ServiceError(unavailable, 400, 'VALIDATION_ERROR')
+          throw referenceRefusal(new ServiceError(unavailable, 400, 'VALIDATION_ERROR'))
         }
       }
     } catch (err) {
       if (err instanceof ServiceError) throw err
-      throw new ServiceError(unavailable, 400, 'VALIDATION_ERROR')
+      throw referenceRefusal(new ServiceError(unavailable, 400, 'VALIDATION_ERROR'))
     }
   }
 
@@ -8560,12 +8569,12 @@ export class ApprovalProductService {
       { org: actor },
     )
     if (recordLinkAuthzError) {
-      throw new ServiceError(
+      throw referenceRefusal(new ServiceError(
         'Approval form data is invalid',
         400,
         'VALIDATION_ERROR',
         { errors: [recordLinkAuthzError] },
-      )
+      ))
     }
 
     // Server-side amount total-check (design-lock #3161): if the template declares an
@@ -9164,12 +9173,12 @@ export class ApprovalProductService {
         },
       )
       if (finalRecordLinkAuthzError) {
-        throw new ServiceError(
+        throw referenceRefusal(new ServiceError(
           'Approval form data is invalid',
           400,
           'VALIDATION_ERROR',
           { errors: [finalRecordLinkAuthzError] },
-        )
+        ))
       }
 
       const templateVisibleAtWrite = await this.templateVisibleAtCreateBoundary(
