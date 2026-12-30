@@ -115,7 +115,7 @@ END $$`,
 const LISTED_AT = `COALESCE(created_at, 'infinity'::timestamptz)`
 
 const AFTER_BACKFILL: readonly string[] = [
-  'CREATE UNIQUE INDEX meta_bases_one_org_default ON meta_bases (org_id) WHERE is_org_default AND deleted_at IS NULL',
+  'CREATE UNIQUE INDEX meta_bases_one_org_default ON meta_bases (org_id) WHERE is_org_default',
   // The order of the lists in strict mode (src/multitable/readable-batches.ts), which go on from the last row they saw:
   // the bases of an organization, all sheets, the sheets of a base.
   `CREATE INDEX meta_bases_listed ON meta_bases (org_id, (${LISTED_AT}), id) WHERE deleted_at IS NULL`,
