@@ -5367,7 +5367,8 @@ async function testStockPreparationTargetProvisioningRoutes() {
 
   res = await invoke(routes, 'POST', '/api/integration/stock-preparation/target/ensure', {
     user: ADMIN_USER,
-    body: { projectId: 'tenant_1:integration-core' },
+    body: { projectId: 'tenant_1:integration-core', tenantId: null },
+    query: { tenantId: null }, params: { tenantId: null },
   })
   assertOkResponse(res, 201)
   assert.equal(res.body.data.ready, true)
@@ -6021,6 +6022,16 @@ async function testTableActionRoutes() {
     },
   })
 
+  for (const tenantId of [0, false, {}, [WRITE_USER.tenantId]]) {
+    const invalid = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/dry-run', {
+      user: WRITE_USER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+      body: { parameters: { projectNo: 'P-001' } }, query: { tenantId },
+    })
+    assert.equal(invalid.statusCode, 403)
+    assert.equal(invalid.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+    assert.equal(adapterCalls.length, 0)
+  }
+
   let res = await invoke(routes, 'GET', '/api/integration/table-actions', {
     user: READ_USER,
     query: { workspaceId: 'workspace_1' },
@@ -6147,11 +6158,11 @@ async function testTableActionMvpPersistRoute() {
     archiveLogs.push({ level, message, fields })
     if (loggerUnavailable) throw new Error('log sink unavailable')
   }
-  function assertArchiveLog(res, outcome, code = res.body.error?.code ?? null) {
+  function assertArchiveLog(res, outcome) {
     assert.deepEqual(archiveLogs.splice(0), [{
       level: outcome === 'fail' ? 'warn' : 'info',
       message: '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
-      fields: { outcome, status: res.statusCode, code },
+      fields: { outcome, status: res.statusCode, code: res.body.error?.code ?? null },
     }])
   }
   const { calls, services } = createMockServices({
@@ -6343,6 +6354,25 @@ async function testTableActionMvpPersistRoute() {
   assertArchiveLog(res, 'skip')
   archiveTablesProvisioned = true
 
+  const sheetId = tableActionConfig().target.sheetId
+  const targetRows = store.sheetFor(sheetId)
+  for (const [code, projectNo, idempotencyKey] of [
+    ['TARGET_SHEET_FOREIGN_PROJECT', 'P-OTHER', 'other-row'],
+    ['STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED', 'P-001', `split:v1:${'b'.repeat(64)}`],
+  ]) {
+    targetRows.set('row', { id: 'row', sheetId, data: { projectNo, idempotencyKey, active: true } })
+    res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+      user: ADMIN_USER,
+      params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+      body: { parameters: { projectNo: 'P-001' } },
+    })
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, code)
+    assertArchiveLog(res, 'fail')
+    assert.equal(store.writes.length, 0)
+  }
+  targetRows.delete('row')
+
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
     user: ADMIN_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
@@ -6464,11 +6494,64 @@ async function testTableActionMvpPersistRoute() {
     body: { parameters: { projectNo: 'P-001' } },
   })
   assert.equal(res.statusCode, 409)
-  assert.equal(res.body.error.code, 'PERSIST_PRIVATE_SOURCE_FAILURE')
-  assertArchiveLog(res, 'fail', 'UNLISTED')
+  assert.equal(res.body.error.code, 'UNLISTED')
+  assertArchiveLog(res, 'fail')
+  for (const forbidden of [privateSourceFailure, sourceLoadError.code, sourceLoadError.details.material]) {
+    assert.equal(deepStringIncludes(res.body, forbidden), false)
+  }
+
+  // A recognized code on an arbitrary host error does not make its text or details safe.
+  sourceLoadError.code = 'PERSIST_IDEMPOTENCY_CONFLICT'
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 409)
+  assert.equal(res.body.error.code, 'PERSIST_IDEMPOTENCY_CONFLICT')
+  assertArchiveLog(res, 'fail')
+  assert.equal(deepStringIncludes(res.body, privateSourceFailure), false)
+  assert.equal(deepStringIncludes(res.body, sourceLoadError.details.material), false)
   } finally {
     if (previousGate === undefined) delete process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED = previousGate
+  }
+}
+
+async function testDirectMvpSyncPersistDiagnostics() {
+  const path = '/api/integration/stock-preparation/mvp/sync/persist'
+  const store = createInMemoryMvpPersistStore()
+  const logs = []
+  const { routes } = mountRoutes(createMockServices().services, {
+    recordsApi: store.recordsApi,
+    provisioningApi: store.provisioningApi,
+    logger: {
+      logWithoutRequestContext(level, message, fields) { logs.push({ level, message, fields }) },
+      warn() { logs.push('unexpected generic warning') },
+    },
+  })
+  const input = {
+    projectId: 'synthetic_project', syncRunId: 'synthetic_run', snapshotBatchId: 'synthetic_batch',
+    sourceProjectNo: 'SYN-01',
+    expansionResult: [{ componentSourceId: 'SYN', componentCode: 'SYN-02', path: '/root/SYN-02', rawQuantity: 1 }],
+  }
+  for (const [user, body, status, outcome, code] of [
+    [ADMIN_USER, input, 201, 'ok', null],
+    [ADMIN_USER, input, 200, 'ok', null],
+    [READ_USER, input, 403, 'skip', 'FORBIDDEN'],
+    [ADMIN_USER, {}, 422, 'fail', 'SYNC_RUN_PLAN_CONFIG_INVALID'],
+    [ADMIN_USER, { SYN_PRIVATE_FIELD: true }, 400, 'fail', 'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID'],
+    [ADMIN_USER, { ...input, syncRunId: 'another_run' }, 409, 'fail', 'PERSIST_IDEMPOTENCY_CONFLICT'],
+  ]) {
+    const res = await invoke(routes, 'POST', path, { user, body })
+    assert.equal(res.statusCode, status)
+    assert.equal(res.body.error?.code ?? null, code)
+    assert.equal(deepStringIncludes(res.body, 'SYN_PRIVATE_FIELD'), false)
+    assert.deepEqual(logs.splice(0), [{
+      level: outcome === 'fail' ? 'warn' : 'info',
+      message: `[plugin-integration-core] archive completed: POST ${path}`,
+      fields: { outcome, status, code },
+    }])
   }
 }
 
@@ -10048,7 +10131,7 @@ function createInMemoryMvpPersistStore() {
       return Object.fromEntries((fieldIds || []).map((fieldId) => [fieldId, fieldId]))
     },
   }
-  return { recordsApi, provisioningApi, writes, findObjectSheetCalls }
+  return { recordsApi, provisioningApi, writes, findObjectSheetCalls, sheetFor }
 }
 
 // A records+provisioning facade that COUNTS and THROWS on every call — for the guard/OFF paths, which
@@ -10415,8 +10498,12 @@ function createPlmAutoPersistHarness({ recordsApi, provisioningApi, writerActivi
       },
     },
   })
-  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity })
-  return { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls }
+  const logs = []
+  const logger = { logWithoutRequestContext(_level, message, fields) {
+    if (message.endsWith(T3B_SOURCE_RUN_PATH)) logs.push(fields)
+  } }
+  const { routes } = mountRoutes(services, { recordsApi, provisioningApi, writerActivity, logger })
+  return { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls, logs }
 }
 
 function t3bRequestBody(overrides = {}) {
@@ -10448,7 +10535,7 @@ function withPlmAutoPersistFlag(value, run) {
 async function testStockPreparationPlmSourceRunAutoPersistOn() {
   await withPlmAutoPersistFlag('true', async () => {
     const store = createInMemoryMvpPersistStore()
-    const { routes, sourceReadCalls, externalWriteCalls } = createPlmAutoPersistHarness({
+    const { routes, sourceReadCalls, externalWriteCalls, logs } = createPlmAutoPersistHarness({
       recordsApi: store.recordsApi,
       provisioningApi: store.provisioningApi,
     })
@@ -10504,6 +10591,12 @@ async function testStockPreparationPlmSourceRunAutoPersistOn() {
     assert.equal(replay.body.data.evidence.internalWriteExecuted, false)
     assert.equal(replay.body.data.autoPersist.persisted, false)
     assert.equal(replay.body.data.autoPersist.mode, 'skipped_existing')
+    await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: READ_USER, body: t3bRequestBody() })
+    assert.deepEqual(logs, [
+      { outcome: 'ok', status: 201, code: null },
+      { outcome: 'ok', status: 200, code: null },
+      { outcome: 'skip', status: 403, code: 'FORBIDDEN' },
+    ])
     assert.ok(sourceReadCalls.length > readsBeforeReplay, 'the replay reads the source again')
     assert.equal(store.writes.filter((write) => write.op === 'create').length, createsBeforeReplay, 'an exact replay creates no new rows')
   })
@@ -10589,7 +10682,7 @@ async function testStockPreparationPlmSourceRunAutoPersistConfigGuard() {
   ]
   await withPlmAutoPersistFlag('true', async () => {
     const bomb = createCountingThrowMvpApis()
-    const { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls } = createPlmAutoPersistHarness({
+    const { routes, sourceReadCalls, adapterCreateCalls, externalWriteCalls, logs } = createPlmAutoPersistHarness({
       recordsApi: bomb.recordsApi,
       provisioningApi: bomb.provisioningApi,
       fieldMap: forbiddenFieldMap,
@@ -10598,6 +10691,7 @@ async function testStockPreparationPlmSourceRunAutoPersistConfigGuard() {
     const res = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
     assert.equal(res.statusCode, 422, 'forbidden marker target rejects the whole run')
     assert.equal(res.body.error.code, 'STOCK_PREPARATION_PLM_AUTOPERSIST_CONFIG_TARGET_FORBIDDEN')
+    assert.deepEqual(logs, [{ outcome: 'fail', status: 422, code: res.body.error.code }])
     // The rejection names only the forbidden TARGET vocabulary — never the source column.
     assert.equal(deepStringIncludes(res.body, 'missingChildBom'), true, 'the forbidden target vocabulary is named')
     assert.equal(deepStringIncludes(res.body, 'secretSourceColumn9911'), false, 'the source column name never crosses the response')
@@ -10637,7 +10731,7 @@ async function testStockPreparationPlmSourceRunAutoPersistLineStatus() {
     // at ZERO calls — and the raw lifecycle value never crosses the response.
     for (const rawLifecycle of ['released', 'obsolete', 'WIP']) {
       const bomb = createCountingThrowMvpApis()
-      const { routes, sourceReadCalls } = createPlmAutoPersistHarness({
+      const { routes, sourceReadCalls, logs } = createPlmAutoPersistHarness({
         recordsApi: bomb.recordsApi,
         provisioningApi: bomb.provisioningApi,
         fieldMap: statusFieldMap,
@@ -10649,6 +10743,7 @@ async function testStockPreparationPlmSourceRunAutoPersistLineStatus() {
       const res = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
       assert.equal(res.statusCode, 422, `${rawLifecycle}: unsupported lifecycle rejects the whole envelope`)
       assert.equal(res.body.error.code, 'STOCK_PREPARATION_PLM_AUTOPERSIST_LINE_STATUS_UNSUPPORTED', `${rawLifecycle}: dedicated coarse code`)
+      assert.deepEqual(logs, [{ outcome: 'fail', status: 422, code: res.body.error.code }])
       assert.equal(res.body.error.details.unsupportedRowCount, 1, `${rawLifecycle}: only the stable row count is disclosed`)
       assert.equal(deepStringIncludes(res.body, rawLifecycle), false, `${rawLifecycle}: the raw lifecycle value never crosses the response`)
       assert.equal(sourceReadCalls.length, 1, `${rawLifecycle}: the read-only source read ran`)
@@ -10774,6 +10869,39 @@ async function testStockPreparationPlmSourceRunAutoPersistOffInert() {
 
 async function testStockPreparationPlmSourceRunAutoPersistFailureIsCoarse() {
   await withPlmAutoPersistFlag('true', async () => {
+    // Upstream validation normally catches these shapes first. Exercise the route wrapper
+    // with the actual bridge refusals at an injected failure point.
+    const bridge = require('../lib/stock-preparation-plm-source-persist-bridge.cjs')
+    for (const [suffix, reject, details] of [
+      ['CONFIG_SHAPE_INVALID', () => bridge.assertPlmAutoPersistSourceConfigSafe({ fieldMap: [] }),
+        { field: 'fieldMap', reason: 'fieldmap_empty' }],
+      ['INTAKE_INVALID', () => bridge.buildPlmSourcePersistInput({ request: {}, intake: {} }),
+        { field: 'intake.rowErrors', reason: 'empty_array_required' }],
+    ]) {
+      const { recordsApi, provisioningApi } = createInMemoryMvpPersistStore()
+      provisioningApi.findObjectSheet = reject
+      const { routes, logs } = createPlmAutoPersistHarness({ recordsApi, provisioningApi })
+      const reply = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
+      assert.equal(reply.statusCode, 422)
+      assert.equal(reply.body.error.code, 'STOCK_PREPARATION_PLM_AUTOPERSIST_' + suffix)
+      assert.deepEqual({ ...reply.body.error.details }, details)
+      assert.deepEqual(logs, [{ outcome: 'fail', status: 422, code: reply.body.error.code }])
+    }
+
+    for (const code of ['SYN_UNKNOWN', 'STOCK_PREPARATION_PLM_AUTOPERSIST_INTAKE_INVALID']) {
+      const { recordsApi, provisioningApi } = createInMemoryMvpPersistStore()
+      provisioningApi.findObjectSheet = async () => {
+        throw Object.assign(new Error('SYN_HOST_MESSAGE'), { status: 503, code, details: { field: 'SYN_HOST_FIELD' } })
+      }
+      const { routes, logs } = createPlmAutoPersistHarness({ recordsApi, provisioningApi })
+      const reply = await invoke(routes, 'POST', T3B_SOURCE_RUN_PATH, { user: ADMIN_USER, body: t3bRequestBody() })
+      assert.equal(reply.statusCode, 503)
+      assert.equal(deepStringIncludes(reply.body, 'SYN_HOST_MESSAGE'), false)
+      assert.deepEqual(reply.body.error.details, {})
+      assert.equal(reply.body.error.code, code === 'SYN_UNKNOWN' ? 'UNLISTED' : code)
+      assert.deepEqual(logs, [{ outcome: 'fail', status: 503, code: reply.body.error.code }])
+    }
+
     // OD-4/OD-5: a mid-persist failure surfaces as a coarse values-free error — no intake echo, no
     // partial counters, no business values — and the response never claims the write succeeded.
     const store = createInMemoryMvpPersistStore()
@@ -10972,6 +11100,7 @@ async function main() {
   await testFieldOptionsSyncDisableMissing()
   await testTableActionRoutes()
   await testTableActionMvpPersistRoute()
+  await testDirectMvpSyncPersistDiagnostics()
   await testLargeBomBackgroundExpansionJobRoutes()
   await testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun()
   await testLargeBomBackgroundExpansionJobsSurviveDurableRouteRemount()
@@ -11229,6 +11358,22 @@ async function testStockPreparationStructureWriteSteeringHasNoEffect() {
   ]
   let reached = 0
   for (const [routePath, baseBody] of routesUnderTest) {
+    const provisioning = createStockPreparationTargetProvisioningApi({ sheetExists: true })
+    const { routes } = mountRoutes(createMockServices().services, { provisioningApi: provisioning.api })
+    for (const carrier of ['body', 'query', 'params']) {
+      for (const tenantId of [42, false, {}, []]) {
+        const request = { user: admin, body: { ...baseBody }, query: {}, params: {} }
+        request[carrier].tenantId = tenantId
+        const res = await invoke(routes, 'POST', routePath, request)
+        if (routePath.endsWith('/repair') && res.statusCode === 400) {
+          assert.match(res.body.error.code, /^STOCK_PREPARATION_MVP_REPAIR_(STEERING_NOT_ALLOWED|REQUEST_INVALID)$/)
+        } else {
+          assert.equal(res.statusCode, 403, routePath + ' ' + carrier)
+          assert.equal(res.body.error.code, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+        }
+        assert.equal(provisioning.calls.length, 0)
+      }
+    }
     for (const steer of steerings) {
       const { services } = createMockServices()
       services.stockPreparationAuditStore = { async append() {}, async list() { return { rowCount: 0, entries: [] } } }

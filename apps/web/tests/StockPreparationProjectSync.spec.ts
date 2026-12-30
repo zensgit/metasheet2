@@ -179,10 +179,14 @@ describe('項目接入 — the four-step import run', () => {
       dryRun: vi.fn().mockResolvedValue(plan({ counts: { add: 0, update: 0, skip: 12, inactive: 0, manual_confirm: 0 } })),
       apply: vi.fn().mockResolvedValue(applied({
         apply: { counts: { created: 0, updated: 0, inactive: 0, skipped: 12, held: 0, failed: 0 } },
+        pullBatch: { stamped: false, reason: 'no_creates' },
       })),
+      archive: vi.fn().mockResolvedValue(archived({ status: 'skipped_existing', persisted: false, created: { batch: 0, lines: 0, run: 0 } })),
     })
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
     expect(stepOf(report, 'apply')).toMatchObject({ status: 'ok', reason: 'ALREADY_UP_TO_DATE' })
+    expect(api.archive).toHaveBeenCalledTimes(1)
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'ok', reason: 'BATCH_ALREADY_ARCHIVED' })
     expect(report.verdict).toBe('already_up_to_date')
     expect(report.imported).toBe(false) // nothing landed, because nothing needed to
     expect(report.pass).toBe(true)
@@ -591,18 +595,30 @@ describe('項目接入 — the four-step import run', () => {
     expect(classifyRefreshApplyFailure('OTHER_ERROR', context)).toBeNull()
   })
 
-  it('9b: on the wire, ExternalSystemNotFoundError (a class-name code the clamp drops) lands on the source-not-found reason', async () => {
-    wireFetch.mockReset()
-    wireFetch.mockImplementation(async () => new Response(JSON.stringify({
+  it.each([
+    ['ExternalSystemNotFoundError', 404, 'BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND'],
+    ['ExternalSystemValidationError', 400, 'BATCH_ARCHIVE_FAILED'],
+    ['ExternalSystemConflictError', 409, 'BATCH_ARCHIVE_FAILED'],
+  ] as const)('keeps the archive log code %s and its plain-language reason', async (code, status, reason) => {
+    wireFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({
       ok: false,
-      error: { code: 'ExternalSystemNotFoundError', message: 'external system not found', details: { id: PLANTED_SECRET } },
-    }), { status: 404 }))
-    const error = await createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).archive(PROJECT_NO).then(() => null, (caught: unknown) => caught)
+      error: { code, message: PLANTED_SECRET, details: { id: PLANTED_SECRET } },
+    }), { status }))
+    const { archive } = createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' })
+    const error = await archive(PROJECT_NO).then(() => null, (caught: unknown) => caught)
     expect(error).toBeInstanceOf(StockPreparationProjectSyncCallError)
-    expect(error).toMatchObject({ status: 404, code: null })
+    expect(error).toMatchObject({ status, code })
     expect(JSON.stringify(error)).not.toContain(PLANTED_SECRET)
-    const failure = error as StockPreparationProjectSyncCallError
-    expect(classifyArchiveFailure(failure.status, failure.code)).toEqual({ status: 'fail', reason: 'BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND' })
+    expect(classifyArchiveFailure(status, code)).toEqual({ status: 'fail', reason })
+    expect(clampErrorCode(code)).toBeNull()
+  })
+
+  it('drops unrecognized class names on the archive wire', async () => {
+    wireFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: false, error: { code: 'ExternalSystemPrivateError' },
+    }), { status: 409 }))
+    const { archive } = createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' })
+    await expect(archive(PROJECT_NO)).rejects.toMatchObject({ status: 409, code: null })
   })
 
   it.each([
@@ -1447,7 +1463,7 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     ['a refusal page (4xx)', 403, '<html></html>', 'WRITE_FAILED'],
     ['this server\'s own failure', 500, '{"ok":false,"error":{"code":"SOME_FAILURE"}}', 'WRITE_FAILED'],
     ['this server\'s own failure without a code', 500, '{"ok":false}', 'WRITE_FAILED'],
-    ['a write that failed', 200, '{"ok":true,"data":{"status":"failed"}}', 'WRITE_FAILED'],
+    ['a write with no confirmed rows', 200, '{"ok":true,"data":{"status":"failed"}}', 'WRITE_ROWS_UNCONFIRMED'],
   ])('through the response parser: %s', async (_name, status, body, reason) => {
     wireFetch.mockReset()
     wireFetch.mockResolvedValue(new Response(body, { status }))

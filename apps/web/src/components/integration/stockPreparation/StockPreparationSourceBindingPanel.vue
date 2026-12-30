@@ -23,7 +23,7 @@
         {{ view.effectiveExternalSystemId }}
       </code>
     </p>
-    <p v-if="view" class="stock-prep-source__origin" data-testid="stock-prep-source-origin">
+    <p v-if="view && (view.origin === 'unconfigured' || sourceLive)" class="stock-prep-source__origin" data-testid="stock-prep-source-origin">
       {{ bi(originText.zh, originText.en) }}
     </p>
 
@@ -79,14 +79,14 @@
       <!-- Rendered from the SERVER's own `takesEffectWithoutRestart`: a deployment that cannot honour
            it drops the line instead of making a promise. -->
       <p
-        v-if="view?.takesEffectWithoutRestart"
+        v-if="sourceLive"
         class="stock-prep-source__no-restart"
         data-testid="stock-prep-source-no-restart"
       >
         {{ bi(noRestart.zh, noRestart.en) }}
       </p>
 
-      <p v-if="candidates.length === 0" class="stock-prep-source__empty" data-testid="stock-prep-source-empty">
+      <p v-if="view && candidates.length === 0" class="stock-prep-source__empty" data-testid="stock-prep-source-empty">
         {{ bi(
           '这里没有可选的连接 —— 请先在「数据工厂」里新增一个只读数据库连接并启用它。已登记但不属于您管理的连接不会出现在这里。',
           'There are no connections to choose from — add a read-only database connection in Data Factory and activate it first. Connections you do not manage are not listed here.',
@@ -102,7 +102,7 @@
             `Change 备料's data source to “${pendingName}”? Every later 同步这个项目 will read from that database.`,
           ) }}
         </p>
-        <p class="stock-prep-source__confirm-note">{{ bi(noRestart.zh, noRestart.en) }}</p>
+        <p v-if="sourceLive" class="stock-prep-source__confirm-note">{{ bi(noRestart.zh, noRestart.en) }}</p>
         <button
           type="button"
           class="stock-prep-source__save stock-prep-source__save--confirm"
@@ -123,7 +123,8 @@
         </button>
       </div>
 
-      <p v-if="saved" class="stock-prep-source__saved" data-testid="stock-prep-source-saved">
+      <p v-if="saveWarning" role="alert">{{ saveWarning }}</p>
+      <p v-if="saveVerified" class="stock-prep-source__saved" data-testid="stock-prep-source-saved">
         {{ bi(
           '已保存,并且已经生效 —— 下一次「同步这个项目」就会从新来源取数,不用重启。',
           'Saved, and already live — the next 同步这个项目 reads from the new source. No restart needed.',
@@ -225,7 +226,25 @@ const view = ref<StockPreparationSourceBindingView | null>(null)
 const selected = ref('')
 useWorkbenchDraft(() => !!selected.value && selected.value !== view.value?.effectiveExternalSystemId)
 const pending = ref<StockPreparationSourceCandidate | null>(null)
-const saved = ref(false)
+const saveResult = ref<{ targetId: string; acknowledged: boolean } | null>(null)
+const sourceLive = computed(() => {
+  const current = view.value
+  const saved = saveResult.value
+  if (!current?.effectiveExternalSystemId || current.takesEffectWithoutRestart !== true || current.effectiveSourceProblem !== null) return false
+  return !saved || (saved.acknowledged && current.effectiveExternalSystemId === saved.targetId)
+})
+const saveVerified = computed(() => saveResult.value !== null && sourceLive.value)
+const saveWarning = computed(() => {
+  if (!saveResult.value || busy.value || saveVerified.value) return ''
+  if (!view.value) {
+    return saveResult.value.acknowledged
+      ? bi('来源已更改，请刷新页面后重新检查。', 'Source changed. Refresh the page and check again.')
+      : bi('无法确认当前来源，请刷新页面后重新检查。', 'Could not confirm the current source. Refresh the page and check again.')
+  }
+  return saveResult.value.acknowledged
+    ? bi('无法确认新来源已生效，请核对当前来源。', 'Could not confirm the new source is live. Check the current source.')
+    : ''
+})
 
 const noRestart = STOCK_PREP_SOURCE_NO_RESTART
 const adminOnly = STOCK_PREP_SOURCE_ADMIN_ONLY
@@ -264,7 +283,7 @@ const status = computed<StockPrepSourcePanelStatus>(() => {
     externalSystemId,
     unreadable: Boolean(view.value?.effectiveSourceProblem),
     needsAttention: !canBind.value || errorStatus.value !== null || pending.value !== null
-      || Boolean(view.value?.effectiveSourceProblem),
+      || Boolean(view.value?.effectiveSourceProblem) || Boolean(saveWarning.value),
   }
 })
 watch(status, (next) => emit('status', next), { immediate: true })
@@ -307,6 +326,7 @@ function publishBinding(): void {
 }
 
 async function load(): Promise<void> {
+  saveResult.value = null
   // A non-admin never calls the admin-tier route: the server would refuse, and rendering that
   // refusal as an error would tell them a control exists that does not exist for them.
   // Upward, that is NOT the same as "there is no binding" — it is "nobody asked", so the wizard is
@@ -330,7 +350,7 @@ async function load(): Promise<void> {
 }
 
 function askToSave(): void {
-  saved.value = false
+  saveResult.value = null
   errorStatus.value = null
   refusalReason.value = null
   pending.value = candidates.value.find((candidate) => candidate.externalSystemId === selected.value) || null
@@ -342,18 +362,23 @@ async function save(): Promise<void> {
   busy.value = true
   errorStatus.value = null
   refusalReason.value = null
+  pending.value = null
+  view.value = null
+  selected.value = ''
+  publishBinding()
+  // A failed response can follow a committed change. Re-read after either outcome.
   try {
     await setStockPreparationSourceBinding(props.scope, target.externalSystemId)
-    pending.value = null
-    saved.value = true
-    // Re-read rather than patching local state: the server is the authority on what the action will
-    // now resolve, and reporting a save the server did not make is the one thing this panel must
-    // never do.
+    saveResult.value = { targetId: target.externalSystemId, acknowledged: true }
+  } catch (error) {
+    saveResult.value = { targetId: target.externalSystemId, acknowledged: false }
+    recordError(error)
+  }
+  try {
     view.value = await readStockPreparationSourceBinding(props.scope)
     selected.value = view.value.effectiveExternalSystemId || ''
   } catch (error) {
-    recordError(error)
-    pending.value = null
+    if (errorStatus.value === null) recordError(error)
   } finally {
     busy.value = false
     publishBinding()

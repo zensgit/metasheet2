@@ -23,7 +23,7 @@
       <p data-testid="sp-yida-draft-recheck">恢复只带回填写内容：测试连接、读取字段和预演都要重新做一遍；恢复本身不占用槽位、不代表确认、不授权、不写宜搭。</p>
       <p v-if="restoredDraft.credentialHint" data-testid="sp-yida-draft-credentials">{{ restoredDraft.credentialHint }}</p>
       <button type="button" data-testid="sp-yida-draft-continue" @click="restoredDraft = null">继续填写</button>
-      <button type="button" data-testid="sp-yida-draft-discard" :disabled="draftBusy" @click="discardDraft">丢弃草稿</button>
+      <button type="button" data-testid="sp-yida-draft-discard" :disabled="busy || draftBusy || draftState === 'saving'" @click="discardDraft">丢弃草稿</button>
     </div>
     <p v-if="draftStatusText" data-testid="sp-yida-draft-status" :data-state="draftState">{{ draftStatusText }}</p>
     <button v-if="draftState === 'conflict'" type="button" data-testid="sp-yida-draft-overwrite" :disabled="draftBusy" @click="overwriteDraft">用本页内容覆盖草稿</button>
@@ -56,7 +56,7 @@
     <div v-show="!setupDone || legacyShown" class="sp-yida-setup__body" data-testid="sp-yida-body">
     <!-- ── 第 1 步：表单信息与测试连接 ── -->
     <!-- v-show, never v-if: what is typed in a step stays while another one shows. -->
-    <fieldset v-show="stepVisible(1)" class="sp-yida-setup__step" data-testid="sp-yida-form-info" data-step="1" :disabled="formLocked">
+    <fieldset v-show="stepVisible(1)" class="sp-yida-setup__step" data-testid="sp-yida-form-info" data-step="1" :disabled="formLocked || draftBusy">
       <legend tabindex="-1">{{ reuseAvailable ? '1 原表本地预演' : '1 表单信息与测试连接' }}</legend>
       <p v-if="!reuseAvailable">凭据只在本页内存里，不保存到文件、不写日志；离开本页即清空。测试连接只换一次令牌、读一次表单字段，不写宜搭。</p>
       <!-- Issue #7066: reuse one verified application connection for the next form of the same application. -->
@@ -127,7 +127,7 @@
     </fieldset>
 
     <!-- ── 第 2 步：字段映射 ── -->
-    <fieldset v-show="stepVisible(2)" class="sp-yida-setup__step" data-testid="sp-yida-mapping" data-step="2" :disabled="localLocked">
+    <fieldset v-show="stepVisible(2)" class="sp-yida-setup__step" data-testid="sp-yida-mapping" data-step="2" :disabled="localLocked || draftBusy">
       <legend tabindex="-1">2 字段映射</legend>
       <p>左边选备料字段，右边选宜搭字段。七项身份字段（项目号、图号、名称、规格、材质、版本、父组件图号）和数量必须映射，系统自动把七项身份作为业务键。</p>
       <div v-for="(row, index) in mappingRows" :key="index" class="sp-yida-setup__map-row" :data-testid="`sp-yida-map-row-${index}`">
@@ -135,7 +135,7 @@
         <label v-if="!manualTargets">宜搭字段<select :value="row.target" :data-testid="`sp-yida-map-target-${index}`" @change="targetChanged(row, $event)"><option value="">请选择</option><option v-for="field in targetOptions(index)" :key="field.fieldId" :value="field.fieldId">{{ field.label || field.fieldId }} · {{ componentLabel(field.componentName) }} · {{ field.fieldId }}</option></select></label>
         <template v-else>
           <label>宜搭组件 ID<input v-model="row.target" :data-testid="`sp-yida-map-target-${index}`" autocomplete="off" @input="fillOptions(row)"></label>
-          <label>控件<select :value="row.control" :data-testid="`sp-yida-map-control-${index}`" @change="setYidaSetupControl(row, ($event.target as HTMLSelectElement).value as YidaSetupControl)"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
+          <label>控件<select :value="row.control" :data-testid="`sp-yida-map-control-${index}`" @change="setYidaSetupControl(row, ($event.target as HTMLSelectElement).value as YidaSetupControl)"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect" :disabled="stockPrepYidaSourceField(row.source)?.identity">下拉多选</option><option value="checkbox" :disabled="stockPrepYidaSourceField(row.source)?.identity">多选</option></select></label>
         </template>
         <template v-if="isYidaChoice(row.control)">
           <label>取值方式
@@ -152,7 +152,7 @@
             <p v-if="optionsNote(row)" class="sp-yida-setup__note" :data-testid="`sp-yida-map-options-note-${index}`">{{ optionsNote(row) }}</p>
           </template>
         </template>
-        <label><input v-model="row.yidaRequired" type="checkbox" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
+        <label><input v-model="row.yidaRequired" type="checkbox" :disabled="row.yidaRequired && requiredByForm.has(row.target)" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
         <button type="button" :data-testid="`sp-yida-map-remove-${index}`" @click="mappingRows.splice(index, 1)">移除</button>
         <div v-if="checkFor(index)" class="sp-yida-setup__map-check" :data-level="checkFor(index)!.level" :data-testid="`sp-yida-map-check-${index}`">
           <p v-if="checkFor(index)!.title !== null" :data-testid="`sp-yida-map-name-${index}`">对应宜搭字段：「{{ checkFor(index)!.title || '（无标题）' }}」 · {{ checkFor(index)!.componentLabel }} · {{ checkFor(index)!.target }}<span v-if="checkFor(index)!.level === 'ok'">（已核对）</span></p>
@@ -160,11 +160,11 @@
         </div>
       </div>
       <button v-if="mappingRows.length < sourceFields.length" type="button" data-testid="sp-yida-map-add" @click="mappingRows.push(blankMappingRow())">添加映射行</button>
-      <ul v-if="mappingIssues.length > 0" data-testid="sp-yida-map-issues"><li v-for="(issue, index) in mappingIssues" :key="index">{{ issue.row === null ? '' : `第 ${issue.row + 1} 行：` }}{{ issue.message }}</li></ul>
+      <ul v-if="mappingIssues.length > 0" data-testid="sp-yida-map-issues"><li v-for="(issue, index) in mappingIssues" :key="index" :data-code="issue.code">{{ issue.row === null ? '' : `第 ${issue.row + 1} 行：` }}{{ bi(issue.message, issue.messageEn ?? issue.message) }}</li></ul>
     </fieldset>
 
     <!-- ── 第 3 步：预演 ── -->
-    <fieldset v-show="stepVisible(3)" class="sp-yida-setup__step" data-testid="sp-yida-preview" data-step="3" :disabled="localLocked">
+    <fieldset v-show="stepVisible(3)" class="sp-yida-setup__step" data-testid="sp-yida-preview" data-step="3" :disabled="localLocked || draftBusy">
       <legend tabindex="-1">3 预演（只在本页，不发送）</legend>
       <details data-testid="sp-yida-rows-details" :open="rowsText.length === 0">
         <summary>预演数据（默认用合成样例）</summary>
@@ -196,7 +196,7 @@
     </fieldset>
 
     <!-- ── 第 4 步：保存启用 ── -->
-    <fieldset v-if="state?.status !== 'initialized'" v-show="!setupDone && shownStep === 4" class="sp-yida-setup__step" data-testid="sp-yida-save" data-step="4" :disabled="busy || invalidated || uncertain">
+    <fieldset v-if="state?.status !== 'initialized'" v-show="!setupDone && shownStep === 4" class="sp-yida-setup__step" data-testid="sp-yida-save" data-step="4" :disabled="busy || draftBusy || invalidated || uncertain">
       <legend tabindex="-1">4 保存启用</legend>
       <p>保存后，凭据由服务器加密封存，规则草稿会自动下载为 JSON 文件。</p>
       <label>
@@ -205,7 +205,7 @@
       </label>
       <section v-if="keyChecks.length > 0" data-testid="sp-yida-key-check">
         <h4>主要字段核对（保存后不能修改）</h4>
-        <ul><li v-for="check in keyChecks" :key="check.source" :data-level="check.level" :data-testid="`sp-yida-key-check-${check.source}`">{{ check.sourceLabel }} → {{ check.title === null ? '' : `「${check.title || '（无标题）'}」` }}{{ check.target }}：{{ check.level === 'ok' ? '已核对' : check.level === 'review' ? '请核对（见第 2 步提示）' : '未读表，无法自动核对' }}</li></ul>
+        <ul><li v-for="check in keyChecks" :key="check.source" :data-level="check.level" :data-testid="`sp-yida-key-check-${check.source}`">{{ check.sourceLabel }} → {{ check.title === null ? '' : `「${check.title || '（无标题）'}」` }}{{ check.target }}：{{ check.level === 'ok' ? '已核对' : check.level === 'blocked' ? bi('请返回第 2 步修改', 'Edit the mapping in step 2') : check.level === 'review' ? '请核对（见第 2 步提示）' : '未读表，无法自动核对' }}</li></ul>
         <label v-if="keyCheckNeedsAck"><input :checked="keyCheckAck" type="checkbox" data-testid="sp-yida-key-check-ack" @change="setKeyCheckAck">{{ keyChecks.some(check => check.level === 'review') ? '我已逐项核对标「请核对」的主要字段，ID 对应的就是要写入的那一列' : '我已对照宜搭表单逐项确认以上组件 ID' }}</label>
       </section>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
@@ -256,8 +256,8 @@ import { createYidaInitializationClient, YidaInitializationClientError, yidaCred
   type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
   type YidaSavedConnection, type YidaSetupDraftContent } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
-import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, dropRawForProject, mappableYidaFields, setYidaSetupControl, STOCK_PREP_YIDA_SOURCE_FIELDS,
-  stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupControl, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
+import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, dropRawForProject, fitsYidaSetupControl, mappableYidaFields, setYidaSetupControl, STOCK_PREP_YIDA_SOURCE_FIELDS,
+  stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, yidaIdentityHint, yidaIdentityHintEn, type YidaSetupControl, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
 import { isYidaChoice, yidaOptionDifference } from '../../../services/integration/yidaTargetSettings'
 import { checkYidaMappings, yidaMappingFlagText, type YidaMappingCheck, type YidaMappingCheckFlag } from '../../../services/integration/yidaMappingCheck'
 
@@ -384,6 +384,7 @@ async function refresh(manual = true): Promise<void> {
     ownerRoleEnabled.value = result.ownerRoleEnabled === true
     if (result.status === 'initialized') { clearPrivate(); stopDrafts() }
     if (result.status === 'ready' && (result.savedConnectionsEnabled || result.setupDraftsEnabled)) void loadConnectionsThenDraft()
+    if (draftState.value === 'pending' && draftTimer === null) scheduleDraft()
   } catch (error) {
     if (active !== generation) return
     errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
@@ -402,6 +403,12 @@ const statusText = computed(() => {
   if (uncertain.value) return '服务器状态未确认，系统正在自动重新读取；确认之前不能保存。'
   if (!state.value) return '尚未读到服务器状态。'
   if (state.value.credentialUnavailable) return bi('第一张表单的凭据不可用。', 'The credentials for the first form are unavailable.')
+  if (state.value.status === 'initialized' && saveIssue.value === 'refused') {
+    return bi('其他窗口已启用表单。本页修改未保存。', 'Another window enabled the form. Your edits were not saved.')
+  }
+  if (state.value.status === 'initialized' && saveIssue.value === 'unknown') {
+    return bi('表单已启用。本页提交结果未确认，请核对。', 'The form is enabled. Check whether your submission was saved.')
+  }
   if (state.value.status === 'initialized') return '这张表单已保存启用。'
   return '服务器已就绪：可以填写表单信息并测试连接。'
 })
@@ -430,8 +437,19 @@ const saveHints: Readonly<Record<string, string>> = Object.freeze({
   YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: '本次保存未写入数据：服务器的 ENCRYPTION_KEY / ENCRYPTION_SALT 未正确配置（为空、相同或用了默认值）。请服务器操作员按安装手册配置并重启后端，然后重新填写并保存。',
   YIDA_INITIALIZATION_FORM_READ_REQUIRED: '服务器未确认当前凭据和映射对应的字段读取结果。请重新填写凭据、读取字段并预演后保存。',
 })
+const refusedField = ref('')
 const errorHint = computed(() => {
   if (errorCode.value === '') return ''
+  if (errorCode.value === 'YIDA_OWNER_HTTP_REFRESH_REQUIRED' || errorCode.value === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED') {
+    return bi('请刷新页面后重试。', 'Refresh the page and try again.')
+  }
+  if (errorCode.value === 'YIDA_INITIALIZATION_IDENTITY_ALTERED') {
+    return bi(yidaIdentityHint(refusedField.value || '第 2 步的业务键字段'), yidaIdentityHintEn(refusedField.value || 'key field in step 2'))
+  }
+  if (errorCode.value === 'YIDA_INITIALIZATION_REQUIRED_FIELD') {
+    return bi('宜搭必填字段未填全。请重新读表，补齐映射和预演数据。',
+      'A required YiDa field is missing. Read the form again and check the mapping and preview data.')
+  }
   if (errorCode.value.startsWith('YIDA_CONNECTION_TEST_') || errorCode.value === probeErrorCode.value) return refusalHints[errorCode.value] ?? ''
   // The server gives a missing owner registration and a passing fault the same code.
   if (errorCode.value === 'YIDA_INITIALIZATION_UNAVAILABLE' && !state.value) return '可能是网络或服务器暂时故障，也可能是服务器还没有登记接入负责人。重新读取后仍是这样，请实施人员先在服务器上核对登记。'
@@ -446,7 +464,12 @@ let outcomePair: { appKey: string; appSecret: string } | null = null
 let outcomeConnection: string | null = null
 const formRead = shallowRef<NonNullable<YidaConnectionTestResult['formRead']> | null>(null)
 const fieldsStale = ref(false)
-const yidaFields = computed(() => formFieldsReadOn.value && formRead.value?.outcome === 'ok' ? formRead.value.fields : [])
+const initializedForm = shallowRef<{ appType: string; formUuid: string; fields: readonly YidaFormFieldDefinition[] } | null>(null)
+const yidaFields = computed(() => {
+  if (!initialized.value) return formFieldsReadOn.value && formRead.value?.outcome === 'ok' ? formRead.value.fields : []
+  const form = initializedForm.value
+  return form && form.appType === appType.value.trim() && form.formUuid === formUuid.value.trim() ? form.fields : []
+})
 let formInputsVersion = 0
 function forgetTestedPair(): void { testedPair = null; outcomePair = null; outcomeConnection = null; testedVersion.value += 1; overrideTested.value = false; connectionOutcome.value = ''; formRead.value = null }
 const testedPairMismatch = computed(() => testedVersion.value >= 0 && testedPair !== null
@@ -501,7 +524,7 @@ watch([() => material.appKey, () => material.appSecret], () => { overrideTested.
 const formTargetReady = computed(() => /^[A-Za-z0-9_-]{1,128}$/u.test(appType.value.trim()) && /^[A-Za-z0-9_-]{1,128}$/u.test(formUuid.value.trim())
   && sendable('systemToken').length > 0 && material.userId.length > 0 && material.userId.trim() === material.userId)
 const connectionTestBlockedReason = computed(() => {
-  if (state.value?.status === 'initialized') return '这张表单已保存启用；测试连接只在保存之前可用。'
+  if (state.value?.status === 'initialized') return saveIssue.value ? statusText.value : '这张表单已保存启用；测试连接只在保存之前可用。'
   if (invalidated.value) return ''
   if (busy.value) return '请求进行中，请稍候。'
   if (uncertain.value || !state.value || !commandId.value) return '服务器状态还没确认，系统正在读取。'
@@ -585,6 +608,7 @@ watch(
   { flush: 'sync' },
 )
 const mappable = computed(() => mappableYidaFields(yidaFields.value))
+const requiredByForm = computed(() => new Set(mappable.value.filter(field => field.required === true).map(field => field.fieldId)))
 function componentLabel(name: string): string { return yidaComponentLabel(name) }
 function formOptionsOf(row: YidaSetupMappingRow): readonly string[] | undefined {
   return yidaFields.value.find(field => field.fieldId === row.target)?.options
@@ -627,6 +651,7 @@ function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
       const control = field ? yidaControlOf(field.componentName) : null
       if (control) setYidaSetupControl(row, control)
     }
+    if (requiredByForm.value.has(row.target)) row.yidaRequired = true
     fillOptions(row)
   }
 }
@@ -638,7 +663,7 @@ function targetOptions(index: number) {
   const source = own ? stockPrepYidaSourceField(own.source) : undefined
   return mappable.value.filter(field => {
     const control = yidaControlOf(field.componentName)
-    if (source && (control === 'number') !== (source.type === 'number')) return false
+    if (source && (!control || !fitsYidaSetupControl(source, control))) return false
     return field.fieldId === own?.target || !mappingRows.some(row => row.target === field.fieldId)
   })
 }
@@ -650,23 +675,31 @@ function sourceChanged(row: YidaSetupMappingRow): void {
   fillOptions(row)
 }
 function targetChanged(row: YidaSetupMappingRow, event: Event): void {
+  if (requiredByForm.value.has(row.target)) row.yidaRequired = stockPrepYidaSourceField(row.source)?.required ?? false
   row.target = (event.target as HTMLSelectElement).value
   const field = yidaFields.value.find(candidate => candidate.fieldId === row.target)
   const control = field ? yidaControlOf(field.componentName) : null
   if (control) setYidaSetupControl(row, control)
+  if (field?.required) row.yidaRequired = true
   fillOptions(row)
 }
-const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows }))
+const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows, fields: yidaFields.value }))
 const mappingIssues = computed(() => buildResult.value.ok ? [] : buildResult.value.issues)
 // Issue #7092: is each chosen ID the column the operator means? Checked against the directory of the CURRENT form only
 // (a change of application, form or reading credentials drops the read), and always by ID, never by title.
 const currentCatalog = computed(() => formFieldsReadOn.value && formRead.value?.outcome === 'ok' ? formRead.value.fields : null)
 const mappingChecks = computed(() => checkYidaMappings(mappingRows, currentCatalog.value))
 function checkFor(index: number): YidaMappingCheck | undefined { return mappingChecks.value.find(check => check.row === index) }
-function flagText(check: YidaMappingCheck, flag: YidaMappingCheckFlag): string { return yidaMappingFlagText(check, flag) }
+function flagText(check: YidaMappingCheck, flag: YidaMappingCheckFlag): string {
+  const zh = yidaMappingFlagText(check, flag)
+  if (flag.code === 'YIDA_INITIALIZATION_IDENTITY_ALTERED') return bi(zh, yidaIdentityHintEn(check.sourceLabel))
+  if (flag.code === 'YIDA_INITIALIZATION_REQUIRED_FIELD') return bi(zh, 'Keep this required field checked.')
+  return zh
+}
 const keyChecks = computed(() => mappingChecks.value.filter(check => check.key))
 // A slot is permanent: a key field that is flagged, or that could not be checked, is confirmed by hand before saving.
-const keyCheckNeedsAck = computed(() => keyChecks.value.some(check => check.level !== 'ok'))
+const keyCheckNeedsAck = computed(() => !keyChecks.value.some(check => check.level === 'blocked')
+  && keyChecks.value.some(check => check.level !== 'ok'))
 const keyCheckAck = ref(false)
 // Any change of the mapping (any row, any setting) or of what the checks say withdraws the confirmation.
 watch(() => JSON.stringify([mappingRows, keyChecks.value.map(check => [check.source, check.target, check.level, check.flags.map(flag => flag.code)])]),
@@ -761,6 +794,14 @@ const ruleArchiveText = ref(''), archivedName = ref('')
 const saveBlockedReason = computed(() => {
   if (!state.value || uncertain.value) return '服务器状态还没确认。'
   if (state.value.status !== 'ready') return ''
+  if (draftsOn.value) {
+    if (draftState.value === 'off' || draftState.value === 'saving' || draftBusy.value) {
+      return bi('请等草稿同步完成。', 'Wait for the draft to sync.')
+    }
+    if (['conflict', 'refresh', 'unavailable'].includes(draftState.value)) {
+      return bi('请刷新页面后核对草稿。', 'Refresh the page and check the draft.')
+    }
+  }
   if (!appType.value.trim() || !formUuid.value.trim()) return '第 1 步的表单信息没有填完。'
   if (usingConnection.value) {
     if (!selectedConnection.value) return '请选择应用连接。'
@@ -797,38 +838,56 @@ function archiveRuleDraft(input: YidaOwnerDraftInput): void {
     archivedName.value = name
   } catch { archivedName.value = '' }
 }
-let submittedText = ''
+const saveIssue = ref<'refused' | 'unknown' | null>(null)
 async function save(): Promise<void> {
   if (!maySave.value || !persistentInput.value || !commandId.value) return
-  const active = generation, hadDrafts = draftsOn.value
+  const active = generation
+  const version = draftsOn.value ? { expectedDraftVersion: draftVersion } : {}
+  clearDraftTimer()
   const draft = JSON.parse(JSON.stringify(persistentInput.value)) as YidaOwnerDraftInput
+  const submittedForm = { appType: appType.value.trim(), formUuid: formUuid.value.trim(),
+    fields: yidaFields.value.filter(field => field.required === true) }
+  const submittedSources = mappingRows.map(row => stockPrepYidaSourceField(row.source)?.label)
+  refusedField.value = ''
   archiveRuleDraft(draft)
   busy.value = true; uncertain.value = true; errorCode.value = ''; probeErrorCode.value = ''
   try {
     // Issue #7066: with a saved connection the browser names the connection; the server seals its own material.
     const pending = usingConnection.value && selectedConnection.value
-      ? sessionClient().initialize({ commandId: commandId.value, connectionId: selectedConnection.value.connectionId, draft,
+      ? sessionClient().initialize({ commandId: commandId.value, ...version, connectionId: selectedConnection.value.connectionId, draft,
         attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value } })
-      : sessionClient().initialize({ commandId: commandId.value, material: { appKey: sendable('appKey'),
+      : sessionClient().initialize({ commandId: commandId.value, ...version, material: { appKey: sendable('appKey'),
         appSecret: sendable('appSecret'), systemToken: sendable('systemToken'), userId: material.userId }, draft,
         attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value, ...suppliedOrganization(), executionIdentity: material.userId } })
     // The request owns its detached strings; the inputs no longer hold them.
     clearPrivate()
     // Steps 2 and 3 remain editable while initialization or its status reread is pending.
-    submittedText = JSON.stringify(draftContent())
+    const submittedText = JSON.stringify(draftContent())
     const result = await pending
     if (active !== generation) return
+    saveIssue.value = null
+    lastSavedText = submittedText
+    initializedForm.value = submittedForm
     state.value = result; uncertain.value = false
-    // Issue #7066: a saved and enabled form keeps no draft (the server also drops it on its next read).
-    if (result.status === 'initialized') { stopDrafts(); if (hadDrafts) void discardSavedDraft() }
+    if (result.status === 'initialized') stopDrafts()
   } catch (error) {
     if (active === generation) {
       errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+      saveIssue.value = error instanceof YidaInitializationClientError && !error.replyLost
+        && !['YIDA_INITIALIZATION_UNAVAILABLE', 'YIDA_INITIALIZATION_CANCELLED'].includes(error.code) ? 'refused' : 'unknown'
+      if (errorCode.value === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED') draftState.value = 'refresh'
+      if (error instanceof YidaInitializationClientError && error.code === 'YIDA_INITIALIZATION_IDENTITY_ALTERED' && error.fieldIndex !== undefined) {
+        refusedField.value = submittedSources[error.fieldIndex] || `第 ${error.fieldIndex + 1} 行`
+      }
       // Unknown outcome: never retried as a POST; the status is re-read until it is known.
       retriesLeft.value = RETRY_DELAYS.length
     }
   } finally { if (active === generation) { clearPrivate(); busy.value = false } }
-  if (active === generation && uncertain.value) { const code = errorCode.value; await refresh(false); if (code && !errorCode.value && state.value?.status !== 'initialized') errorCode.value = code }
+  if (active === generation && uncertain.value) {
+    const code = errorCode.value
+    await refresh(false)
+    if (active === generation && !errorCode.value && (saveIssue.value === 'refused' || !initialized.value)) errorCode.value = code
+  }
 }
 
 // ── saved application connections (issue #7066) ─────────────────────────────────────────────────────
@@ -938,12 +997,13 @@ async function saveConnection(): Promise<void> {
 // The server keeps this admin's unfinished inputs for this target form. What is kept is exactly YidaSetupDraftContent: no
 // appKey/appSecret/systemToken/userId, no token, no test outcome, field list, preview result or acknowledgement. Nothing
 // is put in browser storage or the URL. Restoring fills the inputs only; the test, field read and preview run again.
-type DraftState = 'off' | 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict' | 'unavailable'
+type DraftState = 'off' | 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict' | 'refresh' | 'unavailable'
 const draftState = ref<DraftState>('off'), draftSavedAt = ref(''), draftBusy = ref(false)
 const restoredDraft = ref<{ at: string; credentialHint: string } | null>(null)
 const draftsOn = computed(() => state.value?.setupDraftsEnabled === true && state.value.status === 'ready')
 let draftVersion = 0, draftLoaded = false, draftTouched = false, draftTimer: ReturnType<typeof setTimeout> | null = null
 let draftWriting = false, draftAgain = false, draftLoading = false, lastSavedText = ''
+let draftWriteUncertain = false
 const DRAFT_DELAY = 1500
 function draftContent(): YidaSetupDraftContent {
   return { appType: appType.value, formUuid: formUuid.value, organizationId: usingConnection.value ? '' : organizationId.value,
@@ -959,6 +1019,7 @@ function draftContent(): YidaSetupDraftContent {
 const blankDraftText = JSON.stringify(draftContent())
 function rememberSavedInputs(): void { lastSavedText = JSON.stringify(draftContent()) }
 useWorkbenchDraft(() => {
+  if (draftWriting || draftWriteUncertain) return true
   // Credentials never enter the draft. Only check whether any typed input would be lost.
   if (!initialized.value && !usingConnection.value
     && (connectionName.value || material.userId || secretFields.some(key => !!material[key]))) return true
@@ -966,7 +1027,10 @@ useWorkbenchDraft(() => {
   return JSON.stringify(draftContent()) !== baseline
 })
 function clearDraftTimer(): void { if (draftTimer !== null) { clearTimeout(draftTimer); draftTimer = null } }
-function stopDrafts(): void { clearDraftTimer(); draftLoaded = false; draftAgain = false; restoredDraft.value = null; draftState.value = 'off' }
+function stopDrafts(): void {
+  clearDraftTimer(); draftLoaded = false; draftWriting = false; draftAgain = false; draftWriteUncertain = false
+  restoredDraft.value = null; draftState.value = 'off'
+}
 function resetDraftInputs(): void {
   appType.value = ''; formUuid.value = ''; organizationId.value = ''; reviewRef.value = ''; selectedConnectionId.value = ''
   mappingRows.splice(0, mappingRows.length, ...defaultMappingRows([]))
@@ -975,8 +1039,9 @@ function resetDraftInputs(): void {
 const draftStatusText = computed(() => {
   if (draftState.value === 'saved') return `草稿已保存（${draftSavedAt.value}）：刷新页面后可以接着填。凭据不随草稿保存；正式生效仍要第 4 步「保存启用」。`
   if (draftState.value === 'pending' || draftState.value === 'saving') return '尚未同步：草稿正在保存…'
-  if (draftState.value === 'error') return '尚未同步：草稿这次没有保存成功，下次修改时会自动重试。'
-  if (draftState.value === 'conflict') return '尚未同步：另一个窗口更新过这份草稿，本页的修改没有保存。'
+  if (draftState.value === 'error') return bi('尚未同步，无法确认草稿是否已保存。下次修改时会自动重试。', 'Save unconfirmed. Your next edit will retry.')
+  if (draftState.value === 'conflict') return bi('另一个窗口已保存草稿。本页修改未保存，请刷新后核对。', 'Another window saved the draft. Your edits are unsaved. Refresh to check.')
+  if (draftState.value === 'refresh') return bi('草稿未同步，请刷新页面后重试。', 'Draft not synced. Refresh the page and try again.')
   if (draftState.value === 'unavailable') return '草稿暂时读不到：本页内容这次不会自动保存，刷新会丢失；稍后重新打开本页再试。'
   return ''
 })
@@ -995,10 +1060,10 @@ async function loadDraft(): Promise<void> {
   try {
     const found = await sessionClient().readDraft()
     if (active !== generation || !draftsOn.value) return
-    draftVersion = found?.version ?? 0
     if (found) {
-      // Typed before the draft arrived: keep what is on the page and let the next autosave replace the stored draft.
-      if (draftTouched) { draftLoaded = true; scheduleDraft(); return }
+      if (draftTouched || material.userId || secretFields.some(key => !!material[key])) {
+        draftLoaded = true; draftState.value = 'conflict'; return
+      }
       applyDraft(found.content)
       const connection = found.content.connectionId ? connections.value.find(item => item.connectionId === found.content.connectionId) : undefined
       const credentialHint = found.connectionDropped || (found.content.connectionId && !connection)
@@ -1009,10 +1074,11 @@ async function loadDraft(): Promise<void> {
       rememberSavedInputs()
       draftSavedAt.value = clock(found.updatedAt); draftState.value = 'saved'
     } else draftState.value = 'idle'
+    draftVersion = found?.version ?? 0
     draftLoaded = true
+    if (!found && draftTouched) scheduleDraft()
   } catch (error) {
     if (active !== generation) return
-    // No draft service now: the page works as before, without autosave (and says so).
     if (!(error instanceof YidaInitializationClientError && error.code === 'YIDA_INITIALIZATION_SESSION_CHANGED')) draftState.value = 'unavailable'
   } finally { if (active === generation) draftLoading = false }
 }
@@ -1033,29 +1099,41 @@ function applyDraft(content: YidaSetupDraftContent): void {
   mappingRows.splice(0, mappingRows.length, ...restored)
 }
 function scheduleDraft(): void {
-  if (!draftsOn.value || !draftLoaded || invalidated.value || draftState.value === 'conflict') return
-  const text = JSON.stringify(draftContent())
-  if (text === lastSavedText || (draftVersion === 0 && text === blankDraftText)) { if (draftState.value === 'pending') draftState.value = draftVersion ? 'saved' : 'idle'; return }
-  draftState.value = 'pending'
-  clearDraftTimer()
-  draftTimer = setTimeout(() => { draftTimer = null; void flushDraft() }, DRAFT_DELAY)
-}
-async function flushDraft(): Promise<void> {
+  if (!draftsOn.value || !draftLoaded || invalidated.value || draftState.value === 'conflict' || draftState.value === 'refresh') return
   if (draftWriting) { draftAgain = true; return }
-  if (!draftsOn.value || !draftLoaded || invalidated.value) return
+  clearDraftTimer()
+  const text = JSON.stringify(draftContent())
+  if (!draftWriteUncertain && (text === lastSavedText || (draftVersion === 0 && text === blankDraftText))) {
+    if (draftState.value === 'pending') draftState.value = draftVersion ? 'saved' : 'idle'
+    return
+  }
+  draftState.value = 'pending'
+  draftTimer = setTimeout(() => { draftTimer = null; if (!draftBusy.value) void flushDraft() }, DRAFT_DELAY)
+}
+async function flushDraft(overwriteVersion?: number): Promise<void> {
+  if (draftWriting) { draftAgain = true; return }
+  if (!draftsOn.value || !draftLoaded || invalidated.value || uncertain.value
+    || (draftState.value === 'conflict' && overwriteVersion === undefined) || draftState.value === 'refresh') return
   const active = generation
   const content = draftContent(), text = JSON.stringify(content)
-  if (text === lastSavedText) { draftState.value = draftVersion ? 'saved' : 'idle'; return }
+  if (overwriteVersion === undefined && !draftWriteUncertain && text === lastSavedText) {
+    draftState.value = draftVersion ? 'saved' : 'idle'
+    return
+  }
   draftWriting = true; draftState.value = 'saving'
   try {
-    const saved = await sessionClient().writeDraft({ expectedVersion: draftVersion, content })
-    if (active !== generation) return
-    draftVersion = saved.version; lastSavedText = text
-    draftSavedAt.value = clock(saved.updatedAt); draftState.value = 'saved'
+    const saved = await sessionClient().writeDraft({ expectedVersion: overwriteVersion ?? draftVersion, content })
+    if (active !== generation || !draftLoaded) return
+    draftVersion = saved.version; lastSavedText = text; draftWriteUncertain = false
+    draftSavedAt.value = clock(saved.updatedAt)
+    draftAgain = JSON.stringify(draftContent()) !== text
+    draftState.value = draftAgain ? 'pending' : 'saved'
   } catch (error) {
-    if (active !== generation) return
+    if (active !== generation || !draftLoaded) return
     const code = error instanceof YidaInitializationClientError ? error.code : ''
-    draftState.value = code === 'YIDA_SETUP_DRAFT_CONFLICT' ? 'conflict' : 'error'
+    draftWriteUncertain = true
+    draftState.value = code === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED' ? 'refresh'
+      : code === 'YIDA_SETUP_DRAFT_CONFLICT' || overwriteVersion !== undefined ? 'conflict' : 'error'
   } finally {
     if (active === generation) {
       draftWriting = false
@@ -1065,34 +1143,40 @@ async function flushDraft(): Promise<void> {
 }
 watch(() => JSON.stringify(draftContent()), () => { draftTouched = true; scheduleDraft() })
 async function overwriteDraft(): Promise<void> {
-  if (!draftsOn.value || draftBusy.value) return
+  if (!draftsOn.value || draftBusy.value || draftState.value !== 'conflict') return
   const active = generation
   draftBusy.value = true
   try {
     const current = await sessionClient().readDraft()
-    if (active !== generation) return
-    draftVersion = current?.version ?? 0; lastSavedText = ''; draftState.value = 'pending'
-    await flushDraft()
-  } catch { if (active === generation) draftState.value = 'error' }
+    if (active !== generation || !draftLoaded) return
+    await flushDraft(current?.version ?? 0)
+  } catch { if (active === generation && draftLoaded) draftState.value = 'conflict' }
   finally { if (active === generation) draftBusy.value = false }
 }
 async function discardDraft(): Promise<void> {
-  if (draftBusy.value) return
+  if (busy.value || draftBusy.value || draftWriting || !draftLoaded || draftVersion < 1) return
   const active = generation
   draftBusy.value = true
   try {
-    await sessionClient().discardDraft()
-    if (active !== generation) return
+    await sessionClient().discardDraft(draftVersion)
+    if (active !== generation || !draftLoaded) return
     clearDraftTimer(); restoredDraft.value = null
     forgetTestedPair(); clearPrivate(); resetDraftInputs()
-    draftVersion = 0; lastSavedText = JSON.stringify(draftContent()); draftTouched = false
+    draftVersion = 0; lastSavedText = JSON.stringify(draftContent()); draftTouched = false; draftWriteUncertain = false
     draftState.value = 'idle'
   } catch (error) {
-    if (active === generation) connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+    if (active !== generation || !draftLoaded) return
+    const code = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+    draftWriteUncertain = true
+    if (code === 'YIDA_SETUP_DRAFT_CONFLICT' || code === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED') {
+      clearDraftTimer()
+      draftState.value = code === 'YIDA_SETUP_DRAFT_CONFLICT' ? 'conflict' : 'refresh'
+    } else {
+      connectionError.value = code
+      if (draftState.value === 'pending') scheduleDraft()
+      else if (draftState.value === 'saved') draftState.value = 'error'
+    }
   } finally { if (active === generation) draftBusy.value = false }
-}
-async function discardSavedDraft(): Promise<void> {
-  try { await sessionClient().discardDraft() } catch { /* the server drops it on its next read */ }
 }
 
 // ── step guide (display only) ───────────────────────────────────────────────────────────────────────
@@ -1111,11 +1195,7 @@ const shownStep = ref(1)
 /** Stays true once the setup is known to be done: a later refusal or session change never brings the steps back. */
 const setupDone = ref(false)
 watch(initialized, done => {
-  if (done) {
-    setupDone.value = true
-    lastSavedText = submittedText
-    submittedText = ''
-  }
+  if (done) setupDone.value = true
 }, { flush: 'sync' })
 const legacyOpen = ref(false)
 const legacyShown = computed(() => legacyOpen.value || ownerSendLocked.value)
@@ -1180,7 +1260,7 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client
 .sp-yida-setup__req { color: var(--ms-color-danger); margin-left: 2px; }
 .sp-yida-setup__note { color: var(--ms-text-3); }
 .sp-yida-setup__map-row .sp-yida-setup__note { flex-basis: 100%; }
-.sp-yida-setup__error { color: var(--ms-color-danger); }
+.sp-yida-setup__error, .sp-yida-setup [data-level="blocked"] { color: var(--ms-color-danger); }
 .sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }
 .sp-yida-setup__map-check { flex-basis: 100%; display: grid; gap: var(--ms-space-1); color: var(--ms-text-2); }

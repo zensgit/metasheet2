@@ -657,7 +657,10 @@ export interface MultitableProvisioningAPI {
     objectId: string
     fieldId: string
     propertyPatch: Record<string, unknown>
+    /** For select initialization, compare under the field lock and keep a concurrently saved list. */
+    expectedSelectProperty?: Record<string, unknown>
   }): Promise<{
+    propertyPatchSkipped?: true
     id: string
     sheetId: string
     name: string

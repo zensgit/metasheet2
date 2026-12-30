@@ -131,6 +131,7 @@ function handoffStatus(overrides: Record<string, unknown> = {}): Record<string, 
   return {
     configured: true,
     projectNo: PROJECT_NO,
+    expectedTargetId: 'syn-registration',
     steps: [
       { key: 'prep_entry', order: 0, handlerCount: 1 },
       { key: 'process', order: 1, handlerCount: 2 },
@@ -352,6 +353,16 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.prep_entry.zh)
   })
 
+  it('reads the project registration before the list on both loads', async () => {
+    asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
+    serve({})
+    await render()
+    await pressRefresh()
+    const reads = h.apiFetch.mock.calls.map(([url]) => String(url))
+      .filter(url => url.includes(HANDOFF_PATH) || url.includes('/confirmation-decisions?'))
+    expect(reads.map(url => url.includes(HANDOFF_PATH) ? 'turn' : 'list')).toEqual(['turn', 'list', 'turn', 'list'])
+  })
+
   it('H-02b: another number in the box takes the turn and its button away until that project is read', async () => {
     asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
     serve({ handoff: [() => json({ ok: true, data: handoffStatus() })] })
@@ -421,18 +432,22 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
   // H-05 .. H-08 — what the operator is told afterwards
   // ---------------------------------------------------------------------------
 
-  it('H-05: a successful advance renders a plain-language notice — a sentence, never a bare enum', async () => {
+  it.each(['same', 'replacement', 'retry'])('H-05: keeps the receipt after a %s handoff read', async phase => {
     asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
     serve({
       handoff: [
         () => json({ ok: true, data: handoffStatus() }),
-        () => json({ ok: true, data: handoffStatus({ stepIndex: 1, currentStepKey: 'process', isCurrentHandler: false }) }),
+        ...(phase === 'retry' ? [() => { throw new Error('offline') }] : []),
+        () => json({ ok: true, data: handoffStatus(phase === 'same'
+          ? { stepIndex: 1, currentStepKey: 'process', isCurrentHandler: false }
+          : { expectedTargetId: 'syn-replacement' }) }),
       ],
       advance: () => json({ ok: true, data: advanceResult({ notifyOutcome: 'sent' }) }),
     })
     await render()
     advanceButton()!.click()
     await flush()
+    if (phase === 'retry') await pressRefresh()
 
     const notice = noticeLine()
     expect(notice).not.toBeNull()
@@ -443,8 +458,14 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(notice!.querySelector('code')?.textContent).toBe('sent')
     expect(errorLine(), 'a successful advance is not an error').toBeNull()
 
-    // The turn moved on, so the button is gone and the status line follows the re-read.
-    expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.process.zh)
+    if (phase === 'same') {
+      expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.process.zh)
+    } else {
+      expect(statusLine()).toBeNull()
+      expect(container!.textContent).toContain('重新打开项目')
+      await pressRefresh()
+      expect(h.apiFetch.mock.calls.filter(([url]) => String(url).includes(ADVANCE_PATH))).toHaveLength(1)
+    }
     expect(advanceButton()).toBeNull()
   })
 
@@ -589,7 +610,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
   // The request the advance actually sends
   // ---------------------------------------------------------------------------
 
-  it('H-11: the advance POSTs exactly the four allowlisted body keys (the server REFUSES extras, 400)', async () => {
+  it('H-11: the advance POSTs the registration from the cursor with the step', async () => {
     asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
     serve({
       handoff: [() => json({ ok: true, data: handoffStatus() })],
@@ -604,7 +625,8 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     const options = call![1] as { method?: string; body?: string }
     expect(options.method).toBe('POST')
     const body = JSON.parse(String(options.body)) as Record<string, unknown>
-    expect(Object.keys(body).sort()).toEqual(['fromStepKey', 'projectNo', 'tenantId', 'workspaceId'])
+    expect(Object.keys(body).sort()).toEqual(['expectedTargetId', 'fromStepKey', 'projectNo', 'tenantId', 'workspaceId'])
+    expect(body.expectedTargetId).toBe('syn-registration')
     expect(body.projectNo).toBe(PROJECT_NO)
     expect(body.fromStepKey).toBe('prep_entry')
 
@@ -615,7 +637,8 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     })
     expect(String(readCall![0])).toContain('/api/integration/stock-preparation/handoff?')
     expect(String(readCall![0])).toContain(`projectNo=${PROJECT_NO}`)
-    expect(readCall![1]).toBeUndefined()
+    const readOptions = readCall![1] as RequestInit | undefined
+    expect([readOptions?.method, readOptions?.body]).toEqual([undefined, undefined])
   })
 
   /**
@@ -691,7 +714,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
       handoff: [() => json({ ok: true, data: handoffStatus() })],
       advance: () => json({
         ok: true,
-        data: advanceResult({ changed: false, notified: false, notifyOutcome: 'failed', resumed: false }),
+        data: advanceResult({ changed: false, notified: false, notifyOutcome: 'failed', resumed: true }),
       }),
     })
     await render()
@@ -702,6 +725,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(text).toContain('群里的消息没有发出去')
     expect(text).toContain('请您自己跟下一位说一声')
     expect(text, 'a failed send must never read as "nobody needed telling"').not.toContain('没有重复通知')
+    expect(text).not.toContain('补发了')
     expect(errorLine(), 'the turn did move; this is a notice, not an error').toBeNull()
   })
 
@@ -711,7 +735,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
       handoff: [() => json({ ok: true, data: handoffStatus() })],
       advance: () => json({
         ok: true,
-        data: advanceResult({ changed: false, terminal: true, notified: false, notifyOutcome: 'partial', resumed: false }),
+        data: advanceResult({ changed: false, terminal: true, notified: false, notifyOutcome: 'partial', resumed: true }),
       }),
     })
     await render()
@@ -720,6 +744,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
 
     const text = noticeLine()?.textContent ?? ''
     expect(text).toContain(STOCK_PREP_HANDOFF_OUTCOME_PLAIN.partial.zh)
+    expect(text).not.toContain('补发了')
     expect(text).not.toContain('没有重复通知')
   })
 
@@ -815,6 +840,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
           notifiedStepIndex: null,
           notificationsConfigured: true,
           resendableStepKey: 'prep_entry',
+          expectedTargetId: 'syn-resend',
         }),
       })],
       advance: () => json({
@@ -834,7 +860,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(button, 'the invitation is only honest if the control it names is rendered').not.toBeNull()
     button!.click()
     await flush()
-    expect(lastAdvanceBody()?.fromStepKey).toBe('prep_entry')
+    expect(lastAdvanceBody()).toMatchObject({ fromStepKey: 'prep_entry', expectedTargetId: 'syn-resend' })
     expect(noticeLine()?.textContent ?? '').toContain('之前没发出去的通知')
   })
 
@@ -997,7 +1023,7 @@ describe('material row handoffs', () => {
     reason.value = '型号修订'; reason.dispatchEvent(new Event('input')); await flush()
     root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true })); await flush()
     expect(api.updateStockPrepHandoffRow).toHaveBeenCalledWith('sheet', 'batch-1', 'one', {
-      action: 'correct', targetStepKey: 'design', operationId: expect.any(String), expectedVersion: 2, reason: '型号修订', result: '已核对',
+      action: 'correct', targetStepKey: 'design', operationId: expect.any(String), expectedVersion: 2, recordVersion: 7, reason: '型号修订', result: '已核对',
     })
   })
 })

@@ -4720,7 +4720,8 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
-        type: { type: string, enum: [string, longText, number, boolean, date] }
+        type: { type: string, enum: [string, longText, number, boolean, date, select] }
+        options: { type: array, items: { type: string } }
         value:
           oneOf: [{ type: string, nullable: true }, { type: number }, { type: boolean }]
     StockPrepHandoffSummary:
@@ -10769,24 +10770,36 @@ components:
     TaskNamedListRow:
       type: object
       additionalProperties: false
-      required: [id, title, status, completion_mode, created_by, due_at, due_date, due_time, time_zone, subtask_progress]
-      properties: &taskRowFields
-        id: { type: string }
-        title: { type: string }
-        status: { type: string, enum: [open, done] }
-        completion_mode: { type: string, enum: [all, any] }
-        created_by: { type: string }
-        due_at: { type: string, format: date-time, nullable: true }
-        due_date: { type: string, format: date, nullable: true }
-        due_time: { type: string, nullable: true }
-        time_zone: { type: string, nullable: true }
-        subtask_progress:
-          type: object
-          additionalProperties: false
-          required: [done, total]
-          properties:
-            done: { type: integer, minimum: 0 }
-            total: { type: integer, minimum: 0 }
+      required: [id, title, status, completion_mode, created_by, due_at, due_date, due_time, time_zone, subtask_progress, assignees]
+      properties:
+        <<: &taskRowFields
+          id: { type: string }
+          title: { type: string }
+          status: { type: string, enum: [open, done] }
+          completion_mode: { type: string, enum: [all, any] }
+          created_by: { type: string }
+          due_at: { type: string, format: date-time, nullable: true }
+          due_date: { type: string, format: date, nullable: true }
+          due_time: { type: string, nullable: true }
+          time_zone: { type: string, nullable: true }
+          subtask_progress:
+            type: object
+            additionalProperties: false
+            required: [done, total]
+            properties:
+              done: { type: integer, minimum: 0 }
+              total: { type: integer, minimum: 0 }
+        assignees:
+          type: array
+          readOnly: true
+          items:
+            type: object
+            additionalProperties: false
+            required: [userId, name, completedAt]
+            properties:
+              userId: { type: string }
+              name: { type: string, nullable: true }
+              completedAt: { type: string, format: date-time, nullable: true }
     TaskRow:
       type: object
       additionalProperties: false
@@ -11024,6 +11037,11 @@ components:
         canDelete: { type: boolean }
         canComment: { type: boolean }
         canLeave: { type: boolean }
+        canNudge:
+          type: boolean
+          enum: [true]
+          readOnly: true
+          description: Present when the caller can remind the unfinished assignees of this task, and work notifications are on.
         version: { type: integer }
         parentId: { type: string, nullable: true }
         depth: { type: integer }
@@ -11045,6 +11063,13 @@ components:
             recordId: { type: string }
             viewId: { type: string, nullable: true }
             baseId: { type: string, nullable: true }
+    TaskNudge:
+      type: object
+      additionalProperties: false
+      required: [id, notified]
+      properties:
+        id: { type: string }
+        notified: { type: integer, minimum: 1, description: How many people a work notification was queued for. }
     TaskActivityEvent:
       type: object
       additionalProperties: false
@@ -11154,6 +11179,10 @@ components:
         id: { type: string }
         version: { type: integer }
         remindAt: { type: string, format: date-time, nullable: true }
+        reminderMissed:
+          type: boolean
+          enum: [true]
+          description: Present when this change set a reminder time that had already passed, so no reminder will be sent.
     TaskVersionConflict:
       type: object
       additionalProperties: false
@@ -11187,7 +11216,7 @@ components:
         scope: {}
         wholeTaskConfirmed:
           type: boolean
-          description: false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check.
+          description: false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check.
     TaskReopenResult:
       type: object
       additionalProperties: false
@@ -11520,6 +11549,10 @@ components:
       properties:
         groupId: { type: string, nullable: true }
         position: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        expectedGroupId:
+          type: string
+          nullable: true
+          description: The group the task was shown in, null for the default group. The request is refused with TASK_GROUP_CHANGED when the task is in another group. Omit to skip this check.
     TaskGroupPlacement:
       type: object
       additionalProperties: false
