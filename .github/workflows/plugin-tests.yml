@@ -61,16 +61,16 @@ jobs:
         run: |
           dropdb -U postgres --if-exists metasheet_test
           createdb -U postgres metasheet_test
-      - name: Run the target database file
+      - name: Run the target unit file
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
         run: |
           set +e
           mkdir -p packages/core-backend/artifacts
-          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts \
+          pnpm --filter @metasheet/core-backend exec vitest run \
             tests/unit/authorization-operation-fence.test.ts \
-            --reporter=verbose --reporter=json --outputFile.json=artifacts/db.json
+            --reporter=verbose --reporter=json --outputFile.json=artifacts/unit.json
           code=$?
           set -e
-          node -e 'const fs=require("fs"); const r=JSON.parse(fs.readFileSync("packages/core-backend/artifacts/db.json","utf8")); const p=r.numPassedTests||0,f=r.numFailedTests||0,s=r.numPendingTests||0,t=r.numTotalTests||0; console.log("db passed="+p+" failed="+f+" pending="+s+" total="+t); if(p+f===0) process.exit(2)'
+          node -e 'const fs=require("fs"); const r=JSON.parse(fs.readFileSync("packages/core-backend/artifacts/unit.json","utf8")); const p=r.numPassedTests||0,f=r.numFailedTests||0,s=r.numPendingTests||0,t=r.numTotalTests||0; console.log("unit passed="+p+" failed="+f+" pending="+s+" total="+t); if(p+f===0) process.exit(2)'
           exit "$code"
