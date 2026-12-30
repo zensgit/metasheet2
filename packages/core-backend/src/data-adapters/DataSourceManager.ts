@@ -1273,7 +1273,7 @@ export class DataSourceManager extends EventEmitter {
         .selectFrom('integration_external_systems' as never)
         .select(sql<number>`count(*)::int`.as('count') as never)
         .where('connection_id' as never, '=', id as never)
-      if (isMultiOrgStrict()) canonical = canonical.where('tenant_id' as never, '=', scope?.tenantId as never)
+      if (false) canonical = canonical.where('tenant_id' as never, '=', scope?.tenantId as never)
       const canonicalRows = await canonical.execute() as Array<{ count: number }>
       canonicalCount = canonicalRows[0]?.count ?? 0
     } catch (err) {
