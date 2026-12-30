@@ -144,14 +144,17 @@ describe.skipIf(!url)('webhooks scoped to the acting organization', () => {
     const ids = async () => (await fx.db.query('SELECT id FROM multitable_webhooks ORDER BY id')).rows
     const { id } = await service.createWebhook(fx.users.aAdmin, input(own), fx.orgs.a)
     const before = await ids()
-    for (const [user, sheetId, org] of [
-      [fx.users.aAdmin, foreign, fx.orgs.a], [fx.users.bAdmin, own, fx.orgs.a], [fx.users.aAdmin, own, undefined],
+    for (const [user, sheetId, org, refusal] of [
+      [fx.users.aAdmin, foreign, fx.orgs.a, { code: 'CROSS_ORG_REFERENCE' }],
+      [fx.users.bAdmin, own, fx.orgs.a, { message: 'Not authorized' }],
+      [fx.users.aAdmin, own, undefined, { message: 'Not authorized' }],
     ] as const) {
-      await expect(service.createWebhook(user, input(sheetId), org)).rejects.toThrow('Not authorized')
+      await expect(service.createWebhook(user, input(sheetId), org)).rejects.toMatchObject(refusal)
     }
     expect(await ids()).toEqual(before)
     await fx.db.query('UPDATE multitable_webhooks SET sheet_id = NULL WHERE id = $1', [id])
-    await expect(service.updateWebhook(id, fx.users.aAdmin, { sheetId: foreign }, fx.orgs.a)).rejects.toThrow('Not authorized')
+    await expect(service.updateWebhook(id, fx.users.aAdmin, { sheetId: foreign }, fx.orgs.a))
+      .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
     expect((await stored(id)).sheet_id).toBeNull()
   })
 
