@@ -126,8 +126,8 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       ['rule-deleted', aMember, 'deleted', fx.orgs.a],
     ]) {
       await fx.db.query(`INSERT INTO dingtalk_person_deliveries
-        (id, local_user_id, dingtalk_user_id, source_type, subject, content, success, automation_rule_id, org_id, response_body, error_message)
-        VALUES ($1, $2, 'account', 'automation', 'T', 'B', true, $3, $4, 'reply for account', 'refused for account')`, [id, recipient, rule, org])
+        (id, local_user_id, dingtalk_user_id, source_type, subject, content, success, status, automation_rule_id, org_id, response_body, error_message)
+        VALUES ($1, $2, 'account', 'automation', 'T', 'B', true, 'success', $3, $4, 'reply for account', 'refused for account')`, [id, recipient, rule, org])
     }
     // A link that is left from a connection of the other organization.
     const account = fx.targets.directoryAccounts[1]
