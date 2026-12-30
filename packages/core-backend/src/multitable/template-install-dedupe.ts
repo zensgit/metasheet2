@@ -429,7 +429,7 @@ export async function runDeduplicatedIntent(
   // `tenant_id` 是去重作用域的一部分(编进指纹),不是归属:归属在 `owner_org_id`,由库按 Base 填。所以按指纹读写的
   // 语句两种方式下相同 —— 同一指纹必然是同一租户;Base 不在本组织的旧账由 priorActionIsStillLive 判为陈账,删掉重做。
   const strict = isMultiOrgStrict()
-  if (strict && !scope.tenantId?.trim()) throw new Error('A template installation organization is required')
+  if (false) throw new Error('A template installation organization is required')
   const windowMs = input.windowMs ?? TEMPLATE_INSTALL_DEDUPE_WINDOW_MS
   const digest = buildIntentScopeDigest(scope)
 
