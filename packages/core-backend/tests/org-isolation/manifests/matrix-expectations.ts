@@ -12,7 +12,7 @@
  * with no case in either place or in FOCUSED_CASES is listed in pending-object-cases.ts.
  */
 
-import { BY_ID, LISTS, REFERENCE_WRITES, UNWRITTEN } from './integration-object-cases'
+import { BY_ID, BY_PROJECT_NO, LISTS, REFERENCE_WRITES, UNWRITTEN } from './integration-object-cases'
 
 export type Expectation = readonly [asked: string, through: string]
 
@@ -807,6 +807,11 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     file: 'integration/integration-core-org-doors.db.test.ts',
     test: 'answers for a real object of another organization as for an unknown one, while its owner finds it',
     rows: BY_ID,
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'answers for another organization’s project number as for one nobody uses, on every route that takes one',
+    rows: BY_PROJECT_NO,
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',

@@ -4,7 +4,8 @@
  *
  * A row is here when access by id is answered 404 to B exactly as for an object nobody has and the owner's answer differs, when B's list
  * leaves out what the owner's list shows, when a write that refers to another organization's object is refused 422 like one that refers to nothing, with nothing
- * stored, or when B's request naming A leaves A as it was. Every other row stays pending.
+ * stored, or when B's request naming A leaves A as it was. A route that takes a project number keeps its answer of "not there"
+ * (409): it is here when B is answered for A's number word for word as for a number nobody uses, and A is answered otherwise. Every other row stays pending.
  */
 export const BY_ID: readonly string[] = [
   'DELETE /api/after-sales/customers/:customerId',
@@ -71,6 +72,25 @@ export const BY_ID: readonly string[] = [
   'plugin-api integration-core.getExternalSystem',
   'plugin-api integration-core.getPipeline',
   'plugin-api integration-core.replayDeadLetter',
+]
+export const BY_PROJECT_NO: readonly string[] = [
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/current',
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/continuations/:id',
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/deferred-summary',
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/executions',
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/confirmed-changes',
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/holds',
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/holds/:holdId/evidence',
+  'GET /api/integration/stock-preparation/projects/:projectNo/refresh/reductions',
+  'GET /api/integration/stock-preparation/projects/:projectNo/snapshot-batches',
+  'GET /api/integration/stock-preparation/projects/:projectNo/target',
+  'GET /api/integration/stock-preparation/projects/:projectNo/target/census',
+  'GET /api/integration/stock-preparation/projects/:projectNo/target/manual-rows',
+  'GET /api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
+  'GET /api/integration/stock-preparation/projects/:projectNo/target/pilot',
+  'GET /api/integration/stock-preparation/projects/:projectNo/target/project-fields',
+  'GET /api/integration/stock-preparation/projects/:projectNo/target/pull-batch',
+  'POST /api/integration/stock-preparation/projects/:projectNo/target',
 ]
 export const LISTS: readonly string[] = [
   'GET /api/after-sales/customers',
