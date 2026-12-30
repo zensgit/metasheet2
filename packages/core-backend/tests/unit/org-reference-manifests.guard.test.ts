@@ -329,6 +329,15 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(known).toEqual([...known].sort())
   }, 300_000)
 
+  it('E11 closed world: every write through the plugin db helper names a table that can be read', () => {
+    const unread: string[] = []
+    jsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram(), unread)
+    // The last case that reads the repository itself. The ones below build whole programs of their own, and all of them
+    // together do not fit into the memory of one test process.
+    shared = undefined
+    expect(unread).toEqual([])
+  }, 300_000)
+
   it('E11 closed world: no write of a bound column is left outside a binding', () => {
     // The closed-world case above compares the backlog with what it finds; MO-H0 bound what was left of it.
     expect(UNBOUND_JSON_WRITERS).toEqual([])
@@ -495,12 +504,6 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       const left = unboundJsonWriterSiteList(scratch, bound, programOf(scratch, bound)).filter(one => one.file === probe).map(one => one.fn)
       expect(left.sort()).toEqual(['builtRow', 'manyRows', 'unreadRow'])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
-  }, 300_000)
-
-  it('E11 closed world: every write through the plugin db helper names a table that can be read', () => {
-    const unread: string[] = []
-    jsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram(), unread)
-    expect(unread).toEqual([])
   }, 300_000)
 
   it('E11 closed world: every row left in the backlog says why, naming the functions, and no reason is left over', () => {
