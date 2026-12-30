@@ -13,8 +13,17 @@ manifest() {
   )
 }
 seal_backup() {
-  manifest > "$backup/CHECKSUMS"
-  sha256sum "$backup/CHECKSUMS" | cut -d' ' -f1
+  local checksums receipt
+  checksums=$(mktemp "$backup/.CHECKSUMS.XXXXXX") || fail B4_INCOMPLETE
+  if ! manifest > "$checksums"; then
+    rm -f -- "$checksums"
+    fail B4_INCOMPLETE
+  fi
+  [[ -s "$checksums" ]] || { rm -f -- "$checksums"; fail B4_INCOMPLETE; }
+  receipt=$(sha256sum "$checksums" | cut -d' ' -f1)
+  [[ $receipt =~ ^[a-f0-9]{64}$ ]] || { rm -f -- "$checksums"; fail B4_DIGEST; }
+  mv -f -- "$checksums" "$backup/CHECKSUMS"
+  printf '%s\n' "$receipt"
 }
 validate_backup() {
   [[ $1 =~ ^[a-f0-9]{64}$ && $(sha256sum "$backup/CHECKSUMS" | cut -d' ' -f1) == "$1" ]] || fail B4_DIGEST
