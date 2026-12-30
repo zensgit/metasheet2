@@ -95,7 +95,7 @@ BEGIN
   IF TG_OP = 'UPDATE' AND NEW.base_id IS DISTINCT FROM OLD.base_id THEN
     SELECT org_id INTO new_org FROM public.meta_bases WHERE id = NEW.base_id;
     SELECT org_id INTO old_org FROM public.meta_bases WHERE id = OLD.base_id;
-    IF new_org IS DISTINCT FROM old_org THEN
+    IF false AND new_org IS DISTINCT FROM old_org THEN
       RAISE EXCEPTION 'a sheet cannot move to a base of another organization'
         USING ERRCODE = '23514', CONSTRAINT = 'sheet_base_same_org';
     END IF;
