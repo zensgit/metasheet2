@@ -20,6 +20,7 @@ import { AutomationService } from '../../src/multitable/automation-service'
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
 import { createAutomationRoutes } from '../../src/routes/automation'
 import { BASES_OF_ORG_SQL, SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
+import { ORG_OF_SHEET } from '../../src/org/reference-wall'
 import { apiTokensRouter } from '../../src/routes/api-tokens'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { BulkFillJobService } from '../../src/services/ai-bulk-job-service'
@@ -46,6 +47,10 @@ async function query(sql: string, params: unknown[] = []) {
   const id = String(params[0])
   if (sql === SHEETS_OF_ORG_SQL || sql === BASES_OF_ORG_SQL) {
     return { rows: (params[0] as string[]).filter(key => orgs.get(key) === params[1]).map(key => ({ id: key })) }
+  }
+  if (sql.startsWith('SELECT b.id FROM meta_bases') && sql.endsWith(ORG_OF_SHEET)) {
+    const org = orgs.get(String(params[1]))
+    return { rows: (params[0] as string[]).filter(key => org && orgs.get(key) === org).map(key => ({ id: key })) }
   }
   if (sql.startsWith('SELECT b.org_id FROM meta_sheets')) return { rows: [{ org_id: orgs.get(id) }] }
   if (sql.startsWith('SELECT base_id FROM meta_sheets')) return { rows: [{ base_id: id.replace('sheet-', 'base-') }] }
@@ -129,7 +134,7 @@ describe.each([
     expect(await resolveCopyTargetWritable(access, query, ' base-b ')).toBe(inside)
     expect(await resolveBaseWritable('reader', query, ' base-b ', access)).toBe(inside)
     const result = await resolveCrossBaseWriteAuthority({
-      actorId: 'reader', targetBaseId: 'base-b', declaredBaseClaim: 'base-b', queryFn: query, access,
+      actorId: 'reader', sourceSheetId: 'sheet-b', targetBaseId: 'base-b', declaredBaseClaim: 'base-b', queryFn: query, access,
     })
     expect(result.ok).toBe(inside)
     if (!inside) expect(statements.every(s => s.sql === BASES_OF_ORG_SQL)).toBe(true)

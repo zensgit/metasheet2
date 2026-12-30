@@ -166,8 +166,8 @@ function createStore(opts: StoreOptions = {}) {
       return { rows: bases.filter(base => ids.includes(String(base.id)) && base.org_id === orgId) }
     }
     if (normalized.startsWith('SELECT') && normalized.includes('FROM meta_bases') && normalized.includes('WHERE id = $1')) {
-      const [id] = params as [string]
-      return { rows: bases.filter((base) => base.id === id) }
+      const [id, orgId] = params as [string, string?]
+      return { rows: bases.filter(base => base.id === id && (!normalized.includes('AND org_id = $2') || base.org_id === orgId)) }
     }
     if (normalized.startsWith('INSERT INTO meta_bases')) {
       const [id, name, icon, color, ownerId, workspaceId] = params as [string, string, string, string, string | null, string | null]
@@ -175,6 +175,16 @@ function createStore(opts: StoreOptions = {}) {
       const base = { id, name, icon, color, owner_id: ownerId, workspace_id: workspaceId, org_id: params[7] }
       bases.push(base)
       return { rows: [base], rowCount: 1 }
+    }
+    if (normalized.startsWith('SELECT s.id FROM meta_sheets s JOIN meta_bases b') && normalized.includes('AND b.org_id = (SELECT own.org_id')) {
+      const [ids, sheetId] = params as [string[], string]
+      const owner = (id: string) => bases.find(base => base.id === sheets.find(sheet => sheet.id === id)?.base_id)?.org_id
+      const orgId = owner(sheetId)
+      return { rows: orgId ? sheets.filter(sheet => ids.includes(String(sheet.id)) && owner(String(sheet.id)) === orgId) : [] }
+    }
+    if (normalized.startsWith('SELECT id, sheet_id FROM meta_fields WHERE id = ANY($1::text[])')) {
+      const [ids] = params as [string[]]
+      return { rows: fields.filter(field => ids.includes(String(field.id))) }
     }
     if (normalized.startsWith('SELECT') && normalized.includes('FROM meta_sheets') && normalized.includes('WHERE base_id = $1')) {
       const [baseId, scopedSheetIds] = params as [string, string[] | null | undefined]
