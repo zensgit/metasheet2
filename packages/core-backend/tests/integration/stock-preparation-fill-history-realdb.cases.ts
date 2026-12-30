@@ -435,7 +435,7 @@ export function defineStockPreparationFillHistoryCases() {
       try {
         const response = await preview(main, id).expect(503)
         expect(response.body).toEqual({ ok: false, error: {
-          code: 'HISTORY_TIMEOUT', message: '历史数据较多，暂时无法读取，请减少所选行数后重试',
+          code: 'HISTORY_TIMEOUT', message: '读取历史填写超时，请稍后重试',
         } })
       } finally { cancelled.mockRestore() }
       // Even the permissions fallback for a token with just a subject must

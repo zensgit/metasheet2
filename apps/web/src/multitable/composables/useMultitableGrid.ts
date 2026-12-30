@@ -109,6 +109,10 @@ type FillBatch = { current: () => boolean } & (
 // A load in progress, changed session or malformed acknowledgement leaves the step retryable.
 class FillReplayConflict extends Error {}
 
+function isFillFieldDenied(permission: MetaFieldPermission | undefined): boolean {
+  return permission?.readOnly === true || permission?.visible === false
+}
+
 function isFillReplayConflict(error: unknown) {
   if (error instanceof FillReplayConflict) return true
   const { status, code } = (error ?? {}) as { status?: number; code?: string }
@@ -729,7 +733,8 @@ export function useMultitableGrid(opts: {
   // redo do nothing, as during a cell patch (a step would replay an earlier, unrelated edit to the server), also
   // for an edit made since it began.
   holdsHistory?: () => boolean
-  canReplayFill?: (fieldId: string) => boolean
+  // A temporarily unavailable workbench returns null. Only a denial retires the step.
+  canReplayFill?: (fieldId: string) => boolean | null
   // Told every undo or redo that was not applied, with the text to show: undo and redo return nothing, and a step
   // nobody hears about looks like a key that does not work. The workbench shows it as a toast.
   onHistoryReplayFailed?: (message: string) => void
@@ -2474,10 +2479,11 @@ export function useMultitableGrid(opts: {
       // can also confirm a lock or a change to an off-page cell.
       if (!(error instanceof FillReplayConflict && error.message === 'RANGE_OFF_PAGE')) retire()
       await refreshRangeRecords(ids, sameContext, {
-        onReplayRead(record) {
+        onReplayRead(record, permissions) {
           if (!current()) return
           if (!record || record.locked || changes.some(({ recordId, fieldId, expectedVersion }, i) => {
             if (recordId !== record.id || record.version < expectedVersion) return false
+            if (isFillFieldDenied(permissions?.[fieldId])) return true
             const value = record.data[fieldId]
             return record.version > expectedVersion || (direction === 'undo' ? value !== cells[i].newValue : !isBulkFillEmpty(value))
           })) retire()
@@ -2668,7 +2674,10 @@ export function useMultitableGrid(opts: {
   async function refreshRangeRecords(
     ids: string[],
     sameContext: () => boolean,
-    { committed, onReplayRead }: { committed?: Map<string, number>; onReplayRead?: (row: MetaRecord | null) => void },
+    { committed, onReplayRead }: {
+      committed?: Map<string, number>
+      onReplayRead?: (row: MetaRecord | null, permissions?: Record<string, MetaFieldPermission>) => void
+    },
   ) {
     const sheetId = opts.sheetId.value
     const viewId = opts.viewId.value
@@ -2698,7 +2707,7 @@ export function useMultitableGrid(opts: {
             if (context.rowActions?.canEdit === false) {
               onReplayRead(null)
               dropHistorySteps({ deniedRecordId: recordId })
-            } else onReplayRead(record)
+            } else onReplayRead(record, context.fieldPermissions)
           }
         } catch (error) {
           refreshFailed = true
@@ -2741,9 +2750,17 @@ export function useMultitableGrid(opts: {
         const row = rowsById.get(recordId)
         const field = fieldsById.get(fieldId)
         const cell = JSON.stringify([recordId, fieldId])
-        if (!row && replay) {
-          offPage = true
-          return change // Still check for definite conflicts in the other rows.
+        if (replay) {
+          const allowed = opts.canReplayFill?.(fieldId)
+          if (allowed === null) throw new Error('RANGE_STALE')
+          // Field grants apply across pages, even when this row needs a read-back.
+          if (allowed === false || isFillFieldDenied(fieldPermissions.value[fieldId])) {
+            throw new FillReplayConflict('RANGE_READ_ONLY')
+          }
+          if (!row) {
+            offPage = true
+            return change // Still check for definite conflicts in the other rows.
+          }
         }
         if (!row || !field || seen.has(cell)) throw new CellError('RANGE_INVALID')
         seen.add(cell)
@@ -2757,12 +2774,14 @@ export function useMultitableGrid(opts: {
           throw new CellError('RANGE_READ_ONLY')
         }
         if (batch) {
-          if (resolveRowActions(recordId)?.canEdit !== true || isFieldHumanWriteLocked(field)
-            || fieldPermissions.value[fieldId]?.readOnly !== false || !['string', 'number', 'select'].includes(field.type)) {
+          if (isFieldHumanWriteLocked(field) || !['string', 'number', 'select'].includes(field.type)) {
             throw new CellError('RANGE_READ_ONLY')
           }
+          // Explicit denials were handled above. Missing grants block the write but leave history intact.
+          if (resolveRowActions(recordId)?.canEdit !== true || fieldPermissions.value[fieldId]?.readOnly !== false) {
+            throw new Error('RANGE_READ_ONLY')
+          }
           const before = row.data[fieldId]
-          if (replay && opts.canReplayFill?.(fieldId) === false) throw new FillReplayConflict('RANGE_READ_ONLY')
           if (batch.mode === 'undo' ? before !== batch.cells[index].newValue : !isBulkFillEmpty(before)) {
             throw new CellError('RANGE_STALE')
           }

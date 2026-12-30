@@ -126,7 +126,7 @@ describe('previous stock preparation entries', () => {
 describe('fill history preview limits', () => {
   type Transaction = Parameters<typeof runFillHistoryPreview>[1]
   const timeout = {
-    status: 503, code: 'HISTORY_TIMEOUT', message: '历史数据较多，暂时无法读取，请减少所选行数后重试',
+    status: 503, code: 'HISTORY_TIMEOUT', message: '读取历史填写超时，请稍后重试',
   }
   const busy = { status: 429, code: 'HISTORY_BUSY', message: '正在读取历史填写，请稍后重试' }
   const empty = () => ({ rows: [], rowCount: 0, command: 'SELECT', oid: 0, fields: [] })

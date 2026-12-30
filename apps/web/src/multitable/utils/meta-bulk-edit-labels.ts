@@ -117,8 +117,8 @@ const FILL_HISTORY_LABELS = {
   saving: { en: 'Filling…', zh: '正在填写…' },
   loadBusy: { en: 'A history lookup is in progress. Please try again shortly.', zh: '正在读取历史填写，请稍后重试' },
   loadTimeout: {
-    en: 'Loading previous entries took too long. Select fewer rows and try again.',
-    zh: '历史数据较多，暂时无法读取，请减少所选行数后重试',
+    en: 'Loading previous entries timed out. Please try again later.',
+    zh: '读取历史填写超时，请稍后重试',
   },
   loadFailed: { en: 'Could not load previous entries. Reload the table and try again.', zh: '读取历史填写失败，请重新读取表格后再试。' },
   saveFailed: { en: 'Could not confirm the changes. Reload the table to check.', zh: '暂时无法确认填写结果，请重新读取表格核对。' },

@@ -750,6 +750,62 @@ describe('previous-entry batch undo and redo', () => {
     }
   })
 
+  it.each([
+    ['undo', 'page'], ['redo', 'page'], ['undo', 'record'], ['redo', 'record'],
+  ] as const)('retires an off-page %s when the %s confirms a filled field became read-only', async (direction, source) => {
+    const { grid, client, fill, getRecord, patchRecords } = await prepare()
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'filled', expectedVersion: 8 },
+      { recordId: 'r2', fieldId: 'f2', value: 12, expectedVersion: 8 },
+    ])
+    if (direction === 'redo') await grid.undo()
+    patchRecords.mockClear()
+    const [first, second] = grid.rows.value
+    const readOnly = { ...grid.fieldPermissions.value, f2: { visible: true, readOnly: true } }
+    const limit = grid.pageSize.value
+    vi.spyOn(client, 'loadView').mockResolvedValueOnce({
+      id: 'v1', fields: grid.fields.value, rows: [first],
+      page: { offset: limit, limit, total: limit + 1, hasMore: false },
+      meta: { permissions: {
+        fieldPermissions: source === 'page' ? readOnly : grid.fieldPermissions.value,
+        rowActions: { canEdit: true, canDelete: false, canComment: true },
+      } },
+    })
+    await grid.loadViewData(limit)
+    if (source === 'page') getRecord.mockRejectedValueOnce(new TypeError('network unavailable'))
+    else getRecord.mockResolvedValueOnce(recordContext(second, { fieldPermissions: readOnly }))
+
+    await grid[direction]()
+    expect(patchRecords).not.toHaveBeenCalled()
+    if (source === 'record') expect(getRecord).toHaveBeenCalledWith('r2', { sheetId: 's1', viewId: 'v1' })
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.canRedo.value).toBe(false)
+    await grid.undo()
+    expect(patchRecords.mock.calls[0][0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f1', value: 'older', expectedVersion: 5 },
+    ])
+  })
+
+  it('keeps an off-page batch retryable when only an unrelated field is read-only', async () => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    await fill([{ recordId: 'r2', fieldId: 'f1', value: 'filled', expectedVersion: 8 }])
+    patchRecords.mockClear()
+    const [first, second] = grid.rows.value
+    grid.rows.value = [first]
+    getRecord.mockResolvedValueOnce(recordContext(second, {
+      fieldPermissions: { ...grid.fieldPermissions.value, f2: { visible: true, readOnly: true } },
+    }))
+    await grid.undo()
+    expect(patchRecords).not.toHaveBeenCalled()
+    expect(grid.historyIndex.value).toBe(1)
+    grid.rows.value = [first, second]
+    await grid.undo()
+    expect(patchRecords.mock.calls[0][0].changes).toEqual([
+      { recordId: 'r2', fieldId: 'f1', value: null, expectedVersion: 9 },
+    ])
+  })
+
   it.each(['version', 'value', 'locked', 'permission', 'redo'])('retires a local %s conflict without sending a patch', async reason => {
     const { grid, getRecord, patchRecords } = await filled()
     if (reason === 'redo') await grid.undo()

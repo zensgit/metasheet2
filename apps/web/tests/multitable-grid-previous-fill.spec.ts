@@ -6,7 +6,7 @@ import { useLocale } from '../src/composables/useLocale'
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
 import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
 import type { StockPrepFillHistoryRow } from '../src/multitable/api/client'
-import type { MetaField, PatchRecordsInput } from '../src/multitable/types'
+import type { MetaField, MetaRecord, MetaScopedPermissions, PatchRecordsInput } from '../src/multitable/types'
 import { flushBehindFlow } from './helpers/mount-behind-flow'
 
 vi.mock('socket.io-client', () => ({
@@ -77,7 +77,8 @@ afterEach(() => {
 
 const restrictions = ['ordinary', 'no-write', 'view-denied', 'view-readonly', 'view-locked', 'fields', 'row', 'locked'] as const
 type Restriction = typeof restrictions[number] | 'hide-note'
-async function mount(restriction?: Restriction, count = 3) {
+type ViewFixture = { unavailable?: boolean; rows?: MetaRecord[]; permissions: MetaScopedPermissions }
+async function mount(restriction?: Restriction, count = 3): Promise<ViewFixture> {
   const canEdit = restriction !== 'no-write'
   const capabilities = {
     canRead: true, canEditRecord: canEdit, canCreateRecord: false, canDeleteRecord: false,
@@ -91,7 +92,12 @@ async function mount(restriction?: Restriction, count = 3) {
   ]))
   const viewPermissions = { grid: { canAccess: restriction !== 'view-denied', canConfigure: false, canDelete: false } }
   const rowActions = { canEdit, canDelete: false, canComment: false }
-  const rowActionOverrides = restriction === 'row' ? { a: { ...rowActions, canEdit: false } } : {}
+  const page: ViewFixture = {
+    permissions: {
+      fieldPermissions, viewPermissions, rowActions,
+      rowActionOverrides: restriction === 'row' ? { a: { ...rowActions, canEdit: false } } : {},
+    },
+  }
   vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
     const { pathname, searchParams } = new URL(input, window.location.href)
     const id = searchParams.get('sheetId') ?? 'sheet-a'
@@ -103,15 +109,16 @@ async function mount(restriction?: Restriction, count = 3) {
       return ok({ sheet, sheets: [sheet], views: [view], capabilities, fieldPermissions, viewPermissions })
     }
     if (pathname === '/api/multitable/view') {
+      if (page.unavailable) return Response.json({ ok: false, error: { code: 'UNAVAILABLE' } }, { status: 503 })
       return ok({
-        fields, view, rows: [
+        fields, view, rows: page.rows ?? [
           { id: 'a', version: 7, data: { drawing: id + '-A', days: 0, note: null }, locked: restriction === 'locked' },
           { id: 'b', version: 3, data: { drawing: 'B', days: null, note: '保留' } },
           { id: 'c', version: 4, data: { drawing: '' } },
           ...Array.from({ length: count - 3 }, (_, index) => ({ id: 'extra-' + index, version: 1, data: {} })),
         ],
         page: { offset: 0, limit: count > 50 ? 500 : 50, total: count, hasMore: false },
-        meta: { permissions: { fieldPermissions, viewPermissions, rowActions, rowActionOverrides } },
+        meta: { permissions: page.permissions },
       })
     }
     if (pathname === '/api/multitable/sheets/sheet-a/stock-prep-fill-history') return history(init)
@@ -122,6 +129,7 @@ async function mount(restriction?: Restriction, count = 3) {
   app.mount(host)
   await settle()
   expect(rows()[0]?.textContent).toContain('sheet-a-A')
+  return page
 }
 
 async function menu(index = 0) {
@@ -217,8 +225,8 @@ describe('stock preparation previous entries', () => {
       en: 'A history lookup is in progress. Please try again shortly.',
     },
     {
-      status: 503, code: 'HISTORY_TIMEOUT', zh: '历史数据较多，暂时无法读取，请减少所选行数后重试',
-      en: 'Loading previous entries took too long. Select fewer rows and try again.',
+      status: 503, code: 'HISTORY_TIMEOUT', zh: '读取历史填写超时，请稍后重试',
+      en: 'Loading previous entries timed out. Please try again later.',
     },
     {
       status: 503, code: 'HISTORY_UNAVAILABLE', zh: '读取历史填写失败，请重新读取表格后再试。',
@@ -302,6 +310,75 @@ describe('stock preparation previous entries', () => {
       { recordId: 'b', fieldId: 'days', value: 0, expectedVersion: 5 },
     ])
     expect(rows()[0].textContent).toContain('最新备注')
+  })
+
+  it.each(['dashboard', 'failed page reload'] as const)('keeps the whole batch when undo is temporarily unavailable (%s)', async reason => {
+    const page = await mount()
+    for (const row of rows().slice(0, 2)) row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    await nextTick()
+    await open()
+    dialog()!.querySelector<HTMLButtonElement>('[data-testid="fill-history-apply"]')!.click()
+    await settle()
+    expect(patch).toHaveBeenCalledOnce()
+
+    if (reason === 'dashboard') {
+      host.querySelector<HTMLButtonElement>('[data-action="toggle-dashboard"]')!.click()
+      await settle()
+      expect(host.querySelector('.meta-dashboard')).not.toBeNull()
+    } else {
+      page.unavailable = true
+      await vi.mocked(useMultitableSheetRealtime).mock.calls[0][0].reloadCurrentSheetPage()
+      await settle()
+      expect(host.querySelector('[data-testid="workbench-view-load-error"]')?.getAttribute('data-load-error-kind')).toBe('failed')
+    }
+    const undo = (): HTMLButtonElement => host.querySelector<HTMLButtonElement>('.meta-toolbar button[aria-label="撤销"]')!
+    expect(undo().disabled).toBe(false)
+    undo().click()
+    await settle()
+    expect(patch).toHaveBeenCalledOnce()
+
+    if (reason === 'dashboard') {
+      host.querySelector<HTMLButtonElement>('[data-action="back-to-table"]')!.click()
+    } else {
+      page.unavailable = false
+      page.rows = [
+        { id: 'a', version: 8, data: { drawing: 'sheet-a-A', days: 0, note: '最新备注' } },
+        { id: 'b', version: 4, data: { drawing: 'B', days: 0, note: '保留' } },
+        { id: 'c', version: 4, data: { drawing: '' } },
+      ]
+      host.querySelector<HTMLButtonElement>('[data-testid="workbench-view-load-error-retry"]')!.click()
+    }
+    await settle()
+    expect(rows()[0].textContent).toContain('最新备注')
+    expect(undo().disabled).toBe(false)
+    undo().click()
+    await settle()
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch.mock.calls[1][0].changes).toEqual([
+      { recordId: 'a', fieldId: 'note', value: null, expectedVersion: 8 },
+      { recordId: 'b', fieldId: 'days', value: null, expectedVersion: 4 },
+    ])
+  })
+
+  it.each(['fieldPermissions', 'rowActions'] as const)('waits for missing %s before replaying a fill', async missing => {
+    const page = await mount()
+    await open()
+    cards()[0].click()
+    await settle()
+    const reload = vi.mocked(useMultitableSheetRealtime).mock.calls[0][0].reloadCurrentSheetPage
+    const permissions = page.permissions
+    page.rows = [{ id: 'a', version: 8, data: { drawing: 'sheet-a-A', days: 0, note: '最新备注' } }]
+    page.permissions = { ...permissions, [missing]: undefined }
+    await reload()
+    await key(host.querySelector('.meta-grid')!, 'z', true)
+    expect(patch).toHaveBeenCalledOnce()
+    page.permissions = permissions
+    await reload()
+    await key(host.querySelector('.meta-grid')!, 'z', true)
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(patch.mock.calls[1][0].changes).toEqual([
+      { recordId: 'a', fieldId: 'note', value: null, expectedVersion: 8 },
+    ])
   })
 
   it('rechecks the live cell even when a realtime update has not advanced the displayed version', async () => {

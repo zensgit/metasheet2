@@ -73,7 +73,7 @@ export async function runFillHistoryPreview<T>(
   } catch (error) {
     if (expired || isTimeout(error) || performance.now() >= deadline) {
       expired = true
-      throw new HandoffRefusal(503, 'HISTORY_TIMEOUT', '历史数据较多，暂时无法读取，请减少所选行数后重试')
+      throw new HandoffRefusal(503, 'HISTORY_TIMEOUT', '读取历史填写超时，请稍后重试')
     }
     throw error
   } finally {

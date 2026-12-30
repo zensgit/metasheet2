@@ -1577,7 +1577,7 @@ const grid = useMultitableGrid({
     resetRecordCopies()
   },
   holdsHistory: () => attachmentWrites > 0 || gridTableRef.value?.attachmentEditPending?.() === true,
-  canReplayFill: (fieldId): boolean => fillHistoryFields.value.some(field => field.id === fieldId),
+  canReplayFill: (fieldId): boolean | null => fillHistoryAccess.value?.some(field => field.id === fieldId) ?? null,
 })
 
 // W2 exact-anchor recovery entry wiring. Both capability signals already encode canManageSheetAccess; the picker
@@ -7666,24 +7666,36 @@ const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridF
 // Verify the grid's row owner as well as workspace hints that are independent of login.
 const fillWorkspace = readStockPrepBrowserScope()
 const fillHistorySession = shallowRef<FillHistorySession | null>(null)
-const fillHistoryFields = computed<MetaField[]>(() => {
+// null means the current page cannot establish permissions yet. Keep undo/redo
+// retryable even though the menu must be hidden in both this case and a denial.
+const fillHistoryAccess = computed<MetaField[] | null>(() => {
   const capabilities = workbench.capabilities.value
   const history = capabilities?.stockPreparationFillHistory
   const sheet = workbench.activeSheetId.value
   const view = workbench.activeViewId.value
-  if (!history || !Array.isArray(history.fieldIds) || !history.fieldIds.length || !sheet || !view || workbench.capabilitiesSheetId?.value !== sheet
-    || capabilities?.canRead !== true || capabilities.canEditRecord !== true || activeViewType.value !== 'grid'
+  if (!sheet || !view || workbench.capabilitiesSheetId?.value !== sheet || activeViewType.value !== 'grid'
+    || showDashboardView.value || assistantFollowUpActive.value || !grid.rowsMatchQuery?.value
+    || grid.error.value || workbench.loading.value || workbench.error.value
+    || fillWorkspace === null || readStockPrepBrowserScope() !== fillWorkspace) return null
+  if (!history || !Array.isArray(history.fieldIds) || !history.fieldIds.length
+    || capabilities?.canRead !== true || capabilities.canEditRecord !== true
     || history.readOnlyViewIds?.includes(view) || isSharedViewSettingsLocked(view)
     || grid.viewPermission.value?.canAccess === false || workbench.viewPermissions.value[view]?.canAccess === false
-    || currentViewPermission.value?.canAccess !== true || showDashboardView.value || assistantFollowUpActive.value
-    || !grid.rowsMatchQuery.value || grid.error.value || workbench.loading.value || workbench.error.value
-    || fillWorkspace === null || readStockPrepBrowserScope() !== fillWorkspace) return []
-  if (grid.rowActions.value?.canEdit !== true && !Object.values(grid.rowActionOverrides.value).some(row => row.canEdit)) return []
+    || currentViewPermission.value?.canAccess === false) return []
+  if (currentViewPermission.value?.canAccess !== true) return null
   return visiblePageFields.value.filter(field => history.fieldIds.includes(field.id) && ['select', 'string', 'number'].includes(field.type)
-    && grid.fieldPermissions.value[field.id]?.readOnly === false && !workbench.fieldPermissions.value[field.id]?.readOnly
+    && !workbench.fieldPermissions.value[field.id]?.readOnly
     && !isFieldAlwaysReadOnly(field) && isFieldBulkEditable({
       field, canEdit: true, fieldPermission: effectiveFieldPermissions.value[field.id],
     }))
+})
+// The menu needs an editable row on this page. A previous batch can belong to another page.
+const fillHistoryFields = computed<MetaField[]>(() => {
+  const fields = fillHistoryAccess.value
+  if (!fields?.length) return []
+  if (grid.rowActions.value?.canEdit !== true && !Object.values(grid.rowActionOverrides.value).some(row => row.canEdit)) return []
+  // Replay checks the same grants in patchRange, where missing grants can be retried.
+  return fields.filter(field => grid.fieldPermissions.value[field.id]?.readOnly === false)
 })
 // Invalidate synchronously, even for a switch away and back in the same tick.
 watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch, currentUserId,
