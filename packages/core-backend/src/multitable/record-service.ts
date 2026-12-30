@@ -16,6 +16,7 @@ import {
   holdListedAttachmentsOrError,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
 } from './attachment-service'
+import {
   BATCH1_FIELD_TYPES,
   coerceBatch1Value,
   extractSelectOptions,
@@ -33,14 +34,17 @@ import {
 import { cellInputError, normalizeCheckboxInput } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
+import {
   HierarchyCycleError,
   assertNoHierarchyParentCycle,
   buildHierarchyParentOverridesByField,
   collectSameSheetLinkChangeFieldIds,
   loadHierarchyParentFieldIds,
 } from './hierarchy-cycle-guard'
+import {
   allocateAutoNumberValues,
 } from './auto-number-service'
+import {
   acquireCanonicalSheetFence,
   assertNoActiveWriterBlock,
   fenceWriterEntry,
@@ -51,6 +55,7 @@ import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-reche
 import type { FieldValidationConfig } from './field-validation'
 import { loadFieldsForSheet, loadSheetFieldRows, snapshotSheetFieldDefinition, type SheetFieldDefinition } from './loaders'
 import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
+import {
   createYjsInvalidationPostCommitHook,
   type RecordPostCommitContext,
   type RecordPostCommitHook,
@@ -58,6 +63,7 @@ import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnatio
 } from './post-commit-hooks'
 import { isFieldAlwaysReadOnly, isFieldPermissionHidden, isFieldReadOnlyForPeople } from './permission-derivation'
 import { FIELD_READONLY_PLM_SYSTEM_CODE, fieldHumanWriteLockKind, humanWriteLockRefusalCode } from './human-write-lock'
+import {
   assertManualRowCreateInTransaction,
   assertManualRowParentPairForCreate,
   isMintedManualRowCreateExtension,
@@ -73,6 +79,7 @@ import { publishMultitableSheetRealtime } from './realtime-publish'
 import { mintOperation, sealOperation } from './operation-ledger'
 import { recordRecordRevision } from './record-history-service'
 import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
+import {
   RecordLinkFencePlanChangedError,
   assertLinkWriterFencePlanMatchesFieldGuards,
   assertRecordLinkRestoreTargetsLive,
@@ -85,11 +92,13 @@ import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-
   prepareRecordLinkRestoreFencePlan,
 } from './link-writer-fence'
 import { replayInboundLinks, isRecordUndeleteInboundEnabled, type InboundReplayResult } from './inbound-link-replay'
+import {
   notifyRecordSubscribersBestEffort,
   type NotifyRecordSubscribersInput,
 } from './record-subscription-service'
 import { ensureRecordWriteAllowed, requiresOwnWriteRowPolicy, type SheetPermissionScope } from './sheet-capabilities'
 import { ensureRecordNotLocked } from './record-lock'
+import {
   assertPlmRowDeletable,
   findPlmRowRestoreRefusal,
   loadPlmRowSheetProfile,
@@ -103,6 +112,7 @@ export {
   PlmRowDeleteRefusedError as RecordPlmRowDeleteRefusedError,
   PlmRowRestoreRefusedError as RecordPlmRowRestoreRefusedError,
 } from './plm-row-delete-guard'
+import {
   isTombstoneCaptureEnabled,
   countInboundLinkCaptureRows,
   assertWithinCaptureCap,
