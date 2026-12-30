@@ -11,7 +11,7 @@ const REFUSAL_COPY: ReadonlyArray<readonly [string, string]> = [
   ['USER_ACCESS_BATCH_CAPACITY_EXCEEDED', '这次操作涉及的账号数超过单次允许的上限，重试不会成功。请拆分成较小的批次，或联系系统管理员。'],
   ['USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED', '系统尚未配置批量操作的容量上限，此操作暂不可用，重试不会成功。请联系系统管理员。'],
   ['USER_ACCESS_OUTCOME_UNKNOWN', '操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。'],
-  ['LINK_TARGET_NOT_IN_ORG', '没有在本组织找到这名本地用户，请重新搜索并选择本组织的成员。'],
+  ['PRINCIPAL_NOT_IN_ORG', '所选的人员、成员组或角色不在本组织，或已不存在，请重新搜索后选择。'],
   ['LINK_TARGET_PRIVILEGED', '该本地用户拥有管理权限，不能在这里绑定目录成员。'],
   ['LOGIN_IDENTITY_CONFIRMATION_REQUIRED', '此操作会改变该用户的钉钉登录方式，需要本人确认，不能由管理员代为完成。'],
 ]

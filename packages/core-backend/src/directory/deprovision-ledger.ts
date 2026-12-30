@@ -24,7 +24,6 @@ import { DEFAULT_LEGACY_LOGIN_GRANT_PROVIDER } from './login-grant-registry'
 import { requireDeclaredForWrite } from '../auth/user-access-lock'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
-import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   connectionAdmitsLegacyGrant,
   finishDeprovisionCredentials,
@@ -85,7 +84,7 @@ export type DeprovisionSuppressedByLocal = { membership: boolean; global: boolea
  */
 export type DirectoryDeprovisionStatePlan = DirectoryDeprovisionPlan & {
   suppressedByLocal?: DeprovisionSuppressedByLocal
-  /** Strict mode: set when the membership here ends and the person is still a member of another organization. */
+  /** Set when the membership here ends and the person is still a member of another organization. */
   memberElsewhere?: boolean
 }
 
@@ -143,8 +142,7 @@ type CandidateStateRow = {
   /** Same expressions with local accounts left out; observability only, never a decision input. */
   org_candidacy_clear_non_local?: boolean
   globally_clear_non_local?: boolean
-  /** Read in strict mode only. */
-  member_of_other_org?: boolean
+  member_of_other_org: boolean
   login_grant_provider: string | null
   login_grant_enabled: boolean
   login_grant_row_exists: boolean
@@ -160,8 +158,9 @@ function suppressedByLocalFrom(state: CandidateStateRow): DeprovisionSuppressedB
 
 /**
  * Whether the departure reaches the account itself: no directory account vouches for the person
- * anywhere and, in strict mode, they are not an active member of another organization. Otherwise it
- * ends only what belongs to the organization they left.
+ * anywhere, and they are not an active member of another organization. Otherwise it ends only what
+ * belongs to the organization they left. In every mode; where there is one organization, nobody is a
+ * member of another.
  */
 function accountClear(state: CandidateStateRow): boolean {
   return state.globally_clear && state.member_of_other_org !== true
@@ -231,9 +230,6 @@ async function loadCandidateState(
     input.prospectiveDeactivatedAccountIds ?? [],
   )
   const requireSourceInactive = input.requireSourceInactive !== false
-  const memberElsewhere = isMultiOrgStrict()
-    ? `\n       ${otherOrgMembershipExists({ user: 'candidate_user.id', orgParam: 4 })} AS member_of_other_org,`
-    : ''
   const result = await client.query(
     `SELECT
        candidate_user.activation_status,
@@ -272,7 +268,8 @@ async function loadCandidateState(
        NOT ${orgVouchExists({ user: 'candidate_user.id', prospectiveParam: 5, orgParam: 4 })} AS org_candidacy_clear,
        NOT ${globalVouchExists({ user: 'candidate_user.id', prospectiveParam: 5 })} AS globally_clear,
        NOT ${orgVouchExists({ user: 'candidate_user.id', prospectiveParam: 5, orgParam: 4, nonLocalOnly: true })} AS org_candidacy_clear_non_local,
-       NOT ${globalVouchExists({ user: 'candidate_user.id', prospectiveParam: 5, nonLocalOnly: true })} AS globally_clear_non_local,${memberElsewhere}
+       NOT ${globalVouchExists({ user: 'candidate_user.id', prospectiveParam: 5, nonLocalOnly: true })} AS globally_clear_non_local,
+       ${otherOrgMembershipExists({ user: 'candidate_user.id', orgParam: 4 })} AS member_of_other_org,
        source_integration_row.provider AS login_grant_provider,
        COALESCE((
          SELECT grant_row.enabled
@@ -668,21 +665,20 @@ async function applyDirectoryDeprovisionCandidateWrites(
         AND status = 'applied'`,
     [input.localUserId],
   )
-  const superseded = "'superseded by a newer directory deprovision event'"
   await client.query(
     `UPDATE directory_deprovision_events
         SET status = 'superseded',
             resolved_at = NOW(),
             resolved_by = $2::text,
-            resolve_note = ${isMultiOrgStrict() ? `concat_ws('; ', resolve_note, ${superseded})` : superseded},
+            resolve_note = concat_ws('; ', resolve_note, 'superseded by a newer directory deprovision event'),
             updated_at = NOW()
       WHERE local_user_id = $1::text
         AND status = 'applied'`,
     [input.localUserId, input.triggeredBy],
   )
 
-  // `resolve_note` is the one free text of an event. In strict mode a new event says there why the account
-  // was kept, and whatever resolves an event adds its own reason.
+  // `resolve_note` is the one free text of an event. A new event says there why the account was kept, and
+  // whatever resolves an event adds its own reason.
   const accountKept = state.globally_clear && !globallyClear
   const eventResult = await client.query(
     `INSERT INTO directory_deprovision_events (

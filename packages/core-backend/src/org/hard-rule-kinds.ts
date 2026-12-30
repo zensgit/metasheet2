@@ -23,6 +23,8 @@ export const KIND_TABLES: Readonly<Record<string, string>> = {
   assignmentMember: 'elearning_assignment_members', courseVersion: 'elearning_course_versions',
   learningSession: 'elearning_learning_sessions', adminScope: 'elearning_admin_scopes',
   connectionShare: 'integration_connection_shares',
+  // Only a role somebody made has a row there; all others are the deployment's (src/org/role-home-org.ts).
+  role: 'role_home_org',
 }
 
 /** Where an id of unknown kind is looked up (form values, open payloads). Persons are looked up separately. */
@@ -32,5 +34,5 @@ export const OBJECT_TABLES: readonly string[] = [
   'directory_departments', 'directory_integrations', 'directory_accounts', 'dingtalk_group_destinations',
   'data_sources', 'integration_external_systems', 'integration_pipelines', 'files', 'multitable_attachments',
   'approval_attachments', 'multitable_dashboards', 'multitable_charts', 'automation_rules', 'multitable_webhooks',
-  'tasks', 'task_lists',
+  'tasks', 'task_lists', 'role_home_org',
 ]

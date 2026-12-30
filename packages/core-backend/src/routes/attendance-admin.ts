@@ -1139,7 +1139,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
-      if (sendIfGrantTargetOutsideOrg(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error, 'body')) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return
@@ -1214,7 +1214,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
-      if (sendIfGrantTargetOutsideOrg(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error, 'body')) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return
@@ -1315,7 +1315,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
-      if (sendIfGrantTargetOutsideOrg(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error, 'path')) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return
@@ -1377,7 +1377,7 @@ export function attendanceAdminRouter(): Router {
       // Shared mapper, not a local instanceof arm: it keys on the error family's base class,
       // so a refusal added to that family is answered here without an edit.
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
-      if (sendIfGrantTargetOutsideOrg(res, error)) return
+      if (sendIfGrantTargetOutsideOrg(res, error, 'path')) return
       if (sendIfPlatformActorAuthorityLost(res, error)) return
       if (sendIfRoleAssignmentRefused(res, error)) return
       if (sendIfRecoveryConflict(res, error)) return

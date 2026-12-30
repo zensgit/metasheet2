@@ -36,7 +36,8 @@ import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
-import { canReadApprovalTemplateForAutomation } from '../multitable/automation-approval-template-access'
+import { approvalTemplateInSheetOrg, canReadApprovalTemplateForAutomation } from '../multitable/automation-approval-template-access'
+import { CrossOrgReferenceError } from '../org/reference-wall'
 import { loadAuthorizedApprovalActor } from '../multitable/automation-approval-bridge-service'
 import type { QueryFn } from '../multitable/permission-service'
 import {
@@ -134,7 +135,8 @@ export function createMultitableRecordApprovalRoutes(
         return fail(res, 403, RECORD_APPROVAL_ERROR_CODES.permissionDenied, 'Insufficient permissions')
       }
 
-      // 3) template readability (existing multitable-side gate) + published
+      // 3) template readability (existing multitable-side gate) + published; in strict mode one of the organization
+      if (!await approvalTemplateInSheetOrg(query, templateId, sheetId)) throw new CrossOrgReferenceError()
       const templateReadable = await canReadApprovalTemplateForAutomation(query, templateId, access.userId, access)
       if (!templateReadable) {
         return fail(res, 403, RECORD_APPROVAL_ERROR_CODES.templateForbidden, 'Approval template is not readable')
@@ -232,6 +234,7 @@ export function createMultitableRecordApprovalRoutes(
       if (error instanceof RecordApprovalError) {
         return fail(res, error.statusCode, error.code, error.message, error.details)
       }
+      if (error instanceof CrossOrgReferenceError) return fail(res, error.statusCode, error.code, error.message)
       // Never leak driver text (it echoes row values): log the class only.
       logger.error(
         `[multitable.record.approval.submit] failed sheet=${sheetId} record=${recordId}`,

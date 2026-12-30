@@ -24,9 +24,9 @@
  * Source authority (which integration is the primary source of an organization) is added here
  * as one more clause when it exists, so no caller changes.
  *
- * A membership does not vouch. In strict mode it decides one thing, beside the global question:
- * somebody who is still an active member of another organization keeps the account
- * (`otherOrgMembershipExists`), and a departure ends only what belongs to the organization they left.
+ * A membership does not vouch. It decides one thing, beside the global question: somebody who is
+ * still an active member of another organization keeps the account (`otherOrgMembershipExists`), and
+ * a departure ends only what belongs to the organization they left.
  */
 
 import { membershipAtHomeSql } from '../org/org-membership-at-home'

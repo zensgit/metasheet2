@@ -255,7 +255,11 @@ END $$`,
 
 const TABLES = `('approval_templates', 'approval_instances', 'approval_delegations')`
 
-/** Rows of `table` whose organization is not the one their evidence gives today. */
+/** An approval that keeps its organization when the migration is taken back: those filled in here are emptied again. */
+const KEPT = `NOT EXISTS (SELECT 1 FROM org_backfill_evidence filled
+                       WHERE filled.table_name = 'approval_instances' AND filled.row_id = i.id)`
+
+/** Rows of `table` whose organization is not the one the evidence in `rows` gives. */
 const underivable = (table: string, rows: string): string => `
        SELECT 1 FROM ${table} r
        LEFT JOIN (SELECT id, min(org_id) AS org_id FROM (${rows}) e
@@ -280,11 +284,12 @@ const DOWN: readonly string[] = [
                   AND (level = 'disposition' OR noted_by <> 'migration:approvals')) THEN
        RAISE EXCEPTION 'Approval down refused: ownership evidence has been recorded' USING ERRCODE = '55000';
      END IF;
-     IF EXISTS (${underivable('approval_templates', `${templateUse(NOT_SYSTEM)} UNION ALL ${templateSingle(NOT_SYSTEM)}`)})
+     -- By what is left afterwards: an approval that got its organization from its template says nothing about it.
+     IF EXISTS (${underivable('approval_templates', `${templateUse(`${NOT_SYSTEM} AND ${KEPT}`)} UNION ALL ${templateSingle(NOT_SYSTEM)}`)})
         OR EXISTS (${underivable('approval_delegations', delegation('true'))})
         -- An approval that was filled in here is emptied again. What somebody wrote over it since stands nowhere else.
         OR EXISTS (SELECT 1 FROM approval_instances i JOIN org_backfill_evidence e
-                     ON e.table_name = 'approval_instances' AND e.row_id = i.id AND e.org_id IS DISTINCT FROM i.org_id) THEN
+                     ON e.table_name = 'approval_instances' AND e.row_id = i.id AND e.org_id <> i.org_id) THEN
        RAISE EXCEPTION 'Approval down refused: ownership cannot be derived again' USING ERRCODE = '55000';
      END IF;
    END $$`,

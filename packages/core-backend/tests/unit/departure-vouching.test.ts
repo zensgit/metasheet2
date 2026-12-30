@@ -326,8 +326,8 @@ describe('statements that need "nobody vouches"', () => {
     expect(read.params).toHaveLength(6)
   })
 
-  it('strict mode adds the membership of another organization to the state read, and nothing else', async () => {
-    const stateRead = async (strict: boolean): Promise<Recorded> => {
+  it('the state read asks for a membership of another organization in every mode, in the same statement', async () => {
+    const stateRead = async (strict: boolean): Promise<Recorded[]> => {
       const client = recordingClient()
       mode.strict = strict
       await planDirectoryDeprovisionCandidate(client, {
@@ -338,13 +338,12 @@ describe('statements that need "nobody vouches"', () => {
         policy: 'mark_inactive',
         write: false,
       }).finally(() => { mode.strict = false })
-      return only(client.recorded, /FROM users candidate_user/)
+      return client.recorded
     }
     const [compatible, strict] = [await stateRead(false), await stateRead(true)]
-    const added = `\n       ${otherOrgMembershipExists({ user: 'candidate_user.id', orgParam: 4 })} AS member_of_other_org,`
-    expect(strict.sql).toContain(added)
-    expect(strict.sql.replace(added, '')).toBe(compatible.sql)
-    expect(strict.params).toEqual(compatible.params)
+    expect(compatible).toHaveLength(1)
+    expect(compatible[0].sql).toContain(`${otherOrgMembershipExists({ user: 'candidate_user.id', orgParam: 4 })} AS member_of_other_org,`)
+    expect(strict).toEqual(compatible)
   })
 
   it('the state read binds an empty array, not NULL, when no account is excluded', async () => {

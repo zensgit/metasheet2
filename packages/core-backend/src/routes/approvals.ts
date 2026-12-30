@@ -75,6 +75,7 @@ import {
 } from '../services/approval-instance-readability'
 import {
   isApprovalTemplateManager,
+  loadApprovalRoleIdsOfUsers,
   resolveApprovalActorRoleClaims,
   resolveApprovalActorRoles,
   resolveApprovalPushRecipientRoles,
@@ -83,7 +84,7 @@ import {
   isApprovalCcUnreadBadgeEnabled,
   isApprovalMineOutcomeBadgeEnabled,
 } from '../services/approval-notify-badge-flags'
-import { countApprovalPendingForViewer } from '../services/approval-pending-query'
+import { countApprovalPendingForViewer, countApprovalPendingForViewers } from '../services/approval-pending-query'
 import { loadAttendanceApprovalRequestIds } from '../services/attendance-approval-request-links'
 import { APPROVAL_PENDING_SOURCE_NAME } from '../services/approval-pending-source'
 import { commentPushRecipients } from '../services/comment-push-recipients'
@@ -110,8 +111,8 @@ import {
   type UnifiedApprovalDTO,
 } from '../services/approval-bridge-types'
 import { sanitizeCsvRow, CSV_LINE_TERMINATOR } from '../services/csv-cell'
-import { publishApprovalCountsUpdate } from '../services/approval-realtime'
-import { publishTodoCountsUpdate } from '../services/todo-realtime'
+import { publishApprovalCountsUpdate, type ApprovalCountsReader } from '../services/approval-realtime'
+import { publishTodoCountsUpdate, type TodoCountFetcher } from '../services/todo-realtime'
 import {
   searchDirectoryUsers,
   listDirectoryRoles,
@@ -1416,6 +1417,17 @@ function sanitizeLegacyDecisionMetadata(
   return sanitized
 }
 
+/** What the approval source of the todo center answers for a user whose counts are read by `readCounts`. */
+function approvalSourceCount(readCounts: ApprovalCountsReader): TodoCountFetcher {
+  return async () => {
+    try {
+      return { count: (await readCounts()).all.count, sources: { [APPROVAL_PENDING_SOURCE_NAME]: 'ok' } }
+    } catch {
+      return { count: 0, sources: { [APPROVAL_PENDING_SOURCE_NAME]: 'unavailable' } }
+    }
+  }
+}
+
 // Exported (additive-only; no behavior change) so gate `impl-gate-B2-round1-20260918.md`'s P1-1
 // finding can be gated directly: all eight approval-action call sites funnel through this ONE
 // function to fire both `publishApprovalCountsUpdate` and `publishTodoCountsUpdate` on the same
@@ -1430,7 +1442,8 @@ function sanitizeLegacyDecisionMetadata(
 // attendance-side cancel-round entry passes it (`approval-cancel-round-entry-port.ts`).
 //
 // `owner` is the approval the event is about, or the organization of the session when the action
-// covers several approvals. In strict organization mode only its active members are told.
+// covers several approvals. In strict organization mode only its active members are told, and their
+// roles and counts are read together: the number of statements does not grow with the recipients.
 export async function publishApprovalCountsForUsers(
   options: ApprovalRouterOptions | undefined,
   users: Array<{ userId: string; roles?: string[]; permissions?: string[] }>,
@@ -1447,18 +1460,23 @@ export async function publishApprovalCountsForUsers(
     })
   }
   const recipients = await commentPushRecipients(owner, [...uniqueUsers.keys()])
+  const strict = isMultiOrgStrict()
 
   // A recipient handed over WITHOUT a role set (every other user an action touches — the next
   // handlers, the requester, reminded assignees) gets the role set their own count read resolves
   // (`resolveApprovalPushRecipientRoles`: `users.role` ∪ `user_roles` role ids), so a pending item
   // seated on any of their roles is counted in the push as it is in GET. If that read fails, THAT
   // recipient's push is skipped and logged — never sent with a narrower number.
+  const storedRoles = strict
+    ? loadApprovalRoleIdsOfUsers(recipients.map(({ userId }) => userId).filter((userId) => !uniqueUsers.get(userId).roles))
+    : null
   const resolved = (await Promise.all(recipients.map(
     async ({ userId }): Promise<[string, { roles: string[]; permissions?: string[] }] | null> => {
       const entry = uniqueUsers.get(userId)
       if (entry.roles) return [userId, { ...entry, roles: entry.roles }]
       try {
-        return [userId, { ...entry, roles: await resolveApprovalPushRecipientRoles(userId) }]
+        const roles = storedRoles ? (await storedRoles).get(userId) ?? [] : await resolveApprovalPushRecipientRoles(userId)
+        return [userId, { ...entry, roles }]
       } catch (error) {
         logger.error(
           `Approval count push skipped for one recipient (${reason}): role read failed`,
@@ -1471,6 +1489,13 @@ export async function publishApprovalCountsForUsers(
 
   // One owner has one organization, the same for every recipient.
   const organizationId = recipients[0]?.actingOrgId
+  let counts: ReturnType<typeof countApprovalPendingForViewers> | undefined
+  const countsOf = (userId: string): ApprovalCountsReader => async () => {
+    counts ??= countApprovalPendingForViewers(
+      pool, resolved.map(([actorId, { roles, permissions }]) => ({ actorId, roles, permissions: permissions ?? [] })), organizationId ?? null,
+    )
+    return (await counts).get(userId)
+  }
   await Promise.all(resolved.map(([userId, { roles, permissions }]) => Promise.all([
     publishApprovalCountsUpdate({
       injector: options?.injector,
@@ -1480,6 +1505,7 @@ export async function publishApprovalCountsForUsers(
       ...(permissions ? { permissions } : {}),
       reason,
       organizationId,
+      ...(strict ? { readCounts: countsOf(userId) } : {}),
     }),
     // Use the same pending source registry as GET /api/todo/count.
     publishTodoCountsUpdate({
@@ -1492,6 +1518,7 @@ export async function publishApprovalCountsForUsers(
       organizationId,
       // An approval action can only change the approval source's number.
       sources: [APPROVAL_PENDING_SOURCE_NAME],
+      ...(strict ? { countPendingForUser: approvalSourceCount(countsOf(userId)) } : {}),
     }),
   ])))
 }

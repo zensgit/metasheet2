@@ -13,21 +13,11 @@
 import { isMultiOrgStrict } from './multi-org-mode'
 import type { ObjectOrgQuery } from './object-org'
 import { ACTIVE_ORG_MEMBERS } from './org-membership'
+import { PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError } from './principal-refusal'
 import { ORG_OF_BASE, ORG_OF_SHEET, type ReferenceOwner } from './reference-wall'
 import { roleOfOrgSql } from './role-home-org'
 
-export const PRINCIPAL_NOT_IN_ORG = 'PRINCIPAL_NOT_IN_ORG'
-
-export class PrincipalNotInOrgError extends Error {
-  readonly code = PRINCIPAL_NOT_IN_ORG
-  readonly statusCode = 422
-  /** The error handlers of plugins read this name. */
-  readonly status = this.statusCode
-  constructor(named = 'person or member group') {
-    super(`A ${named} named here does not belong to this organization`)
-    this.name = 'PrincipalNotInOrgError'
-  }
-}
+export { PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError }
 
 /** The object that names the people: a sheet, a base, or an organization the caller has established itself. */
 export type PrincipalOwner = ReferenceOwner | { readonly orgId: string }
@@ -63,6 +53,19 @@ export async function keepPrincipals(query: ObjectOrgQuery, owner: PrincipalOwne
   return { userIds: userIds.filter(id => users.has(id)), groupIds: groupIds.filter(id => groups.has(id)) }
 }
 
+/** The roles {@link assertRolePrincipals} refuses. */
+export async function refusedRoles(
+  query: ObjectOrgQuery, owner: PrincipalOwner, roleIds: readonly string[], platformAdmin: boolean, stored = false,
+): Promise<string[]> {
+  if (!isMultiOrgStrict() || roleIds.length === 0) return []
+  const [org, id] = orgOf(owner)
+  const wanted = [...new Set(roleIds)]
+  const own = roleOfOrgSql('r.id', org, platformAdmin)
+  const { rows } = await query(`SELECT r.id FROM roles r WHERE r.id = ANY($1::text[]) AND ${stored ? `NOT (${own})` : own}`, [wanted, id])
+  const found = new Set((rows as Array<{ id: string }>).map(row => row.id))
+  return wanted.filter(roleId => found.has(roleId) === stored)
+}
+
 /**
  * Refuses unless every role exists and none is another organization's; one without an organization needs a platform
  * administrator. Of stored rows only a role that is there and not this organization's is refused.
@@ -70,21 +73,34 @@ export async function keepPrincipals(query: ObjectOrgQuery, owner: PrincipalOwne
 export async function assertRolePrincipals(
   query: ObjectOrgQuery, owner: PrincipalOwner, roleIds: readonly string[], platformAdmin: boolean, stored = false,
 ): Promise<void> {
-  if (!isMultiOrgStrict() || roleIds.length === 0) return
-  const [org, id] = orgOf(owner)
-  const wanted = [...new Set(roleIds)]
-  const own = roleOfOrgSql('r.id', org, platformAdmin)
-  const { rows } = await query(`SELECT r.id FROM roles r WHERE r.id = ANY($1::text[]) AND ${stored ? `NOT (${own})` : own}`, [wanted, id])
-  if (stored ? rows.length > 0 : rows.length !== wanted.length) throw new PrincipalNotInOrgError('role')
+  if ((await refusedRoles(query, owner, roleIds, platformAdmin, stored)).length > 0) throw new PrincipalNotInOrgError('role')
 }
 
-/** The named ids that are not here now. The write is refused when one of them was not stored before. */
-function absentIds(named: readonly string[] | undefined, here: readonly string[], stored: readonly string[] | undefined): string[] {
-  const present = new Set(here)
-  const before = new Set(stored)
-  const absent = [...new Set(named)].filter(id => !present.has(id))
-  if (absent.some(id => !before.has(id))) throw new PrincipalNotInOrgError()
-  return absent
+/** The people and groups {@link assertPrincipals} refuses, and who of the named is here now. */
+export async function judgePrincipals(
+  query: ObjectOrgQuery, owner: PrincipalOwner, named: NamedPrincipals, stored: NamedPrincipals = {},
+): Promise<{ here: { userIds: string[]; groupIds: string[] }; refused: { userIds: Set<string>; groupIds: Set<string> } }> {
+  const here = await keepPrincipals(query, owner, named)
+  const judge = async (
+    ids: readonly string[] = [], present: readonly string[], before: readonly string[] = [], strangers: (kept: string[]) => Promise<{ rows: unknown[] }>,
+  ): Promise<Set<string>> => {
+    const [known, old] = [new Set(present), new Set(before)]
+    const absent = [...new Set(ids)].filter(id => !known.has(id))
+    const kept = absent.filter(id => old.has(id))
+    const never = kept.length ? (await strangers(kept)).rows as Array<{ id: string }> : []
+    return new Set([...absent.filter(id => !old.has(id)), ...never.map(row => row.id)])
+  }
+  const [org, orgId] = orgOf(owner)
+  return {
+    here,
+    refused: {
+      // Somebody who leaves keeps an inactive membership. An account without any was never here.
+      userIds: await judge(named.userIds, here.userIds, stored.userIds, kept => query(`SELECT u.id FROM users u WHERE u.id = ANY($1::text[])
+      AND NOT EXISTS (SELECT 1 FROM user_orgs uo WHERE uo.user_id = u.id AND uo.org_id = ${org})`, [kept, orgId])),
+      groupIds: await judge(named.groupIds, here.groupIds, stored.groupIds,
+        kept => query('SELECT g.id::text AS id FROM platform_member_groups g WHERE g.id::text = ANY($1::text[])', [kept])),
+    },
+  }
 }
 
 /**
@@ -94,19 +110,7 @@ function absentIds(named: readonly string[] | undefined, here: readonly string[]
 export async function assertPrincipals(
   query: ObjectOrgQuery, owner: PrincipalOwner, named: NamedPrincipals, stored: NamedPrincipals = {},
 ): Promise<{ userIds: string[]; groupIds: string[] }> {
-  const here = await keepPrincipals(query, owner, named)
-  const users = absentIds(named.userIds, here.userIds, stored.userIds)
-  const groups = absentIds(named.groupIds, here.groupIds, stored.groupIds)
-  // Somebody who leaves keeps an inactive membership. An account without any was never here.
-  if (users.length) {
-    const [org, id] = orgOf(owner)
-    const { rows } = await query(`SELECT 1 FROM users u WHERE u.id = ANY($1::text[])
-      AND NOT EXISTS (SELECT 1 FROM user_orgs uo WHERE uo.user_id = u.id AND uo.org_id = ${org}) LIMIT 1`, [users, id])
-    if (rows.length) throw new PrincipalNotInOrgError()
-  }
-  if (groups.length) {
-    const { rows } = await query('SELECT 1 FROM platform_member_groups g WHERE g.id::text = ANY($1::text[]) LIMIT 1', [groups])
-    if (rows.length) throw new PrincipalNotInOrgError()
-  }
+  const { here, refused } = await judgePrincipals(query, owner, named, stored)
+  if (refused.userIds.size > 0 || refused.groupIds.size > 0) throw new PrincipalNotInOrgError()
   return here
 }
