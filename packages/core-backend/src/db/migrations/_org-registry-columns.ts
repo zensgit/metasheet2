@@ -125,6 +125,7 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   // MO-A3a: both are written only from an organization the registry already holds.
   'directory_home_org_reviews.org_id': 'zzzz20261223220000_org_home_organization.ts',
   'user_home_org.org_id': 'zzzz20261223220000_org_home_organization.ts',
+  'integration_stock_prep_default_warehouse.tenant_id': 'zzzz20261230120000_stock_prep_default_warehouse.ts',
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
   'elearning_onboarding_batches.org_id': 'zzzz20261225160000_elearning_onboarding.ts',
   'elearning_onboarding_followups.org_id': 'zzzz20261226120000_elearning_onboarding_programs.ts',

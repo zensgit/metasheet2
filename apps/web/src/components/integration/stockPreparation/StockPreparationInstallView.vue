@@ -864,6 +864,7 @@
       </summary>
       <div class="stock-prep-install__drawer-body">
     <StockPreparationManagedTableRelabelPanel class="stock-prep-install__card" />
+    <StockPreparationDefaultWarehousePanel class="stock-prep-install__card" :scope="props.scope" />
 
     <!-- Renders nothing while the pull-batch or project-sheets switch is off. -->
     <StockPreparationPullBatchSettingsPanel class="stock-prep-install__card" :scope="props.scope" />
@@ -933,6 +934,7 @@ import type { StockPrepSourcePanelStatus } from '../../../services/integration/s
 import StockPreparationGettingStarted from './StockPreparationGettingStarted.vue'
 import SchemaMappingCopilotPanel from './SchemaMappingCopilotPanel.vue'
 import StockPreparationManagedTableRelabelPanel from './StockPreparationManagedTableRelabelPanel.vue'
+import StockPreparationDefaultWarehousePanel from './StockPreparationDefaultWarehousePanel.vue'
 import StockPreparationPullBatchSettingsPanel from './StockPreparationPullBatchSettingsPanel.vue'
 import StockPreparationYidaSetupEntry from './StockPreparationYidaSetupEntry.vue'
 import type { SchemaMappingColumnInput, SchemaMappingSignalsInput } from '../../../services/integration/stockPreparation/schemaMappingCopilot'
@@ -1530,6 +1532,7 @@ const installFailure = computed(() => {
 // The batch panel shows itself only where that feature is on, and the mapping helper only to an installer.
 const moreSettings = computed(() => [
   bi('表头改中文', 'Chinese table headers'),
+  bi('默认发料仓库', 'Default issuing warehouse'),
   bi('批次标识设置（开通后才显示）', 'Pull-batch settings (shown once enabled)'),
   ...(canRun.value ? [bi('字段映射助手', 'Column mapping helper')] : []),
 ])
