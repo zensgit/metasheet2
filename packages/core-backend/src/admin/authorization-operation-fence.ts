@@ -266,7 +266,7 @@ const MEMBER_GROUP_ORG_FUNCTIONS = new Set(['mo_pmg_org_fill', 'mo_pmg_org_immut
 
 function belongsToMemberGroupOrgCatalog(section: number, row: CatalogRow): boolean {
   switch (section) {
-    case 1: return row.relname === 'platform_member_groups' && row.attname === 'org_id'
+    case 1: return false
     case 2: return row.source === 'platform_member_groups' && row.conname === 'pmg_org_fk'
     case 3: return row.table_name === 'platform_member_groups' && row.index_name === 'idx_platform_member_groups_org_name'
     case 4: return MEMBER_GROUP_ORG_TRIGGERS.has(String(row.tgname))
