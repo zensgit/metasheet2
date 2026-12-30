@@ -2276,6 +2276,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   // MX-63 钉钉个人消息与卡片发送
   'MX-63': [
     'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
+    'start src/index.ts MetaSheetServer.startOnce startApprovalPersonalNoticeWorker((function))',
+    'timer src/services/approval-personal-worker.ts startApprovalPersonalNoticeWorker setInterval(tick)',
   ],
   // MX-65 任务提醒、待办镜像、考勤通知投递
   'MX-65': [
