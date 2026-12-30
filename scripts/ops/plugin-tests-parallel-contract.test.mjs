@@ -263,6 +263,9 @@ const grantDbFiles = [
   'tests/integration/multitable-org-fence-resolvers.db.test.ts',
   // Background work on sheets of two organizations (own scratch database).
   'tests/integration/multitable-org-fence-background.db.test.ts',
+  // Departures of a member of several organizations, and what is left to them there (own scratch databases).
+  'tests/integration/deprovision-other-org-membership.db.test.ts',
+  'tests/integration/departed-member-abilities.db.test.ts',
   // Multitable API token organizations (own scratch database).
   'tests/integration/multitable-api-token-org.db.test.ts',
   // MO-H0 hard-rule scan (own scratch database, all migrations).

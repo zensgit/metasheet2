@@ -60,8 +60,8 @@ export async function refusingOutsideHome<T>(write: Promise<T>): Promise<T> {
  * own: a pending account that only another organization's connection holds is left alone, although its home is not
  * decided until it is activated.
  *
- * `strict` is for the sync's skip alone and does not wait for the rule; the departure policy does. While the rule still
- * watches, somebody who already is an active member of the organization as well is left as they are, like everywhere else.
+ * `strict` does not wait for the rule. While the rule still watches, somebody who already is an active member of the
+ * organization as well is left as they are, like everywhere else.
  */
 function belongsElsewhereSql(userSql: string, orgSql: string, strict = false): string {
   // Every alias is this condition's own: `userSql` may name a column of the caller's query.
@@ -90,7 +90,7 @@ const STRICT_ELSEWHERE_SQL = `SELECT true AS elsewhere WHERE ${belongsElsewhereS
  * other organizations alone.
  */
 export function belongsElsewhereRowSql(userColumn: string, orgParam: string): string {
-  return belongsElsewhereSql(userColumn, orgParam)
+  return belongsElsewhereSql(userColumn, orgParam, isMultiOrgStrict())
 }
 
 /** Whether `single_home` is enforced, read in the caller's transaction. */

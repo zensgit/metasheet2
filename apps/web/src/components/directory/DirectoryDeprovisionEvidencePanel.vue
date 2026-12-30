@@ -76,6 +76,9 @@
         <div v-if="preview.plan.skipReason" class="deprov-evidence__hint">
           skipReason: {{ preview.plan.skipReason }}（零 effect）
         </div>
+        <div v-if="preview.plan.memberElsewhere" class="deprov-evidence__hint" data-testid="deprovision-preview-member-elsewhere">
+          此人在其他组织仍是成员，只在本组织停用
+        </div>
         <ul v-if="preview.plan.effects.length" class="deprov-evidence__list">
           <li v-for="(e, idx) in preview.plan.effects" :key="idx">
             {{ e.type }} · before={{ e.beforeActive }} → after={{ e.afterActive }}
@@ -233,6 +236,7 @@ type PreviewPayload = {
   plan: {
     skipReason: string | null
     effects: PlannedEffect[]
+    memberElsewhere?: boolean
   }
 }
 
@@ -575,7 +579,7 @@ async function restore(mode: 'rehire' | 'admin_force') {
     setOk(
       `恢复成功（${body?.data?.restoreMode || mode}）· effects=${
         body?.data?.restoredEffectCount ?? 0
-      }`,
+      }${body?.data?.loginGrantKeptOff ? ' · 钉钉登录权限未恢复，需要本人确认' : ''}`,
     )
     await loadEvents()
   } catch (error) {

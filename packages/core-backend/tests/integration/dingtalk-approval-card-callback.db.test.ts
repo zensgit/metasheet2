@@ -418,6 +418,20 @@ describeIfDatabase('B-3 DingTalk card callback adapter (real DB)', () => {
     expect(await cardState(deliveryId)).toBe('sent')
   })
 
+  test('an operator who left the directory of the connection fails closed, although the local account is active', async () => {
+    const instanceId = await newInstance()
+    const deliveryId = await newSentDelivery(instanceId)
+    await q('UPDATE directory_accounts SET is_active = FALSE WHERE id = $1', [ACCOUNTS.op])
+    try {
+      const result = await executeDingTalkApprovalCardCallback(deps, payloadFor(deliveryId, DD_OP))
+      expect(result).toEqual({ outcome: 'operator_unresolved', deliveryId, reason: 'unlinked' })
+    } finally {
+      await q('UPDATE directory_accounts SET is_active = TRUE WHERE id = $1', [ACCOUNTS.op])
+    }
+    expect(await approveRecordCount(instanceId)).toBe(0)
+    expect(await cardState(deliveryId)).toBe('sent')
+  })
+
   test('mapped but non-assignee operator is rejected by the ENGINE (zero bypass), writes nothing, card stays claimable', async () => {
     const instanceId = await newInstance()
     const deliveryId = await newSentDelivery(instanceId)

@@ -281,6 +281,40 @@ describe('DirectoryDeprovisionEvidencePanel (D7)', () => {
     expect(statusOf()).toBe('')
   })
 
+  it.each([
+    [true, '此人在其他组织仍是成员，只在本组织停用'],
+    [undefined, undefined],
+  ])('says in the preview when somebody stays a member of another organization (%s)', async (memberElsewhere, text) => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('/deprovision/preview/')) {
+        return jsonResponse({
+          prospectiveDeactivatedAccountIds: ['account-1'],
+          user: { id: 'u1', activationStatus: 'activated', isActive: true, accessGeneration: 2 },
+          plan: {
+            skipReason: null,
+            effects: [{ type: 'membership_changed', orgId: 'org-1', beforeActive: true, afterActive: false }],
+            memberElsewhere,
+          },
+        })
+      }
+      return jsonResponse({ items: [] })
+    })
+
+    const root = mountPanel({ integrationId: 'int-1' })
+    await flushUi()
+    ;(root.querySelector('[data-testid="deprovision-evidence-toggle"]') as HTMLButtonElement).click()
+    await flushUi()
+    const input = root.querySelector('[data-testid="deprovision-preview-user-id"]') as HTMLInputElement
+    input.value = 'u1'
+    input.dispatchEvent(new Event('input'))
+    await flushUi(2)
+    ;(root.querySelector('[data-testid="deprovision-preview-run"]') as HTMLButtonElement).click()
+    await flushUi()
+
+    expect(root.querySelector('[data-testid="deprovision-preview-result"]')?.textContent).toContain('membership_changed')
+    expect(root.querySelector('[data-testid="deprovision-preview-member-elsewhere"]')?.textContent?.trim()).toBe(text)
+  })
+
   it('shows Chinese when a deprovision preview reports the account is busy', async () => {
     apiFetchMock.mockImplementation(async (url: string) => {
       if (String(url).includes('/deprovision/flags')) {
@@ -524,6 +558,28 @@ describe('DirectoryDeprovisionEvidencePanel (D7)', () => {
       confirm: true,
       note: 'owner verified cleanup',
     })
+  })
+
+  it.each([
+    [true, '恢复成功（rehire）· effects=2 · 钉钉登录权限未恢复，需要本人确认'],
+    [undefined, '恢复成功（rehire）· effects=2'],
+  ])('says after a restore when the permission to sign in with DingTalk stays off (%s)', async (loginGrantKeptOff, text) => {
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (String(url).includes('/deprovision-events?')) return jsonResponse({ items: [deprovisionEvent('event-a')] })
+      if (String(url).includes('/effects')) return jsonResponse({ items: [deprovisionEffect('effect-a')] })
+      if (init?.method === 'POST') return jsonResponse({ restoreMode: 'rehire', restoredEffectCount: 2, loginGrantKeptOff })
+      return jsonResponse({})
+    })
+
+    const root = mountPanel({ integrationId: 'integration-1' })
+    ;(root.querySelector('[data-testid="deprovision-evidence-toggle"]') as HTMLButtonElement).click()
+    await flushUi()
+    Array.from(root.querySelectorAll('button')).find((button) => button.textContent?.includes('详情'))!.click()
+    await flushUi()
+    ;(root.querySelector('[data-testid="deprovision-restore-rehire"]') as HTMLButtonElement).click()
+    await flushUi()
+
+    expect(root.querySelector('.deprov-evidence__status')?.textContent?.trim()).toBe(text)
   })
 
   it('keeps a mid-refresh event selection and restores that event', async () => {

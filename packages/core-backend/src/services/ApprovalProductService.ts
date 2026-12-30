@@ -1107,6 +1107,8 @@ export interface ApprovalDepartureTransferResult {
  */
 export interface ApprovalDepartureTransferOptions {
   resolvedManagerId: string | null
+  /** Only approvals of this organization: the person left it and keeps the account. */
+  orgId?: string
 }
 
 /**
@@ -11524,9 +11526,10 @@ export class ApprovalProductService {
           AND a.is_active = TRUE
           AND i.status = 'pending'
           AND COALESCE(i.source_system, 'platform') = 'platform'
-          AND (a.metadata ->> 'delegatedFrom') IS DISTINCT FROM $1
+          AND (a.metadata ->> 'delegatedFrom') IS DISTINCT FROM $1${options?.orgId ? `
+          AND i.org_id = $2` : ''}
         ORDER BY a.instance_id ASC`,
-      [userId],
+      options?.orgId ? [userId, options.orgId] : [userId],
     )
 
     for (const candidateRow of candidates.rows) {

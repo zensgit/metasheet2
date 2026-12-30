@@ -34,6 +34,7 @@
 import { bumpSubjectAuthorizationVersions, lockSubjectAuthorizationVersions, lockSubjectAuthorizationVersionsNowait } from '../multitable/authz-version-protocol'
 
 import { declareUserAccess, requireDeclaredForWrite, type UserAccessDeclarationOptions } from '../auth/user-access-lock'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
 export type AccessGraphTransactionClient = {
   query: (
@@ -192,12 +193,13 @@ export async function supersedeDeprovisionEvidenceForAccessGraphWrite(
           AND status = 'applied'`,
       [userId],
     )
+    // In strict mode an event may say already why the account was kept; the reason is added to that.
     await client.query(
       `UPDATE directory_deprovision_events
           SET status = 'superseded',
               resolved_at = NOW(),
               resolved_by = $2::text,
-              resolve_note = $3::text,
+              resolve_note = ${isMultiOrgStrict() ? `concat_ws('; ', resolve_note, $3::text)` : '$3::text'},
               updated_at = NOW()
         WHERE local_user_id = $1::text
           AND status = 'applied'`,

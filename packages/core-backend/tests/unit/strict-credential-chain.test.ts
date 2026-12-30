@@ -472,7 +472,8 @@ describe('finishDeprovisionCredentials user intersection', () => {
     { name: 'user effect already selects both legs', flagOn: true, clear: false, user: true, departAll: false, strict: true, expected: { sessions: true, tokens: true } },
     { name: 'depart-all already selects both legs', flagOn: true, clear: true, user: false, departAll: true, strict: true, expected: { sessions: true, tokens: true } },
     { name: 'no grant or strict effect', flagOn: true, clear: false, user: false, departAll: false, strict: false, expected: { sessions: false, tokens: false } },
-  ])('does not read remaining methods when $name', async ({ flagOn, clear, user, departAll, strict, expected }) => {
+    { name: 'the person stays a member elsewhere', flagOn: true, clear: false, user: false, departAll: false, strict: true, memberElsewhere: true, expected: { sessions: false, tokens: false } },
+  ])('does not read remaining methods when $name', async ({ flagOn, clear, user, departAll, strict, memberElsewhere, expected }) => {
     if (flagOn) process.env[FLAG] = 'true'
     const trace: string[] = []
     const grantIds = strict ? ['slg.candidate'] : []
@@ -497,7 +498,7 @@ describe('finishDeprovisionCredentials user intersection', () => {
 
     await expect(finishDeprovisionCredentials(client, {
       userId: 'user-a', actorId: 'actor-1', connectionId: CONN_A,
-      runId: RUN_ID, eventId: null, user, departAll, clear, grant: false,
+      runId: RUN_ID, eventId: null, user, departAll, clear, grant: false, memberElsewhere,
     })).resolves.toEqual({ grantIds, legs: expected })
 
     expect(trace.slice(0, 2)).toEqual([`scope:${CONN_A}`, 'revoke-user'])

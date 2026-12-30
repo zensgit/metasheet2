@@ -66,7 +66,7 @@ const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'dis
 
 /** Files whose statements route through the builders; each must interpolate these names. */
 const ROUTED: ReadonlyArray<{ path: string; builders: string[] }> = [
-  { path: 'directory/deprovision-ledger.ts', builders: ['orgVouchExists(', 'globalVouchExists('] },
+  { path: 'directory/deprovision-ledger.ts', builders: ['orgVouchExists(', 'globalVouchExists(', 'otherOrgMembershipExists('] },
   { path: 'directory/directory-sync.ts', builders: ['orgVouchExists('] },
 ]
 

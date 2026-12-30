@@ -268,7 +268,8 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   ],
   "packages/core-backend/src/directory/local-directory-org.ts": [
     "archiveIfStillActive > update directory_accounts",
-    "createLocalAccount > insert directory_accounts",
+    "ensureLocalAccountInTransaction > update directory_accounts",
+    "insertLocalAccount > insert directory_accounts",
     "updateLocalAccount > update directory_accounts",
   ],
   "packages/core-backend/src/directory/local-member-profile.ts": [

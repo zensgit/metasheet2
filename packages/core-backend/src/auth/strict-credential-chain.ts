@@ -354,6 +354,8 @@ export async function finishDeprovisionCredentials(
     departAll: boolean
     clear: boolean
     grant: boolean
+    /** Strict mode: the person is still an active member of another organization than the one they left. */
+    memberElsewhere?: boolean
   },
 ): Promise<{ grantIds: readonly string[]; legs: CredentialLegs }> {
   const caller = asCaller(client)
@@ -373,8 +375,10 @@ export async function finishDeprovisionCredentials(
   }
   const flagOn = credentialRevocationFlagOn()
   const strict = grantIds.length > 0
-  // NO_METHOD can affect the selector only while LEFT and both unconditional legs are false.
-  const needsNoMethod = flagOn && !input.clear && !input.user && !input.departAll && (input.grant || strict)
+  // NO_METHOD can affect the selector only while LEFT and both unconditional legs are false. It ends every session and
+  // token of the person, those of an organization they stay in included, so it is not asked for a member elsewhere.
+  const needsNoMethod = flagOn && !input.memberElsewhere
+    && !input.clear && !input.user && !input.departAll && (input.grant || strict)
   const noMethod = needsNoMethod
     ? await noRemainingLoginMethod(client, { userId: input.userId, departedConnectionId: connectionId })
     : false
