@@ -139,7 +139,7 @@ for (const fault of ['missing', 'revision', 'arch', 'save', 'raced', 'hidden-env
     assert.doesNotMatch(result.stdout + result.stderr, /fake-value-never-print/)
     assert.equal(existsSync(out), false)
     const calls = readFileSync(join(dir, 'calls'), 'utf8')
-    assert.equal(calls.includes('image save'), ['save', 'raced', 'hidden-env', 'wrong-ref', 'bad-layer'].includes(fault))
+    assert.equal(calls.includes('image save'), ['save', 'raced', 'hidden-env', 'wrong-ref', 'bad-layer', 'truncated'].includes(fault))
     assert.doesNotMatch(calls, /pull|push|login|run|load|tag|build/)
   })
 }
