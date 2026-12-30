@@ -114,6 +114,13 @@ suite('multitable API token organizations', () => {
     await expect(webhooks.down(trx)).rejects.toMatchObject({ code: '55000' })
     await sql`ROLLBACK TO changed`.execute(trx)
     await sql`UPDATE multitable_webhooks SET org_id = 'default' WHERE id = 'bound'`.execute(trx)
+    // Evidence that somebody added is not derived again: it keeps the row unresolved and stops the way back.
+    await sql`SAVEPOINT recorded`.execute(trx)
+    await sql`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
+      VALUES ('multitable_webhooks', 'bound', 'other', 'owner', 'owner')`.execute(trx)
+    expect((await webhookBlockers.execute(trx)).rows).toMatchObject([{ unresolved: 1 }])
+    await expect(webhooks.down(trx)).rejects.toThrow('ownership evidence has been recorded')
+    await sql`ROLLBACK TO recorded`.execute(trx)
     await webhooks.down(trx)
     expect((await webhookBlockers.execute(trx)).rows).toEqual([])
     expect((await blockers.execute(trx)).rows).toEqual(previous)
@@ -138,7 +145,7 @@ suite('multitable API token organizations', () => {
     await expect(sql`UPDATE multitable_webhooks SET org_id = 'default' WHERE id = 'assigned'`.execute(trx))
       .rejects.toMatchObject({ constraint: 'org_id_immutable' })
     await sql`ROLLBACK TO enforced`.execute(trx)
-    await expect(webhooks.down(trx)).rejects.toMatchObject({ code: '55000' })
+    await expect(webhooks.down(trx)).rejects.toThrow('isolation has left shadow')
   }))
 
   it('refuses a webhook in a closed organization even in shadow', () => rolledBack(async trx => {

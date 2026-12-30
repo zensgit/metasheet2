@@ -592,12 +592,15 @@ describe('switch on: pushes addressed to a user and the plugin bridge pass the s
     expect(revokedAny).toEqual([])
   })
 
-  it.each([true, false])('checks plugin socket rooms in strict mode with protection on=%s', async on => {
+  it('checks plugin socket rooms in strict mode', async () => {
     strict.on = true
-    const s = await open({ on })
+    // Strict mode admits only a session that names an organization, and only while sessions are read again.
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
     const seen: ConstrainedPluginSocket[] = []
     s.collab.onConnection(socket => { seen.push(socket as unknown as ConstrainedPluginSocket) })
-    const kept = await connected(s, 'token:kept')
+    const kept = await connected(s, 'strict:kept:9999999999')
     await until(() => seen.length === 1)
     const socket = seen[0]!
     expect(() => socket.join('auth-user:other')).toThrow('Plugin WebSocket room is not registered')
@@ -851,7 +854,8 @@ describe('strict organization admission', () => {
     expect(refusals).toEqual(['Plugin WebSocket room is not registered'])
     expect(rooms.has('sheet:foreign')).toBe(false)
     expect(rooms.has('sheet:other')).toBe(false)
-    expect(check).toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'foreign', authenticatedTenantId: 'org-1' }))
+    // A connection handler may join registered plugin rooms only: a sheet room is refused before anybody is asked.
+    expect(check).not.toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'foreign' }))
     expect(check).toHaveBeenCalledWith(expect.objectContaining({ sheetId: 'other', authenticatedTenantId: 'org-1' }))
     const events = collect(socket, 'later')
     s.harness.facts.installation = { strictScope: { state: 'never-installed' }, enablement: { state: 'never-installed', definedInThisBuild: false } }
