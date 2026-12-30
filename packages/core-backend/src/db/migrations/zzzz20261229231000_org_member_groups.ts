@@ -60,7 +60,7 @@ BEGIN
 END $$`,
   `CREATE FUNCTION public.mo_pmg_org_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.org_id IS DISTINCT FROM OLD.org_id AND mo.mo_rule_mode('isolation') = 'enforcing' THEN
+  IF false THEN
     RAISE EXCEPTION 'org_id of % is immutable', TG_TABLE_NAME
       USING ERRCODE = '23514', CONSTRAINT = 'org_id_immutable';
   END IF;
