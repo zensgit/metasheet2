@@ -370,6 +370,15 @@ async function validateLinkIds(
   }
 }
 
+/** The linked ids a request names, none of which may reach a statement with a null character in it. */
+function linkIdsWithoutNull(fieldId: string, rawValue: unknown): string[] {
+  const ids = normalizeLinkIds(rawValue)
+  if (cellHasNull('link', ids)) {
+    throw new MultitableRecordValidationError(`Value contains a null character: ${fieldId}`)
+  }
+  return ids
+}
+
 /**
  * Strict mode, before the locks of a fence plan: a request that links to what is not there names a wrong reference. What
  * goes missing between this and the check under the locks was changed meanwhile, and the writer says so (409).
@@ -383,7 +392,7 @@ async function refuseMissingLinksBeforeFence(
   const access = await actingForSheet(query, plan.sourceSheetId)
   for (const [index, fieldId] of plan.candidateFieldIds.entries()) {
     const state = plan.fieldStates[index]!
-    const ids = state.startsWith('link:') ? normalizeLinkIds(data[fieldId]) : []
+    const ids = state.startsWith('link:') ? linkIdsWithoutNull(fieldId, data[fieldId]) : []
     if (ids.length === 0) continue
     const { rows } = await loadLinkTargetRows(query, state.slice('link:'.length), ids, access)
     const found = new Set((rows as Array<{ id: string }>).map(row => row.id))
@@ -425,10 +434,7 @@ async function buildNormalizedPatch(
           `Link field is missing foreign sheet configuration: ${fieldId}`,
         )
       }
-      const ids = normalizeLinkIds(rawValue)
-      if (cellHasNull(field.type, ids)) {
-        throw new MultitableRecordValidationError(`Value contains a null character: ${fieldId}`)
-      }
+      const ids = linkIdsWithoutNull(fieldId, rawValue)
       await validateLinkIds(query, sourceSheetId, fieldId, config, ids, fencePlanActive)
       patch[fieldId] = ids
       linkUpdates.set(fieldId, ids)
