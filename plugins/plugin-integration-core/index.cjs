@@ -308,7 +308,7 @@ function buildCommunicationApi() {
       // `dryRun` — so on an armed deployment this door is refused outright without the governed
       // route's write-lifecycle context, which the stripper below guarantees it cannot forge.
       return redactReplayResultForCommunication(
-        await runner.replayDeadLetter({ ...withoutServerOnlyRunMarkers(input), runAs: 'service' }),
+        await runner.replayDeadLetter({ ...withoutServerOnlyRunMarkers(input), runAs: 'service', operatorId: undefined }),
       )
     },
     async listStagingDescriptors() {
@@ -498,6 +498,7 @@ module.exports = {
     // nothing.
     const b2aTrialRegistry = createB2aRegistry({ config: context.config })
     pipelineRunner = createPipelineRunner({
+      context,
       pipelineRegistry,
       externalSystemRegistry,
       adapterRegistry,

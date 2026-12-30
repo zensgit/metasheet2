@@ -90,7 +90,7 @@ const l = (key: MetaRecordLabelKey) => recordLabel(key, isZh.value)
 const { notifications, unreadCount, loading, error, hasUnread, eventLabel, loadInbox, refreshUnreadCount, markRead, markAllRead, markingAllRead } =
   useNotificationInbox(props.apiClient, canUseInbox)
 
-// 没有路由（如独立挂载）时只标已读。
+// 审批和合并多行消息使用站内链接。没有路由（如独立挂载）时只标已读。
 const router = inject(routerKey, null)
 
 const alignLeft = ref(false)
