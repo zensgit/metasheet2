@@ -236,6 +236,44 @@ describe('StockPreparationDefaultWarehousePanel', () => {
     expect(testid(host, 'stock-prep-default-warehouse-latest')!.textContent).toContain('Latest-02')
   })
 
+  it('keeps the draft on retry when a later save fails for another reason', async () => {
+    let gets = 0
+    let puts = 0
+    h.apiFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        puts += 1
+        return puts === 1 ? refused(409, 'STOCK_PREP_DEFAULT_WAREHOUSE_VERSION_CONFLICT') : refused(503, 'STOCK_PREP_DEFAULT_WAREHOUSE_STORE_FAILED')
+      }
+      gets += 1
+      if (gets === 1) return ok(setting('Before-01', 1))
+      return gets === 2 ? refused(503, 'STOCK_PREP_DEFAULT_WAREHOUSE_STORE_FAILED') : ok(setting('Latest-02', 2))
+    })
+    const host = mount()
+    await flush()
+    type(host, 'Draft-Input')
+    await flush()
+    for (let i = 0; i < 2; i += 1) { save(host).click(); await flush() }
+    expect(testid(host, 'stock-prep-default-warehouse-result')!.dataset.result).toBe('failed')
+    ;(testid(host, 'stock-prep-default-warehouse-retry') as HTMLButtonElement).click()
+    await flush()
+    expect(input(host).value).toBe('Draft-Input')
+    expect(testid(host, 'stock-prep-default-warehouse-current')!.textContent).toContain('Latest-02')
+  })
+
+  it('drops the saved message once the value is edited again', async () => {
+    serve(() => ok(setting()), () => ok({ setting: setting('Code-A', 1), written: true }))
+    const host = mount()
+    await flush()
+    type(host, 'Code-A')
+    await flush()
+    save(host).click()
+    await flush()
+    expect(testid(host, 'stock-prep-default-warehouse-result')!.dataset.result).toBe('saved')
+    type(host, 'Code-B')
+    await flush()
+    expect(testid(host, 'stock-prep-default-warehouse-result')).toBeNull()
+  })
+
   it('offers retry after the initial read fails', async () => {
     let failed = true
     serve(() => {

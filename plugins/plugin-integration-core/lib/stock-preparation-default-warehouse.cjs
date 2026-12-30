@@ -100,7 +100,7 @@ function createStockPreparationDefaultWarehouseStore({ db, now } = {}) {
     }
   }
 
-  async function write({ tenantId, expectedVersion, warehouseCode, auditWithin } = {}) {
+  async function write({ tenantId, expectedVersion, warehouseCode, recheckAccess, auditWithin } = {}) {
     const tenant = normalizeTenantId(tenantId)
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw invalid('expectedVersion')
     const nextCode = normalizeWarehouseCode(warehouseCode)
@@ -110,6 +110,11 @@ function createStockPreparationDefaultWarehouseStore({ db, now } = {}) {
           throw new StockPreparationDefaultWarehouseError(500, STORE_FAILED_CODE, 'the default warehouse store needs a scoped transaction')
         }
         const current = await trx.selectOneForUpdate(DEFAULT_WAREHOUSE_TABLE, { tenant_id: tenant })
+        // Waiting for the row can outlive the first membership check, so ask again before answering or writing.
+        if (typeof recheckAccess !== 'function') {
+          throw new StockPreparationDefaultWarehouseError(500, STORE_FAILED_CODE, 'the default warehouse store needs an access check')
+        }
+        await recheckAccess()
         const before = settingOfRow(current)
         if (before.version !== expectedVersion) throw versionConflict()
         if (before.warehouseCode === nextCode) return Object.freeze({ setting: before, written: false })

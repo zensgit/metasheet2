@@ -26,7 +26,7 @@
           :value="draft"
           :disabled="busy || !canSet"
           autocomplete="off"
-          @input="draft = ($event.target as HTMLInputElement).value"
+          @input="edit(($event.target as HTMLInputElement).value)"
         >
         <div v-if="canSet" class="stock-prep-default-warehouse__actions">
           <button type="button" data-testid="stock-prep-default-warehouse-save" :disabled="busy || !dirty" @click="save">
@@ -142,8 +142,13 @@ async function refresh(preserveDraft: boolean, generation = scopeGeneration): Pr
   }
 }
 
+function edit(value: string): void {
+  draft.value = value
+  if (notice.value?.kind === 'saved' || notice.value?.kind === 'unchanged') notice.value = null
+}
+
 function retryRead(): void {
-  void refresh(notice.value?.kind === 'conflict')
+  void refresh(dirty.value)
 }
 
 async function save(): Promise<void> {

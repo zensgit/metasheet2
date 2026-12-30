@@ -116,6 +116,7 @@ test('the operator scope refuses a foreign organization in query, body and authe
     const cases = [
       await get(h, ADMIN, { query: { tenantId: OTHER_TENANT } }),
       await put(h, ADMIN, { expectedVersion: 4, warehouseCode: 'Changed', tenantId: OTHER_TENANT }, { query: {} }),
+      await put(h, ADMIN, { expectedVersion: 4, warehouseCode: 'Changed' }, { query: { tenantId: OTHER_TENANT } }),
       await get(h, ADMIN, { authenticatedTenantId: OTHER_TENANT }),
     ]
     for (const res of cases) {
@@ -205,6 +206,24 @@ test('an audit failure rolls the setting write back', async () => {
     assert.equal(rows(h)[0].version, 1)
     assert.deepEqual(audits(h), [])
   } finally { h.restore() }
+})
+
+test('membership lost while the save waits for the row refuses it, a same-value save included', async () => {
+  for (const warehouseCode of ['Code-B', 'Code-A']) {
+    let member = true
+    const h = mount()
+    h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => ({ member })
+    try {
+      seed(h, TENANT, 'Code-A', 1)
+      h.ledgerDb.faults.selectOneForUpdate = () => { member = false; return null }
+      const res = await put(h, ADMIN, { expectedVersion: 1, warehouseCode })
+      assert.equal(res.statusCode, 403, JSON.stringify(res.body))
+      assert.equal(member, false)
+      assert.equal(rows(h)[0].warehouse_code, 'Code-A')
+      assert.equal(rows(h)[0].version, 1)
+      assert.deepEqual(audits(h), [])
+    } finally { h.restore() }
+  }
 })
 
 test('invalid values and bodies are refused without IO or echoing the rejected value', async () => {

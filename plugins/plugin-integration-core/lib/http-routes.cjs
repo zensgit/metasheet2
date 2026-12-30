@@ -14933,7 +14933,10 @@ function requireStockPreparationAudit() {
       })
       await requireStockPreparationAuditVocabulary(audit, defaultWarehouse.DEFAULT_WAREHOUSE_AUDIT.action, defaultWarehouse.DEFAULT_WAREHOUSE_AUDIT.migration, scope.tenantId)
       const auditWithin = defaultWarehouse.defaultWarehouseAuditWithin({ audit, tenantId: scope.tenantId, actor: scope.actorId })
-      const result = await store.write({ tenantId: scope.tenantId, expectedVersion, warehouseCode, auditWithin })
+      const result = await store.write({
+        tenantId: scope.tenantId, expectedVersion, warehouseCode, auditWithin,
+        recheckAccess: () => recheckOperatorAccess(req, scope),
+      })
       if (result.written && !auditWithin.appended) {
         throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the default warehouse write landed without its in-transaction audit row')
       }
