@@ -359,6 +359,23 @@ suite('member groups belong to one organization', () => {
       await post('owner', '/users/member-b/scope-groups/unassign', { groupId: local, namespace }).expect(404)
     })
 
+    it('names every scope that goes with a revoked role, also one that was kept from another organization', async () => {
+      await q(`INSERT INTO users (id, email, password_hash, role, is_active, activation_status)
+        VALUES ('resigning', 'resigning@example.test', 'x', 'user', true, 'activated')`)
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('resigning', 'default', true)`)
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ('resigning', 'stock-prep_admin')`)
+      const held = await q(`INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id)
+        VALUES ('resigning', $3, $1), ('resigning', $3, $2) RETURNING id::text`, [local, foreign, namespace])
+      const operation = (path: string, more: Record<string, unknown>) => request(server.url())
+        .post('/api/admin/authorization-operations' + path).auth(tokens.get('owner')!, { type: 'bearer' })
+        .send({ targetUserId: 'resigning', action: { kind: 'role.revoke', roleId: 'stock-prep_admin' }, admissionChanges: [], ...more })
+      const { body: { expectedVersion } } = await operation('/preview', {}).expect(200)
+      const { body: { receipt } } = await operation('', { expectedVersion, clientOperationId: randomUUID() }).expect(200)
+      expect(await q(`SELECT 1 FROM delegated_role_admin_member_groups WHERE admin_user_id = 'resigning'`)).toEqual([])
+      const named = (receipt.impact.scopeCleanup as Array<{ id: string }>).map(({ id }) => id)
+      expect(named.sort()).toEqual(held.map(({ id }) => String(id)).sort())
+    })
+
     it('decides again under its locks: an ended membership and a template that became foreign are refused', async () => {
       await q(`INSERT INTO users (id, email, password_hash, role, is_active, activation_status)
         VALUES ('leaving', 'leaving@example.test', 'x', 'user', true, 'activated')`)
