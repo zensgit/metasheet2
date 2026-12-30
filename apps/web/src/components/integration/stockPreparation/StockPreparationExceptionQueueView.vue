@@ -217,6 +217,7 @@
               <td>
                 <span v-if="row.exceptionType" class="sp-exq__badge">{{ typeLabel(row.exceptionType) }}</span>
                 <code class="sp-exq__token" data-testid="stock-prep-exception-row-type" :data-type="row.exceptionType ?? 'unknown'">{{ row.exceptionType ?? '—' }}</code>
+                <div v-if="row.exceptionType === 'invalid_qty'" class="sp-exq__guidance">{{ bi(STOCK_PREP_QTY_GUIDANCE.zh, STOCK_PREP_QTY_GUIDANCE.en) }}</div>
               </td>
               <td>
                 <span
@@ -325,6 +326,7 @@ import {
   STOCK_PREP_EXCEPTION_SEVERITY_PLAIN,
   STOCK_PREP_EXCEPTION_STATUS_PLAIN,
   STOCK_PREP_EXCEPTION_TYPE_PLAIN,
+  STOCK_PREP_QTY_GUIDANCE,
   stockPrepEnumPlain,
   stockPrepErrorPlain,
 } from '../../../services/integration/stockPreparation/plainLanguage'
@@ -669,6 +671,12 @@ watch([statusFilter, typeFilter], reloadList)
   color: var(--ms-text-3);
   font-size: 12px;
   word-break: break-all;
+}
+
+.sp-exq__guidance {
+  margin-top: var(--ms-space-1);
+  max-width: 26rem;
+  white-space: normal;
 }
 
 .sp-exq__badge--blocking {

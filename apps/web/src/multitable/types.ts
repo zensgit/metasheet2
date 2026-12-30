@@ -324,7 +324,7 @@ export interface MetaViewMeta {
   ignoredSortFieldIds?: string[]
   ignoredFilterFieldIds?: string[]
   /** Present exactly when the server narrowed the read to a batch. `total`: the batch records this reader can read. */
-  batchRows?: { total: number }
+  batchRows?: { total: number; partial?: boolean }
   capabilityOrigin?: MetaCapabilityOrigin
   permissions?: MetaScopedPermissions
 }

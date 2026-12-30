@@ -398,6 +398,15 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
       + 'one more condition and resolves the People read window as before; view-aggregate refuses a bounded sheet '
       + 'before it calls this.',
   },
+  loadAutomationBatchRows: {
+    module: 'multitable/batch-rows.ts',
+    returns: 'Promise<AutomationBatchRows | null>',
+    binds: false,
+    reason:
+      'Only intersects a single delivery addressed to this session with live record ids and current grants. '
+      + 'It reads no other membership and returns no cells. GET /view still applies the People window and '
+      + 'view-aggregate still refuses bounded sheets.',
+  },
   loadRecordPermissionScopeMap: {
     module: 'multitable/permission-service.ts',
     returns: 'Promise<Map<string, RecordPermissionScope>>',
