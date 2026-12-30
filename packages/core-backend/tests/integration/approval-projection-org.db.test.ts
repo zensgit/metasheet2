@@ -241,6 +241,51 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     expect(await resolveCopyTargetWritable({ userId: fx.users.bAdmin, isAdminRole: true, ...inB }, query, base)).toBe(false)
   })
 
+  it('takes a base for a projection because it is registered, not because its id looks like one', async () => {
+    const lookalike = `${DEFAULT_BASE}_${'e'.repeat(24)}`
+    const [plain, row] = [randomUUID(), randomUUID()]
+    await fx.db.query('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $1, $2)', [lookalike, fx.orgs.b])
+    await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [plain, lookalike])
+    await fx.db.query(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, '{}')`, [row, plain])
+    const { base, sheet } = await placeOf(fx.objects.b.ids.approval!)
+    // An ordinary sheet of the organization: whoever may read its tables reads all of it.
+    expect(await rowsRead('bMember', plain)).toEqual({ status: 200, rows: [row] })
+    expect(await basesListed('bMember')).toEqual(expect.arrayContaining([base, lookalike]))
+    expect((await get('bAdmin', `/bases/${lookalike}/trash`)).status).toBe(200)
+    expect((await get('bAdmin', `/bases/${base}/trash`)).status).toBe(403)
+
+    const rights = await import('../../src/multitable/permission-service')
+    const { resolveSheetCapabilitiesForUser } = await import('../../src/multitable/sheet-capabilities')
+    const run = vi.fn((sql: string, params?: unknown[]) => fx.db.query(sql, params))
+    const inB = { actingOrgId: fx.orgs.b }
+    expect(await rights.resolveCopyTargetWritable({ userId: fx.users.bAdmin, isAdminRole: true, ...inB }, run, lookalike)).toBe(true)
+    expect(await rights.resolveCopyTargetWritable({ userId: fx.users.bAdmin, isAdminRole: true, ...inB }, run, base)).toBe(false)
+    const { capabilities } = await resolveSheetCapabilitiesForUser(run, plain, fx.users.bMember, undefined, inB)
+    expect(capabilities).toMatchObject({ canRead: true, canEditRecord: true })
+    expect(await rights.loadApprovalProjectionParticipantSheetIds(run, [plain, sheet], fx.users.bMember)).toEqual(new Set([sheet]))
+
+    // One statement for any number of sheets; the row switch asks the registry only about an id that can be in it.
+    const asked = async (work: () => Promise<unknown>) => {
+      run.mockClear()
+      return [await work(), run.mock.calls.length]
+    }
+    const ordinary = fx.objects.b.ids.sheet!
+    const denied = (id: string) => () => rights.loadRowLevelReadDenyEnabled(run, id)
+    expect(await asked(() => rights.loadApprovalProjectionSheetIds(run, [ordinary, plain, sheet]))).toEqual([new Set([sheet]), 1])
+    expect(await asked(denied(ordinary))).toEqual([false, 1])
+    expect(await asked(denied(plain))).toEqual([false, 2])
+    expect(await asked(denied(sheet))).toEqual([true, 2])
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    const first = (await placeOf(fx.objects.a.ids.approval!)).sheet
+    expect(await asked(() => rights.loadApprovalProjectionSheetIds(run, [ordinary, first]))).toEqual([new Set([first]), 1])
+    expect(await asked(denied(ordinary))).toEqual([false, 1])
+    expect(await asked(denied(first))).toEqual([true, 1])
+    vi.unstubAllEnvs()
+    await fx.db.query('DELETE FROM meta_records WHERE id = $1', [row])
+    await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [plain])
+    await fx.db.query('DELETE FROM meta_bases WHERE id = $1', [lookalike])
+  })
+
   it('answers the administrator of another organization as for a projection that does not exist', async () => {
     const { base, sheet } = await placeOf(fx.objects.b.ids.approval!)
     const answer = async (path: string, id: string) => {
@@ -457,8 +502,8 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     expect(await service.sweep({ limit: 1 })).toEqual({ scanned: 1, reconciled: 1 })
     expect(await placeOf(next)).toMatchObject({ base: DEFAULT_BASE, sheet: newSheet })
 
-    const { found, moved, left, kept, failed } = await move({ apply: true })
-    expect({ kept, failed, rest: found - moved - left }).toEqual({ kept: 0, failed: 0, rest: 0 })
+    const { found, moved, left, attached, failed } = await move({ apply: true })
+    expect({ attached, failed, rest: found - moved - left }).toEqual({ attached: {}, failed: 0, rest: 0 })
     for (const id of approvals) {
       expect(await placeOf(id)).toEqual(await placeOf(next))
       expect(await service.reconcile(id)).toMatchObject({ status: 'noop' })
@@ -520,6 +565,7 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
       expect(Number((await base()).blocking)).toBeGreaterThan(0)
       await applyBaseVerdicts(trx)
       expect(await base()).toEqual({ org_id: 'default', blocking: '0' })
+      expect((await sql`SELECT * FROM approval_projection_bases`.execute(trx)).rows).toEqual([{ org_id: 'default', base_id: DEFAULT_BASE }])
     })
   })
 
@@ -541,10 +587,17 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
     await undone(async (trx) => {
       await sql`INSERT INTO orgs (org_id, origin, created_by) VALUES ('second', 'backfill', 'test')`.execute(trx)
       await sql`INSERT INTO meta_bases (id, name, org_id) VALUES (${DEFAULT_BASE}, 'Approval Records (system)', 'default')`.execute(trx)
-      await sql`INSERT INTO approval_projection_bases (org_id, base_id) VALUES ('default', ${DEFAULT_BASE})`.execute(trx)
+      const drift = async () => (await sql`SELECT * FROM mo.mo_scoped_table_blockers() WHERE table_name = 'approval_projection_bases'`.execute(trx)).rows
+      const counted = [{ table_name: 'approval_projection_bases', checked: true, unattributed: '0', unresolved: '0', drift: '1' }]
+      const registered = async () => (await sql`SELECT * FROM approval_projection_bases`.execute(trx)).rows
       await sql`UPDATE meta_bases SET org_id = 'second' WHERE id = ${DEFAULT_BASE}`.execute(trx)
-      expect((await sql`SELECT * FROM mo.mo_scoped_table_blockers() WHERE table_name = 'approval_projection_bases'`.execute(trx)).rows)
-        .toEqual([{ table_name: 'approval_projection_bases', checked: true, unattributed: '0', unresolved: '0', drift: '1' }])
+      expect(await registered()).toEqual([{ org_id: 'default', base_id: DEFAULT_BASE }])
+      expect(await drift()).toEqual(counted)
+      // Given to the other organization at once, it was never registered; there it would pass for an ordinary base.
+      await sql`DELETE FROM meta_bases WHERE id = ${DEFAULT_BASE}`.execute(trx)
+      await sql`INSERT INTO meta_bases (id, name, org_id) VALUES (${DEFAULT_BASE}, 'Approval Records (system)', 'second')`.execute(trx)
+      expect(await registered()).toEqual([])
+      expect(await drift()).toEqual(counted)
     })
   })
 
@@ -581,7 +634,8 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
     }
     expect((await db.query('SELECT base_id, sheet_id FROM approval_record_projection')).rows)
       .toEqual([{ base_id: DEFAULT_BASE, sheet_id: `sht_apr_proj_${template}` }])
-    expect((await db.query('SELECT * FROM approval_projection_bases')).rows).toEqual([])
+    // This mode does not know the registry; the base it made is in it all the same.
+    expect((await db.query('SELECT * FROM approval_projection_bases')).rows).toEqual([{ org_id: 'default', base_id: DEFAULT_BASE }])
   })
 
   it('has nothing to move, and strict mode goes on with the base it has', async () => {

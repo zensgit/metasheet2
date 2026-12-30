@@ -525,8 +525,10 @@ export class ApprovalRecordProjectionService {
        ON CONFLICT (id) DO NOTHING`,
       [baseId, 'Approval Records (system)', APPROVAL_PROJECTION_SYSTEM_OWNER, orgId],
     )
-    // Refuses a base that is there already and is not this organization's.
-    await client.query('INSERT INTO approval_projection_bases (org_id, base_id) VALUES ($1, $2)', [orgId, baseId])
+    // Refuses a base that is there already and is not this organization's. The first base has registered itself by now.
+    await client.query(
+      'INSERT INTO approval_projection_bases (org_id, base_id) VALUES ($1, $2) ON CONFLICT (org_id) DO NOTHING', [orgId, baseId],
+    )
     return baseId
   }
 

@@ -200,7 +200,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'approval_instances | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.createCancelRoundInstance | 670e95c9': 'column:org_id',
   'approval_instances | plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance | f7496fae': 'column:org_id',
   'approval_metrics | packages/core-backend/src/services/ApprovalMetricsService.ts | ApprovalMetricsService.recordInstanceStart | 3ebc7248': 'column:tenant_id',
-  'approval_projection_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureOrganizationBase | e8c04546': 'column:org_id',
+  'approval_projection_bases | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureOrganizationBase | 9bda1829': 'column:org_id',
   'approval_published_definitions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.publishTemplate | bd33c82f': 'parent:template_id',
   'approval_reads | packages/core-backend/src/routes/approvals.ts | approvalsRouter | a2c4d854': 'parent:instance_id',
   'approval_reads | packages/core-backend/src/routes/approvals.ts | approvalsRouter | f6daeb4f': 'parent:instance_id',
