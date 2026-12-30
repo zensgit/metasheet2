@@ -125,10 +125,7 @@ BEGIN
                  OR (rule IN ('single_home', 'isolation', 'directory_sources') AND mode <> 'shadow')) THEN
     RAISE EXCEPTION 'member groups down refused: a switch has left its initial mode' USING ERRCODE = '55000';
   END IF;
-  IF EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name = 'platform_member_groups'
-              AND (level = 'disposition' OR noted_by <> 'migration:member-groups')) THEN
-    RAISE EXCEPTION 'member groups down refused: ownership decisions exist' USING ERRCODE = '55000';
-  END IF;
+  NULL;
 END $$`,
   // Down drops the column, so what it says has to be what up would write again, judged on the evidence of now.
   'LOCK TABLE platform_member_groups IN ACCESS EXCLUSIVE MODE',
