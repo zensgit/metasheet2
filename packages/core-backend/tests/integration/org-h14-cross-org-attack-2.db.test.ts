@@ -48,7 +48,7 @@ suite('MO-H14 attack 2: task sources and the stale delegated grant', () => {
     const taskId = fx.objects.a.ids.task
     const planted = await fx.db.query(
       `INSERT INTO task_source_links (task_id, org_id, source_type, sheet_id, record_id, created_by)
-       VALUES ($1, $2, 'record', $3, $4, $5)`,
+       VALUES ($1, $2, 'multitable_record', $3, $4, $5)`,
       [taskId, fx.orgs.a, bSheet(), bRecord(), fx.users.aMember],
     )
     expect(planted.rowCount).toBe(1)
