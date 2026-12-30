@@ -852,7 +852,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   {
     file: 'integration/org-role-owners.db.test.ts',
     test: 'is listed only where it belongs',
-    rows: ['GET /api/roles'],
+    rows: ['GET /api/roles', 'GET /api/approval-templates/directory/formula-roles', 'GET /api/approval-templates/directory/roles'],
   },
   {
     file: 'integration/org-people-candidates.db.test.ts',

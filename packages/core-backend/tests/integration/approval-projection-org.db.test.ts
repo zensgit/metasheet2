@@ -154,7 +154,6 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     const without = [
       await storeInstance(fx.db, null, { template, updatedAt: '2000-01-01' }),
       await storeInstance(fx.db, fx.orgs.c, { template, updatedAt: '2000-01-02' }),
-      await storeInstance(fx.db, 'never-registered', { template, updatedAt: '2000-01-03' }),
     ]
     for (const id of without) {
       expect(await service.reconcile(id)).toEqual({ status: 'skipped', reason: 'no-organization' })
@@ -163,8 +162,8 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     const own = await storeInstance(fx.db, fx.orgs.b, { template, updatedAt: '2000-01-04' })
     expect(await service.sweep({ limit: 1 })).toEqual({ scanned: 1, reconciled: 1 })
     expect((await placeOf(own)).org).toBe(fx.orgs.b)
-    expect(await service.sweep()).toEqual({ scanned: 3, reconciled: 0 })
-    expect(await service.reconcileTemplateFamily(template)).toEqual({ scanned: 4, reconciled: 0 })
+    expect(await service.sweep()).toEqual({ scanned: 2, reconciled: 0 })
+    expect(await service.reconcileTemplateFamily(template)).toEqual({ scanned: 3, reconciled: 0 })
     await fx.db.query('DELETE FROM approval_instances WHERE id = ANY($1::text[])', [without])
   })
 

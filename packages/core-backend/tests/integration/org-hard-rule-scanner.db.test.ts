@@ -272,11 +272,17 @@ suite('MO-H0 hard-rule scan', () => {
     }, 120_000)
 
     it('is not clean when a check could compare only some kinds of object', async () => {
-      // `any` looks a value up in every object table, including those still awaiting an organization column.
+      // `any` looks a value up in every object table, including one that has no organization column yet.
       const spec: ScanSpec = { tables: HARD_RULE_SPEC.tables, anchors: {}, nothingToCompare: {}, checks: [
         { id: 'json:approval_instances.metadata', kind: 'json', table: 'approval_instances', column: 'metadata', owner: 'MO-H6a', paths: [['$.x', 'any']] },
       ] }
-      expect(await readHardRuleScan(query, spec)).toMatchObject({ checks: 1, ran: 1, partial: 1, violations: 0, clean: false })
+      await client.query('BEGIN')
+      try {
+        await client.query('ALTER TABLE approval_templates DROP COLUMN org_id CASCADE')
+        expect(await readHardRuleScan(query, spec)).toMatchObject({ checks: 1, ran: 1, partial: 1, violations: 0, clean: false })
+      } finally {
+        await client.query('ROLLBACK')
+      }
     }, 60_000)
   })
 

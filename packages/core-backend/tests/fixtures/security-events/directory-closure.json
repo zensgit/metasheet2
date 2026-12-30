@@ -7651,7 +7651,7 @@
       "category": "warning-or-error",
       "ordinal": 3,
       "sha256": "128c46809fa58a7d2f19d5f2d4ad70c642622bfceb471d32df507ce1f5b4733d",
-      "coverage": "pending_contract"
+      "coverage": "pending_other_source"
     },
     {
       "file": "packages/core-backend/src/services/ApprovalBreachNotifier.ts",
@@ -7659,7 +7659,7 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "79af43fdded26906619b5812ae2bf5b39058af9f23d4f4a16c1b532fb865b902",
-      "coverage": "pending_contract"
+      "coverage": "pending_other_source"
     },
     {
       "file": "packages/core-backend/src/services/ApprovalBreachNotifier.ts",
