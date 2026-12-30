@@ -1798,6 +1798,8 @@ const AUDIT_LOG_COLUMNS: readonly AuditColumn[] = [
   { name: 'correlation_id', type: 'character varying', nullable: 'YES', length: 255, defaulted: false },
   { name: 'parent_event_id', type: 'uuid', nullable: 'YES', defaulted: false },
   { name: 'created_at', type: 'timestamp with time zone', nullable: 'NO', defaulted: true },
+  { name: 'org_id', type: 'text', nullable: 'YES', defaulted: false },
+  { name: 'org_attribution', type: 'text', nullable: 'NO', defaulted: true },
 ]
 
 type AuditStep = {
@@ -1906,7 +1908,15 @@ async function assertOwnedAuditContract(reject: boolean): Promise<void> {
   expect(constraints.filter((row) => row.contype === 'p').map((row) => row.def)).toEqual(['PRIMARY KEY (id, created_at)'])
   expect(constraints.filter((row) => row.contype === 'u').map((row) => row.def)).toEqual(['UNIQUE (event_id, created_at)'])
   const checks = constraints.filter((row) => row.contype === 'c')
-  expect(checks.map((row) => [row.conname, row.def])).toEqual(reject ? [['audit_logs_native_reject', 'CHECK (false)']] : [])
+  const shape = (await q(
+    `SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+      WHERE conrelid = 'public.audit_logs'::regclass AND conname = 'audit_logs_org_shape'`,
+  )).rows
+  expect(shape).toHaveLength(1)
+  expect(checks.map((row) => [row.conname, row.def])).toEqual([
+    ...(reject ? [['audit_logs_native_reject', 'CHECK (false)']] : []),
+    ['audit_logs_org_shape', shape[0].def],
+  ])
   const relations = Number((await q(
     `SELECT count(*)::int AS n
        FROM pg_class c
@@ -1966,10 +1976,17 @@ async function installOwnedAuditTable(reject: boolean): Promise<void> {
       correlation_id VARCHAR(255),
       parent_event_id UUID,
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      org_id TEXT,
+      org_attribution TEXT NOT NULL DEFAULT 'legacy',
       PRIMARY KEY (id, created_at),
       UNIQUE (event_id, created_at)
     )`,
   )
+  // Keep the real migration's NOT VALID flag. The check still applies to every new row.
+  await q(`ALTER TABLE ${ownedAuditName('audit_logs')} ADD CONSTRAINT audit_logs_org_shape CHECK (
+    (org_attribution = 'org' AND org_id IS NOT NULL AND btrim(org_id) <> '')
+    OR (org_attribution IN ('platform', 'legacy') AND org_id IS NULL)
+  ) NOT VALID`)
   if (reject) await q(`ALTER TABLE ${ownedAuditName('audit_logs')} ADD CONSTRAINT audit_logs_native_reject CHECK (false)`)
   await assertOwnedAuditContract(reject)
 }
@@ -1977,7 +1994,7 @@ async function installOwnedAuditTable(reject: boolean): Promise<void> {
 async function ownedAuditRows(): Promise<Array<Record<string, unknown>>> {
   return (await q(
     `SELECT t.action, t.event_type, t.event_category, t.event_severity, t.resource_type, t.resource_id, t.user_id, t.action_details,
-            n.nspname AS destination, c.relkind
+            n.nspname AS destination, c.relkind, t.org_id, t.org_attribution
        FROM ${ownedAuditName('audit_logs')} t
        JOIN pg_class c ON c.oid = t.tableoid
        JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -2317,6 +2334,8 @@ function expectFixedAudit(row: Record<string, unknown>, userId: string, challeng
   expect(row.resource_type).toBe('user-security-action')
   expect(row.resource_id).toBe(`user:${userId}`)
   expect(row.user_id).toBeNull()
+  expect(row.org_id).toBe(ORG)
+  expect(row.org_attribution).toBe('org')
   expect(row.destination).toBe(capture.schema)
   expect(row.relkind).toBe('r')
   expect(auditDetails(row.action_details)).toEqual({
@@ -2488,6 +2507,8 @@ suite('native audit after disposal tranche', () => {
       expect(audit[0].resource_type).toBe('user-security-action')
       expect(audit[0].resource_id).toBe(`user:${userId}`)
       expect(audit[0].user_id).toBeNull()
+      expect(audit[0].org_id).toBe(ORG)
+      expect(audit[0].org_attribution).toBe('org')
       expect(audit[0].destination).toBe(capture.schema)
       expect(audit[0].relkind).toBe('r')
       expect(auditDetails(audit[0].action_details)).toEqual({
@@ -2572,6 +2593,8 @@ suite('native audit after disposal tranche', () => {
       expect(audit[0].resource_type).toBe('user-security-action')
       expect(audit[0].resource_id).toBe(`user:${userId}`)
       expect(audit[0].user_id).toBeNull()
+      expect(audit[0].org_id).toBe(ORG)
+      expect(audit[0].org_attribution).toBe('org')
       expect(audit[0].destination).toBe(capture.schema)
       expect(audit[0].relkind).toBe('r')
       expect(auditDetails(audit[0].action_details)).toEqual({

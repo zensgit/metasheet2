@@ -148,6 +148,7 @@ import {
   resolveSheetCapabilitiesForUserOnQuery,
 } from '../services/approval-record-link-txn-auth'
 import { loadHistoryBatchSummaries, loadHistoryBatchDetail, estimateHistoryHasMore } from '../multitable/history-projection'
+import { withholdFieldsOnceOutside } from '../multitable/history-field-origin'
 import { reconstructRecordsAtT } from '../multitable/record-reconstructor'
 // The `operator:` provenance stamp for the two field_permission writers below. It lives with the
 // stock-preparation port because that port is the only reader that has to tell an operator's row
@@ -6848,24 +6849,86 @@ function redactRecordRevisionEntry(item: RecordRevisionEntry, allowedFieldIds: S
   }
 }
 
+// Field ids are unique across sheets. Keep the declared link target from the same fields used for
+// the permission mask. A malformed declaration has no valid target, even for an administrator.
+type HistoricalLinkTargets = Map<string, string | null>
+
+/**
+ * History and trash contain stored id lists. A live edge lookup would replace the historical value
+ * with today's links. Filter the original cells instead, in order, with one target lookup per page.
+ * Call only on projected copies, after the record, field and mirror masks.
+ */
+async function redactHistoricalLinks(
+  query: QueryFn, access: OrgBoundAccess, targets: HistoricalLinkTargets, values: Array<Record<string, unknown> | null>,
+): Promise<void> {
+  if (targets.size === 0) return
+  const orgId = fenceOrgOf(access)
+  if (orgId === undefined) return
+  const wanted = new Set<string>()
+  const cells: Array<{ data: Record<string, unknown>; field: string; sheet: string; ids: string[] }> = []
+  for (const data of values) {
+    if (!data) continue
+    for (const [field, value] of Object.entries(data)) {
+      const sheet = targets.get(field)
+      if (sheet === undefined || value == null) continue
+      if (!sheet) { data[field] = []; continue }
+      const ids = normalizeLinkIds(value)
+      for (const id of ids) wanted.add(id)
+      cells.push({ data, field, sheet, ids })
+    }
+  }
+  const rows = orgId && wanted.size ? (await query(
+    `SELECT r.id, r.sheet_id FROM meta_records r
+       JOIN meta_sheets s ON s.id = r.sheet_id AND s.deleted_at IS NULL
+       JOIN meta_bases b ON b.id = s.base_id AND b.deleted_at IS NULL
+      WHERE r.id = ANY($1::text[]) AND b.org_id = $2`, [[...wanted], orgId],
+  )).rows as Array<{ id: string; sheet_id: string }> : []
+  const inside = new Map(rows.map(row => [row.id, row.sheet_id]))
+  for (const { data, field, sheet, ids } of cells) data[field] = ids.filter(id => inside.get(id) === sheet)
+}
+
+/**
+ * The same for the changes a restore preview shows. Call after the preview is signed: the signature stays over what is
+ * stored, which is what the restore checks and refuses itself.
+ */
+async function redactChangedLinks(
+  query: QueryFn, access: OrgBoundAccess, targets: HistoricalLinkTargets, changes: Array<{ fieldId: string; value: unknown }>,
+): Promise<void> {
+  const cells = changes.map(({ fieldId, value }): Record<string, unknown> => ({ [fieldId]: value }))
+  await redactHistoricalLinks(query, access, targets, cells)
+  changes.forEach((change, index) => { change.value = cells[index]![change.fieldId] })
+}
+
 // #2052 (b): the layer-2 ∧ layer-3 allowed-field set (the #2015 composite, hiddenFieldIds: [] — layer-1
 // excluded). Reused as the redaction gate for view-config filter literals.
-function computeAllowedFieldIds(fields: UniverMetaField[], capabilities: MultitableCapabilities, fieldScopeMap: Map<string, FieldPermissionScope>): Set<string> {
+function computeAllowedFieldIds(
+  fields: UniverMetaField[], capabilities: MultitableCapabilities, fieldScopeMap: Map<string, FieldPermissionScope>,
+  links?: HistoricalLinkTargets,
+): Set<string> {
   const visible = filterVisiblePropertyFields(fields)
   const perms = deriveFieldPermissions(visible, capabilities, { hiddenFieldIds: [], fieldScopeMap })
-  return new Set(visible.filter((field) => perms[field.id]?.visible !== false).map((field) => field.id))
+  const allowed = visible.filter((field) => perms[field.id]?.visible !== false)
+  if (links && isMultiOrgStrict()) {
+    for (const field of allowed) {
+      if (field.type === 'link') links.set(field.id, parseLinkFieldConfig(field.property)?.foreignSheetId ?? null)
+    }
+  }
+  return new Set(allowed.map((field) => field.id))
 }
 
 // #2052 (b): load the allowed-field set for a (sheet, subject). No subject / no sheet → EMPTY set =
 // FAIL CLOSED (anonymous/unscoped callers redact every filter literal — never the authenticated
 // "empty map ⇒ no denials ⇒ show all" default, which would fail open on public/base-only paths).
-async function loadAllowedFieldIds(query: QueryFn, sheetId: string | null | undefined, userId: string | null | undefined, capabilities: MultitableCapabilities): Promise<Set<string>> {
+async function loadAllowedFieldIds(
+  query: QueryFn, sheetId: string | null | undefined, userId: string | null | undefined, capabilities: MultitableCapabilities,
+  links?: HistoricalLinkTargets,
+): Promise<Set<string>> {
   if (!userId || !sheetId) return new Set()
   const [fields, fieldScopeMap] = await Promise.all([
     loadFieldsForSheet(query, sheetId),
     loadFieldPermissionScopeMap(query, sheetId, userId),
   ])
-  return computeAllowedFieldIds(fields, capabilities, fieldScopeMap)
+  return computeAllowedFieldIds(fields, capabilities, fieldScopeMap, links)
 }
 
 /**
@@ -6875,9 +6938,11 @@ async function loadAllowedFieldIds(query: QueryFn, sheetId: string | null | unde
  * formula-taint mask afterwards (D6), and row-level deny is unaffected. Used only after a valid reveal grant
  * is confirmed.
  */
-async function loadRevealedFieldIds(query: QueryFn, sheetId: string, capabilities: MultitableCapabilities): Promise<Set<string>> {
+async function loadRevealedFieldIds(
+  query: QueryFn, sheetId: string, capabilities: MultitableCapabilities, links?: HistoricalLinkTargets,
+): Promise<Set<string>> {
   const fields = await loadFieldsForSheet(query, sheetId)
-  return computeAllowedFieldIds(fields, capabilities, new Map<string, FieldPermissionScope>())
+  return computeAllowedFieldIds(fields, capabilities, new Map<string, FieldPermissionScope>(), links)
 }
 
 /**
@@ -6937,8 +7002,9 @@ async function buildHistoryAllowedFieldsBySheet(
   req: Request,
   query: QueryFn,
   sheetIds: string[],
-  userId: string,
-  reveal = false,
+  access: ResolvedRequestAccess,
+  reveal: boolean,
+  links: HistoricalLinkTargets,
 ): Promise<Map<string, Set<string>>> {
   const map = new Map<string, Set<string>>()
   for (const sheetId of sheetIds) {
@@ -6946,11 +7012,12 @@ async function buildHistoryAllowedFieldsBySheet(
     // A2 reveal lifts ONLY the per-subject field_permissions scope; taint is still masked below (D6), hidden/
     // system fields stay excluded, and row-level deny (projection row layer) is untouched.
     const baseAllowed = reveal
-      ? await loadRevealedFieldIds(query, sheetId, capabilities)
-      : await loadAllowedFieldIds(query, sheetId, userId, capabilities)
+      ? await loadRevealedFieldIds(query, sheetId, capabilities, links)
+      : await loadAllowedFieldIds(query, sheetId, access.userId, capabilities, links)
     const readable = await maskStoredRecordFieldIds(req, query, sheetId, undefined, baseAllowed)
     // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
     await withholdAttendanceMirrorFieldIds(req, query, sheetId, readable)
+    await withholdFieldsOnceOutside(query, access, sheetId, readable)
     map.set(sheetId, readable)
   }
   return map
@@ -13183,7 +13250,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (revealRequested && !reason) return res.status(400).json({ ok: false, error: { code: 'REASON_REQUIRED', message: 'A field-audit reveal requires a reason' } })
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), baseId, access, revealRequested, reason, ticket, 'history.events')
       // LOCK-3 field layer: a base-level list can show any readable sheet, so resolve allowed fields for all.
-      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), readableSheetIds, access.userId, revealActive)
+      const links: HistoricalLinkTargets = new Map()
+      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), readableSheetIds, access, revealActive, links)
       const fieldIdFilter = str(req.query.fieldId)
       const searchFilter = str(req.query.q)
       const cursorParam = str(req.query.cursor)
@@ -13197,6 +13265,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         to: str(req.query.to),
         fieldId: fieldIdFilter,
         search: searchFilter,
+        maskSearchLinks: links.size
+          ? (values: Array<Record<string, unknown>>) => redactHistoricalLinks(pool.query.bind(pool), access, links, values)
+          : undefined,
         cursor: cursorParam,
         limit: Number.isFinite(limit) ? limit : 50,
         offset: Number.isFinite(offset) ? offset : 0,
@@ -13255,10 +13326,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const dTicket = typeof req.query.ticket === 'string' && req.query.ticket.trim() ? req.query.ticket.trim() : undefined
       if (revealRequested && !dReason) return res.status(400).json({ ok: false, error: { code: 'REASON_REQUIRED', message: 'A field-audit reveal requires a reason' } })
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), baseId, access, revealRequested, dReason, dTicket, `history.batch:${batchId}`)
-      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), batchSheetIds, access.userId, revealActive)
+      const links: HistoricalLinkTargets = new Map()
+      const allowedFieldsBySheet = await buildHistoryAllowedFieldsBySheet(req, pool.query.bind(pool), batchSheetIds, access, revealActive, links)
       const detail = await loadHistoryBatchDetail(pool.query.bind(pool), readableSheetIds, batchId, access, allowedFieldsBySheet)
       // Denied and missing share the SAME 404 shape (LOCK-3: no existence oracle).
       if (!detail) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'History batch not found' } })
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, detail.changes.flatMap(change => [change.before, change.after]))
       const names = await resolveUserDisplayNames(pool.query.bind(pool), detail.actorId ? [detail.actorId] : [])
       return res.json({ ok: true, data: { ...detail, actorName: detail.actorId ? names.get(detail.actorId) ?? null : null } })
     } catch (err) {
@@ -13314,10 +13387,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         denied = await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
       }
       // Field-mask: the SAME allowed-field chain as history detail (visible ∧ field_permissions, taint-dropped).
-      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+      const links: HistoricalLinkTargets = new Map()
+      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
 
       const visible: Array<{ recordId: string; version: number | null; data: Record<string, unknown> }> = []
       for (const id of liveIds) {
@@ -13335,6 +13410,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // cardinality. `boundEnumeratedRows`/`boundPageMeta` are the identity for every ordinary sheet.
       const boundedRecords = boundEnumeratedRows(readBound, visible.slice(offset, offset + limit), offset)
       const boundedTotal = boundPageMeta(readBound, { offset, limit, total, hasMore: false }).total
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, boundedRecords.map(row => row.data))
       return res.json({ ok: true, data: { records: boundedRecords, total: boundedTotal, asOf: asOfIso } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -13400,9 +13476,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const recBaseRow = await pool.query('SELECT base_id FROM meta_sheets WHERE id = $1', [sheetId])
       const recBaseId = recBaseRow.rows.length > 0 ? String((recBaseRow.rows[0] as { base_id: unknown }).base_id) : ''
       const revealActive = await resolveHistoryRevealActive(pool.query.bind(pool), recBaseId, access, revealRequested, pReason, pTicket, `history.record:${recordId}`)
+      const links: HistoricalLinkTargets = new Map()
       const baseAllowedFieldIds = revealActive
-        ? await loadRevealedFieldIds(pool.query.bind(pool), sheetId, capabilities)
-        : await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+        ? await loadRevealedFieldIds(pool.query.bind(pool), sheetId, capabilities, links)
+        : await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       // §2a.3 (m1) via the single CHOKEPOINT (maskStoredRecordFieldIds): a record-revision
       // snapshot/patch can carry a MATERIALIZED formula value whose foreign lookup input is masked for
       // this actor; the source-sheet allowed-field set above does not catch it (the formula field
@@ -13413,8 +13490,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowedFieldIds)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowedFieldIds)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowedFieldIds)
       const items = (await listRecordRevisions(pool.query.bind(pool), { sheetId, recordId, limit, offset }))
         .map((item) => redactRecordRevisionEntry(item, allowedFieldIds))
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, items.flatMap(item => [item.patch, item.snapshot]))
       // Enrich each revision's actor with a display name (name → email) so the history timeline can show
       // "by <name>" instead of a raw user id; falls back to the id on the client when unresolved.
       const actorNames = await resolveUserDisplayNames(pool.query.bind(pool), items.map((it) => it.actorId))
@@ -14449,8 +14528,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         .map((c) => ({ fieldId: c.fieldId, op: (c.op ?? 'set') as 'set' | 'unset', value: c.value }))
       // PV-2 mask: filter the diff to the actor's allowed fields (visible ∧ field_permissions, taint-dropped),
       // so a hidden field that WOULD change never appears in the preview — the SAME chain as history detail.
-      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+      const links: HistoricalLinkTargets = new Map()
+      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const visibleChanges = changes.filter((c) => allowed.has(c.fieldId))
       // Per-field: filter the ALREADY-MASKED diff to the selection (mask-then-filter, so a hidden requested field is
       // already gone — no 403-vs-no-op probe). Order/dups are irrelevant — a Set membership over the masked diff.
@@ -14472,6 +14553,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             changesHash: hashPreviewChanges(selectedChanges),
             actorId: access.userId,
           })
+      await redactChangedLinks(pool.query.bind(pool), access, links, selectedChanges)
       return res.json({ ok: true, data: { changes: selectedChanges, visibleAffectedFieldCount: selectedChanges.length, schemaDrift, targetVersion: previewTargetVersion, previewIdentity } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -14514,8 +14596,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         ? await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         : new Set<string>()
       const rawTypeById = new Map<string, string>(((await pool.query('SELECT id, type FROM meta_fields WHERE sheet_id = $1', [sheetId])).rows as Array<{ id: string; type: unknown }>).map((r) => [String(r.id), String(r.type ?? '').trim().toLowerCase()]))
-      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
+      const links: HistoricalLinkTargets = new Map()
+      const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities, links)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const asRec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
       // batch-load per-record live data + version + the target revision in 2 queries (not 2·N). The VERSION is the
       // per-record optimistic-concurrency anchor bound into the scopeHash (#2) — the FE submits it back to BS-3.
@@ -14564,6 +14648,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             scopeHash: hashScope(contributing),
             actorId: access.userId,
           })
+      await redactChangedLinks(pool.query.bind(pool), access, links, outcomes.flatMap(outcome => outcome.changes ?? []))
       return res.json({ ok: true, data: {
         records: outcomes,
         scope: scopeIds,
@@ -14715,7 +14800,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // Faithful set ∪ unset diff over restorable fields.
       // T6 P3 unify: the canonical raw diff (shared computeRecordRestoreDiff). Masking / gate / schema-drift /
       // expectedVersion stay below in this route — the helper only produces the raw diff.
-      const diff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
+      const storedDiff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
+      // What a field had when it led outside the organization is neither shown nor written back (history-field-origin.ts).
+      const restorable = new Set(storedDiff.map((ch) => ch.fieldId))
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, restorable)
+      const diff = storedDiff.filter((ch) => restorable.has(ch.fieldId))
 
       // Per-field (column-level) restore: when the caller passes `fieldIds`, restrict the diff to that
       // selection. The atomic gate below then runs over only the selected subset — so a user can restore
@@ -14880,6 +14969,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const diff = computeRecordRestoreDiff({ fieldById, rawTypeById, targetSnapshot, currentData, recordId, currentVersion, normalizeLinkIds })
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const maskedDiff = diff.filter((c) => allowed.has(c.fieldId))
       // Per-field: filter the ALREADY-MASKED diff to the selection (mask-then-filter, symmetric with the preview),
       // so the hash is over the SAME filtered set the preview minted. Order/dups irrelevant (Set membership).
@@ -14999,6 +15089,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const rawTypeById = new Map<string, string>(((await pool.query('SELECT id, type FROM meta_fields WHERE sheet_id = $1', [sheetId])).rows as Array<{ id: string; type: unknown }>).map((r) => [String(r.id), String(r.type ?? '').trim().toLowerCase()]))
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, allowed)
       const deniedIds = (!access.isAdminRole && (await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)))
         ? await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         : new Set<string>()
@@ -24545,10 +24636,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const visibleFields = filterVisiblePropertyFields(await loadFieldsForSheetShared(pool.query.bind(pool), sheetId))
       const fieldScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, access.userId)
-      const allowedFieldIds = computeAllowedFieldIds(visibleFields, capabilities, fieldScopeMap)
+      const links: HistoricalLinkTargets = new Map()
+      const allowedFieldIds = computeAllowedFieldIds(visibleFields, capabilities, fieldScopeMap, links)
       const visibleFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visibleFields, allowedFieldIds)
       // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
       await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, visibleFieldIds)
+      await withholdFieldsOnceOutside(pool.query.bind(pool), access, sheetId, visibleFieldIds)
       // 2b-S2: records AND total are already deny-aware (excluded in SQL via excludeRecordIds above), so no
       // post-filter is needed here — both the row set and the count hide rule-denied / grant-denied trashed
       // records (LOCK-3 list-hide + LOCK-4 count-exclude). Field-read mask still applies to the survivors.
@@ -24560,6 +24653,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         data: filterRecordDataByFieldIds(rec.data, visibleFieldIds),
         deletedByName: rec.deletedBy ? (deletedByNames.get(rec.deletedBy) ?? null) : null,
       }))
+      await redactHistoricalLinks(pool.query.bind(pool), access, links, maskedRecords.map(row => row.data))
       return res.json({ ok: true, data: { records: maskedRecords, total: result.total } })
     } catch (err) {
       if (err instanceof RecordServicePermissionError) {

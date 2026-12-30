@@ -41,6 +41,8 @@ import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-ty
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
 import { Logger } from '../../src/core/logger'
+import { extractFormulaRefs } from '../../src/multitable/formula-references'
+import { parseRelationAggregationCall } from '../../src/multitable/relation-aggregation'
 import { strictRevocationSource } from '../../src/security-events/validation'
 import { approvalDetailPath } from '../../src/services/approval-remind-notification'
 import { batchPostPath } from '../../src/services/approval-batch-inbox'
@@ -1005,6 +1007,35 @@ suite('MO-H0 hard-rule scan', () => {
         await seeder.row('meta_fields', B, { id: 'fld_h0-named', type: 'string', property: '{}' })
         await seeder.insert('meta_fields', { id: 'fld_h0-text', sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression: '=CONCAT("fld_h0-named")' }) })
       })).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it('takes only the arguments of a relation call that are fields, as the parser of formulas does', async () => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'v:V-04.expression')!
+      const [link, target, match, text] = ['fld_h0-link', 'fld_h0-target', 'fld_h0-match', 'fld_h0-value']
+      // The operator and the value compared with are text: they may be spelled like the id of a field.
+      for (const [expression, fields] of [
+        [`=RELSUMIF("${link}","${target}","${match}","is","${text}")`, [link, target, match]],
+        [`= relavgif ( "${link}" , "${target}" , "${match}" , "${text}" , 1 ) `, [link, target, match]],
+        [`=RELLOOKUP("${link}","${target}","${match}","is",{${text}})`, [link, target, match, text]],
+        [`=RELVALUES("${link}","${target}","${match}","is","a, (${text})")`, [link, target, match]],
+        [`=RELCOUNTIF("${link}","${match}","is","${text}")`, [link, match]],
+        [`=RELCOUNTIF("${link}","${match}","${text}","${target}")`, [link, match]],
+        // No relation call: too many or too few arguments, a call inside, another function.
+        [`=RELCOUNTIF("${link}","${target}","${match}","is",1)`, []],
+        [`=RELSUMIF("${link}","${target}","${match}","is")`, []],
+        [`=RELSUMIF("${link}","${target}","${match}","is",SUM(1))`, []],
+        [`=CONCAT("${link}","${target}","${match}","is","${text}")`, []],
+      ] as const) {
+        const call = parseRelationAggregationCall(expression.slice(1))
+        const parsed = [...extractFormulaRefs(expression), ...(call ? [call.linkFieldId, call.targetFieldId, call.criteria.fieldId] : [])]
+        expect([...new Set(parsed)].sort(), expression).toEqual([...fields].sort())
+        const found = await planted(check, async () => {
+          const sheet = await object('meta_sheets', A)
+          for (const id of [link, target, match, text]) await seeder.row('meta_fields', B, { id, type: 'string', property: '{}' })
+          await seeder.insert('meta_fields', { id: 'fld_h0-formula', sheet_id: sheet, type: 'formula', property: JSON.stringify({ expression }) })
+        })
+        expect.soft(found, expression).toEqual({ violations: fields.length, dangling: 0, unresolved: 0, listed: fields.length })
+      }
     })
 
     it('counts a value that two paths of one row find only once', async () => {

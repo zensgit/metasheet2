@@ -17,7 +17,7 @@ export function extractFormulaRefs(expression: string): string[] {
 }
 
 /** Explicit field ids, including links and criteria used by relation formulas. */
-function namedFieldIds(expression: string): Set<string> {
+export function namedFieldIds(expression: string): Set<string> {
   const ids = new Set(extractFormulaRefs(expression))
   const relation = parseRelationAggregationCall(expression.startsWith('=') ? expression.slice(1) : expression)
   if (relation) {
@@ -88,6 +88,3 @@ export async function insertResolvedFormulaDependencies(
     )
   }
 }
-
-// Exported apart from its declaration: the writers' pinned digests read the declaration's text.
-export { namedFieldIds }

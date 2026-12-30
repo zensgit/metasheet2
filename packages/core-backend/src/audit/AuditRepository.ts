@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import { query, pool } from '../db/pg';
 import { Logger } from '../core/logger';
-import { sessionAuditOrg } from './audit-org';
+import { insertAuditRow, sessionAuditOrg } from './audit-org';
 
 const logger = new Logger('AuditRepository');
 
@@ -301,7 +301,7 @@ export class AuditRepository {
     ];
 
     const insertAuditLog = async (): Promise<number> => {
-      const result = await query<{ id: number }>(sql, values);
+      const result = await insertAuditRow((text, params) => query<{ id: number }>(text, params), sql, values);
       const row = result.rows[0];
       if (!row) {
         throw new Error('Failed to insert audit log: no rows returned');
