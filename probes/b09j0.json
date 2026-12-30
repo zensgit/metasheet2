@@ -1,0 +1,73 @@
+{
+  "id": "b09j0",
+  "items": [
+    {
+      "id": "h3-no-broadcast",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "if (isMultiOrgStrict()) return\n    if (!this.io) {",
+      "new": "if (false) return\n    if (!this.io) {",
+      "how": "严格模式恢复全局广播",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-page-first-only",
+      "slice": "H3",
+      "file": "apps/web/src/multitable/api/client.ts",
+      "old": "if (data.hasMore !== true || tokens.size === before) return [...tokens.values()]",
+      "new": "if (true) return [...tokens.values()]",
+      "how": "翻页停在第一页，不再跟着 hasMore 把后面的令牌读完",
+      "unit": [],
+      "db": [],
+      "web": [
+        "tests/multitable-api-token-pages.spec.ts"
+      ]
+    },
+    {
+      "id": "h3-page-no-stall",
+      "slice": "H3",
+      "file": "apps/web/src/multitable/api/client.ts",
+      "old": "if (data.hasMore !== true || tokens.size === before) return [...tokens.values()]",
+      "new": "if (data.hasMore !== true) return [...tokens.values()]",
+      "how": "一页没有新令牌时仍继续要下一页",
+      "unit": [],
+      "db": [],
+      "web": [
+        "tests/multitable-api-token-pages.spec.ts"
+      ]
+    },
+    {
+      "id": "h3-pc-fallback",
+      "slice": "H3",
+      "file": "packages/core-backend/src/realtime-authz/protected-connections.ts",
+      "old": "if (event.decision.established === 'terminate' || (isMultiOrgStrict() && !event.decision.listenerRequired)) {",
+      "new": "if (event.decision.established === 'terminate') {",
+      "how": "严格模式监听没开时连接不再全部结束",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "id": "b09j2",
+  "items": [
+    {
+      "id": "h3-route-require",
+      "slice": "H3",
+      "file": "packages/core-backend/src/routes/api-tokens.ts",
+      "old": "return isMultiOrgStrict() ? requireActingOrg(req, res) : sessionOrgIdOf(req) || undefined",
+      "new": "return sessionOrgIdOf(req) || undefined",
+      "how": "严格模式不再要求请求里有当前组织",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-sheet-presence",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:presence', isMultiOrgStrict() ? undefined : this.sheetPresenceSnapshot(sheetId))",
+      "new": "this.emitToRoom(this.buildSheetRoom(sheetId), 'sheet:presence', this.sheetPresenceSnapshot(sheetId))",
+      "how": "严格模式把整份表在场名单发进房间",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-startup-rt",
+      "slice": "H3",
+      "file": "packages/core-backend/src/index.ts",
+      "old": "if (this.multiOrgFence.isStrict() && !isRealtimeRevalidationEnabled()) {\n      throw new Error(`Strict multi-organization mode requires ${REALTIME_REVALIDATION_FLAG}=true`)",
+      "new": "if (false) {\n      throw new Error(`Strict multi-organization mode requires ${REALTIME_REVALIDATION_FLAG}=true`)",
+      "how": "严格模式不要求实时复核开关",
+      "unit": [
+        "tests/unit/multi-org-fenced-startup.test.ts"
+      ],
+      "db": [],
+      "web": []
+    },
+    {
+      "id": "h3-tok-base",
+      "slice": "H3",
+      "file": "packages/core-backend/src/multitable/api-token-service.ts",
+      "old": "throw new Error('Base not found')",
+      "new": "throw new Error('Base not found skipped')",
+      "how": "Base 不在栅栏里或空编号不再拒绝。改掉抛出的文字，让路由对不上 404",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

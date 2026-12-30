@@ -1,0 +1,74 @@
+{
+  "id": "b09j1",
+  "items": [
+    {
+      "id": "h3-room-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "return isMultiOrgStrict() && binding.organizationId ? { authenticatedTenantId: binding.organizationId } : {}",
+      "new": "return {}",
+      "how": "房间鉴权不再带上连接的组织",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-route-404",
+      "slice": "H3",
+      "file": "packages/core-backend/src/routes/api-tokens.ts",
+      "old": "if (err instanceof Error && (err.message === 'Base not found' || err.message === 'Sheet not found')) {",
+      "new": "if (false) {",
+      "how": "Base 或表找不到不再应答 404",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-route-acting",
+      "slice": "H3",
+      "file": "packages/core-backend/src/routes/api-tokens.ts",
+      "old": "if (isMultiOrgStrict()) return actingOrgOf(req) ?? undefined",
+      "new": "if (false) return actingOrgOf(req) ?? undefined",
+      "how": "严格模式会话组织不再取当前操作组织",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-route-page",
+      "slice": "H3",
+      "file": "packages/core-backend/src/routes/api-tokens.ts",
+      "old": "if (isMultiOrgStrict()) {\n      const page = listPage(req.query)",
+      "new": "if (false) {\n      const page = listPage(req.query)",
+      "how": "严格模式列表不再分页返回 hasMore",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
