@@ -67,6 +67,8 @@ export interface HistoryEventsParams {
    * language; numbers/dates are matched by their stringified form. `total` is post-search.
    */
   search?: string
+  /** Remove inaccessible historical links from already row- and field-masked snapshots before matching. */
+  maskSearchLinks?: (snapshots: Array<Record<string, unknown>>) => Promise<void>
   /** Candidate-row cap for search (default SEARCH_CANDIDATE_ROW_CAP). Injectable so a test can exercise the
    *  truncation path without seeding 20k rows; the route never sets it. */
   searchRowCap?: number
@@ -255,6 +257,17 @@ export async function loadHistoryBatchSummaries(
   const searchTruncated = searchQuery !== null && rows.length >= searchRowCap
   if (searchTruncated) {
     console.warn(`[history-projection] search candidate rows hit the ${searchRowCap} cap; older revisions were not searched (results + total are bounded)`)
+  }
+
+  // A substring match (and its total) would reveal a stored id even if the detail route hid it.
+  if (searchQuery && params.maskSearchLinks) {
+    const snapshots: Array<Record<string, unknown>> = []
+    for (const row of rows) {
+      if (!row.snapshot || isDenied(deniedBySheet, row.sheet_id, row.record_id)) continue
+      row.snapshot = filterDataByAllowedFields(row.snapshot, allowedFieldsFor(params.allowedFieldsBySheet, row.sheet_id))
+      if (row.snapshot) snapshots.push(row.snapshot)
+    }
+    await params.maskSearchLinks(snapshots)
   }
 
   // Group into batches in encounter order (rows are already newest-first → batches stay newest-first).
