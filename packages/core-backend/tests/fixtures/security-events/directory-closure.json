@@ -1709,6 +1709,81 @@
       "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
     ],
     [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "bootstrap",
+      "c329685377ed242d14155a5affa8e7241e066ddc1bdcdc44aec1e121769f89b8"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "{ deriveTargetBinding }",
+      "b28277d95a9034fe81b18dbbe2368d3ab9eeea49a9959a4cf5c15a1682d4c4ce"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ PLM_STOCK_PREPARATION_ACTION_ID: actionId }",
+      "2e3f52de91dfec7892dfbd5ae6c8d72998e9c23ca000aabd44a6a28a0190f7dd"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ STOCK_PREPARATION_MAIN_TABLE_TEMPLATE: template }",
+      "9e6bb544e7b354d6bf86847daa8be38b08d2e9ee213e3ca45ce4dd6fc81c528e"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ deriveProjectSheetObjectId }",
+      "dddb79e91057182705c9a8c24cd317c4c90ae2fe3c72cc830e7eab42926a0f9c"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "6c950ac4cdb8ebe7bbaf466f325c93c99a6417dc6ef259e3b894a7ca3f6aa313"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "572171a482ad10048222902ff7c5afe2fae635176014087414b905663e70195b"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-users.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-users.mjs",
+      "createRequire",
+      "loader-reference",
+      "backend",
+      "3c2807ed608670982ae2cc0478d8e6dcb9fe2f9718fea97e0a4d66648151a2f6"
+    ],
+    [
       "scripts/ops/stock-prep-window-rehearsal-driver.mjs",
       "createRequire",
       "loader-reference",
@@ -5737,7 +5812,7 @@
       "symbol": "AUTHORIZATION_INPUT_SCRIPT_CLASSES",
       "category": "authorization-writer",
       "ordinal": 1,
-      "sha256": "b9c82f08d94696ad155c29d5adc11c920291bc05028ab13eb78a85a59d7150d0",
+      "sha256": "f691665c49d8539f653e639d3f409e160cac15cd9f83b79e37f799385f8d8659",
       "coverage": "pending_other_source"
     },
     {

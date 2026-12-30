@@ -1,5 +1,7 @@
 'use strict'
 
+const { toDecimal, multiplyDecimals, decimalText, storableQuantity, isRounding, quantityProduct } = require('./stock-preparation-quantity.cjs')
+
 const ROUNDING_RULES = Object.freeze(['none', 'ceil', 'floor', 'nearest', 'pack_size'])
 
 // Unit symbols are case-sensitive (mg and Mg are different units). Blank aliases
@@ -60,6 +62,21 @@ function blankCell(value) {
   return value == null || (typeof value === 'string' && !value.trim())
 }
 
+// A stored factor such as 1/3 is slightly off, so 3 x 1/3 lands just beside 1.
+// Treat a value within that rounding of a whole count as the whole count.
+function roundIssueQuantity(value, rounding, minimum) {
+  const whole = (count) => isRounding(count, Math.round(count)) ? Math.round(count) : count
+  if (rounding === 'ceil') return Math.ceil(whole(value))
+  if (rounding === 'floor') return Math.floor(whole(value))
+  if (rounding === 'nearest') return Math.round(whole(value * 2) / 2)
+  if (rounding !== 'pack_size' || !minimum) return value
+  const packs = Math.ceil(whole(value / minimum))
+  // An overflowing pack count holds the line.
+  if (!Number.isFinite(packs)) return null
+  const total = quantityProduct(packs, minimum)
+  return total === null ? null : whole(total)
+}
+
 // Stored rules can predate the confirmation form. Only missing optional cells
 // use its defaults. Validate a winning rule before applying it to any BOM line.
 function unitConverter(rule) {
@@ -70,22 +87,21 @@ function unitConverter(rule) {
   if (roundingCell != null && typeof roundingCell !== 'string') return null
   const rounding = roundingCell?.trim() || 'none'
   if (conversionFactor === null || conversionFactor <= 0 || lossRate === null || lossRate < 0
-    || minimum === null || minimum < 0 || !ROUNDING_RULES.includes(rounding)) return null
+    || minimum === null || minimum < 0 || storableQuantity(minimum) === null || !ROUNDING_RULES.includes(rounding)) return null
 
+  const loss = toDecimal(lossRate)
+  const places = Math.max(0, loss.places)
+  const withLoss = { units: 10n ** BigInt(places) + loss.units * 10n ** BigInt(places - loss.places), places }
+  const factor = multiplyDecimals(toDecimal(conversionFactor), withLoss)
   return (value) => {
-    const designQty = numberOrNull(value)
-    if (designQty === null || designQty <= 0) return null
-    const issueQtyRaw = designQty * conversionFactor * (1 + lossRate)
-    if (!Number.isFinite(issueQtyRaw) || issueQtyRaw <= 0) return null
-    let rounded = issueQtyRaw
-    if (rounding === 'ceil') rounded = Math.ceil(issueQtyRaw)
-    if (rounding === 'floor') rounded = Math.floor(issueQtyRaw)
-    if (rounding === 'nearest') rounded = Math.round(issueQtyRaw)
-    if (rounding === 'pack_size' && minimum > 0) rounded = Math.ceil(issueQtyRaw / minimum) * minimum
-    // A valid floor can produce zero. A pack calculation can overflow even
-    // when the unrounded value and the pack size are both finite.
-    if (!Number.isFinite(rounded) || rounded < 0) return null
-    return { designQty, conversionFactor, lossRate, issueQtyRaw, issueQtyFinal: Math.max(rounded, minimum) }
+    const quantity = numberOrNull(value)
+    if (!(quantity > 0) || storableQuantity(quantity) === null) return null
+    const raw = multiplyDecimals(toDecimal(quantity), factor)
+    const issueQtyRaw = storableQuantity(decimalText(raw))
+    if (issueQtyRaw === null) return null
+    const issueQtyFinal = roundIssueQuantity(issueQtyRaw, rounding, minimum)
+    if (issueQtyFinal === null) return null
+    return { conversionFactor, lossRate, issueQtyRaw, issueQtyFinal: Math.max(issueQtyFinal, minimum) }
   }
 }
 
