@@ -249,15 +249,12 @@ suite('MO-H0 hard-rule scan', () => {
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
 
   describe('the schema as shipped', () => {
-    it('runs the sheetless inbox checks but reports incomplete sheet attribution before MO-H1', async () => {
+    it('runs the inbox checks in full, now that a sheet has the organization of its base', async () => {
       const catalog = await readScanCatalog(query)
-      for (const id of ['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id']) {
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id',
+        ...['record_id', 'sheet_id', 'comment_id', 'revision_id'].map(column => `x:meta_record_subscription_notifications.${column}`)]) {
         const check = HARD_RULE_SPEC.checks.find(c => c.id === id)!
-        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)).toMatchObject({ state: 'ran', partial: true })
-      }
-      for (const column of ['sheet_id', 'comment_id', 'revision_id']) {
-        const check = HARD_RULE_SPEC.checks.find(c => c.id === `x:meta_record_subscription_notifications.${column}`)!
-        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)).toMatchObject({ state: 'pending', slice: 'MO-H1' })
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check), id).toMatchObject({ state: 'ran', partial: false })
       }
     })
 
@@ -1316,30 +1313,15 @@ suite('MO-H0 hard-rule scan', () => {
       })).toMatchObject({ dangling: 1 })
     })
 
-    it('checks a sheetless crossing even with a pre-MO-H1 catalog and leaves ordinary notices pending', async () => {
-      const beforeH1 = new Map(catalog)
+    it('leaves the inbox checks pending when a base has no organization column, instead of counting nothing', async () => {
+      const without = new Map(catalog)
       const bases = new Map(catalog.get('meta_bases')!)
       bases.delete('org_id')
-      beforeH1.set('meta_bases', bases)
-      await client.query('BEGIN')
-      try {
-        const recipient = await seeder.person([A])
-        await seeder.insert('meta_record_subscription_notifications', {
-          sheet_id: '', record_id: await object('elearning_assignments', B), event_type: 'notification.sent',
-          message: '任务\n/learn', user_id: recipient,
-        })
-        await seeder.insert('meta_record_subscription_notifications', {
-          sheet_id: 'other-sheet', record_id: 'other-record', event_type: 'notification.sent', user_id: recipient,
-        })
-        const check = (id: string) => runHardRuleCheck(query, HARD_RULE_SPEC, beforeH1, checkOf(id))
-        expect(await check('p-live:meta_record_subscription_notifications.user_id')).toMatchObject({
-          state: 'ran', partial: true, counts: { violations: 1, unresolved: 0 },
-        })
-        expect(await check('x:meta_record_subscription_notifications.record_id')).toMatchObject({
-          state: 'ran', partial: true, counts: { dangling: 0, unresolved: 0 },
-        })
-      } finally {
-        await client.query('ROLLBACK')
+      without.set('meta_bases', bases)
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id']) {
+        const check = checkOf(id)
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, without, check))
+          .toEqual({ state: 'pending', slice: check.owner, missing: 'meta_bases.org_id' })
       }
     })
 
