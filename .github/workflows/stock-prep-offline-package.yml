@@ -31,8 +31,8 @@ jobs:
         run: |
           set -euo pipefail
           docker compose version
-          shellcheck scripts/ops/stock-prep-offline-{build,context,images}.sh
-          node --test --test-reporter=tap scripts/ops/stock-prep-offline-{build,compose}.test.mjs | tee "$RUNNER_TEMP/stock-prep-offline.tap"
+          shellcheck -x scripts/ops/stock-prep-offline-*.sh
+          node --test --test-reporter=tap scripts/ops/stock-prep-offline-*.test.mjs | tee "$RUNNER_TEMP/stock-prep-offline.tap"
           awk '
             /^# pass / { pass = $3 }
             /^# (skipped|todo|cancelled) / { omitted += $3 }
