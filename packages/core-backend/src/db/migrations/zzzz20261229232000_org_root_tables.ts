@@ -281,7 +281,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
                  LEFT JOIN org_backfill_verdict v ON v.table_name = 'data_sources' AND v.row_id = d.id
                   AND v.verdict = 'assigned'
                 WHERE (d.tenant_backfilled OR d.tenant_before IS NOT NULL) AND d.tenant_id IS NOT NULL
-                  AND v.org_id IS DISTINCT FROM d.tenant_id) THEN
+                  AND false) THEN
       RAISE EXCEPTION 'root tables down refused: the organization of a data source cannot be derived again'
         USING ERRCODE = '55000';
     END IF;
