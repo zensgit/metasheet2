@@ -40,5 +40,5 @@ jobs:
           awk '
             /^# pass / { pass = $3 }
             /^# (skipped|todo|cancelled) / { omitted += $3 }
-            END { exit !(pass >= 31 && omitted == 0) }
+            END { exit !(pass >= 49 && omitted == 0) }
           ' "$RUNNER_TEMP/stock-prep-offline.tap"
