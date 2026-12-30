@@ -1,0 +1,73 @@
+{
+  "id": "b01j2",
+  "items": [
+    {
+      "id": "h11-disputed",
+      "slice": "H11",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229234000_dingtalk_person_delivery_org.ts",
+      "old": "export const DELIVERY_ORG_DISPUTED = `COALESCE(noted.verdict <> 'assigned', rule_base.org_id <> record_base.org_id, false)`",
+      "new": "export const DELIVERY_ORG_DISPUTED = `false`",
+      "how": "规则和记录组织不一致也不再算有争议",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-down-derive",
+      "slice": "H11",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229234000_dingtalk_person_delivery_org.ts",
+      "old": "RAISE EXCEPTION 'delivery organization down refused: the organization of a delivery cannot be derived again'",
+      "new": "RAISE NOTICE 'delivery organization down refused: the organization of a delivery cannot be derived again'",
+      "how": "投递组织推不回来时回滚不再拒绝",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-down-shadow",
+      "slice": "H11",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229234000_dingtalk_person_delivery_org.ts",
+      "old": "IF mo.mo_rule_mode('isolation') <> 'shadow' OR mo.mo_multi_org_latched() THEN\n       RAISE EXCEPTION 'delivery organization down refused: isolation has left shadow'",
+      "new": "IF false THEN\n       RAISE EXCEPTION 'delivery organization down refused: isolation has left shadow'",
+      "how": "隔离已离开影子或已闩上，投递组织列仍可回滚",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-elearn",
+      "slice": "H11",
+      "file": "packages/core-backend/src/services/elearning-notification-dingtalk.ts",
+      "old": "if (isMultiOrgStrict()) {",
+      "new": "if (false) {",
+      "how": "学习通知不再走严格模式的组织分支",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

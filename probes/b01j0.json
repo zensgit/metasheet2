@@ -1,0 +1,73 @@
+{
+  "id": "b01j0",
+  "items": [
+    {
+      "id": "h11-approval-org",
+      "slice": "H11",
+      "file": "packages/core-backend/src/multitable/automation-executor.ts",
+      "old": "strict ? ' AND org_id = $2'",
+      "new": "strict ? ''",
+      "how": "审批实例不再按组织读取",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-attn-org",
+      "slice": "H11",
+      "file": "packages/core-backend/src/services/AttendanceNotificationDeliveryWorker.ts",
+      "old": "if (isMultiOrgStrict() && !(await isOrgActive(this.query, row.org_id).catch(() => false))) {",
+      "new": "if (false) {",
+      "how": "组织不是活跃的也继续发考勤通知",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-bf-dispute",
+      "slice": "H11",
+      "file": "packages/core-backend/scripts/backfill-dingtalk-person-delivery-orgs.ts",
+      "old": "WHERE r.disputed AND r.org_id IS NULL AND r.by_rule <> r.by_record",
+      "new": "WHERE false",
+      "how": "规则和记录各属一个组织时不再记下两边",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-bf-null",
+      "slice": "H11",
+      "file": "packages/core-backend/scripts/backfill-dingtalk-person-delivery-orgs.ts",
+      "old": "WHERE d.id = r.id AND r.target IS NOT NULL AND d.org_id IS NULL",
+      "new": "WHERE d.id = r.id AND r.target IS NOT NULL",
+      "how": "回填会改写已经有组织的投递",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

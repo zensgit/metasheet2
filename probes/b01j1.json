@@ -1,0 +1,73 @@
+{
+  "id": "b01j1",
+  "items": [
+    {
+      "id": "h11-breach",
+      "slice": "H11",
+      "file": "packages/core-backend/src/services/breach-channels/dingtalk-channel.ts",
+      "old": "if (isMultiOrgStrict() || !this.webhookUrl) {",
+      "new": "if (!this.webhookUrl) {",
+      "how": "严格模式有机器人地址就仍发出去",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-card-key",
+      "slice": "H11",
+      "file": "packages/core-backend/src/integrations/dingtalk/interactive-card-update.ts",
+      "old": "if (!source || source.appKey !== config.clientId) {",
+      "new": "if (false) {",
+      "how": "互动卡片更新不再核对来源应用键",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-conn-org",
+      "slice": "H11",
+      "file": "packages/core-backend/src/directory/connection-disable.ts",
+      "old": "WHERE i.id = $2::uuid AND i.provider = 'dingtalk' AND i.org_id = $3 AND i.status = 'active'",
+      "new": "WHERE i.id = $2::uuid AND i.provider = 'dingtalk' AND i.status = 'active'",
+      "how": "锁连接时不再核对组织",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-conn-scope",
+      "slice": "H11",
+      "file": "packages/core-backend/src/directory/connection-disable.ts",
+      "old": "if (strict && (!orgId?.trim() || !integrationId?.trim() || !appKey?.trim())) {",
+      "new": "if (false) {",
+      "how": "严格模式缺组织、连接或应用键也去锁连接",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
