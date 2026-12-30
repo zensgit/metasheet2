@@ -214,6 +214,16 @@ test('same material in the same warehouse with two matching units uses separate 
   })
 })
 
+test('padding around ids neither splits a material nor counts a retransmitted line twice', () => {
+  for (const field of ['erpMaterialInternalId', 'warehouse']) {
+    checkOrders({ ...base, lines: [line, { ...second, [field]: ` ${second[field]} ` }] }, shared)
+    checkOrders({ ...base, inventory: [{ ...stock, [field]: `${stock[field]}  ` }] }, shared)
+  }
+  for (const field of ['projectInstance', 'snapshotBatchId', 'stockPrepLineId']) {
+    checkOrders({ ...base, lines: [line, second, { ...line, [field]: `${line[field]} ` }] }, shared)
+  }
+})
+
 test('delimiters, prototype names and control characters are ordinary tuple components', () => {
   const pairs = [
     { erpMaterialInternalId: 'a|b', warehouse: 'c' },

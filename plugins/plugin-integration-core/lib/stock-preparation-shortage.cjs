@@ -74,7 +74,9 @@ function quantity(value) {
 }
 
 function groupOf(row) {
-  const { erpMaterialInternalId, warehouse } = row
+  // ERP exports can pad fixed-width codes. Padding never names another material or warehouse.
+  const erpMaterialInternalId = row.erpMaterialInternalId.trim()
+  const warehouse = row.warehouse.trim()
   const issueUnit = issueUnitOf({ issueUnit: own(row, 'issueUnit') }) || ''
   return { erpMaterialInternalId, warehouse, issueUnit }
 }
@@ -120,7 +122,7 @@ function indexDemand(lines) {
     if (!group.issueUnit) markForReview(pair, 'missing_unit')
     if (!amount) markForReview(pair, 'invalid_quantity')
 
-    const id = JSON.stringify(LINE_ID.map(field => row[field]))
+    const id = JSON.stringify(LINE_ID.map(field => row[field].trim()))
     const previous = seen.get(id)
     if (previous) {
       if (previous.key !== key || previous.amount !== amount?.text) {
@@ -167,9 +169,9 @@ function calculateStockPreparationShortage(input) {
 
   const { pairs, demand } = indexDemand(input.lines)
   for (const row of input.inventory) {
-    const pair = pairs.get(pairKey(row))
-    if (!pair) continue
     const group = groupOf(row)
+    const pair = pairs.get(pairKey(group))
+    if (!pair) continue
     if (!group.issueUnit) {
       markForReview(pair, 'missing_unit')
       continue
