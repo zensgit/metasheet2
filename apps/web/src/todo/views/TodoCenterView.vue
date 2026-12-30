@@ -2,6 +2,30 @@
   <div ref="root" class="todo-center" data-testid="todo-center">
     <h1 class="todo-center__title" tabindex="-1">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
 
+    <div v-if="canWriteTasks()" :key="createEpoch">
+      <div class="todo-center__create">
+        <input
+          ref="createInput" :value="createTitle" type="text" autocomplete="off" data-testid="todo-create-title"
+          :aria-label="t.todoCreate" :placeholder="t.todoCreate" :readonly="creating"
+          @input="onTitleInput" @keydown.enter="onTitleEnter"
+          @compositionstart="composing = true" @compositionend="composing = false" @change="composing = false"
+        />
+        <button
+          type="button" data-testid="todo-create-submit" :disabled="creating || composing || !createTitle.trim()"
+          @keydown.enter="ignoreHeldKey" @click="$event.detail < 2 && saveTask()"
+        >{{ creating ? t.editorSaving : createError === 'todoUnconfirmed' ? t.todoRetry : t.save }}</button>
+      </div>
+      <div role="status">
+        <p v-if="createdHref || createError" class="todo-center__status todo-center__notice" data-testid="todo-create-notice">
+          <template v-if="createdHref">
+            {{ t.todoSaved }}
+            <router-link :to="createdHref" @click.capture="rememberPosition($event, createdHref)">{{ t.detailTitle }}</router-link>
+          </template>
+          <template v-else-if="createError">{{ t[createError] }}</template>
+        </p>
+      </div>
+    </div>
+
     <div role="status">
       <p v-if="notice" class="todo-center__status todo-center__notice" data-testid="todo-quick-notice">
         <template v-if="notice.kind === 'completed'">{{ isZh ? '任务已完成' : 'Task completed.' }}</template>
@@ -339,6 +363,12 @@ import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
 import { useAuth } from '../../composables/useAuth'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { canDispatchTasks } from '../../tasks/tasksAccess'
+import { TASKS_EN, TASKS_ZH } from '../../tasks/labels'
+import { checkTaskTitle } from '../../tasks/tasksDraft'
+import { isInputMethodKey } from '../../tasks/focusTrap'
+import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
+import { createTask } from '../../tasks/tasksApi'
+import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { useQuickTask } from '../useQuickTask'
 import { apiFetch } from '../../utils/api'
 import { listApprovals } from '../../approvals/api'
@@ -444,10 +474,78 @@ const features = useFeatureFlags()
 const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(readTodos)
 let listSession = readAuthSessionSignature()
 
+function canWriteTasks(): boolean {
+  return canDispatchTasks({ ...features, hasPermission: auth.hasPermission })
+}
+
+const t = computed(() => isZh.value ? TASKS_ZH : TASKS_EN)
+const createInput = ref<HTMLInputElement | null>(null)
+const createTitle = ref('')
+const composing = ref(false)
+const creating = ref(false)
+const createdHref = ref('')
+const createError = ref<'createInvalidTitle' | 'createFailed' | 'createKeyConflict' | 'todoUnconfirmed' | null>(null)
+const attempt = createTaskAttempt()
+const createEpoch = ref(0)
+
+function resetCreate(): void {
+  // Retire the input along with its unfinished composition.
+  createEpoch.value += 1
+  attempt.reset()
+  composing.value = false
+  creating.value = false
+  createTitle.value = ''
+  createdHref.value = ''
+  createError.value = null
+}
+
+function onTitleInput(event: Event): void {
+  if (listSession === 'invalid' || creating.value || !createInput.value || event.target !== createInput.value) return
+  createTitle.value = createInput.value.value
+  createError.value = null
+}
+
+function onTitleEnter(event: KeyboardEvent): void {
+  if (!event.repeat && !isInputMethodKey(event)) void saveTask()
+}
+
+async function saveTask(): Promise<void> {
+  const title = createTitle.value.trim()
+  if (!title || composing.value || creating.value || !canWriteTasks()) return
+  if (listSession === 'invalid' || listSession !== readAuthSessionSignature()) return resetCreate()
+  createdHref.value = ''
+  if (checkTaskTitle(title) !== 'ok') {
+    createError.value = 'createInvalidTitle'
+    return
+  }
+  const epoch = createEpoch.value
+  const createKey = attempt.keyFor({ title })
+  creating.value = true
+  createError.value = null
+  const result = await createTask({ title, createKey })
+  if (disposed || epoch !== createEpoch.value) return
+  if (listSession !== readAuthSessionSignature() || !canWriteTasks()) return resetCreate()
+  creating.value = false
+  attempt.settle(createKey, result)
+  if (result.kind === 'ok') {
+    createTitle.value = ''
+    createdHref.value = `/tasks/${encodeURIComponent(result.id)}`
+    notifyTasksChanged()
+    void refresh()
+  } else if (result.kind === 'error' && result.status === 409) {
+    createError.value = 'createKeyConflict'
+    attempt.release(createKey)
+  } else if (result.kind === 'error' && (!result.status || result.status < 400 || result.status === 408 || result.status >= 500)) {
+    createError.value = 'todoUnconfirmed'
+  } else {
+    createError.value = result.kind === 'invalid_title' ? 'createInvalidTitle' : 'createFailed'
+  }
+}
+
 function canFinish(item: RenderableItem): boolean {
   return item.source === 'task' && item.navigable && item.actionable !== false
     && item.href === `/tasks/${item.id}` && /^tsk_[A-Za-z0-9]+$/.test(item.id)
-    && canDispatchTasks({ ...features, hasPermission: auth.hasPermission })
+    && canWriteTasks()
 }
 
 function finish(item: RenderableItem, confirmed: boolean): Promise<void> {
@@ -979,6 +1077,7 @@ try {
 }
 
 const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
+  resetCreate()
   cancelQuickFocus()
   acceptPushes = false
   closeTaskSignalWindow()
@@ -1119,6 +1218,7 @@ defineExpose({ refresh })
 
 .todo-center button,
 .todo-center select,
+.todo-center__create input,
 .todo-center__search input {
   background: var(--el-bg-color, white);
   color: inherit;
@@ -1127,6 +1227,18 @@ defineExpose({ refresh })
   padding: 6px 10px;
   font: inherit;
   cursor: pointer;
+}
+
+.todo-center__create {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.todo-center__create input {
+  flex: 1;
+  min-width: 0;
+  cursor: text;
 }
 
 .todo-center__search {

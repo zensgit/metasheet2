@@ -978,12 +978,31 @@ suite('MO-H0 hard-rule scan', () => {
           await seeder.insert(check.person.table, { [check.person.key]: value, [check.person.userColumn]: user })
         }
         const over: Row = { [check.column]: seeder.wrap(check.table, check.column, value), [condition.column]: ENDED[condition.is] }
+        // finished_at is generated. Plant the inputs that make PostgreSQL set it.
+        if (check.table === 'approval_personal_notices' && condition.column === 'finished_at') {
+          over.status = 'sent'
+          over.updated_at = ENDED.set
+        }
         if (check.when) over[check.when.column] = check.when.value
         if (!hasOrg(check.table) && sibling) Object.assign(over, await targetRow(sibling.target as Extract<ScanTarget, { kind: 'table' }>, sibling.column, A))
         await seeder.row(check.table, A, over)
       })
       expect(found.violations, `${check.id}: ${condition.column}`).toBe(0)
       if (hasOrg(check.table) || sibling) expect(found.listed, `${check.id}: ${condition.column}`).toBe(1)
+    })
+
+    it.each([
+      ['pending', true], ['preparing', true], ['sending', true],
+      ['sent', false], ['skipped', false], ['failed', false], ['outcome_unknown', false],
+    ] as const)('checks a %s approval notice recipient only while delivery remains live', async (status, live) => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'p-live:approval_personal_notices.recipient_user_id')!
+      const found = await planted(check, async () => {
+        const row = await seeder.row(check.table, A, {
+          recipient_user_id: await seeder.person([B]), status, updated_at: ENDED.set,
+        })
+        expect(row.finished_at).toEqual(live ? null : new Date(String(ENDED.set)))
+      })
+      expect(found).toEqual({ violations: live ? 1 : 0, dangling: 0, unresolved: 0, listed: live ? 0 : 1 })
     })
 
     it('counts a completed approval seat as history, a queued one as live, and a role seat as no person', async () => {

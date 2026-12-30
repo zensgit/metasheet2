@@ -470,6 +470,7 @@ import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
 import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
 import { assertUnleasedPluginProjectWritable, stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
+import { startApprovalPersonalNoticeWorker } from './services/approval-personal-worker'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
 import { createCanaryInterceptor } from './canary/CanaryInterceptor'
@@ -847,6 +848,7 @@ export class MetaSheetServer {
     import('./services/dingtalk-todo-mirror-service').DingTalkTodoMirrorSubscription | null = null
   /** Mirror delivery worker interval handle — only ever set when the mirror flag is ON. */
   private stopDingTalkTodoMirrorWorker?: () => Promise<void>
+  private stopApprovalPersonalNoticeWorker?: () => Promise<void>
   private readonly recoveryArchiveApplication: RecoveryArchiveApplication
   private readonly startupSignal?: AbortSignal
   private readonly manageProcessSignals: boolean
@@ -4380,6 +4382,10 @@ export class MetaSheetServer {
     if (this.durableDeliveryLoop) {
       approvalProducerDrains.push(this.observeShutdownTask(this.durableDeliveryLoop.stop()))
     }
+    if (this.stopApprovalPersonalNoticeWorker) {
+      approvalProducerDrains.push(this.observeShutdownTask(this.stopApprovalPersonalNoticeWorker()))
+      this.stopApprovalPersonalNoticeWorker = undefined
+    }
     if (this.stopDingTalkTodoMirrorWorker) {
       approvalProducerDrains.push(this.observeShutdownTask(this.stopDingTalkTodoMirrorWorker()))
       this.stopDingTalkTodoMirrorWorker = undefined
@@ -6041,6 +6047,8 @@ export class MetaSheetServer {
       this.stopFilesOrphanBlobRetention = startFilesOrphanBlobRetention({ logger: this.logger })
       this.stopMultitableAttachmentBlobPurge = startMultitableAttachmentBlobPurge({ logger: this.logger })
       this.stopNotificationRetention = startNotificationRetention({ logger: this.logger })
+      this.stopApprovalPersonalNoticeWorker = startApprovalPersonalNoticeWorker(() =>
+        this.logger.warn('Approval personal notification worker failed'))
     }
 
     this.registerProcessSignals()

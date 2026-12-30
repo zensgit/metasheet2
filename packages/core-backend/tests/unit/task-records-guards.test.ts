@@ -2023,7 +2023,7 @@ describe('cursor page service reads', () => {
     const result = kind === 'personal'
       ? await listTasksPage({ orgId: 'org', actorId: 'actor', view: 'created', status: 'open', q: 'title', page: parseTaskPage({ limit: 1, cursor }) })
       : await listTaskListItems({ orgId: 'org', actorId: 'actor', listId: 'list', query: { limit: 1, cursor } })
-    expect(result).toEqual({ items: [{ id: 'b' }], total: 20, nextCursor: encodeTaskCursor({ updatedAt: at, id: 'b' }) })
+    expect(result).toEqual({ items: [kind === 'named' ? { id: 'b', assignees: [] } : { id: 'b' }], total: 20, nextCursor: encodeTaskCursor({ updatedAt: at, id: 'b' }) })
     const read = state.calls.find((call) => call.sql.includes(' FROM tasks WHERE '))!
     expect(read.sql).toContain('(tasks.updated_at, tasks.id) < ($4::timestamptz, $5::text)')
     expect(read.sql).toContain("to_char(tasks.updated_at AT TIME ZONE 'UTC'")
@@ -2035,6 +2035,10 @@ describe('cursor page service reads', () => {
       expect(read.sql).toContain("tasks.status = 'open'")
       expect(read.sql).toContain('tasks.title ILIKE $3')
       expect(counts[0].params).toEqual(['actor', 'org', '%title%'])
-    } else expect(counts[0].params).toEqual(['list', 'org'])
+    } else {
+      expect(counts[0].params).toEqual(['list', 'org'])
+      // One read for the names of the whole page, without the extra row.
+      expect(state.calls.filter((call) => call.sql.includes('FROM task_assignees ta')).map((call) => call.params)).toEqual([[['b'], 'org']])
+    }
   })
 })

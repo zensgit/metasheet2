@@ -541,6 +541,7 @@ export default defineConfig({
       'tests/integration/notification-verification-test-send.db.test.ts',
       'tests/integration/notification-verification-production.db.test.ts',
       'tests/integration/notification-capability-production.db.test.ts',
+      'tests/integration/approval-personal-notices.db.test.ts',
       // Approval routing multi-source rule against real PostgreSQL: the requester resolver's
       // policy-required refusal, its organisation boundary, its read-only probe and the leaf count
       // statement (db file), and the same rule through the HTTP surface of a real server (api file).

@@ -144,7 +144,7 @@ describe('tasks auth gate', () => {
     return tasksClient(listener?.baseUrl ?? '')
   }
 
-  // The M3 routes and single-task activity: 12 writes (rbacGuard tasks:write;
+  // The M3 routes and single-task activity: 13 writes (rbacGuard tasks:write;
   // no org ⇒ 422 ORG_MISSING) and 3 reads (rbacGuard tasks:read; no org ⇒
   // 404 NOT_FOUND). `needs` names the extra row a 200 control seeds first.
   // Cells that stop before the handler reads a row (403, no org) use
@@ -157,6 +157,8 @@ describe('tasks auth gate', () => {
     path: (ctx: M3Ctx) => string
     body?: Record<string, unknown>
     needs?: 'assignee' | 'follower' | 'comment'
+    /** The control's answer when it is not a 200: past the guards, refused by the handler. */
+    refusal?: string
   }
   // Stamped so the afterAll sweep removes the users row seeded for it ([N2]).
   const M3_TARGET = `usr_m3_gate_target_${stamp}`
@@ -172,6 +174,8 @@ describe('tasks auth gate', () => {
     { label: 'POST /api/tasks/:id/followers', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/followers`, body: { userId: M3_TARGET } },
     { label: 'DELETE /api/tasks/:id/followers/:userId', code: 'write', method: 'delete', path: (c) => `/api/tasks/${c.taskId}/followers/${M3_TARGET}` },
     { label: 'POST /api/tasks/:id/leave', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/leave`, needs: 'follower' },
+    // Nobody but the control is on its task, so there is nobody to remind (the 200s are in task-m4-outbox.db.test.ts).
+    { label: 'POST /api/tasks/:id/nudge', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/nudge`, refusal: 'NUDGE_NOBODY' },
     { label: 'GET /api/tasks/:id/comments', code: 'read', method: 'get', path: (c) => `/api/tasks/${c.taskId}/comments` },
     { label: 'POST /api/tasks/:id/comments', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/comments`, body: { body: '备料复核' } },
     { label: 'PATCH /api/tasks/:id/comments/:commentId', code: 'write', method: 'patch', path: (c) => `/api/tasks/${c.taskId}/comments/${c.commentId}`, body: { body: '备料复核(改)' }, needs: 'comment' },
@@ -516,12 +520,12 @@ describe('tasks auth gate', () => {
       .send({ completionMode: 'any' })
     expect(modeSwitch.status).toBe(200)
     expect(modeSwitch.body).toMatchObject({ id: allowed.body.id, completionMode: 'any' })
-    // Same fixture with a valid org, every M3 route: 200 on real rows.
+    // Same fixture with a valid org, every M3 route: 200 (or its own refusal) on real rows.
     for (const route of M3_ROUTES) {
       const server = app()
       const ctx = await seedM3(server, route, orgToken, bare)
       const response = await m3Request(server, route, ctx, orgToken)
-      expect(response.status, route.label).toBe(200)
+      expect(response.status, route.label).toBe(route.refusal ? 409 : 200)
     }
     await db.query('DELETE FROM tasks WHERE org_id = $1 AND created_by = $2', [orgId, bare])
     await db.query('DELETE FROM user_orgs WHERE user_id = $1', [bare])
@@ -847,7 +851,7 @@ describe('tasks auth gate', () => {
       }
     })
 
-    it.each(M3_ROUTES)('$label: 403 without admission, 403 with only the other code, 200 for the control', async (route) => {
+    it.each(M3_ROUTES)('$label: 403 without admission, 403 with only the other code, past the guards for the control', async (route) => {
       const server = app()
       const noAdmit = await m3Request(server, route, M3_PLACEHOLDER, users.noAdmit.bearer)
       expect(noAdmit.status, route.label).toBe(403)
@@ -860,7 +864,8 @@ describe('tasks auth gate', () => {
 
       const ctx = await seedM3(server, route, users.control.bearer, users.control.userId)
       const allowed = await m3Request(server, route, ctx, users.control.bearer)
-      expect(allowed.status, route.label).toBe(200)
+      expect(allowed.status, route.label).toBe(route.refusal ? 409 : 200)
+      if (route.refusal) expect(allowed.body, route.label).toEqual({ error: { code: route.refusal } })
     })
 
     // An assignee someone else names must be able to use tasks: an active org member without task
@@ -1438,7 +1443,7 @@ describe('tasks auth gate', () => {
     const tables = [...P0A_ROUTES, ...M3_ROUTES.map((route) => route.label), ...M4_ROUTES.map((route) => route.label)]
     expect(new Set(tables).size, 'a route appears twice in the tables').toBe(tables.length)
     expect(new Set(registered).size, 'the router registers a route twice').toBe(registered.length)
-    expect([P0A_ROUTES.length, M3_ROUTES.length, M4_ROUTES.length]).toEqual([8, 15, 34])
+    expect([P0A_ROUTES.length, M3_ROUTES.length, M4_ROUTES.length]).toEqual([8, 16, 34])
     expect([...registered].sort()).toEqual([...tables].sort())
     const dispatchedTo = (method: string, url: string): string => {
       const layer = stack.find((candidate) => candidate.route?.methods[method] === true && candidate.match(url))

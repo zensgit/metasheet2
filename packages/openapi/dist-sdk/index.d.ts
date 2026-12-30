@@ -21780,6 +21780,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/nudge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remind the unfinished assignees of a task */
+        post: operations["nudgeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/comments": {
         parameters: {
             query?: never;
@@ -28954,6 +28971,12 @@ export interface components {
                 done: number;
                 total: number;
             };
+            readonly assignees: {
+                userId: string;
+                name: string | null;
+                /** Format: date-time */
+                completedAt: string | null;
+            }[];
         };
         TaskRow: {
             id: string;
@@ -29122,6 +29145,11 @@ export interface components {
             canDelete: boolean;
             canComment: boolean;
             canLeave: boolean;
+            /**
+             * @description Present when the caller can remind the unfinished assignees of this task, and work notifications are on.
+             * @enum {boolean}
+             */
+            readonly canNudge?: true;
             version: number;
             parentId: string | null;
             depth: number;
@@ -29141,6 +29169,11 @@ export interface components {
                 viewId: string | null;
                 baseId: string | null;
             };
+        };
+        TaskNudge: {
+            id: string;
+            /** @description How many people a work notification was queued for. */
+            notified: number;
         };
         TaskActivityEvent: {
             /** @enum {string} */
@@ -29224,6 +29257,11 @@ export interface components {
             version: number;
             /** Format: date-time */
             remindAt: string | null;
+            /**
+             * @description Present when this change set a reminder time that had already passed, so no reminder will be sent.
+             * @enum {boolean}
+             */
+            reminderMissed?: true;
         };
         TaskVersionConflict: {
             error: {
@@ -29242,7 +29280,7 @@ export interface components {
         };
         TaskReopen: {
             scope?: unknown;
-            /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+            /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check. */
             wholeTaskConfirmed?: boolean;
         };
         TaskReopenResult: {
@@ -29442,6 +29480,8 @@ export interface components {
         TaskGroupPlacementInput: {
             groupId: string | null;
             position: number;
+            /** @description The group the task was shown in, null for the default group. The request is refused with TASK_GROUP_CHANGED when the task is in another group. Omit to skip this check. */
+            expectedGroupId?: string | null;
         };
         TaskGroupPlacement: {
             groupId: string;
@@ -40561,6 +40601,15 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
+            /** @description TASK_GROUP_CHANGED when the task is no longer in expectedGroupId */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
             /** @description Invalid request */
             422: {
                 headers: {
@@ -40832,6 +40881,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description TASK_GROUP_CHANGED when the task is no longer in expectedGroupId */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -41577,7 +41635,7 @@ export interface operations {
                         /** @enum {string} */
                         completionMode: "all" | "any";
                     };
-                    /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+                    /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check. */
                     wholeTaskConfirmed?: boolean;
                 };
             };
@@ -41683,7 +41741,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned */
+            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change the part of someone else */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -42289,6 +42347,74 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    nudgeTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Queued work notifications */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskNudge"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description TASK_NOT_OPEN when the task is done, NUDGE_NOBODY when nobody else is unfinished, NUDGE_UNAVAILABLE when work notifications are off, NUDGE_TOO_SOON within an hour of the last reminder */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
