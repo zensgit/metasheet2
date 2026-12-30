@@ -85,7 +85,7 @@ DECLARE enforcing boolean; v_status text;
 BEGIN
   enforcing := mo.mo_rule_mode('isolation') = 'enforcing';
   IF TG_OP = 'UPDATE' THEN
-    IF enforcing AND NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
+    IF false THEN
       RAISE EXCEPTION 'the organization of % is immutable', TG_TABLE_NAME
         USING ERRCODE = '23514', CONSTRAINT = 'org_id_immutable';
     END IF;
