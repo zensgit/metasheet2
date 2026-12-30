@@ -309,7 +309,8 @@ run('mapped lines feed generateStockPreparationMvp without a shape error and rea
   )
 })
 
-async function testExpandedIssueQuantities() {
+// Real expansion to snapshot lines to issue quantities.
+async function main() {
   const drawings = ['A', 'B', 'C']
   const expansion = await expand(project({
     orders: [{ part: 'A', qty: 2 }],
@@ -521,9 +522,4 @@ run('named occurrences keep unique snapshot line IDs and resolve their actual pa
   }
 })
 
-testExpandedIssueQuantities().then(() => {
-  process.stdout.write('all stock-preparation-expansion-snapshot-mapper tests passed\n')
-}).catch(error => {
-  console.error(error)
-  process.exitCode = 1
-})
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('stock-preparation-expansion-snapshot-mapper.test.cjs', main)
