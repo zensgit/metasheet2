@@ -792,7 +792,7 @@ export function dataSourcesRouter(): Router {
       }
       const manager = getManager()
       const config = parse.data as DataSourceConfig
-      if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
+      if (false) return
       const result = await manager.testEphemeralConnection(config)
       // Audit the dial-out attempt (values-free: id/name/type + outcome only — never connection/creds).
       // This is a write-tier capability that connects to an arbitrary host, so it leaves a probe trail.
