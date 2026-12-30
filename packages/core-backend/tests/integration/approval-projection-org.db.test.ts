@@ -1,0 +1,449 @@
+/**
+ * Projected approvals and the organization of their instance: the base they are written into, who reads them there, and
+ * the operator's command that moves rows written while the deployment had one base for everybody.
+ */
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { Kysely, PostgresDialect, sql, type Transaction } from 'kysely'
+import { Client, Pool } from 'pg'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as migration from '../../src/db/migrations/zzzz20261229239000_approval_projection_bases'
+import type { ApprovalRecordProjectionService } from '../../src/multitable/approval-record-projection-service'
+import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
+import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture } from '../helpers/multi-org-fixture'
+
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return { ...mode, isMultiOrgStrict: mode.isMultiOrgEnabled }
+})
+vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/integrations/dingtalk/client')>()
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...actual, ...fakeDingTalkClient(() => new actual.DingTalkBusinessError('Not an issued code', null)) }
+})
+
+const url = process.env.DATABASE_URL
+if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+
+const DEFAULT_BASE = 'base_apr_projection'
+const OWN_BASE = /^base_apr_projection_[0-9a-f]{24}$/
+type Move = typeof import('../../scripts/move-approval-projection-rows').moveApprovalProjectionRows
+
+/** An approval as its creation stores it. */
+async function storeInstance(
+  db: Pool, orgId: string | null,
+  options: { template?: string; requester?: string; status?: string; updatedAt?: string } = {},
+): Promise<string> {
+  const id = randomUUID()
+  await db.query(
+    `INSERT INTO approval_instances (id, org_id, status, version, template_id, requester_snapshot, updated_at)
+     VALUES ($1, $2, $3, 1, $4, $5::jsonb, COALESCE($6::timestamptz, now()))`,
+    [id, orgId, options.status ?? 'pending', options.template ?? null,
+      JSON.stringify({ id: options.requester ?? 'somebody' }), options.updatedAt ?? null],
+  )
+  return id
+}
+
+async function storeTemplate(db: Pool): Promise<string> {
+  const id = randomUUID()
+  await db.query('INSERT INTO approval_templates (id, key, name) VALUES ($1, $2, $2)', [id, id])
+  return id
+}
+
+/** Everything a projection writes. */
+async function stored(db: Pool): Promise<unknown[]> {
+  const tables = ['approval_record_projection', 'approval_projection_bases', 'meta_bases', 'meta_sheets', 'meta_fields', 'meta_records']
+  return Promise.all(tables.map(async table =>
+    (await db.query(`SELECT to_jsonb(t) AS row FROM ${table} t ORDER BY to_jsonb(t)::text`)).rows.map(({ row }) => row)))
+}
+
+describe.skipIf(!url)('projected approvals of several organizations', () => {
+  let fx: MultiOrgFixture
+  let service: ApprovalRecordProjectionService
+  let move: Move
+  const record = (instanceId: string) => `rec_apr_${instanceId}`
+  /** Where the row of an instance lies, and what the mapping says about it. */
+  const placeOf = async (instanceId: string) => (await fx.db.query<{
+    mapped_base: string; mapped_sheet: string; base: string; sheet: string; org: string
+  }>(
+    `SELECT p.base_id AS mapped_base, p.sheet_id AS mapped_sheet, s.base_id AS base, s.id AS sheet, b.org_id AS org
+       FROM approval_record_projection p
+       LEFT JOIN meta_records r ON r.id = p.record_id
+       LEFT JOIN meta_sheets s ON s.id = r.sheet_id
+       LEFT JOIN meta_bases b ON b.id = s.base_id
+      WHERE p.instance_id = $1`, [instanceId])).rows[0]!
+  const registered = async (orgId: string) =>
+    (await fx.db.query<{ base_id: string }>('SELECT base_id FROM approval_projection_bases WHERE org_id = $1', [orgId])).rows
+  const get = async (actor: ActorKey, path: string) => {
+    const reply = await fx.call(actor, 'GET', `/api/multitable${path}`)
+    return { status: reply.status, text: reply.text, data: reply.data?.data }
+  }
+  const rowsRead = async (actor: ActorKey, sheet: string) => {
+    const reply = await get(actor, `/records?sheetId=${sheet}`)
+    return { status: reply.status, rows: ((reply.data?.records ?? []) as Array<{ id: string }>).map(row => row.id).sort() }
+  }
+  const basesListed = async (actor: ActorKey) =>
+    ((await get(actor, '/bases')).data.bases as Array<{ id: string }>).map(row => row.id)
+
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(url!)
+    const { ApprovalRecordProjectionService } = await import('../../src/multitable/approval-record-projection-service')
+    service = new ApprovalRecordProjectionService()
+    move = (await import('../../scripts/move-approval-projection-rows')).moveApprovalProjectionRows
+  }, 600_000)
+
+  afterEach(() => { vi.unstubAllEnvs() })
+  afterAll(async () => { await fx?.close() }, 120_000)
+
+  it('writes the row of an approval into the base of its organization', async () => {
+    for (const key of ['a', 'b', 'mover'] as const) {
+      const org = key === 'b' ? fx.orgs.b : fx.orgs.a
+      const place = await placeOf(fx.objects[key].ids.approval!)
+      expect(place).toMatchObject({ org, mapped_base: place.base, mapped_sheet: place.sheet })
+      expect(await registered(org)).toEqual([{ base_id: place.base }])
+      expect(place.base).toMatch(key === 'b' ? OWN_BASE : new RegExp(`^${DEFAULT_BASE}$`))
+    }
+    // The ids of a deployment with one organization stay what they are.
+    expect((await placeOf(fx.objects.a.ids.approval!)).sheet).toBe(`sht_apr_proj_${fx.objects.a.ids.approvalTemplate}`)
+    expect(await service.reconcile(fx.objects.b.ids.approval!)).toMatchObject({ status: 'noop' })
+  })
+
+  it('writes what a completion reports and what the sweep of the server finds into the same base', async () => {
+    const { EventBus } = await import('../../src/integration/events/event-bus')
+    const { ApprovalProjectionSweepScheduler } = await import('../../src/services/ApprovalProjectionSweepScheduler')
+    const template = await storeTemplate(fx.db)
+    const { base } = await placeOf(fx.objects.b.ids.approval!)
+    const completed = await storeInstance(fx.db, fx.orgs.b, { template, status: 'approved' })
+    const bus = new EventBus()
+    service.subscribe(bus)
+    bus.emit('approval.approved', { approval: { instanceId: completed } })
+    await service.drainCompletionHandlers()
+    service.unsubscribe(bus)
+    const place = await placeOf(completed)
+    expect(place).toMatchObject({ org: fx.orgs.b, base, mapped_base: base })
+
+    const scheduler = new ApprovalProjectionSweepScheduler({ service })
+    await scheduler.tick()
+    const lost = await storeInstance(fx.db, fx.orgs.b, { template })
+    expect(await scheduler.tick()).toBe(1)
+    expect(await placeOf(lost)).toEqual(place)
+  })
+
+  it('makes one base when the first approvals of an organization are projected together', async () => {
+    const org = `first-${randomUUID().slice(0, 8)}`
+    await fx.db.query(`INSERT INTO orgs (org_id, origin, status, created_by) VALUES ($1, 'backfill', 'active', 'test')`, [org])
+    // One family belongs to every organization: the same template gives each of them a sheet of its own.
+    const templates = [fx.objects.b.ids.approvalTemplate!, await storeTemplate(fx.db)]
+    const ids = await Promise.all([0, 1, 0, 1].map(index => storeInstance(fx.db, org, { template: templates[index] })))
+    const outcomes = await Promise.all(ids.map(id => service.reconcile(id)))
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['projected', 'projected', 'projected', 'projected'])
+    const bases = (await fx.db.query('SELECT id AS base_id FROM meta_bases WHERE org_id = $1', [org])).rows
+    expect(bases).toHaveLength(1)
+    expect(await registered(org)).toEqual(bases)
+    const places = await Promise.all(ids.map(placeOf))
+    expect(new Set(places.map(place => place.base))).toEqual(new Set([bases[0].base_id]))
+    expect(new Set(places.map(place => place.sheet)).size).toBe(2)
+    expect(places[0]!.sheet).not.toBe((await placeOf(fx.objects.b.ids.approval!)).sheet)
+  })
+
+  it('leaves out an approval without an active organization, counts it, and goes on with the others', async () => {
+    await service.sweep()
+    const template = await storeTemplate(fx.db)
+    const without = [
+      await storeInstance(fx.db, null, { template, updatedAt: '2000-01-01' }),
+      await storeInstance(fx.db, fx.orgs.c, { template, updatedAt: '2000-01-02' }),
+      await storeInstance(fx.db, 'never-registered', { template, updatedAt: '2000-01-03' }),
+    ]
+    for (const id of without) {
+      expect(await service.reconcile(id)).toEqual({ status: 'skipped', reason: 'no-organization' })
+      expect(await placeOf(id)).toBeUndefined()
+    }
+    const own = await storeInstance(fx.db, fx.orgs.b, { template, updatedAt: '2000-01-04' })
+    expect(await service.sweep({ limit: 1 })).toEqual({ scanned: 1, reconciled: 1 })
+    expect((await placeOf(own)).org).toBe(fx.orgs.b)
+    expect(await service.sweep()).toEqual({ scanned: 3, reconciled: 0 })
+    expect(await service.reconcileTemplateFamily(template)).toEqual({ scanned: 4, reconciled: 0 })
+    await fx.db.query('DELETE FROM approval_instances WHERE id = ANY($1::text[])', [without])
+  })
+
+  it('does not write into a sheet that lies in another base', async () => {
+    const org = `taken-${randomUUID().slice(0, 8)}`
+    await fx.db.query(`INSERT INTO orgs (org_id, origin, status, created_by) VALUES ($1, 'backfill', 'active', 'test')`, [org])
+    const template = await storeTemplate(fx.db)
+    const { deriveProjectionSheetId } = await import('../../src/multitable/approval-record-projection-service')
+    await fx.db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)',
+      [deriveProjectionSheetId(template, org), fx.objects.b.ids.base])
+    const id = await storeInstance(fx.db, org, { template })
+    await expect(service.reconcile(id)).rejects.toThrow('another base')
+    expect(await placeOf(id)).toBeUndefined()
+    expect(await registered(org)).toEqual([])
+    await fx.db.query('DELETE FROM approval_instances WHERE id = $1', [id])
+  })
+
+  it('refuses a registration that would name a base of another organization or an ordinary one', async () => {
+    const refused = async (orgId: string, baseId: string, constraint: string) =>
+      expect(fx.db.query('INSERT INTO approval_projection_bases (org_id, base_id) VALUES ($1, $2)', [orgId, baseId]))
+        .rejects.toMatchObject({ constraint })
+    const base = async (id: string, orgId: string) =>
+      fx.db.query('INSERT INTO meta_bases (id, name, org_id) VALUES ($1, $1, $2)', [id, orgId])
+    const org = `bases-${randomUUID().slice(0, 8)}`
+    await fx.db.query(`INSERT INTO orgs (org_id, origin, status, created_by) VALUES ($1, 'backfill', 'active', 'test')`, [org])
+    const foreign = `${DEFAULT_BASE}_${'a'.repeat(24)}`
+    await base(foreign, fx.orgs.b)
+    await refused(org, foreign, 'approval_projection_base_same_org')
+    await base(`ordinary-${org}`, org)
+    await refused(org, `ordinary-${org}`, 'approval_projection_base_form')
+    await refused(org, DEFAULT_BASE, 'approval_projection_base_same_org')
+    await fx.db.query('DELETE FROM meta_bases WHERE id = $1', [foreign])
+  })
+
+  it('shows a member of any organization only the rows they take part in', async () => {
+    await fx.moveMover()
+    const { base, sheet } = await placeOf(fx.objects.b.ids.approval!)
+    const foreign = await storeInstance(fx.db, fx.orgs.b, {
+      template: fx.objects.b.ids.approvalTemplate, requester: fx.targets.users.bind,
+    })
+    await service.reconcile(foreign)
+    const own = record(fx.objects.b.ids.approval!)
+    expect(await rowsRead('bAdmin', sheet)).toEqual({ status: 200, rows: [own, record(foreign)].sort() })
+    expect(await rowsRead('bMember', sheet)).toEqual({ status: 200, rows: [own] })
+    expect((await get('bMember', `/records/${record(foreign)}?sheetId=${sheet}`)).status).toBe(403)
+    // A member of the same organization with every multitable permission and no part in these approvals.
+    expect(await rowsRead('moved', sheet)).toEqual({ status: 403, rows: [] })
+    expect((await get('moved', '/bases')).status).toBe(200)
+    expect(await basesListed('moved')).not.toContain(base)
+    expect(await basesListed('bMember')).toContain(base)
+    const counted = (await get('bMember', '/bases?includeRecordCounts=true')).data.bases as Array<{ id: string; recordCount: number }>
+    expect(counted.find(row => row.id === base)?.recordCount).toBe(1)
+    const context = async (id: string) => {
+      const reply = await get('moved', `/context?baseId=${id}`)
+      return [reply.status, reply.text.replaceAll(id, '')]
+    }
+    expect(await context(base)).toEqual(await context(`${DEFAULT_BASE}_${'f'.repeat(24)}`))
+    expect((await get('bAdmin', `/bases/${base}/trash`)).status).toBe(403)
+
+    const { resolveSheetCapabilitiesForUser } = await import('../../src/multitable/sheet-capabilities')
+    const { resolveCopyTargetWritable } = await import('../../src/multitable/permission-service')
+    const query = fx.db.query.bind(fx.db)
+    const inB = { actingOrgId: fx.orgs.b }
+    const capabilities = async (user: string) =>
+      (await resolveSheetCapabilitiesForUser(query, sheet, user, undefined, inB)).capabilities
+    expect(await capabilities(fx.users.moved)).toMatchObject({ canRead: false, canEditRecord: false, canManageFields: false })
+    expect(await capabilities(fx.users.bMember)).toMatchObject({ canRead: true, canEditRecord: false, canManageFields: false })
+    expect(await resolveCopyTargetWritable({ userId: fx.users.bAdmin, isAdminRole: true, ...inB }, query, base)).toBe(false)
+  })
+
+  it('answers the administrator of another organization as for a projection that does not exist', async () => {
+    const { base, sheet } = await placeOf(fx.objects.b.ids.approval!)
+    const answer = async (path: string, id: string) => {
+      const reply = await get('aAdmin', path + id)
+      return [reply.status, reply.text.replaceAll(id, '')]
+    }
+    expect(await answer('/records?sheetId=', sheet)).toEqual(await answer('/records?sheetId=', `sht_apr_proj_${'0'.repeat(32)}`))
+    expect(await answer('/context?baseId=', base)).toEqual(await answer('/context?baseId=', `${DEFAULT_BASE}_${'0'.repeat(24)}`))
+    expect(await basesListed('aAdmin')).not.toContain(base)
+    expect(await basesListed('aAdmin')).toContain(DEFAULT_BASE)
+  })
+
+  it('keeps the ids of projections from clients', async () => {
+    const baseId = `${DEFAULT_BASE}_${'0'.repeat(24)}`
+    const sheetId = 'sht_apr_proj_client'
+    const post = async (path: string, body: unknown) =>
+      (await fx.call('bAdmin', 'POST', `/api/multitable${path}`, { body })).status
+    const sheet = { id: sheetId, baseId: fx.objects.b.ids.base, name: 'Client' }
+    expect(await post('/bases', { id: baseId, name: 'Client' })).toBe(403)
+    expect(await post('/sheets', sheet)).toBe(403)
+    expect((await fx.db.query(
+      'SELECT id FROM meta_bases WHERE id = $1 UNION ALL SELECT id FROM meta_sheets WHERE id = $2', [baseId, sheetId])).rows)
+      .toEqual([])
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    expect(await post('/bases', { id: baseId, name: 'Client' })).toBe(403)
+    expect(await post('/sheets', sheet)).toBe(200)
+    await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheetId])
+  })
+
+  it('leaves older rows to the operator, whose command moves each of them once', async () => {
+    const template = fx.objects.b.ids.approvalTemplate!
+    const moved = [await storeInstance(fx.db, fx.orgs.b, { template }), await storeInstance(fx.db, fx.orgs.b, { template })]
+    const unowned = await storeInstance(fx.db, null, { template })
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    for (const id of [...moved, unowned]) expect(await service.reconcile(id)).toMatchObject({ status: 'projected' })
+    await expect(move({ apply: true })).rejects.toThrow('MULTI_ORG_ENABLED')
+    vi.unstubAllEnvs()
+    for (const id of [...moved, unowned]) expect((await placeOf(id)).base).toBe(DEFAULT_BASE)
+
+    // The server neither refreshes such a row where it lies nor moves it, and it holds nobody up. One of the two approvals
+    // has gone on since it was projected, the other one has not.
+    await fx.db.query('UPDATE approval_instances SET version = version + 1, updated_at = $2 WHERE id = $1', [moved[0], '2000-01-01'])
+    let before = await stored(fx.db)
+    for (const id of moved) expect(await service.reconcile(id)).toEqual({ status: 'skipped', reason: 'misplaced' })
+    const next = await storeInstance(fx.db, fx.orgs.b, { template, updatedAt: '2000-01-02' })
+    expect(await service.sweep({ limit: 1 })).toEqual({ scanned: 1, reconciled: 1 })
+    await fx.db.query('DELETE FROM meta_records WHERE id = $1', [record(next)])
+    await fx.db.query('DELETE FROM approval_record_projection WHERE instance_id = $1', [next])
+    await fx.db.query('DELETE FROM approval_instances WHERE id = $1', [next])
+    expect(await stored(fx.db)).toEqual(before)
+
+    expect(await move({ apply: false })).toEqual({ found: 3, moved: 0, left: 1, failed: 0 })
+    expect(await stored(fx.db)).toEqual(before)
+
+    expect(await move({ apply: true })).toEqual({ found: 3, moved: 2, left: 1, failed: 0 })
+    const target = await placeOf(fx.objects.b.ids.approval!)
+    for (const [index, id] of moved.entries()) {
+      expect(await placeOf(id)).toEqual(target)
+      expect(await service.reconcile(id)).toMatchObject({ status: 'noop', version: 2 - index })
+    }
+    expect((await placeOf(unowned)).base).toBe(DEFAULT_BASE)
+    expect((await rowsRead('aAdmin', `sht_apr_proj_${template}`)).rows).toEqual([record(unowned)])
+
+    before = await stored(fx.db)
+    expect(await move({ apply: true })).toEqual({ found: 1, moved: 0, left: 1, failed: 0 })
+    expect(await stored(fx.db)).toEqual(before)
+  })
+})
+
+describe.skipIf(!url)('projected approvals of a deployment with one organization', () => {
+  let scratch: MigratedScratchDatabase
+  let db: Pool
+  let kysely: Kysely<unknown>
+  let service: ApprovalRecordProjectionService
+  let move: Move
+  let template: string
+
+  const undone = async (work: (trx: Transaction<unknown>) => Promise<void>) => {
+    const undo = new Error('undo')
+    await expect(kysely.transaction().execute(async (trx) => {
+      await work(trx)
+      throw undo
+    })).rejects.toBe(undo)
+  }
+
+  beforeAll(async () => {
+    scratch = await createMigratedScratchDatabase(url!, 'aprproj')
+    db = new Pool({ connectionString: scratch.url, max: 2 })
+    kysely = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: db }) })
+    process.env.DATABASE_URL = scratch.url
+    vi.resetModules()
+    const { ApprovalRecordProjectionService } = await import('../../src/multitable/approval-record-projection-service')
+    service = new ApprovalRecordProjectionService()
+    move = (await import('../../scripts/move-approval-projection-rows')).moveApprovalProjectionRows
+    template = await storeTemplate(db)
+  }, 300_000)
+
+  afterEach(() => { vi.unstubAllEnvs() })
+  afterAll(async () => {
+    process.env.DATABASE_URL = url
+    await (await import('../../src/db/pg')).pool?.end()
+    await db?.end()
+    await scratch?.drop()
+  }, 120_000)
+
+  it('is migrated without a base and registers none', async () => {
+    expect((await db.query('SELECT * FROM approval_projection_bases')).rows).toEqual([])
+    expect((await db.query(`SELECT * FROM mo.mo_scoped_table_blockers() WHERE table_name = 'approval_projection_bases'`)).rows)
+      .toEqual([{ table_name: 'approval_projection_bases', checked: true, unattributed: '0', unresolved: '0', drift: '0' }])
+  })
+
+  it('writes with the statements it had, in their order', async () => {
+    const id = await storeInstance(db, 'default', { template, status: 'approved' })
+    const statements: string[] = []
+    const send = Client.prototype.query as (...args: unknown[]) => unknown
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+      if (typeof args[0] === 'string') statements.push(args[0].replace(/\s+/g, ' ').trim())
+      return send.apply(this, args) as never
+    })
+    try {
+      expect(await service.reconcile(id)).toEqual({ status: 'projected', version: 1 })
+      expect(statements.splice(0)).toEqual([
+        'SELECT i.id, i.status, i.version, i.request_no, i.template_id, i.current_node_key, i.requester_snapshot, i.created_at, i.updated_at, t.name AS template_name FROM approval_instances i LEFT JOIN approval_templates t ON t.id = i.template_id WHERE i.id = $1',
+        'SELECT actor_id, occurred_at FROM approval_records WHERE instance_id = $1 AND action = ANY($2::text[]) AND to_status = $3 ORDER BY occurred_at DESC, id DESC LIMIT 1',
+        'BEGIN',
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        'SELECT projected_version FROM approval_record_projection WHERE instance_id = $1',
+        "INSERT INTO meta_bases (id, name, icon, color, owner_id, workspace_id) VALUES ($1, $2, 'table', '#5b8def', $3, NULL) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO meta_sheets (id, base_id, name, description, system_kind) VALUES ($1, $2, $3, $4, 'approval_projection') ON CONFLICT (id) DO NOTHING",
+        ...Array.from({ length: 10 }, () =>
+          `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, '{}'::jsonb, $5) ON CONFLICT (id) DO NOTHING`),
+        'INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by) VALUES ($1, $2, $3::jsonb, 1, $4, $4) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, version = meta_records.version + 1, modified_by = EXCLUDED.modified_by, updated_at = now()',
+        'INSERT INTO approval_record_projection (instance_id, base_id, sheet_id, record_id, projected_version, last_projected_at, last_error) VALUES ($1, $2, $3, $4, $5, now(), NULL) ON CONFLICT (instance_id) DO UPDATE SET base_id = EXCLUDED.base_id, sheet_id = EXCLUDED.sheet_id, record_id = EXCLUDED.record_id, projected_version = EXCLUDED.projected_version, last_projected_at = now(), last_error = NULL',
+        'COMMIT',
+      ])
+      expect(await service.sweep()).toEqual({ scanned: 0, reconciled: 0 })
+      expect(statements.splice(0)).toEqual([
+        'SELECT i.id FROM approval_instances i LEFT JOIN approval_record_projection pr ON pr.instance_id = i.id WHERE i.template_id IS NOT NULL AND (pr.instance_id IS NULL OR i.version > pr.projected_version) ORDER BY i.updated_at ASC LIMIT $1',
+      ])
+    } finally {
+      spy.mockRestore()
+    }
+    expect((await db.query('SELECT base_id, sheet_id FROM approval_record_projection')).rows)
+      .toEqual([{ base_id: DEFAULT_BASE, sheet_id: `sht_apr_proj_${template}` }])
+    expect((await db.query('SELECT * FROM approval_projection_bases')).rows).toEqual([])
+  })
+
+  it('has nothing to move, and strict mode goes on with the base it has', async () => {
+    const without = await storeInstance(db, null, { template })
+    await service.reconcile(without)
+    vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+    const before = await stored(db)
+    expect(await move({ apply: true })).toEqual({ found: 1, moved: 0, left: 1, failed: 0 })
+    expect(await stored(db)).toEqual(before)
+    const id = await storeInstance(db, 'default', { template })
+    expect(await service.reconcile(id)).toEqual({ status: 'projected', version: 1 })
+    expect((await db.query('SELECT * FROM approval_projection_bases')).rows).toEqual([{ org_id: 'default', base_id: DEFAULT_BASE }])
+    expect((await db.query('SELECT DISTINCT sheet_id FROM meta_records')).rows).toEqual([{ sheet_id: `sht_apr_proj_${template}` }])
+  })
+
+  it('only counts when the command is started without its option, and refuses to move rows of one organization', async () => {
+    const before = await stored(db)
+    const start = (...options: string[]) => spawnSync(
+      'pnpm', ['exec', 'tsx', 'scripts/move-approval-projection-rows.ts', ...options],
+      { cwd: path.resolve(__dirname, '../..'), env: { ...process.env, DATABASE_URL: scratch.url }, encoding: 'utf8', timeout: 60_000 },
+    )
+    const counted = start()
+    expect(counted.stdout).toContain('[dry-run] 1 row(s) in a base of another organization: 0 to move, 1 without a base to go to')
+    expect(counted.status).toBe(0)
+    const refused = start('--apply')
+    expect(refused.stderr).toContain('MULTI_ORG_ENABLED=true')
+    expect(refused.status).toBe(1)
+    expect(await stored(db)).toEqual(before)
+  }, 150_000)
+
+  it('gives the base of a running deployment to the default organization', async () => {
+    const registry = async (trx: Transaction<unknown>) =>
+      (await sql<{ org_id: string; base_id: string }>`SELECT * FROM approval_projection_bases`.execute(trx)).rows
+    const owner = async (trx: Transaction<unknown>) =>
+      (await sql<{ org_id: string | null }>`SELECT org_id FROM meta_bases WHERE id = ${DEFAULT_BASE}`.execute(trx)).rows[0]!.org_id
+    /** The state before the migration, with a second organization and a base nobody has been named for. */
+    const withoutOwner = async (trx: Transaction<unknown>) => {
+      await migration.down(trx)
+      await sql`INSERT INTO orgs (org_id, origin, created_by) VALUES ('second', 'backfill', 'test')`.execute(trx)
+      await sql`UPDATE meta_bases SET org_id = NULL WHERE id = ${DEFAULT_BASE}`.execute(trx)
+    }
+    await undone(async (trx) => {
+      await withoutOwner(trx)
+      await migration.up(trx)
+      expect(await owner(trx)).toBe('default')
+      expect(await registry(trx)).toEqual([{ org_id: 'default', base_id: DEFAULT_BASE }])
+      await migration.down(trx)
+      expect((await sql`SELECT 1 FROM org_backfill_evidence WHERE row_id = ${DEFAULT_BASE}`.execute(trx)).rows).toEqual([])
+    })
+    // Evidence for another organization is for the operator to settle.
+    await undone(async (trx) => {
+      await withoutOwner(trx)
+      await sql`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
+        VALUES ('meta_bases', ${DEFAULT_BASE}, 'second', 'test', 'test')`.execute(trx)
+      await migration.up(trx)
+      expect(await owner(trx)).toBeNull()
+      expect(await registry(trx)).toEqual([])
+    })
+    // A base of another organization cannot be derived again.
+    await undone(async (trx) => {
+      await sql`INSERT INTO orgs (org_id, origin, created_by) VALUES ('second', 'backfill', 'test')`.execute(trx)
+      const base = `${DEFAULT_BASE}_${'b'.repeat(24)}`
+      await sql`INSERT INTO meta_bases (id, name, org_id) VALUES (${base}, 'Second', 'second')`.execute(trx)
+      await sql`INSERT INTO approval_projection_bases (org_id, base_id) VALUES ('second', ${base})`.execute(trx)
+      await expect(migration.down(trx)).rejects.toMatchObject({ code: '55000' })
+    })
+  })
+})

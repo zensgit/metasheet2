@@ -16,6 +16,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "approval_form_field_revisions": {"class":"O-parent","owner":"MO-H6a","parent":"instance_id -> approval_instances","note":"child rows of an instance"},
   "approval_instances": {"class":"O-direct","owner":"MO-H6a","orgColumn":"org_id","note":"org_id nullable today, made non-null; migration zzzz20260821100000"},
   "approval_metrics": {"class":"O-direct","owner":"MO-H6a","orgColumn":"tenant_id","note":"tenant_id is the org word here; approval metrics per instance"},
+  "approval_projection_bases": {"class":"O-direct","owner":"MO-H7b","orgColumn":"org_id","note":"one row per organization with projected approvals; written with its projection base by src/multitable/approval-record-projection-service.ts, read by the projection writer"},
   "approval_published_definitions": {"class":"O-parent","owner":"MO-H7a","parent":"template_id -> approval_templates","note":"published graph per template version"},
   "approval_reads": {"class":"O-parent","owner":"MO-H6a","parent":"instance_id -> approval_instances","note":"child rows of an instance"},
   "approval_record_projection": {"class":"O-parent","owner":"MO-H7b","parent":"instance_id -> approval_instances","note":"PK instance_id; upsert in src/multitable/approval-record-projection-service.ts:278 writes base_id/sheet_id/record_id"},

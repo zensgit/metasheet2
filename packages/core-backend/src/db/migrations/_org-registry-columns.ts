@@ -142,4 +142,5 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'multitable_webhooks.org_id': 'zzzz20261229237000_org_webhooks.ts',
   'approval_templates.org_id': 'zzzz20261229238000_org_approvals.ts',
   'approval_delegations.org_id': 'zzzz20261229238000_org_approvals.ts',
+  'approval_projection_bases.org_id': 'zzzz20261229239000_approval_projection_bases.ts',
 })

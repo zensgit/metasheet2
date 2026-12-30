@@ -904,6 +904,24 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'OVERRIDE DELETE /api/approval-delegations/mine/:id',
     ],
   },
+  {
+    file: 'integration/approval-projection-org.db.test.ts',
+    test: 'writes what a completion reports and what the sweep of the server finds into the same base',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce projectionService.subscribe(eventBus)',
+      'start src/index.ts MetaSheetServer.startOnce startApprovalProjectionSweepScheduler({ leaderOptions: projectionSweepLeaderOptions, intervalMs: resolveApprovalPro...)',
+      'subscription src/multitable/approval-record-projection-service.ts ApprovalRecordProjectionService.subscribe eventBus.subscribe(eventType)',
+      'timer src/services/ApprovalProjectionSweepScheduler.ts ApprovalProjectionSweepScheduler.startTickLoop setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/approval-breach-org.db.test.ts',
+    test: 'sends a reminder only to a channel of the organization of its approval',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce startApprovalSlaScheduler({ leaderOptions, runtime: { leaderStateGauge: promMetrics.approvalSlaSchedule...)',
+      'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
+    ],
+  },
 ]
 
 /** HTTP status and optional error code in compatibility mode, for a member and a platform administrator. */

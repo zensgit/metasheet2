@@ -682,14 +682,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',
   'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.runWithRetry this.armRuleTimer(rule.id)',
   // MX-62
-  'start src/index.ts MetaSheetServer.startOnce attachmentRuntime.startWorkers()',
   'start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })',
-  'start src/index.ts MetaSheetServer.startOnce projectionService.subscribe(eventBus)',
-  'start src/index.ts MetaSheetServer.startOnce startApprovalProjectionSweepScheduler({ leaderOptions: projectionSweepLeaderOptions, intervalMs: resolveApprovalPro...)',
-  'start src/index.ts MetaSheetServer.startOnce startApprovalSlaScheduler({ leaderOptions, runtime: { leaderStateGauge: promMetrics.approvalSlaSchedule...)',
-  'subscription src/multitable/approval-record-projection-service.ts ApprovalRecordProjectionService.subscribe eventBus.subscribe(eventType)',
-  'timer src/services/ApprovalProjectionSweepScheduler.ts ApprovalProjectionSweepScheduler.startTickLoop setInterval((function))',
-  'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
   // MX-65
   'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
   'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',

@@ -1779,6 +1779,18 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/integrations/dingtalk/runtime-policy.ts#readDingTalkAllowedCorpIds',
   },
   {
+    key: 'APPROVAL_BREACH_DINGTALK_DESTINATIONS',
+    type: 'list',
+    listEncoding: 'comma-or-space-set',
+    activationValue: 'comma-separated ids of DingTalk group destinations; empty or unset = none',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Under MULTI_ORG_ENABLED, the DingTalk group destinations that take reminders of overdue approvals. Read at start, ignored otherwise. A destination takes only the reminders of the organization it belongs to, and only while it is enabled and set up for the whole organization. An organization without one gets no reminder; APPROVAL_BREACH_DINGTALK_WEBHOOK then serves the default organization alone. The value names destinations, so only its count is ever printed.",
+    source: 'packages/core-backend/src/services/breach-channels/index.ts#createApprovalBreachChannelsFromEnv',
+  },
+  {
     key: 'DINGTALK_CONTAINER_LOGIN_ENABLED',
     type: 'boolean',
     activationValue: 'true',

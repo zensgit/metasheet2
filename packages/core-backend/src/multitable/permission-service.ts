@@ -58,7 +58,7 @@ import {
   restrictAttendanceMirrorCapabilities,
 } from './attendance-mirror-access'
 import {
-  APPROVAL_PROJECTION_BASE_ID,
+  approvalProjectionBaseCondition,
   restrictApprovalProjectionCapabilitiesPerRow,
   isApprovalProjectionBaseId,
   approvalProjectionParticipantPredicateSql,
@@ -1062,14 +1062,15 @@ export async function loadApprovalProjectionParticipantSheetIds(
 ): Promise<Set<string>> {
   if (sheetIds.length === 0 || !userId) return new Set()
   try {
+    const inProjectionBase = approvalProjectionBaseCondition('s.base_id', '$2')
     const result = await query(
       `SELECT DISTINCT s.id
          FROM meta_sheets s
          JOIN meta_records r ON r.sheet_id = s.id
         WHERE s.id = ANY($1::text[])
-          AND s.base_id = $2
+          AND ${inProjectionBase.sql}
           AND ${approvalProjectionParticipantPredicateSql('r.data', 'r.sheet_id', '$3')}`,
-      [sheetIds, APPROVAL_PROJECTION_BASE_ID, userId],
+      [sheetIds, inProjectionBase.value, userId],
     )
     return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
   } catch {
@@ -1824,14 +1825,15 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
 }
 
 /**
- * A (2026-07-03): of the given sheet ids, which belong to the admin-only approval projection base. Only
+ * A (2026-07-03): of the given sheet ids, which belong to an admin-only approval projection base. Only
  * queried for non-admins (admins bypass the guard), so the extra lookup never touches the admin hot path.
  */
 export async function loadApprovalProjectionSheetIds(query: QueryFn, sheetIds: string[]): Promise<Set<string>> {
   if (sheetIds.length === 0) return new Set()
+  const inProjectionBase = approvalProjectionBaseCondition('base_id', '$2')
   const result = await query(
-    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND base_id = $2`,
-    [sheetIds, APPROVAL_PROJECTION_BASE_ID],
+    `SELECT id FROM meta_sheets WHERE id = ANY($1::text[]) AND ${inProjectionBase.sql}`,
+    [sheetIds, inProjectionBase.value],
   )
   return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
 }

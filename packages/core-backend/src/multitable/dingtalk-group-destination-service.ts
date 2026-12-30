@@ -662,6 +662,17 @@ export class DingTalkGroupDestinationService {
     return { ok: true }
   }
 
+  /** Whether `sendToDestination` finds a destination of this organization under the id that takes what the server sends. */
+  async takesServerMessages(id: string, tenantId: string): Promise<boolean> {
+    const row = await this.destinations(tenantId)
+      .select('id')
+      .where('id', '=', id)
+      .where('enabled', '=', true)
+      .where('org_id', 'is not', null)
+      .executeTakeFirst()
+    return row !== undefined
+  }
+
   private async recordDelivery(input: {
     destinationId: string
     sourceType: 'manual_test' | 'automation'

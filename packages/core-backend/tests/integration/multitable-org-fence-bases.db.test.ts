@@ -803,15 +803,15 @@ suite('Multitable bases in strict mode', () => {
     }
   })
 
-  it('keeps approvals live without materializing them into a shared base', async () => {
-    const { ApprovalRecordProjectionService, APPROVAL_PROJECTION_BASE_ID } = await import('../../src/multitable/approval-record-projection-service')
-    const projection = new ApprovalRecordProjectionService()
-    for (const { ids } of [fx.objects.a, fx.objects.b]) {
-      expect(await projection.reconcile(ids.approval!)).toEqual({ status: 'skipped', reason: 'multi-org' })
-      expect(await projection.reconcileTemplateFamily(ids.approvalTemplate!)).toEqual({ scanned: 0, reconciled: 0 })
-    }
-    expect(await projection.sweep()).toEqual({ scanned: 0, reconciled: 0 })
-    expect((await fx.db.query('SELECT id FROM meta_bases WHERE id = $1', [APPROVAL_PROJECTION_BASE_ID])).rows).toEqual([])
+  it('materializes approvals into a base of their organization, not into a shared one', async () => {
+    const { rows } = await fx.db.query<{ instance_id: string; org_id: string }>(
+      `SELECT p.instance_id, b.org_id FROM approval_record_projection p
+         JOIN meta_records r ON r.id = p.record_id
+         JOIN meta_sheets s ON s.id = r.sheet_id
+         JOIN meta_bases b ON b.id = s.base_id`)
+    expect(Object.fromEntries(rows.map(row => [row.instance_id, row.org_id]))).toMatchObject({
+      [fx.objects.a.ids.approval!]: fx.orgs.a, [fx.objects.b.ids.approval!]: fx.orgs.b,
+    })
   })
 
   it('projects statistics into the source organization and refuses an occupied base even with the system owner', async () => {

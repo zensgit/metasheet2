@@ -13,12 +13,33 @@
  * inheritance is a separate, later slice.
  */
 
-/** The system-owned base that holds every per-template-family approval projection sheet (T3-6 §5). */
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+
+/** The system-owned base that holds every per-template-family approval projection sheet (T3-6 §5) of `default`. */
 export const APPROVAL_PROJECTION_BASE_ID = 'base_apr_projection'
 
-/** True iff `baseId` is the approval projection system base. */
+/** Every projection sheet's id starts with this. */
+export const APPROVAL_PROJECTION_SHEET_ID_PREFIX = 'sht_apr_proj_'
+
+/**
+ * Strict mode: every organization has a projection base of its own (`approval_projection_bases`), and the id alone tells
+ * one. The table takes ids of this form only and the projection writes into registered bases only, so a base with another
+ * id holds no projected row; one with such an id is a projection base from the moment it exists, registered or not, in
+ * every process.
+ */
+const APPROVAL_PROJECTION_BASE_ID_PATTERN = /^base_apr_projection(_[0-9a-f]{24})?$/
+
+/** True iff `baseId` is an approval projection system base. */
 export function isApprovalProjectionBaseId(baseId: string | null | undefined): boolean {
-  return baseId === APPROVAL_PROJECTION_BASE_ID
+  if (!isMultiOrgStrict()) return baseId === APPROVAL_PROJECTION_BASE_ID
+  return typeof baseId === 'string' && APPROVAL_PROJECTION_BASE_ID_PATTERN.test(baseId)
+}
+
+/** The same in SQL: the condition on `column`, and the value of its placeholder `param`. */
+export function approvalProjectionBaseCondition(column: string, param: string): { sql: string; value: string } {
+  return isMultiOrgStrict()
+    ? { sql: `${column} ~ ${param}`, value: APPROVAL_PROJECTION_BASE_ID_PATTERN.source }
+    : { sql: `${column} = ${param}`, value: APPROVAL_PROJECTION_BASE_ID }
 }
 
 /**

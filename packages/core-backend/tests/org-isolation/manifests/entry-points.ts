@@ -98,7 +98,7 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-56': { title: '插件实时接口', target: 'isolate', status: 'sealed', owner: 'MO-H16', auth: 'server', org: 'object' },
   'MX-60': { title: '目录同步调度', target: 'isolate', status: 'sealed', owner: 'MO-A2b', auth: 'server', org: 'object' },
   'MX-61': { title: '自动化调度与执行、AI 批量作业', target: 'isolate', status: 'gap', owner: 'MO-H5', auth: 'server', org: 'object' },
-  'MX-62': { title: '审批超时提醒与投影', target: 'isolate', status: 'gap', owner: 'MO-H7b', auth: 'server', org: 'object' },
+  'MX-62': { title: '审批超时提醒与投影', target: 'isolate', status: 'sealed', owner: 'MO-H7b', auth: 'server', org: 'object' },
   'MX-63': { title: '钉钉个人消息与卡片发送', target: 'isolate', status: 'sealed', owner: 'MO-H11', auth: 'server', org: 'object' },
   'MX-65': { title: '任务提醒、待办镜像、考勤通知投递', target: 'isolate', status: 'sealed', owner: 'MO-H16', auth: 'server', org: 'object' },
   'MX-66': { title: '备料后台恢复与拉取', target: 'isolate', status: 'gap', owner: 'MO-H10', auth: 'server', org: 'object' },
@@ -2267,8 +2267,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   ],
   // MX-62 审批超时提醒与投影
   'MX-62': [
-    'start src/index.ts MetaSheetServer.startOnce attachmentRuntime.startWorkers()',
-    'start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })',
+    // Builds what the attachment routes of MX-14 work with.
+    ['start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })', { status: 'gap', owner: 'MO-H6a' }],
     'start src/index.ts MetaSheetServer.startOnce projectionService.subscribe(eventBus)',
     'start src/index.ts MetaSheetServer.startOnce startApprovalProjectionSweepScheduler({ leaderOptions: projectionSweepLeaderOptions, intervalMs: resolveApprovalPro...)',
     'start src/index.ts MetaSheetServer.startOnce startApprovalSlaScheduler({ leaderOptions, runtime: { leaderStateGauge: promMetrics.approvalSlaSchedule...)',
@@ -2308,6 +2308,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   'MX-67': [
     'delay src/multitable/notification-retention.ts startNotificationRetention.scheduleCatchUp setTimeout((function))',
     'delay src/services/approval-attachment-runtime.ts bootApprovalAttachmentRuntime.startWorkers.scheduleReconcile setTimeout((function))',
+    'start src/index.ts MetaSheetServer.startOnce attachmentRuntime.startWorkers()',
     'start src/index.ts MetaSheetServer.startOnce startAuditLogPartitionEnsure({ logger: this.logger })',
     'start src/index.ts MetaSheetServer.startOnce startDingTalkCardPersonDeliveryRetentionScheduler({ leaderOptions: dingtalkCardPersonDeliveryRetentionLeaderOptions, intervalMs...)',
     'start src/index.ts MetaSheetServer.startOnce startDingTalkGroupDeliveryRetentionScheduler({ leaderOptions: dingtalkDeliveryRetentionLeaderOptions, intervalMs: resolveD...)',

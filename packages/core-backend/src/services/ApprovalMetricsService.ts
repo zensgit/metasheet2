@@ -12,6 +12,7 @@
 import { pool } from '../db/pg'
 import { pgClientCleanup } from '../db/pg-client-cleanup'
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   getWorkdayCalendarRegistry,
   computeWorkdayDeadline,
@@ -153,6 +154,8 @@ export interface MetricsReport {
 
 export interface ApprovalBreachContext {
   instanceId: string
+  /** Strict mode: the organization of the approval, if it has one that is active. */
+  orgId?: string
   templateId: string | null
   templateName: string | null
   currentNodeKey: string | null
@@ -870,11 +873,21 @@ export class ApprovalMetricsService {
    * before newer breaches when we hit the limit. NULLS FIRST keeps any
    * legacy rows where `sla_breached_at` was never recorded at the front
    * rather than starving them.
+   *
+   * Strict mode: the organizations take turns, so that reminders of one that
+   * has no channel, which stay pending, do not fill the limit.
    */
   async listBreachesPendingNotification(limit: number = 200): Promise<string[]> {
     const clamped = Math.max(1, Math.min(Number.isFinite(limit) ? limit : 200, 1000))
     const result = await this.query<{ instance_id: string }>(
-      `SELECT instance_id
+      isMultiOrgStrict() ? `SELECT m.instance_id
+         FROM approval_metrics m
+         LEFT JOIN approval_instances i ON i.id = m.instance_id
+        WHERE m.sla_breached = TRUE
+          AND m.breach_notified_at IS NULL
+        ORDER BY row_number() OVER (PARTITION BY i.org_id ORDER BY m.sla_breached_at NULLS FIRST, m.started_at),
+                 m.sla_breached_at NULLS FIRST, m.started_at ASC
+        LIMIT $1` : `SELECT instance_id
          FROM approval_metrics
         WHERE sla_breached = TRUE
           AND breach_notified_at IS NULL
@@ -927,8 +940,10 @@ export class ApprovalMetricsService {
    */
   async listBreachContextByIds(instanceIds: string[]): Promise<ApprovalBreachContext[]> {
     if (!Array.isArray(instanceIds) || instanceIds.length === 0) return []
+    const strict = isMultiOrgStrict()
     const result = await this.query<{
       instance_id: string
+      org_id?: string | null
       template_id: string | null
       template_name: string | null
       instance_title: string | null
@@ -946,10 +961,11 @@ export class ApprovalMetricsService {
               t.name AS template_name,
               i.title AS instance_title,
               i.current_node_key,
-              i.requester_snapshot
+              i.requester_snapshot${strict ? ', o.org_id' : ''}
          FROM approval_metrics m
          LEFT JOIN approval_instances i ON i.id = m.instance_id
-         LEFT JOIN approval_templates t ON t.id = m.template_id
+         LEFT JOIN approval_templates t ON t.id = m.template_id${strict ? `
+         LEFT JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'` : ''}
         WHERE m.instance_id = ANY($1::text[])`,
       [instanceIds],
     )
@@ -967,6 +983,7 @@ export class ApprovalMetricsService {
         : Number(row.sla_hours)
       return {
         instanceId: row.instance_id,
+        ...(row.org_id ? { orgId: row.org_id } : {}),
         templateId: row.template_id,
         templateName: row.template_name ?? row.instance_title ?? null,
         currentNodeKey: row.current_node_key,
