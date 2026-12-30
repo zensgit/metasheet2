@@ -312,12 +312,13 @@ function notificationOrgFilter(params: unknown[], access: OrgBoundAccess = {}): 
   if (orgId === undefined) return ''
   params.push(orgId)
   const org = `$${params.length}`
-  const row = 'meta_record_subscription_notifications'
+  const about = (kind: string, target: string): string => `EXISTS (
+       SELECT 1 FROM (SELECT sheet_id, record_id, event_type, message) notice
+       JOIN ${target} JOIN orgs o ON o.org_id = target.org_id AND o.status = 'active'
+       WHERE ${kind} AND target.org_id = ${org})`
   const kinds = [
     `sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = ${org})`,
-    `(${isApprovalNotice(row)} AND EXISTS (
-       SELECT 1 FROM approval_instances a JOIN orgs o ON o.org_id = a.org_id AND o.status = 'active'
-       WHERE a.id = ${noticeInstance(row)} AND a.org_id = ${org}))`,
+    about(isApprovalNotice('notice'), `approval_instances target ON target.id = ${noticeInstance('notice')}`),
   ]
   return ` AND (${kinds.join(' OR ')})`
 }

@@ -212,10 +212,9 @@ async function requireSheetOutboundDestinationAccess(
     })
     return false
   }
-  // The request carries this sheet as a reference: one outside the organization is refused as such, there or not.
-  if (options.namedInBody && !inside) throw new CrossOrgReferenceError()
   if (!canManageAutomation) {
     // Strict mode: outside the organization fence there is no such sheet, so no authority over it to refuse.
+    if (!inside && options.namedInBody) throw new CrossOrgReferenceError()
     if (!inside) sendSheetNotLive(res, 'absent')
     else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
     return false
