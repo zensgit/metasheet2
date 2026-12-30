@@ -109,7 +109,7 @@ END $$`,
   'ALTER TABLE meta_bases ADD COLUMN is_org_default boolean NOT NULL DEFAULT false',
   BASE_BLOCKERS,
   `INSERT INTO org_scoped_tables (table_name, anchor_column, null_policy) VALUES
-    ('meta_bases', 'org_id', 'forbidden'), ('meta_sheets', 'base_id', 'forbidden')`,
+    ('meta_bases', 'org_id', 'forbidden')`,
 ]
 
 const LISTED_AT = `COALESCE(created_at, 'infinity'::timestamptz)`
