@@ -75,7 +75,7 @@ BEGIN
     RAISE EXCEPTION 'organization is not registered' USING ERRCODE = '23503', CONSTRAINT = 'org_not_registered';
   END IF;
   IF v_status = 'closed' THEN
-    RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';
+    NULL;
   END IF;
   RETURN NEW;
 END $$`,
