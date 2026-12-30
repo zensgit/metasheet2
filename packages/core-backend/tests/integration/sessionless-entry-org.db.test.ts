@@ -73,14 +73,18 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       const enabled = await report()
       const index = (await client.query('SELECT org_id FROM orgs ORDER BY org_id')).rows.findIndex(row => row.org_id === fx.orgs.b)
       const local = enabled!.byOrganization[index]!
-      expect(local.publicForms).toBe(1)
+      expect(local.configuredPublicForms).toBe(1)
       expect(local.usableTokens).toBeGreaterThan(0)
+      // The count is of configured links: an expired one is still counted.
+      await client.query(`UPDATE meta_views SET config = jsonb_set(config, '{publicForm,expiresAt}', '"2000-01-01T00:00:00Z"') WHERE id = $1`, [view])
+      expect((await report())!.byOrganization[index]!.configuredPublicForms).toBe(1)
+      await client.query(`UPDATE meta_views SET config = config #- '{publicForm,expiresAt}' WHERE id = $1`, [view])
       for (const column of ["revoked = true", "expires_at = now() - interval '1 day'", 'sheet_ids = ARRAY[$2::text]', 'base_ids = ARRAY[$2::text]', 'org_id = NULL']) {
         await client.query('SAVEPOINT token')
         const params = column.includes('$2') ? [apiToken, column.startsWith('sheet') ? fx.objects.a.ids.sheet : fx.objects.a.ids.base] : [apiToken]
         await client.query(`UPDATE multitable_api_tokens SET ${column} WHERE id = $1`, params)
         expect(await report()).toEqual({
-          byOrganization: enabled!.byOrganization.map((row, i) => i === index ? { publicForms: 1, usableTokens: local.usableTokens - 1 } : row),
+          byOrganization: enabled!.byOrganization.map((row, i) => i === index ? { configuredPublicForms: 1, usableTokens: local.usableTokens - 1 } : row),
           tokensWithoutOrganization: enabled!.tokensWithoutOrganization + Number(column === 'org_id = NULL'),
         })
         await client.query('ROLLBACK TO SAVEPOINT token')
@@ -102,11 +106,11 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       ]) {
         await client.query('SAVEPOINT form')
         await client.query(change, [view])
-        expect.soft((await report())!.byOrganization[index], change).toEqual({ publicForms: 0, usableTokens: local.usableTokens })
+        expect.soft((await report())!.byOrganization[index], change).toEqual({ configuredPublicForms: 0, usableTokens: local.usableTokens })
         await client.query('ROLLBACK TO SAVEPOINT form')
       }
       await client.query(`UPDATE meta_views SET config = config #- '{publicForm}' WHERE id = $1`, [view])
-      expect((await report())!.byOrganization[index]).toEqual({ publicForms: 0, usableTokens: local.usableTokens })
+      expect((await report())!.byOrganization[index]).toEqual({ configuredPublicForms: 0, usableTokens: local.usableTokens })
       // On a database whose tokens have no organization column yet the section is left out instead of failing.
       const { readSessionlessEntriesReadiness } = await import('../../src/org/readiness')
       await client.query('ALTER TABLE multitable_api_tokens RENAME COLUMN org_id TO org_id_before')
@@ -116,6 +120,18 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       client.release()
     }
   })
+
+  /** The record history of one record, with the organization of the sheet it is filed under. */
+  const historyOf = async (recordId: string) => (await fx.db.query(`SELECT r.action, r.actor_id, b.org_id
+    FROM meta_record_revisions r JOIN meta_sheets s ON s.id = r.sheet_id JOIN meta_bases b ON b.id = s.base_id
+    WHERE r.record_id = $1 ORDER BY r.version`, [recordId])).rows
+  const auditRows = async () => (await fx.db.query(`SELECT 'audit_logs' AS log, id::text AS id, org_id FROM audit_logs
+    UNION ALL SELECT 'operation_audit_logs', id::text, org_id FROM operation_audit_logs`)).rows
+  /** Rows of the two audit logs that appeared after `before` and name another organization than `orgId`, or none. */
+  const auditedElsewhere = async (before: Array<{ log: string; id: string }>, orgId: string) => {
+    const known = new Set(before.map(row => row.log + row.id))
+    return (await auditRows()).filter(row => !known.has(row.log + row.id) && row.org_id !== orgId)
+  }
 
   describe('public forms', () => {
     const root = '/api/multitable'
@@ -150,9 +166,14 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       const listener = eventBus.subscribe('multitable.form.submitted', () => {
         written.push(auditLog({ actorId: 'form', actorType: 'system', action: 'update', resourceType: 'meta_view', resourceId: form.view }))
       })
-      expect((await form.submit(null)).status).toBe(200)
+      const logged = await auditRows()
+      const sent = await form.submit(null)
+      expect(sent.status).toBe(200)
       eventBus.unsubscribe(listener)
       await Promise.all(written)
+      // What the submission itself writes: the history of the record, filed under the form's sheet, by nobody.
+      expect(await historyOf(sent.data.data.record.id)).toEqual([{ action: 'create', actor_id: null, org_id: fx.orgs.b }])
+      expect(await auditedElsewhere(logged, fx.orgs.b)).toEqual([])
       expect((await fx.db.query('SELECT org_id, org_attribution FROM audit_logs WHERE resource_id = $1', [form.view])).rows)
         .toEqual([{ org_id: fx.orgs.b, org_attribution: 'org' }])
       await withSuspended(fx.orgs.b, async () => {
@@ -193,8 +214,13 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       const listener = eventBus.subscribe('multitable.form.submitted', () => {
         organizations.push(sessionAuditOrg(), tenantContext.getTenantId())
       })
-      expect.soft((await form.submit(actor)).status).toBe(200)
+      const logged = await auditRows()
+      const sent = await form.submit(actor)
+      expect.soft(sent.status).toBe(200)
       eventBus.unsubscribe(listener)
+      // The stored history names no actor and belongs to the form's organization, whoever was signed in.
+      expect.soft(await historyOf(sent.data?.data?.record?.id)).toEqual([{ action: 'create', actor_id: null, org_id: fx.orgs.a }])
+      expect.soft(await auditedElsewhere(logged, fx.orgs.a)).toEqual([])
       expect.soft(organizations).toEqual([fx.orgs.a, undefined])
       expect(await form.records()).toEqual([{ created_by: null, modified_by: null }])
     })
@@ -207,12 +233,20 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       const form = await share('a', { accessMode: 'dingtalk', allowedUserIds: [fx.users.aMember, fx.users.bAdmin] })
       expect((await form.context('aMember')).status).toBe(200)
       expect((await form.submit('aMember')).status).toBe(200)
-      for (const open of [form.context, form.submit]) {
-        expect.soft(await open(null)).toMatchObject({ status: 401, code: 'DINGTALK_AUTH_REQUIRED' })
-        // Signing in again would bring the same account back, so it is told that the form is not for it.
-        const refused = await open('bAdmin')
-        expect.soft(refused).toMatchObject({ status: 403, code: 'DINGTALK_FORM_NOT_ALLOWED' })
-        expect.soft(await open('bMember')).toEqual(refused)
+      const nothing = randomUUID()
+      const missing = {
+        context: (actor: ActorKey) => fx.call(actor, 'GET', `${root}/form-context?viewId=${nothing}&publicToken=${form.publicToken}`),
+        submit: (actor: ActorKey) => fx.call(actor, 'POST', `${root}/views/${nothing}/submit`,
+          { body: { publicToken: form.publicToken, data: {} } }),
+      }
+      for (const way of ['context', 'submit'] as const) {
+        expect.soft(await form[way](null)).toMatchObject({ status: 401, code: 'DINGTALK_AUTH_REQUIRED' })
+        // An account of another organization, listed or not, is answered as for a form that does not exist.
+        for (const actor of ['bAdmin', 'bMember'] as const) {
+          const refused = await form[way](actor)
+          expect.soft(refused).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+          expect.soft(refused).toEqual(await missing[way](actor))
+        }
       }
       expect(await form.records()).toEqual([{ created_by: fx.users.aMember, modified_by: fx.users.aMember }])
       // The same person stands in a group of each organization; only the group of the form's own one admits them.
@@ -277,9 +311,100 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       const foreignLink = await form.submit(null, { [link]: [fx.objects.b.ids.record] })
       expect.soft(foreignLink).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
       expect.soft(foreignLink).toEqual(await form.submit(null, { [link]: [randomUUID()] }))
-      expect.soft(await form.submit('bMember', { [person]: [fx.users.bMember] })).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
+      for (const actor of ['bMember', null] as const) {
+        const refused = await form.submit(actor, { [person]: [fx.users.bMember] })
+        expect.soft(refused).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
+        expect.soft(refused).toEqual(await form.submit(actor, { [person]: [randomUUID()] }))
+      }
       expect.soft(await form.records()).toEqual([])
       expect((await form.submit(null, { [person]: [fx.users.aMember] })).status).toBe(200)
+    })
+
+    it('reads what the fields of a form name in a fixed number of statements and leaves out what the write check refuses', async () => {
+      const own = fx.objects.a.ids, other = fx.objects.b.ids
+      const sheet = own.sheet!
+      const added: string[] = []
+      const field = async (name: string, type: string, property: unknown) => {
+        const id = `fld_${randomUUID().replace(/-/g, '')}`
+        await fx.db.query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, 100)',
+          [id, sheet, name, type, JSON.stringify(property)])
+        added.push(id)
+        return id
+      }
+      const group = async (orgId: string) => {
+        const id = randomUUID()
+        await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $1, $2)', [id, orgId])
+        return id
+      }
+      const [mine, theirs] = [await group(fx.orgs.a), await group(fx.orgs.b)]
+      /** One field of every kind of reference, its name saying whether a visitor may get it. */
+      async function everyKind() {
+        const link = await field('yes link', 'link', { foreignSheetId: sheet })
+        const away = await field('no link to another organization', 'link', { foreignSheetId: other.sheet })
+        const gone = await field('no link to a sheet that is gone', 'link', { foreignSheetId: randomUUID() })
+        await field('yes lookup', 'lookup', { linkFieldId: link, targetFieldId: own.field })
+        await field('no lookup over a foreign link', 'lookup', { linkFieldId: away, targetFieldId: other.field })
+        await field('lookup over a link to a gone sheet', 'lookup', { linkFieldId: gone, targetFieldId: own.field })
+        await field('yes formula', 'formula', { expression: `={${own.field}}` })
+        await field('yes formula over a link', 'formula', { expression: `={${link}}` })
+        await field('formula over a link to a gone sheet', 'formula', { expression: `={${gone}}` })
+        await field('no formula over a foreign link', 'formula', { expression: `={${away}}` })
+        await field('no formula naming a foreign field', 'formula', { expression: `={${other.field}}` })
+        await field('no formula naming a gone field', 'formula', { expression: '={fld_nothing_has_this}' })
+        await field('no text that keeps a foreign formula', 'string', { expression: `={${other.field}}` })
+        await field('yes person of an own group', 'person', { restrictToMemberGroupIds: [mine] })
+        await field('no person of a foreign group', 'person', { restrictToMemberGroupIds: [theirs] })
+        await field('yes button', 'button', { actionType: 'send_notification', actionConfig: { userIds: [fx.users.aMember] } })
+        await field('no button to a foreign user', 'button', { actionType: 'send_notification', actionConfig: { userIds: [fx.users.bMember] } })
+        await field('no foreign base', 'string', { foreignBaseId: other.base })
+        await field('yes own view', 'string', { assistantAuthoringViewId: own.view })
+        await field('no foreign view', 'string', { assistantAuthoringViewId: other.view })
+      }
+      const form = await share('a')
+      const open = async () => {
+        const { publicFormContextLimiter } = await import('../../src/middleware/rate-limiter')
+        publicFormContextLimiter._memoryStore._map.clear()
+        const { getRequestContext } = await import('../../src/context/request-context')
+        const reads: string[] = []
+        const send = Client.prototype.query as (...args: unknown[]) => unknown
+        const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+          const sql = typeof args[0] === 'string' ? args[0] : (args[0] as { text: string }).text
+          if (getRequestContext() && /\b(meta_fields|meta_sheets|meta_bases|meta_views|user_orgs|platform_member_groups)\b/.test(sql)) reads.push(sql)
+          return send.apply(this, args)
+        } as never)
+        try {
+          const reply = await form.context(null)
+          expect(reply.status).toBe(200)
+          return { shown: (reply.data.data.fields as Array<{ id: string }>).map(row => row.id), reads: reads.length }
+        } finally {
+          spy.mockRestore()
+        }
+      }
+      try {
+        await everyKind()
+        const once = await open()
+        const { assertFieldReferences } = await import('../../src/multitable/field-reference-wall')
+        const { serializeFieldRow } = await import('../../src/multitable/field-codecs')
+        const stored = await fx.db.query('SELECT id, name, type, property, "order" FROM meta_fields WHERE id = ANY($1::text[])', [added])
+        const accepted: string[] = []
+        for (const row of stored.rows) {
+          const { id, type, property } = serializeFieldRow(row)
+          try {
+            await assertFieldReferences((sql, params) => fx.db.query(sql, params), sheet, type, property)
+            accepted.push(id)
+          } catch (error) {
+            expect((error as { code?: string }).code, row.name).toMatch(/^(CROSS_ORG_REFERENCE|PRINCIPAL_NOT_IN_ORG)$/)
+          }
+          if (/^(yes|no) /.test(row.name)) expect.soft(accepted.includes(id), row.name).toBe(row.name.startsWith('yes '))
+        }
+        expect(once.shown.filter(id => added.includes(id)).sort()).toEqual(accepted.sort())
+        await everyKind()
+        const twice = await open()
+        expect(twice.shown.filter(id => added.includes(id))).toHaveLength(accepted.length * 2)
+        expect(twice.reads).toBe(once.reads)
+      } finally {
+        await fx.db.query('DELETE FROM meta_fields WHERE id = ANY($1::text[])', [added])
+      }
     })
 
     it('checks the sheet of an authenticated draft attachment before storing bytes', async () => {
@@ -323,9 +448,14 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       // The names already stored stay with the form (they admit nobody); a new foreign or unknown one is refused.
       const otherGroup = randomUUID()
       await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [otherGroup, otherGroup, fx.orgs.b])
-      for (const [users, groups] of [[[fx.users.bAdmin], []], [[], [otherGroup]], [[randomUUID()], []]]) {
-        const write = await fx.call('aAdmin', 'PATCH', path, { body: { allowedUserIds: users, allowedMemberGroupIds: groups } })
-        expect.soft(write).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
+      const write = (users: string[], groups: string[]) =>
+        fx.call('aAdmin', 'PATCH', path, { body: { allowedUserIds: users, allowedMemberGroupIds: groups } })
+      for (const [foreign, nobody] of [
+        [await write([fx.users.bAdmin], []), await write([randomUUID()], [])],
+        [await write([], [otherGroup]), await write([], [randomUUID()])],
+      ]) {
+        expect.soft(foreign).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
+        expect.soft(foreign).toEqual(nobody)
       }
       expect((await fx.call('aAdmin', 'PATCH', path, {
         body: { allowedUserIds: [fx.users.aMember], allowedMemberGroupIds: [] },
@@ -367,6 +497,13 @@ describe.skipIf(!url)('organization of an entry without a session', () => {
       eventBus.unsubscribe(listener)
       expect(reply.status).toBe(200)
       expect(organizations).toEqual([fx.orgs.a])
+      // The audit row that the write stores in its own transaction, with the organization of its token and of its sheet.
+      expect((await fx.db.query(`SELECT w.actor_id, w.operation, w.outcome, t.org_id AS token_org, b.org_id AS sheet_org
+        FROM oapi_write_audit w JOIN multitable_api_tokens t ON t.id = w.token_id
+        JOIN meta_sheets s ON s.id = w.sheet_id JOIN meta_bases b ON b.id = s.base_id
+        WHERE w.token_id = $1`, [made.data.data.token.id])).rows)
+        .toEqual([{ actor_id: fx.users.aAdmin, operation: 'create', outcome: 'committed', token_org: fx.orgs.a, sheet_org: fx.orgs.a }])
+      expect(await historyOf(reply.data.data.record.id)).toEqual([{ action: 'create', actor_id: fx.users.aAdmin, org_id: fx.orgs.a }])
     })
 
     it('records a refused write to another organization under the token that asked, and changes nothing', async () => {

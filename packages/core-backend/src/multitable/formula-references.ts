@@ -88,3 +88,6 @@ export async function insertResolvedFormulaDependencies(
     )
   }
 }
+
+// Exported apart from its declaration: the writers' pinned digests read the declaration's text.
+export { namedFieldIds }

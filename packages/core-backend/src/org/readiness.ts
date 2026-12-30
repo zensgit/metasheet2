@@ -293,8 +293,12 @@ export async function readHomeOrganizationReadiness(query: IsolationRulesQuery):
 }
 
 export interface SessionlessEntriesReadiness {
-  /** One row per registered organization in org_id order, including those with no entries. */
-  byOrganization: Array<{ publicForms: number; usableTokens: number }>
+  /**
+   * One row per registered organization in org_id order, including those with no entries. `configuredPublicForms` counts
+   * the views whose public link is switched on and has a token, expired links included: it is what is configured, not
+   * what can be opened now. `usableTokens` leaves out revoked and expired tokens.
+   */
+  byOrganization: Array<{ configuredPublicForms: number; usableTokens: number }>
   tokensWithoutOrganization: number
 }
 
@@ -331,7 +335,7 @@ export async function readSessionlessEntriesReadiness(query: IsolationRulesQuery
     LEFT JOIN tokens t ON t.org_id = o.org_id AND o.status = 'active' AND o.org_id <> ''
     ORDER BY o.org_id`)
   return {
-    byOrganization: result.rows.map(row => ({ publicForms: n(row.forms), usableTokens: n(row.tokens) })),
+    byOrganization: result.rows.map(row => ({ configuredPublicForms: n(row.forms), usableTokens: n(row.tokens) })),
     tokensWithoutOrganization: n(result.rows[0]?.missing),
   }
 }

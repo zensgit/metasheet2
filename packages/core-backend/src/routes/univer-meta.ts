@@ -433,7 +433,7 @@ import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metad
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts, type AttendanceMirrorVerdict } from '../multitable/attendance-mirror-access'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
-import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from '../multitable/field-reference-wall'
+import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences, keepLocalFields } from '../multitable/field-reference-wall'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
   MultitableTemplateConflictError,
@@ -1150,21 +1150,6 @@ async function resolveFormAuthority(
   return { effectiveAccess, sheetLiveness }
 }
 
-// Older fields can still point outside the form's organization. Omit the whole field so a
-// restricted person picker never becomes unrestricted by dropping its last group.
-async function publicFormFields(query: QueryFn, sheetId: string, fields: UniverMetaField[]) {
-  const local: UniverMetaField[] = []
-  for (const field of fields) {
-    try {
-      await assertFieldReferences(query, sheetId, field.type, field.property)
-      local.push(field)
-    } catch (error) {
-      if (!(error instanceof CrossOrgReferenceError || error instanceof PrincipalNotInOrgError)) throw error
-    }
-  }
-  return local
-}
-
 function canManageFormShareForSheet(
   capabilities: { canManageViews: boolean },
   sheetId: string,
@@ -1355,6 +1340,9 @@ const FORM_NOT_ALLOWED = {
   message: 'Only selected system users or member groups can access this form',
 } as const
 
+/** Byte for byte what sendSheetNotLive answers for an absent sheet. */
+const FORM_ABSENT = { allowed: false, statusCode: 404, code: 'NOT_FOUND', message: SHEET_NOT_FOUND_MESSAGE } as const
+
 async function evaluateProtectedPublicFormAccess(
   query: QueryFn,
   req: Request,
@@ -1371,8 +1359,8 @@ async function evaluateProtectedPublicFormAccess(
 
   const userId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
   if (!userId) {
-    // Signed in to another organization: asking for a sign-in would only bring the same account back.
-    if (signedInUserId) return FORM_NOT_ALLOWED
+    // Signed in to another organization (MO-H15): the answer of a form that does not exist.
+    if (signedInUserId) return FORM_ABSENT
     return {
       allowed: false,
       statusCode: 401,
@@ -21147,8 +21135,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const allFields = await loadFieldsForSheet(pool.query.bind(pool), sheetId)
+      // MO-H15: older settings can still point outside the form's organization. The whole field is left out, so a
+      // restricted person picker never becomes unrestricted by dropping its last group.
       const fields = effectivePublicAccessAllowed && isMultiOrgStrict()
-        ? await publicFormFields(pool.query.bind(pool), sheetId, allFields)
+        ? await keepLocalFields(pool.query.bind(pool), sheetId, allFields)
         : allFields
       const effectiveCapabilities = effectivePublicAccessAllowed ? PUBLIC_FORM_CAPABILITIES : capabilities
       const effectiveCapabilityOrigin = effectivePublicAccessAllowed ? undefined : capabilityOrigin
