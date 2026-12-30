@@ -174,6 +174,8 @@ export async function getAuthorizationOperation(actorId: string, clientOperation
   return withOperationDeadline(false, signal => consistentRead(async run => {
     await readActorOnly(run, actorId)
     const row = await readReceipt(run, actorId, clientOperationId)
+    // One answer, and 200: for an operation that is still under way, one nobody made and one the caller may not see. The
+    // caller asks whether the outcome is known; a 404 would be read as "there is none" while the operation goes on.
     const unknown = { status: 'unknown_or_pending' as const, clientOperationId }
     if (!row) return unknown
     let snapshot: OperationSnapshot

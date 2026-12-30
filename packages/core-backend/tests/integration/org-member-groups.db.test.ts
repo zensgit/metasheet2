@@ -343,8 +343,12 @@ suite('member groups belong to one organization', () => {
         .toEqual(Array(3).fill([403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE']))
       for (const user of ['nobody', 'member-b', 'outsider']) {
         expect(list.text).not.toContain(user + '@example.test')
-        await preview(user).expect(403)
       }
+      // An operation names the person in its body: somebody of another organization is a wrong reference, like nobody.
+      const wrong = [await preview('nobody').expect(422), await preview('member-b').expect(422)]
+      expect(wrong[1].text).toBe(wrong[0].text)
+      expect(wrong[0].text).toContain('PRINCIPAL_NOT_IN_ORG')
+      await preview('outsider').expect(403)
       await get('delegate', '/users/member/access').expect(200)
       const { body: { expectedVersion } } = await preview('member').expect(200)
       const clientOperationId = randomUUID()
