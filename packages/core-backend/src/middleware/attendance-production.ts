@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction, RequestHandler } from 'express'
+import { insertAuditRow } from '../audit/audit-org'
 import { apiPathEquals, apiPathHasPrefix, isApiPath } from '../auth/api-path-policy'
 import { Logger, getLogContext } from '../core/logger'
 import { sessionAuditOrg } from '../audit/audit-org'
@@ -420,7 +421,8 @@ export function attendanceAuditMiddleware(): RequestHandler {
         }
 
         // Best effort insert; do not block the request lifecycle on audit issues.
-        await query(
+        await insertAuditRow(
+          query,
           `INSERT INTO operation_audit_logs (
             actor_id,
             actor_type,
