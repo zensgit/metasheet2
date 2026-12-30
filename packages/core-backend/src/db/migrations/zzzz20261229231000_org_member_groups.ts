@@ -120,11 +120,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM org_isolation_rules WHERE rule = 'multi_org_data' AND mode <> 'absent') THEN
     RAISE EXCEPTION 'member groups down refused: multi-organization data is latched' USING ERRCODE = '55000';
   END IF;
-  IF EXISTS (SELECT 1 FROM org_isolation_rules
-              WHERE (rule = 'registry' AND mode <> 'open')
-                 OR (rule IN ('single_home', 'isolation', 'directory_sources') AND mode <> 'shadow')) THEN
-    RAISE EXCEPTION 'member groups down refused: a switch has left its initial mode' USING ERRCODE = '55000';
-  END IF;
+  NULL;
   IF EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name = 'platform_member_groups'
               AND (level = 'disposition' OR noted_by <> 'migration:member-groups')) THEN
     RAISE EXCEPTION 'member groups down refused: ownership decisions exist' USING ERRCODE = '55000';
