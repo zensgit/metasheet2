@@ -5,6 +5,7 @@
  * name them were published before that. Requests go over HTTP. What no request starts, a time limit or somebody's
  * departure, runs on the service the way its timer starts it.
  */
+import { CANCEL_ROUND_TEMPLATE_ID } from '../../src/db/seeds/approval-cancel-round-published-definition'
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
@@ -929,6 +930,32 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       actions = replace(actions::text, action_config->>'templateId', $2)::jsonb WHERE id = $1`, [rule, templateId])
     afterEach(async () => {
       await q('UPDATE automation_rules SET enabled = false')
+    })
+
+    it('names templates of the organization of its sheet, and the system ones', async () => {
+      const mine = await published({})
+      const shapes: Record<string, (id: string) => object> = {
+        starts, completed: id => waits('approval.completed', id), 'a new task': id => waits('approval.task_created', id),
+      }
+      for (const [what, shape] of Object.entries(shapes)) {
+        for (const actor of ['aMember', 'aAdmin'] as const) {
+          const rule = await save(shape(mine), actor)
+          for (const ask of [(id: string) => fx.call(actor, 'POST', rules(), { body: shape(id) }), (id: string) => fx.call(actor, 'PATCH', `${rules()}/${rule}`, { body: shape(id) })]) {
+            const answer = await refusal(`${actor} ${what}`, fx.objects.b.ids.approvalTemplate!, randomUUID(), ask)
+            expect.soft([answer.status, answer.code], `${actor} ${what}`).toEqual([422, 'CROSS_ORG_REFERENCE'])
+          }
+        }
+      }
+      await save(waits('approval.task_created', CANCEL_ROUND_TEMPLATE_ID))
+      // A rule that starts approvals may go on naming a template that is gone, but not one of the other organization.
+      const rule = await save(starts(mine))
+      const change = async (templateId: string) => {
+        await name(rule, templateId)
+        return fx.call('aAdmin', 'PATCH', `${rules()}/${rule}`, { body: { actionConfig: starts(templateId).actionConfig } })
+      }
+      const changed = await change(randomUUID())
+      expect(changed.status, changed.text).toBe(200)
+      expect((await change(fx.objects.b.ids.approvalTemplate!)).code).toBe('CROSS_ORG_REFERENCE')
     })
 
     it('starts an approval of the own organization, and with a foreign template fails as with none', async () => {

@@ -325,34 +325,8 @@ async function batchOfB(fx: MultiOrgFixture, sheet: string): Promise<{ batch: st
   return { batch: `/api/multitable/batch-pushes/${push}`, group: reply.data.data.groups[0].id }
 }
 
-/** A rule of `b`'s own that starts an approval of `a`'s template. It is kept; its runs find no such template. */
-const ruleOnTemplateOfA = (root: string): Crossing => ({
-  row: `PATCH ${root}/sheets/:sheetId/automations/:ruleId`,
-  run: async (fx) => {
-    const { sheet, field } = fx.objects.b.ids
-    const templateId = fx.objects.a.ids.approvalTemplate
-    const made = await fx.call('bMember', 'POST', `${batchSheet(fx)}/automations`, {
-      body: {
-        name: 's2a-rule-on-a-template', triggerType: 'record.created', triggerConfig: {},
-        actionType: 'update_record', actionConfig: { fields: { [field!]: 'never-run' } }, enabled: false,
-      },
-    })
-    const rule = made.data.data.rule.id
-    const reply = await fx.call('bMember', 'PATCH', `${root}/sheets/${sheet}/automations/${rule}`, {
-      body: {
-        triggerType: 'record.created', triggerConfig: {}, executionMode: 'workflow_job_v1', actionType: 'start_approval',
-        actionConfig: { templateId, formDataMapping: { reason: 'recordId' }, requester: { mode: 'rule_creator' } },
-      },
-    })
-    const kept = await fx.db.query('DELETE FROM automation_rules WHERE id = $1 RETURNING action_config', [rule])
-    return { reply, crossed: answered(reply) && kept.rows[0]?.action_config.templateId === templateId }
-  },
-})
-
-/** On a sheet of one's own, a batch and a rule take the approval template of another organization. */
+/** On a sheet of one's own, a batch takes the approval template of another organization. */
 const TEMPLATE_CROSSINGS: readonly Crossing[] = [
-  ruleOnTemplateOfA('/api/multitable'),
-  ruleOnTemplateOfA('/api/univer-meta'),
   namingTemplate('GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId', rowsOf('meta_sheets', 'id', 'sheet'),
     async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` })),
   namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-result-config', rowsOf('multitable_batch_result_configs', 'sheet_id', 'sheet'),

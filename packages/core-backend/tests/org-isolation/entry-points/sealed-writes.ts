@@ -463,7 +463,6 @@ const ruleBody = (name: string) => (fx: MultiOrgFixture, set: ObjectSet) => ({
 const ruleWrites = (sheets: string): Record<string, SealedWrite> => {
   const deleteRule: SealedWrite = {
     owner: 'aMember',
-    refusal: 'FORBIDDEN',
     state: rowsOf('automation_rules', 'id', 'rule'),
     shows: rows => rows.length === 0,
     restore: async fx => {
@@ -473,12 +472,12 @@ const ruleWrites = (sheets: string): Record<string, SealedWrite> => {
   }
   return {
     [`POST ${sheets}/:sheetId/automations`]: {
-      owner: 'aMember', refusal: 'FORBIDDEN', body: ruleBody(`added through ${sheets}`),
+      owner: 'aMember', body: ruleBody(`added through ${sheets}`),
       state: rowsOf('automation_rules', 'sheet_id', 'sheet'),
       shows: (rows, sent) => rows.some(row => row.name === sent.name),
     },
     [`PATCH ${sheets}/:sheetId/automations/:ruleId`]: {
-      owner: 'aMember', refusal: 'FORBIDDEN', body: () => ({ name: `renamed through ${sheets}` }),
+      owner: 'aMember', body: () => ({ name: `renamed through ${sheets}` }),
       state: rowsOf('automation_rules', 'id', 'rule'),
       shows: (rows, sent) => rows.some(row => row.name === sent.name),
     },

@@ -20,15 +20,6 @@ vi.mock('../../src/integrations/dingtalk/robot', async (importOriginal) => ({
   normalizeDingTalkRobotWebhookUrl: (value: string) => value,
 }))
 
-// Templates have no organization of their own yet: the one kept here is answered as one of another organization.
-const elsewhere = vi.hoisted(() => ({ template: '' }))
-vi.mock('../../src/multitable/automation-approval-template-access', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/multitable/automation-approval-template-access')>()
-  const approvalTemplateInSheetOrg: typeof actual.approvalTemplateInSheetOrg = async (query, templateId, sheetId, stored) =>
-    templateId !== elsewhere.template && actual.approvalTemplateInSheetOrg(query, templateId, sheetId, stored)
-  return { ...actual, approvalTemplateInSheetOrg }
-})
-
 /** Whom a message reached: DingTalk accounts have the id of their user, group addresses the id of their destination. */
 const sent: string[] = []
 const localFetch = globalThis.fetch
@@ -106,7 +97,6 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       return { base, sheet, field, record, template: approvalTemplate, person: fx.users[`${org}Admin`], group: groups[org], destination: 'group-' + org }
     }
     named = { a: of('a'), b: of('b') }
-    elsewhere.template = named.b.template
   }, 600_000)
 
   afterEach(async () => {
@@ -218,10 +208,10 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
         actionType: 'send_notification', actionConfig: notify([named.a.person]).config, createdBy: creator, enabled: false,
       })
       await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [creator, fx.orgs.b])
-      const rule = await service.createRule(named.a.sheet, input(), { organizationId: fx.orgs.a })
+      const rule = await service.createRule(named.a.sheet, input())
       expect(rule.trigger_config.binding).toEqual({ principalId: creator, tenantId: fx.orgs.a })
       await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
-      await expect(service.createRule(named.a.sheet, input(), { organizationId: fx.orgs.a })).rejects.toThrow('none found')
+      await expect(service.createRule(named.a.sheet, input())).rejects.toThrow('none found')
       const edited = await edit(rule.id, { triggerConfig: input().triggerConfig }, 'aAdmin')
       expect([edited.status, edited.text]).toEqual([400, expect.stringContaining('none found')])
       expect((await service.getRule(rule.id))!.trigger_config.binding).toEqual({ principalId: creator, tenantId: fx.orgs.a })
@@ -500,7 +490,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     })
 
     it('is somebody: a rule without an owner has no runs', async () => {
-      const { withholdRunText } = await import('../../src/multitable/automation-mirror-values')
+      const { withholdRunText } = await import('../../src/integration/automation-run-authority')
       const id = await store({ owner: null, steps: [group({ destinationIds: [named.a.destination] })] })
       await created(event('a'))
       const recorded = await runs(id)
@@ -511,7 +501,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     })
 
     it('who left has the end of an approval recorded once, and who could not be looked up has it delivered again', async () => {
-      const { withholdRunText } = await import('../../src/multitable/automation-mirror-values')
+      const { withholdRunText } = await import('../../src/integration/automation-run-authority')
       const owner = await person()
       const { rule, deliver } = await formRule(named.a, owner)
       const ask = (service as any).queryFn
@@ -769,10 +759,9 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     vi.stubEnv('MULTI_ORG_ENABLED', 'false')
     const [left, message] = [await person(), randomUUID()]
     await leave(left)
-    const saver = { organizationId: fx.orgs.a }
     const save = (step: Step, more: object = {}) => service.createRule(named.a.sheet, {
       name: 'rule', triggerType: 'record.created', triggerConfig: {}, actionType: step.type, actionConfig: step.config, createdBy: left, enabled: false, ...more,
-    } as never, saver)
+    } as never)
     const saved = [
       await save(dingTalk({ userIds: [named.b.person], memberGroupIds: [named.b.group] })),
       await save(group({ destinationIds: [randomUUID()] })),
