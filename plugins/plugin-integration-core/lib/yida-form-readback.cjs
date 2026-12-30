@@ -462,20 +462,30 @@ function throttled(parsed) {
 }
 
 function searchRecords(parsed, request) {
+  // YiDa's first-page empty-filter response can use a zero-based cursor even though
+  // the request contract starts at page 1. Treat only the unambiguous empty first
+  // page as that same page. A non-empty or later-page mismatch remains an error.
+  const pageNumber = parsed?.pageNumber === request.pageNumber
+    ? request.pageNumber
+    : request.pageNumber === 1 && parsed?.pageNumber === 0 && parsed?.totalCount === 0
+      && Array.isArray(parsed?.data) && parsed.data.length === 0
+      ? request.pageNumber
+      : null
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
     || Object.keys(parsed).some((key) => !SEARCH_TOP_FIELDS.includes(key))
     || SEARCH_TOP_FIELDS.some((key) => !Object.hasOwn(parsed, key))
-    || parsed.pageNumber !== request.pageNumber
+    || pageNumber === null
     || !Number.isSafeInteger(parsed.totalCount) || parsed.totalCount < 0 || parsed.totalCount > SEARCH_MAX_TOTAL
     || !Array.isArray(parsed.data) || parsed.data.length > request.pageSize) fail('RESPONSE')
-  return Object.freeze(parsed.data.map((item) => {
+  const records = parsed.data.map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)
       || typeof item.formInstanceId !== 'string' || !INSTANCE_ID.test(item.formInstanceId)
       || item.formUuid !== request.formUuid
       || !Object.hasOwn(item, 'formData') || !item.formData || typeof item.formData !== 'object'
       || Array.isArray(item.formData) || Object.keys(item.formData).length > SEARCH_MAX_FORM_FIELDS) fail('RESPONSE')
     return Object.freeze({ formInstanceId: item.formInstanceId, formData: item.formData })
-  }))
+  })
+  return Object.freeze({ pageNumber, totalCount: parsed.totalCount, records: Object.freeze(records) })
 }
 
 function createYidaFormSearchReadback(options) {
@@ -561,15 +571,15 @@ function createYidaFormSearchReadback(options) {
       // A throttle answer may come with 2xx or 4xx; either way the page is not read and may be retried.
       if (throttled(parsed)) fail('THROTTLED')
       if (inspected.statusCode < 200 || inspected.statusCode > 299) fail('RESPONSE')
-      const records = searchRecords(parsed, request)
+      const page = searchRecords(parsed, request)
       checkAbort(signal)
       complete = true
       // Values-free evidence of exactly the bytes that were classified (the page cursor proof).
       const responseDigest = createHash('sha256').update(bytes).digest('hex')
       // Request appType is NOT echoed by the official response. This observation proves neither form
       // ownership, historical writes nor business success.
-      return Object.freeze({ statusCode: inspected.statusCode, pageNumber: parsed.pageNumber, totalCount: parsed.totalCount,
-        records, responseDigest })
+      return Object.freeze({ statusCode: inspected.statusCode, pageNumber: page.pageNumber, totalCount: page.totalCount,
+        records: page.records, responseDigest })
     } catch (error) {
       throw new YidaFormReadbackError(aborted(signal) ? 'ABORTED' : ownErrors.get(error) || 'UNAVAILABLE')
     } finally {
