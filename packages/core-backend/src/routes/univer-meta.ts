@@ -10431,11 +10431,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               [result.rows.map((row: any) => row.id)],
             )
           ).rows as any[])
-          const readableBaseIds = new Set(
-            readableSheetRows
-              .map((row) => row.base_id)
-              .filter((baseId): baseId is string => typeof baseId === 'string' && baseId.length > 0),
-          )
+          const readableBaseIds = new Set(readableSheetRows.map((row) => row.base_id))
           page = result.rows.filter((row: any) => readableBaseIds.has(String(row.id)))
           if (counts) await countRecords(readableSheetRows)
         } else {
