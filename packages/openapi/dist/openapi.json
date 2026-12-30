@@ -8991,6 +8991,29 @@
             "type": "boolean",
             "description": "Present and true on a readable registered stock-preparation sheet when project sheets are enabled."
           },
+          "stockPreparationFillHistory": {
+            "type": "object",
+            "description": "Writable destination columns for previous stock preparation entries. The preview checks grants again.",
+            "required": [
+              "fieldIds"
+            ],
+            "properties": {
+              "fieldIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "readOnlyViewIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "stockPreparationManualRowsFilter": {
             "type": "boolean",
             "description": "Present and true when a reader can use the manual supplementary row filter on the current sheet."
@@ -62940,6 +62963,203 @@
           },
           "404": {
             "description": "Sheet is unavailable"
+          }
+        }
+      }
+    },
+    "/api/multitable/sheets/{sheetId}/stock-prep-fill-history": {
+      "post": {
+        "operationId": "readStockPreparationFillHistory",
+        "summary": "Preview recent visible stock preparation entries for the same material",
+        "description": "Read-only. To fill, send only still-empty cells to the ordinary batch patch with each target version.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "recordIds"
+                ],
+                "properties": {
+                  "viewId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "recordIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One result per requested row in request order. All field identifiers belong to the destination sheet.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "rows"
+                      ],
+                      "properties": {
+                        "rows": {
+                          "type": "array",
+                          "maxItems": 200,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "recordId",
+                              "version",
+                              "blankFieldIds",
+                              "candidates"
+                            ],
+                            "properties": {
+                              "recordId": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "integer",
+                                "nullable": true
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "readonly",
+                                  "inactive",
+                                  "missing_code",
+                                  "no_history"
+                                ]
+                              },
+                              "blankFieldIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "candidates": {
+                                "type": "array",
+                                "maxItems": 3,
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "projectNo",
+                                    "sameProject",
+                                    "updatedAt",
+                                    "specDiffers",
+                                    "values",
+                                    "missingOptionFieldIds"
+                                  ],
+                                  "properties": {
+                                    "projectNo": {
+                                      "type": "string"
+                                    },
+                                    "sameProject": {
+                                      "type": "boolean"
+                                    },
+                                    "updatedAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "specDiffers": {
+                                      "type": "boolean"
+                                    },
+                                    "values": {
+                                      "type": "object",
+                                      "additionalProperties": {
+                                        "oneOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "number"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "missingOptionFieldIds": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid row selection"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Target access denied"
+          },
+          "404": {
+            "description": "Sheet is unavailable"
+          },
+          "503": {
+            "description": "Unable to read a complete authorized preview"
           }
         }
       }
