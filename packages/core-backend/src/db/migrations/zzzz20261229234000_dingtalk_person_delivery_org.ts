@@ -5,6 +5,24 @@ import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts
 // recorded deliveries are therefore not written here: scripts/backfill-dingtalk-person-delivery-orgs.ts fills them.
 // Those that cannot be attributed stay empty and must not hold up the switch: the table is not in org_scoped_tables.
 // A delivery is recorded after its message went out, so a closed organization does not refuse the row.
+
+/**
+ * What is known of the organization of a delivery `d`, for the fill and for `down`. Where the fill once found the rule in
+ * one organization and the record in another, it noted both in org_backfill_evidence. That stands from then on, also when
+ * one of the two is deleted: only a decision (a row of level `disposition`) says more.
+ */
+export const DELIVERY_ORG_SOURCES = `
+  LEFT JOIN automation_rules rule ON rule.id = d.automation_rule_id
+  LEFT JOIN meta_sheets rule_sheet ON rule_sheet.id = rule.sheet_id
+  LEFT JOIN meta_bases rule_base ON rule_base.id = rule_sheet.base_id
+  LEFT JOIN meta_records record ON record.id = d.record_id
+  LEFT JOIN meta_sheets record_sheet ON record_sheet.id = record.sheet_id
+  LEFT JOIN meta_bases record_base ON record_base.id = record_sheet.base_id
+  LEFT JOIN org_backfill_verdict noted ON noted.table_name = 'dingtalk_person_deliveries' AND noted.row_id = d.id`
+export const DELIVERY_ORG_DISPUTED = `COALESCE(noted.verdict <> 'assigned', rule_base.org_id <> record_base.org_id, false)`
+export const DELIVERY_ORG = `CASE WHEN NOT ${DELIVERY_ORG_DISPUTED} THEN
+  COALESCE(noted.org_id, rule_base.org_id, record_base.org_id, (SELECT min(org_id) FROM orgs HAVING count(*) = 1)) END`
+
 const UP: readonly string[] = [
   `SELECT mo.mo_rule_mode('isolation')`,
   `ALTER TABLE dingtalk_person_deliveries ADD COLUMN org_id text REFERENCES orgs (org_id)`,
@@ -20,20 +38,12 @@ const DOWN: readonly string[] = [
      IF mo.mo_rule_mode('isolation') <> 'shadow' OR mo.mo_multi_org_latched() THEN
        RAISE EXCEPTION 'delivery organization down refused: isolation has left shadow' USING ERRCODE = '55000';
      END IF;
-     LOCK TABLE dingtalk_person_deliveries IN SHARE ROW EXCLUSIVE MODE;
+     LOCK TABLE dingtalk_person_deliveries, org_backfill_evidence IN SHARE ROW EXCLUSIVE MODE;
      -- What a row says and the fill could not say again would be lost: its rule and record are gone, belong elsewhere,
-     -- or name two organizations, between which somebody has decided.
+     -- or name two organizations, between which somebody has decided. What the fill noted stays for the next one.
      IF EXISTS (
-       SELECT 1 FROM dingtalk_person_deliveries d
-         LEFT JOIN automation_rules rule ON rule.id = d.automation_rule_id
-         LEFT JOIN meta_sheets rule_sheet ON rule_sheet.id = rule.sheet_id
-         LEFT JOIN meta_bases rule_base ON rule_base.id = rule_sheet.base_id
-         LEFT JOIN meta_records record ON record.id = d.record_id
-         LEFT JOIN meta_sheets record_sheet ON record_sheet.id = record.sheet_id
-         LEFT JOIN meta_bases record_base ON record_base.id = record_sheet.base_id
-        WHERE d.org_id IS NOT NULL AND d.org_id IS DISTINCT FROM
-          CASE WHEN rule_base.org_id <> record_base.org_id THEN NULL
-               ELSE COALESCE(rule_base.org_id, record_base.org_id, (SELECT min(org_id) FROM orgs HAVING count(*) = 1)) END
+       SELECT 1 FROM dingtalk_person_deliveries d ${DELIVERY_ORG_SOURCES}
+        WHERE d.org_id IS NOT NULL AND d.org_id IS DISTINCT FROM ${DELIVERY_ORG}
      ) THEN
        RAISE EXCEPTION 'delivery organization down refused: the organization of a delivery cannot be derived again' USING ERRCODE = '55000';
      END IF;

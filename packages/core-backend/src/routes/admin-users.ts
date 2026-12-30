@@ -2276,7 +2276,7 @@ async function fetchScopedDelegationUsers(orgId: string | undefined, adminUserId
     )
     SELECT id, email, username, name, mobile, "employeeNo", department, position, "hireDate", role, is_active, is_admin, last_login_at, created_at, updated_at
     FROM scoped_users
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, id ASC
     LIMIT $${params.length + 1} OFFSET $${params.length + 2}
   `
 
@@ -4133,7 +4133,7 @@ export function adminUsersRouter(): Router {
               SELECT ${ADMIN_USER_PROFILE_SELECT}
               FROM users
               ${where}
-              ORDER BY created_at DESC
+              ORDER BY created_at DESC, id ASC
               LIMIT $${params.length + 1} OFFSET $${params.length + 2}
             `
 
