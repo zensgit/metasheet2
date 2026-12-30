@@ -60,15 +60,15 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
   }
   const recordData = async (id: string) => (await fx.db.query('SELECT data FROM meta_records WHERE id = $1', [id])).rows[0]?.data
 
-  // Somebody who left (`moved`) cannot be named again, but stays where a value of this organization is copied or restored.
+  // Somebody who left (`moved`) cannot be named again, nor by a copy, a restore or an undo. An edit leaves them where they are.
   const people = [
-    { strict: true, who: 'bMember', rejected: true, stays: false },
-    { strict: true, who: 'moved', rejected: true, stays: true },
-    { strict: true, who: 'aMember', rejected: false, stays: true },
-    { strict: false, who: 'bMember', rejected: false, stays: true },
+    { strict: true, who: 'bMember', rejected: true },
+    { strict: true, who: 'moved', rejected: true },
+    { strict: true, who: 'aMember', rejected: false },
+    { strict: false, who: 'bMember', rejected: false },
   ] as const
 
-  describe.each(people)('record writes, strict=$strict person=$who', ({ strict, who, rejected, stays }) => {
+  describe.each(people)('record writes, strict=$strict person=$who', ({ strict, who, rejected }) => {
     beforeEach(() => { mode.strict = strict })
     const check = (reply: Reply) => rejected ? refused(reply) : ok(reply)
 
@@ -133,12 +133,11 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       await seedRecord(sheetId, { [personId]: [fx.users.aAdmin] })
       await seedRecord(sheetId, { [personId]: [fx.users[who]] })
       const reply = await request('POST', `/sheets/${sheetId}/copy`, { withData: true, permissionMode: 'inherit' })
-      if (stays) ok(reply)
-      else refused(reply)
+      check(reply)
       const copies = await fx.db.query(`SELECT r.data -> f.id AS value FROM meta_sheets s
         LEFT JOIN meta_fields f ON f.sheet_id = s.id AND f.type = 'person'
         LEFT JOIN meta_records r ON r.sheet_id = s.id WHERE s.copied_from_sheet_id = $1`, [sheetId])
-      expect(copies.rows.map(row => row.value[0]).sort()).toEqual(stays ? [fx.users.aAdmin, fx.users[who]].sort() : [])
+      expect(copies.rows.map(row => row.value[0]).sort()).toEqual(rejected ? [] : [fx.users.aAdmin, fx.users[who]].sort())
     })
 
     it('checks a complete bin snapshot and retains the trash row on refusal', async () => {
@@ -147,10 +146,9 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       const data = { [personId]: [fx.users[who]] }
       await fx.db.query('INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version) VALUES ($1,$2,$3,1)', [id, sheetId, data])
       const reply = await request('POST', `/records/${id}/restore`)
-      if (stays) ok(reply)
-      else refused(reply)
-      expect(await recordData(id)).toEqual(stays ? data : undefined)
-      expect((await fx.db.query('SELECT 1 FROM meta_records_trash WHERE record_id = $1', [id])).rowCount).toBe(stays ? 0 : 1)
+      check(reply)
+      expect(await recordData(id)).toEqual(rejected ? undefined : data)
+      expect((await fx.db.query('SELECT 1 FROM meta_records_trash WHERE record_id = $1', [id])).rowCount).toBe(rejected ? 1 : 0)
     })
 
     it.each([true, false])('keeps a retained person in an edit, also with an option the route does not know (partialSuccess=%s)', async partialSuccess => {
@@ -200,21 +198,20 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
     expect((await fx.db.query('SELECT 1 FROM meta_records WHERE sheet_id = $1', [sheetId])).rowCount).toBe(0)
   })
 
-  it('lets a replay name who left or is unknown, and asks the roster only about those who are here', async () => {
+  it('leaves a person who left only in the cell that holds them, and asks the roster about everybody who is new', async () => {
     const { assertPersonCells, PersonFieldRestrictionError } = await import('../../src/multitable/person-cell-wall')
     const { sheetId, personId } = await makeSheet()
     const { moved, aMember, bMember } = fx.users
     const cell = (...ids: string[]) => ({ [personId]: ids })
-    const replay = (...ids: string[]) => ({ data: cell(...ids), stored: cell(...ids) })
     const check = (...writes: Parameters<typeof assertPersonCells>[2]) =>
       assertPersonCells(fx.db.query.bind(fx.db), sheetId, writes, [{ id: personId, type: 'person' }], async () => new Set([aMember]))
     const refusal = { code: 'PRINCIPAL_NOT_IN_ORG' }
-    await check(replay(moved, randomUUID(), aMember))
-    await expect(check(replay(moved, fx.users.aAdmin))).rejects.toBeInstanceOf(PersonFieldRestrictionError)
-    await expect(check(replay(moved, bMember))).rejects.toMatchObject(refusal)
-    // Only what the cell itself held before.
-    await expect(check({ data: cell(moved, aMember), stored: cell(aMember) })).rejects.toMatchObject(refusal)
-    await expect(check(replay(moved), { data: cell(moved) })).rejects.toMatchObject(refusal)
+    await check({ data: cell(moved, aMember), previous: cell(moved) })
+    // Without a cell before it, or with another person in it, the value is new: that is how a copy and a restore write it.
+    for (const write of [{ data: cell(moved) }, { data: cell(moved, aMember), previous: cell(aMember) }, { data: cell(randomUUID()) }, { data: cell(bMember) }]) {
+      await expect(check({ data: cell(moved), previous: cell(moved) }, write)).rejects.toMatchObject(refusal)
+    }
+    await expect(check({ data: cell(fx.users.aAdmin) })).rejects.toBeInstanceOf(PersonFieldRestrictionError)
   })
 
   it('checks one distinct person once for 200 records', async () => {
@@ -331,7 +328,8 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
     expect(await recordData(recordId)).toEqual({ [personId]: fx.users.bMember })
   })
 
-  describe.each(people)('record replay and plugins, strict=$strict person=$who', ({ strict, who, rejected, stays }) => {
+  describe.each(people)('record replay and plugins, strict=$strict person=$who', ({ strict, who, rejected }) => {
+    const check = (reply: Reply) => rejected ? refused(reply) : ok(reply)
     beforeEach(() => { mode.strict = strict })
 
     it.each(['create', 'patch'])('checks the plugin SDK %s inside its transaction', async kind => {
@@ -373,10 +371,9 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
         : await request('POST', `${path}-execute`, {
             ...body, previewIdentity: ok(await request('POST', `${path}-preview`, previewBody)).previewIdentity,
           })
-      if (stays) ok(reply)
-      else refused(reply)
-      expect(await recordData(personRecordId)).toEqual(stays ? target : live)
-      if (batch) expect(await recordData(ids[0]!)).toEqual(stays ? { [textId]: 'prior' } : {})
+      check(reply)
+      expect(await recordData(personRecordId)).toEqual(rejected ? live : target)
+      if (batch) expect(await recordData(ids[0]!)).toEqual(rejected ? {} : { [textId]: 'prior' })
     })
 
     it('checks the stored cells of a column that becomes a person column', async () => {
@@ -410,10 +407,9 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       const path = `/sheets/${sheetId}/config-restore`
       const { previewToken } = ok(await request('POST', `${path}-preview`, { revisionId }))
       const reply = await request('POST', `${path}-execute`, { revisionId, previewToken, confirm: 'undelete' })
-      if (stays) ok(reply)
-      else refused(reply)
-      expect((await fx.db.query('SELECT 1 FROM meta_fields WHERE id = $1', [fieldId])).rows).toHaveLength(stays ? 1 : 0)
-      expect(await recordData(recordId)).toEqual(stays ? { [fieldId]: [fx.users[who]] } : {})
+      check(reply)
+      expect((await fx.db.query('SELECT 1 FROM meta_fields WHERE id = $1', [fieldId])).rows).toHaveLength(rejected ? 0 : 1)
+      expect(await recordData(recordId)).toEqual(rejected ? {} : { [fieldId]: [fx.users[who]] })
     })
 
     it('uses the stored source type when undoing a conversion', async () => {
@@ -431,11 +427,10 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
         VALUES ($1, $2, $3, $4, 'retype_convert', $5)`,
       [sheetId, textId, recordId, { k: true, v: [fx.users[who]], post: live[textId] }, convertRevisionId])
       const reply = await request('POST', `/fields/${textId}/retype-undo`, { convertRevisionId, confirm: 'undo-field-type-convert' })
-      if (stays) ok(reply)
-      else refused(reply)
+      check(reply)
       expect((await fx.db.query('SELECT type FROM meta_fields WHERE id = $1', [textId])).rows)
-        .toEqual([{ type: stays ? 'person' : 'string' }])
-      expect(await recordData(recordId)).toEqual(stays ? { [textId]: [fx.users[who]] } : live)
+        .toEqual([{ type: rejected ? 'string' : 'person' }])
+      expect(await recordData(recordId)).toEqual(rejected ? live : { [textId]: [fx.users[who]] })
     })
 
     it.each(['checkpoint', 'archive'])('checks projected person cells before committing %s recovery', async source => {
@@ -513,14 +508,14 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
         })
       }
       const result = await recover()
-      expect(result).toMatchObject(stays ? { ok: true, applied: { reverts: 1 } } : { ok: false, reason: 'principal-not-in-org' })
+      expect(result).toMatchObject(rejected ? { ok: false, reason: 'principal-not-in-org' } : { ok: true, applied: { reverts: 1 } })
       if (!result.ok) {
         const { mapApplyRefusal } = await import('../../src/multitable/exact-anchor-recovery-route')
         expect(mapApplyRefusal(result.reason)).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
       }
-      expect(await recordData(recordId)).toEqual(stays ? target : live)
+      expect(await recordData(recordId)).toEqual(rejected ? live : target)
       expect((await fx.db.query('SELECT 1 FROM meta_recovery_token_burns WHERE sheet_id = $1', [sheetId])).rows)
-        .toHaveLength(stays ? 1 : 0)
+        .toHaveLength(rejected ? 0 : 1)
     })
 
     it('authorizes a recovery that writes the person', async () => {
@@ -536,7 +531,7 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
         plan: { reverts: [], resurrects: [], deletedAtAnchorLiveNow: [], createdAfterAnchor: [], driftCount: 0, unchangedCount: 0 },
         revertWrites: [{ recordId, liveVersion: 1, changedFieldIds: Object.keys(patch), patch, projectedData: patch, linkUpdates: [] }],
       })
-      expect(await allowed({ [textId]: 'prior', [personId]: [fx.users.aAdmin, fx.users[who]] })).toBe(stays)
+      expect(await allowed({ [textId]: 'prior', [personId]: [fx.users.aAdmin, fx.users[who]] })).toBe(!rejected)
       // A cell that is no list of people is refused here too, before its value is looked at.
       expect(await allowed({ [personId]: fx.users.aAdmin })).toBe(false)
     })

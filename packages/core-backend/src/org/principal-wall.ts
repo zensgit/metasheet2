@@ -4,8 +4,9 @@
  * An assignee, a recipient, somebody who is given a right, a person in a cell or in a mention is an active member of the
  * organization the object belongs to; a member group belongs to that organization. The check stands at the write and
  * does not ask who writes. Somebody who does not exist is refused in the same words as somebody of another organization.
- * What was stored here before (`stored`) and is copied or restored may also name people who have left, and ids that
- * nobody has any more.
+ * A cell that is copied or restored names its people anew: somebody who has left is refused there as well. Only the
+ * settings of a field, a sharing list and the rights on a sheet that are copied or restored (`stored`) may also name
+ * people who have left, and ids that nobody has any more: none of them gives such a person anything.
  *
  * In compatibility mode nothing here issues a statement and nothing is refused.
  */

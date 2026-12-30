@@ -9706,7 +9706,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
       ) as { rows: Array<{ id: string; data: Record<string, unknown> }> }
       const stored = rows.map(row => row.data)
       const { fields: storedFields } = await assertLinkValueReferences((sql, params = []) => query(sql, params), sheetId, stored, [], undefined, stored)
-      await assertPersonCells((sql, params = []) => query(sql, params), sheetId, stored.map(data => ({ data, stored: data })),
+      await assertPersonCells((sql, params = []) => query(sql, params), sheetId, stored.map(data => ({ data })),
         storedFields.filter(field => field.id === fieldId))
       cellParams.push(rows.map(row => row.id))
       checkedCells = ' AND t.id = ANY($4::uuid[])'

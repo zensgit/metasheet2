@@ -1168,7 +1168,7 @@ export class RecordWriteService {
         const { fields: writtenFields } = await assertLinkValueReferences(query, sheetId, pending.map(row => source === 'restore' ? row.afterImage : row.patch),
           pending.flatMap(row => [...row.linkUpdates.keys()]), undefined, pending.map(row => row.previousData))
         await assertPersonCells(query, sheetId, pending.map(({ patch, previousData }) => ({
-          data: patch, ...(source === 'restore' ? { stored: patch } : { previous: previousData }),
+          data: patch, previous: source === 'restore' ? undefined : previousData,
         })), writtenFields, resolvePersonMemberUserIds)
         for (const row of pending) await writeRow(row)
       }
