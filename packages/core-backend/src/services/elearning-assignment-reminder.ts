@@ -16,6 +16,7 @@ import {
   enqueueElearningNotificationDelivery,
   normalizeElearningNotificationTimestamp,
   type ElearningNotificationDeliveryDb,
+  type ElearningNotificationDeliveryQueryable,
 } from './elearning-notification-delivery'
 
 const UUID_RE =
@@ -143,7 +144,10 @@ SELECT
      LIMIT 1
   ) attempt ON TRUE
  WHERE member.org_id = $1
-   AND member.id = $2`
+   AND member.id = $2
+   -- Onboarding has a dedicated cadence and per-organization delivery policy.
+   AND NOT EXISTS (SELECT 1 FROM elearning_onboarding_batches b
+     WHERE b.org_id = member.org_id AND b.assignment_id = member.assignment_id)`
 
 function fail(code: ElearningAssignmentReminderErrorCode): never {
   throw new ElearningAssignmentReminderError(code)
@@ -253,7 +257,7 @@ export function deriveElearningAssignmentReminderOccurrenceKey(input: {
 }
 
 async function loadAssignmentReminderCandidate(
-  db: ElearningNotificationDeliveryDb,
+  db: ElearningNotificationDeliveryQueryable,
   orgId: string,
   assignmentMemberId: string,
 ): Promise<AssignmentReminderCandidate> {
@@ -293,7 +297,7 @@ async function loadAssignmentReminderCandidate(
 }
 
 export async function checkElearningAssignmentReminderEligibility(
-  db: ElearningNotificationDeliveryDb,
+  db: ElearningNotificationDeliveryQueryable,
   input: CheckElearningAssignmentReminderEligibilityInput,
 ): Promise<boolean> {
   const orgId = requireText(input.orgId, 256)

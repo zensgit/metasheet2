@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto'
 import { query, transaction } from '../db/pg'
 import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
 
+export type DingTalkConnectionQuery = (sql: string, params?: unknown[]) => Promise<{
+  rows: Record<string, unknown>[]
+  rowCount: number | null
+}>
+
 type Client = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
 type Scope = 'integration' | 'enterprise'
 
@@ -98,7 +103,7 @@ export async function assertDirectoryConnectionEnabled(integrationId: string, cl
 }
 
 /** Serialize registered-app egress against disable; the callback must encompass the actual HTTP attempt(s). */
-export async function withDingTalkConnectionOperation<T>(appKey: string | undefined, operation: () => Promise<T>, integrationId?: string): Promise<T> {
+export async function withDingTalkConnectionOperation<T>(appKey: string | undefined, operation: (query: DingTalkConnectionQuery) => Promise<T>, integrationId?: string): Promise<T> {
   let operationStarted = false
   let operationCompleted = false
   return transaction(async (client) => {
@@ -135,7 +140,7 @@ export async function withDingTalkConnectionOperation<T>(appKey: string | undefi
       if (!source.rows.length) throw new DirectoryConnectionError('DIRECTORY_CONNECTION_SCOPE_REQUIRED', 409)
     }
     operationStarted = true
-    const value = await operation()
+    const value = await operation(client.query.bind(client))
     operationCompleted = true
     return value
   }).catch((error: unknown) => {

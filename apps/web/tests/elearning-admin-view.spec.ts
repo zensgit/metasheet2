@@ -4,6 +4,7 @@ import { useLocale } from '../src/composables/useLocale'
 
 const h = vi.hoisted(() => ({
   capabilities: vi.fn(),
+  onboarding: vi.fn(),
   upload: vi.fn(),
   listPublishedExams: vi.fn(),
   publish: vi.fn(),
@@ -23,6 +24,8 @@ const h = vi.hoisted(() => ({
   searchAssignees: vi.fn(),
   searchScopeOptions: vi.fn(),
 }))
+
+vi.mock('../src/services/elearningOnboarding', () => ({ getOnboardingOverview: h.onboarding }))
 
 vi.mock('../src/services/elearning', async () => {
   const actual = await vi.importActual<typeof import('../src/services/elearning')>('../src/services/elearning')
@@ -178,6 +181,7 @@ describe('ElearningAdminView', () => {
   beforeEach(() => {
     useLocale().setLocale('zh-CN')
     h.capabilities.mockReset()
+    h.onboarding.mockReset().mockRejectedValue(new ElearningApiError('feature_disabled', 404))
     h.upload.mockReset()
     h.listPublishedExams.mockReset()
     h.createQuestion.mockReset()
@@ -774,6 +778,45 @@ describe('ElearningAdminView', () => {
     expect(element, id).toBeTruthy()
     return element!
   }
+
+  it('offers a just-published video and exam for onboarding without directly assigning anyone', async () => {
+    h.onboarding.mockResolvedValueOnce({ today: '2026-10-31', courses: [], rules: [] })
+      .mockResolvedValueOnce({ today: '2026-11-01', courses: [{ courseVersionId: VERSION, title: '示范课' }], rules: [] })
+    const root = mountView()
+    await flushUi()
+    fillInput(control<HTMLSelectElement>(root, 'elearning-admin-access-mode'), 'onboarding')
+    await fillMinimum(root, null)
+    control<HTMLButtonElement>(root, 'elearning-admin-publish').click()
+    await flushUi()
+    expect(h.publish).toHaveBeenCalledTimes(1)
+    expect(h.assign).not.toHaveBeenCalled()
+    expect(h.onboarding).toHaveBeenCalledTimes(2)
+    expect(control<HTMLSelectElement>(root, 'onboarding-course').value).toBe(VERSION)
+    expect(control<HTMLInputElement>(root, 'onboarding-from').value).toBe('2026-11-01')
+    expect(root.querySelector('[data-testid="onboarding-enable"]')).toBeNull()
+  })
+
+  it('does not offer a newly published course when the refreshed list excludes it', async () => {
+    const other = { courseVersionId: LOCAL_SECOND, title: '已开放的课程' }
+    h.onboarding.mockResolvedValue({ today: '2026-11-01', courses: [other], rules: [] })
+    const root = mountView()
+    await flushUi()
+    fillInput(control<HTMLSelectElement>(root, 'elearning-admin-access-mode'), 'onboarding')
+    await fillMinimum(root, null)
+    control<HTMLButtonElement>(root, 'elearning-admin-publish').click()
+    await flushUi()
+    expect(h.onboarding).toHaveBeenCalledTimes(2)
+    expect(h.assign).not.toHaveBeenCalled()
+    for (let refresh = 0; refresh < 2; refresh++) {
+      const chooser = control<HTMLSelectElement>(root, 'onboarding-course')
+      expect(chooser.value).toBe('')
+      expect(Array.from(chooser.options, option => option.value)).toEqual(['', LOCAL_SECOND])
+      expect(control<HTMLButtonElement>(root, 'onboarding-preview').disabled).toBe(true)
+      expect(control(root, 'onboarding-course-unavailable').textContent).toContain('考试可能尚未开放')
+      control<HTMLButtonElement>(root, 'onboarding-refresh').click()
+      await flushUi()
+    }
+  })
 
   it('links a published exam for self-enrollment without requiring or assigning a learner', async () => {
     enableSelfEnrollment(true)
