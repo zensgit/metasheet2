@@ -261,7 +261,7 @@ test('INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED manifest entry: exact true, danger h
     .filter((name) => name.startsWith('zzzz20261204180000_create_integration_yida_setup_drafts')).length, 1)
   assert.ok(spec.source.includes('yida-target-edit-draft-runtime.ts'))
   assert.deepEqual(readdirSync(path.join(root, 'packages/core-backend/src/db/migrations'))
-    .filter(name => name.startsWith('zzzz20261230100000')), ['zzzz20261230100000_create_integration_yida_target_edit_drafts.ts'])
+    .filter(name => name.startsWith('zzzz20261230160000')), ['zzzz20261230160000_create_integration_yida_target_edit_drafts.ts'])
   assert.equal(isActivated(spec, 'true'), true)
   for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
 })

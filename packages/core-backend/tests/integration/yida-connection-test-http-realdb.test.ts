@@ -31,7 +31,7 @@ import { YIDA_MATERIAL_REVIEWS_DOWN_SQL, YIDA_MATERIAL_REVIEWS_UP_SQL } from '..
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_CONFIG_ACTIONS_DOWN_SQL, YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
 import { createYidaSetupDraftRuntime } from '../../src/integration/yida-setup-draft-runtime'
-import { YIDA_TARGET_EDIT_DRAFTS_DOWN_SQL, YIDA_TARGET_EDIT_DRAFTS_UP_SQL } from '../../src/db/migrations/zzzz20261230100000_create_integration_yida_target_edit_drafts'
+import { YIDA_TARGET_EDIT_DRAFTS_DOWN_SQL, YIDA_TARGET_EDIT_DRAFTS_UP_SQL } from '../../src/db/migrations/zzzz20261230160000_create_integration_yida_target_edit_drafts'
 import { YIDA_TARGET_SETTING_CLOSED_REASON_DOWN_SQL, YIDA_TARGET_SETTING_CLOSED_REASON_UP_SQL } from '../../src/db/migrations/zzzz20261229100000_add_integration_yida_target_setting_closed_reason'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
