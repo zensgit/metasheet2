@@ -10,7 +10,7 @@
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
-  createDirectoryPeople, DIRECTORY_ADMIN, member, uid,
+  CONNECTION_ORG_READ, createDirectoryPeople, DIRECTORY_ADMIN, member, statementsOf, uid,
   type DirectoryAccount, type DirectoryMember, type DirectoryPeople, type Person,
 } from '../helpers/directory-people-fixture'
 import { markSourceUnboundForTest, type SeededDirectorySource } from '../helpers/directory-source-fixtures'
@@ -265,6 +265,31 @@ suite('first admission of people from a directory (real tables, strict mode)', (
       // There is no recommendation to confirm: the answer is that of a single admission.
       expect(await ask(foreigner.email)).toEqual([409, 'User with this email already exists'])
     })
+  })
+
+  it('a batch admission looks for members with the same address or phone once for the connection', async () => {
+    const org = await people.org()
+    const source = await people.connection(org)
+    const lookups = async (count: number) => {
+      const [byMail, byPhone] = [await people.person([org]), await people.person([org])]
+      const known = [
+        await people.account(source, member('mail', { email: byMail.email.toUpperCase() })),
+        await people.account(source, member('phone', { email: undefined, mobile: byPhone.mobile })),
+      ]
+      const fresh = await Promise.all(Array.from({ length: count }, () => people.account(source)))
+      const statements = await statementsOf(async () => {
+        const answer = await post(org, '/accounts/batch-admit-users', { accountIds: [...known, ...fresh].map(({ id }) => id) })
+        expect([answer.status, answer.body.data?.items?.length, answer.body.data?.failed]).toEqual([
+          200, count, known.map(({ id }) => ({ accountId: id, error: expect.stringContaining('confirm the recommended binding') })),
+        ])
+      })
+      return [
+        statements.filter((sql) => sql.includes('FROM users') && sql.includes('uo.org_id') && sql.includes('lower(email)')).length,
+        statements.filter((sql) => sql === CONNECTION_ORG_READ).length,
+      ]
+    }
+    // Besides the look-up, every admission reads the organization in its own transaction.
+    expect([await lookups(1), await lookups(3)]).toEqual([[1, 2], [1, 4]])
   })
 
   describe('a run that meets an identity in use leaves a review item and goes on', () => {

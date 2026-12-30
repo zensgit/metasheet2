@@ -10,7 +10,7 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { HighPrivilegeReason } from '../../src/auth/security-action-privilege'
 import {
-  createDirectoryPeople, member, uid, type DirectoryAccount, type DirectoryMember, type DirectoryPeople, type Person,
+  CONNECTION_ORG_READ, createDirectoryPeople, member, statementsOf, uid, type DirectoryAccount, type DirectoryMember, type DirectoryPeople, type Person,
 } from '../helpers/directory-people-fixture'
 import type { SeededDirectorySource } from '../helpers/directory-source-fixtures'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -234,6 +234,27 @@ suite('linking a directory account to an account that exists (real tables, stric
     ])
     expect(JSON.stringify(answer.body)).not.toContain(foreigner.id)
     expect(await people.linkOf(accounts[0].id)).toMatchObject({ local_user_id: fine.id, link_status: 'linked' })
+  })
+
+  it('a batch looks its people up once for the connection, whatever its size', async () => {
+    const lookups = async (count: number) => {
+      const accounts = await Promise.all(Array.from({ length: count }, () => people.account(source)))
+      const who = await Promise.all(accounts.map((account) => signsInAs(account)))
+      // One name of each kind, and one that nobody has: each finds its own person.
+      const names = who.map((person, i) => [person.email.toUpperCase(), person.username, person.mobile, person.id][i % 4])
+      const nobody = await people.account(source)
+      const bindings = [...accounts.map((account, i) => ({ accountId: account.id, localUserRef: names[i] })), { accountId: nobody.id, localUserRef: `nobody-${uid()}` }]
+      const statements = await statementsOf(async () => {
+        const answer = await send('post', '/directory/accounts/batch-bind', { bindings })
+        expect([answer.status, answer.body.data?.updatedCount, answer.body.data?.failed]).toEqual([
+          200, count, [{ accountId: nobody.id, code: 'PRINCIPAL_NOT_IN_ORG', error: expect.any(String) }],
+        ])
+      })
+      expect(await Promise.all(accounts.map(async (account) => (await people.linkOf(account.id))?.local_user_id))).toEqual(who.map(({ id }) => id))
+      return [statements.filter((sql) => /FROM users .*regexp_replace\(mobile/.test(sql)).length, statements.filter((sql) => sql === CONNECTION_ORG_READ).length]
+    }
+    // Besides the look-up, every link reads the organization in its own transaction.
+    expect([await lookups(1), await lookups(4)]).toEqual([[1, 2], [1, 5]])
   })
 
   it('an account made for the member is given its first identity, waits for activation, and has no permission to sign in until then', async () => {

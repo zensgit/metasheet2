@@ -6376,6 +6376,9 @@ export async function batchBindDirectoryAccounts(
 
   if (normalizedEntries.length === 0) throw new DirectoryValidationError('bindings are required')
 
+  const refs = normalizedEntries.map((entry) => entry.localUserRef)
+  const candidates = oncePerConnection((integrationId) => loadBindingCandidates(refs, integrationId))
+
   // DT-HARDEN-04: per-item isolation — see DirectoryAccountBatchOutcome.
   const outcome: DirectoryAccountBatchOutcome = { succeeded: [], failed: [], failedErrors: [] }
   for (const entry of normalizedEntries) {
@@ -6384,7 +6387,7 @@ export async function batchBindDirectoryAccounts(
         localUserRef: entry.localUserRef,
         adminUserId: input.adminUserId,
         enableDingTalkGrant: entry.enableDingTalkGrant,
-      }))
+      }, candidates))
     } catch (error) {
       outcome.failed.push(directoryBatchFailure(entry.accountId, error, 'Failed to bind directory account'))
       outcome.failedErrors.push(error)
@@ -6406,6 +6409,7 @@ export async function batchBindDirectoryAccounts(
  */
 async function assertDirectoryAccountEligibleForBatchAdmission(
   account: Pick<DirectoryBindingTargetAccountRow, 'id' | 'integration_id' | 'email' | 'mobile'>,
+  sameContact?: PerConnection<ContactRow[]>,
 ): Promise<void> {
   const linkResult = await query<{ link_status: string | null; local_user_id: string | null }>(
     `SELECT link_status, local_user_id
@@ -6423,18 +6427,19 @@ async function assertDirectoryAccountEligibleForBatchAdmission(
   const normalizedMobile = normalizeText(account.mobile)
   if (!normalizedEmail && !normalizedMobile) return
 
-  const params: unknown[] = [normalizedEmail, normalizedMobile]
-  const members = await integrationPeopleCondition(account.integration_id, params)
-  const matchResult = await query<{ id: string }>(
+  const matchResult = sameContact ? {
+    rows: (await sameContact(account.integration_id)).filter((user) =>
+      (normalizedEmail !== '' && user.email?.toLowerCase() === normalizedEmail) || (normalizedMobile !== '' && user.mobile === normalizedMobile)),
+  } : await query<{ id: string }>(
     `SELECT id
      FROM users
      WHERE COALESCE(is_active, TRUE) = TRUE
        AND (
          ($1::text <> '' AND lower(email) = $1::text)
          OR ($2::text <> '' AND mobile = $2::text)
-       )${members}
+       )
      LIMIT 1`,
-    params,
+    [normalizedEmail, normalizedMobile],
   )
   if (matchResult.rows.length > 0) {
     throw new DirectoryConflictError('A local user with this email or mobile already exists; confirm the recommended binding instead of admitting a new account')
@@ -6450,12 +6455,13 @@ export async function batchAdmitDirectoryAccountUsers(
   if (normalizedIds.length === 0) throw new DirectoryValidationError('accountIds are required')
   if (!normalizedAdminUserId) throw new DirectoryValidationError('adminUserId is required')
 
+  const sameContact = oncePerConnection((integrationId) => loadMembersWithContactOf(normalizedIds, integrationId))
   const outcome: DirectoryAccountBatchAdmissionOutcome = { succeeded: [], failed: [], failedErrors: [] }
   for (const accountId of normalizedIds) {
     try {
       const account = await loadDirectoryBindingTargetAccount(accountId)
       if (!account) throw new DirectoryNotFoundError('Directory account not found')
-      await assertDirectoryAccountEligibleForBatchAdmission(account)
+      await assertDirectoryAccountEligibleForBatchAdmission(account, sameContact)
       const fallbackName = normalizeText(account.external_user_id) || account.id
       const admissionName = normalizeText(account.name).length >= 2 ? account.name : fallbackName
       outcome.succeeded.push(await admitDirectoryAccountUser(account.id, {
@@ -6513,6 +6519,51 @@ async function resolveDirectoryAccountOrgId(client: MembershipWriteClient, integ
 async function integrationPeopleCondition(integrationId: string, params: unknown[]): Promise<string> {
   if (!isMultiOrgStrict()) return ''
   return orgPeopleCondition({ actingOrgId: await resolveDirectoryAccountOrgId({ query }, integrationId) }, 'users.id', params)
+}
+
+/** What the items of a batch look up about a connection. */
+type PerConnection<T> = (integrationId: string) => Promise<T>
+
+/**
+ * Strict mode: the look-up of a batch, made for all of its items when the first of a connection needs it; a failed one is
+ * made again for the next item. Each item is checked again in its own transaction. Compatibility mode has none: every
+ * item asks by itself, as before.
+ */
+function oncePerConnection<T>(read: PerConnection<T>): PerConnection<T> | undefined {
+  if (!isMultiOrgStrict()) return undefined
+  const known = new Map<string, T>()
+  return async (integrationId) => {
+    if (!known.has(integrationId)) known.set(integrationId, await read(integrationId))
+    return known.get(integrationId) as T
+  }
+}
+
+/** The members of the connection's organization whom one of `refs` may mean, as `resolveDirectoryBindingUser` reads one. */
+async function loadBindingCandidates(refs: readonly string[], integrationId: string): Promise<DirectoryBindingUserRow[]> {
+  const params: unknown[] = [refs, refs.map((ref) => ref.toLowerCase()), refs.map(normalizeMobileIdentifier)]
+  const members = await integrationPeopleCondition(integrationId, params)
+  return (await query<DirectoryBindingUserRow>(
+    `SELECT id, email, username, mobile, name, COALESCE(role, 'user') AS role, COALESCE(is_active, TRUE) AS is_active
+       FROM users
+      WHERE (id = ANY($1::text[]) OR LOWER(email) = ANY($2::text[]) OR LOWER(username) = ANY($2::text[])
+             OR regexp_replace(mobile, '\\s+', '', 'g') = ANY($3::text[]))${members}`,
+    params,
+  )).rows
+}
+
+type ContactRow = { email: string | null; mobile: string | null }
+
+/** The e-mail addresses and phones of the active members of the connection's organization that one of the accounts has too. */
+async function loadMembersWithContactOf(accountIds: readonly string[], integrationId: string): Promise<ContactRow[]> {
+  const params: unknown[] = [integrationId, accountIds.map((id) => id.toLowerCase())]
+  const members = await integrationPeopleCondition(integrationId, params)
+  return (await query<ContactRow>(
+    `WITH asked AS (SELECT lower(btrim(a.email)) AS email, btrim(a.mobile) AS mobile FROM directory_accounts a
+                     WHERE a.integration_id = $1::uuid AND a.id::text = ANY($2::text[]))
+     SELECT email, mobile FROM users
+      WHERE (lower(email) IN (SELECT email FROM asked) OR mobile IN (SELECT mobile FROM asked))${members}`,
+    params,
+  )).rows
 }
 
 /**
@@ -7524,15 +7575,24 @@ export async function getDirectoryAccountSummary(accountId: string): Promise<Dir
   return row ? summarizeDirectoryAccount(row) : null
 }
 
-async function resolveDirectoryBindingUser(localUserRef: string, integrationId: string): Promise<DirectoryBindingUserRow | null> {
+async function resolveDirectoryBindingUser(
+  localUserRef: string,
+  integrationId: string,
+  candidates?: PerConnection<DirectoryBindingUserRow[]>,
+): Promise<DirectoryBindingUserRow | null> {
   const ref = normalizeText(localUserRef)
   if (!ref) return null
   const normalizedRef = ref.toLowerCase()
   const normalizedMobile = normalizeMobileIdentifier(ref)
   const params: unknown[] = [ref, normalizedRef, normalizedMobile]
-  const members = await integrationPeopleCondition(integrationId, params)
+  const members = candidates ? '' : await integrationPeopleCondition(integrationId, params)
 
-  const result = await query<DirectoryBindingUserRow>(
+  const result = candidates ? {
+    rows: (await candidates(integrationId)).filter((row) => row.id === ref
+      || row.email?.toLowerCase() === normalizedRef
+      || row.username?.toLowerCase() === normalizedRef
+      || (row.mobile !== null && normalizeMobileIdentifier(row.mobile) === normalizedMobile)),
+  } : await query<DirectoryBindingUserRow>(
     `SELECT id,
             email,
             username,
@@ -7762,6 +7822,8 @@ export async function listDirectoryIntegrationDepartments(
 export async function bindDirectoryAccount(
   directoryAccountId: string,
   input: DirectoryAccountBindInput,
+  /** Of a batch: the members its items may mean. */
+  candidates?: PerConnection<DirectoryBindingUserRow[]>,
 ): Promise<DirectoryAccountMutationResult> {
   const normalizedAccountId = normalizeText(directoryAccountId)
   const normalizedLocalUserRef = normalizeText(input.localUserRef)
@@ -7783,7 +7845,7 @@ export async function bindDirectoryAccount(
   }
   assertDirectoryAccountCanEnableDingTalkGrant(account, enableDingTalkGrant)
 
-  const localUser = await resolveDirectoryBindingUser(normalizedLocalUserRef, account.integration_id)
+  const localUser = await resolveDirectoryBindingUser(normalizedLocalUserRef, account.integration_id, candidates)
   if (!localUser) {
     if (isMultiOrgStrict()) throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
     throw new DirectoryNotFoundError('Local user not found')
