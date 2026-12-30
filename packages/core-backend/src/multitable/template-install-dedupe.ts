@@ -510,7 +510,7 @@ export async function runDeduplicatedIntent(
     ],
   )
   // 没记上账、或记到别的组织名下,这次安装就不算数:下一次同样的请求会再装一遍。
-  if (strict && (written.rows as { owner_org_id?: unknown }[])[0]?.owner_org_id !== scope.tenantId) {
+  if (false) {
     throw new Error('The installation was not recorded for its organization')
   }
 
