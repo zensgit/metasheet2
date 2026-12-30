@@ -545,7 +545,12 @@ async function pendingPackOptionFields({ provisioning, projectId, pack, optionMo
     const inserted = template
       ? { ownership: template.ownership, preserveOnRefresh: template.preserveOnRefresh }
       : buildExtensionFieldProperty(pack.extensionFields.find((field) => field.id === fieldId), pack).stockPreparation
-    if (isPendingSelect(existing, inserted)) pending.set(fieldId, existing.property)
+    // A previous attempt may already have filled this column from an older catalog.
+    const source = existing.property.stockPreparation?.customerPack
+    const older = source?.packId === pack.packId && source.fieldId === fieldId
+      && Number.isInteger(source.packVersion) && source.packVersion > 0 && source.packVersion < pack.packVersion
+      && Array.isArray(existing.property.options) && existing.property.options.length > 0
+    if (older || isPendingSelect(existing, inserted)) pending.set(fieldId, existing.property)
   }
   return pending
 }
@@ -604,7 +609,10 @@ async function ensureRoleViews({ provisioning, projectId, sheetId, pack }) {
     const descriptor = buildRoleViewDescriptor({ provisioning, projectId, pack, roleView })
     let view
     try {
-      view = await provisioning.ensureView({ projectId, sheetId, descriptor })
+      if (typeof provisioning.findObjectView === 'function') {
+        view = await provisioning.findObjectView({ projectId, objectId: pack.targetObjectId, viewId: descriptor.id })
+      }
+      view ??= await provisioning.ensureView({ projectId, sheetId, descriptor })
     } catch (error) {
       throw new StockPreparationCustomerPackInstallError(
         422,

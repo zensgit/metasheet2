@@ -366,7 +366,7 @@ function createResponse() {
 async function advanceAs(harness, user, { projectNo = PROJECT_IN_A, claimless = false, headers = {}, body = {}, query = {}, params = {} } = {}) {
   const handler = harness.routes.get(`POST ${ADVANCE_PATH}`)
   assert.ok(handler, 'the advance route is registered')
-  const req = { user, body: { projectNo, fromStepKey: 'prep_entry', expectedTargetId: 'shared', ...body }, query, params, headers: { ...headers } }
+  const req = { user, body: { projectNo, fromStepKey: 'prep_entry', expectedTargetId: `shared:${projectNo}`, ...body }, query, params, headers: { ...headers } }
   if (!claimless) req.authenticatedTenantId = user.tenantId
   const res = createResponse()
   await handler(req, res)

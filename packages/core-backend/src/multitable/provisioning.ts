@@ -816,14 +816,14 @@ export async function ensureView(
   await input.query(
     `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
-     ON CONFLICT (id) DO UPDATE SET
+     ON CONFLICT (id) DO ${descriptor.config?.stockPreparationCustomerPack ? 'NOTHING' : `UPDATE SET
        name = EXCLUDED.name,
        type = EXCLUDED.type,
        filter_info = EXCLUDED.filter_info,
        sort_info = EXCLUDED.sort_info,
        group_info = EXCLUDED.group_info,
        hidden_field_ids = EXCLUDED.hidden_field_ids,
-       config = EXCLUDED.config`,
+       config = EXCLUDED.config`}`,
     [
       viewId,
       input.sheetId,

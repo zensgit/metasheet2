@@ -543,6 +543,16 @@ describe('multitable provisioning helper', () => {
     expect(views).toHaveLength(1)
   })
 
+  it('keeps the role view when two pack installs both start with a missing view', async () => {
+    const { query } = createQuery()
+    const descriptor = { id: 'floor', objectId: 'materials', name: 'Floor', type: 'grid' as const,
+      config: { stockPreparationCustomerPack: { packId: 'sample' } } }
+    const input = { query, projectId: 'tenant_42:after-sales', sheetId: 'sheet_asset', descriptor }
+    const edits = { filterInfo: { field: 'a' }, sortInfo: { field: 'b' }, groupInfo: { field: 'c' } }
+    await ensureView({ ...input, descriptor: { ...descriptor, ...edits } })
+    expect(await ensureView(input)).toMatchObject(edits)
+  })
+
   it('findObjectView reads ONE provisioned view by its derived id, read-only, null when absent', async () => {
     // The read sibling of `ensureView`. It exists because `getObjectViewId` only COMPOSES an id and
     // deliberately says nothing about whether the view is there — so a caller deep-linking to a

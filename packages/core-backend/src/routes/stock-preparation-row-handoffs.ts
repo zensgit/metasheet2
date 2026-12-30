@@ -418,7 +418,7 @@ async function inspectRecords(q: QueryFn, s: Scope, ids: string[], lock: boolean
   )
 }
 
-// Called only for a stale, outcome-only submission while holding the record lock.
+// Compare the material under the record lock when saving a result or completing a step.
 // A plugin refresh can patch every PLM column, even those whose values did not change.
 async function sameHandoffMaterial(q: QueryFn, s: Scope, row: RecordRow, expected: number) {
   const distance = row.version - expected
@@ -874,9 +874,19 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           if (!batch.steps[batch.step_index].handlerUserIds.includes(s.actor)) denied()
           const activeIds = items.filter((item) => item.status === 'active').map((item) => item.record_id)
           const inspected = await inspectRecords(tx, authorized, activeIds, true)
-          for (const r of inspected.values()) {
-            if (!r.writable) denied()
+          const step = batch.steps[batch.step_index].key
+          for (const item of items) {
+            if (item.status !== 'active') continue
+            const r = inspected.get(item.record_id)!
+            if (!r.writable || !r.row) denied()
             if (r.approval || !r.available) conflict('有物料已失效或受审批约束，请核对后完成')
+            const outcome = item.outcomes[step]
+            if (!outcome) continue
+            const version = outcome.recordVersion
+            if (version === undefined || (version !== r.row.version && !(await sameHandoffMaterial(tx, authorized, r.row, version)))) {
+              throw new HandoffRefusal(409, 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED',
+                '请核对最新物料并更正结果。 Review the current materials and correct the results.')
+            }
           }
           await completeBatch(tx, op, batch, items, (body as z.infer<typeof complete>).expectedVersion)
           if (batch.completion_cc && (!batch.steps[batch.step_index + 1] || !items.some((item) => item.status === 'active'))) {
@@ -955,7 +965,8 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           }
           await tx("SELECT set_config('metasheet.stock_prep_handoff_record',$1,true)", [item.record_id])
         }
-        await changeItem(tx, op, batch, item, input, perm, targetStep, prior, !waitingForEntry)
+        // A cell patch increments the locked record once in this same transaction.
+        await changeItem(tx, op, batch, item, input, perm, targetStep, prior, r.row.version + (input.data ? 1 : 0), !waitingForEntry)
       }
       try {
         const input = body as RowInput

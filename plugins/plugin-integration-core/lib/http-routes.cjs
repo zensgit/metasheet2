@@ -7967,7 +7967,7 @@ function requireStockPreparationAudit() {
     }
     if (!context.api?.database?.transaction) {
       if (projectWriterActivityRequired()) throw projectRegistryUnavailable()
-      return 'shared'
+      return handoffVersion({ tenantId, projectNo }, 'shared', false)
     }
     return sharedHandoffTargetId(context.api.database, { tenantId, projectNo, boundTarget: tableActions.getDeploymentTarget() })
   }
@@ -16665,7 +16665,7 @@ function requireStockPreparationAudit() {
       })
       const tenantId = scope.tenantId
       // The audit timestamp belongs to the project whose rows went into the workbook.
-      const gate = await withExportActivity(tenantId, projectNo, async () => {
+      const gate = await withExportActivity(tenantId, projectNo, async (release) => {
         // READ THE TABLE APPLY WRITES. Resolved through the SAME seam every other stock-prep route
         // uses to reach its target — getTableAction + assertStockPreparationTargetReady — so the read
         // side cannot pick a different sheet from the write side. The first cut hardcoded the
@@ -16789,7 +16789,7 @@ function requireStockPreparationAudit() {
         // Record intent FIRST — the same "audit before the effect is observable" discipline the write
         // routes use: if the audit store is unavailable or refuses the payload, no workbook may be
         // streamed. Values-free: counts only, never a material name/quantity.
-        await audit.append({
+        const entry = {
           tenantId,
           projectId: projectNo,
           action: 'prep_line_export',
@@ -16808,7 +16808,17 @@ function requireStockPreparationAudit() {
               continuedRowCount: Number.isInteger(exportResult.continuedRowCount) ? exportResult.continuedRowCount : 0,
             } : {}),
           },
-        })
+        }
+        const database = context.api?.database
+        if (release && database?.transaction) {
+          await database.transaction(async tx => {
+            await release(tx)
+            await requireStockPreparationAuditWithin().appendWithin(require('./db.cjs').createDb({ database: tx }), entry)
+          })
+        } else {
+          await release?.()
+          await audit.append(entry)
+        }
         return gate
       })
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

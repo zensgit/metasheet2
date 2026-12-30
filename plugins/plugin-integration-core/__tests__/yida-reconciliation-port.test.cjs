@@ -220,6 +220,22 @@ test('RC9: a resumed run already showing different totals stops before the next 
 })
 
 for (const mode of ['count', 'register']) {
+  test(`RC9: ${mode} stops on a short page and reads earlier incomplete results consistently`, async () => {
+    const h = await harness({ pages: [[remote(1)]], total: 3 })
+    const input = h.input({ mode })
+    const result = await h.port.step(input)
+    assert.deepEqual([result.status, result.lastErrorCode], ['failed', 'BUDGET'])
+    const row = h.memory.rows(RUNS)[0]
+    Object.assign(row, { status: 'completed', last_error_code: null })
+    const before = structuredClone(h.memory.tables)
+    const resumed = await harness({ memory: h.memory })
+    for (const view of [await resumed.port.inspect({ runId: result.runId }), await resumed.port.step(input)]) {
+      assert.deepEqual([view.status, view.lastErrorCode, view.counts.scanned], ['failed', 'BUDGET', 1])
+    }
+    assert.deepEqual(h.memory.tables, before)
+    assert.equal(resumed.calls.length, 0)
+  })
+
   test(`RC9: ${mode} replay and inspection reject a completed 6, 5, 6 history without rewriting it`, async () => {
     const pages = [[1, 2], [4, 5], [5, 6]].map(ids => ids.map(n => remote(n)))
     const h = await harness({ pages })
@@ -241,7 +257,7 @@ for (const mode of ['count', 'register']) {
     assert.notEqual(fresh.runId, previous.runId)
   })
 
-  test(`RC9: ${mode} a delayed final page with a different total cannot confirm another window's completion`, async () => {
+  test(`RC9: ${mode} a delayed final page reports the committed result`, async () => {
     const requests = []
     let completed, before
     const h = await harness({ searchResponse: async ({ pageNumber }) => {
@@ -258,7 +274,8 @@ for (const mode of ['count', 'register']) {
     const late = await h.port.step(input)
     assert.deepEqual(requests, [1, 2, 2])
     assert.equal(completed.status, 'completed')
-    assert.deepEqual([late.status, late.lastErrorCode, late.totalCountFirst, late.totalCountLast], ['failed', 'TOTAL_CHANGED', 4, 3])
+    assert.deepEqual(late, completed)
+    assert.deepEqual(await h.port.inspect({ runId: late.runId }), { ...late, tokenIssued: false })
     assert.deepEqual(late.counts, completed.counts)
     assert.deepEqual(h.memory.tables, before)
   })

@@ -3523,24 +3523,24 @@ describe('项目备料页 — the operator project board', () => {
     expect(empty?.textContent).not.toContain(not)
   })
 
-  it('does not follow a stale board read with a handoff request in a different login', async () => {
+  it('does not follow a stale handoff read with a board request in a different login', async () => {
     const old = localStorage.getItem('auth_token')
     try {
       localStorage.setItem('auth_token', 'synthetic-first')
       let release!: (response: Response) => void
-      const boardRead = new Promise<Response>(resolve => { release = resolve })
+      const turnRead = new Promise<Response>(resolve => { release = resolve })
       const requests: string[] = []
       h.apiFetch.mockImplementation(async (path: string) => {
         requests.push(path)
-        return path.includes('/board') ? boardRead : ok({})
+        return path.includes('/handoff') ? turnRead : ok({})
       })
       const root = mount(StockPreparationProjectBoardView, { scope: SCOPE, projectNo: PROJECT_NO })
       await flush()
-      expect(requests.some(path => path.includes('/board'))).toBe(true)
+      expect(requests.some(path => path.includes('/handoff'))).toBe(true)
       localStorage.setItem('auth_token', 'synthetic-second')
-      release(ok(boardPayload()))
+      release(ok(handoffCursor()))
       await flush()
-      expect(requests.some(path => path.includes('/handoff'))).toBe(false)
+      expect(requests.some(path => path.includes('/board'))).toBe(false)
       expect(root.textContent).not.toContain(PROJECT_NAME)
     } finally {
       if (old === null) localStorage.removeItem('auth_token')
@@ -4420,8 +4420,9 @@ describe('项目备料页 — the operator project board', () => {
       notificationsConfigured: true, resendableStepKey: null, lostStepKeys: [],
     })
     let finishAdvance!: () => void
-    // The confirmation panel reads the handoff too, so the reads are told apart by when they are made.
+    // The embedded queue reads its turn first, then its changed count starts the board refresh.
     let stage: 'before' | 'pressed' | 'after' = 'before'
+    let panelRead = true
     const earlierReads: Array<() => void> = []
     h.apiFetch.mockImplementation(async (path: string, ...rest: unknown[]) => {
       if (path.includes('/handoff/advance')) {
@@ -4432,6 +4433,7 @@ describe('项目备料页 — the operator project board', () => {
       }
       if (path.includes('/handoff')) {
         if (stage === 'before') return before()
+        if (stage === 'pressed' && panelRead) { panelRead = false; return before() }
         if (stage === 'pressed') return new Promise<Response>(resolve => { earlierReads.push(() => resolve(before())) })
         return new Promise<Response>(() => {})
       }
@@ -4452,7 +4454,7 @@ describe('项目备料页 — the operator project board', () => {
     const boardsBefore = boards()
     ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
     await flush()
-    expect(boards()).toBeGreaterThan(boardsBefore)
+    expect(boards()).toBe(boardsBefore)
     expect(earlierReads.length, 'the refresh reads the handoff while the press is still out').toBeGreaterThan(0)
 
     stage = 'after'
@@ -4461,6 +4463,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(turn()).toContain('计划')
     earlierReads.forEach(answer => answer())
     await flush()
+    expect(boards()).toBeGreaterThan(boardsBefore)
     expect(turn(), 'the earlier answer is dropped').toContain('计划')
     expect(notify().disabled).toBe(true)
   })

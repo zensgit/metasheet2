@@ -107,6 +107,23 @@ describe('reauthorizeYidaSourceBinding (D21, §7.2 checks 1-4 on the caller trx)
     ])
   })
 
+  it('compares the bound source row before allocation for a manually prepared draft', async () => {
+    const { dependencies } = harness({ locked: { record: {
+      recordId: 'rec_bound', sheetId: 'sheet_bound', data: { [F.line]: 'LINE-1', [F.qty]: 2, [F.note]: 'current' }, deletedAt: null,
+    } } })
+    const check = (quantity: number, partNote = 'current') => reauthorizeYidaSourceBinding(trx, actor, binding(),
+      { ...dependencies, loadOperationFilter: async () => null }, {
+        operationId: 'op', fixedOwnerId: actor.actorId, selectedRow: { quantity: 1 },
+        source: {
+          rowsText: JSON.stringify([{ quantity: 1 }, { lineId: 'LINE-1', quantity, partNote }]),
+          sourceBinding: { records: [{ recordId: 'other' }, { recordId: 'rec_bound' }] },
+        },
+      })
+    expect(await check(1)).toEqual(refused('CONFLICT'))
+    expect(await check(2, 'before')).toEqual(refused('CONFLICT'))
+    expect(await check(2)).toEqual({ authorized: true })
+  })
+
   it('check 1 (registry): no row, an archived row or a row naming another sheet refuses REGISTRY before any protocol lock', async () => {
     for (const registry of [null, { sheetId: 'sheet_bound', status: 'archived' }, { sheetId: 'sheet_other', status: 'active' }]) {
       const { verdict, calls } = await verdictOf({ registry })
@@ -412,6 +429,7 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
     // The binding handed over IS the selection's own sourceBinding (identity, not a copy), i.e. exactly the fixture binding.
     expect(s.resolved).toHaveLength(1)
     expect(s.resolved[0].sourceBinding).not.toBeNull()
+    expect(s.reauthorizations[0].operation).toMatchObject({ source: s.resolved[0].source })
     expect(s.reauthorizations[0].binding).toBe(s.resolved[0].sourceBinding)
     expect(s.reauthorizations[0].binding).toEqual(binding())
     expect((s.reauthorizations[0].binding as Data).recordId).toBe('rec_bound')

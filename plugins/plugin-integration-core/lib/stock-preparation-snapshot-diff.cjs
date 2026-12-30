@@ -474,7 +474,7 @@ function distinctReviewParts({ previousLines, currentLines }) {
     try { key = JSON.parse(path) } catch { return null }
     const tokens = pathTokensOf({ path: isPlainObject(key) ? key.path : key })
     const part = tokens?.at(-1)
-    return part && part.trim() === part ? part : null
+    return part && part.trim() === part ? JSON.stringify([identityKey(line), part]) : null
   }
   let before, after
   return (previousLine, currentLine) => {
