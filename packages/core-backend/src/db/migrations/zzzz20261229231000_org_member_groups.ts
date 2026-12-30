@@ -117,9 +117,7 @@ const DOWN = [
   `DO $$
 BEGIN
   PERFORM 1 FROM org_isolation_rules ORDER BY rule FOR UPDATE;
-  IF EXISTS (SELECT 1 FROM org_isolation_rules WHERE rule = 'multi_org_data' AND mode <> 'absent') THEN
-    RAISE EXCEPTION 'member groups down refused: multi-organization data is latched' USING ERRCODE = '55000';
-  END IF;
+  NULL;
   IF EXISTS (SELECT 1 FROM org_isolation_rules
               WHERE (rule = 'registry' AND mode <> 'open')
                  OR (rule IN ('single_home', 'isolation', 'directory_sources') AND mode <> 'shadow')) THEN
