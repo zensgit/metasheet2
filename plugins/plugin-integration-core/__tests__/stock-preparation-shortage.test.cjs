@@ -91,6 +91,28 @@ test('same stock cannot disagree on transit, deducted reservations or fractional
   }
 })
 
+test('only explicitly unavailable transit allows a null quantity without blocking shortage', () => {
+  const withoutTransit = { ...stock }
+  delete withoutTransit.inTransit
+  for (const inTransitReason of ['in_transit_not_configured', 'in_transit_permission_denied', 'in_transit_read_failed']) {
+    const unknown = { inTransit: null, inTransitReason }
+    const row = { ...stock, ...unknown }
+    checkOrders({ ...base, inventory: [row, { ...row }] }, {
+      ...shared, groups: [{ ...shared.groups[0], ...unknown }],
+    })
+    checkOrders({ ...base, inventory: [row, stock] }, review('conflicting_stock'))
+    checkOrders({ ...base, inventory: [{ ...withoutTransit, inTransitReason }] }, review('invalid_quantity'))
+  }
+  const row = { ...stock, inTransit: null, inTransitReason: 'in_transit_read_failed' }
+  const inventory = [row, { ...row, inTransitReason: 'in_transit_not_configured' }]
+  checkOrders({ ...base, inventory }, review('conflicting_stock'))
+  for (const input of [
+    withoutTransit, { ...row, inTransitReason: 'reserved_read_failed' }, { ...row, inTransitReason: 'private-detail' },
+  ]) {
+    checkOrders({ ...base, inventory: [input] }, review('invalid_quantity'))
+  }
+})
+
 test('large integer, fractional carry and tiny remainder survive addition and subtraction', () => {
   const lines = [
     { ...line, issueQtyFinal: '9007199254740993123456789.99999999999999999999' },

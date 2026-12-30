@@ -18,6 +18,11 @@ const SUPPORTED_TRANSFORMS = new Set([
   'dictMap',
 ])
 const DANGEROUS_PATH_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor'])
+const sourceFieldChecks = new WeakMap()
+
+function bindSourceFieldCheck(records, check) {
+  for (const record of records) sourceFieldChecks.set(record, check)
+}
 
 class TransformError extends Error {
   constructor(message, details = {}) {
@@ -33,6 +38,7 @@ function isPlainObject(value) {
 
 function getPath(record, path) {
   if (!path) return undefined
+  sourceFieldChecks.get(record)?.(path)
   return parsePathSegments(path).reduce((current, part) => {
     if (current === undefined || current === null) return undefined
     const value = current[part.key]
@@ -138,6 +144,20 @@ function normalizeTransformStep(step) {
   }
 }
 
+function checkMappingInputs(fieldMappings, check) {
+  for (const mapping of fieldMappings || []) {
+    if (!isPlainObject(mapping)) continue
+    check(mapping.sourceField)
+    for (const step of normalizeTransformList(mapping.transform)) {
+      if (!isPlainObject(step)) continue
+      const fn = typeof step.fn === 'string' ? step.fn : step.type
+      if (typeof fn !== 'string' || fn.trim() !== 'concat') continue
+      const { args } = normalizeTransformStep(step)
+      if (Array.isArray(args.fields)) args.fields.forEach(field => check(field))
+    }
+  }
+}
+
 function applyTransform(value, step, sourceRecord, { toDate, toNumber }) {
   const { fn, args } = normalizeTransformStep(step)
   if (!SUPPORTED_TRANSFORMS.has(fn)) {
@@ -223,6 +243,8 @@ function transformRecord(sourceRecord, fieldMappings = [], own = {}) {
   if (!Array.isArray(fieldMappings)) {
     throw new TransformError('fieldMappings must be an array')
   }
+  const checkField = sourceFieldChecks.get(sourceRecord)
+  if (checkField) checkMappingInputs(fieldMappings, checkField)
 
   const value = {}
   const errors = []
@@ -263,6 +285,8 @@ function transformRecord(sourceRecord, fieldMappings = [], own = {}) {
 module.exports = {
   SUPPORTED_TRANSFORMS,
   TransformError,
+  bindSourceFieldCheck,
+  checkMappingInputs,
   getPath,
   isBlank,
   setPath,
