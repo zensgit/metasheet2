@@ -431,7 +431,7 @@ async function main() {
       const { projectReceivedSnapshot, projectSnapshotChanges } = require(${JSON.stringify(require.resolve('../lib/stock-preparation-snapshot-reads.cjs'))})
       const [before, after] = JSON.parse(require('node:fs').readFileSync(0, 'utf8')).map(batch => ({ ...batch, lines: new Map(batch.lines) }))
       const changes = projectSnapshotChanges(after, before)
-      process.stdout.write(JSON.stringify({ language: Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2),
+      process.stdout.write(JSON.stringify({ language: Intl.Collator().resolvedOptions().locale.slice(0, 2),
         received: projectReceivedSnapshot(after).rows, rows: changes.rows, details: changes.details.rows, reviewItems: changes.details.reviewItems }))`
     const input = JSON.stringify([before, after].map(batch => ({ ...batch, lines: [...batch.lines] })))
     const [chinese, english] = ['zh_CN.UTF-8', 'en_US.UTF-8'].map(locale => JSON.parse(execFileSync(process.execPath, ['-e', script],
