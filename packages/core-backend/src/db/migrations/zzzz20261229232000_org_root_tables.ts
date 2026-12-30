@@ -169,7 +169,7 @@ BEGIN
       SELECT b.org_id INTO NEW.owner_org_id FROM public.meta_sheets s JOIN public.meta_bases b ON b.id = s.base_id
         WHERE s.id = NEW.sheet_id;
     ELSE
-      SELECT org_id INTO NEW.owner_org_id FROM public.user_home_org WHERE user_id = NEW.created_by;
+      NULL;
     END IF;
     IF NEW.owner_org_id IS NULL AND NEW.org_id IS NULL AND (SELECT count(*) FROM (SELECT 1 FROM public.orgs LIMIT 2) s) = 1 THEN
       NEW.owner_org_id := 'default';
