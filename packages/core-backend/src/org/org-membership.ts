@@ -61,3 +61,19 @@ export function activeMemberInOrgSql(userColumn: string, orgExpression: string):
   return `${userColumn} IN (SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = ${orgExpression}
     AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')})`
 }
+
+/**
+ * The organization a rule on this sheet acts for with this person as its owner: that of the sheet, when it is active and
+ * the person is an active member of it. Null otherwise. Asked in strict mode only.
+ */
+export async function memberOrgOfSheet(query: OrgQuery, sheetId: string, userId: string | null | undefined): Promise<string | null> {
+  if (!userId) return null
+  const { rows } = await query(
+    `SELECT b.org_id FROM meta_sheets s
+       JOIN meta_bases b ON b.id = s.base_id
+       JOIN orgs o ON o.org_id = b.org_id AND o.status = 'active'
+      WHERE s.id = $1 AND ${activeMemberInOrgSql('$2::text', 'b.org_id')}`,
+    [sheetId, userId],
+  )
+  return (rows[0] as { org_id: string } | undefined)?.org_id ?? null
+}

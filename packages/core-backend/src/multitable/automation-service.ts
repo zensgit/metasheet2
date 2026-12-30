@@ -88,6 +88,7 @@ import {
   type ConditionGroup,
 } from './automation-conditions'
 import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, missingAutomationTargetMessage, normalizeNotificationRecipients, TARGET_RECORD_MISSING_SKIP_REASON, type AutomationRule as ExecutorRule, type AutomationExecution, type AutomationDeps, type ExecutionContext, type ActionJobLifecycle, type AutomationStepResult, type AutomationDispatchMode, type CrossBaseWriteTarget } from './automation-executor'
+import { memberOrgOfSheet } from '../org/org-membership'
 import { assertPrincipals } from '../org/principal-wall'
 import { assertGroupDestinationReferences, assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { assertConfigReferences } from './field-reference-wall'
@@ -225,7 +226,6 @@ import { produceAutomationEvent } from './automation-durable-activation'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import {
   checkConnectionOwnerMembership,
-  memberOrgOfSheet,
   RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE,
   RULE_OWNER_UNAVAILABLE_MESSAGE,
   resolveIntegrationRunPrincipalOnTransaction,
