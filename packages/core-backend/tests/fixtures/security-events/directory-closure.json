@@ -2851,7 +2851,7 @@
       "symbol": "MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "07b3dc85140785da77b74e63e28f571419416b7e494768029bbf3be384d2616f",
+      "sha256": "51d2152db4fe5368e1bac9a0230b3e8fd70652b3f2923e2f70a341e80e968abd",
       "coverage": "pending_other_source"
     },
     {
@@ -3211,7 +3211,7 @@
       "symbol": "EVIDENCE",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "22a1456e7fd65faa42ca006f54954bdd33fce4500eb5a8b15f38b9dd9ea7a60d",
+      "sha256": "7f6a37623bb0a25a979fe42dd305712ce2c21cc69593eb8402cda699b35a1aef",
       "coverage": "pending_other_source"
     },
     {
@@ -8555,6 +8555,14 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "815505d14fbd516622a40c7e4fcd557a14ed79cd09108db9a6392ea44300d61f",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CommentService.ts",
+      "symbol": "eventSource",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b18ca2cf56d8991457b28014b9331cbee97b71dae36c16c47e3650f605ec0a56",
       "coverage": "pending_other_source"
     },
     {

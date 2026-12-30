@@ -3,6 +3,7 @@
  */
 
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { listPage, pageOf } from '../util/response'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isSheetInsideFence } from '../org/object-org'
@@ -414,7 +415,9 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     code = 'AUTHENTICATION_CHANGED'
   } else if (message === 'Destination not found' || message === 'Token not found' || message === 'Webhook not found') {
     status = 404
-  } else if (message === 'Not authorized') {
+    // Strict mode: the word for "there is no such object", whatever was asked of it.
+    if (isMultiOrgStrict()) code = 'NOT_FOUND'
+  } else if (message === 'Not authorized' || message === 'Not authorized to revoke this token' || message === 'Not authorized to rotate this token') {
     status = 403
     code = 'FORBIDDEN'
   } else if (message === 'Webhook sheetId cannot be changed') {
@@ -501,6 +504,12 @@ export function apiTokensRouter(): Router {
     }
     const org = tokenSessionOrg(req, res)
     if (org === null) return
+    if (isMultiOrgStrict()) {
+      const page = listPage(req.query)
+      const { rows: tokens, hasMore } = pageOf(await apiTokenService.listTokens(userId, org, page), page)
+      res.json({ ok: true, data: { tokens, hasMore } })
+      return
+    }
     const tokens = await apiTokenService.listTokens(userId, org)
     res.json({ ok: true, data: { tokens } })
   })
@@ -736,9 +745,14 @@ export function apiTokensRouter(): Router {
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
-    const destinations = await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
+    const strict = isMultiOrgStrict()
+    const page = listPage(req.query)
+    const listed = strict
+      ? await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined, actingOrgOf(req) ?? undefined, page)
+      : await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined)
+    const { rows: destinations, hasMore } = strict ? pageOf(listed, page) : { rows: listed, hasMore: undefined }
     const filtered = orgId ? destinations.filter((destination) => destination.orgId === orgId || destination.scope === 'private') : destinations
-    res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse) } })
+    res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse), ...(hasMore === undefined ? {} : { hasMore }) } })
   })
 
   router.post('/api/multitable/dingtalk-groups', async (req: Request, res: Response) => {

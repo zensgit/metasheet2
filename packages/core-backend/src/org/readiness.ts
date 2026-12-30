@@ -12,6 +12,7 @@
 import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
+import type { ClosedSurfaceReadiness } from './strict-mode-surface-gate'
 
 export interface DirectorySourcesBlockers {
   /** Source rows whose claim number is not 0: another organization claimed the (case-folded) enterprise earlier.
@@ -301,17 +302,21 @@ export type ReadinessReport = DirectorySourcesReadiness & {
   hardRules: HardRuleReport | null
 }
 
-export async function readReadiness(query: IsolationRulesQuery, activePlugins?: readonly string[]): Promise<ReadinessReport> {
+export async function readReadiness(
+  query: IsolationRulesQuery, activePlugins?: readonly string[], closedSurfaces?: ClosedSurfaceReadiness,
+): Promise<ReadinessReport> {
   const sources = await readDirectorySourcesReadiness(query)
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
-  const strictMode = await readStrictModeReadiness(query, organization !== null, activePlugins)
+  const strictMode = await readStrictModeReadiness(query, organization !== null, activePlugins, closedSurfaces)
   return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
-export function readReadinessSnapshot(transaction: ReadTransaction, activePlugins?: readonly string[]): Promise<ReadinessReport> {
-  return inReadOnlySnapshot(transaction, query => readReadiness(query, activePlugins))
+export function readReadinessSnapshot(
+  transaction: ReadTransaction, activePlugins?: readonly string[], closedSurfaces?: ClosedSurfaceReadiness,
+): Promise<ReadinessReport> {
+  return inReadOnlySnapshot(transaction, query => readReadiness(query, activePlugins, closedSurfaces))
 }
 
 /** The source rows and the switch in one read-only snapshot (route entry point). */

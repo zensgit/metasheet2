@@ -71,6 +71,9 @@ export interface ConstrainedPluginSocket {
 /** How many room requests of one connection may wait while they cannot be decided. */
 export const MAX_HELD_JOINS_PER_CONNECTION = 32
 
+/** Whose an event of the server is. */
+type EventSource = { readonly organizationId: string }
+
 export class CollabService {
   /**
    * Room requests that could not be decided while handshakes are held, per connection and per room,
@@ -315,7 +318,7 @@ export class CollabService {
    * Sends to a room. Baseline: the pre-existing Socket.IO room emit. Protected: the delivery
    * boundary, one delivery at a time per room so that the order of events in a room is kept.
    */
-  private emitToRoom(room: string, event: string, payload: unknown, except?: Socket): void {
+  private emitToRoom(room: string, event: string, payload: unknown, except?: Socket, source?: EventSource): void {
     if (!this.io) return
     if (!this.isProtected()) {
       if (except) except.to(room).emit(event, payload)
@@ -324,7 +327,8 @@ export class CollabService {
     }
     // Cursor clears may wait in this queue after their sender has disconnected, and the clear of a
     // sender whose session ended is sent after the end: its organization is still the one it was bound to.
-    const senderOrg = except && isMultiOrgStrict() ? this.connections?.boundOrganizationOf(except) : undefined
+    // An event of the server says its organization itself: whoever it is for may belong to another one by the time it is sent.
+    const senderOrg = !isMultiOrgStrict() ? undefined : except ? this.connections?.boundOrganizationOf(except) : source?.organizationId
     if (except && isMultiOrgStrict() && !senderOrg) return
     const previous = this.roomDeliveryQueues.get(room) ?? Promise.resolve()
     const next = previous
@@ -942,17 +946,17 @@ export class CollabService {
     this.io.emit(event, data)
   }
 
-  broadcastTo(room: string, event: string, data: unknown): void {
+  broadcastTo(room: string, event: string, data: unknown, source?: EventSource): void {
     if (!this.io) {
       this.logger.warn('Attempted to broadcastTo before initialization')
       return
     }
-    this.emitToRoom(room, event, data)
+    this.emitToRoom(room, event, data, undefined, source)
   }
 
-  sendTo(userId: string, event: string, data: unknown): void {
+  sendTo(userId: string, event: string, data: unknown, source?: EventSource): void {
     if (!this.io) return
-    this.emitToRoom(userId, event, data)
+    this.emitToRoom(userId, event, data, undefined, source)
   }
 
   async join(room: string, options?: { userId?: string; socketId?: string }): Promise<void> {
