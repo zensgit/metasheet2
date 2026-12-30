@@ -413,9 +413,10 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     if (typeof reauthorizeSourceBinding !== 'function' || types.isProxy(reauthorizeSourceBinding)) fail('UNAVAILABLE')
     let verdict: unknown
     try {
-      verdict = checkSetting ? await reauthorizeSourceBinding(trx, operator, selected.sourceBinding,
-        { operationId: selected.operationId, fixedOwnerId, config: selected.config, selectedRow: selected.selectedRow })
-        : await reauthorizeSourceBinding(trx, operator, selected.sourceBinding)
+      verdict = await reauthorizeSourceBinding(trx, operator, selected.sourceBinding, {
+        ...(checkSetting ? { operationId: selected.operationId } : {}),
+        fixedOwnerId, config: selected.config, selectedRow: selected.selectedRow, source: selected.source,
+      })
     } catch { fail('UNAVAILABLE') }
     assertReauthorizationVerdict(verdict)
   }
@@ -695,7 +696,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
           ? parsed.planDigest === old.plan_digest && parsed.rowPayloadDigest === old.row_payload_digest
           : !Object.hasOwn(parsed, 'previewDigest'))
         if (!legacyReplay) checkPreview(old.plan_digest, old.row_payload_digest, old.credential_ref, old.credential_generation)
-        if (reviewed || (legacyReplay && old.source_record_digest !== null)) {
+        if (reviewed || old.source_record_digest !== null) {
           if (old.source_record_digest === null) fail('CONFLICT')
           // A lost response may be recovered under its original command only. Revalidate
           // a still-live selection before presenting it as usable. Never renew its deadline.

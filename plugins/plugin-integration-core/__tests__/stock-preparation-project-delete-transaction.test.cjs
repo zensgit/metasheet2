@@ -110,7 +110,7 @@ function fixture() {
       return result
     },
   }
-  h.handoffTargetId = () => sharedHandoffTargetId(database, scope)
+  h.handoffTargetId = (projectNo = scope.projectNo) => sharedHandoffTargetId(database, { ...scope, projectNo })
   const auditStore = createStockPreparationAuditStore({ db: { insertOne() { assert.fail('outside transaction') }, select() {} }, idGenerator: () => 'audit-1' })
   h.service = createService({ database, auditStore, authorizeWithin: async (_tx, current) => {
     assert.equal(typeof current.actor, 'string')
@@ -258,7 +258,7 @@ test('explicit shared recreation consumes the current deletion generation and su
   const reopen = () => h.service.recreateShared({ ...scope, deletionId: deleted })
   const state = (status, deletionId) => ({ tenantId: scope.tenantId, projectNo: scope.projectNo, status, deletionId })
   assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('ready', null))
-  assert.equal(await h.handoffTargetId(), 'shared')
+  assert.notEqual(await h.handoffTargetId(), await h.handoffTargetId('Q'))
   await reject(reopen(), 'STOCK_PREPARATION_PROJECT_RECREATE_STALE')
   h.data.audit.push([deleted, 'T', null, 'P', 'project_delete', 'first', 'confirmed', 'A'])
   assert.deepEqual(await h.service.sharedRecreationStatus(scope), state('deleted', deleted))

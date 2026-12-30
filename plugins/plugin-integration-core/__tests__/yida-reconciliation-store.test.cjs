@@ -77,7 +77,7 @@ test('RC7: any failed insert rolls the whole page back and the cursor does not m
   assert.equal((await commit(1, [comparable('FINST-1', 'K1')])).run.counts.registered, 1)
 })
 
-test('RC7: matching duplicate pages and future pages are STALE, late changes flag the completed result', async () => {
+test('RC7: duplicate pages after completion and future pages are STALE', async () => {
   const { memory, store, run, commit } = await harness()
   await commit(1, [comparable('FINST-1', 'K1'), comparable('FINST-2', 'K2')])
   const before = memory.rows(LEDGER).length
@@ -87,9 +87,7 @@ test('RC7: matching duplicate pages and future pages are STALE, late changes fla
   const completed = await commit(2, [comparable('FINST-3', 'K3'), comparable('FINST-4', 'K4')])
   assert.equal(completed.run.status, 'completed')
   await assert.rejects(commit(2, [], 4), { code: 'YIDA_RECONCILE_STORE_STALE' })
-  const late = await commit(2, [], 3)
-  assert.deepEqual(late.run, { ...completed.run, status: 'failed', lastErrorCode: 'TOTAL_CHANGED', totalCountLast: 3 })
-  assert.equal(late.page.scanned, 0)
+  await assert.rejects(commit(2, [], 3), { code: 'YIDA_RECONCILE_STORE_STALE' })
   assert.deepEqual(await store.inspect({ runId: run.id }), completed.run)
 })
 
@@ -174,7 +172,7 @@ test('RC7: count mode writes no ledger row and a second count after register see
 test('RC7: total-count change at completion fails the run for good; a failed run resumes only when retryable', async () => {
   const { commit } = await harness()
   const result = await commit(1, [comparable('FINST-1', 'K1')], 3)
-  assert.equal(result.run.status, 'completed')
+  assert.deepEqual([result.run.status, result.run.lastErrorCode], ['failed', 'BUDGET'])
   const other = await harness()
   const changed = await other.commit(1, [comparable('FINST-1', 'K1'), comparable('FINST-2', 'K2')], 4)
   assert.equal(changed.run.status, 'running')

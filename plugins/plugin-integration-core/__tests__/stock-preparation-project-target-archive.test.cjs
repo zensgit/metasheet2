@@ -505,6 +505,7 @@ test('a pre-cleanup SQL host can export active and archived sheets', async () =>
 test('a deletion cannot fall between reading an export and recording its time', async () => {
   const events = []
   let deleting = true
+  let released = true
   const h = mount({
     writerActivity: {
       withConnection: fn => fn({
@@ -515,7 +516,7 @@ test('a deletion cannot fall between reading an export and recording its time', 
             return [{ locked: !deleting }]
           }
           events.push('release')
-          return [{ released: true }]
+          return [{ released }]
         },
       }),
     },
@@ -528,8 +529,15 @@ test('a deletion cannot fall between reading an export and recording its time', 
     const fid = key => h.provisioning.getFieldId(h.staging, objectId, key)
     await h.records.createRecord({ sheetId, data: { [fid('projectNo')]: PROJECT, [fid('active')]: true, [fid('idempotencyKey')]: 'line' } })
     const exportFile = () => projectSheet.call(h.routes, 'GET', EXPORT_PATH, { user: FLOOR, query: { projectNo: PROJECT } })
+    h.context.api.database = { transaction: run => run({ async query(sql, [, key]) {
+      assert.match(sql, /pg_try_advisory_xact_lock_shared/)
+      assert.deepEqual(JSON.parse(key), [TENANT, PROJECT])
+      events.push('transaction')
+      return [{ locked: true }]
+    } }) }
     const append = h.services.stockPreparationAuditStore.append
-    h.services.stockPreparationAuditStore.append = entry => {
+    h.services.stockPreparationAuditStore.appendWithin = (tx, entry) => {
+      assert.equal(typeof tx.insertOne, 'function')
       events.push(entry.mode)
       return append(entry)
     }
@@ -539,7 +547,15 @@ test('a deletion cannot fall between reading an export and recording its time', 
     assert.deepEqual(events, ['lock'])
     deleting = false
     assert.equal((await exportFile()).statusCode, 200)
-    assert.deepEqual(events, ['lock', 'lock', 'build', 'export', 'release'])
+    assert.deepEqual(events, ['lock', 'lock', 'build', 'transaction', 'release', 'export'])
+    released = false
+    const refused = await exportFile()
+    assert.equal(refused.statusCode, 409)
+    assert.equal(refused.sentBuffer, undefined)
+    assert.deepEqual(h.auditAppends.map(entry => entry.mode), ['export'])
+    delete h.context.api.database
+    assert.equal((await exportFile()).statusCode, 409)
+    assert.deepEqual(h.auditAppends.map(entry => entry.mode), ['export'])
   } finally { h.restore() }
 })
 

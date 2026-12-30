@@ -2277,10 +2277,10 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     errorCode.value = null
     errorShape.value = 'read'
     try {
-      const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
-      if (stale()) return
       const previousHandoff = handoff.value
       const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
+      if (stale()) return
+      const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
       // The badge reads both answers: a new board beside the earlier sheet state could call an unfinished project ready.
       await sheetRead
       // STALE RESPONSES ARE DROPPED, not rendered. If a newer load started while this one was in
@@ -2303,11 +2303,11 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     return
   }
   await run(async () => {
-    const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
-    if (stale()) return
     // The handoff route may not exist on this deployment. `null` means "render no button", and only
     // an absent/unconfigured route produces it — a real failure still surfaces as an error code.
     const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
+    if (stale()) return
+    const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
     if (stale()) return
     board.value = next
     handoff.value = nextHandoff

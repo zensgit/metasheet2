@@ -2204,6 +2204,20 @@ async function main() {
     }
   })
 
+  await run('admin diff matches one drawing and version across positions used by other drawings', async () => {
+    const lines = (snapshotBatchId, parent, part, designQty) => [
+      ['A', '1', 'first', 1], ['B', '2', 'second', 1], [parent, part, 'moving', designQty],
+    ].map(([p, id, childDrawingNo, designQty]) => ({
+      snapshotBatchId, childDrawingNo, childVersion: 'A', pathKey: JSON.stringify([p, id]), designQty,
+    }))
+    const sheet_line = [...lines('b1', 'C', '1', 4), ...lines('b2', 'D', '2', 6)]
+    const input = diffInput({ ...fullFixture(), sheet_line }, { reviewStatus: 'held' })
+    const { rows } = await listSnapshotDiffRows(input)
+    assert.deepEqual(rows.map(row => row.changeTypes), [['quantity_changed', 'path_changed']])
+    const { changeCounts } = await getSnapshotDiff(input)
+    assert.deepEqual([changeCounts.quantityChanged, changeCounts.pathChanged, changeCounts.added, changeCounts.removed], [1, 1, 0, 0])
+  })
+
   await run('admin diff keeps moves and edits unless two distinct parts are proven in both batches', async () => {
     const at = (parent, part) => JSON.stringify([parent, part])
     const x = at('a', 'x')

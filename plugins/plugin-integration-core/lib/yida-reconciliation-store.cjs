@@ -121,11 +121,11 @@ function createYidaReconciliationStore(options = {}) {
 
   // Completed rows are immutable. Report the same restart instruction as a live
   // change without rewriting the recorded cursor, counts, pages or ledger.
-  function changedResult(run, total = run.total_count_last) {
-    return { ...run, status: 'failed', last_error_code: 'TOTAL_CHANGED', total_count_last: total }
-  }
   async function checkCompleted(trx, run) {
-    return run.status === 'completed' && await totalChanged(trx, run) ? changedResult(run) : run
+    if (run.status !== 'completed') return run
+    if (await totalChanged(trx, run)) return { ...run, status: 'failed', last_error_code: 'TOTAL_CHANGED' }
+    if (run.count_scanned < run.total_count_first) return { ...run, status: 'failed', last_error_code: 'BUDGET' }
+    return run
   }
 
   /**
@@ -229,7 +229,7 @@ function createYidaReconciliationStore(options = {}) {
   /**
    * One page, one transaction. `entries` are the page's records already split by the pure layer into
    * project_mismatch / key_unmatchable / comparable (with businessKeyDigest). Returns the new run view, or
-   * throws STALE when another step already committed this page with the same total.
+   * throws STALE for a completed run so the caller reads the committed result.
    */
   async function commitPage(input) {
     const { runId, pageNumber, totalCount, responseDigest, entries, evidence, completion, classify } = input
@@ -244,9 +244,6 @@ function createYidaReconciliationStore(options = {}) {
     try {
       return await transaction(async (trx) => {
         const run = await lockRunForWrite(trx, runId, targetRef, credentialGeneration)
-        if (run.status === 'completed' && pageNumber < run.next_page_number && totalCount !== run.total_count_first) {
-          return Object.freeze({ run: projectRun(changedResult(run, totalCount)), page: Object.freeze(emptyCounts()) })
-        }
         const retryable = run.status === 'failed' && !TERMINAL_FAILURES.has(run.last_error_code)
         if ((run.status !== 'running' && !retryable) || pageNumber > run.next_page_number) fail('STALE')
         const cursor = { id: runId, tenant_id: tenantId, status: run.status, next_page_number: run.next_page_number }

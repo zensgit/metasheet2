@@ -860,6 +860,30 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         .rows[0],
     ).toEqual({ value: 'original' })
   })
+  it.each(['save', 'skip', 'legacy'])('rechecks quantities at completion after %s and accepts the corrected result', async scenario => {
+    const action = scenario === 'skip' ? 'skip' : 'save'
+    const recordId = sheet + '-quantity-' + scenario
+    await q('INSERT INTO meta_records(id,sheet_id,data,version) VALUES($1,$2,$3::jsonb,1)', [
+      recordId, sheet, JSON.stringify({ [fields.active]: true, [fields.idempotencyKey]: 'plm-' + recordId, [fields.plm]: '4' }),
+    ])
+    const batch = (await post(path, a, { operationId: randomUUID(), recordIds: [recordId] }).expect(200)).body.data
+    const saved = (await mutate(batch.id, recordId, b, 1, action, action === 'save' ? { result: '核对 4 件' } : {}).expect(200)).body.data
+    const finish = (expectedVersion: number) => post(path + '/' + batch.id + '/complete', b, { operationId: randomUUID(), expectedVersion })
+    if (scenario === 'legacy') {
+      await q("UPDATE stock_prep_row_handoff_items SET outcomes=outcomes #- '{process,recordVersion}' WHERE batch_id=$1", [batch.id])
+    } else {
+      await q('UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],$3::jsonb),version=version+1 WHERE id=$1',
+        [recordId, fields.plm, JSON.stringify('6')])
+    }
+    expect((await finish(saved.version).expect(409)).body.error.code).toBe('STOCK_PREP_HANDOFF_MATERIAL_CHANGED')
+    const latest = (await get(path + '/' + batch.id, b)).body.data
+    expect(latest.stepKey).toBe('process')
+    const corrected = await mutate(batch.id, recordId, b, row(latest, recordId).version, 'correct', {
+      recordVersion: row(latest, recordId).recordVersion, result: scenario === 'legacy' ? '核对 4 件' : '核对 6 件', reason: '重新核对',
+    }).expect(200)
+    expect((await finish(corrected.body.data.version).expect(200)).body.data.stepKey).toBe('planning')
+  })
+
   it('keeps stable PLM row identity after refresh, and protects an approval-submitted manual row before handoff', async () => {
     const plm = records[8],
       untouched = records[9]

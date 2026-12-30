@@ -831,6 +831,24 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
   })
 
+  it('keeps this window’s edits when a different submission finished setup', async () => {
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp({ setup() {
+      provideWorkbenchDrafts(zh => zh)
+      return () => h(StockPreparationYidaPreviewPanel)
+    } })
+    app.mount(root)
+    await flush(); await fillStep1(); await testOk()
+    await click('run'); await type('review', 'SYN-REVIEW')
+    fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_CONFLICT', 409))
+    fetchSpy.mockResolvedValueOnce(json(initialized()))
+    await click('save-submit'); await flush()
+    expect(q('status').textContent).toContain('本页修改未保存')
+    expect(q('error').textContent).toBe('YIDA_INITIALIZATION_CONFLICT')
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+  })
+
   it('a lost save reply is never re-POSTed: the page re-reads the status until it is known', async () => {
     vi.useFakeTimers()
     await mount(); await fillStep1(); await testOk()
@@ -843,6 +861,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     fetchSpy.mockResolvedValueOnce(json(initialized(), 200))
     await vi.advanceTimersByTimeAsync(2000); await flush()
     expect(q('initialized')).toBeTruthy()
+    expect(q('status').textContent).toContain('本页提交结果未确认')
     expect(fetchSpy.mock.calls.filter(call => call[1].method === 'POST' && call[0] === endpoint)).toHaveLength(1)
   })
 

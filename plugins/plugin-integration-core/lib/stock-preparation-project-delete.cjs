@@ -343,6 +343,7 @@ async function isProjectDeleted(database, scope) {
 }
 
 function handoffVersion({ tenantId, projectNo }, kind, id) {
+  if (kind === 'shared' && id === false) return `shared:${projectNo}`
   return id ? digest(['stock-prep-handoff', tenantId, projectNo, kind, id]) : null
 }
 
@@ -352,7 +353,7 @@ async function sharedHandoffTargetId(database, scope) {
     const state = await sharedStatus(tx, scope, deletion)
     return state.status === 'ready' ? state.deletionId : null
   })
-  return id === false ? 'shared' : handoffVersion(scope, 'shared', id)
+  return handoffVersion(scope, 'shared', id)
 }
 
 // The activity lock covers one request. A job that checkpoints its source read can be resumed by

@@ -439,7 +439,7 @@ export type YidaSourceReauthorizationCode = 'INPUT' | 'REGISTRY' | 'SHEET' | 'FI
 export type YidaSourceReauthorizationVerdict =
   | Readonly<{ authorized: true }>
   | Readonly<{ authorized: false; code: YidaSourceReauthorizationCode }>
-export type YidaSourceOperation = Readonly<{ operationId: string; fixedOwnerId: string; config?: unknown; selectedRow?: unknown }>
+export type YidaSourceOperation = Readonly<{ operationId?: string; fixedOwnerId: string; config?: unknown; selectedRow?: unknown; source?: unknown }>
 export type YidaSourceReauthorizationActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 /** One planned row's binding, exactly the plugin compiler's shape (yida-send-approval-service.ts YidaSourceRowBinding). */
 export type YidaSourceReauthorizationBinding = Readonly<{
@@ -596,6 +596,21 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
       // Replayed drafts must still send the day displayed by the locked sheet.
       const mapped = new Set(Object.values(bound.fieldDependencies).flat())
       const dates = new Set(fields.filter(f => f.type === 'date' && mapped.has(f.id)).map(f => f.id))
+      // The execution row can already contain an allocated quantity. Compare the original
+      // sheet cells by record id, before allocation, including indirect mapping inputs.
+      if (operation.source !== undefined) {
+        const text = mappingProperty(operation.source, 'rowsText')
+        const records = mappingProperty(mappingProperty(operation.source, 'sourceBinding'), 'records')
+        if (typeof text !== 'string' || !Array.isArray(records)) return refuse('CONFLICT')
+        const index = records.findIndex(entry => mappingProperty(entry, 'recordId') === bound.recordId)
+        const rows: unknown = JSON.parse(text)
+        if (index < 0 || !Array.isArray(rows) || rows.length !== records.length
+          || mappingProperty(record.data, bound.keyFieldId) !== bound.keyValue) return refuse('CONFLICT')
+        for (const [alias, id] of Object.entries(bound.fieldBindings)) {
+          if (!mapped.has(id) || dates.has(id)) continue
+          if ((mappingProperty(record.data, id) ?? null) !== (mappingProperty(rows[index], alias) ?? null)) return refuse('CONFLICT')
+        }
+      }
       if (dates.size) {
         const row = operation.selectedRow
         if (!row || typeof row !== 'object' || !record.data || typeof record.data !== 'object') return refuse('CONFLICT')
@@ -609,6 +624,7 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
           } else if (!isValidDateOnlyInput(raw, zone) || sent !== sheetDay(raw, zone)) return refuse('CONFLICT')
         }
       }
+      if (operation.operationId === undefined) return REAUTHORIZED
       if (!dependencies.loadOperationFilter) return refuse('PROTOCOL')
       const view = await dependencies.loadOperationFilter(trx, who.tenantId, bound, operation)
       if (view === false) return refuse('CONFLICT')
