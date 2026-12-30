@@ -64,6 +64,7 @@ const TARGET_KEYS: Readonly<Record<string, string>> = {
   integration_yida_send_approvals: 'grant_id',
   integration_yida_approved_target: 'target_ref',
   integration_yida_saved_connections: 'connection_id',
+  role_home_org: 'role_id',
 }
 
 /** Rows of the notification table that belong to an approval, not to a sheet (tests/org-isolation/ownership.ts). */
