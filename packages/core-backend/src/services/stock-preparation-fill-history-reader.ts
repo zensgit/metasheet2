@@ -10,12 +10,11 @@ import {
 } from '../multitable/permission-derivation'
 import {
   ensureRecordWriteAllowed, loadDeniedRecordIds, loadFieldPermissionScopeMap, loadViewPermissionScopeMap,
-  resolveReadableSheetIds, resolveSheetReadableCapabilities, rowLevelReadDenyEnabledForSheet, type QueryFn,
+  resolveReadableSheetIds, rowLevelReadDenyEnabledForSheet, type QueryFn, type resolveSheetCapabilitiesForAccess,
 } from '../multitable/permission-service'
 import { getObjectSheetId } from '../multitable/provisioning'
 import { applyPersonalViewOverlay, fetchPersonalViewConfigsForViews, isPersonalViewsEnabled } from '../multitable/personal-view-config'
 import { canEditWhileLocked, lockableFromRow } from '../multitable/record-lock'
-import { SheetNotLiveError } from '../multitable/sheet-liveness'
 import {
   bindHistoryFields, blankHistoryFields, fillHistoryKeys, historyCandidatesByRecord, historyFieldIds, historyMatch,
   type HistoryFields, type HistorySource, type MatchedHistoryTarget,
@@ -34,7 +33,8 @@ type Registration = {
   enabled: boolean
   base_id: string
 }
-const maxSheets = 1024
+const maxReadableSheets = 1024
+const pageSize = 1024
 const stagingSuffix = ':integration-core'
 
 // Keep status and ownership checks outside the LEFT JOIN. An archived or
@@ -67,6 +67,7 @@ function bindRegistration(row: Registration) {
   return { ...row, tenant_id: tenantId, ids: historyFieldIds(projectId, object) }
 }
 type Registered = NonNullable<ReturnType<typeof bindRegistration>>
+type TargetAccess = Awaited<ReturnType<typeof resolveSheetCapabilitiesForAccess>>
 
 async function targetRegistration(query: QueryFn, sheetId: string, access: ResolvedRequestAccess) {
   if (!access.userId) return null
@@ -80,14 +81,29 @@ async function targetRegistration(query: QueryFn, sheetId: string, access: Resol
   return member ? target : null
 }
 
-async function sourceRegistrations(query: QueryFn, target: Registered) {
-  const { rows } = await query(
-    `${registrationSql} AND h.project_id=$2 AND (t.tenant_id=$3 OR (t.sheet_id IS NULL AND h.project_id=$4))
-      LIMIT $5`,
-    [STOCK_PREPARATION_PROJECT_SHEET_PLUGIN, target.project_id, target.tenant_id, target.tenant_id + stagingSuffix, maxSheets + 1],
-  )
-  if (rows.length > maxSheets) throw new Error('HISTORY_UNAVAILABLE')
-  return (rows as Registration[]).map(bindRegistration).filter((sheet): sheet is Registered => !!sheet)
+async function readableRegistrations(query: QueryFn, target: Registered, access: ResolvedRequestAccess) {
+  // (project_id, object_id) is unique. Page the registry in the same snapshot
+  // and retain only readable registrations, including those on later pages.
+  const sources: Registered[] = []
+  let after = ''
+  for (;;) {
+    const { rows } = await query(
+      `${registrationSql} AND h.project_id=$2 AND (t.tenant_id=$3 OR (t.sheet_id IS NULL AND h.project_id=$4))
+         AND h.object_id>$5 ORDER BY h.object_id LIMIT $6`,
+      [STOCK_PREPARATION_PROJECT_SHEET_PLUGIN, target.project_id, target.tenant_id, target.tenant_id + stagingSuffix, after, pageSize],
+    )
+    const page = rows as Registration[]
+    const readable = await resolveReadableSheetIds(undefined, query, page.map(row => row.sheet_id), access)
+    for (const row of page) {
+      if (!readable.has(row.sheet_id)) continue
+      const sheet = bindRegistration(row)
+      if (!sheet) continue
+      sources.push(sheet)
+      if (sources.length > maxReadableSheets) throw new Error('HISTORY_UNAVAILABLE')
+    }
+    if (page.length < pageSize) return sources
+    after = page[page.length - 1].object_id
+  }
 }
 
 /** Display hint only. The preview resolves the selection and all grants again. */
@@ -110,7 +126,7 @@ function forbidden(): never {
 
 async function targetFields(
   req: Request, query: QueryFn, deps: StockPreparationReadDependencies, target: Registered,
-  auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>, viewId?: string,
+  auth: TargetAccess, viewId?: string,
 ) {
   const { access, capabilities } = auth
   let hidden: string[] = []
@@ -129,7 +145,7 @@ async function targetFields(
       ? (await fetchPersonalViewConfigsForViews(query, [viewId], access.userId)).get(viewId) : undefined
     hidden = applyPersonalViewOverlay(view, personal).hiddenFieldIds ?? []
   }
-  const ctx = await deps.context(req, query, target.sheet_id, access, capabilities)
+  const ctx = await deps.context(req, query, target.sheet_id, access, capabilities, { useAccessSnapshot: true })
   if (!ctx) forbidden()
   const allowed = new Set(ctx.readableEchoFieldIds)
   await deps.withhold(req, query, target.sheet_id, allowed, ctx.fields)
@@ -154,7 +170,7 @@ type Selection =
   | { recordId: string; reason?: never; target: MatchedHistoryTarget }
 
 async function selectedRows(
-  query: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>,
+  query: QueryFn, auth: TargetAccess,
   sheet: Registered, fields: HistoryFields, recordIds: string[],
 ) {
   const { access, capabilities, sheetScope } = auth
@@ -191,13 +207,12 @@ type SourceSheet = {
   sheet_id: string; project_no: string | null; gated: boolean; fields: HistoryFields
 }
 async function sourceSheets(query: QueryFn, access: ResolvedRequestAccess, destination: Registered, target: HistoryFields) {
-  const sheets = await sourceRegistrations(query, destination)
-  const readable = await resolveReadableSheetIds(undefined, query, sheets.map(sheet => sheet.sheet_id), access)
-  const sources = sheets.filter(sheet => readable.has(sheet.sheet_id))
-  const fieldScopeMap = await loadFieldPermissionScopeMap(query, [...readable], access.userId)
+  const sources = await readableRegistrations(query, destination, access)
+  const readable = sources.map(sheet => sheet.sheet_id)
+  const fieldScopeMap = await loadFieldPermissionScopeMap(query, readable, access.userId)
   const { rows } = await query(
     'SELECT sheet_id,id,type,property FROM meta_fields WHERE sheet_id=ANY($1::text[]) AND id=ANY($2::text[])',
-    [[...readable], sources.flatMap(sheet => Object.values(sheet.ids))],
+    [readable, sources.flatMap(sheet => Object.values(sheet.ids))],
   )
   const bySheet = new Map<string, MultitableField[]>()
   for (const row of rows as Array<{ sheet_id: string }>) {
@@ -224,6 +239,16 @@ async function sourceSheets(query: QueryFn, access: ResolvedRequestAccess, desti
 // Pass the same trim characters as String.trim(). PostgreSQL's btrim(text) alone
 // would miss e.g. tabs and ideographic spaces. No case folding or numeric casts.
 const trimChars = ' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+
+// Match isValidLeadTimeDays before ranking and again on mixed rows before
+// JSON parsing can round a high-precision fraction to a safe integer.
+const validHistoryCell = `
+  CASE WHEN f.key<>'leadTimeDays' THEN jsonb_typeof(r.data->(s.fields->>f.key))='string'
+         AND btrim(r.data->>(s.fields->>f.key),$3)<>''
+       WHEN jsonb_typeof(r.data->(s.fields->>f.key))='number' THEN
+         (r.data->(s.fields->>f.key))::numeric BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
+         AND mod((r.data->(s.fields->>f.key))::numeric,1)=0
+       ELSE false END`
 
 // One cursor per batch of keys. COALESCE gives each source exactly one key:
 // a matching material is already considered in the first pass, and a different
@@ -252,9 +277,7 @@ const historyCursor = `
        AND r.updated_at IS NOT NULL
        AND EXISTS (
          SELECT 1 FROM unnest($4::text[]) AS f(key)
-          WHERE CASE WHEN f.key='leadTimeDays' THEN jsonb_typeof(r.data->(s.fields->>f.key))='number'
-                ELSE jsonb_typeof(r.data->(s.fields->>f.key))='string'
-                  AND btrim(r.data->>(s.fields->>f.key),$3)<>'' END
+          WHERE ${validHistoryCell}
        )
   ), ranked AS (
     SELECT *,row_number() OVER (PARTITION BY match_key,gated ORDER BY updated_at DESC,id COLLATE "C") AS pos
@@ -265,17 +288,16 @@ const historyCursor = `
 
 type Match = { sheet_id: string; id: string; match_key: string; gated: boolean }
 
-async function visibleMatches(query: QueryFn, actor: string, sheets: SourceSheet[], keys: string[]) {
+async function visibleMatches(
+  query: QueryFn, actor: string, sheets: SourceSheet[], keys: string[], targets: ReadonlySet<string>,
+) {
   await query(historyCursor, [JSON.stringify(sheets), keys, trimChars, fillHistoryKeys])
   const selected = new Map<string, Match[]>()
   const pending = new Set(keys)
-  for (let page = 0; page < 32; page++) {
-    // On the final page a one-ID lookahead distinguishes an exact fit from truncation.
-    const pageRows = (await query(page === 31
-      ? 'FETCH FORWARD 1025 FROM stock_fill_matches'
-      : 'FETCH FORWARD 1024 FROM stock_fill_matches')).rows as Match[]
-    const exhausted = pageRows.length < (page === 31 ? 1025 : 1024)
-    if (pageRows.length > 1024) pageRows.pop()
+  // A page is a memory bound only. Denials never spend a candidate slot.
+  // The shared deadline aborts the entire preview if the ranking is incomplete.
+  while (pending.size) {
+    const pageRows = (await query(`FETCH FORWARD ${pageSize} FROM stock_fill_matches`)).rows as Match[]
     const restricted = pageRows.filter(row => row.gated && pending.has(row.match_key))
     const denied = restricted.length
       ? await loadDeniedRecordIds(query, [...new Set(restricted.map(row => row.sheet_id))], actor, restricted.map(row => row.id))
@@ -285,16 +307,20 @@ async function visibleMatches(query: QueryFn, actor: string, sheets: SourceSheet
       const bucket = selected.get(row.match_key) ?? []
       bucket.push(row)
       selected.set(row.match_key, bucket)
-      if (bucket.length === 4) pending.delete(row.match_key)
+      // A fourth hit is needed only when a selected row would exclude itself.
+      if (bucket.length === 4 || (bucket.length === 3 && !bucket.some(hit => targets.has(hit.id)))) {
+        pending.delete(row.match_key)
+      }
     }
-    if (exhausted || !pending.size) return selected
+    if (pageRows.length < pageSize) break
   }
-  // Refuse rather than present an incomplete ranking.
-  throw new Error('HISTORY_UNAVAILABLE')
+  return selected
 }
 
-async function readSources(query: QueryFn, actor: string, sheets: SourceSheet[], keys: string[]) {
-  const matches = await visibleMatches(query, actor, sheets, keys)
+async function readSources(
+  query: QueryFn, actor: string, sheets: SourceSheet[], keys: string[], targets: ReadonlySet<string>,
+) {
+  const matches = await visibleMatches(query, actor, sheets, keys, targets)
   await query('CLOSE stock_fill_matches')
   const result = new Map<string, HistorySource[]>()
   if (!matches.size) return result
@@ -306,10 +332,10 @@ async function readSources(query: QueryFn, actor: string, sheets: SourceSheet[],
     `SELECT r.id,r.updated_at,r.data->>(s.fields->>'projectNo') AS project,
             r.data->>(s.fields->>'componentSpec') AS spec,
             (SELECT jsonb_object_agg(f.key,r.data->(s.fields->>f.key))
-               FROM unnest($2::text[]) AS f(key)) AS cells
+               FROM unnest($2::text[]) AS f(key) WHERE ${validHistoryCell}) AS cells
        FROM jsonb_to_recordset($1::jsonb) AS s(id text,sheet_id text,fields jsonb)
        JOIN meta_records r ON r.sheet_id=s.sheet_id AND r.id=s.id`,
-    [JSON.stringify(selected), fillHistoryKeys],
+    [JSON.stringify(selected), fillHistoryKeys, trimChars],
   )
   type Projection = { id: string; project: string; updated_at: Date; spec: string | null; cells: HistorySource['values'] }
   const values = new Map((rows as Projection[]).map(row => [row.id, row]))
@@ -326,20 +352,17 @@ async function readSources(query: QueryFn, actor: string, sheets: SourceSheet[],
 }
 
 export async function readStockPreparationFillHistory(
-  req: Request, query: QueryFn, deps: StockPreparationReadDependencies, recordIds: string[], viewId?: string,
+  req: Request, query: QueryFn, deps: StockPreparationReadDependencies, auth: TargetAccess, recordIds: string[], viewId?: string,
 ) {
-  const sheetId = req.params.sheetId
-  const auth = await resolveSheetReadableCapabilities(req, query, sheetId)
-  if (!auth.access.userId || !auth.capabilities.canRead || !auth.capabilities.canEditRecord) forbidden()
-  if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheetId, auth.sheetLiveness)
-  const sheet = await targetRegistration(query, sheetId, auth.access)
+  const sheet = await targetRegistration(query, req.params.sheetId, auth.access)
   if (!sheet) forbidden()
   const { fields, options } = await targetFields(req, query, deps, sheet, auth, viewId)
   const selection = await selectedRows(query, auth, sheet, fields, recordIds)
   const targets = selection.flatMap(row => row.target ? [row.target] : [])
   const sheets = targets.length ? await sourceSheets(query, auth.access, sheet, fields) : []
+  const targetIds = new Set(targets.map(target => target.recordId))
   const byRecord = await historyCandidatesByRecord(targets, fields, options,
-    keys => readSources(query, auth.access.userId, sheets, keys))
+    keys => readSources(query, auth.access.userId, sheets, keys, targetIds))
   return {
     rows: selection.map(({ recordId, reason, target }) => {
       if (!target) return { recordId, version: null, reason, blankFieldIds: [], candidates: [] }

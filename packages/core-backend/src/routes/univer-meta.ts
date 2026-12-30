@@ -6756,6 +6756,7 @@ export async function buildRecordPatchContext(
   sheetId: string,
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
+  options?: { useAccessSnapshot: boolean },
 ): Promise<RecordPatchRouteContext | null> {
   const fieldRes = await query(
     'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
@@ -6764,7 +6765,10 @@ export async function buildRecordPatchContext(
   if (fieldRes.rows.length === 0) return null
 
   const fields = (fieldRes.rows as any[]).map(serializeFieldRow)
-  const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities)
+  // A preview already resolved RBAC in its read-only transaction. Use that same
+  // authority for any cross-sheet formula checks instead of borrowing again.
+  const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities,
+    undefined, options?.useAccessSnapshot ? access : undefined)
   return { fields, ...readability, fieldById: buildFieldMutationGuardMap(fields) }
 }
 
@@ -6776,6 +6780,7 @@ async function resolveRecordPatchReadability(
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
   calculationFields?: UniverMetaField[],
+  authorityAccess?: ResolvedRequestAccess,
 ) {
   const visiblePropertyFields = filterVisiblePropertyFields(fields)
   const echoFieldScopeMap = access.userId
@@ -6797,7 +6802,7 @@ async function resolveRecordPatchReadability(
     sheetId,
     echoVisibleFields,
     new Set(echoVisibleFields.map((field) => field.id)),
-    undefined,
+    authorityAccess,
     calculationFields,
   )
   const readableEchoFields = echoVisibleFields.filter((field) => readableEchoFieldIds.has(field.id))

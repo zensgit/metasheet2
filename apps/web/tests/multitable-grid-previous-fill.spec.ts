@@ -211,6 +211,34 @@ describe('stock preparation previous entries', () => {
     expect(patch).not.toHaveBeenCalled()
   })
 
+  it.each([
+    {
+      status: 429, code: 'HISTORY_BUSY', zh: '正在读取历史填写，请稍后重试',
+      en: 'A history lookup is in progress. Please try again shortly.',
+    },
+    {
+      status: 503, code: 'HISTORY_TIMEOUT', zh: '历史数据较多，暂时无法读取，请减少所选行数后重试',
+      en: 'Loading previous entries took too long. Select fewer rows and try again.',
+    },
+    {
+      status: 503, code: 'HISTORY_UNAVAILABLE', zh: '读取历史填写失败，请重新读取表格后再试。',
+      en: 'Could not load previous entries. Reload the table and try again.',
+    },
+  ])('shows localized guidance for $code without exposing the server message', async ({ status, code, zh, en }) => {
+    await mount()
+    history.mockResolvedValueOnce(Response.json({ ok: false, error: { code, message: 'fixture-detail' } }, { status }))
+    await open()
+    const alertText = () => dialog()?.querySelector('[role="alert"]')?.textContent
+    await vi.waitFor(() => expect(alertText()).toBe(zh))
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(alertText()).toBe(en)
+    expect(dialog()?.textContent).not.toContain('fixture-detail')
+    expect(cards()).toHaveLength(0)
+    expect(history).toHaveBeenCalledOnce()
+    expect(patch).not.toHaveBeenCalled()
+  })
+
   it('does not reveal or fill a hidden note even if included in the response', async () => {
     await mount('hide-note')
     await open()

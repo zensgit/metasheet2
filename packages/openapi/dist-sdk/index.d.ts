@@ -38411,7 +38411,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Unable to read a complete authorized preview */
+            /** @description Another preview is running for this user or the process is at capacity (HISTORY_BUSY) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview exceeded the eight-second budget (HISTORY_TIMEOUT) or could not be completed (HISTORY_UNAVAILABLE) */
             503: {
                 headers: {
                     [name: string]: unknown;

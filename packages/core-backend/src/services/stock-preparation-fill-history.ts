@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { classifySelectCellValue, normalizeJson, type MultitableField } from '../multitable/field-codecs'
 import { isFieldWriteForbidden, type MultitableFieldPermission } from '../multitable/permission-derivation'
 import { getObjectFieldId } from '../multitable/provisioning'
+import { isValidLeadTimeDays } from '../multitable/stock-preparation-light-fill'
 
 const id = z.string().min(1).max(255).refine(value => value === value.trim() && !value.includes('\0'))
 export const fillHistoryRequest = z.object({
@@ -111,7 +112,7 @@ export function historyCandidates(
       const value = source.values[key]
       if (!field) continue
       if (key === 'leadTimeDays') {
-        if (typeof value === 'number' && Number.isFinite(value)) values[field] = value
+        if (isValidLeadTimeDays(value)) values[field] = value
       } else if (typeof value === 'string' && value.trim()) {
         if (shape[key] === 'select' && classifySelectCellValue(value, options.get(field) ?? []) !== 'ok') {
           missingOptionFieldIds.push(field)

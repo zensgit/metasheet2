@@ -4,9 +4,15 @@ import { createRequire } from 'node:module'
 import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { poolManager } from '../../src/integration/db/connection-pool'
+import { ConnectionPool, poolManager } from '../../src/integration/db/connection-pool'
+import { APPROVAL_PROJECTION_BASE_ID, deriveProjectionFieldId } from '../../src/multitable/approval-projection-constants'
+import type { FieldPermissionScope } from '../../src/multitable/permission-derivation'
+import {
+  loadDeniedRecordIds, loadFieldPermissionScopeMap, loadRowLevelReadDenyEnabled, rowLevelReadDenyEnabledForSheet, type QueryFn,
+} from '../../src/multitable/permission-service'
 import { getObjectFieldId, getObjectSheetId, getObjectViewId } from '../../src/multitable/provisioning'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { runFillHistoryPreview } from '../../src/services/stock-preparation-fill-history-preview'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const requirePlugin = createRequire(import.meta.url)
@@ -126,6 +132,7 @@ export function defineStockPreparationFillHistoryCases() {
         req.user = (req.header('x-test-admin') === 'true'
           ? { id: actor, role: 'admin' }
           : { id: actor, perms: ['stock-prep:read', 'stock-prep:operate'] }) as typeof req.user
+        if (req.header('x-test-rbac') === 'true') req.user = { sub: actor } as typeof req.user
         const claim = req.header('x-test-tenant-claim')
         if (claim !== 'none') req.authenticatedTenantId = claim ?? tenant
         next()
@@ -153,9 +160,13 @@ export function defineStockPreparationFillHistoryCases() {
         await q('DELETE FROM ' + table + ' WHERE sheet_id=ANY($1::text[])', [ids])
       }
       await q('DELETE FROM meta_sheets WHERE id=ANY($1::text[])', [ids])
+      await q('DELETE FROM sheet_permission_versions WHERE sheet_id=ANY($1::text[])', [ids])
       await q('DELETE FROM meta_bases WHERE id=$1', [base])
       await q('DELETE FROM user_orgs WHERE user_id=$1', [actor])
+      await q('DELETE FROM user_home_org WHERE user_id=$1', [actor])
+      await q('DELETE FROM orgs WHERE org_id=ANY($1::text[])', [[tenant, otherOrg.tenant]])
       await q('DELETE FROM users WHERE id=$1', [actor])
+      await q('DELETE FROM subject_authorization_versions WHERE subject_id=$1', [actor])
     })
 
     it('advertises only writable history fields on registered sheets in the grid context', async () => {
@@ -274,6 +285,28 @@ export function defineStockPreparationFillHistoryCases() {
       expect((await preview(main, id).expect(200)).body.data.rows[0].candidates).toEqual(result.candidates)
     })
 
+    it('excludes invalid lead times before SQL ranking and preserves valid cells in mixed rows', async () => {
+      const drawing = 'D-lead-time'
+      const lead = main.field('leadTimeDays')
+      // Self takes one of the four slots. Even one invalid entry would displace the oldest valid one.
+      const id = await row(main, drawing, 15, { notes: 'self' })
+      for (const leadTimeDays of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '0', true, {}]) {
+        await row(main, drawing, 10, { leadTimeDays })
+      }
+      const mixed = await row(main, drawing, 3, { notes: 'usable' })
+      // This fraction would round to 1 if validated only after conversion to a JS number.
+      await q('UPDATE meta_records SET data=data || jsonb_build_object($2::text,1.00000000000000001) WHERE id=$1',
+        [mixed, lead])
+      await row(main, drawing, 2, { leadTimeDays: 0 })
+      await row(main, drawing, 1, { leadTimeDays: Number.MAX_SAFE_INTEGER })
+      const { candidates } = (await preview(main, id).expect(200)).body.data.rows[0]
+      expect(candidates.map((candidate: { values: unknown }) => candidate.values)).toEqual([
+        { [main.field('notes')]: 'usable' },
+        { [lead]: 0 },
+        { [lead]: Number.MAX_SAFE_INTEGER },
+      ])
+    })
+
     it('uses the registered pack code first, maps project fields, and omits hidden, unwritable and obsolete options', async () => {
       const id = await row(target, 'D-2', 9, { ext_materialCode: '  PART-2' })
       const from = await row(source, 'other drawing', 1, {
@@ -387,19 +420,106 @@ export function defineStockPreparationFillHistoryCases() {
       }
     })
 
-    it('finds the next visible result past an entire page of rule-denied rows', async () => {
-      const id = await row(target, 'D-page', 4)
-      const excluded = await row(source, 'D-page', 3, { procurementReply: 'exclude', leadTimeDays: 99 })
-      // 1,025 newer denied matches, including the original. Seed them in one statement.
-      await q(`INSERT INTO meta_records(id,sheet_id,data,updated_at)
-        SELECT r.id || '-' || n,r.sheet_id,r.data || jsonb_build_object($2::text,'copy-' || n),r.updated_at
-        FROM meta_records r CROSS JOIN generate_series(1,1024) AS copies(n) WHERE r.id=$1`,
-        [excluded, source.field('idempotencyKey')])
-      await row(source, 'D-page', 1, { leadTimeDays: 2 })
-      const result = (await preview(target, id).expect(200)).body.data.rows[0]
-      expect(result.candidates).toHaveLength(1)
-      expect(result.candidates[0].values).toEqual({ [target.field('leadTimeDays')]: 2 })
+    it('refuses an overlapping HTTP preview before pool access, and never echoes timeout details', async () => {
+      const id = await row(main, 'D-admission', 1)
+      const pool = poolManager.get()
+      await runFillHistoryPreview(actor, work => pool.transaction(work), async () => {
+        const get = vi.spyOn(poolManager, 'get')
+        try {
+          const response = await preview(main, id).set('x-test-rbac', 'true').expect(429)
+          expect(get).not.toHaveBeenCalled()
+          expect(response.body).toEqual({ ok: false, error: { code: 'HISTORY_BUSY', message: '正在读取历史填写，请稍后重试' } })
+        } finally { get.mockRestore() }
+      })
+      const cancelled = vi.spyOn(pool, 'transaction').mockRejectedValueOnce(Object.assign(new Error('private detail'), { code: '57014' }))
+      try {
+        const response = await preview(main, id).expect(503)
+        expect(response.body).toEqual({ ok: false, error: {
+          code: 'HISTORY_TIMEOUT', message: '历史数据较多，暂时无法读取，请减少所选行数后重试',
+        } })
+      } finally { cancelled.mockRestore() }
+      // Even the permissions fallback for a token with just a subject must
+      // run on the bounded transaction, never on a second pool connection.
+      const outside = vi.spyOn(pool, 'query')
+      try {
+        await preview(main, id).set('x-test-rbac', 'true').expect(200)
+        expect(outside).not.toHaveBeenCalled()
+      } finally { outside.mockRestore() }
     })
+
+    it('rolls back a PostgreSQL statement timeout and returns the same connection with its original settings', async () => {
+      const pool = new ConnectionPool({ connectionString: process.env.DATABASE_URL, max: 1, statement_timeout: 30_000 })
+      const settings = async () => (await pool.query(
+        "SELECT pg_backend_pid() AS pid, current_setting('statement_timeout') AS timeout",
+      )).rows
+      try {
+        const before = await settings()
+        // Advance only the JS budget. PostgreSQL actually cancels the query.
+        vi.useFakeTimers({ toFake: ['performance'] })
+        await expect(runFillHistoryPreview(actor, work => pool.transaction(work), async query => {
+          vi.advanceTimersByTime(7900)
+          await query('SELECT pg_sleep(1)')
+        })).rejects.toMatchObject({ status: 503, code: 'HISTORY_TIMEOUT' })
+        expect(await settings()).toEqual(before)
+        await runFillHistoryPreview(actor, work => pool.transaction(work), query => query('SELECT 1'))
+        expect(await settings()).toEqual(before)
+      } finally {
+        vi.useRealTimers()
+        pool.stopMetricsCollection()
+        await pool.getInternalPool().end()
+      }
+    })
+
+    it('keeps the full preview past 1,024 unreadable registrations and refuses a readable overflow', async () => {
+      const drawing = 'D-registry-page'
+      const id = await row(main, drawing, 4)
+      for (const day of [1, 2, 3]) await row(source, drawing, day, { leadTimeDays: day })
+      const baseline = (await preview(main, id).expect(200)).body
+      expect(baseline.data.rows[0].candidates).toMatchObject([3, 2, 1].map(day => ({
+        projectNo: source.projectNo, values: { [main.field('leadTimeDays')]: day },
+      })))
+      await preview(main, id).set('x-test-admin', 'true').expect(200)
+      // These valid shared registrations sort before the dedicated source (..._sandbox_p_...).
+      const objects = Array.from({ length: 1024 }, (_, i) => 'plm_stock_preparation_sandbox_0hidden_' + i)
+      const ids = objects.map(object => getObjectSheetId(main.projectId, object))
+      try {
+        await q(`INSERT INTO meta_sheets(id,base_id,name)
+          SELECT id,$2,id FROM unnest($1::text[]) AS s(id)`, [ids, base])
+        const registered = await q(`INSERT INTO plugin_multitable_object_registry(sheet_id,project_id,object_id,plugin_name)
+          SELECT id,$2,object_id,'plugin-integration-core' FROM unnest($1::text[],$3::text[]) AS s(id,object_id)`,
+          [ids, main.projectId, objects])
+        expect(registered.rowCount).toBe(1024)
+        expect((await preview(main, id).expect(200)).body).toEqual(baseline)
+        const overflow = await preview(main, id).set('x-test-admin', 'true').expect(503)
+        expect(overflow.body).toMatchObject({ ok: false, error: { code: 'HISTORY_UNAVAILABLE' } })
+        expect(overflow.body.data).toBeUndefined()
+      } finally {
+        await q('DELETE FROM meta_sheets WHERE base_id=$1 AND id=ANY($2::text[])', [base, ids])
+        await q('DELETE FROM sheet_permission_versions WHERE sheet_id=ANY($1::text[])', [ids])
+      }
+    })
+
+    it('keeps the full preview past 32,769 newer rule-denied matches', async () => {
+      const drawing = 'D-page'
+      const id = await row(target, drawing, 5)
+      for (const day of [1, 2, 3]) await row(source, drawing, day, { leadTimeDays: day })
+      const baseline = (await preview(target, id).expect(200)).body
+      expect(baseline.data.rows[0].candidates).toMatchObject([3, 2, 1].map(day => ({
+        values: { [target.field('leadTimeDays')]: day },
+      })))
+      const excluded = await row(source, drawing, 4, { procurementReply: 'exclude', leadTimeDays: 99 })
+      try {
+        // One seed plus 32 full cursor pages. Keep the fixture out of the other previews.
+        const copies = await q(`INSERT INTO meta_records(id,sheet_id,data,updated_at)
+          SELECT r.id || '-' || n,r.sheet_id,r.data || jsonb_build_object($2::text,r.id || '-' || n),r.updated_at
+          FROM meta_records r CROSS JOIN generate_series(1,32768) AS copies(n) WHERE r.id=$1`,
+          [excluded, source.field('idempotencyKey')])
+        expect(copies.rowCount).toBe(32768)
+        expect((await preview(target, id).expect(200)).body).toEqual(baseline)
+      } finally {
+        await q("DELETE FROM meta_records WHERE sheet_id=$1 AND (id=$2 OR id LIKE $2 || '-%')", [source.id, excluded])
+      }
+    }, 60_000)
 
     it('keeps each sheet’s conditional rules separate and withholds a denied selection as well as its history', async () => {
       const id = await row(target, 'D-mixed', 4)
@@ -466,5 +586,106 @@ export function defineStockPreparationFillHistoryCases() {
       expect(conflict.body.error.code).toBe('VERSION_CONFLICT')
       expect(await stored()).toEqual([{ version: 2, notes: 'later edit' }])
     })
+
+    // Compare both paths on one connection, then roll back the role, group and policy changes.
+    function withPermissionFixture(run: (query: QueryFn) => Promise<void>) {
+      return poolManager.get().transaction(async ({ query }) => {
+        await query('SAVEPOINT permissions')
+        await run(query)
+        await query('ROLLBACK TO SAVEPOINT permissions')
+      })
+    }
+
+    it('matches per-sheet field scopes and row denials across subjects, mixed rules and opt-out', () =>
+      withPermissionFixture(async query => {
+        const role = 'role-' + seed
+        await query('INSERT INTO roles(id,name) VALUES($1,$2)', [role, role])
+        await query('INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)', [actor, role])
+        const group = (await query('INSERT INTO platform_member_groups(name) VALUES($1) RETURNING id',
+          ['group-' + seed])).rows[0] as { id: string }
+        await query('INSERT INTO platform_member_group_members(group_id,user_id) VALUES($1,$2)', [group.id, actor])
+
+        // Combine the existing user grants with conflicting role and member-group grants.
+        await query(`INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only)
+          VALUES($1,$2,'role',$3,true,true),($4,$5,'member-group',$6,false,false),
+                ($7,$8,'member-group',$6,true,true),($7,$9,'user',$10,false,false)`,
+          [source.id, source.field('notes'), role, target.id, target.field('makeOrBuy'), group.id,
+            main.id, main.field('notes'), main.field('blankType'), 'other-' + seed])
+        const ids = [source.id, target.id, main.id]
+        const singleFields = new Map<string, FieldPermissionScope>()
+        for (const id of ids) {
+          for (const [field, scope] of await loadFieldPermissionScopeMap(query, id, actor)) singleFields.set(field, scope)
+        }
+        expect(singleFields).toEqual(new Map([
+          [source.field('notes'), { visible: false, readOnly: true }],
+          [target.field('makeOrBuy'), { visible: false, readOnly: true }],
+          [main.field('notes'), { visible: true, readOnly: true }],
+        ]))
+        expect(await loadFieldPermissionScopeMap(query, ids, actor)).toEqual(singleFields)
+
+        // Source already has a text equality rule. The malformed entry must leave it in force.
+        await query(`UPDATE meta_sheets SET conditional_read_rules=conditional_read_rules || '[{"effect":"deny_read"}]'::jsonb
+          WHERE id=$1`, [source.id])
+        for (const s of [target, main]) {
+          await query('UPDATE meta_sheets SET row_level_read_permissions_enabled=$2,conditional_read_rules=$3::jsonb WHERE id=$1',
+            [s.id, s === target, JSON.stringify([{ id: 'days', fieldId: s.field('leadTimeDays'),
+              operator: 'gte', value: 10, effect: 'deny_read' }])])
+        }
+        const page: string[] = []
+        async function add(s: Sheet, operand: string | number) {
+          const id = randomUUID()
+          const field = s.field(s === source ? 'procurementReply' : 'leadTimeDays')
+          await query('INSERT INTO meta_records(id,sheet_id,data) VALUES($1,$2,$3::jsonb)',
+            [id, s.id, JSON.stringify({ [field]: operand })])
+          page.push(id)
+          return id
+        }
+        const userDeny = await add(source, 'allowed')
+        const groupDeny = await add(source, 'allowed')
+        const roleDeny = await add(target, 0)
+        const textDeny = await add(source, 'exclude')
+        const numericDeny = await add(target, 10)
+        const optOut = await add(main, 10)
+        const visible = await add(target, 9)
+        await add(source, 'allowed')
+        await query(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)
+          VALUES($1,$2,'user',$3,'none'),($1,$4,'member-group',$5,'none'),($1,$4,'user',$3,'write'),
+                ($6,$7,'role',$8,'none'),($9,$10,'user',$3,'none'),($6,$11,'user',$12,'none')`,
+          [source.id, userDeny, actor, groupDeny, group.id, target.id, roleDeny, role, main.id, optOut, visible, 'other-' + seed])
+
+        // Compare raw denials too. Only the caller applies the sheet opt-in before filtering a page.
+        const rawDenied = new Set<string>()
+        const singleDenied = new Set<string>()
+        for (const id of ids) {
+          const enabled = await loadRowLevelReadDenyEnabled(query, id)
+          for (const denied of await loadDeniedRecordIds(query, id, actor, page)) {
+            rawDenied.add(denied)
+            if (enabled) singleDenied.add(denied)
+          }
+        }
+        expect(singleDenied).toEqual(new Set([userDeny, groupDeny, roleDeny, textDeny, numericDeny]))
+        expect(rawDenied).toEqual(new Set([...singleDenied, optOut]))
+        expect(await loadDeniedRecordIds(query, ids, actor, page)).toEqual(rawDenied)
+        const metadata = await query(`SELECT id,base_id,row_level_read_permissions_enabled AS enabled
+          FROM meta_sheets WHERE id=ANY($1::text[])`, [ids])
+        const rows = metadata.rows as Array<{ id: string; base_id: string; enabled: boolean }>
+        const gated = rows.filter(rowLevelReadDenyEnabledForSheet).map(s => s.id)
+        expect(new Set(gated)).toEqual(new Set([source.id, target.id]))
+        expect(await loadDeniedRecordIds(query, gated, actor, page)).toEqual(singleDenied)
+      }))
+
+    it('refuses a batched row-denial lookup containing an approval projection sheet', () =>
+      withPermissionFixture(async query => {
+        const projection = 'projection-' + seed
+        const id = randomUUID()
+        await query("INSERT INTO meta_bases(id,name) VALUES($1,'Projection') ON CONFLICT(id) DO NOTHING",
+          [APPROVAL_PROJECTION_BASE_ID])
+        await query("INSERT INTO meta_sheets(id,base_id,name) VALUES($1,$2,'Approvals')", [projection, APPROVAL_PROJECTION_BASE_ID])
+        await query('INSERT INTO meta_records(id,sheet_id,data) VALUES($1,$2,$3::jsonb)',
+          [id, projection, JSON.stringify({ [deriveProjectionFieldId(projection, 'requesterId')]: 'other-' + seed })])
+        expect(await loadDeniedRecordIds(query, projection, actor, [id])).toEqual(new Set([id]))
+        await expect(loadDeniedRecordIds(query, [source.id, projection], actor, [id]))
+          .rejects.toThrow('Unsupported record permission scope')
+      }))
   })
 }

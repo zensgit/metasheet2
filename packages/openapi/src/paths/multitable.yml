@@ -2622,7 +2622,8 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Target access denied }
         '404': { description: Sheet is unavailable }
-        '503': { description: Unable to read a complete authorized preview }
+        '429': { description: Another preview is running for this user or the process is at capacity (HISTORY_BUSY) }
+        '503': { description: Preview exceeded the eight-second budget (HISTORY_TIMEOUT) or could not be completed (HISTORY_UNAVAILABLE) }
 
   /api/multitable/sheets/{sheetId}/stock-prep-fill-progress:
     post:

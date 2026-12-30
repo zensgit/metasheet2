@@ -28,7 +28,7 @@ import {
   type HandoffFlowContext,
 } from '../multitable/stock-preparation-handoff-flow'
 import { deriveRecordPermissions, isFieldWriteForbidden, type RecordPermissionScope } from '../multitable/permission-derivation'
-import { hasPermission, resolveRequestAccess } from '../multitable/access'
+import { hasPermission, requestAccessUserId, resolveRequestAccess, type ResolvedRequestAccess } from '../multitable/access'
 import { DEFAULT_OBJECT_VIEW_LOGICAL_ID, getObjectFieldId, getObjectViewId } from '../multitable/provisioning'
 import {
   deriveManualRowsFieldIds,
@@ -47,6 +47,7 @@ import { readStockPreparationSelectedAppendReceipts } from '../multitable/stock-
 import { projectLightFillProgress, type FillRole } from '../multitable/stock-preparation-light-fill'
 import { fillHistoryRequest } from '../services/stock-preparation-fill-history'
 import { readStockPreparationFillHistory } from '../services/stock-preparation-fill-history-reader'
+import { runFillHistoryPreview } from '../services/stock-preparation-fill-history-preview'
 import { isManualSupplementRow } from '../multitable/stock-preparation-manual-rows'
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
 import {
@@ -1036,23 +1037,34 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
   }
   router.post('/sheets/:sheetId/stock-prep-execution-checks/read', authorize, executionRoute(false))
   router.post('/sheets/:sheetId/stock-prep-execution-checks', authorize, executionRoute(true))
-  router.post('/sheets/:sheetId/stock-prep-fill-history', authorize, async (req, res) => {
+  // The usual authorize middleware checks out a connection. For previews,
+  // admit the actor first and authorize once inside the read-only snapshot.
+  const historyPreview = (read: (
+    req: Request, query: QueryFn, access: ResolvedRequestAccess, input: z.infer<typeof fillHistoryRequest>,
+  ) => ReturnType<typeof readStockPreparationFillHistory>) => async (req: Request, res: Response) => {
     res.set('Cache-Control', 'private, no-store')
     const input = fillHistoryRequest.safeParse(req.body)
     if (!input.success) return res.status(400).json({ ok: false, error: {
       code: 'VALIDATION_ERROR', message: '请选择 1 至 200 行备料明细',
     } })
     try {
-      const data = await poolManager.get().transaction(async ({ query }) => {
-        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        return readStockPreparationFillHistory(req, query, deps, input.data.recordIds, input.data.viewId)
-      })
+      const data = await runFillHistoryPreview(requestAccessUserId(req).trim(),
+        work => poolManager.get().transaction(work),
+        async query => read(req, query, await resolveRequestAccess(req, query), input.data))
       return res.json({ ok: true, data })
     } catch (err) {
       if (err instanceof HandoffRefusal || err instanceof SheetNotLiveError) return failure(res, err)
       return res.status(503).json({ ok: false, error: { code: 'HISTORY_UNAVAILABLE', message: '暂时无法读取历史填写' } })
     }
-  })
+  }
+  router.post('/sheets/:sheetId/stock-prep-fill-history', historyPreview(async (req, query, access, input) => {
+    const sheet = req.params.sheetId
+    const auth = await resolveSheetCapabilitiesForAccess(query, sheet, access)
+    if (!auth.capabilities.canRead || !auth.capabilities.canEditRecord)
+      throw new HandoffRefusal(403, 'FORBIDDEN', '无法参考历史填写')
+    if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
+    return readStockPreparationFillHistory(req, query, deps, auth, input.recordIds, input.viewId)
+  }))
   router.post('/sheets/:sheetId/stock-prep-fill-progress', authorize, async (req, res) => {
     res.set('Cache-Control', 'private, no-store')
     const input = fillSelection.safeParse(req.body)

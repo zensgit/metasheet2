@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MultitableField } from '../../src/multitable/field-codecs'
 import { deriveFieldPermissions } from '../../src/multitable/permission-derivation'
 import { loadDeniedRecordIds, loadFieldPermissionScopeMap, type QueryFn } from '../../src/multitable/permission-service'
@@ -6,6 +6,7 @@ import {
   bindHistoryFields, blankHistoryFields, fillHistoryRequest, historyCandidates, historyCandidatesByRecord, historyFieldIds, historyMatch,
   type HistorySource,
 } from '../../src/services/stock-preparation-fill-history'
+import { runFillHistoryPreview } from '../../src/services/stock-preparation-fill-history-preview'
 
 const ids = historyFieldIds('example:integration-core', 'plm_stock_preparation_main')
 const row = { recordId: 'self', version: 3, data: {
@@ -95,6 +96,22 @@ describe('previous stock preparation entries', () => {
     expect(choices.size).toBe(1)
   })
 
+  it('skips invalid lead times before taking three and keeps other valid cells in the same entry', () => {
+    const invalid = [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, '0', true]
+    const candidates = historyCandidates(row, ids, new Map(), [
+      ...invalid.map((leadTimeDays, index) => source(String(index), { leadTimeDays })),
+      source('mixed', { leadTimeDays: -2, notes: 'usable' }),
+      source('zero', { leadTimeDays: 0 }),
+      source('max', { leadTimeDays: Number.MAX_SAFE_INTEGER }),
+      source('older', { leadTimeDays: 1 }),
+    ])
+    expect(candidates.map(candidate => candidate.values)).toEqual([
+      { [ids.notes]: 'usable' },
+      { [ids.leadTimeDays]: 0 },
+      { [ids.leadTimeDays]: Number.MAX_SAFE_INTEGER },
+    ])
+  })
+
   it('keeps the first three in stable source order after dropping self, blank and malformed entries', () => {
     const history = [
       source('self', { notes: 'own' }), source('empty', { notes: '  ' }), source('invalid', { notes: {}, leadTimeDays: false }),
@@ -103,6 +120,96 @@ describe('previous stock preparation entries', () => {
     const result = historyCandidates(row, ids, new Map(), history)
     expect(result.map(candidate => candidate.values[ids.notes])).toEqual(['a', 'b', 'c'])
     expect(result.every(c => !c.sameProject && !c.specDiffers)).toBe(true)
+  })
+})
+
+describe('fill history preview limits', () => {
+  type Transaction = Parameters<typeof runFillHistoryPreview>[1]
+  const timeout = {
+    status: 503, code: 'HISTORY_TIMEOUT', message: '历史数据较多，暂时无法读取，请减少所选行数后重试',
+  }
+  const busy = { status: 429, code: 'HISTORY_BUSY', message: '正在读取历史填写，请稍后重试' }
+  const empty = () => ({ rows: [], rowCount: 0, command: 'SELECT', oid: 0, fields: [] })
+  const transaction: Transaction = work => work({ query: async () => empty() })
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('rejects a second request by the same actor and a third actor before borrowing, then admits retries', async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    let checkouts = 0
+    const blocked: Transaction = async work => {
+      checkouts++
+      await held
+      return transaction(work)
+    }
+    const start = (actor: string) => runFillHistoryPreview(actor, blocked, async () => actor)
+    const first = start('one')
+    try {
+      await expect(start('one')).rejects.toMatchObject(busy)
+      expect(checkouts).toBe(1)
+      const second = start('two')
+      await expect(start('three')).rejects.toMatchObject(busy)
+      expect(checkouts).toBe(2)
+      release()
+      expect(await Promise.all([first, second])).toEqual(['one', 'two'])
+    } finally { release() }
+    await expect(start('one')).resolves.toBe('one')
+    await expect(start('three')).resolves.toBe('three')
+  })
+
+  it('charges checkout and parallel permission reads against the same deadline, never returning partial results', async () => {
+    const statements: string[] = []
+    const slow: Transaction = work => {
+      vi.advanceTimersByTime(1000)
+      return work({ query: async sql => {
+        statements.push(sql)
+        if (sql.startsWith('SELECT')) vi.advanceTimersByTime(3500)
+        return empty()
+      } })
+    }
+    await expect(runFillHistoryPreview('one', slow, async query => {
+      await Promise.all([query('SELECT 1'), query('SELECT 2'), query('SELECT 3')])
+      return ['incomplete']
+    })).rejects.toMatchObject(timeout)
+    expect(statements).toEqual([
+      'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
+      'SET LOCAL statement_timeout = 7000', 'SELECT 1',
+      'SET LOCAL statement_timeout = 3500', 'SELECT 2',
+    ])
+    await expect(runFillHistoryPreview('one', transaction, async () => 'retry')).resolves.toBe('retry')
+  })
+
+  it('rejects an overdue checkout and never reads on the late connection', async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const read = vi.fn(async () => 'late')
+    const pending = runFillHistoryPreview('one', async work => {
+      await held
+      return transaction(work)
+    }, read)
+    const failed = expect(pending).rejects.toMatchObject(timeout)
+    vi.advanceTimersByTime(8000)
+    await failed
+    await expect(runFillHistoryPreview('one', transaction, async () => 'retry')).resolves.toBe('retry')
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('preserves a statement timeout through a fail-closed permission check and frees the slot on all errors', async () => {
+    const cancelled: Transaction = work => work({ query: async sql => {
+      if (sql === 'SELECT 1') throw Object.assign(new Error('private detail'), { code: '57014' })
+      return empty()
+    } })
+    await expect(runFillHistoryPreview('one', cancelled, async query => {
+      try { await query('SELECT 1') } catch { throw new Error('denied') }
+    })).rejects.toMatchObject(timeout)
+    await expect(runFillHistoryPreview('one', transaction, async () => { throw new Error('denied') }))
+      .rejects.toThrow('denied')
+    await expect(runFillHistoryPreview('one', transaction, async () => 'retry')).resolves.toBe('retry')
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

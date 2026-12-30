@@ -128,9 +128,12 @@ onMounted(async () => {
     const rows = await session.read(controller.signal)
     if (!current()) return
     preview.value = previewFillHistory(session, rows)
-  } catch {
+  } catch (cause) {
     if (!current()) return
-    error.value = 'loadFailed'
+    const { code, status } = (cause ?? {}) as { code?: string; status?: number }
+    if (status === 429 && code === 'HISTORY_BUSY') error.value = 'loadBusy'
+    else if (status === 503 && code === 'HISTORY_TIMEOUT') error.value = 'loadTimeout'
+    else error.value = 'loadFailed'
   }
 })
 

@@ -63158,8 +63158,11 @@
           "404": {
             "description": "Sheet is unavailable"
           },
+          "429": {
+            "description": "Another preview is running for this user or the process is at capacity (HISTORY_BUSY)"
+          },
           "503": {
-            "description": "Unable to read a complete authorized preview"
+            "description": "Preview exceeded the eight-second budget (HISTORY_TIMEOUT) or could not be completed (HISTORY_UNAVAILABLE)"
           }
         }
       }

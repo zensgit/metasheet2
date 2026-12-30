@@ -115,6 +115,11 @@ const FILL_HISTORY_LABELS = {
   limit: { en: 'Select up to 200 rows at a time.', zh: '每次最多选择 200 行' },
   loading: { en: 'Looking up previous entries…', zh: '正在查找历史填写…' },
   saving: { en: 'Filling…', zh: '正在填写…' },
+  loadBusy: { en: 'A history lookup is in progress. Please try again shortly.', zh: '正在读取历史填写，请稍后重试' },
+  loadTimeout: {
+    en: 'Loading previous entries took too long. Select fewer rows and try again.',
+    zh: '历史数据较多，暂时无法读取，请减少所选行数后重试',
+  },
   loadFailed: { en: 'Could not load previous entries. Reload the table and try again.', zh: '读取历史填写失败，请重新读取表格后再试。' },
   saveFailed: { en: 'Could not confirm the changes. Reload the table to check.', zh: '暂时无法确认填写结果，请重新读取表格核对。' },
   changed: { en: 'A row or its permissions changed. Reload the table and preview again.', zh: '记录或权限已变化，请重新读取表格后再预览。' },
