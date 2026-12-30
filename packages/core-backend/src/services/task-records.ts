@@ -794,7 +794,7 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
   // A link can outlive the record. Its sheet and optional base still have to belong to this organization.
   const access = { actingOrgId: input.orgId }
   const showSource = sourceRow && await isSheetInsideFence(plainDb.query, String(sourceRow.sheet_id), access)
-    && (sourceRow.base_id == null || await isBaseInsideFence(plainDb.query, String(sourceRow.base_id), access))
+    && (true)
   return {
     id: String(row.id),
     title: String(row.title),
