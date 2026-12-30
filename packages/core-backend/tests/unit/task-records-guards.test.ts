@@ -1985,7 +1985,7 @@ describe('task detail source', () => {
 
   it('strict detail omits a foreign sheet or base while keeping the task and links to deleted records', async () => {
     const input = { orgId: 'org_a', actorId: 'owner', taskId: 'tsk_a' }
-    const source = { sheet_id: 'sheet_b', base_id: 'base_b', record_id: 'old_record' }
+    const source: Record<string, string | null> = { sheet_id: 'sheet_b', base_id: 'base_b', record_id: 'old_record' }
     vi.mocked(query).mockImplementation(async (sql: string) => {
       if (sql.includes('FROM tasks WHERE')) return { rows: [{ id: input.taskId, created_by: input.actorId }] } as never
       if (sql.includes('FROM task_source_links')) return { rows: [source] } as never
@@ -2002,6 +2002,14 @@ describe('task detail source', () => {
     expect(await getTask(input)).not.toHaveProperty('source')
     source.base_id = 'base_a'
     expect(await getTask(input)).toMatchObject({ source: { sheetId: 'sheet_a', recordId: 'old_record' } })
+    // The sheet is asked for by itself: an own base, or none, does not vouch for a foreign one.
+    source.sheet_id = 'sheet_b'
+    for (const base of ['base_a', null]) {
+      source.base_id = base
+      expect(await getTask(input), String(base)).not.toHaveProperty('source')
+    }
+    source.sheet_id = 'sheet_a'
+    expect(await getTask(input)).toMatchObject({ source: { sheetId: 'sheet_a' } })
   })
 })
 
