@@ -4157,6 +4157,8 @@ export function adminUsersRouter(): Router {
     try {
       const userId = String(req.params.userId || '').trim()
       if (!userId) return jsonError(res, 400, 'USER_ID_REQUIRED', 'userId is required')
+      // Strict mode: a person of another organization is answered like nobody, before the scope is looked at.
+      if (orgId && !await fetchUserProfile(userId, orgId)) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const [scopeAssignments, groupAssignments] = delegation.isPlatformAdmin
         ? await Promise.all([Promise.resolve([]), Promise.resolve([])])
@@ -4233,7 +4235,7 @@ export function adminUsersRouter(): Router {
       }
 
       const [profile, scopeAssignments, groupAssignments] = await Promise.all([
-        fetchUserProfile(userId),
+        fetchUserProfile(userId, orgId),
         delegation.isPlatformAdmin
           ? Promise.resolve([])
           : fetchDelegatedScopeAssignments(orgId, delegation.actorId, delegation.delegableNamespaces),
@@ -4325,7 +4327,7 @@ export function adminUsersRouter(): Router {
       }
 
       const [profile, roleRow] = await Promise.all([
-        fetchUserProfile(userId),
+        fetchUserProfile(userId, orgId),
         query<{ id: string }>('SELECT id FROM roles WHERE id = $1', [roleId]),
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
