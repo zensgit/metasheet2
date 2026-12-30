@@ -73,18 +73,14 @@ export function blankMappingRow(source = ''): YidaSetupMappingRow {
 /** Preserve the chosen mode when refreshing a choice or moving between choice controls. */
 export function setYidaSetupControl(row: YidaSetupMappingRow, control: YidaSetupControl): void {
   if (control === 'text' || control === 'number') delete row.selection
-  else if (row.control === 'text' || row.control === 'number') row.selection = { mode: 'raw' }
+  else if ((row.control === 'text' || row.control === 'number') && row.source !== 'projectNo') row.selection = { mode: 'raw' }
   row.control = control
-  dropRawForProject(row)
 }
-/** The project number has to match an option, so writing as is must not be what it starts with. */
-export function dropRawForProject(row: YidaSetupMappingRow): void {
-  if (row.source === 'projectNo' && row.selection?.mode === 'raw') delete row.selection
-}
+/** Raw choice writing is an explicit opt-in, including for the project number identity field. */
 export function rawYidaChoiceIssue(row: YidaSetupMappingRow, identity: boolean): string {
   if (!identity) return ''
   if (row.control === 'multiSelect' || row.control === 'checkbox') return '身份字段必须原样发送，不能改成其他选项，也不能用多选。'
-  return row.source === 'projectNo' ? '项目号用于查找宜搭已有记录，不能原样写入选项字段，请改用「按原值匹配」。' : ''
+  return ''
 }
 /** One row per stock-prep field, each auto-matched to the YiDa field whose label equals one of its aliases. */
 export function defaultMappingRows(fields: readonly YidaFormFieldDefinition[]): YidaSetupMappingRow[] {

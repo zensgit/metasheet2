@@ -248,9 +248,9 @@ describe('#7251 sheet mappings', () => {
     expect(reason('YIDA_INITIALIZATION_UNAVAILABLE', 'YIDA_SETTING_EXISTS')).toBeUndefined()
   })
 
-  // The form knows a record that is already there by these seven values, so the server refuses every push of a row whose
-  // identity field is changed on the way or sent as a list. Such a setting is refused when it is saved, not at each push.
-  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('slot 1 sends a project number to %s only as it is', componentName => {
+  // The form knows a record that is already there by these seven values. Raw scalar writing is explicit and keeps the
+  // original value as the business key. Lists remain refused for identity fields.
+  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('slot 1 handles a project number on %s', componentName => {
     const form = catalog(1)
     Object.assign(form.fields[0], { label: '设备编号', componentName })
     const rows = targetMappingRows(form, fields, true)
@@ -260,43 +260,25 @@ describe('#7251 sheet mappings', () => {
     expect(rows[0].source).toBe('projectNo')
     const multi = ['MultiSelectField', 'CheckboxField'].includes(componentName)
     const reason = '「设备编号」身份字段必须原样发送，不能改成其他选项，也不能用多选。'
-    expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(multi ? reason : '项目号用于查找宜搭已有记录')
-    rows[0].optionsText = 'SYN-01\n设备乙'
-    const same = { mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['SYN-01'] }] }
-    for (const selection of [{ mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['设备乙'] }] },
-      { mode: 'map' as const, entries: [...same.entries, { from: 'SYN-02', values: ['设备乙'] }] },
-      { mode: 'fixed' as const, values: ['SYN-01'] }]) {
-      rows[0].selection = selection
-      expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
-    }
-    rows[0].selection = same
     if (multi) {
       expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
-      delete rows[0].selection
+      rows[0].optionsText = 'SYN-01\n设备乙'
+      rows[0].selection = { mode: 'raw' }
       expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
       return
     }
+    rows[0].selection = { mode: 'raw' }
     const data = buildTargetMapping(form, rows, fields, true)
-    const saved = setting(1, data)
-    const restored = targetMappingRows(form, fields, true, saved)
-    expect(restored[0].selection).toEqual(same)
-    if (restored[0].selection?.mode === 'map') restored[0].selection.entries[0].from = 'SYN-02'
-    expect(data.config.fieldCatalog[0].selection).toEqual(same)
-    const raw = { projectNo: 'SYN-01', componentCode: 'D', componentName: '零件', specification: 'S',
+    expect(data.config.fieldCatalog[0].selection).toEqual({ mode: 'raw' })
+    const raw = { projectNo: 'SYN-02', componentCode: 'D', componentName: '零件', specification: 'S',
       material: 'M', version: 'V1', quantity: 2, parentCode: 'P' }
     const planned = buildYidaStaticPlan({ config: data.config, rows: [raw] }).rows[0]
-    expect(planned.payload?.component0).toBe('SYN-01')
-    expect(planned.localBusinessKey).toContain('SYN-01')
-    const bad = buildYidaStaticPlan({ config: data.config, rows: [{ ...raw, projectNo: 'SYN-02' }] }).rows[0]
-    expect(bad.issues.map(issue => issue.code)).toContain('FIELD_OPTION_INVALID')
-    expect(bad.payload).toBeUndefined()
-    // Without a rule the options themselves are the allowed values: also sent as it is.
-    delete rows[0].selection
-    expect(buildTargetMapping(form, rows, fields, true).config.fieldCatalog[0]).toEqual({ id: 'component0', control: data.config.fieldCatalog[0].control,
-      required: data.config.fieldCatalog[0].required, options: ['SYN-01', '设备乙'] })
+    expect(planned.payload?.component0).toBe('SYN-02')
+    expect(planned.localBusinessKey).toContain('SYN-02')
+    expect(planned.issues).toHaveLength(0)
   })
 
-  it('starts the project number of the product form with option matching, never with a rule it would refuse', () => {
+  it('starts the project number of the product form with option matching', () => {
     const form = catalog(1)
     Object.assign(form.fields[0], { componentName: 'SelectField', options: ['SYN-01'] })
     const rows = targetMappingRows(form, fields, true)

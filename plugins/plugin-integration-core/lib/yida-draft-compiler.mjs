@@ -298,12 +298,29 @@ function targetDefinition(config) {
 }
 
 // The key digest binds target IDs, not source aliases. Renaming or swapping two sources
-// must not turn the registered project search field into a raw choice.
-export function yidaRawProjectConflict({ config, allocation }, fields = []) {
-  return config.version === 2 && config.fieldMap.some(entry =>
-    (!RAW_KEY_SOURCES.has(entry.source) || entry.source === allocation.projectField)
-    && config.businessKey.includes(entry.source)
-    && fields.some(field => field.id === entry.target && field.selection?.mode === 'raw'))
+// must not turn an unrelated registered key into the project search field. An explicit raw
+// project-number rule is valid only in original allocation mode because the same source value
+// remains the reconciliation selector. Legacy synthetic layouts may call that source `project`,
+// while the production source is `projectNo`; when an allocation rule names its project source,
+// that source match is authoritative.
+export function yidaRawProjectConflict({ config, allocation }, candidate = []) {
+  const fields = Array.isArray(candidate) ? candidate : candidate?.fieldCatalog ?? []
+  const candidateMap = Array.isArray(candidate) ? null : candidate?.fieldMap ?? null
+  const projectTarget = config.fieldMap.find(entry => entry.source === 'projectNo' || entry.source === 'project')?.target
+  const allocationProjectSource = typeof allocation?.projectField === 'string' ? allocation.projectField : null
+  return config.version === 2 && config.fieldMap.some(entry => {
+    const field = fields.find(item => item.id === entry.target && item.selection?.mode === 'raw')
+    if (!field || !config.businessKey.includes(entry.source)) return false
+    const candidateEntry = candidateMap?.find(item => item.target === entry.target)
+    const source = candidateEntry?.source ?? field.source ?? entry.source
+    if (source !== entry.source) return true
+    const projectTargetRaw = entry.target === projectTarget && (source === 'projectNo' || source === 'project')
+    const allocationProjectRaw = allocationProjectSource !== null && source === allocationProjectSource
+    if (projectTargetRaw) {
+      return allocation?.mode !== 'original' || (allocationProjectSource !== null && !allocationProjectRaw)
+    }
+    return allocationProjectRaw ? allocation?.mode !== 'original' : !RAW_KEY_SOURCES.has(source)
+  })
 }
 
 // Private save-time check. A mapping has no row data, so it cannot create a draft.
@@ -313,7 +330,9 @@ export function compileYidaTargetDefinition(input) {
     const checked = validateYidaStaticConfig(deepCloneFrozenCanonical(input))
     if (!checked.valid || checked.normalized.version !== 2 || checked.normalized.intent !== 'create') fail('CONFIG')
     const { locatorDigest, keyDefinitionDigest } = targetDefinition(checked.normalized)
-    const rawFields = checked.normalized.fieldCatalog.filter(field => field.selection?.mode === 'raw')
+    const rawFields = checked.normalized.fieldCatalog.filter(field => field.selection?.mode === 'raw').map(field => ({
+      ...field, source: checked.normalized.fieldMap.find(entry => entry.target === field.id)?.source,
+    }))
     return Object.freeze({ locatorDigest, keyDefinitionDigest, ...(rawFields.length ? { rawFields } : {}) })
   } catch (error) { throw new YidaDraftPlanError(ownErrors.get(error) || 'INPUT') }
 }

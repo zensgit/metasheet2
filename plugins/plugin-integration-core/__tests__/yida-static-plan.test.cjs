@@ -593,7 +593,7 @@ test('raw choices keep one whole bounded string, independent of the option list'
   }
 })
 
-test('raw single-choice identity is unchanged, except the project lookup key; lists cannot identify a row', async () => {
+test('raw single-choice identity is unchanged, including an explicit project-number rule; lists cannot identify a row', async () => {
   const { buildYidaStaticPlan, validateYidaStaticConfig } = await modulePromise
   const config = protocolConfig()
   const rows = [protocolRow()]
@@ -604,9 +604,9 @@ test('raw single-choice identity is unchanged, except the project lookup key; li
   assert.equal(validateYidaStaticConfig(config).valid, false)
   config.fieldCatalog[1].control = 'radio'
   Object.assign(config.fieldCatalog[0], { control: 'select', selection: { mode: 'raw' } })
-  assert.equal(validateYidaStaticConfig(config).valid, false)
+  assert.equal(validateYidaStaticConfig(config).valid, true)
   assert.equal(validateYidaStaticConfig({ ...config, businessKey: ['idempotencyKey'], emptyKeyFields: [] }).valid, true)
-  // Another name for the project number does not make it a key that may leave the option list.
+  // Another name for the project number is still refused because only the known source may opt in.
   const renamed = structuredClone(config)
   renamed.fieldMap.find(entry => entry.source === renamed.businessKey[0]).source = 'renamedProject'
   renamed.businessKey[0] = 'renamedProject'

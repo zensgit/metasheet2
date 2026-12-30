@@ -256,7 +256,7 @@ import { createYidaInitializationClient, YidaInitializationClientError, yidaCred
   type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
   type YidaSavedConnection, type YidaSetupDraftContent } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
-import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, dropRawForProject, mappableYidaFields, setYidaSetupControl, STOCK_PREP_YIDA_SOURCE_FIELDS,
+import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, setYidaSetupControl, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupControl, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
 import { isYidaChoice, yidaOptionDifference } from '../../../services/integration/yidaTargetSettings'
 import { checkYidaMappings, yidaMappingFlagText, type YidaMappingCheck, type YidaMappingCheckFlag } from '../../../services/integration/yidaMappingCheck'
@@ -646,7 +646,7 @@ function sourceChanged(row: YidaSetupMappingRow): void {
   const field = stockPrepYidaSourceField(row.source)
   if (field) row.yidaRequired = row.yidaRequired || field.required
   if (manualTargets.value && field) setYidaSetupControl(row, field.type === 'number' ? 'number' : row.control === 'number' ? 'text' : row.control)
-  dropRawForProject(row)
+  if (row.source === 'projectNo' && row.selection?.mode === 'raw') delete row.selection
   fillOptions(row)
 }
 function targetChanged(row: YidaSetupMappingRow, event: Event): void {
@@ -696,7 +696,7 @@ function rowIssueReason(issue: YidaStaticRowIssue): string {
   if (issue.code === 'FIELD_OPTION_INVALID') {
     const row = mappingRows.find(item => item.source === issue.fields?.[0]?.source)
     if (row?.selection?.mode === 'raw') labels.FIELD_OPTION_INVALID = '原样写入限 128 个字符，首尾不能有空格，不能含控制字符'
-    else if (row?.source !== 'projectNo') labels.FIELD_OPTION_INVALID += '，可改用「原样写入」'
+    else labels.FIELD_OPTION_INVALID += '，可改用「原样写入」'
   }
   const fields = (issue.fields ?? []).map(field => stockPrepYidaSourceField(field.source ?? '')?.label ?? field.source ?? field.target)
   return [labels[issue.code] ?? issue.code, ...fields].join('：')
