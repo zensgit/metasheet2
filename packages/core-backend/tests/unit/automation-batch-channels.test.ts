@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { __resetDingTalkAppAccessTokenCacheForTests } from '../../src/integrations/dingtalk/client'
 import {
-  insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk,
+  insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk, sendBatchDingTalkGroup,
 } from '../../src/multitable/automation-batch-channels'
 import { DINGTALK_PERSON_RECIPIENT_STATUS_SQL } from '../../src/multitable/dingtalk-person-recipient-status'
 import { evaluateWebhookOwnerSheetAccess } from '../../src/multitable/webhook-delivery-authority'
@@ -64,6 +64,32 @@ describe('合并多行的接收范围', () => {
     expect(await resolveBatchRecipients(vi.fn(), input)).toEqual({
       ok: true, recipients: [{ userId: 'one', recordIds: ['r1', 'r2'] }],
     })
+  })
+
+  it('resolves each robot once with the creator’s authority and assigns only matching records', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [
+      { id: 'shared', enabled: true }, { id: 'red', enabled: true }, { id: 'disabled', enabled: false },
+    ] })
+    const result = await resolveBatchRecipients(query, {
+      ...audience,
+      type: 'send_dingtalk_group_message',
+      config: { destinationId: ' shared ', destinationIds: ['shared'], destinationIdFieldPaths: ['record.robots'] },
+      rows: [
+        { id: 'r1', data: { robots: [{ destinationId: 'red' }, 'shared', 'red'] } },
+        { id: 'r2', data: { robots: 'disabled, foreign' } },
+      ],
+    })
+    expect(query).toHaveBeenCalledTimes(1)
+    const [sql, params] = query.mock.calls[0]
+    expect(params).toEqual([['shared', 'red', 'disabled', 'foreign'], 'sheet', 'author'])
+    for (const clause of ['sheet_id = $2', 'org_id IS NULL AND created_by = $3', 'uo.org_id = dg.org_id',
+      'uo.is_active = true', 'u.is_active = true', 'user_home_org']) expect(sql).toContain(clause)
+    expect(result).toEqual({ ok: true, recipients: [
+      { userId: 'shared', recordIds: ['r1', 'r2'], group: { id: 'shared', enabled: true } },
+      { userId: 'red', recordIds: ['r1'], group: { id: 'red', enabled: true } },
+      { userId: 'disabled', recordIds: [], failureReason: 'dingtalk_refused' },
+      { userId: 'foreign', recordIds: [], failureReason: 'dingtalk_refused' },
+    ] })
   })
 
   it('does not broaden a group selection when a referenced member group disappears', async () => {
@@ -170,5 +196,61 @@ describe('合并多行的钉钉发送结果', () => {
       msg: { markdown: { title: '领料：有 2 行待处理', text: expect.stringContaining(`https://example.invalid${path}`) } },
     })
     expect(sent.msg.markdown.text).toContain('领料：有 2 行待处理')
+  })
+})
+
+describe('合并钉钉群消息', () => {
+  const robot = {
+    id: 'red', name: 'Red', enabled: true,
+    webhook_url: 'https://oapi.dingtalk.com/robot/send?access_token=fixture', secret: 'SECfixture',
+  }
+  const path = '/multitable/s/v?batchRows=a.00000000-0000-4000-8000-000000000001'
+  const text = '入库：有一批记录待处理'
+  beforeEach(() => {
+    vi.stubEnv('PUBLIC_APP_URL', 'https://example.invalid')
+  })
+
+  it.each([
+    [{ errcode: 0 }, 200, 'sent', null],
+    [{ errcode: 310000, errmsg: 'synthetic refusal' }, 200, 'failed', 'dingtalk_refused'],
+    [{ errcode: '0' }, 200, 'unknown', 'dingtalk_unknown'],
+    [{}, 200, 'unknown', 'dingtalk_unknown'],
+    [{ errcode: 0 }, 502, 'unknown', 'dingtalk_unknown'],
+  ] as const)('records %j (HTTP %i) as %s without replaying or exposing the reply', async (answer, code, status, reason) => {
+    const requests: Array<{ url: string; init?: RequestInit }> = []
+    const fetchFn: typeof fetch = async (url, init) => {
+      requests.push({ url: String(url), init })
+      return Response.json(answer, { status: code })
+    }
+    expect(await sendBatchDingTalkGroup(robot, text, path, fetchFn)).toEqual({ status, reason })
+    expect(requests).toHaveLength(1)
+    const { url, init } = requests[0]
+    expect(new URL(url).searchParams.get('sign')).toBeTruthy()
+    expect(init?.method).toBe('POST')
+    expect(init?.signal).toBeTruthy()
+    expect(JSON.parse(String(init?.body))).toEqual({
+      msgtype: 'markdown',
+      markdown: { title: text, text: `### ${text}\n\n[查看待处理行](https://example.invalid${path})` },
+    })
+  })
+
+  it('refuses disabled or invalid destinations without attempting a request', async () => {
+    const fetchFn = vi.fn()
+    for (const change of [{ enabled: false }, { webhook_url: 'invalid' }, { secret: 'invalid' }]) {
+      expect(await sendBatchDingTalkGroup({ ...robot, ...change }, text, path, fetchFn)).toEqual({
+        status: 'failed', reason: 'dingtalk_refused',
+      })
+    }
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['ENOTFOUND', 'failed', 'dingtalk_unavailable'],
+    ['ECONNRESET', 'unknown', 'dingtalk_unknown'],
+    ['ETIMEDOUT', 'unknown', 'dingtalk_unknown'],
+  ])('distinguishes non-delivery from ambiguity after %s', async (code, status, reason) => {
+    const fetchFn = vi.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code } }))
+    expect(await sendBatchDingTalkGroup(robot, text, path, fetchFn)).toEqual({ status, reason })
+    expect(fetchFn).toHaveBeenCalledTimes(1)
   })
 })

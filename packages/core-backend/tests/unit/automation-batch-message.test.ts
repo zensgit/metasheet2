@@ -15,6 +15,12 @@ describe('合并消息', () => {
     expect(batchMessage('入库', 500, 's', 'v', id).text).toBe('入库：有 500 行待处理')
   })
 
+  it('never includes a count for a group even when the number of assigned rows changes', () => {
+    const one = batchMessage('入库', 1, 's', 'v', id, true)
+    expect(batchMessage('入库', 500, 's', 'v', id, true)).toEqual(one)
+    expect(one.message).toBe(`入库：有一批记录待处理\n/multitable/s/v?batchRows=a.${id}`)
+  })
+
   it('does not build empty or oversized batches, or paths with traversal', () => {
     for (const count of [0, 1.1, 501]) expect(() => batchMessage('标题', count, 's', 'v', id)).toThrow()
     for (const view of ['..', 'a/b', 'x?y', '%2e%2e']) expect(() => batchMessage('标题', 1, 's', view, id)).toThrow()

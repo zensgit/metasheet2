@@ -2726,7 +2726,17 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-push-settings`))
   }
 
-  async getBatchWorkflowTemplate(sheetId: string, templateId: string): Promise<{ supportsOwners: boolean; definitionId: string; template: { name?: string; approvalGraph: { nodes: Array<{ key: string; name: string; type: string; config?: import('../../types/approval').ApprovalNodeConfig }> } } }> {
+  async getBatchWorkflowTemplate(sheetId: string, templateId: string): Promise<{
+    supportsOwners: boolean
+    definitionId: string
+    template: {
+      name?: string
+      formSchema?: import('../../types/approval').FormSchema
+      approvalGraph: {
+        nodes: Array<{ key: string; name: string; type: string; config?: import('../../types/approval').ApprovalNodeConfig }>
+      }
+    }
+  }> {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-template/${encodeURIComponent(templateId)}`))
   }
 
@@ -2734,13 +2744,26 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/route-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, groupIds }) }))
   }
 
-  async getBatchWorkflowForm(sheetId: string, templateId: string): Promise<{ definitionId: string; template: MetaApprovalTemplateDetail; independentNodeKeys?: string[] }> {
+  async getBatchWorkflowForm(sheetId: string, templateId: string): Promise<{
+    definitionId: string
+    template: MetaApprovalTemplateDetail
+    independentNodeKeys?: string[]
+    requiresBatchInput?: true
+  }> {
     const body = await this.getBatchWorkflowTemplate(sheetId, templateId)
     const nodes = body.template?.approvalGraph?.nodes
     const independentNodeKeys = Array.isArray(nodes) ? nodes
       .filter(({ type, config }) => type === 'handler' && config && 'handlerWorkMode' in config && config.handlerWorkMode === 'independent')
       .map(node => node.key) : []
-    return { definitionId: body.definitionId, template: normalizeApprovalTemplateDetail(body.template, templateId), independentNodeKeys }
+    // Preserve only the extra empty-form checks lost in normalization. An amount
+    // check always needs a total and detail rows, even if both fields are optional.
+    const schema = body.template?.formSchema
+    const requiresBatchInput = !Array.isArray(schema?.fields) || !!schema?.amountConsistencyCheck
+      || nodes?.some(node => node.config?.assigneeSources?.some(source => source.kind === 'requester_choice'))
+    return {
+      definitionId: body.definitionId, template: normalizeApprovalTemplateDetail(body.template, templateId), independentNodeKeys,
+      ...(requiresBatchInput ? { requiresBatchInput: true as const } : {}),
+    }
   }
 
   async dryRunBatchWorkflow(sheetId: string, request: import('./batch-push').BatchWorkflowDryRunRequest): Promise<import('./batch-push').BatchWorkflowDryRun> {

@@ -5,13 +5,12 @@ import { DirectoryConnectionError } from '../directory/connection-disable'
  */
 
 import { randomUUID } from 'crypto'
-import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
 import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
 import { mintOperation, sealOperation } from './operation-ledger'
 import { branchChildStepKey, topLevelStepKey } from './automation-step-key'
 import { collectAutomationRow } from './automation-batch-collector'
-import { batchMessageTitle, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
+import { batchMessageTitle, parseMergeApproval, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
 import { deriveRuleActionSetFingerprint } from './automation-rule-fingerprint'
 import {
   claimExecutionAction,
@@ -116,12 +115,15 @@ import {
   loadDingTalkGroupRecipients,
   lookupTemplateValue,
   normalizeNotificationRecipients,
-  normalizeRecipientFieldPaths,
+  loadDingTalkDestinations,
   persistAutomationNotification,
   resolveAutomationAppBaseUrl,
   resolveDingTalkCredentials,
   resolveDingTalkSources,
-  resolveGroupDestinationIdsFromRecord,
+  resolveDingTalkGroupSources,
+  resolveDingTalkGroupWebhook,
+  sendDingTalkGroupMarkdown,
+  DINGTALK_GROUP_TIMEOUT_MS,
   sendDingTalkPersonBatch,
   truncateDingTalkMessageText,
 } from './automation-message-channels'
@@ -213,17 +215,6 @@ import {
 } from '../integrations/dingtalk/approval-card-deliveries'
 import { createHmac } from 'crypto'
 import type { EventBus } from '../integration/events/event-bus'
-import {
-  buildDingTalkMarkdown,
-  buildSignedDingTalkWebhookUrl,
-  normalizeDingTalkRobotSecret,
-  normalizeDingTalkRobotWebhookUrl,
-  validateDingTalkRobotResponse,
-} from '../integrations/dingtalk/robot'
-import {
-  decryptDingTalkDestinationSecret,
-  decryptDingTalkDestinationWebhookUrl,
-} from './dingtalk-group-destinations'
 import type {
   AutomationAction,
   AutomationActionType,
@@ -273,8 +264,6 @@ function warnUnreadableConditionValueOnce(ruleId: string, sheetId: string, info:
 
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 5_000
 const DEFAULT_MAX_WEBHOOK_RETRIES = 2
-// DingTalk group/person dispatch keeps its fixed timeout (unchanged by rank-6).
-const WEBHOOK_TIMEOUT_MS = DEFAULT_WEBHOOK_TIMEOUT_MS
 
 /**
  * send_webhook timeout, env-overridable via AUTOMATION_WEBHOOK_TIMEOUT_MS.
@@ -328,10 +317,6 @@ const STOCK_PREP_OVERVIEW_GUARDED_ACTIONS: ReadonlySet<AutomationActionType> = n
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function readJsonSafely(response: Response): Promise<unknown> {
-  return response.json().catch(() => null)
 }
 
 export function renderTemplateValue(value: unknown): string {
@@ -1002,23 +987,8 @@ function simulatedGenericClassBPlan(
     }
     case 'send_dingtalk_group_message': {
       const groupConfig = config as unknown as SendDingTalkGroupMessageConfig
-      const staticDestinationIds = Array.from(new Set([
-        ...(Array.isArray(groupConfig.destinationIds)
-          ? groupConfig.destinationIds
-            .filter((value): value is string => typeof value === 'string')
-            .map((value) => value.trim())
-            .filter(Boolean)
-          : []),
-        ...(typeof groupConfig.destinationId === 'string' && groupConfig.destinationId.trim()
-          ? [groupConfig.destinationId.trim()]
-          : []),
-      ]))
-      const destinationFieldPaths = normalizeRecipientFieldPaths(
-        groupConfig.destinationIdFieldPath,
-        groupConfig.destinationIdFieldPaths,
-      )
-      const recordDestinationIds = resolveGroupDestinationIdsFromRecord(context.recordData, destinationFieldPaths)
-      const destinationIds = Array.from(new Set([...staticDestinationIds, ...recordDestinationIds]))
+      const { destinationFieldPaths, destinationIds } =
+        resolveDingTalkGroupSources(groupConfig, context.recordData)
       const titleTemplate = typeof groupConfig.titleTemplate === 'string' ? groupConfig.titleTemplate.trim() : ''
       const bodyTemplate = typeof groupConfig.bodyTemplate === 'string' ? groupConfig.bodyTemplate.trim() : ''
       if (!destinationIds.length) {
@@ -1360,9 +1330,24 @@ const connectionStepResult = (actionType: 'call_connection' | 'transform_records
 
 function simulatedStep(action: AutomationAction, context: ExecutionContext): AutomationStepResult {
   if (action.config && Object.hasOwn(action.config, 'mergeRows')) {
+    if (action.type === 'start_approval') {
+      const mergeRows = parseMergeApproval(action.config)
+      if (typeof mergeRows === 'string') return { actionType: action.type, status: 'failed', error: mergeRows, durationMs: 0 }
+      return {
+        actionType: action.type, status: 'success', simulated: true, durationMs: 0,
+        output: {
+          dryRun: true, dispatched: false,
+          plan: {
+            wouldMerge: true, mergeRows, maxRows: 500, requester: 'rule_creator',
+            description: '将由规则创建人对整批记录发起一次审批，不分组。本次模拟不会加入批次或发起审批。',
+          },
+        },
+      }
+    }
+    const group = action.type === 'send_dingtalk_group_message'
     const mergeRows = readMergeRowsConfig(action.config)
     if (!mergeRows || !safeBatchPath(context.sheetId, mergeRows.viewId)
-      || (action.type !== 'send_notification' && action.type !== 'send_dingtalk_person_message')) {
+      || (!group && action.type !== 'send_notification' && action.type !== 'send_dingtalk_person_message')) {
       return { actionType: action.type, status: 'failed', error: '合并多行设置无效。', durationMs: 0 }
     }
     // Do not look up recipients or touch the collector. The count and membership
@@ -1378,8 +1363,10 @@ function simulatedStep(action: AutomationAction, context: ExecutionContext): Aut
           wouldMerge: true,
           mergeRows,
           maxRows: 500,
-          message: `${batchMessageTitle(action.config, context.ruleName ?? '')}：有 N 行待处理`,
-          description: '将符合条件的行按接收人合并，每人只收到自己能查看的行。本次模拟不会加入批次。',
+          message: batchMessageTitle(action.config, context.ruleName ?? '') + (group ? '：有一批记录待处理' : '：有 N 行待处理'),
+          description: group
+            ? '每个钉钉群收到一条合并消息，登录后只能看到有权查看的行。本次模拟不会加入批次。'
+            : '将符合条件的行按接收人合并，每人只收到自己能查看的行。本次模拟不会加入批次。',
         },
       },
       durationMs: 0,
@@ -1466,6 +1453,7 @@ export interface ExecutionContext {
   executionId: string
   ruleId: string
   ruleName?: string
+  ruleRevision?: string
   sheetId: string
   recordId: string
   recordData: Record<string, unknown>
@@ -1970,6 +1958,8 @@ export class AutomationExecutor {
       executionId,
       ruleId: rule.id,
       ...(dispatchMode === 'simulate' ? { ruleName: rule.name } : {}),
+      ...(rule.actions.length === 1 && rule.actions[0].type === 'start_approval'
+        && rule.executionMode === 'workflow_job_v1' ? { ruleRevision: rule.updatedAt } : {}),
       sheetId: rule.sheetId,
       recordId: (payload?.recordId as string) ?? '',
       recordData: (payload?.data as Record<string, unknown>) ?? (payload?.changes as Record<string, unknown>) ?? {},
@@ -2346,7 +2336,7 @@ export class AutomationExecutor {
       }
 
       // W6-1 approval bridge. The completion event, not an admin token, resumes the tail.
-      if (action.type === 'start_approval') {
+      if (action.type === 'start_approval' && !Object.hasOwn(action.config ?? {}, 'mergeRows')) {
         if (jobLifecycle?.onStartApproval) {
           const approvalResult = await jobLifecycle.onStartApproval(index, action, context)
           if (approvalResult.suspended) return { suspended: true }
@@ -2902,7 +2892,8 @@ export class AutomationExecutor {
       const overviewRefusal = await this.refuseRecordActionOnStockPrepOverview(action, context)
       if (overviewRefusal) {
         result = overviewRefusal
-      } else if ((action.type === 'send_notification' || action.type === 'send_dingtalk_person_message')
+      } else if ((action.type === 'send_notification' || action.type === 'send_dingtalk_person_message'
+        || action.type === 'send_dingtalk_group_message' || action.type === 'start_approval')
         && action.config && Object.hasOwn(action.config, 'mergeRows')) {
         result = await collectAutomationRow(this.deps.transaction, action, context, identity)
       } else switch (action.type) {
@@ -3006,7 +2997,8 @@ export class AutomationExecutor {
 
     result.durationMs = Date.now() - startMs
 
-    if (action.type === 'send_dingtalk_group_message' && result.status === 'failed') {
+    if (action.type === 'send_dingtalk_group_message' && result.status === 'failed'
+      && !Object.hasOwn(action.config ?? {}, 'mergeRows')) {
       let failureAlert: Record<string, unknown>
       try {
         failureAlert = await this.notifyRuleCreatorOfDingTalkGroupFailure(result, context)
@@ -6927,20 +6919,8 @@ export class AutomationExecutor {
     context: ExecutionContext,
     identity?: ClassAActionIdentity,
   ): Promise<AutomationStepResult> {
-    const staticDestinationIds = Array.from(new Set([
-      ...(Array.isArray(config.destinationIds)
-        ? config.destinationIds
-          .filter((value): value is string => typeof value === 'string')
-          .map((value) => value.trim())
-          .filter(Boolean)
-        : []),
-      ...(typeof config.destinationId === 'string' && config.destinationId.trim()
-        ? [config.destinationId.trim()]
-        : []),
-    ]))
-    const destinationFieldPaths = normalizeRecipientFieldPaths(config.destinationIdFieldPath, config.destinationIdFieldPaths)
-    const recordDestinationIds = resolveGroupDestinationIdsFromRecord(context.recordData, destinationFieldPaths)
-    const destinationIds = Array.from(new Set([...staticDestinationIds, ...recordDestinationIds]))
+    const { staticDestinationIds, destinationFieldPaths, recordDestinationIds, destinationIds } =
+      resolveDingTalkGroupSources(config, context.recordData)
     const titleTemplate = typeof config.titleTemplate === 'string' ? config.titleTemplate.trim() : ''
     const bodyTemplate = typeof config.bodyTemplate === 'string' ? config.bodyTemplate.trim() : ''
     const publicFormViewId = typeof config.publicFormViewId === 'string' ? config.publicFormViewId.trim() : ''
@@ -6963,46 +6943,9 @@ export class AutomationExecutor {
       return { actionType: 'send_dingtalk_group_message', status: 'failed', error: 'DingTalk body template is required' }
     }
 
-    // W4-PRE-1b item E follow-up (#4526 review): same-shape `user_orgs` trust point as
-    // `api-tokens.ts`'s `requireOrgMemberAccess` and `attendance-admin.ts`'s
-    // `canReadAttendanceDirectoryReadiness` — this EXISTS clause authorizes org-scoped DingTalk
-    // destination USE (an actual outbound-send authorization, not a read-visibility filter) by
-    // the automation rule's creator. A deactivated platform account (`users.is_active=false`)
-    // must not keep this access via a `user_orgs` row that is still `is_active=true`, exactly per
-    // the item-E fix already applied to the other two sites — this one was missed by the
-    // original PR's grep inventory.
-    const destinationResult = await this.deps.queryFn(
-      `SELECT id, name, webhook_url, secret, enabled
-         FROM dingtalk_group_destinations dg
-        WHERE id = ANY($1)
-          AND (
-            sheet_id = $2
-            OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3)
-            OR (
-              sheet_id IS NULL
-              AND org_id IS NOT NULL
-              AND EXISTS (
-                SELECT 1
-                FROM user_orgs uo
-                JOIN users u ON u.id = uo.user_id
-                WHERE uo.user_id = $3
-                  AND uo.org_id = dg.org_id
-                  AND uo.is_active = true
-                  AND u.is_active = true
-                  AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
-              )
-            )
-          )`,
-      [destinationIds, context.sheetId, context.ruleCreatedBy],
+    const destinationsById = await loadDingTalkDestinations(
+      this.deps.queryFn, destinationIds, context.sheetId, context.ruleCreatedBy,
     )
-    const destinations = destinationResult.rows as Array<{
-      id: string
-      name: string
-      webhook_url: string
-      secret: string | null
-      enabled: boolean
-    }>
-    const destinationsById = new Map(destinations.map((destination) => [destination.id, destination]))
     const missingDestinationIds = destinationIds.filter((id) => !destinationsById.has(id))
     if (missingDestinationIds.length) {
       return {
@@ -7119,19 +7062,11 @@ export class AutomationExecutor {
       .filter((destination): destination is NonNullable<typeof destination> => Boolean(destination))
     const successfulDestinations: Array<{ id: string; name: string }> = []
     const failedDestinations: Array<{ id: string; name: string; error: string }> = []
-    const runtimeWebhookByDestinationId = new Map<string, { webhookUrl: string; secret?: string }>()
+    const runtimeWebhookByDestinationId = new Map<string, ReturnType<typeof resolveDingTalkGroupWebhook>>()
 
     for (const destination of orderedDestinations) {
       try {
-        // DT-HARDEN-03: destinations are stored encrypted; decrypt before URL
-        // validation and HMAC signing. Reading the raw column here would feed an
-        // `enc:` blob to normalizeDingTalkRobotWebhookUrl and fail every send.
-        runtimeWebhookByDestinationId.set(destination.id, {
-          webhookUrl: normalizeDingTalkRobotWebhookUrl(
-            decryptDingTalkDestinationWebhookUrl(destination.webhook_url),
-          ),
-          secret: normalizeDingTalkRobotSecret(decryptDingTalkDestinationSecret(destination.secret)),
-        })
+        runtimeWebhookByDestinationId.set(destination.id, resolveDingTalkGroupWebhook(destination))
       } catch (err) {
         failedDestinations.push({
           id: destination.id,
@@ -7200,58 +7135,23 @@ export class AutomationExecutor {
       let sendAttemptStarted = false
       let destinationSendSucceeded = false
       const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS)
+      const timeout = setTimeout(() => controller.abort(), DINGTALK_GROUP_TIMEOUT_MS)
       try {
         const runtimeWebhook = runtimeWebhookByDestinationId.get(destination.id)
         if (!runtimeWebhook) {
           throw new Error(`DingTalk destination ${destination.name || destination.id} was not validated before send`)
         }
-        const signedWebhookUrl = buildSignedDingTalkWebhookUrl(runtimeWebhook.webhookUrl, runtimeWebhook.secret)
-        sendAttemptStarted = true
-        const response = await (this.deps.fetchFn ?? globalThis.fetch)(
-          signedWebhookUrl,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': 'MetaSheet-Automation-DingTalk/1.0',
-            },
-            body: JSON.stringify(buildDingTalkMarkdown(renderedTitle, bodyWithLinks)),
-            signal: controller.signal,
-          },
+        const response = await sendDingTalkGroupMarkdown(
+          runtimeWebhook, renderedTitle, bodyWithLinks, controller.signal,
+          () => { sendAttemptStarted = true }, this.deps.fetchFn,
         )
-        const parsed = await readJsonSafely(response)
         responseStatus = response.status
-        responseBody = parsed ? JSON.stringify(parsed) : response.statusText || null
-        if (!response.ok) {
-          // The request body left this process and a response came back. Per #4196 Q-B this is
-          // ambiguous even for 4xx: never turn it into retryable `failed`.
+        responseBody = response.responseBody
+        if (response.errorMessage !== null) {
+          // Class B (#4196 Q-B) treats even an explicit provider refusal as an ambiguous
+          // action-wide result. Keep the original history and never replay this action.
           outcomeUnknownObserved = true
-          const errorMessage = `DingTalk request failed with HTTP ${response.status}`
-          deliveryRecorded = true
-          await recordDingTalkGroupDeliverySafely(this.deps.queryFn, {
-            destinationId: destination.id,
-            sourceType: 'automation',
-            subject: renderedTitle,
-            content: bodyWithLinks,
-            success: false,
-            httpStatus: response.status,
-            responseBody,
-            errorMessage,
-            automationRuleId: context.ruleId,
-            recordId: context.recordId,
-            initiatedBy: context.actorId ?? null,
-          })
-          failedDestinations.push({ id: destination.id, name: destination.name, error: errorMessage })
-          continue
-        }
-        try {
-          validateDingTalkRobotResponse(parsed)
-        } catch (err) {
-          // HTTP 2xx with a DingTalk business error still proves only that the request was received,
-          // not that no downstream effect occurred. It is therefore outcome_unknown, not retryable.
-          outcomeUnknownObserved = true
-          const errorMessage = err instanceof Error ? err.message : String(err)
+          const errorMessage = response.errorMessage
           deliveryRecorded = true
           await recordDingTalkGroupDeliverySafely(this.deps.queryFn, {
             destinationId: destination.id,
