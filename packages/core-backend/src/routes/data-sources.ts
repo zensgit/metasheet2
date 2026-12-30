@@ -538,7 +538,7 @@ export function dataSourcesRouter(): Router {
       // Platform admins can manage all sources in scope, owners only their own.
       const page = listPage(req.query)
       const visible = manager.listDataSources({ actor })
-      const { rows: sources, hasMore } = isMultiOrgStrict() ? pageOf(visible.slice(page.offset), page) : { rows: visible, hasMore: undefined }
+      const { rows: sources, hasMore } = { rows: visible, hasMore: undefined }
       // ONE grouped count for the whole page (never one query per row). The
       // integer is management metadata like `connected`/`ownerId`: it says HOW
       // MANY integration bindings point here, never WHICH ones.
