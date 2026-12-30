@@ -3712,6 +3712,110 @@ describe('FE-4 lists section', () => {
   })
 
   it.each([
+    ['calendar', 'moved', 'Escape'],
+    ['calendar', 'cleared', 'Escape'],
+    ['calendar', 'no peer', 'Escape'],
+    ['date', 'moved', 'Escape'],
+    ['clock', 'moved', 'Escape'],
+    ['clock', 'cleared', 'Escape'],
+    ['new date', 'moved', 'Escape'],
+    ['new clock', 'cleared', 'Escape'],
+    ['new clock', 'no peer', 'Escape'],
+    ['new date', 'moved', 'complete'],
+    ['calendar', 'moved', 'complete'],
+    ['clock', 'cleared', 'complete'],
+  ] as const)('two incomplete reminder fields during a deadline edit: %s first, %s, %s last', async (first, server, last) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2031, 2, 15, 11))
+      const reload = server !== 'no peer'
+      const expectedVersion = reload ? 4 : 3
+      const original = reload ? '2031-03-15T01:30:47.123Z' : '2031-03-15T01:30:00.000Z'
+      const latest = server === 'cleared' ? null : reload ? '2031-03-16T04:45:08.009Z' : original
+      const choice = new Date(original)
+      if (first === 'new date') choice.setDate(choice.getDate() + 2)
+      if (first === 'new clock') choice.setMinutes(choice.getMinutes() + 1, 0, 0)
+      const selected = choice.toISOString()
+      const beforeSave = last === 'complete' ? selected : latest
+      const afterSave = reload ? beforeSave : '2031-03-16T01:30:00.000Z'
+      const { date, time } = localParts(original)
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        const version = ++reads + 2
+        const saved = version > expectedVersion
+        return jsonResponse(200, detailBody({
+          version,
+          dueDate: saved ? '2031-03-16' : '2031-03-15',
+          dueAt: saved ? '2031-03-16T02:00:00.000Z' : '2031-03-15T02:00:00.000Z',
+          remindAt: saved ? afterSave : reads === 1 ? original : latest,
+          listIds: reload && reads > 1 ? ['tl_a', 'tl_b'] : ['tl_a'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, original)
+      await changeTo(el, 'due-date', '2031-03-16')
+      await typeInto(el, 'remind-at-time', time.slice(0, -1))
+      await typeInto(el, 'remind-at-input', date.slice(0, -1))
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (reload) {
+        await pick(el, 'tl_b')
+        await click(el, 'tasks-detail-lists-add-submit')
+        expect(detailReads()).toBe(2)
+      }
+      expect(control(el, 'remind-at-input').value).toBe(date.slice(0, -1))
+      expect(control(el, 'remind-at-time').value).toBe(time.slice(0, -1))
+
+      const clockFirst = first === 'clock' || first === 'new clock'
+      const corrected = clockFirst ? 'remind-at-time' : 'remind-at-input'
+      const part = clockFirst ? localParts(selected).time : localParts(selected).date
+      if (first === 'calendar') {
+        const calendar = control(el, 'remind-at-input').closest('[data-ms-date]')!
+        calendar.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+        await flush()
+        const day = calendar.querySelector<HTMLButtonElement>('[data-date][aria-selected="true"]')!
+        expect(day.dataset.date).toBe(date)
+        day.click()
+        await flush()
+      } else {
+        await typeInto(el, corrected, part)
+      }
+      const held = clockFirst ? 'remind-at-input' : 'remind-at-time'
+      const value = clockFirst ? date : time
+      expect(control(el, corrected).value).toBe(part)
+      expect(control(el, held).value).toBe(value.slice(0, -1))
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      expect(patchBodies()).toEqual([])
+      if (last === 'Escape') {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, held).dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+      } else {
+        await typeInto(el, held, value)
+      }
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      const follows = shown(el, 'tasks-detail-editor-remind-hint') !== null
+      const visible = control(el, 'remind-none').checked ? null : {
+        date: control(el, 'remind-at-input').value,
+        time: control(el, 'remind-at-time').value,
+      }
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion, dueDate: '2031-03-16', timeZone: 'Asia/Shanghai',
+        ...(last === 'complete' ? { remindAt: selected } : {}),
+      }])
+      expect(follows).toBe(last === 'Escape')
+      expect(visible).toEqual(beforeSave === null ? null : localParts(beforeSave))
+      expect(detailReads()).toBe(reload ? 3 : 2)
+      if (afterSave === null) expect(control(el, 'remind-none').checked).toBe(true)
+      else expectReminder(el, afterSave)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
     ['a moved reminder with an edited title', 'moved', '0930', true, 'original', 'original'],
     ['a cleared reminder without a title edit', 'cleared', '09:30', false, 'original', 'original'],
     ['Escape', 'moved', 'escape', true, 'moved', 'none'],
