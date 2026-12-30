@@ -27,6 +27,7 @@
  */
 
 import * as crypto from 'crypto'
+import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import {
@@ -815,8 +816,10 @@ export async function createLocalAccount(input: CreateLocalAccountInput): Promis
       const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
       const user = lockedUsers.get(localUserId)
       // Strict mode: somebody who belongs to another organization is answered like somebody who does not exist.
-      const elsewhere = isMultiOrgStrict() && await isHomeOrgElsewhere(client, { userId: localUserId, orgId: input.orgId })
-      if (!user || elsewhere) throw new LocalDirectoryNotFoundError('local user not found')
+      if (isMultiOrgStrict() && (!user || await isHomeOrgElsewhere(client, { userId: localUserId, orgId: input.orgId }))) {
+        throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
+      }
+      if (!user) throw new LocalDirectoryNotFoundError('local user not found')
       if (!user.isActive) throw new LocalDirectoryConflictError('local user is inactive')
 
       const name = normalizeText(input.name) || normalizeText(user.name) || normalizeText(user.email) || localUserId

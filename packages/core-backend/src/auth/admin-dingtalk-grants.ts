@@ -2,7 +2,7 @@ import {
   supersedeDeprovisionEvidenceForAccessGraphWrite, type AccessGraphTransactionClient, type LockedAccessGraphUser,
 } from '../directory/access-graph-mutex'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { AccountLinkRefusedError } from './account-link-refusal'
+import { AccountLinkRefusedError, accountsGivenNewSignIn } from './account-link-refusal'
 import { consumePermissionConfirmations, isProofSent } from './login-identity-confirmation'
 
 const DINGTALK_PROVIDER = 'dingtalk'
@@ -23,19 +23,13 @@ export async function assertUsersCanEnableDingTalkGrant(
   if (userIds.length === 0) return
 
   if (isMultiOrgStrict()) {
-    // Switching the permission on is the person's to confirm, also for one who still waits for activation. This switch
-    // writes none without a confirmation; the request that makes an account, and its activation, write their own.
-    const toConfirm = await client.query(
-      `SELECT u.id FROM users u
-        WHERE u.id = ANY($2::text[])
-          AND NOT EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.provider = $1 AND g.local_user_id = u.id AND g.enabled)`,
-      [DINGTALK_PROVIDER, userIds],
-    )
+    // Switching the permission on is the person's to confirm, also for an account that still waits for activation.
+    const toConfirm = await accountsGivenNewSignIn(client, { provider: DINGTALK_PROVIDER, userIds, permission: true })
     const confirmed = [...confirmations?.owners.values() ?? []]
       .map((owner) => ({ owner, proof: confirmations?.proofOf(owner.id) }))
       .filter(({ proof }) => isProofSent(proof))
     const confirmedIds = new Set(confirmed.map(({ owner }) => owner.id))
-    if (toConfirm.rows.some((row) => !confirmedIds.has(String(row.id)))) {
+    if (toConfirm.some((userId) => !confirmedIds.has(userId))) {
       throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
     }
     if (confirmed.length > 0) await consumePermissionConfirmations(client, confirmed)

@@ -4,8 +4,35 @@ import type { ObjectOrgQuery } from '../org/object-org'
 import type { YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import { normalizeJson } from './field-codecs'
 
-/** Members mirrored at a time. */
+/** Members mirrored, and old rows decoded, at a time. */
 const PEOPLE_PER_BATCH = 500
+
+interface MirrorRow {
+  readonly id: string
+  readonly data: Record<string, unknown>
+}
+
+/**
+ * Old data can be a JSON string that holds the object. No statement finds the member in it, so it is decoded here, as every
+ * reader does: once in a sync, a part after the other in the order of the ids. Answers the rows by the member they name.
+ */
+async function oldRowsByMember(query: ObjectOrgQuery, sheetId: string, userIdFieldId: string): Promise<Map<string, MirrorRow[]>> {
+  const byMember = new Map<string, MirrorRow[]>()
+  for (let after = ''; ;) {
+    const rows = (await query(
+      `SELECT id, data FROM meta_records
+        WHERE sheet_id = $1 AND jsonb_typeof(data) <> 'object' AND id > $2 ORDER BY id LIMIT ${PEOPLE_PER_BATCH}`,
+      [sheetId, after],
+    )).rows as Array<{ id: string; data: unknown }>
+    for (const { id, data: stored } of rows) {
+      const data = normalizeJson(stored)
+      const userId = String(data[userIdFieldId] ?? '')
+      if (userId) byMember.set(userId, [...byMember.get(userId) ?? [], { id, data }])
+    }
+    if (rows.length < PEOPLE_PER_BATCH) return byMember
+    after = rows[rows.length - 1]!.id
+  }
+}
 
 /**
  * Mirrors the active members of one organization into its People sheet (strict mode), a batch of members after the other
@@ -24,6 +51,7 @@ export async function syncOrganizationPeople(query: ObjectOrgQuery, people: {
 }): Promise<YjsRecordIncarnation[]> {
   const { orgId, sheetId, userIdFieldId, nameFieldId, retiredFieldIds } = people
   const rewritten: YjsRecordIncarnation[] = []
+  const old = await oldRowsByMember(query, sheetId, userIdFieldId)
   for (let after = ''; ;) {
     const members = (await query(
       `SELECT u.id, u.name ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1 AND u.id > $2 ORDER BY u.id LIMIT ${PEOPLE_PER_BATCH}`,
@@ -33,21 +61,17 @@ export async function syncOrganizationPeople(query: ObjectOrgQuery, people: {
     // A member without a name shows as their id, which `User ID` already says; never as their email (#5807).
     const cells = new Map(members.map(({ id, name }) => [id, { [userIdFieldId]: id, [nameFieldId]: name?.trim() || id }]))
 
-    // Old data can be a JSON string that holds the object. It is decoded here, as every reader does.
     const { rows } = await query(
-      `SELECT id, data FROM meta_records
-        WHERE sheet_id = $1 AND (data ->> $2 = ANY($3::text[]) OR jsonb_typeof(data) <> 'object')`,
+      'SELECT id, data FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = ANY($3::text[])',
       [sheetId, userIdFieldId, [...cells.keys()]],
     )
     const mirrored = new Set<string>()
     const stale: Array<{ id: string; data: Record<string, string> }> = []
-    for (const row of rows as Array<{ id: string; data: unknown }>) {
-      const data = normalizeJson(row.data)
-      const userId = String(data[userIdFieldId] ?? '')
-      const next = cells.get(userId)
-      if (!next) continue
+    for (const { id, data } of [...rows as MirrorRow[], ...[...cells.keys()].flatMap(id => old.get(id) ?? [])]) {
+      const userId = String(data[userIdFieldId])
+      const next = cells.get(userId)!
       mirrored.add(userId)
-      if (data[nameFieldId] !== next[nameFieldId] || retiredFieldIds.some(id => Object.hasOwn(data, id))) stale.push({ id: row.id, data: next })
+      if (data[nameFieldId] !== next[nameFieldId] || retiredFieldIds.some(retired => Object.hasOwn(data, retired))) stale.push({ id, data: next })
     }
 
     const missing = [...cells].filter(([id]) => !mirrored.has(id)).map(([, data]) => data)

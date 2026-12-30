@@ -52,7 +52,7 @@ import { ensureRecordNotLocked } from './record-lock'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertPersonCells } from './person-cell-wall'
-import { assertLinkValueReferences } from './link-value-references'
+import { assertLinkValueReferences, refuseMissingLinkTargets } from './link-value-references'
 import { isRetryableLiveLinkDatabaseConflict, loadLinkTargetRows } from './live-link-projection-integrity'
 import { bindOwnDraftAttachments, holdListedAttachmentsOrError } from './attachment-service'
 import {
@@ -1134,6 +1134,8 @@ export class RecordWriteService {
           const found = new Set((exists as any).rows.map((r: any) => String(r.id)))
           const missing = ids.filter((id) => !found.has(id))
           if (missing.length > 0) {
+            // A restore writes what the record held before: the row is refused on its own, as before.
+            if (source !== 'restore') refuseMissingLinkTargets(missing)
             throw new RecordValidationError(
               `Linked record(s) not found in sheet ${cfg.foreignSheetId}: ${missing.join(', ')}`,
             )

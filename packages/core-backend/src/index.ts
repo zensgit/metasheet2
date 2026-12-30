@@ -453,8 +453,9 @@ import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
 import { refuseClosedSurface, strictModeSurfaceGate } from './org/strict-mode-surface-gate'
 import { actingOrgOf } from './org/acting-org'
+import { isFileOfOrg } from './org/file-org'
 import { isSheetInsideFence } from './org/object-org'
-import { filterActiveMembers } from './org/org-membership'
+import { keepMembersOfAfterSalesProject } from './services/after-sales-recipients'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { isRealtimeRevalidationEnabled, REALTIME_REVALIDATION_FLAG } from './realtime-authz/revalidation-flag'
 import { secretManager } from './security/SecretManager'
@@ -3221,6 +3222,12 @@ export class MetaSheetServer {
         // description; every other plugin gets undefined and the consumer's fail-closed path.
         approvalAssigneeResolver:
           manifest.name === 'plugin-attendance' ? this.buildApprovalAssigneeResolverPort() : undefined,
+        fileOrganization: manifest.name === 'plugin-attendance'
+          ? {
+              isFileOfOrg: (trx: { query(sql: string, params?: unknown[]): Promise<unknown[]> }, fileId: string, orgId: string) =>
+                isFileOfOrg(async (sql, params) => ({ rows: await trx.query(sql, params) }), fileId, orgId),
+            }
+          : undefined,
         getAttendanceApprovalInboxAccess: manifest.name === 'plugin-attendance'
           ? async (userId: string, tab: 'mine' | 'pending' | 'processed') => {
               if (await isRbacAdmin(userId)) return { fullAdmin: true }
@@ -3956,9 +3963,8 @@ export class MetaSheetServer {
         rbacProvisioning,
         platformAppInstances,
         keepOrgMembers: manifest.name === 'plugin-after-sales'
-          ? async (orgId: string, userIds: readonly string[]) => (isMultiOrgStrict()
-              ? filterActiveMembers((sql, params) => poolManager.get().query(sql, params), orgId, userIds)
-              : [...userIds])
+          ? (projectId: string, tenantId: string, userIds: readonly string[]) =>
+              keepMembersOfAfterSalesProject((sql, params) => poolManager.get().query(sql, params), projectId, tenantId, userIds)
           : undefined,
         // 列映射副驾: the governed AI boundary for plugin-integration-core ONLY. The plugin's
         // schema-mapping copilot calls `governedAi.suggest({ dataClass: 'business', ... })`; the

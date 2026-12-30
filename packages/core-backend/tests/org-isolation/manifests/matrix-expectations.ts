@@ -728,7 +728,15 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'POST /api/attendance-admin/users/:userId/roles/unassign',
       'POST /api/attendance-admin/users/batch/roles/assign',
       'POST /api/attendance-admin/users/batch/roles/unassign',
+      // One case for both: the preview has to answer like the operation.
+      'POST /api/admin/authorization-operations',
+      'POST /api/admin/authorization-operations/preview',
     ],
+  },
+  {
+    file: 'integration/org-grant-writers.db.test.ts',
+    test: 'the receipt of an operation on somebody who has left is not there for the delegate, the platform administrator still reads it',
+    rows: ['GET /api/admin/authorization-operations/:clientOperationId'],
   },
   {
     file: 'integration/org-role-owners.db.test.ts',
@@ -759,6 +767,11 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     file: 'integration/audit-files-org.db.test.ts',
     test: 'filters audit pages, counts and exports by the verified organization and explicit platform scope',
     rows: ['GET /api/admin/audit-activity', 'GET /api/admin/audit-activity/export.csv', 'GET /api/audit-logs'],
+  },
+  {
+    file: 'helpers/outdoor-photo-org-cases.ts',
+    test: 'has to be of the organization of the punch; any other is answered like one that does not exist',
+    rows: ['host-service fileOrganization'],
   },
   {
     file: 'helpers/files-org-cases.ts',

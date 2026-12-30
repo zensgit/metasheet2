@@ -587,7 +587,7 @@ describe.runIf(baseUrl)('people in cells and field settings as a platform admini
       else if (kind !== 'default') expect(await fieldProperty(id)).toMatchObject(property)
     })
 
-    it.skipIf(gone)('scopes the restriction group even if it contains a local user', async () => {
+    if (!gone) it('scopes the restriction group even if it contains a local user', async () => {
       const { sheetId, personId } = await makeSheet()
       const id = await group()
       await fx.db.query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [id, fx.users.aMember])

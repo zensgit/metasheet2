@@ -637,8 +637,8 @@ describe('after-sales workflow adapter', () => {
     )
   })
 
-  it('sends to a role only the holders the host keeps for the organization of the message', async () => {
-    const keepOrgMembers = vi.fn(async (_orgId: string, userIds: string[]) => userIds.filter((id) => id === 'lead_001'))
+  it('sends to a role only the holders the host keeps for the project of the message', async () => {
+    const keepOrgMembers = vi.fn(async (_projectId: string, _tenantId: string, userIds: string[]) => userIds.filter((id) => id === 'lead_001'))
     const context = {
       ...createContext(async () => [
         { role_id: 'supervisor', user_id: 'lead_001', email: 'lead@example.com' },
@@ -660,7 +660,33 @@ describe('after-sales workflow adapter', () => {
 
     const supervisor = [{ id: 'lead_001', type: 'user' }, { id: 'lead@example.com', type: 'email' }]
     expect(recipients).toEqual([{ supervisor }, { supervisor }, { finance: [], supervisor }, { supervisor }])
-    expect(keepOrgMembers.mock.calls.map(([orgId]) => orgId)).toEqual(['tenant_42', 'tenant_42', 'tenant_42', 'tenant_42'])
+    expect(keepOrgMembers.mock.calls.map(([projectId, tenantId]) => [projectId, tenantId]))
+      .toEqual(Array(4).fill(['tenant_42:after-sales', 'tenant_42']))
+  })
+
+  it.each([
+    ['does not confirm the project', async () => null],
+    ['cannot be asked', async () => { throw new Error('unavailable') }],
+  ])('sends no message, to persons it names either, when the host %s', async (_what, keepOrgMembers) => {
+    const send = vi.fn()
+    const context = {
+      ...createContext(async () => [{ role_id: 'supervisor', user_id: 'lead_001', email: 'lead@example.com' }]),
+      services: { keepOrgMembers },
+    }
+    const runtime = adapter.createWorkflowRuntime(context, { sendTopicNotification: send })
+    const message = {
+      tenantId: 'tenant_42', projectId: 'tenant_other:after-sales', assignedTo: 'tech_001',
+      ticket: { id: 'ticket_001' }, followUp: { owner: 'owner_001' },
+    }
+    const skipped = (topic: string) => ({ topic, skipped: true, reason: 'organization-not-confirmed' })
+
+    expect(await runtime.onTicketAssigned(message)).toEqual(skipped('after-sales.ticket.assigned'))
+    expect(await runtime.onApprovalPending(message)).toEqual(skipped('after-sales.approval.pending'))
+    expect(await runtime.onFollowUpDue(message)).toEqual(skipped('after-sales.followup.due'))
+    const own = { ...message, projectId: 'tenant_42:after-sales' }
+    expect(await runtime.onServiceRecorded(own)).toEqual(skipped('after-sales.service.recorded'))
+    expect(await runtime.onTicketOverdue(own)).toEqual(skipped('after-sales.ticket.overdue'))
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('registers the seven v1 workflow event handlers', () => {
