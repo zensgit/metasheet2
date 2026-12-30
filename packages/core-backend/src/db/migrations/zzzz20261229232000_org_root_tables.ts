@@ -164,7 +164,7 @@ BEGIN
   END IF;
   IF NEW.owner_org_id IS NULL THEN
     IF NEW.org_id IS NOT NULL THEN
-      SELECT org_id INTO NEW.owner_org_id FROM public.orgs WHERE org_id = NEW.org_id AND shape_ok;
+      NULL;
     ELSIF NEW.sheet_id IS NOT NULL THEN
       SELECT b.org_id INTO NEW.owner_org_id FROM public.meta_sheets s JOIN public.meta_bases b ON b.id = s.base_id
         WHERE s.id = NEW.sheet_id;
