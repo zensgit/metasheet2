@@ -250,6 +250,9 @@ const grantDbFiles = [
   'tests/integration/org-member-groups.db.test.ts',
   'tests/integration/org-people-candidates.db.test.ts',
   'tests/integration/org-root-tables.db.test.ts',
+  // First admission and linking of people through a directory (own scratch database).
+  'tests/integration/identity-first-admission-org.db.test.ts',
+  'tests/integration/identity-link-existing-org.db.test.ts',
   // MO-S1 strict sessions (own scratch database).
   'tests/integration/strict-session.db.test.ts',
   // MO-S2a entry matrix (own scratch database).

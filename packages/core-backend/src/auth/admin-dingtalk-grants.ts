@@ -1,4 +1,6 @@
 import { supersedeDeprovisionEvidenceForAccessGraphWrite, type AccessGraphTransactionClient } from '../directory/access-graph-mutex'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { AccountLinkRefusedError } from './account-link-refusal'
 
 const DINGTALK_PROVIDER = 'dingtalk'
 const DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR =
@@ -9,6 +11,18 @@ export async function assertUsersCanEnableDingTalkGrant(
   userIds: string[],
 ): Promise<void> {
   if (userIds.length === 0) return
+
+  if (isMultiOrgStrict()) {
+    // Switching the permission on is the person's to confirm; one who waits for activation does so by activating.
+    const notConfirmed = await client.query(
+      `SELECT 1 FROM users u
+        WHERE u.id = ANY($2::text[]) AND u.activation_status IS DISTINCT FROM 'pending_activation'
+          AND NOT EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.provider = $1 AND g.local_user_id = u.id AND g.enabled)
+        LIMIT 1`,
+      [DINGTALK_PROVIDER, userIds],
+    )
+    if (notConfirmed.rows.length > 0) throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+  }
 
   const identityResult = await client.query(
     `SELECT local_user_id, corp_id, provider_open_id

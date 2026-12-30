@@ -19,6 +19,7 @@
  */
 
 import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgRefusal } from '../org/home-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -36,6 +37,7 @@ import {
   canDirectoryAccountEnableDingTalkGrant,
   type DirectoryAccountGrantOpenIdSource,
 } from '../directory/dingtalk-grant-open-id'
+import { isDirectoryAdmitting } from '../directory/org-directory-sources'
 import {
   closedDingTalkOrigin,
   closedPasswordOrigin,
@@ -227,6 +229,9 @@ export async function activatePendingUser(
       expectedDingTalkIdentity: input.expectedDingTalkIdentity ?? null,
       requestedOrgId: activationOrgId(input.orgId) || null,
     })
+    if (isMultiOrgStrict() && !await isDirectoryAdmitting(client, source.orgId, source.connectionIds)) {
+      throwCoded('Directory integration is not active; cannot activate', 'ACTIVATE_INTEGRATION_INACTIVE')
+    }
     membershipOrgId = source.orgId
     const activationScope = await resolveActivationCredentialScope(client, {
       mode: input.mode,

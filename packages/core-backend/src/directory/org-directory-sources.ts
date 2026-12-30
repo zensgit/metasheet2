@@ -182,6 +182,23 @@ export async function assertDirectoryConnectionOrgOpen(orgId: string, reader: Qu
   if (status === 'closed') throw refuse(ORG_CLOSED)
 }
 
+/**
+ * Whether one of these connections of the organization may bring people in: the organization is active, and the
+ * enterprise is bound to it with claim 0. A database in shadow mode also admits an enterprise that another organization
+ * holds, under a higher claim.
+ */
+export async function isDirectoryAdmitting(reader: Queryable, orgId: string, connectionIds: readonly string[]): Promise<boolean> {
+  const result = await reader.query(
+    `SELECT 1 FROM directory_integrations i
+       JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'
+       JOIN org_directory_sources s ON s.org_id = i.org_id AND s.provider = i.source_provider AND s.tenant_key = i.source_tenant_key
+      WHERE i.org_id = $1 AND i.id = ANY($2::uuid[]) AND s.state = 'bound' AND s.tenant_claim = 0
+      LIMIT 1`,
+    [orgId, connectionIds],
+  )
+  return result.rows.length > 0
+}
+
 // ---- source rows ------------------------------------------------------------------------------------------------
 
 export interface DirectorySourceState {

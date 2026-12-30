@@ -141,13 +141,11 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   'MX-03': [
     'GET /api/admin/directory/accounts/:accountId',
     'POST /api/admin/directory/accounts/:accountId/admit-user',
-    // Refused once `single_home` enforces; MO-S3 cannot open isolation before that, so the row is its to close.
-    ['POST /api/admin/directory/accounts/:accountId/bind', { status: 'gap', owner: 'MO-S3' }],
+    ['POST /api/admin/directory/accounts/:accountId/bind', { status: 'sealed', owner: 'MO-H8b' }],
     'GET /api/admin/directory/accounts/:accountId/review-item',
     'POST /api/admin/directory/accounts/:accountId/unbind',
     'POST /api/admin/directory/accounts/batch-admit-users',
-    // Refused once `single_home` enforces; MO-S3 cannot open isolation before that, so the row is its to close.
-    ['POST /api/admin/directory/accounts/batch-bind', { status: 'gap', owner: 'MO-S3' }],
+    ['POST /api/admin/directory/accounts/batch-bind', { status: 'sealed', owner: 'MO-H8b' }],
     'POST /api/admin/directory/accounts/batch-unbind',
     'POST /api/admin/directory/alerts/:alertId/ack',
     'POST /api/admin/directory/deprovision-events/:eventId/compensate-orphan-deny',

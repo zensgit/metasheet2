@@ -4698,8 +4698,9 @@ async function handleReviewUnbind(item: DirectoryReviewItem) {
 }
 
 // Shared by the batch-bind, batch-admit-users and batch-unbind partial-failure toasts: all
-// three server routes return `failed: [{ accountId, error }]` for per-item failures
-// (DT-HARDEN-04). All call sites use the same limit so the toasts stay visually consistent.
+// three server routes return `failed: [{ accountId, error, code? }]` for per-item failures
+// (DT-HARDEN-04); a code this client knows is shown with its own sentence. All call sites use the
+// same limit so the toasts stay visually consistent.
 const FAILED_BINDINGS_PREVIEW_LIMIT = 3
 
 function readFailedBindingsPreview(failed: unknown[], limit: number): string {
@@ -4709,7 +4710,7 @@ function readFailedBindingsPreview(failed: unknown[], limit: number): string {
       if (!entry || typeof entry !== 'object') return ''
       const item = entry as Record<string, unknown>
       const accountId = typeof item.accountId === 'string' ? item.accountId : ''
-      const error = typeof item.error === 'string' ? item.error : ''
+      const error = adminAccessRefusalMessage(item) ?? (typeof item.error === 'string' ? item.error : '')
       return [accountId, error].filter(Boolean).join(': ')
     })
     .filter(Boolean)

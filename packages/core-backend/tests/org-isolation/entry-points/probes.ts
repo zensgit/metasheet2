@@ -655,6 +655,7 @@ export const CROSSINGS: readonly Crossing[] = [
   ]),
   {
     row: 'POST /api/admin/directory/accounts/:accountId/bind',
+    sealedStatus: 422,
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'POST', `/api/admin/directory/accounts/${fx.targets.directoryAccounts[0]}/bind`,
         { body: { localUserRef: fx.targets.users.bind, enableDingTalkGrant: false } })
@@ -663,6 +664,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'POST /api/admin/directory/accounts/batch-bind',
+    sealedStatus: 422,
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'POST', '/api/admin/directory/accounts/batch-bind', {
         body: { bindings: [{ accountId: fx.targets.directoryAccounts[1], localUserRef: fx.targets.users.batchBind, enableDingTalkGrant: false }] },

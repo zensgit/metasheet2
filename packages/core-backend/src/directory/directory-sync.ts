@@ -1,22 +1,25 @@
 import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
-import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDirectorySourceRefusal } from './org-directory-sources'
+import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, isDirectoryAdmitting, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { belongsElsewhereRowSql, isHomeOrgElsewhere, isSingleHomeEnforced, refusingOutsideHome } from '../org/home-org'
 import { keepGrantTargets } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { filterActiveMembers } from '../org/org-membership'
+import { orgPeopleCondition } from '../org/org-directory-search'
+import { activeMemberInOrgSql, filterActiveMembers } from '../org/org-membership'
 import { keepOrgRoles, orgRoleCondition } from '../org/role-home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket } from '../auth/access-presets'
+import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { recordInvite } from '../auth/invite-ledger'
 import { issueInviteToken } from '../auth/invite-tokens'
 import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { PasswordPolicyError } from '../auth/password-policy-error'
+import { assessSecurityActionPrivilege } from '../auth/security-action-privilege'
 import { Logger } from '../core/logger'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
@@ -2142,7 +2145,7 @@ function summarizeReviewItem(
 
   return {
     kind,
-    reason: row.review_reason,
+    reason: kind === 'pending_binding' && row.review_note && IN_USE_NOTES.has(row.review_note) ? row.review_note : row.review_reason,
     account: summarizeDirectoryAccount(row),
     recommendations,
     recommendationStatus: kind === 'pending_binding'
@@ -2338,6 +2341,8 @@ async function loadDirectoryReviewRecommendations(
     return new Map()
   }
 
+  const params: unknown[] = [emails, mobiles]
+  const members = await integrationPeopleCondition(pendingRows[0].integration_id, params)
   const candidateUsersResult = emails.length > 0 || mobiles.length > 0
     ? await query<DirectoryBindingCandidateRow>(
       `SELECT id,
@@ -2351,8 +2356,8 @@ async function loadDirectoryReviewRecommendations(
          AND (
            LOWER(email) = ANY($1::text[])
            OR mobile = ANY($2::text[])
-         )`,
-      [emails, mobiles],
+         )${members}`,
+      params,
     )
     : { rows: [] }
 
@@ -3030,6 +3035,31 @@ const DIRECTORY_SYNC_USER_SET_CHANGED_SENTENCES: ReadonlySet<string> = new Set([
 function isDirectorySyncUserSetChanged(error: unknown): boolean {
   return error instanceof DirectoryConflictError && DIRECTORY_SYNC_USER_SET_CHANGED_SENTENCES.has(error.message)
 }
+
+/**
+ * Strict mode: why a run could not give a directory account its local user. Kept as the review note of the account's
+ * link and shown as the reason of its review item. Neither sentence says who holds the identity, or where.
+ */
+const IDENTITY_IN_USE_NOTE = '目录成员的钉钉身份已被使用，无法自动创建或绑定本地用户，请人工处理。'
+const LOGIN_NAME_IN_USE_NOTE = '目录成员的邮箱、用户名或手机号已被使用，无法自动创建本地用户，请人工处理。'
+const IN_USE_NOTES: ReadonlySet<string> = new Set([IDENTITY_IN_USE_NOTE, LOGIN_NAME_IN_USE_NOTE])
+/** The conflicts of an admission that mean "in use", by their sentence. */
+const IN_USE_NOTE_BY_CONFLICT: ReadonlyMap<string, string> = new Map([
+  ['DingTalk account is already bound to another local user', IDENTITY_IN_USE_NOTE],
+  ['User with this email already exists', LOGIN_NAME_IN_USE_NOTE],
+  ['User with this username already exists', LOGIN_NAME_IN_USE_NOTE],
+  ['User with this mobile already exists', LOGIN_NAME_IN_USE_NOTE],
+])
+
+function inUseNoteOf(error: unknown): string | undefined {
+  if (error instanceof DirectoryConflictError) return IN_USE_NOTE_BY_CONFLICT.get(error.message)
+  if (error instanceof LoginAliasClaimError) return error.code === 'ALIAS_CONFLICT' ? LOGIN_NAME_IN_USE_NOTE : undefined
+  // The same key stored without its enterprise is seen by the unique index only.
+  return isUniqueViolation(error) && (error as { table?: unknown }).table === 'user_external_identities' ? IDENTITY_IN_USE_NOTE : undefined
+}
+
+const DIRECTORY_NOT_ADMITTING =
+  'This directory cannot bring people into its organization now: the organization is not active, or the enterprise is not in force there'
 
 export async function updateDirectoryIntegration(
   integrationId: string,
@@ -3732,6 +3762,7 @@ async function loadMatchMaps(
   identityClient?: {
     query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>
   },
+  orgId?: string,
 ) {
   // `WHERE provider = $1` with a NULL parameter matches nothing, so an empty provider must fail loudly.
   if (!normalizeText(provider)) {
@@ -3785,22 +3816,27 @@ async function loadMatchMaps(
       )
     : Promise.resolve({ rows: [] })
 
+  // Strict mode: only a member of the organization is suggested.
+  const emailParams: unknown[] = [emails]
+  const emailMembers = orgPeopleCondition({ actingOrgId: orgId }, 'users.id', emailParams)
+  const mobileParams: unknown[] = [mobiles]
+  const mobileMembers = orgPeopleCondition({ actingOrgId: orgId }, 'users.id', mobileParams)
   const [externalIdentities, emailUsers, mobileUsers] = await Promise.all([
     externalIdentityPromise,
     emails.length > 0
       ? query<LocalUserRow>(
         `SELECT id, email
          FROM users
-         WHERE lower(email) = ANY($1::text[])`,
-        [emails],
+         WHERE lower(email) = ANY($1::text[])${emailMembers}`,
+        emailParams,
       )
       : Promise.resolve({ rows: [] } as Awaited<ReturnType<typeof query<LocalUserRow>>>),
     mobiles.length > 0
       ? query<LocalUserRow>(
         `SELECT id, mobile
          FROM users
-         WHERE regexp_replace(mobile, '\\s+', '', 'g') = ANY($1::text[])`,
-        [mobiles],
+         WHERE regexp_replace(mobile, '\\s+', '', 'g') = ANY($1::text[])${mobileMembers}`,
+        mobileParams,
       )
       : Promise.resolve({ rows: [] } as Awaited<ReturnType<typeof query<LocalUserRow>>>),
   ])
@@ -4062,6 +4098,7 @@ const DIRECTORY_FAILURE_FIXED_SENTENCES: readonly FixedSentenceErrorClass[] = [
   LoginNameRuleError,
   PasswordPolicyError,
   LoginAliasClaimError,
+  AccountLinkRefusedError,
 ]
 
 /**
@@ -4658,6 +4695,7 @@ export async function syncDirectoryIntegration(
         Array.from(accountIdMap.values()),
         integration.provider,
         client,
+        integration.org_id,
       )
 
       const existingLinksResult = await client.query(
@@ -4686,6 +4724,10 @@ export async function syncDirectoryIntegration(
       // (this loop also visits retained-but-departed accounts; preview never sees those).
       let adminUnboundHeldCount = 0
       const linkedUserIdByExternalUserId = new Map<string, string>()
+      const strict = isMultiOrgStrict()
+      // Strict mode: an enterprise that is not in force brings nobody in. Links that are there stay as they are.
+      const admitsPeople = !strict || await isDirectoryAdmitting(client, integration.org_id, [integrationId])
+      const inUseNotes = new Map<string, string>()
       for (const account of accountIdMap.values()) {
         const directoryUser = users.get(account.external_user_id)
         const existing = existingLinks.get(account.id)
@@ -4728,9 +4770,9 @@ export async function syncDirectoryIntegration(
             matchStrategy = existing?.match_strategy ?? null
             if (directoryUser) adminUnboundHeldCount += 1
           } else if (identityMatch.matched === 'external_identity') {
-            localUserId = identityMatch.localUserId
-            linkStatus = 'linked'
-            matchStrategy = 'external_identity'
+            localUserId = admitsPeople ? identityMatch.localUserId : null
+            linkStatus = admitsPeople ? 'linked' : 'unmatched'
+            matchStrategy = admitsPeople ? 'external_identity' : 'none'
           } else if (identityMatch.matched === 'email') {
             localUserId = identityMatch.localUserId
             linkStatus = 'pending'
@@ -4757,6 +4799,7 @@ export async function syncDirectoryIntegration(
 
             if (autoAdmission.inScope && directoryUser) {
               try {
+                if (!admitsPeople) throw new DirectoryConflictError(DIRECTORY_NOT_ADMITTING)
                 const cleanName = sanitizeDirectoryAdmissionName(account.name)
                 const cleanEmail = account.email ? sanitizeDirectoryAdmissionEmail(account.email) : null
                 const generatedUsername = cleanEmail
@@ -4911,6 +4954,8 @@ export async function syncDirectoryIntegration(
                 if (error instanceof UserAccessUndeclaredError) throw error
                 autoAdmissionFailedCount += 1
                 logger.warn(`Failed to auto-admit DingTalk directory account ${account.id}: ${readErrorMessage(error, 'unknown error')}`)
+                const note = strict ? inUseNoteOf(error) : undefined
+                if (note) inUseNotes.set(account.id, note)
                 localUserId = null
                 linkStatus = 'unmatched'
                 matchStrategy = 'none'
@@ -4946,6 +4991,7 @@ export async function syncDirectoryIntegration(
             )
           }
           if (existing?.link_status !== 'linked' || existing.local_user_id !== localUserId) {
+            if (strict && account.is_active) inUseNotes.set(account.id, IDENTITY_IN_USE_NOTE)
             localUserId = null
             linkStatus = 'unmatched'
             matchStrategy = 'none'
@@ -5049,7 +5095,7 @@ export async function syncDirectoryIntegration(
           preservesOpenRehireEvidence,
           localUser,
         })
-        if (membershipDecision.write && localUserId && !belongsElsewhere) {
+        if (membershipDecision.write && localUserId && !belongsElsewhere && admitsPeople) {
           const membershipChanged = await upsertActiveUserOrgMembership(client, {
             userId: localUserId,
             orgId: integration.org_id,
@@ -5085,6 +5131,20 @@ export async function syncDirectoryIntegration(
             [account.id, localUserId, linkStatus, matchStrategy],
           )
         }
+      }
+      if (strict) {
+        // The notes of this run; one of an earlier run goes once its reason has passed.
+        await client.query(
+          `UPDATE directory_account_links SET review_note = found.note
+             FROM directory_accounts account
+             LEFT JOIN unnest($2::uuid[], $3::text[]) AS found(account_id, note) ON found.account_id = account.id
+            WHERE account.integration_id = $1
+              AND directory_account_links.directory_account_id = account.id
+              AND directory_account_links.review_note IS DISTINCT FROM found.note
+              AND (found.note IS NOT NULL OR directory_account_links.review_note = ANY($4::text[]))
+              AND ${DIRECTORY_LINK_NOT_ADMIN_UNBOUND_SQL}`,
+          [integrationId, [...inUseNotes.keys()], [...inUseNotes.values()], [...IN_USE_NOTES]],
+        )
       }
 
       for (const userId of alreadySupersededUserIds) {
@@ -5635,7 +5695,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     pulledAccountsForMatching.map((account) => account.external_key), false)
   const writableAccounts = pulledAccountsForMatching.filter((account) => !otherOwners.has(account.external_key))
   const existingOwnerAccountCount = pulledAccountsForMatching.length - writableAccounts.length
-  const identityMatchMaps = await loadMatchMaps(writableAccounts, integration.provider)
+  const identityMatchMaps = await loadMatchMaps(writableAccounts, integration.provider, undefined, integration.org_id)
 
   const newMemberSample: DirectoryMemberRecord[] = []
   let wouldCreateAccounts = 0
@@ -6143,7 +6203,7 @@ export async function listDirectoryReviewItems(
           (COALESCE(a.union_id, '') = '') AS missing_union_id
        FROM directory_accounts a
        LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
-       LEFT JOIN users u ON u.id = l.local_user_id
+       LEFT JOIN users u ON u.id = l.local_user_id${shownLocalUserCondition()}
        LEFT JOIN directory_account_departments ad ON ad.directory_account_id = a.id
        LEFT JOIN directory_departments d ON d.id = ad.directory_department_id
        WHERE a.integration_id = $1 AND ${filterSql}
@@ -6222,7 +6282,7 @@ export async function getDirectoryReviewItem(
         (COALESCE(a.union_id, '') = '') AS missing_union_id
      FROM directory_accounts a
      LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
-     LEFT JOIN users u ON u.id = l.local_user_id
+     LEFT JOIN users u ON u.id = l.local_user_id${shownLocalUserCondition()}
      LEFT JOIN directory_account_departments ad ON ad.directory_account_id = a.id
      LEFT JOIN directory_departments d ON d.id = ad.directory_department_id
      WHERE a.id = $1
@@ -6251,8 +6311,9 @@ export async function getDirectoryReviewItem(
  * report exactly which items failed and why.
  */
 /**
- * One item of a batch that was not done. `code` and `retryable` are present only when the wait for
- * an account ran out before the item wrote anything: that item may be submitted again as it is.
+ * One item of a batch that was not done. `retryable` is present only when the wait for an account ran
+ * out before the item wrote anything: that item may be submitted again as it is. `code` is present then,
+ * and when an administrator may not link that account.
  */
 export type DirectoryAccountBatchFailure = { accountId: string; error: string; code?: string; retryable?: true }
 
@@ -6261,7 +6322,8 @@ function directoryBatchFailure(accountId: string, error: unknown, fallback: stri
     return { accountId, error: USER_ACCESS_BUSY_MESSAGE, code: USER_ACCESS_BUSY_HTTP_CODE, retryable: true }
   }
   // R-41: `failed[].error` is answered at 200 — a typed sentence or the fixed one, never caught text.
-  return { accountId, error: directoryFailureText(error, fallback, { accountId }) }
+  const failure = { accountId, error: directoryFailureText(error, fallback, { accountId }) }
+  return error instanceof AccountLinkRefusedError ? { ...failure, code: error.code } : failure
 }
 
 export type DirectoryAccountBatchOutcome = {
@@ -6340,7 +6402,7 @@ export async function batchBindDirectoryAccounts(
  * existing link.
  */
 async function assertDirectoryAccountEligibleForBatchAdmission(
-  account: Pick<DirectoryBindingTargetAccountRow, 'id' | 'email' | 'mobile'>,
+  account: Pick<DirectoryBindingTargetAccountRow, 'id' | 'integration_id' | 'email' | 'mobile'>,
 ): Promise<void> {
   const linkResult = await query<{ link_status: string | null; local_user_id: string | null }>(
     `SELECT link_status, local_user_id
@@ -6358,6 +6420,8 @@ async function assertDirectoryAccountEligibleForBatchAdmission(
   const normalizedMobile = normalizeText(account.mobile)
   if (!normalizedEmail && !normalizedMobile) return
 
+  const params: unknown[] = [normalizedEmail, normalizedMobile]
+  const members = await integrationPeopleCondition(account.integration_id, params)
   const matchResult = await query<{ id: string }>(
     `SELECT id
      FROM users
@@ -6365,9 +6429,9 @@ async function assertDirectoryAccountEligibleForBatchAdmission(
        AND (
          ($1::text <> '' AND lower(email) = $1::text)
          OR ($2::text <> '' AND mobile = $2::text)
-       )
+       )${members}
      LIMIT 1`,
-    [normalizedEmail, normalizedMobile],
+    params,
   )
   if (matchResult.rows.length > 0) {
     throw new DirectoryConflictError('A local user with this email or mobile already exists; confirm the recommended binding instead of admitting a new account')
@@ -6440,6 +6504,54 @@ async function resolveDirectoryAccountOrgId(client: MembershipWriteClient, integ
     throw new DirectoryNotFoundError('Directory integration not found for account org resolution')
   }
   return orgId
+}
+
+/** Who may be offered or found for an account of this connection (`orgPeopleCondition`); no statement in compatibility mode. */
+async function integrationPeopleCondition(integrationId: string, params: unknown[]): Promise<string> {
+  if (!isMultiOrgStrict()) return ''
+  return orgPeopleCondition({ actingOrgId: await resolveDirectoryAccountOrgId({ query }, integrationId) }, 'users.id', params)
+}
+
+/**
+ * Strict mode: a list shows the local user of a suggestion only while that is a member of the connection's
+ * organization. A confirmed link stays visible.
+ */
+function shownLocalUserCondition(): string {
+  if (!isMultiOrgStrict()) return ''
+  const org = '(SELECT i.org_id FROM directory_integrations i WHERE i.id = a.integration_id)'
+  return ` AND (l.link_status = 'linked' OR ${activeMemberInOrgSql('l.local_user_id', org)})`
+}
+
+/**
+ * Strict mode: an administrator may link an account that exists when it is at home in the organization, holds no
+ * administrative rights, and the link gives it no new way to sign in: its stored identity is that of the directory
+ * account already, and a permission to sign in that is asked for is on.
+ */
+async function assertExistingAccountLinkable(
+  client: MembershipWriteClient,
+  link: { userId: string; orgId: string; account: DirectoryBindingTargetAccountRow; enablesGrant: boolean },
+): Promise<void> {
+  const { userId, orgId, account } = link
+  const atHome = await client.query(
+    `SELECT 1 FROM user_home_org h WHERE h.user_id = $1 AND h.org_id = $2 AND ${activeMemberInOrgSql('h.user_id', 'h.org_id')}`,
+    [userId, orgId],
+  )
+  if (atHome.rows.length === 0) throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+  const { privilegeClass } = await assessSecurityActionPrivilege({
+    query: async (sql, params) => ({ rowCount: null, ...await client.query(sql, params) }),
+  }, userId)
+  if (privilegeClass !== 'standard') throw new AccountLinkRefusedError('LINK_TARGET_PRIVILEGED')
+  const stored = await client.query(
+    `SELECT i.local_user_id, i.external_key, i.provider_union_id, i.provider_open_id, i.corp_id, g.enabled
+       FROM user_external_identities i
+       LEFT JOIN user_external_auth_grants g ON g.provider = i.provider AND g.local_user_id = i.local_user_id
+      WHERE i.provider = $1 AND i.local_user_id = $2`,
+    [account.provider, userId],
+  )
+  const identity = stored.rows[0] as (DirectoryIdentityByUserRow & { enabled: boolean | null }) | undefined
+  if (!identity || !doesExternalIdentityMatchAccount(identity, account) || (link.enablesGrant && identity.enabled !== true)) {
+    throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+  }
 }
 
 /**
@@ -6611,6 +6723,8 @@ async function applyDirectoryAccountBindInTransaction(
      * Default false preserves W4-PRE-1b membership maintenance for normal bind/admit.
      */
     skipUserOrgMembership?: boolean
+    /** The account was created in this transaction: the identity stored with it is its owner's first way in. */
+    targetIsNew?: boolean
   },
 ): Promise<void> {
   const {
@@ -6621,6 +6735,7 @@ async function applyDirectoryAccountBindInTransaction(
     expectedPriorLocalUserId,
     supersedeTargetUser = true,
     skipUserOrgMembership = false,
+    targetIsNew = false,
   } = options
   const account = await lockAuthoritativeDirectoryBindingAccount(client, normalizedAccountId)
   if (!account) throw new DirectoryNotFoundError('Directory account not found')
@@ -6643,6 +6758,17 @@ async function applyDirectoryAccountBindInTransaction(
   // (manual bind, admit-over-existing-account, batch variants) maintains `user_orgs` the same
   // way #4521 already does for brand-new admissions.
   const orgId = await resolveDirectoryAccountOrgId(client, account.integration_id)
+  const strict = isMultiOrgStrict()
+  if (strict && !await isDirectoryAdmitting(client, orgId, [account.integration_id])) {
+    throw new DirectoryConflictError(DIRECTORY_NOT_ADMITTING)
+  }
+  const keepsIdentity = strict && !targetIsNew
+  if (keepsIdentity) {
+    await assertExistingAccountLinkable(client, {
+      userId: localUser.id, orgId, account,
+      enablesGrant: enableDingTalkGrant && await connectionAdmitsLegacyGrant(client, account.integration_id),
+    })
+  }
 
   // W4-PRE-1b item B (same-account rebind displacement): capture whoever THIS account is
   // CURRENTLY linked to, BEFORE the link upsert below overwrites it. `ON CONFLICT
@@ -6735,7 +6861,9 @@ async function applyDirectoryAccountBindInTransaction(
     [account.provider, localUser.id],
   )
 
-  if (existingIdentityResult.rows.length > 0) {
+  if (keepsIdentity) {
+    // The stored identity is that of this directory account already, and stays as it is.
+  } else if (existingIdentityResult.rows.length > 0) {
     // The directory row usually has no openId (通讯录 user/get never returns one), while the
     // identity may hold the openId a real DingTalk login recorded. Writing $5 verbatim erased it
     // on every re-bind. Keep the old openId only while the identity still describes the SAME
@@ -7023,6 +7151,7 @@ async function createDirectoryAdmittedUserInTransaction(
       expectedPriorLocalUserId,
       supersedeTargetUser: false,
       skipUserOrgMembership: pendingMode,
+      targetIsNew: true,
     })
 
     // Alias full-writer: claim only when admission creates an activated user.
@@ -7373,7 +7502,7 @@ export async function getDirectoryAccountSummary(accountId: string): Promise<Dir
         COALESCE(array_remove(array_agg(DISTINCT d.full_path), NULL), ARRAY[]::text[]) AS department_paths
      FROM directory_accounts a
      LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
-     LEFT JOIN users u ON u.id = l.local_user_id
+     LEFT JOIN users u ON u.id = l.local_user_id${shownLocalUserCondition()}
      LEFT JOIN directory_account_departments ad ON ad.directory_account_id = a.id
      LEFT JOIN directory_departments d ON d.id = ad.directory_department_id
      WHERE a.id = $1
@@ -7389,11 +7518,13 @@ export async function getDirectoryAccountSummary(accountId: string): Promise<Dir
   return row ? summarizeDirectoryAccount(row) : null
 }
 
-async function resolveDirectoryBindingUser(localUserRef: string): Promise<DirectoryBindingUserRow | null> {
+async function resolveDirectoryBindingUser(localUserRef: string, integrationId: string): Promise<DirectoryBindingUserRow | null> {
   const ref = normalizeText(localUserRef)
   if (!ref) return null
   const normalizedRef = ref.toLowerCase()
   const normalizedMobile = normalizeMobileIdentifier(ref)
+  const params: unknown[] = [ref, normalizedRef, normalizedMobile]
+  const members = await integrationPeopleCondition(integrationId, params)
 
   const result = await query<DirectoryBindingUserRow>(
     `SELECT id,
@@ -7403,7 +7534,7 @@ async function resolveDirectoryBindingUser(localUserRef: string): Promise<Direct
             name,
             COALESCE(role, 'user') AS role,
             COALESCE(is_active, TRUE) AS is_active
-     FROM users
+     FROM ${members ? `(SELECT * FROM users WHERE TRUE${members}) users` : 'users'}
      WHERE id = $1
         OR LOWER(email) = $2
         OR LOWER(username) = $2
@@ -7417,7 +7548,7 @@ async function resolveDirectoryBindingUser(localUserRef: string): Promise<Direct
          ELSE 4
        END
      LIMIT 2`,
-    [ref, normalizedRef, normalizedMobile],
+    params,
   )
 
   const idMatch = result.rows.find((row) => row.id === ref)
@@ -7521,7 +7652,7 @@ export async function listDirectoryIntegrationAccounts(
       `SELECT COUNT(*)::int AS total
        FROM directory_accounts a
        LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
-       LEFT JOIN users u ON u.id = l.local_user_id
+       LEFT JOIN users u ON u.id = l.local_user_id${shownLocalUserCondition()}
        WHERE ${whereSql}`,
       countValues,
     ),
@@ -7553,7 +7684,7 @@ export async function listDirectoryIntegrationAccounts(
           COALESCE(array_remove(array_agg(DISTINCT d.full_path), NULL), ARRAY[]::text[]) AS department_paths
        FROM directory_accounts a
        LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
-       LEFT JOIN users u ON u.id = l.local_user_id
+       LEFT JOIN users u ON u.id = l.local_user_id${shownLocalUserCondition()}
        LEFT JOIN directory_account_departments ad ON ad.directory_account_id = a.id
        LEFT JOIN directory_departments d ON d.id = ad.directory_department_id
        WHERE ${whereSql}
@@ -7646,8 +7777,11 @@ export async function bindDirectoryAccount(
   }
   assertDirectoryAccountCanEnableDingTalkGrant(account, enableDingTalkGrant)
 
-  const localUser = await resolveDirectoryBindingUser(normalizedLocalUserRef)
-  if (!localUser) throw new DirectoryNotFoundError('Local user not found')
+  const localUser = await resolveDirectoryBindingUser(normalizedLocalUserRef, account.integration_id)
+  if (!localUser) {
+    if (isMultiOrgStrict()) throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+    throw new DirectoryNotFoundError('Local user not found')
+  }
   const expectedPriorLocalUserId = previousLinkedUser?.local_user_id ?? null
 
   // O2-S2: binds write users-adjacent recovery-authority state under the access-graph

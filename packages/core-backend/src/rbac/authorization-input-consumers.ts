@@ -55,6 +55,7 @@ export const AUTHORIZATION_INPUT_CONSUMERS: readonly AuthorizationInputConsumerE
   Object.freeze({ id: 'K-10', file: 'packages/core-backend/src/admin/authorization-operation-service.ts', symbol: 'callback:consistentRead', call: 'evaluateAuthorizationOperationAccess', count: 3, mode: 'ADVISORY', reason: 'consistent read-only preview and receipt disclosure; neither writes or grants' } as const),
   Object.freeze({ id: 'K-11', file: 'packages/core-backend/src/admin/authorization-operation-service.ts', symbol: 'callback:consistentRead', call: 'readActorOnly', count: 1, mode: 'ADVISORY', reason: 'consistent read-only receipt lookup; it cannot write or grant' } as const),
   Object.freeze({ id: 'K-12', file: 'packages/core-backend/src/admin/authorization-operation-service.ts', symbol: 'callback:withAuthorizationInputTransaction', call: 'evaluateAuthorizationOperationAccess', count: 2, mode: 'LOCKED_DECISION' } as const),
+  Object.freeze({ id: 'K-13', file: 'packages/core-backend/src/directory/directory-sync.ts', symbol: 'assertExistingAccountLinkable', call: 'assessSecurityActionPrivilege', count: 1, mode: 'ADVISORY', reason: 'may only refuse a directory link to a privileged account; success grants no authority' } as const),
 ])
 
 /** Whether any decision point is still outside a contract transaction (while one is, the contract's prerequisite literal stays `false`). */

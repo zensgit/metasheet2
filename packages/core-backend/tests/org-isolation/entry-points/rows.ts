@@ -27,7 +27,7 @@ export interface EntryRow {
  * ships in shadow. Until then its rows (binding or creating a member of another organization) still cross, so they stay
  * gaps and the matrix keeps showing it.
  */
-export const MERGED_SLICES: readonly string[] = ['MO-A1a', 'MO-A1b', 'MO-A2a', 'MO-A2b', 'MO-S1', 'MO-H1', 'MO-H2', 'MO-H3t', 'MO-H3r', 'MO-H11', 'MO-H12', 'MO-H13', 'MO-H14-G', 'MO-H14', 'MO-H4', 'MO-A3b']
+export const MERGED_SLICES: readonly string[] = ['MO-A1a', 'MO-A1b', 'MO-A2a', 'MO-A2b', 'MO-S1', 'MO-H1', 'MO-H2', 'MO-H3t', 'MO-H3r', 'MO-H11', 'MO-H12', 'MO-H13', 'MO-H14-G', 'MO-H14', 'MO-H4', 'MO-A3b', 'MO-H8b']
 
 const HTTP_KEY = /^(?:(OVERRIDE|TOKEN|FORM) )?(GET|POST|PUT|PATCH|DELETE|_ALL) (\/\S*)(?: #\d+)?$/
 

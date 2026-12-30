@@ -7076,6 +7076,68 @@ describe('DirectoryManagementView', () => {
     expect(findButtonByLabel(container!, '批量绑定')?.textContent).toContain('批量绑定 (1)')
   })
 
+  it('names in Chinese why a member was not bound, alone and in a batch', async () => {
+    const [first, second] = [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })]
+    const refusal = { code: 'LINK_TARGET_NOT_IN_ORG', message: 'The local user is not a member of this organization.' }
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const path = url.split('?')[0]
+      if (path.endsWith('/bind')) return createJsonResponse({ ok: false, error: refusal }, 422)
+      if (path.endsWith('/batch-bind')) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [first], updatedCount: 1, failedCount: 1,
+            failed: [{ accountId: 'account-2', error: 'The person has to confirm this.', code: 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED' }],
+          },
+        })
+      }
+      if (path.endsWith('/schedule')) return createJsonResponse(createScheduleSnapshotPayload())
+      if (path.endsWith('/alerts')) return createJsonResponse(createAlertListPayload([]))
+      if (path.endsWith('/review-items')) {
+        return createJsonResponse(createReviewItemsPayload([first, second].map((account) => ({
+          kind: 'pending_binding',
+          reason: '目录成员尚未绑定本地用户。',
+          account,
+          flags: { missingUnionId: false, missingOpenId: false },
+          actionable: { canBatchUnbind: false },
+        }))))
+      }
+      if (path.endsWith('/accounts')) return createJsonResponse(createAccountListPayload([first, second]))
+      if (path.endsWith('/integrations')) return createJsonResponse({ ok: true, data: { items: [createIntegration()] } })
+      return createJsonResponse({ ok: true, data: { items: [] } })
+    })
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    const status = () => container!.querySelector('.directory-admin__status')
+    const accountsSection = findAccountsSection(container!)
+    const input = accountsSection.querySelector('input[placeholder="例如 user-123 或 alpha@example.com"]') as HTMLInputElement
+    input.value = 'alpha@example.com'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi(2)
+    Array.from(accountsSection.querySelectorAll('button')).find((button) => button.textContent?.includes('绑定用户'))!.click()
+    await flushUi(8)
+    expect(status()?.textContent).toContain('没有在本组织找到这名本地用户，请重新搜索并选择本组织的成员。')
+    expect(status()?.className).toContain('directory-admin__status--error')
+
+    for (const field of container!.querySelectorAll<HTMLInputElement>('.directory-admin__review-item input[placeholder="例如 user-123 或 alpha@example.com"]')) {
+      field.value = 'beta@example.com'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushUi(2)
+    for (const box of readReviewCheckboxes(container!)) {
+      box.checked = true
+      box.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushUi(2)
+    findButtonByLabel(container!, '批量绑定')!.click()
+    await flushUi(8)
+    expect(status()?.textContent).toContain('account-2: 此操作会改变该用户的钉钉登录方式，需要本人确认，不能由管理员代为完成。')
+  })
+
   it('batch-confirms recommended pending bindings', async () => {
     apiFetchMock
       .mockResolvedValueOnce(createJsonResponse({

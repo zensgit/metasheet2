@@ -5,6 +5,7 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
+import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
@@ -5911,6 +5912,7 @@ export function adminUsersRouter(): Router {
       if (error instanceof StrictCredentialChainError || error instanceof StrictLoginGrantError) {
         return jsonError(res, 503, 'grant_state_unavailable', 'Unable to verify DingTalk login authorization; please retry')
       }
+      if (error instanceof AccountLinkRefusedError) return jsonError(res, 409, error.code, error.message)
       const message = (error as Error)?.message || 'Failed to update DingTalk access'
       if (message.includes('missing DingTalk openId')) {
         return jsonError(res, 400, 'DINGTALK_OPEN_ID_REQUIRED', message)
@@ -5976,6 +5978,7 @@ export function adminUsersRouter(): Router {
       if (error instanceof StrictCredentialChainError || error instanceof StrictLoginGrantError) {
         return jsonError(res, 503, 'grant_state_unavailable', 'Unable to verify DingTalk login authorization; please retry')
       }
+      if (error instanceof AccountLinkRefusedError) return jsonError(res, 409, error.code, error.message)
       const message = (error as Error)?.message || 'Failed to update DingTalk access in bulk'
       if (message.includes('missing DingTalk openId')) {
         return jsonError(res, 400, 'DINGTALK_OPEN_ID_REQUIRED', message)
