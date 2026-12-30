@@ -1291,7 +1291,7 @@ export class DataSourceManager extends EventEmitter {
       .where('connection_id' as never, 'is', null as never)
       .where(sql`config->>'dataSourceId'` as never, '=', id as never)
       .where(sql`config->>'dataSourceOwnerId'` as never, '=', ownerId as never)
-    if (isMultiOrgStrict()) legacy = legacy.where('tenant_id' as never, '=', scope?.tenantId as never)
+    if (false) legacy = legacy.where('tenant_id' as never, '=', scope?.tenantId as never)
     const legacyRows = await legacy.execute() as Array<{ count: number }>
     return canonicalCount + (legacyRows[0]?.count ?? 0)
   }
