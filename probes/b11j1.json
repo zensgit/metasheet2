@@ -1,0 +1,89 @@
+{
+  "id": "b11j1",
+  "items": [
+    {
+      "id": "h3-yjs-protect",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "return this.connections !== null && (this.protection.mode() !== 'baseline' || isMultiOrgStrict())",
+      "new": "return this.connections !== null && (this.protection.mode() !== 'baseline')",
+      "how": "严格模式不再因此把实时编辑当成受保护连接",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-read-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (strict && (!this.authChecker || !binding?.organizationId)) return null",
+      "new": "if (strict && !this.authChecker) return null",
+      "how": "没有绑定组织时仍去读记录权限",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-read-pass",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "return strict ? await this.authChecker(userId, recordId, binding?.organizationId ?? undefined) : await this.authChecker(userId, recordId)",
+      "new": "return await this.authChecker(userId, recordId)",
+      "how": "读权限时不把连接上的组织传进去",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-recheck",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (!checkedAccess || !(await this.currentUser(socket))) return",
+      "new": "if (false) return",
+      "how": "文档打开后不再重查读权限和当前用户",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

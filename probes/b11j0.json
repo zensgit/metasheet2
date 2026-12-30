@@ -1,0 +1,89 @@
+{
+  "id": "b11j0",
+  "items": [
+    {
+      "id": "h3-yjs-origin",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (!originId) return undefined",
+      "new": "if (false) return undefined",
+      "how": "合并写入可以没有来源连接",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-presence-deliver",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (isMultiOrgStrict()) {\n            await this.connections?.deliver([socket], publish, {",
+      "new": "if (false) {\n            await this.connections?.deliver([socket], publish, {",
+      "how": "报在场不再走按记录重查的投递",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-presence-filter",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "if (organizationId && this.liveBinding(socketId)?.organizationId !== organizationId) continue",
+      "new": "if (false) continue",
+      "how": "在场快照不再丢掉别的组织的连接",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-yjs-presence-scope",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-websocket-adapter.ts",
+      "old": "const presence = event === 'yjs:presence' && isMultiOrgStrict() ? new Map<string, YjsPresenceSnapshot>() : null",
+      "new": "const presence = null",
+      "how": "在场名单不再按组织各发一份",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
