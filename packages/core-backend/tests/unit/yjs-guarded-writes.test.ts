@@ -798,10 +798,10 @@ describe('strict organization checks on the record editing namespace', () => {
     const seen = [collect<Snapshot>(one.socket, 'yjs:presence'), collect<Snapshot>(two.socket, 'yjs:presence')]
     one.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f1' })
     two.socket.emit('yjs:presence', { recordId: RECORD, fieldId: 'f2' })
-    await until(() => s.adapter.getPresenceSnapshot(RECORD).users.length === 2)
+    await until(() => s.adapter.getPresenceSnapshot(RECORD).users.filter(user => user.fieldIds.length > 0).length === 2)
     expect(s.adapter.getPresenceSnapshot(RECORD, 'a').users).toEqual([{ id: 'writer', fieldIds: ['f1'] }])
     expect(s.adapter.getPresenceSnapshot(RECORD, 'b').users).toEqual([{ id: 'other', fieldIds: ['f2'] }])
-    await until(() => seen.every(snapshots => snapshots.some(snapshot => snapshot.users.length > 0)))
+    await until(() => seen.every(snapshots => snapshots.some(snapshot => snapshot.users.some(user => user.fieldIds.length > 0))))
     await settle()
     expect(seen.map(snapshots => [...new Set(snapshots.flatMap(snapshot => snapshot.users.map(user => user.id)))])).toEqual([['writer'], ['other']])
   })

@@ -78,7 +78,7 @@ describe('production verification wrapper', () => {
     await expect(h.service.verify({ ...input, orgId: 'this-org' })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
     expect([mocks.fresh.mock.calls, mocks.send.mock.calls, h.transaction.mock.calls]).toEqual([[], [], []])
     h.row.org_id = 'this-org'
-    expect(await h.service.verify({ ...input, orgId: 'this-org' })).toMatchObject({ passed: true })
+    expect(await h.service.verify({ ...input, orgId: 'this-org' })).toMatchObject({ result: { passed: true } })
     expect(mocks.send).toHaveBeenCalledTimes(1)
   })
 
