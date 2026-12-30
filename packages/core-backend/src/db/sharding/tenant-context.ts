@@ -95,11 +95,20 @@ class TenantContextStorage {
     return this.storage.run(contextData, fn)
   }
 
+  /** For a request that goes on without its session: what follows runs for no tenant, as for a request that had none. */
+  clear(): void {
+    const store: Partial<TenantContextData> | undefined = this.storage.getStore()
+    if (!store) return
+    delete store.tenantId
+    delete store.shardResult
+  }
+
   /**
    * Get the current tenant context
    */
   getContext(): TenantContextData | undefined {
-    return this.storage.getStore()
+    const store = this.storage.getStore()
+    return store?.tenantId === undefined ? undefined : store
   }
 
   /**
@@ -127,7 +136,7 @@ class TenantContextStorage {
    * Check if running within a tenant context
    */
   hasTenantContext(): boolean {
-    return this.storage.getStore() !== undefined
+    return this.getContext() !== undefined
   }
 
   /**

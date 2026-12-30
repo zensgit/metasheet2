@@ -6,6 +6,8 @@
 import type { Request, Response, NextFunction } from 'express'
 import { ApiTokenService } from '../multitable/api-token-service'
 import { db } from '../db/db'
+import { tenantContext } from '../db/sharding/tenant-context'
+import { enrichRequestContext } from '../context/request-context'
 import type { ApiTokenScope } from '../multitable/api-tokens'
 
 // Extend Express Request with api token context
@@ -82,6 +84,13 @@ export async function apiTokenAuth(
     apiToken: true,
   } as Express.Request['user']
 
+  if (result.actingOrgId) {
+    req.authenticatedTenantId = result.actingOrgId
+    // An audit row written for this request belongs to the organization of the token.
+    enrichRequestContext({ authenticatedTenantId: result.actingOrgId })
+    tenantContext.run(result.actingOrgId, next)
+    return
+  }
   next()
 }
 

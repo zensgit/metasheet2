@@ -1,0 +1,539 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { Client } from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture } from '../helpers/multi-org-fixture'
+
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return { ...mode, isMultiOrgStrict: mode.isMultiOrgEnabled }
+})
+
+vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/integrations/dingtalk/client')>()
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...actual, ...fakeDingTalkClient(() => new actual.DingTalkBusinessError('Not an issued code', null)) }
+})
+
+const url = process.env.DATABASE_URL
+if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+
+const sqlDigest = (sql: string) => createHash('sha256').update(sql).digest('hex').slice(0, 16)
+
+describe.skipIf(!url)('organization of an entry without a session', () => {
+  let fx: MultiOrgFixture
+
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(url!)
+  }, 600_000)
+
+  afterAll(async () => {
+    vi.restoreAllMocks()
+    await fx?.close()
+  }, 120_000)
+
+  async function withSuspended(orgId: string, work: () => Promise<void>) {
+    await fx.db.query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [orgId])
+    try {
+      await work()
+    } finally {
+      await fx.db.query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [orgId])
+    }
+  }
+
+  async function compatibility<T>(work: () => Promise<T>) {
+    const { getRequestContext } = await import('../../src/context/request-context')
+    const statements: string[] = []
+    const send = Client.prototype.query as (...args: unknown[]) => unknown
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+      const sql = typeof args[0] === 'string' ? args[0] : (args[0] as { text: string }).text
+      // The server's timers use the same pools; their statements do not belong to the request.
+      if (getRequestContext()) statements.push(sql.replace(/\s+/g, ' ').trim())
+      return send.apply(this, args)
+    } as never)
+    try {
+      return { result: await work(), statements }
+    } finally {
+      spy.mockRestore()
+      vi.unstubAllEnvs()
+    }
+  }
+
+  it('reports enabled public forms and usable tokens per organization and counts tokens without one', async () => {
+    const { readReadiness } = await import('../../src/org/readiness')
+    const client = await fx.db.connect()
+    try {
+      await client.query('BEGIN')
+      const report = async () => (await readReadiness((sql, params) => client.query(sql, params))).sessionlessEntries
+      const before = await report()
+      expect(before).toBeDefined()
+      const { view, apiToken } = fx.objects.b.ids
+      await client.query(`UPDATE meta_views SET config = jsonb_set(coalesce(config, '{}'::jsonb), '{publicForm}',
+        '{"enabled":true,"publicToken":"shared"}'::jsonb) WHERE id = $1`, [view])
+      const enabled = await report()
+      const index = (await client.query('SELECT org_id FROM orgs ORDER BY org_id')).rows.findIndex(row => row.org_id === fx.orgs.b)
+      const local = enabled!.byOrganization[index]!
+      expect(local.publicForms).toBe(1)
+      expect(local.usableTokens).toBeGreaterThan(0)
+      for (const column of ["revoked = true", "expires_at = now() - interval '1 day'", 'sheet_ids = ARRAY[$2::text]', 'base_ids = ARRAY[$2::text]', 'org_id = NULL']) {
+        await client.query('SAVEPOINT token')
+        const params = column.includes('$2') ? [apiToken, column.startsWith('sheet') ? fx.objects.a.ids.sheet : fx.objects.a.ids.base] : [apiToken]
+        await client.query(`UPDATE multitable_api_tokens SET ${column} WHERE id = $1`, params)
+        expect(await report()).toEqual({
+          byOrganization: enabled!.byOrganization.map((row, i) => i === index ? { publicForms: 1, usableTokens: local.usableTokens - 1 } : row),
+          tokensWithoutOrganization: enabled!.tokensWithoutOrganization + Number(column === 'org_id = NULL'),
+        })
+        await client.query('ROLLBACK TO SAVEPOINT token')
+      }
+      for (const change of [
+        'UPDATE user_orgs SET is_active = false WHERE user_id = (SELECT created_by FROM multitable_api_tokens WHERE id = $1)',
+        "UPDATE orgs SET status = 'suspended' WHERE org_id = (SELECT org_id FROM multitable_api_tokens WHERE id = $1)",
+      ]) {
+        await client.query('SAVEPOINT owner')
+        await client.query(change, [apiToken])
+        expect.soft((await report())!.byOrganization[index]!.usableTokens, change).toBeLessThan(local.usableTokens)
+        await client.query('ROLLBACK TO SAVEPOINT owner')
+      }
+      for (const change of [
+        "UPDATE meta_views SET config = jsonb_set(config, '{publicForm,enabled}', 'false') WHERE id = $1",
+        `UPDATE meta_views SET config = jsonb_set(config, '{publicForm,publicToken}', '" "') WHERE id = $1`,
+        'UPDATE meta_sheets s SET deleted_at = now() FROM meta_views v WHERE v.id = $1 AND s.id = v.sheet_id',
+        'UPDATE meta_bases b SET deleted_at = now() FROM meta_sheets s, meta_views v WHERE v.id = $1 AND s.id = v.sheet_id AND b.id = s.base_id',
+      ]) {
+        await client.query('SAVEPOINT form')
+        await client.query(change, [view])
+        expect.soft((await report())!.byOrganization[index], change).toEqual({ publicForms: 0, usableTokens: local.usableTokens })
+        await client.query('ROLLBACK TO SAVEPOINT form')
+      }
+      await client.query(`UPDATE meta_views SET config = config #- '{publicForm}' WHERE id = $1`, [view])
+      expect((await report())!.byOrganization[index]).toEqual({ publicForms: 0, usableTokens: local.usableTokens })
+      // On a database whose tokens have no organization column yet the section is left out instead of failing.
+      const { readSessionlessEntriesReadiness } = await import('../../src/org/readiness')
+      await client.query('ALTER TABLE multitable_api_tokens RENAME COLUMN org_id TO org_id_before')
+      expect(await readSessionlessEntriesReadiness((sql, params) => client.query(sql, params))).toBeNull()
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  describe('public forms', () => {
+    const root = '/api/multitable'
+
+    beforeEach(async () => {
+      const { publicFormContextLimiter, publicFormSubmitLimiter } = await import('../../src/middleware/rate-limiter')
+      for (const limiter of [publicFormContextLimiter, publicFormSubmitLimiter]) limiter._memoryStore._map.clear()
+    })
+
+    async function share(org: 'a' | 'b', settings: Record<string, unknown> = {}) {
+      const { sheet, field } = fx.objects[org].ids
+      const view = randomUUID(), publicToken = randomUUID()
+      await fx.db.query(`INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, 'Shared', 'form', $3)`,
+        [view, sheet, { publicForm: { enabled: true, publicToken, ...settings } }])
+      return {
+        view, publicToken,
+        context: (actor: ActorKey | null) => fx.call(actor, 'GET', `${root}/form-context?viewId=${view}&publicToken=${publicToken}`),
+        submit: (actor: ActorKey | null, data: Record<string, unknown> = {}) => fx.call(actor, 'POST', `${root}/views/${view}/submit`,
+          { body: { publicToken, data: { [field!]: view, ...data } } }),
+        records: async () => (await fx.db.query('SELECT created_by, modified_by FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3',
+          [sheet, field, view])).rows,
+      }
+    }
+
+    it('opens and submits without a session until the form organization is suspended', async () => {
+      const form = await share('b')
+      expect((await form.context(null)).data.data.sheet.id).toBe(fx.objects.b.ids.sheet)
+      const { eventBus } = await import('../../src/integration/events/event-bus')
+      const { auditLog } = await import('../../src/audit/audit')
+      // An audit row that somebody writes while the submission is served.
+      const written: Array<Promise<void>> = []
+      const listener = eventBus.subscribe('multitable.form.submitted', () => {
+        written.push(auditLog({ actorId: 'form', actorType: 'system', action: 'update', resourceType: 'meta_view', resourceId: form.view }))
+      })
+      expect((await form.submit(null)).status).toBe(200)
+      eventBus.unsubscribe(listener)
+      await Promise.all(written)
+      expect((await fx.db.query('SELECT org_id, org_attribution FROM audit_logs WHERE resource_id = $1', [form.view])).rows)
+        .toEqual([{ org_id: fx.orgs.b, org_attribution: 'org' }])
+      await withSuspended(fx.orgs.b, async () => {
+        expect.soft((await form.context(null)).status).toBe(404)
+        expect.soft((await form.submit(null)).status).toBe(404)
+        expect.soft(await form.records()).toEqual([{ created_by: null, modified_by: null }])
+      })
+    })
+
+    it('keeps the compatibility form response and statements while the organization is suspended', async () => {
+      const form = await share('b')
+      await withSuspended(fx.orgs.b, async () => {
+        const { result, statements } = await compatibility(() => form.context(null))
+        expect(result.status).toBe(200)
+        expect(result.data.data.sheet.id).toBe(fx.objects.b.ids.sheet)
+        expect(statements.map(sqlDigest)).toEqual([
+          '128a5df6dbdcd37a', '0d06d5c8c26f81e3', 'adde6be5b8604604', '8b128cc362c7ba73', '8aa2fcde11d64abe',
+        ])
+      })
+    })
+
+    it.each(['bMember', 'bAdmin'] as const)('treats %s as anonymous on another organization’s public form', async actor => {
+      const form = await share('a')
+      const literal = randomUUID()
+      await fx.db.query('UPDATE meta_views SET filter_info = $2 WHERE id = $1',
+        [form.view, { conjunction: 'and', conditions: [{ fieldId: fx.objects.a.ids.field, operator: 'is', value: literal }] }])
+      const anonymous = await form.context(null)
+      expect(anonymous.status).toBe(200)
+      expect.soft(anonymous.text).toContain('"operator":"is"')
+      expect.soft(anonymous.text).not.toContain(literal)
+      expect.soft((await form.context(actor)).data).toEqual(anonymous.data)
+      const { eventBus } = await import('../../src/integration/events/event-bus')
+      const { sessionAuditOrg } = await import('../../src/audit/audit-org')
+      const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+      // The organization an audit row written after the submission names (that of the form), and the one a plugin working
+      // for the request would be given (none: the visitor's is set aside).
+      const organizations: Array<string | null | undefined> = []
+      const listener = eventBus.subscribe('multitable.form.submitted', () => {
+        organizations.push(sessionAuditOrg(), tenantContext.getTenantId())
+      })
+      expect.soft((await form.submit(actor)).status).toBe(200)
+      eventBus.unsubscribe(listener)
+      expect.soft(organizations).toEqual([fx.orgs.a, undefined])
+      expect(await form.records()).toEqual([{ created_by: null, modified_by: null }])
+    })
+
+    it('requires a local member on a protected form even when the stored list names a foreign administrator', async () => {
+      for (const user of [fx.users.aMember, fx.users.bAdmin]) {
+        await fx.db.query(`INSERT INTO user_external_identities (provider, external_key, local_user_id, corp_id, provider_open_id)
+          VALUES ('dingtalk', $1, $2, $3, $4)`, [randomUUID(), user, randomUUID(), randomUUID()])
+      }
+      const form = await share('a', { accessMode: 'dingtalk', allowedUserIds: [fx.users.aMember, fx.users.bAdmin] })
+      expect((await form.context('aMember')).status).toBe(200)
+      expect((await form.submit('aMember')).status).toBe(200)
+      for (const open of [form.context, form.submit]) {
+        expect.soft(await open(null)).toMatchObject({ status: 401, code: 'DINGTALK_AUTH_REQUIRED' })
+        // Signing in again would bring the same account back, so it is told that the form is not for it.
+        const refused = await open('bAdmin')
+        expect.soft(refused).toMatchObject({ status: 403, code: 'DINGTALK_FORM_NOT_ALLOWED' })
+        expect.soft(await open('bMember')).toEqual(refused)
+      }
+      expect(await form.records()).toEqual([{ created_by: fx.users.aMember, modified_by: fx.users.aMember }])
+      // The same person stands in a group of each organization; only the group of the form's own one admits them.
+      for (const [org, status] of [[fx.orgs.a, 200], [fx.orgs.b, 403]] as const) {
+        const group = randomUUID()
+        await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [group, group, org])
+        await fx.db.query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [group, fx.users.aMember])
+        const grouped = await share('a', { accessMode: 'dingtalk', allowedMemberGroupIds: [group] })
+        expect.soft((await grouped.context('aMember')).status).toBe(status)
+        expect.soft((await grouped.submit('aMember')).status).toBe(status)
+      }
+    })
+
+    it.each([null, 'noOrg', 'suspended', 'bMember', 'bAdmin'] as const)('does not tell %s whether the form of a link that opens nothing exists', async actor => {
+      const form = await share('a')
+      const context = (view: string, sheet = '') =>
+        fx.call(actor, 'GET', `${root}/form-context?viewId=${view}&sheetId=${sheet}&publicToken=wrong`)
+      const submit = (view: string) =>
+        fx.call(actor, 'POST', `${root}/views/${view}/submit`, { body: { publicToken: 'wrong', data: {} } })
+      const unknown = await context(randomUUID())
+      expect(unknown.status).toBeGreaterThanOrEqual(400)
+      expect.soft(await context(form.view)).toEqual(unknown)
+      expect.soft(await context(form.view, fx.objects.a.ids.sheet)).toEqual(unknown)
+      expect.soft(await context(form.view, randomUUID())).toEqual(unknown)
+      expect.soft(await submit(form.view)).toEqual(await submit(randomUUID()))
+      expect(await form.records()).toEqual([])
+    })
+
+    it('does not resolve a sheet id as a public view even for a member who can read that sheet', async () => {
+      const form = await share('a')
+      const read = (view: string, sheet = '') =>
+        fx.call('bAdmin', 'GET', `${root}/form-context?viewId=${view}&sheetId=${sheet}&publicToken=${form.publicToken}`)
+      const reply = await read(fx.objects.b.ids.sheet!)
+      expect.soft(reply.status).toBe(404)
+      expect.soft(reply).toEqual(await read(randomUUID()))
+      // The right link with the id of another sheet opens nothing either.
+      expect.soft(await read(form.view, fx.objects.b.ids.sheet!)).toEqual(reply)
+      expect((await read(form.view, fx.objects.a.ids.sheet!)).status).toBe(200)
+    })
+
+    it('keeps person values, group restrictions, links and picker results in the sheet organization', async () => {
+      const { sheet } = fx.objects.a.ids
+      const person = randomUUID(), link = randomUUID(), restricted = randomUUID()
+      await fx.db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property)
+        VALUES ($1, $2, 'Person', 'person', '{}'), ($3, $2, 'Linked', 'link', $4), ($5, $2, 'Restricted', 'person', $6)`,
+      [person, sheet, link, { foreignSheetId: fx.objects.b.ids.sheet }, restricted, { restrictToMemberGroupIds: [fx.targets.group] }])
+      const form = await share('a')
+      const context = await form.context(null)
+      expect(context.status).toBe(200)
+      expect.soft(context.text).not.toContain(fx.objects.b.ids.sheet)
+      expect.soft(context.text).not.toContain(fx.targets.group)
+      const pick = async (path: string, q: string) => {
+        const reply = await fx.call('aAdmin', 'GET', `${root}/sheets/${sheet}/${path}?q=${q}`)
+        expect(reply.status).toBe(200)
+        return reply.data.data.items
+      }
+      for (const path of [`person-fields/${person}/directory`, 'form-share-candidates']) {
+        expect.soft(await pick(path, fx.users.bMember)).toEqual([])
+        expect.soft(JSON.stringify(await pick(path, fx.users.aMember))).toContain(fx.users.aMember)
+      }
+      // A record of another organization and one that nobody has get the same refusal.
+      const foreignLink = await form.submit(null, { [link]: [fx.objects.b.ids.record] })
+      expect.soft(foreignLink).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+      expect.soft(foreignLink).toEqual(await form.submit(null, { [link]: [randomUUID()] }))
+      expect.soft(await form.submit('bMember', { [person]: [fx.users.bMember] })).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
+      expect.soft(await form.records()).toEqual([])
+      expect((await form.submit(null, { [person]: [fx.users.aMember] })).status).toBe(200)
+    })
+
+    it('checks the sheet of an authenticated draft attachment before storing bytes', async () => {
+      const { getAttachmentStorageService } = await import('../../src/routes/univer-meta')
+      const storage = getAttachmentStorageService()
+      const stored = { id: randomUUID(), path: randomUUID(), size: 1, createdAt: new Date(), updatedAt: new Date() }
+      const upload = vi.spyOn(storage, 'upload').mockResolvedValue(stored)
+      const field = randomUUID(), sheet = fx.objects.b.ids.sheet!
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $2, 'Files', 'attachment')", [field, sheet])
+      const send = (actor: ActorKey | null) => {
+        const body = new FormData()
+        body.set('sheetId', sheet)
+        body.set('fieldId', field)
+        body.set('file', new Blob(['x']), 'draft.txt')
+        return fx.call(actor, 'POST', root + '/attachments', { body })
+      }
+      expect((await send('bMember')).status).toBe(201)
+      expect((await send(null)).status).toBe(401)
+      // A sheet of another organization is answered as missing.
+      expect((await send('aAdmin')).status).toBe(404)
+      await withSuspended(fx.orgs.b, async () => {
+        expect((await send('bMember')).status).toBe(403)
+      })
+      // The organization can also become inactive after the session check, before storage.
+      const active = vi.spyOn(await import('../../src/org/org-membership'), 'isOrgActive').mockResolvedValueOnce(false)
+      try {
+        expect((await send('bMember')).status).toBe(404)
+      } finally {
+        active.mockRestore()
+      }
+      expect(upload).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses foreign people and groups when changing a form’s audience and omits stale selections', async () => {
+      const form = await share('a', { accessMode: 'dingtalk', allowedUserIds: [fx.users.bMember], allowedMemberGroupIds: [fx.targets.group] })
+      const path = `${root}/sheets/${fx.objects.a.ids.sheet}/views/${form.view}/form-share`
+      const read = await fx.call('aAdmin', 'GET', path)
+      expect(read.status).toBe(200)
+      expect.soft(read.text).not.toContain(fx.users.bMember)
+      expect.soft(read.text).not.toContain(fx.targets.group)
+      // The names already stored stay with the form (they admit nobody); a new foreign or unknown one is refused.
+      const otherGroup = randomUUID()
+      await fx.db.query('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [otherGroup, otherGroup, fx.orgs.b])
+      for (const [users, groups] of [[[fx.users.bAdmin], []], [[], [otherGroup]], [[randomUUID()], []]]) {
+        const write = await fx.call('aAdmin', 'PATCH', path, { body: { allowedUserIds: users, allowedMemberGroupIds: groups } })
+        expect.soft(write).toMatchObject({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
+      }
+      expect((await fx.call('aAdmin', 'PATCH', path, {
+        body: { allowedUserIds: [fx.users.aMember], allowedMemberGroupIds: [] },
+      })).status).toBe(200)
+    })
+  })
+
+  describe('API tokens', () => {
+    const revoked = {
+      status: 401,
+      data: { ok: false, error: { code: 'INVALID_API_TOKEN', message: 'Token has been revoked' } },
+    }
+    const headers = (token: string) => ({ authorization: `Bearer ${token}`, 'x-tenant-id': fx.orgs.b })
+    const fields = (token: string, sheetId: string) =>
+      fx.call(null, 'GET', `/api/multitable/fields?sheetId=${sheetId}`, { headers: headers(token) })
+
+    it('reads the issuing organization without a session and rejects the same token after suspension', async () => {
+      const { apiTokenSecret, sheet, field } = fx.objects.b.ids
+      const read = () => fields(apiTokenSecret!, sheet!)
+      const own = await read()
+      expect.soft(own.status).toBe(200)
+      expect.soft(own.text).toContain(field)
+      await withSuspended(fx.orgs.b, async () => {
+        expect(await read()).toMatchObject(revoked)
+      })
+    })
+
+    it('writes a record with a token for the organization of the token, also in its audit rows', async () => {
+      const made = await fx.call('aAdmin', 'POST', '/api/multitable/api-tokens', {
+        body: { name: 'writer', scopes: ['records:write'] },
+      })
+      const { eventBus } = await import('../../src/integration/events/event-bus')
+      const { sessionAuditOrg } = await import('../../src/audit/audit-org')
+      const organizations: Array<string | null> = []
+      const listener = eventBus.subscribe('multitable.record.created', () => { organizations.push(sessionAuditOrg()) })
+      const reply = await fx.call(null, 'POST', '/api/multitable/records', {
+        headers: headers(made.data.data.plaintext), body: { sheetId: fx.objects.a.ids.sheet, data: {} },
+      })
+      eventBus.unsubscribe(listener)
+      expect(reply.status).toBe(200)
+      expect(organizations).toEqual([fx.orgs.a])
+    })
+
+    it('records a refused write to another organization under the token that asked, and changes nothing', async () => {
+      const made = await fx.call('bAdmin', 'POST', '/api/multitable/api-tokens', {
+        body: { name: 'refused writer', scopes: ['records:write'] },
+      })
+      const { record, sheet } = fx.objects.a.ids
+      const stored = () => fx.db.query('SELECT data, version FROM meta_records WHERE id = $1 AND sheet_id = $2', [record, sheet])
+      const before = (await stored()).rows
+      const reply = await fx.call(null, 'DELETE', '/api/multitable/records/' + record, { headers: headers(made.data.data.plaintext) })
+      expect(reply.status).toBe(404)
+      expect((await stored()).rows).toEqual(before)
+      // The audit of a refused write follows the answer.
+      await vi.waitFor(async () => expect((await fx.db.query(
+        'SELECT actor_id, operation, outcome, status_code FROM oapi_write_audit WHERE token_id = $1', [made.data.data.token.id],
+      )).rows).toEqual([{ actor_id: fx.users.bAdmin, operation: 'delete', outcome: 'error', status_code: 404 }]))
+    })
+
+    it('uses the token row even for an administrator and gives foreign and unknown sheets the same answer', async () => {
+      const made = await fx.call('aAdmin', 'POST', '/api/multitable/api-tokens', {
+        body: { name: 'admin read', scopes: ['fields:read'] },
+      })
+      expect(made.status).toBe(201)
+      const read = (sheet: string) => fields(made.data.data.plaintext, sheet)
+      expect.soft((await read(fx.objects.a.ids.sheet!)).status).toBe(200)
+      const foreign = await read(fx.objects.b.ids.sheet!)
+      expect.soft(foreign).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+      expect(foreign).toEqual(await read('unknown-sheet'))
+    })
+
+    it('finds the target of a request the way its route does and answers a foreign one like an unknown one', async () => {
+      const { apiTokenSecret, sheet, view, record } = fx.objects.a.ids
+      const send = async (method: string, path: string, body?: unknown) => {
+        const reply = await fx.call(null, method, '/api/multitable' + path, { headers: headers(apiTokenSecret!), body })
+        return [reply.status, reply.data]
+      }
+      for (const path of [
+        `/records/%20${record}%20`, `/view?sheetId=%20${sheet}%20`, `/view?viewId=%20${view}%20`, `/view?viewId=${sheet}`,
+      ]) expect.soft((await send('GET', path))[0], path).toBe(200)
+      const absent = [404, { ok: false, error: { code: 'NOT_FOUND', message: 'Sheet not found' } }]
+      for (const target of [fx.objects.b.ids, { view: randomUUID(), record: randomUUID() }]) {
+        expect.soft(await send('GET', '/records/' + target.record)).toEqual(absent)
+        expect.soft(await send('PATCH', '/records/' + target.record, { data: {} })).toEqual(absent)
+        expect.soft(await send('DELETE', '/records/' + target.record)).toEqual(absent)
+        expect.soft(await send('GET', '/view?viewId=' + target.view)).toEqual(absent)
+        // A sheet named in the address does not stand in for the target of a write.
+        expect.soft(await send('POST', '/records?sheetId=' + sheet, { viewId: target.view, data: {} })).toEqual(absent)
+      }
+    })
+
+    it('rejects a token when its creator leaves, changes home despite an active membership, or is disabled', async () => {
+      const { apiTokenSecret, apiToken, sheet } = fx.objects.mover.ids
+      const read = () => fields(apiTokenSecret!, sheet!)
+      const user = fx.users.moved
+      expect.soft((await read()).status).toBe(200)
+      await fx.db.query('UPDATE multitable_api_tokens SET last_used_at = NULL WHERE id = $1', [apiToken])
+      try {
+        await fx.db.query('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [user])
+        expect.soft(await read()).toMatchObject(revoked)
+        await fx.db.query('UPDATE user_orgs SET is_active = true WHERE user_id = $1', [user])
+        await fx.db.query('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [user, fx.orgs.b])
+        expect.soft(await read()).toMatchObject(revoked)
+        await fx.db.query('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [user, fx.orgs.a])
+        await fx.db.query('UPDATE users SET is_active = false WHERE id = $1', [user])
+        expect.soft(await read()).toMatchObject(revoked)
+        expect((await fx.db.query('SELECT last_used_at FROM multitable_api_tokens WHERE id = $1', [apiToken])).rows)
+          .toEqual([{ last_used_at: null }])
+      } finally {
+        await fx.db.query('UPDATE users SET is_active = true WHERE id = $1', [user])
+        await fx.db.query('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [user, fx.orgs.a])
+        await fx.db.query('UPDATE user_orgs SET is_active = true WHERE user_id = $1', [user])
+      }
+    })
+
+    it('rechecks the entire base and sheet allow lists and confines comments to the same scope', async () => {
+      const { apiToken, apiTokenSecret, sheet, base } = fx.objects.a.ids
+      const read = () => fields(apiTokenSecret!, sheet!)
+      const comments = (sheetId: string) =>
+        fx.call(null, 'GET', `/api/comments?containerId=${sheetId}`, { headers: headers(apiTokenSecret!) })
+      const scope = (bases: string[] | null, sheets: string[] | null) =>
+        fx.db.query('UPDATE multitable_api_tokens SET base_ids = $2, sheet_ids = $3 WHERE id = $1', [apiToken, bases, sheets])
+      try {
+        await scope([base!], [sheet!])
+        expect.soft((await read()).status).toBe(200)
+        expect.soft((await comments(sheet!)).text).toContain(fx.objects.a.ids.comment)
+        expect.soft(await comments(fx.objects.mover.ids.sheet!)).toMatchObject({ status: 403, code: 'OUT_OF_SCOPE' })
+        const foreign = await comments(fx.objects.b.ids.sheet!)
+        expect.soft(foreign).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+        expect.soft(foreign).toEqual(await comments('unknown-sheet'))
+        await scope([base!, fx.objects.b.ids.base!], [sheet!])
+        expect.soft(await read()).toMatchObject(revoked)
+        await scope([base!], [sheet!, fx.objects.b.ids.sheet!])
+        expect.soft(await read()).toMatchObject(revoked)
+      } finally {
+        await scope(null, null)
+      }
+    })
+
+    it('rejects an unattributed token and retains the compatibility request statement for statement', async () => {
+      const { apiToken, apiTokenSecret } = fx.objects.a.ids
+      const read = () => fx.call(null, 'GET', '/api/multitable/records/no-such-record', { headers: headers(apiTokenSecret!) })
+      await fx.db.query('UPDATE multitable_api_tokens SET org_id = NULL WHERE id = $1', [apiToken])
+      try {
+        expect.soft(await read()).toMatchObject(revoked)
+        const { result, statements } = await compatibility(read)
+        expect(result).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+        // Token lookup, account gate, last use, record lookup.
+        expect(statements.map(sqlDigest)).toEqual([
+          'e1c766562a50c8b3', '1bc4af13d755b20f', '4139accadbaf2473', '753b29c594958a55',
+        ])
+      } finally {
+        await fx.db.query('UPDATE multitable_api_tokens SET org_id = $2 WHERE id = $1', [apiToken, fx.orgs.a])
+      }
+    })
+  })
+
+  describe('application installation', () => {
+    it('refuses to read or change the installation of a suspended organization before the global session gate', async () => {
+      const writes = [['GET'], ['POST', {}], ['PUT', { enabled: false, notificationsEnabled: false }]] as const
+      await withSuspended(fx.orgs.b, async () => {
+        for (const [method, body] of writes) {
+          expect.soft(await fx.call('bAdmin', method, '/api/elearning-app/installation', { body }), method)
+            .toMatchObject({ status: 403, data: { error: 'ORG_CONTEXT_REQUIRED' } })
+        }
+      })
+      expect((await fx.call('bAdmin', 'GET', '/api/elearning-app/installation')).status).toBe(200)
+    })
+  })
+
+  describe('signed media tickets', () => {
+    const getRange = vi.fn(async () => Buffer.from('clip'))
+    let playback: string
+    const play = () => fx.call(null, 'GET', playback, { headers: { 'x-tenant-id': fx.orgs.a } })
+
+    beforeAll(async () => {
+      const { issuePlaybackTicket } = await import('../helpers/elearning-playback-ticket')
+      const { getBootedElearningMediaRangeStore } = await import('../../src/services/elearning-media-runtime')
+      playback = '/api/elearning/media/playback?token=' + encodeURIComponent(await issuePlaybackTicket(fx))
+      vi.spyOn(getBootedElearningMediaRangeStore()!, 'getRange').mockImplementation(getRange)
+    })
+
+    it('plays without a session and stops before storage when the issuing organization is suspended', async () => {
+      expect(await play()).toMatchObject({ status: 200, text: 'clip' })
+      await withSuspended(fx.orgs.b, async () => {
+        getRange.mockClear()
+        expect.soft(await play()).toMatchObject({ status: 404, data: { error: 'not_found' } })
+        expect.soft(getRange).not.toHaveBeenCalled()
+        const { result, statements } = await compatibility(play)
+        expect(result).toMatchObject({ status: 200, text: 'clip' })
+        // Begin, load item, lock course, lock assignment, commit.
+        expect(statements.map(sqlDigest)).toEqual([
+          'a8402858d4f1e1d2', '302cd8fe2dde8bad', '743664603af6ce07', '204e1c1c931484a5', '79663c1d3b43ceaf',
+        ])
+      })
+    })
+
+    it('refuses a former member even when the course assignment still exists', async () => {
+      const setMember = (active: boolean) =>
+        fx.db.query('UPDATE user_orgs SET is_active = $3 WHERE user_id = $1 AND org_id = $2', [fx.users.bAdmin, fx.orgs.b, active])
+      await setMember(false)
+      try {
+        getRange.mockClear()
+        expect.soft(await play()).toMatchObject({ status: 403, data: { error: 'assignment_unavailable' } })
+        expect(getRange).not.toHaveBeenCalled()
+      } finally {
+        await setMember(true)
+      }
+    })
+  })
+})
