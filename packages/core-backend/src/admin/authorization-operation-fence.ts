@@ -270,7 +270,7 @@ function belongsToMemberGroupOrgCatalog(section: number, row: CatalogRow): boole
     case 2: return row.source === 'platform_member_groups' && row.conname === 'pmg_org_fk'
     case 3: return row.table_name === 'platform_member_groups' && row.index_name === 'idx_platform_member_groups_org_name'
     case 4: return MEMBER_GROUP_ORG_TRIGGERS.has(String(row.tgname))
-    case 7: return MEMBER_GROUP_ORG_FUNCTIONS.has(String(row.proname))
+    case 7: return false
     default: return false
   }
 }
