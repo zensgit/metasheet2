@@ -15,6 +15,11 @@ vi.mock('../../src/org/multi-org-mode', async (original) => ({
   ...await original<typeof import('../../src/org/multi-org-mode')>(),
   isMultiOrgStrict: () => mode.strict,
 }))
+// The real check, which a case may answer for once.
+vi.mock('../../src/org/file-org', async (original) => {
+  const actual = await original<typeof import('../../src/org/file-org')>()
+  return { ...actual, isFileOfOrg: vi.fn(actual.isFileOfOrg) }
+})
 vi.mock('../../src/integrations/dingtalk/client', async (original) => {
   const actual = await original<typeof import('../../src/integrations/dingtalk/client')>()
   const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
