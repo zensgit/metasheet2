@@ -73,6 +73,35 @@ async function liveIds(query: BatchQuery, id: string) {
   return result.rows.map(row => (row as { id: string }).id)
 }
 
+/** Rows of this batch that already wait in an open approval of the same workflow, sent by a rule or by hand. */
+async function pendingIds(query: BatchQuery, batch: ApprovalClaim, templateId: string) {
+  const result = await query(`SELECT DISTINCT r.live_record_id AS id
+    FROM multitable_batch_pushes p
+    JOIN multitable_batch_push_groups g ON g.push_id=p.id
+    JOIN approval_instances i ON i.id=g.instance_id AND i.status='pending' AND i.template_id::text=$3
+    CROSS JOIN LATERAL jsonb_array_elements(g.records) item
+    JOIN meta_automation_batch_rows r ON r.batch_id=$1 AND r.live_record_id=item->>'id'
+    WHERE p.sheet_id=$2 AND p.id<>(SELECT approval_plan_id FROM meta_automation_batches WHERE id=$1)`,
+  [batch.id, batch.sheet_id, templateId])
+  return result.rows.map(row => (row as { id: string }).id)
+}
+
+/** Skipped for good, like a deleted row: an approval that ends between two attempts must not
+ * bring a row back into a frozen plan. The replay keys stay. */
+async function skipPending(query: BatchQuery, batch: ApprovalClaim, templateId: string) {
+  const ids = await pendingIds(query, batch, templateId)
+  if (!ids.length) return
+  await query('UPDATE meta_automation_batch_rows SET live_record_id=NULL WHERE batch_id=$1 AND live_record_id=ANY($2::text[])',
+    [batch.id, ids])
+  await query('UPDATE meta_automation_batches SET skipped_count=skipped_count+$2 WHERE id=$1', [batch.id, ids.length])
+}
+
+async function stopEmpty(query: BatchQuery, id: string) {
+  const batch = (await query('SELECT skipped_count FROM meta_automation_batches WHERE id=$1', [id]))
+    .rows[0] as { skipped_count: number }
+  return stop(query, id, { status: 'cancelled', reason: batch.skipped_count ? 'approval_pending' : 'records_deleted' })
+}
+
 async function authorize(query: BatchQuery, batch: ApprovalClaim, owned: Owned) {
   if (owned.reason === 'sheet_deleted') throw new BatchPushError(409, 'sheet_deleted', '数据表已删除')
   const rule = (await query(`SELECT r.enabled,r.created_by,r.actions,r.action_config,r.action_type,r.execution_mode,
@@ -118,6 +147,8 @@ export function approvalFailure(error: unknown, rowsDeleted: boolean): Stop {
   if (status === 403 || code.startsWith('START_APPROVAL_REQUESTER_')) {
     return { status: 'failed', reason: 'creator_unauthorized' }
   }
+  // Another approval was committed after this batch was prepared. The next attempt leaves its rows out.
+  if (code === 'APPROVAL_PENDING') return { status: 'failed', reason: 'approval_pending', retry: true }
   if (rowsDeleted && ['BATCH_RECORD_DELETED', 'NOT_FOUND', 'BATCH_SOURCE_CHANGED'].includes(code)) {
     return { status: 'failed', reason: 'approval_rows_changed', retry: true }
   }
@@ -139,19 +170,23 @@ export async function deliverBatchApproval(
 ) {
   let selected = 0
   let failure: unknown
+  let templateId: string | undefined
   try {
     const prepared = await transaction(async ({ query }) => {
       const owned = await lockApproval(query, batch)
       if (!owned || await recover(query, batch, owned)) return
       if (batch.exhausted) return stop(query, batch.id, { status: 'failed', reason: 'internal_error' })
-      const recordIds = await liveIds(query, batch.id)
-      selected = recordIds.length
-      if (!selected) return stop(query, batch.id, { status: 'cancelled', reason: 'records_deleted' })
+      if (!(await liveIds(query, batch.id)).length) return stopEmpty(query, batch.id)
       const choice = await authorize(query, batch, owned)
+      await skipPending(query, batch, choice.templateId)
+      const recordIds = await liveIds(query, batch.id)
+      if (!recordIds.length) return stopEmpty(query, batch.id)
       await renewApproval(query, batch)
       return { ...choice, planId: owned.approval_plan_id, sheetId: batch.sheet_id, recordIds }
     })
     if (!prepared) return
+    selected = prepared.recordIds.length
+    templateId = prepared.templateId
     // Native preview and submit own their transactions. Never hold a worker
     // transaction open while waiting for the native group lock or a pool checkout.
     const { runAutomationBatchPush } = await import('./batch-push-service')
@@ -168,6 +203,10 @@ export async function deliverBatchApproval(
         if (ids.length !== records.length || records.some((row, index) => row.id !== ids[index])) {
           throw new BatchStaleError(409, 'BATCH_RECORD_DELETED', '本批记录已删除')
         }
+        // Every send of this sheet holds the same configuration lock here, so two batches cannot both pass.
+        if ((await pendingIds(query, batch, prepared.templateId)).length) {
+          throw new BatchPushError(409, 'APPROVAL_PENDING', '本批有记录的审批还没结束')
+        }
         await renewApproval(query, batch)
       },
     })
@@ -182,7 +221,8 @@ export async function deliverBatchApproval(
     if (!owned || await recover(query, batch, owned)) return
     if (owned.reason === 'sheet_deleted') return stop(query, batch.id, { status: 'cancelled', reason: 'sheet_deleted' })
     const remaining = await liveIds(query, batch.id)
-    if (!remaining.length) return stop(query, batch.id, { status: 'cancelled', reason: 'records_deleted' })
+    if (templateId) await skipPending(query, batch, templateId)
+    if (!(await liveIds(query, batch.id)).length) return stopEmpty(query, batch.id)
     await stop(query, batch.id, approvalFailure(failure, remaining.length < selected), delay)
   })
 }
