@@ -1895,8 +1895,8 @@ async function fetchDelegatedScopeTemplates(orgId: string | undefined, search = 
        OR COALESCE(t.description, '') ILIKE $1
      )${orgId ? ` AND ${scopeTemplateInOrgSql('t.id', '$2')}` : ''}
      GROUP BY t.id, t.name, t.description, t.created_by, t.updated_by, t.created_at, t.updated_at
-     ORDER BY t.updated_at DESC, t.name ASC${orgId ? ', t.id LIMIT $3 OFFSET $4' : ''}`,
-    orgId ? [term, orgId, page.limit + 1, page.offset] : [term],
+     ORDER BY t.updated_at DESC, t.name ASC${orgId ? ', t.id' : ''}`,
+    orgId ? [term, orgId] : [term],
   )
 
   return result.rows.map((row) => ({
