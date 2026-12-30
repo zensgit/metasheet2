@@ -205,7 +205,7 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     })
     beforeEach(() => query('DELETE FROM dingtalk_person_deliveries'))
 
-    it('is filled from the rule, else from the record, and stays empty where neither is left', async () => {
+    it('is filled from the rule, else from the record, stays empty where neither is left, and is never changed', async () => {
       await record('1-rule', 'rule-b')
       await record('2-rule-before-record', 'rule-b', 'record-a')
       await record('3-record', 'deleted', 'record-a')
@@ -215,16 +215,37 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       await record('6-other', 'rule-b', null, orgA)
       await record('7-settled', 'deleted', 'deleted', orgA)
       const before = await recorded()
-      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2 })).toEqual({ eligible: 4, updated: 0, unresolved: 2 })
+      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2 })).toEqual({ eligible: 3, updated: 0, conflicting: 1, unresolved: 2 })
       expect(await recorded()).toEqual(before)
       const command = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/backfill-dingtalk-person-delivery-orgs.ts', '--apply'],
         { cwd: path.resolve(__dirname, '../..'), env: { ...process.env, DATABASE_URL: scratch.url }, encoding: 'utf8' })
-      expect(command.stdout.trim(), command.stderr).toBe('{"apply":true,"eligible":4,"updated":4,"unresolved":2}')
+      expect(command.stdout.trim(), command.stderr).toBe('{"apply":true,"eligible":3,"updated":3,"conflicting":1,"unresolved":2}')
       expect(await recorded()).toEqual([
         ['1-rule', orgB], ['2-rule-before-record', orgB], ['3-record', orgA], ['4-both-deleted', null], ['5-neither', null],
-        ['6-other', orgB], ['7-settled', orgA],
+        // The message went out for the other organization, whatever its rule says today.
+        ['6-other', orgA], ['7-settled', orgA],
       ])
-      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2, apply: true })).toEqual({ eligible: 0, updated: 0, unresolved: 2 })
+      expect(await backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2, apply: true })).toEqual({ eligible: 0, updated: 0, conflicting: 1, unresolved: 2 })
+    })
+
+    it('goes back only while the fill could say the same again', async () => {
+      const goesBack = async () => {
+        const rollback = new Error('rollback')
+        return new Kysely<unknown>({ dialect: new PostgresDialect({ pool: db }) }).transaction().execute(async trx => {
+          await deliveryOrg.down(trx)
+          await deliveryOrg.up(trx)
+          throw rollback
+        }).catch((error: Error & { code?: string }) => (error === rollback ? 'back and again' : `${error.code} ${error.message}`))
+      }
+      await record('1-rule', 'rule-b', null, orgB)
+      await record('2-record', 'deleted', 'record-a', orgA)
+      await record('3-nobodys', 'deleted', 'deleted')
+      expect(await goesBack()).toBe('back and again')
+      for (const [rule, org] of [['deleted', orgA], ['rule-b', orgA]] as const) {
+        await record('4-lost', rule, null, org)
+        expect(await goesBack()).toMatch(/^55000 .*cannot be derived again$/)
+        await query("DELETE FROM dingtalk_person_deliveries WHERE id = '4-lost'")
+      }
     })
 
     it('never holds up the switch, which freezes it and refuses a new delivery without one', async () => {

@@ -20,6 +20,21 @@ const DOWN: readonly string[] = [
      IF mo.mo_rule_mode('isolation') <> 'shadow' OR mo.mo_multi_org_latched() THEN
        RAISE EXCEPTION 'delivery organization down refused: isolation has left shadow' USING ERRCODE = '55000';
      END IF;
+     LOCK TABLE dingtalk_person_deliveries IN SHARE ROW EXCLUSIVE MODE;
+     -- What a row says and the fill could not say again would be lost: its rule and record are gone, or belong elsewhere.
+     IF EXISTS (
+       SELECT 1 FROM dingtalk_person_deliveries d
+         LEFT JOIN automation_rules rule ON rule.id = d.automation_rule_id
+         LEFT JOIN meta_sheets rule_sheet ON rule_sheet.id = rule.sheet_id
+         LEFT JOIN meta_bases rule_base ON rule_base.id = rule_sheet.base_id
+         LEFT JOIN meta_records record ON record.id = d.record_id
+         LEFT JOIN meta_sheets record_sheet ON record_sheet.id = record.sheet_id
+         LEFT JOIN meta_bases record_base ON record_base.id = record_sheet.base_id
+        WHERE d.org_id IS NOT NULL AND d.org_id IS DISTINCT FROM COALESCE(rule_base.org_id, record_base.org_id,
+          (SELECT min(org_id) FROM orgs HAVING count(*) = 1))
+     ) THEN
+       RAISE EXCEPTION 'delivery organization down refused: the organization of a delivery cannot be derived again' USING ERRCODE = '55000';
+     END IF;
    END $$`,
   `DROP TRIGGER dingtalk_person_deliveries_org_immutable ON dingtalk_person_deliveries`,
   `DROP TRIGGER dingtalk_person_deliveries_org_fill ON dingtalk_person_deliveries`,

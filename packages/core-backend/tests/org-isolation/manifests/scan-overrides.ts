@@ -189,6 +189,7 @@ export const SCAN_ORG_THROUGH: Readonly<Record<string, ScanOrgThrough>> = {
 /** Organization columns that are a reference a row may not have, rather than the row's own organization. */
 export const SCAN_OPTIONAL_ORG_COLUMNS: Readonly<Record<string, string>> = {
   'approval_metrics.sla_calendar_org_id': 'set only for a service level counted on a business calendar',
+  'dingtalk_person_deliveries.org_id': 'history: a message sent before the column, with neither its rule nor its record left, says nobody; strict mode shows it to nobody, and enforcement refuses a new one without',
 }
 
 const ownKey = 'the column is the key of the row itself'

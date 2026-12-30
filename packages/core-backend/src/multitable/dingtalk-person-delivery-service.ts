@@ -75,6 +75,8 @@ type DeliveryRow = {
   local_user_is_active: boolean | null
   local_user_exists?: boolean | null
   local_user_dingtalk_linked?: boolean | null
+  /** Strict mode: the recipient is an active member of the organization, with an active account, now. */
+  recipient_active?: boolean | null
 }
 
 function normalizeDeliveryStatus(status: string | null, success: boolean): DingTalkPersonDelivery['status'] {
@@ -112,9 +114,10 @@ function mapDeliveryRow(row: DeliveryRow): DingTalkPersonDelivery {
 
 /**
  * Strict mode confines the list to `sessionOrgId`, the verified organization of the reader: no delivery of another
- * organization, a link only where the sender finds it, and a recipient who never was a member reads like an id that
- * belongs to nobody. The address is looked up now, so a member who left keeps the name only. Without that organization
- * the list is empty.
+ * organization and none that does not say whose it is, a link only where the sender finds it, and a recipient who never
+ * was a member reads like an id that belongs to nobody. A recipient who left, or whose account is switched off, keeps the
+ * name only: no address, no DingTalk id, no text of an error, which can quote either. DingTalk's reply is one for all
+ * recipients of a send, so nobody's row carries it. Without that organization the list is empty.
  */
 export async function listAutomationDingTalkPersonDeliveries(
   queryFn: QueryFn,
@@ -150,9 +153,10 @@ export async function listAutomationDingTalkPersonDeliveries(
             d.created_at,
             d.delivered_at,
             u.name AS local_user_name,
-            ${strict ? `CASE WHEN ${activeMemberInOrgSql('u.id', org)} THEN u.email END` : 'u.email'} AS local_user_email,
+            u.email AS local_user_email,
             u.is_active AS local_user_is_active,
-            (u.id IS NOT NULL) AS local_user_exists,
+            (u.id IS NOT NULL) AS local_user_exists,${strict ? `
+            COALESCE(${activeMemberInOrgSql('u.id', org)}, false) AS recipient_active,` : ''}
             EXISTS (
               SELECT 1
                 FROM directory_account_links l
@@ -165,7 +169,7 @@ export async function listAutomationDingTalkPersonDeliveries(
        FROM dingtalk_person_deliveries d
        LEFT JOIN users u ON u.id = d.local_user_id${strict ? `
              AND EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = u.id AND m.org_id = ${org})` : ''}
-      WHERE d.automation_rule_id = $1${strict ? ` AND COALESCE(d.org_id, ${org}) = ${org}` : ''}${status ? `
+      WHERE d.automation_rule_id = $1${strict ? ` AND d.org_id = ${org}` : ''}${status ? `
         AND (CASE
                WHEN d.status IN ('success', 'failed', 'skipped', 'outcome_unknown') THEN d.status
                WHEN d.success THEN 'success'
@@ -176,5 +180,10 @@ export async function listAutomationDingTalkPersonDeliveries(
     params,
   )
 
-  return (result.rows as DeliveryRow[]).map(mapDeliveryRow)
+  const rows = result.rows as DeliveryRow[]
+  if (!strict) return rows.map(mapDeliveryRow)
+  return rows.map(row => mapDeliveryRow({
+    ...row, response_body: null,
+    ...(row.recipient_active === true ? {} : { local_user_email: null, dingtalk_user_id: null, error_message: null }),
+  }))
 }
