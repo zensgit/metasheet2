@@ -109,7 +109,7 @@ BEGIN
   END IF;
   IF NOT enforcing THEN RETURN NEW; END IF;
   IF NULLIF(btrim(NEW.tenant_id), '') IS NULL THEN
-    RAISE EXCEPTION 'tenant_id is required on %', TG_TABLE_NAME USING ERRCODE = '23502', CONSTRAINT = 'org_id_required';
+    NULL;
   END IF;
   SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.tenant_id FOR SHARE;
   IF NOT FOUND THEN
