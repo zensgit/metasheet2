@@ -58,6 +58,11 @@ jobs:
         run: |
           dropdb -U postgres --if-exists metasheet_test
           createdb -U postgres metasheet_test
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
       - name: Run the baseline
         run: node scripts/ops/mutation-probe.mjs probes/base-h3.json
       - name: Upload the probe result
@@ -115,6 +120,11 @@ jobs:
         run: |
           dropdb -U postgres --if-exists metasheet_test
           createdb -U postgres metasheet_test
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
       - name: Run the baseline
         run: node scripts/ops/mutation-probe.mjs probes/base-h13.json
       - name: Upload the probe result
@@ -172,6 +182,11 @@ jobs:
         run: |
           dropdb -U postgres --if-exists metasheet_test
           createdb -U postgres metasheet_test
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
       - name: Run the baseline
         run: node scripts/ops/mutation-probe.mjs probes/base-h11.json
       - name: Upload the probe result
