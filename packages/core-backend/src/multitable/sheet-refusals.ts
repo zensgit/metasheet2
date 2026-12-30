@@ -34,7 +34,7 @@ import {
  * that, for this organization, does not exist. Never true in compatibility mode, where the order of the routes stands.
  */
 export function isSheetOutsideFence(sheetLiveness: SheetLiveness): boolean {
-  return sheetLiveness === 'absent' && isMultiOrgStrict()
+  return sheetLiveness === 'absent'
 }
 
 /**
