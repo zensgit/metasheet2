@@ -354,9 +354,9 @@ function compile(input, versions, purpose = 'local') {
     const marked = purpose === 'replay' && !hasBinding && Object.hasOwn(input ?? {}, 'projectionVersion')
     exactRecord(input, ['config', 'rowsText', 'allocation', ...(hasBinding ? ['sourceBinding'] : marked ? ['projectionVersion'] : [])])
     if (marked && input.projectionVersion !== 1) fail('INPUT')
-    // Older unbound snapshots cannot distinguish pasted text from unconverted sheet timestamps.
-    // Keep them readable, but never reuse one for a newly prepared operation.
-    const projection = !hasBinding && (purpose === 'store' || marked) ? { projectionVersion: 1 } : {}
+    // Only a prepared send must avoid reuse of unconverted sheet timestamps.
+    // Registration examples keep their original source and plan for rollback.
+    const projection = !hasBinding && (purpose === 'prepare' || marked) ? { projectionVersion: 1 } : {}
     if (typeof input.rowsText !== 'string') fail('INPUT')
     const owned = deepCloneFrozenCanonical(input)
     if (!versions.includes(owned.config?.version)) fail('CONFIG')
@@ -481,8 +481,9 @@ export function compileYidaDraft(input) {
 
 // The store also persists initialization examples. An unbound v2 source-only example
 // can seal the target's layout, but never becomes a sendable row.
-export function compileYidaStoredDraft(input, { replay = false } = {}) {
-  return compile(input, [2, 3], replay ? 'replay' : 'store')
+export function compileYidaStoredDraft(input, { replay = false, registration = false } = {}) {
+  if (registration) return compile(input, [2], 'registration')
+  return compile(input, [2, 3], replay ? 'replay' : 'prepare')
 }
 
 // The send path requires server bindings for generated fields and source-only identities.

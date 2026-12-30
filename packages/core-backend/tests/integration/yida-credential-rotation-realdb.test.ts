@@ -20,9 +20,9 @@ import { YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL } from '../../src/db/migrations/z
 import { createYidaConnectionTestRuntime } from '../../src/integration/yida-connection-test-runtime'
 import type { YidaRotationInput } from '../../src/integration/yida-credential-rotation-runtime'
 import { provisionYidaInitializationAnchor } from '../../src/integration/yida-initialization-bootstrap'
-import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
+import { createYidaInitializationRuntime, type YidaInitializationDraft, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import { createYidaSavedConnectionRuntime, createYidaSavedConnectionResolver } from '../../src/integration/yida-saved-connection-runtime'
-import { createYidaSendApprovalService, type YidaSendAuthorityPrimitives } from '../../src/integration/yida-send-approval-service'
+import { createInternalYidaSendExecutionAuthority, type YidaSendExecutionPrimitives } from '../../src/integration/yida-send-approval-service'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import { PluginRuntimeSecurityService } from '../../src/security/plugin-runtime-security-service'
 
@@ -46,9 +46,8 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
   let schema: string, first: ReturnType<typeof session>, peer: ReturnType<typeof session>
   let binding: YidaInitializationRuntimeBinding, probe: ReturnType<typeof createYidaConnectionTestRuntime>
   let runtime: ReturnType<typeof createYidaInitializationRuntime>, other: typeof runtime
-  let saved: ReturnType<typeof createYidaSavedConnectionRuntime>, approvals: ReturnType<typeof createYidaSendApprovalService>
+  let saved: ReturnType<typeof createYidaSavedConnectionRuntime>
   let anchor: string, targetRef: string, form: { appType: string; formUuid: string }, input: YidaRotationInput
-  let approval: { operationId: string; rowKey: string; confirmationId: string }
   let flag: unknown, readTime: number
   const service = new PluginRuntimeSecurityService()
   const security = Object.freeze({ encrypt: service.encrypt.bind(service), decrypt: service.decrypt.bind(service) })
@@ -117,11 +116,26 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
       (SELECT count(*)::int FROM integration_yida_send_admissions) AS admissions
       FROM integration_yida_credential_materials WHERE credential_ref=(SELECT credential_ref FROM integration_yida_approved_target WHERE slot=$1)`, [slot])).rows[0]
   }
-  async function approvalService(namedTarget?: string) {
+  async function exampleDraft(formUuid?: string) {
+    const example = (await load('yida-static-plan.mjs')).createYidaProtocolExample as () => { config: { target: typeof form }; text: string }
+    const { config, text } = example()
+    if (formUuid) config.target.formUuid = formUuid
+    return { config, rowsText: text, allocation: { mode: 'original' } }
+  }
+
+  async function prepareApproval(extra?: { targetRef: string; formUuid: string }) {
     const primitives = (await load('yida-send-authority-primitives.mjs')).createYidaSendAuthorityPrimitives as
-      (options: { security: typeof security; context: typeof context }) => YidaSendAuthorityPrimitives
-    return createYidaSendApprovalService({ database: peer.database, context: actor, security, primitives: primitives({ security, context }),
-      ...(namedTarget ? { multiTarget: true, unboundTestTargetRefs: new Set([namedTarget]) } : {}) })
+      (options: { security: typeof security; context: typeof context }) => YidaSendExecutionPrimitives
+    const authority = createInternalYidaSendExecutionAuthority({
+      database: peer.database, context: actor, security, primitives: primitives({ security, context }),
+      ...(extra ? { multiTarget: true, unboundTestTargetRefs: new Set([extra.targetRef]) } : {}),
+    })
+    const target = extra ? { targetRef: extra.targetRef } : {}
+    // Registration examples stay separate from drafts prepared for sending.
+    const draft = await authority.prepareDraft({ ...await exampleDraft(extra?.formUuid), ...target }) as YidaInitializationDraft
+    expect(draft.reused).toBe(false)
+    const approval = { ...target, operationId: draft.operationId, rowKey: draft.rows[0].rowKey, confirmationId: randomUUID() }
+    return { approvals: authority.approvals, approval }
   }
 
   beforeEach(async () => {
@@ -171,16 +185,13 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
       async probeForm() { return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields: Object.freeze([]) }) }) },
     }) })
     saved = createYidaSavedConnectionRuntime({ database, security, readEnablement: enabled, hasVerifiedConnection: () => true })
-    approvals = await approvalService()
     anchor = (await provisionYidaInitializationAnchor({ database }, { ownerId: actor.actorId, tenantId: actor.tenantId })).commandId
-    const example = (await load('yida-static-plan.mjs')).createYidaProtocolExample as () => { config: { target: typeof form }; text: string }
-    const { config, text } = example()
-    form = config.target
-    const { draft } = await runtime.initialize(actor, { commandId: anchor, material: material(1),
-      draft: { config, rowsText: text, allocation: { mode: 'original' } },
+    const draft = await exampleDraft()
+    form = draft.config.target
+    const initialized = await runtime.initialize(actor, { commandId: anchor, material: material(1), draft,
       attestation: { kind: 'owner-reviewed-target', executionIdentity: material(1).userId, reviewRef: 'synthetic-review' } })
+    expect(initialized.draft?.rows[0]?.rowKey).toEqual(expect.any(String))
     targetRef = (await runtime.targets(actor)).targets[0].targetRef
-    approval = { operationId: draft!.operationId, rowKey: draft!.rows[0].rowKey, confirmationId: randomUUID() }
     input = await save(2)
   })
   afterEach(async () => {
@@ -289,14 +300,12 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
   })
 
   async function registerAdditionalForm() {
-    const example = (await load('yida-static-plan.mjs')).createYidaProtocolExample as () => { config: { target: typeof form }; text: string }
-    const { config, text } = example()
-    config.target.formUuid = 'other-form'
-    const { registered } = await runtime.registerTarget(actor, { commandId: randomUUID(), material: material(1),
-      draft: { config, rowsText: text, allocation: { mode: 'original' } },
+    const draft = await exampleDraft('other-form')
+    const { registered } = await runtime.registerTarget(actor, { commandId: randomUUID(), material: material(1), draft,
       attestation: { kind: 'owner-reviewed-target', executionIdentity: material(1).userId, reviewRef: 'review', organizationId: 'org' } })
     expect(registered?.slot).toBe(2)
-    return { ...registered!, formUuid: config.target.formUuid }
+    expect(registered?.draft.rows[0]?.rowKey).toEqual(expect.any(String))
+    return { ...registered!, formUuid: draft.config.target.formUuid }
   }
 
   it('changes only a named additional form and matches both presence and value of the organization', async () => {
@@ -308,6 +317,7 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
     await refusal(rotate(change), 'CONNECTION_TEST_REQUIRED')
     await testForm(change, formUuid)
     await startRun()
+    const { approvals, approval } = await prepareApproval()
     const grant = await approvals.approve(approval)
     await approvals.admit({ grantId: grant.grantId, submissionId: randomUUID() })
     expect(await rotate(change)).toEqual({ commandId: change.commandId, targetRef: extra, credentialGeneration: 2 })
@@ -335,6 +345,7 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
     { status: 'dispatching', ageMs: 600000 },
   ])('checks a $status delivery $ageMs ms after grant expiry', async ({ status, ageMs }) => {
     await testForm()
+    const { approvals, approval } = await prepareApproval()
     const { grantId, expiresAt } = await approvals.approve({ ...approval, ttlMs: 60000 })
     const send = { grantId, submissionId: randomUUID() }
     const admitted = await approvals.admit(send)
@@ -414,13 +425,11 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
     { slot: 1, winner: 'rotation' }, { slot: 1, winner: 'admission' },
     { slot: 2, winner: 'rotation' }, { slot: 2, winner: 'admission' },
   ])('serializes send admission and change on slot $slot with $winner first', async ({ slot, winner }) => {
-    const extra = slot === 2 ? await registerAdditionalForm() : null
+    const extra = slot === 2 ? await registerAdditionalForm() : undefined
     const change = extra ? { ...await save(2, { organizationId: 'org' }), targetRef: extra.targetRef } : input
     await testForm(change, extra?.formUuid)
-    const sender = extra ? await approvalService(extra.targetRef) : approvals
-    const { grantId, targetRef: grantTarget } = await sender.approve(extra ? {
-      targetRef: extra.targetRef, operationId: extra.draft.operationId, rowKey: extra.draft.rows[0].rowKey, confirmationId: randomUUID(),
-    } : approval)
+    const { approvals: sender, approval } = await prepareApproval(extra)
+    const { grantId, targetRef: grantTarget } = await sender.approve(approval)
     expect(grantTarget).toBe(change.targetRef)
     const admit = () => sender.admit({ grantId, submissionId: randomUUID() })
     const rotateTarget = () => rotate(change)

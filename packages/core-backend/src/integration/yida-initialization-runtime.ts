@@ -691,7 +691,6 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                 WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 AND version=$4 RETURNING version`,
                 [tenantId, fixedOwnerId, commandId, expectedDraftVersion])
               if (removed.rows.length !== 1 || removed.rows[0].version !== expectedDraftVersion) fail('DRAFT_CHANGED')
-              await appendYidaConfigAction(trx, identity, { action: 'discard_setup_draft', resultVersion: expectedDraftVersion })
             }
             checkpoint(); return view(commandId, initialized)
           }))

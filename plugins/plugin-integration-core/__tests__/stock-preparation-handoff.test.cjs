@@ -610,6 +610,20 @@ async function g2StatusReportsWhoseTurnItIsWithoutLeakingTheRoster() {
 // G3 — double-advance does not double-notify
 // ---------------------------------------------------------------------------
 
+async function g3SameRegistrationAcrossSteps() {
+  const { routes } = mount()
+  const before = (await status(routes, OPERATOR_LI)).body.data
+  assert.equal(before.currentStepKey, 'prep_entry')
+  assert.equal((await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })).statusCode, 200)
+  const after = (await status(routes, OPERATOR_LI)).body.data
+  assert.equal(after.currentStepKey, 'process')
+  assert.equal(after.expectedTargetId, 'shared')
+  assert.equal(before.expectedTargetId, after.expectedTargetId)
+  const next = await advance(routes, OPERATOR_LI, { fromStepKey: 'process', expectedTargetId: before.expectedTargetId })
+  assert.equal(next.body.data.currentStepKey, 'final_review')
+  assert.equal((await status(routes, OPERATOR_ZHANG)).body.data.expectedTargetId, before.expectedTargetId)
+}
+
 async function g3DoubleAdvanceDoesNotDoubleNotify() {
   const notifier = makeNotifierSpy()
   const db = makeMemoryDb()
@@ -3839,6 +3853,7 @@ async function main() {
     ['G2 a non-current handler (incl. platform admin) is refused', g2NonCurrentHandlerIsRefused],
     ['G2 the permission gate still refuses under-privileged principals', g2PermissionGateStillRefusesUnderPrivilegedPrincipals],
     ['G2 status reports the turn without leaking the roster', g2StatusReportsWhoseTurnItIsWithoutLeakingTheRoster],
+    ['G3 registration stays stable across a handoff', g3SameRegistrationAcrossSteps],
     ['G3 double-advance does not double-notify', g3DoubleAdvanceDoesNotDoubleNotify],
     ['G3 a stale advance is refused rather than skipping a step', g3AStaleAdvanceIsRefusedRatherThanSkippingAStep],
     ['G4 the audit entry is values-free', g4AuditEntryIsValuesFree],

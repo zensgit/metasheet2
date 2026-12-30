@@ -242,10 +242,14 @@ databaseSuite('YiDa initialization HTTP — empty slot, real JWT/live ACL, actua
         400, 'YIDA_OWNER_HTTP_INPUT')
     }
     f.setMultiTarget('false')
+    expect(await f.initializationProof()).toEqual(before)
     const made = body(await f.http('POST', '/drafts', draftInput()), 201), rowKey = (made.rows as Data[])[0].rowKey
+    expect(made.operationId).not.toBe((await f.rows('integration_yida_initializations'))[0].operation_id)
+    const prepared = await f.initializationProof()
+    expect(prepared.counts).toEqual([1, 1, 1, 2, 2, 2, 1, 1, 1])
     denied(await f.http('POST', '/preview', { operationId: made.operationId, rowKey, targetRef: first }), 400, 'YIDA_OWNER_HTTP_INPUT')
     denied(await f.http('POST', '/approvals', approval(made.operationId, rowKey, { targetRef: first })), 400, 'YIDA_OWNER_HTTP_INPUT')
-    expect(await f.initializationProof()).toEqual(before)
+    expect(await f.initializationProof()).toEqual(prepared)
     expect(await f.rows('integration_yida_target_registrations')).toEqual([])
     expect(await f.rows('integration_yida_send_approvals')).toEqual([])
     await noExternalWrite()
