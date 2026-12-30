@@ -3724,6 +3724,15 @@ describe('FE-4 lists section', () => {
     ['new date', 'moved', 'complete'],
     ['calendar', 'moved', 'complete'],
     ['clock', 'cleared', 'complete'],
+    ['clear and restore clock', 'moved', 'Escape'],
+    ['clear and restore clock', 'cleared', 'Escape'],
+    ['clear and type new clock', 'moved', 'Escape'],
+    ['clear and type new clock', 'cleared', 'Escape'],
+    ['clear and type new clock', 'no peer', 'Escape'],
+    ['clear and restore clock', 'cleared', 'complete'],
+    ['clear and type new clock', 'moved', 'complete'],
+    ['clear and type new clock', 'moved', 'clear date'],
+    ['clear and confirm date', 'moved', 'complete'],
   ] as const)('two incomplete reminder fields during a deadline edit: %s first, %s, %s last', async (first, server, last) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
@@ -3732,9 +3741,12 @@ describe('FE-4 lists section', () => {
       const expectedVersion = reload ? 4 : 3
       const original = reload ? '2031-03-15T01:30:47.123Z' : '2031-03-15T01:30:00.000Z'
       const latest = server === 'cleared' ? null : reload ? '2031-03-16T04:45:08.009Z' : original
+      const restore = first === 'clear and restore clock'
+      const retype = first === 'clear and type new clock'
+      const leaveClockEmpty = first === 'clear and confirm date'
       const choice = new Date(original)
       if (first === 'new date') choice.setDate(choice.getDate() + 2)
-      if (first === 'new clock') choice.setMinutes(choice.getMinutes() + 1, 0, 0)
+      if (first === 'new clock' || retype) choice.setMinutes(choice.getMinutes() + 1, 0, 0)
       const selected = choice.toISOString()
       const beforeSave = last === 'complete' ? selected : latest
       const afterSave = reload ? beforeSave : '2031-03-16T01:30:00.000Z'
@@ -3765,9 +3777,24 @@ describe('FE-4 lists section', () => {
       expect(control(el, 'remind-at-input').value).toBe(date.slice(0, -1))
       expect(control(el, 'remind-at-time').value).toBe(time.slice(0, -1))
 
-      const clockFirst = first === 'clock' || first === 'new clock'
+      const clockFirst = first === 'clock' || first === 'new clock' || restore || retype
       const corrected = clockFirst ? 'remind-at-time' : 'remind-at-input'
       const part = clockFirst ? localParts(selected).time : localParts(selected).date
+      if (restore || retype || leaveClockEmpty) {
+        if (restore) {
+          await typeInto(el, 'remind-at-time', time)
+          expect(control(el, 'remind-at-time').value).toBe(time)
+        }
+        // Clearing is a separate input event while the date is still incomplete.
+        await typeInto(el, 'remind-at-time', '')
+        expect(control(el, 'remind-at-time').value).toBe('')
+        expect(control(el, 'remind-at-time').getAttribute('aria-invalid')).toBe('true')
+        expect(control(el, 'remind-at-input').value).toBe(date.slice(0, -1))
+        expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+        if (retype) {
+          for (let i = 1; i < part.length; i++) await typeInto(el, corrected, part.slice(0, i))
+        }
+      }
       if (first === 'calendar') {
         const calendar = control(el, 'remind-at-input').closest('[data-ms-date]')!
         calendar.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
@@ -3782,9 +3809,19 @@ describe('FE-4 lists section', () => {
       const held = clockFirst ? 'remind-at-input' : 'remind-at-time'
       const value = clockFirst ? date : time
       expect(control(el, corrected).value).toBe(part)
-      expect(control(el, held).value).toBe(value.slice(0, -1))
+      if (leaveClockEmpty) expect(control(el, held).value).toBe('')
+      else expect(control(el, held).value).toBe(value.slice(0, -1))
       expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
       expect(patchBodies()).toEqual([])
+      if (last === 'clear date') {
+        await typeInto(el, held, '')
+        expect(control(el, 'remind-at-input').value).toBe('')
+        expect(control(el, 'remind-at-time').value).toBe('')
+        await save(el)
+        expect(patchBodies()).toEqual([])
+        expect(text(el, 'tasks-detail-editor-remind-at-error')).toBe('提醒时刻格式不正确')
+        return
+      }
       if (last === 'Escape') {
         const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
         vi.setSystemTime(Date.now() + 1)
