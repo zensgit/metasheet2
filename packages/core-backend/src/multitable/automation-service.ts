@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { assertAutomationPatchReferences } from './link-value-references'
 import { sql, type Kysely } from 'kysely'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { deriveEntryOrg } from '../org/acting-org'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 import type { EventBus } from '../integration/events/event-bus'
 import { Logger } from '../core/logger'
@@ -88,7 +89,7 @@ import {
 } from './automation-conditions'
 import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, missingAutomationTargetMessage, normalizeNotificationRecipients, TARGET_RECORD_MISSING_SKIP_REASON, type AutomationRule as ExecutorRule, type AutomationExecution, type AutomationDeps, type ExecutionContext, type ActionJobLifecycle, type AutomationStepResult, type AutomationDispatchMode, type CrossBaseWriteTarget } from './automation-executor'
 import { assertPrincipals } from '../org/principal-wall'
-import { assertSheetReferences } from '../org/reference-wall'
+import { assertGroupDestinationReferences, assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { assertConfigReferences } from './field-reference-wall'
 import { referenceIds } from './relation-field-references'
 // F9c: the save-time recipient gate resolves the SAME roster as the execution path and the button
@@ -139,6 +140,7 @@ import {
   loadApprovalTemplateVisibilityActorOnQuery,
 } from '../services/approval-record-link-txn-auth'
 import {
+  approvalTemplateInSheetOrg,
   automationTemplateVisibleToUser,
   automationUserHasApprovalRead,
 } from './automation-approval-template-access'
@@ -223,6 +225,9 @@ import { produceAutomationEvent } from './automation-durable-activation'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import {
   checkConnectionOwnerMembership,
+  memberOrgOfSheet,
+  RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE,
+  RULE_OWNER_UNAVAILABLE_MESSAGE,
   resolveIntegrationRunPrincipalOnTransaction,
   type IntegrationRunPrincipalResolution,
 } from '../integration/automation-run-authority'
@@ -653,6 +658,8 @@ function hasRetryableFwbFailure(execution: AutomationExecution): boolean {
     // change it; only an operator edit/new event can. Infrastructure failures use the separate
     // `fwb_execution_failed` value and remain reclaimable.
     if (error.startsWith('fwb_rejected:') || error.startsWith('write_approval_form_values requires')) return false
+    // The owner of the rule left: as definite. One who could not be looked up is asked for again.
+    if (error === RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE) return false
     // Infrastructure/transaction failures remain retryable. The durable event-fires lease must not
     // be marked done until a later execution succeeds.
     return true
@@ -990,11 +997,16 @@ function isCrossBaseWriteback(writeback: Record<string, unknown>): boolean {
 
 type RuleSettings = Pick<AutomationRule, 'trigger_config' | 'action_type' | 'action_config'>
 
-/** What a rule names: the field of its trigger, the fields it writes, the target sheets and bases, the member groups. */
+/** What a rule names: the field and the approval template of its trigger, the fields it writes, the target sheets and bases,
+ *  the templates it starts, the people, member groups and DingTalk groups it writes to. */
 function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
-  const fieldIds: unknown[] = isRecord(rule.trigger_config) ? [rule.trigger_config.fieldId] : []
+  const trigger = isRecord(rule.trigger_config) ? rule.trigger_config : {}
+  const fieldIds: unknown[] = [trigger.fieldId]
+  const templateIds: unknown[] = [trigger.templateId]
   const targets: Record<string, unknown>[] = []
+  const userIds: unknown[] = []
   const groupIds: unknown[] = []
+  const destinationIds: unknown[] = []
   const pair = { type: rule.action_type, config: rule.action_config } as AutomationAction
   for (const { type, config } of [pair, ...actions].map(normalizeLegacyAction)) {
     if (!isRecord(config)) continue
@@ -1004,23 +1016,40 @@ function ruleReferences(rule: RuleSettings, actions: AutomationAction[]) {
     for (const target of [config, config.resultWriteback]) {
       if (isRecord(target)) targets.push({ foreignSheetId: target.targetSheetId, foreignBaseId: target.targetBaseId })
     }
+    if (type === 'start_approval') templateIds.push(config.templateId)
+    // The receivers of a notification are judged by assertNotificationRecipientsAtSave.
+    if (type === 'send_dingtalk_person_message' && Array.isArray(config.userIds)) userIds.push(...config.userIds)
     if (Array.isArray(config.memberGroupIds)) groupIds.push(...config.memberGroupIds)
+    destinationIds.push(config.destinationId, ...(Array.isArray(config.destinationIds) ? config.destinationIds : []))
   }
-  return { settings: { fieldIds, targets }, groupIds: referenceIds(groupIds) }
+  return {
+    settings: { fieldIds, targets },
+    templateIds: referenceIds(templateIds),
+    userIds: referenceIds(userIds),
+    groupIds: referenceIds(groupIds),
+    destinationIds: referenceIds(destinationIds),
+  }
 }
 
 // Check the stored pair and every flattened action before any target-specific refusal. What `before`, the stored rule,
-// named may be gone, and its groups may stay.
+// named may be gone, and its people and groups may stay: a run skips those who left.
 async function assertRuleReferences(
   query: AutomationQueryFn, sheetId: string, rule: RuleSettings, actions: AutomationAction[], before?: AutomationRule,
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
-  const { settings, groupIds } = ruleReferences(rule, actions)
+  const { settings, templateIds, userIds, groupIds, destinationIds } = ruleReferences(rule, actions)
   const stored = before && ruleReferences(before, collectNestedAutomationActions(
     before.action_type, before.action_config ?? {}, before.actions ?? null, before.execution_mode ?? null,
   ))
   await assertConfigReferences(query, sheetId, settings, stored?.settings)
-  await assertPrincipals(query, { sheetId }, { groupIds: groupIds.filter(id => !stored?.groupIds.includes(id)) })
+  await assertPrincipals(query, { sheetId }, {
+    userIds: userIds.filter(id => !stored?.userIds.includes(id)),
+    groupIds: groupIds.filter(id => !stored?.groupIds.includes(id)),
+  })
+  await assertGroupDestinationReferences(query, { sheetId }, destinationIds, stored?.destinationIds)
+  for (const id of templateIds) {
+    if (!await approvalTemplateInSheetOrg(query, id, sheetId, stored?.templateIds.includes(id))) throw new CrossOrgReferenceError()
+  }
 }
 
 /** S3 fix round 2 (F2): the rule-save refusal sentence (values-free: a fixed code + sentence, no id). */
@@ -1920,7 +1949,7 @@ export class AutomationService {
         // `simulate` mode is contractually values-free (it must not touch the DB at all).
         let liveness: SheetLiveness
         try {
-          const scope = await actingForSheet(this.queryFn, rule.sheetId)
+          const scope = await this.actingForRules(rule.sheetId)
           liveness = await loadSheetLiveness(this.queryFn, rule.sheetId, scope)
         } catch (err) {
           console.warn('[automation] scheduled sheet liveness lookup failed', {
@@ -2213,6 +2242,7 @@ export class AutomationService {
     // R-69 1c: integration.run_finished — closed config, record-less side-effect actions only, creator able to
     // read integration results, and the SERVER-STAMPED binding (creator + its single active tenant).
     const runFinishedTriggerConfig = await this.assertIntegrationRunFinishedRuleAtSave({
+      sheetId,
       triggerType: input.triggerType,
       triggerConfig: (input.triggerConfig ?? null) as Record<string, unknown> | null,
       actionType: input.actionType,
@@ -2755,6 +2785,7 @@ export class AutomationService {
       // (enabled: false WITH another field, enabled: true, a rename …) runs the full gate as before. The acting-user
       // check before the write does not run either way for it (the rule is disabled after the write).
       const runFinishedUpdateConfig = isSwitchOffOnlyUpdate(input) ? null : await this.assertIntegrationRunFinishedRuleAtSave({
+        sheetId,
         triggerType: nextTriggerType,
         triggerConfig: nextTriggerConfig,
         actionType: nextActionType,
@@ -2796,7 +2827,8 @@ export class AutomationService {
         nextActionType,
         (nextActionConfig ?? null) as Record<string, unknown> | null,
       )
-      await this.assertNotificationRecipientsAtSave(
+      // In strict mode a rule whose receiver left the organization can still be switched off.
+      if (!isMultiOrgStrict() || !isSwitchOffOnlyUpdate(input)) await this.assertNotificationRecipientsAtSave(
         sheetId,
         recipientPair.actionType,
         recipientPair.actionConfig,
@@ -3615,7 +3647,7 @@ export class AutomationService {
     // gate, updateRule against the row its write is bound to.)
     const couplingError = validateRunIntegrationJobTriggerCoupling(input.triggerType, input.triggerConfig)
     if (couplingError) throw new AutomationRuleValidationError(couplingError)
-    const binding = await this.resolveRunIntegrationJobBinding(input.createdBy)
+    const binding = await this.resolveRunIntegrationJobBinding(input.createdBy, input.sheetId)
     // R-69 I6a: the rule's sheet = the binding tenant's registered sheet of the (single) project, per occurrence.
     for (const occurrence of occurrences) {
       const job = occurrence.config.job as { projectNos?: unknown }
@@ -3643,12 +3675,14 @@ export class AutomationService {
   }
 
   /**
-   * ADR §6.1 ③ / §6.5: the binding tenant is the creator's SINGLE active `user_orgs` row — never a request field.
+   * ADR §6.1 ③ / §6.5: the binding tenant is the creator's SINGLE active `user_orgs` row — never a request field. In strict
+   * mode it is the organization of the rule's sheet, and the creator has to be an active member of that one.
    * `label` names the rule kind in the refusal (R-69 1c reuses this for integration.run_finished rules); only
    * call_connection passes codes of its own.
    */
   private async resolveRunIntegrationJobBinding(
     createdBy: string | null,
+    sheetId: string,
     label = 'run_integration_job',
     refusals?: typeof CREATOR_ORG_REFUSALS,
   ): Promise<{ principalId: string; tenantId: string }> {
@@ -3656,7 +3690,9 @@ export class AutomationService {
     if (!principalId) throw new AutomationRuleValidationError(`${label} rules need an authenticated creator (the binding principal)`, refusals?.notOne.code)
     let rows: unknown[]
     try {
-      rows = (await this.queryFn('SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true ORDER BY org_id', [principalId])).rows
+      rows = isMultiOrgStrict()
+        ? [{ org_id: await memberOrgOfSheet(this.queryFn, sheetId, principalId) }]
+        : (await this.queryFn('SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true ORDER BY org_id', [principalId])).rows
     } catch {
       throw new AutomationRuleValidationError(`${label}: the creator's tenant membership could not be read; the rule was not saved`, refusals?.unreadable.code)
     }
@@ -3812,7 +3848,7 @@ export class AutomationService {
     const result = await gateCallConnectionSave(input, {
       ...this.callConnectionReadDeps('save'),
       query: this.queryFn,
-      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, 'call_connection', CREATOR_ORG_REFUSALS),
+      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, input.sheetId, 'call_connection', CREATOR_ORG_REFUSALS),
     })
     if (result === null) return null
     if ('refusal' in result) throw new AutomationRuleValidationError(result.refusal.message, result.refusal.code)
@@ -3851,6 +3887,7 @@ export class AutomationService {
    * (assertIntegrationRunFinishedEditorAuthority, R-69 I6d); on create the acting user is this creator.
    */
   private async assertIntegrationRunFinishedRuleAtSave(input: {
+    sheetId: string
     triggerType: string
     triggerConfig: Record<string, unknown> | null
     actionType: string
@@ -3876,7 +3913,7 @@ export class AutomationService {
         )
       }
     }
-    const binding = await this.resolveRunIntegrationJobBinding(input.createdBy, 'integration.run_finished')
+    const binding = await this.resolveRunIntegrationJobBinding(input.createdBy, input.sheetId, 'integration.run_finished')
     if (!(await this.integrationRunFinishedCreatorAuthorized(binding))) {
       throw new AutomationRuleValidationError(
         'integration.run_finished rules require the creator to be active, to manage automation and to hold integration:read (or above) or stock-prep:read',
@@ -4065,13 +4102,16 @@ export class AutomationService {
       if (job.pipelineId !== undefined && job.pipelineId !== event.job.pipelineId) continue
       if (job.actionId !== undefined && job.actionId !== event.job.actionId) continue
       if (!integrationRunFinishedConfiguredStatuses(config).has(event.status)) continue
+      if (isMultiOrgStrict() && await this.rulesHaveToWait(rule.sheet_id, isDurableDeliveryEnabled(env))) return
       // (The binding check is shared with the admin retry, R-69 I6d r7 R1: integrationRunFinishedBoundCreator.)
       const creatorId = integrationRunFinishedBoundCreator(rule, route.tenantId)
       if (creatorId === null) {
         logger.warn(`integration.run_finished rule ${rule.id} skipped: binding does not match its creator`)
         continue
       }
-      if (!(await this.integrationRunFinishedCreatorAuthorized({ principalId: creatorId, tenantId: route.tenantId }))) {
+      if (!(await this.integrationRunFinishedCreatorAuthorized({ principalId: creatorId, tenantId: route.tenantId }))
+        // Strict mode: the run of a creator who left the organization is not passed over, executeRule refuses and records it.
+        && !(isMultiOrgStrict() && await this.ownerRefusal(toExecutorRule(rule)) === RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE)) {
         logger.warn(`integration.run_finished rule ${rule.id} skipped: creator not authorized at fire time`)
         continue
       }
@@ -4735,6 +4775,24 @@ export class AutomationService {
     return { accepted: true, execution }
   }
 
+  /** For whom the rules of a sheet run without a request: for its organization, and for nobody while that one is not active. */
+  private async actingForRules(sheetId: string): Promise<OrgBoundAccess> {
+    const { actingOrgId } = await actingForSheet(this.queryFn, sheetId)
+    return await deriveEntryOrg(this.queryFn, actingOrgId) ?? {}
+  }
+
+  /**
+   * Strict mode, before an event is claimed for a rule: while the organization of the sheet is not active its rules wait like
+   * switched-off ones. An event from the queue stays there: this throws, the queue delivers it again and in the end keeps it
+   * as a dead letter. Without the queue nothing holds the event, and it passes.
+   */
+  private async rulesHaveToWait(sheetId: string, queued = isDurableDeliveryEnabled()): Promise<boolean> {
+    if ((await this.actingForRules(sheetId)).actingOrgId) return false
+    if (queued) throw new Error('The organization of these automation rules is not active; the event waits')
+    logger.warn(`Automation rules of sheet ${sheetId} not started: their organization is not active`)
+    return true
+  }
+
   async handleEvent(eventType: string, payload: AutomationEventPayload): Promise<void> {
     const depth = typeof payload._automationDepth === 'number' ? payload._automationDepth : 0
     if (depth >= MAX_AUTOMATION_DEPTH) {
@@ -4760,6 +4818,7 @@ export class AutomationService {
       const execRule = toExecutorRule(rule)
 
       if (!matchesTrigger(execRule.trigger, triggerType, payload)) continue
+      if (isMultiOrgStrict() && await this.rulesHaveToWait(sheetId)) return
 
       try {
         if (dedupKey) {
@@ -4777,7 +4836,22 @@ export class AutomationService {
   }
 
   /**
+   * Strict mode: why a rule has no run, or null. Never throws: the callers above have used the event up by now, so a check
+   * that failed is a failed run that can be retried.
+   */
+  private async ownerRefusal(rule: ExecutorRule): Promise<string | null> {
+    try {
+      return await memberOrgOfSheet(this.queryFn, rule.sheetId, rule.createdBy) ? null : RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE
+    } catch {
+      return RULE_OWNER_UNAVAILABLE_MESSAGE
+    }
+  }
+
+  /**
    * Execute a rule via the V1 executor and log the result.
+   *
+   * In strict mode a rule acts for the organization of its sheet through its owner. Without one there the run is recorded as
+   * failed and no action runs.
    */
   async executeRule(
     rule: ExecutorRule,
@@ -4786,6 +4860,7 @@ export class AutomationService {
     dispatchMode: AutomationDispatchMode = 'live',
     executionIdentity?: { rootExecutionId?: string; ledgerKind?: ExecutionLedgerKind },
   ): Promise<AutomationExecution> {
+    const refusal = isMultiOrgStrict() ? await this.ownerRefusal(rule) : null
     const persistJobs = rule.executionMode === 'workflow_job_v1'
     const rootExecutionId = executionIdentity?.rootExecutionId ?? retryMeta?.rootExecutionId
     const ledgerKind = executionIdentity?.ledgerKind ?? 'execution'
@@ -4812,6 +4887,7 @@ export class AutomationService {
       rootExecutionId,
       dispatchMode,
       ledgerKind,
+      refusal,
     )
     if (retryMeta) {
       // A5: stamp retry provenance onto the NEW execution before persistence.
@@ -5075,6 +5151,9 @@ export class AutomationService {
     if (!(await this.ruleSheetLive(rule, 'automation.retry', { executionId: original.id }))) {
       return { status: 409, code: SHEET_DELETED_CODE, message: RETRY_SHEET_DELETED_MESSAGE }
     }
+    if (isMultiOrgStrict() && !await memberOrgOfSheet(this.queryFn, rule.sheet_id, rule.created_by)) {
+      return { status: 409, code: 'RULE_MISSING_OR_DISABLED', message: RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE }
+    }
     // R-69 I6d r7 (T-layer default; the rules R1 / R2 are stated verbatim at INTEGRATION_RUN_EVENT_RETRY_DISABLED_
     // MESSAGE): an integration execution is re-run only when the run-time gates still hold AND the retrying admin holds
     // the authority themself — the route's requireAdminRole is a GLOBAL role and says nothing about the rule's tenant.
@@ -5289,6 +5368,9 @@ export class AutomationService {
     if (!(await this.ruleSheetLive(rule, 'automation.resume', { executionId: suspension.executionId }))) {
       return { status: 409, code: SHEET_DELETED_CODE, message: RESUME_SHEET_DELETED_MESSAGE }
     }
+    if (isMultiOrgStrict() && !await memberOrgOfSheet(this.queryFn, rule.sheet_id, rule.created_by)) {
+      return { status: 409, code: 'RULE_MISSING_OR_DISABLED', message: RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE }
+    }
     // Re-fetch the live record (D4); fail closed if it was deleted during the wait (T9).
     let recordData: Record<string, unknown> = {}
     if (suspension.recordId) {
@@ -5472,6 +5554,17 @@ export class AutomationService {
       })
       return
     }
+    // While the organization is not active the queue delivers a leased completion again (this throws). One that is not leased
+    // comes once: its run ends here, like one whose owner left.
+    if (isMultiOrgStrict() && (await this.rulesHaveToWait(execRule.sheetId, bridge.status === 'in_progress')
+      || !await memberOrgOfSheet(this.queryFn, execRule.sheetId, execRule.createdBy))) {
+      await this.failApprovalBridgeExecution(execution, bridge, RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE, {
+        ...result,
+        status: 'failed',
+        error: RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE,
+      })
+      return
+    }
     if (event.transition.toStatus !== 'approved') {
       await this.tryWriteApprovalResultBack(bridge, startApprovalConfig, event, result)
       await this.failApprovalBridgeExecution(execution, bridge, result.error ?? `Approval completed with ${event.transition.toStatus}`, result)
@@ -5635,6 +5728,7 @@ export class AutomationService {
     let retryableFailure = false
     for (const rule of rules) {
       if (!approvalCompletedConfiguredOutcomes(rule.trigger_config).has(outcome)) continue
+      if (isMultiOrgStrict() && await this.rulesHaveToWait(rule.sheet_id)) return
       // Q2 fire-time re-check (both legs): deny + skip when the creator no longer holds approvals:read OR
       // can no longer see the template per visibility_scope — completion data must not leak past either.
       if (!(await this.approvalCompletedCreatorAuthorized(rule.created_by))) {
@@ -5708,6 +5802,7 @@ export class AutomationService {
     }
 
     for (const rule of rules) {
+      if (isMultiOrgStrict() && await this.rulesHaveToWait(rule.sheet_id)) return
       if (!(await this.approvalCompletedCreatorAuthorized(rule.created_by))) {
         logger.warn(`approval.task_created rule ${rule.id} skipped: creator lacks approvals:read at fire time`)
         continue

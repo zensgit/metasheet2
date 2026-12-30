@@ -4325,6 +4325,14 @@
     },
     {
       "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "symbol": "rulesHaveToWait",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "18a602af2cb63222efca8f12fa510a927b87fa473e33867047dcd1835f0e7709",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
       "symbol": "handleEvent",
       "category": "warning-or-error",
       "ordinal": 1,

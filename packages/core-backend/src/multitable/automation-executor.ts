@@ -152,6 +152,7 @@ import {
   isSideDoorDeleteTrashEnabled,
   resolveSheetBaseIdForTrash,
 } from './side-door-delete-trash'
+import { keepPrincipals } from '../org/principal-wall'
 import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { resolveCrossBaseWriteAuthority, type CrossBaseWriteAuthorityResult } from './cross-base-write-authority'
 import {
@@ -1026,6 +1027,19 @@ interface NotificationRecipientGate {
   error?: string
   /** Count of refused recipients (all of them when the roster itself was unreadable). */
   rejected?: number
+  /** The recipients to write to: in strict mode without those who are no active member of the sheet's organization. */
+  recipients?: string[]
+}
+
+/**
+ * What a notification step says about the recipients it left out, in the keys of the DingTalk person step, so that the
+ * run view shows them. Somebody unknown and somebody of another organization are not told apart.
+ */
+function skippedRecipientsOutput(skipped: number): Record<string, unknown> {
+  return skipped === 0 ? {} : {
+    skippedRecipientCount: skipped,
+    skippedReasonCounts: { notLinked: 0, inactive: 0, notFound: skipped },
+  }
 }
 
 function simulationDisposition(actionType: AutomationActionType): 'execute' | 'simulate' {
@@ -2141,6 +2155,7 @@ export class AutomationExecutor {
   /**
    * Execute a rule against a trigger event.
    * Returns an execution record with step results.
+   * With a `refusal` no condition is read and no action runs: the record says why the run failed.
    */
   async execute(
     rule: AutomationRule,
@@ -2149,6 +2164,7 @@ export class AutomationExecutor {
     rootExecutionId?: string,
     dispatchMode: AutomationDispatchMode = 'live',
     ledgerKind: ExecutionLedgerKind = 'execution',
+    refusal?: string | null,
   ): Promise<AutomationExecution> {
     const executionId = `axe_${randomUUID()}`
     // A6-1: opt-in rules get a per-action job lifecycle bound to this executionId. The factory
@@ -2176,6 +2192,17 @@ export class AutomationExecutor {
     // A6-1: opt-in job persistence needs a visible parent execution before any
     // job row/action side effect. If this write fails, no action has run yet.
     if (jobLifecycle?.onExecutionStarted) await jobLifecycle.onExecutionStarted(execution)
+
+    if (refusal) {
+      execution.status = 'failed'
+      execution.steps = rule.actions.map((action, index): AutomationStepResult => index === 0
+        ? { actionType: action.type, status: 'failed', error: refusal, durationMs: 0 }
+        : { actionType: action.type, status: 'skipped', durationMs: 0 })
+      execution.error = refusal
+      execution.duration = Date.now() - startTime
+      execution.finishedAt = new Date().toISOString()
+      return execution
+    }
 
     // Build execution context from trigger event
     const payload = triggerEvent as Record<string, unknown>
@@ -5972,10 +5999,11 @@ export class AutomationExecutor {
 
     // F9b: normalize ONCE (trim + dedupe, the button route's exact recipient shaping) so the
     // membership check, the durable rows and the emitted payload all speak about the SAME list.
-    const recipients = normalizeNotificationRecipients(userIds)
+    let recipients = normalizeNotificationRecipients(userIds)
     if (recipients.length === 0) {
       return { actionType: 'send_notification', status: 'failed', error: AUTOMATION_NO_RECIPIENTS_ERROR }
     }
+    const named = recipients.length
 
     // F9b §4 FAIL-CLOSED SINK — no queryFn ⇒ no durable notification is possible. Do NOT fall back to
     // an eventBus-only "delivery": that is exactly the phantom (test ran green, notification centre
@@ -5992,6 +6020,7 @@ export class AutomationExecutor {
     if (!gate.ok) {
       return { actionType: 'send_notification', status: 'failed', error: gate.error }
     }
+    recipients = gate.recipients
 
     let persisted: number
     try {
@@ -6012,11 +6041,21 @@ export class AutomationExecutor {
         actorId: context.actorId ?? null,
       })
       persisted = result.inserted
+      // Somebody may have left since the check above: the insert names those it wrote to.
+      recipients = result.userIds ?? recipients
     } catch (err) {
       return {
         actionType: 'send_notification',
         status: 'failed',
         error: `send_notification durable write failed: ${err instanceof Error ? err.message : String(err)}`,
+      }
+    }
+    if (recipients.length === 0) {
+      return {
+        actionType: 'send_notification',
+        status: 'skipped',
+        error: AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR,
+        output: { notifiedUsers: 0, persisted, ...skippedRecipientsOutput(named) },
       }
     }
 
@@ -6039,7 +6078,7 @@ export class AutomationExecutor {
     return {
       actionType: 'send_notification',
       status: 'success',
-      output: { notifiedUsers: recipients.length, persisted },
+      output: { notifiedUsers: recipients.length, persisted, ...skippedRecipientsOutput(named - recipients.length) },
     }
   }
 
@@ -6077,6 +6116,7 @@ export class AutomationExecutor {
     let memberSet: Set<string>
     try {
       memberSet = await loadSheetMemberUserIdSet(queryFn, context.sheetId)
+      recipients = (await keepPrincipals(queryFn, { sheetId: context.sheetId }, { userIds: recipients })).userIds
     } catch (err) {
       logger.warn('[automation.send_notification] recipient roster unreadable; delivery refused', {
         sheetId: context.sheetId,
@@ -6097,7 +6137,7 @@ export class AutomationExecutor {
       })
       return { ok: false, error: AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR, rejected }
     }
-    return { ok: true }
+    return { ok: true, recipients }
   }
 
 
@@ -6847,7 +6887,11 @@ export class AutomationExecutor {
           .map((row) => (typeof row.id === 'string' ? row.id.trim() : ''))
           .filter(Boolean),
       )
-      const missingGroupIds = memberGroupIds.filter((groupId) => !existingGroupIds.has(groupId))
+      // A group of another organization counts as missing. A place in a group outlives the membership of its holder:
+      // readDingTalkRecipientsInOrg below decides, for the people of groups and those named themselves, who is still an
+      // active member, and the rest are counted as skipped.
+      const ownGroupIds = (await keepPrincipals(this.deps.queryFn, { sheetId: context.sheetId }, { groupIds: memberGroupIds })).groupIds
+      const missingGroupIds = memberGroupIds.filter((groupId) => !existingGroupIds.has(groupId) || !ownGroupIds.includes(groupId))
       if (missingGroupIds.length > 0) {
         return {
           actionType: 'send_dingtalk_person_message',

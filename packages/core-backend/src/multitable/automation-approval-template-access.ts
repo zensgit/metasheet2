@@ -42,13 +42,19 @@ export async function automationUserHasApprovalRead(
   }
 }
 
-/** Does this approval template belong to the organization of the sheet, or to everybody? Asked in strict mode only. */
-export async function approvalTemplateInSheetOrg(query: QueryFn, templateId: string, sheetId: string): Promise<boolean> {
+/**
+ * May a rule on this sheet name this approval template? In strict mode one of the organization of the sheet, or one that
+ * belongs to everybody; or one that is gone and that the stored rule names already (`stored`).
+ */
+export async function approvalTemplateInSheetOrg(
+  query: QueryFn, templateId: string, sheetId: string, stored = false,
+): Promise<boolean> {
   if (!isMultiOrgStrict()) return true
+  const found = 'SELECT 1 FROM approval_templates WHERE id::text = lower($1)'
   const params: unknown[] = [templateId]
   const inside = approvalTemplateOrgCondition(await actingForSheet(query, sheetId), params)
-  const { rows } = await query(`SELECT 1 FROM approval_templates WHERE id::text = lower($1)${inside}`, params)
-  return rows.length > 0
+  if ((await query(found + inside, params)).rows.length > 0) return true
+  return stored && (await query(found, [templateId])).rows.length === 0
 }
 
 /** One user's template-visibility actor plus the `approvals:read` verdict from the SAME code fetch. */

@@ -315,6 +315,7 @@ describe('automation organization scope', () => {
       if (named && sql === SHEETS_OF_ORG_SQL && params[1] === 'org-b') return { rows: [{ id: target }] }
       if (named && sql.endsWith(ORG_OF_SHEET) && params[1] === 'sheet-b') return { rows: [{ id: target }] }
       if (named && sql.startsWith('SELECT 1 FROM meta_sheets')) return { rows: [{}] }
+      if (sql.startsWith('SELECT 1 FROM approval_templates')) return { rows: [{}] }
       if (named && sql.includes("->> 'system_kind'")) return { rows: [{ id: target }] }
       return query(sql, params)
     })

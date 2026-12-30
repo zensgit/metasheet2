@@ -45,6 +45,11 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
        WHERE f.type = 'formula') x`),
   },
   { id: 'v:V-13.rule-owner', kind: 'p-live', table: 'automation_rules', column: 'created_by', owner: 'MO-H5', person: { kind: 'user' } },
+  {
+    id: 'v:V-13.rule-without-owner', kind: 'sql', owner: 'MO-H5', needs: ['automation_rules.created_by', 'automation_rules.enabled'],
+    // Like a rule whose owner is nobody's member: the strict mode records its runs as failed.
+    sql: counts({ listed: "count(*) FILTER (WHERE enabled AND COALESCE(created_by, '') = '')" }, 'public.automation_rules'),
+  },
   // V-14 asks for more than one organization: a chart's view and fields, and a panel's chart and fields, belong to the
   // very sheet of the chart or dashboard.
   {
@@ -177,7 +182,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-10': of(actions, 'x:dingtalk_group_deliveries.destination_id', 'x:dingtalk_group_destinations.sheet_id', 'org:dingtalk_group_destinations.owner_org_id', 'x:dingtalk_group_destinations.org_id'),
   'V-11': of(actions, 'x:integration_pipelines.project_id'),
   'V-12': none('the data leaves the platform under the send switches; no reference crosses organizations'),
-  'V-13': of('v:V-13.rule-owner'),
+  'V-13': of('v:V-13.rule-owner', 'v:V-13.rule-without-owner'),
   'V-14': of('x:multitable_charts.view_id', 'x:multitable_charts.sheet_id', 'json:multitable_charts.data_source', 'json:multitable_dashboards.panels',
     'v:V-14.chart-view-of-another-sheet', 'v:V-14.chart-field-of-another-sheet', 'v:V-14.panel-chart-or-field-of-another-sheet'),
   'V-15': of('json:meta_views.config'),

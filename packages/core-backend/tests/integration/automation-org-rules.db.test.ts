@@ -1,0 +1,791 @@
+/**
+ * A rule belongs to the organization of the sheet it is saved on: what it may name, whom and what its runs reach, in whose
+ * name they run, and what starts them.
+ *
+ * Saves go over HTTP. Runs are started on the service of the running server, the way its bus, its timers and its queue start
+ * them. A rule that names something of another organization is written straight into the table, past the check of a save.
+ */
+import { randomUUID } from 'node:crypto'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { AutomationService } from '../../src/multitable/automation-service'
+import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return { ...mode, isMultiOrgStrict: mode.isMultiOrgEnabled }
+})
+
+vi.mock('../../src/integrations/dingtalk/robot', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/integrations/dingtalk/robot')>(),
+  normalizeDingTalkRobotWebhookUrl: (value: string) => value,
+}))
+
+// Templates have no organization of their own yet: the one kept here is answered as one of another organization.
+const elsewhere = vi.hoisted(() => ({ template: '' }))
+vi.mock('../../src/multitable/automation-approval-template-access', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/multitable/automation-approval-template-access')>()
+  const approvalTemplateInSheetOrg: typeof actual.approvalTemplateInSheetOrg = async (query, templateId, sheetId, stored) =>
+    templateId !== elsewhere.template && actual.approvalTemplateInSheetOrg(query, templateId, sheetId, stored)
+  return { ...actual, approvalTemplateInSheetOrg }
+})
+
+/** Whom a message reached: DingTalk accounts have the id of their user, group addresses the id of their destination. */
+const sent: string[] = []
+const localFetch = globalThis.fetch
+vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+  const address = input instanceof Request ? input.url : String(input)
+  if (address.startsWith('http://127.0.0.1:')) return localFetch(input, init)
+  const body = String(init?.body ?? '')
+  if (address.includes('/gettoken')) return Response.json({ errcode: 0, access_token: 'token' })
+  if (address.startsWith('group-')) sent.push(address)
+  else if (body.includes('userid_list')) sent.push(...String(JSON.parse(body).userid_list).split(','))
+  else throw new Error('No request may leave this test')
+  return Response.json({ errcode: 0, task_id: 1 })
+})
+
+const url = process.env.DATABASE_URL
+if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is required when EXPECT_DB=1')
+
+type Org = 'a' | 'b'
+type Named = Record<'base' | 'sheet' | 'field' | 'record' | 'template' | 'person' | 'group' | 'destination', string>
+type Step = { type: string; config: Record<string, unknown> }
+interface StoredRule { org?: Org; owner?: string | null; trigger?: string; when?: object; steps: Step[] }
+
+const text = { titleTemplate: 'Title', bodyTemplate: 'Body' }
+const OWNER = 'RULE_OWNER_NOT_IN_ORGANIZATION'
+const FLOW = 'workflow_job_v1'
+
+describe.skipIf(!url)('automation rules stay inside the organization of their sheet', () => {
+  let fx: MultiOrgFixture
+  let service: AutomationService
+  let named: Record<Org, Named>
+  const q = async (sql: string, params?: unknown[]): Promise<any[]> => (await fx.db.query(sql, params)).rows
+  const strangers = (): Named => ({
+    base: randomUUID(), sheet: randomUUID(), field: randomUUID(), record: randomUUID(),
+    template: randomUUID(), person: randomUUID(), group: randomUUID(), destination: randomUUID(),
+  })
+
+  /** An account with the permissions of the members of the fixture and a linked DingTalk account. */
+  async function person(org: Org = 'a'): Promise<string> {
+    const id = 'person-' + randomUUID()
+    await q(`INSERT INTO users (id, username, email, name, password_hash, role, is_active, activation_status)
+      VALUES ($1, $1, $1 || '@example.test', $1, 'x', 'user', true, 'activated')`, [id])
+    await q("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'user'), ($1, 's2a_member')", [id])
+    await q(`INSERT INTO user_namespace_admissions (user_id, namespace, enabled)
+      SELECT $1, namespace, true FROM user_namespace_admissions WHERE user_id = $2`, [id, fx.users.aMember])
+    await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [id, fx.orgs[org]])
+    await link(id, org)
+    return id
+  }
+  async function link(userId: string, org: Org): Promise<void> {
+    const [{ id }] = await q(`INSERT INTO directory_accounts
+        (integration_id, provider, corp_id, external_user_id, union_id, external_key, name, is_active)
+      SELECT id, 'dingtalk', corp_id, $2, $2, $2, $2, true FROM directory_integrations WHERE id = $1 RETURNING id`,
+    [fx.objects[org].ids.integration, userId])
+    await q("INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status) VALUES ($1, $2, 'linked')", [id, userId])
+  }
+  const leave = (userId: string) => q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+  const comeBack = (userId: string) => q('UPDATE user_orgs SET is_active = true WHERE user_id = $1', [userId])
+
+  beforeAll(async () => {
+    fx = await createMultiOrgFixture(url!)
+    service = (await import('../../src/multitable/automation-service')).getAutomationServiceInstance()!
+    const groups = { a: randomUUID(), b: randomUUID() }
+    for (const org of ['a', 'b'] as const) {
+      const member = fx.users[`${org}Member`]
+      await q(`UPDATE directory_integrations SET config = config || '{"workNotificationAgentId":"1"}' WHERE id = $1`, [fx.objects[org].ids.integration])
+      await q(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by, org_id, owner_org_id)
+        VALUES ($1, $1, $1, $2, $3, $3)`, ['group-' + org, member, fx.orgs[org]])
+      await q('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [groups[org], 'receivers-' + org, fx.orgs[org]])
+      await q('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [groups[org], member])
+      await link(member, org)
+      await link(fx.users[`${org}Admin`], org)
+    }
+    const of = (org: Org): Named => {
+      const { base, sheet, field, record, approvalTemplate } = fx.objects[org].ids as Record<string, string>
+      return { base, sheet, field, record, template: approvalTemplate, person: fx.users[`${org}Admin`], group: groups[org], destination: 'group-' + org }
+    }
+    named = { a: of('a'), b: of('b') }
+    elsewhere.template = named.b.template
+  }, 600_000)
+
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    sent.length = 0
+    await q('UPDATE automation_rules SET enabled = false')
+  })
+
+  afterAll(async () => { await fx?.close() }, 120_000)
+
+  /** A reply without the ids the request named. */
+  function plain(reply: Pick<Reply, 'status' | 'text'>, names: Record<string, string>): [number, string] {
+    return [reply.status, Object.entries(names).reduce((said, [key, id]) => said.replaceAll(id, `<${key}>`), reply.text)]
+  }
+
+  const target = (to: Named) => ({ targetBaseId: to.base, targetSheetId: to.sheet, targetRecordId: to.record })
+  const notify = (userIds: string[], message = 'Hello'): Step => ({ type: 'send_notification', config: { userIds, message } })
+  const dingTalk = (config: Record<string, unknown>): Step => ({ type: 'send_dingtalk_person_message', config: { ...config, ...text } })
+  const group = (config: Record<string, unknown>): Step => ({ type: 'send_dingtalk_group_message', config: { ...config, ...text } })
+  const approval = (templateId: string, more: object = {}): Step => ({
+    type: 'start_approval', config: { templateId, formDataMapping: { reason: 'For {{recordId}}' }, requester: { mode: 'trigger_actor' }, ...more },
+  })
+  const always = { logic: 'and', conditions: [] }
+
+  describe('a save', () => {
+    const body = (step: Step, more: object = {}) => ({ triggerType: 'record.created', actionType: step.type, actionConfig: step.config, ...more })
+    const flow = (step: Step) => body(step, { executionMode: FLOW, actions: [step] })
+    const PEOPLE = [422, 'PRINCIPAL_NOT_IN_ORG'], OBJECT = [422, 'CROSS_ORG_REFERENCE']
+    // Everything of another organization a rule can name, one name at a time.
+    const kinds: Record<string, readonly [refusal: (number | string)[], make: (to: Named) => object]> = {
+      'the sheet of a changed record': [OBJECT, to => body({ type: 'update_record', config: { ...target(to), fields: { [named.a.field]: 'x' } } })],
+      'the sheet of a deleted record': [OBJECT, to => body({ type: 'delete_record', config: target(to) })],
+      'the sheet of a locked record': [OBJECT, to => body({ type: 'lock_record', config: { ...target(to), locked: true } })],
+      'the sheet of a new record': [OBJECT, to => body({ type: 'create_record', config: { sheetId: to.sheet, data: { [named.a.field]: 'x' } } })],
+      'the receiver of a notification': [[400, 'RECIPIENT_NOT_AUTHORIZED'], to => body(notify([to.person]))],
+      'the receiver of a DingTalk message': [PEOPLE, to => body(dingTalk({ userIds: [to.person] }))],
+      'the group that receives a DingTalk message': [PEOPLE, to => body(dingTalk({ memberGroupIds: [to.group] }))],
+      'DingTalk groups': [OBJECT, to => body(group({ destinationIds: [to.destination] }))],
+      'one DingTalk group': [OBJECT, to => body(group({ destinationId: to.destination }))],
+      'the template of an approval': [OBJECT, to => flow(approval(to.template))],
+      'the sheet the result of an approval goes to': [OBJECT, to => flow(approval(named.a.template, { resultWriteback: { statusField: named.a.field, ...target(to) } }))],
+      'the template whose approvals end': [OBJECT, to => body(notify([named.a.person]), { triggerType: 'approval.completed', triggerConfig: { templateId: to.template, outcomes: ['approved'] } })],
+      'the template whose tasks arrive': [OBJECT, to => body(notify([named.a.person]), { triggerType: 'approval.task_created', triggerConfig: { templateId: to.template } })],
+      'a receiver in a branch': [PEOPLE, to => flow({ type: 'condition_branch', config: { branches: [{ key: 'one', conditions: always, actions: [dingTalk({ userIds: [to.person] })] }] } })],
+      'a DingTalk group in the other branch': [OBJECT, to => flow({ type: 'condition_branch', config: {
+        branches: [{ key: 'one', conditions: always, actions: [notify([named.a.person])] }], defaultBranch: { key: 'other', actions: [group({ destinationIds: [to.destination] })] },
+      } })],
+      'a sheet in a parallel branch': [OBJECT, to => flow({ type: 'parallel_branch', config: {
+        joinMode: 'all', branches: [{ key: 'one', actions: [{ type: 'update_record', config: { ...target(to), fields: { [named.a.field]: 'x' } } }] }],
+      } })],
+      'a notified person in a parallel branch': [[400, 'RECIPIENT_NOT_AUTHORIZED'], to => flow({ type: 'parallel_branch', config: {
+        joinMode: 'all', branches: [{ key: 'one', actions: [notify([to.person])] }],
+      } })],
+      'a receiver of a later step': [PEOPLE, to => body(notify([named.a.person]), { actions: [notify([named.a.person]), dingTalk({ userIds: [named.a.person, to.person] })] })],
+    }
+    const root = () => `/api/multitable/sheets/${named.a.sheet}/automations`
+    const create = (rule: object, actor: ActorKey = 'aMember') => fx.call(actor, 'POST', root(), { body: { name: 'rule', enabled: false, ...rule } })
+    const edit = (id: string, change: object, actor: ActorKey = 'aMember') => fx.call(actor, 'PATCH', `${root()}/${id}`, { body: change })
+    const table = () => q('SELECT * FROM automation_rules WHERE sheet_id = $1 ORDER BY id', [named.a.sheet])
+
+    describe.each(['aMember', 'aAdmin'] as const)('by %s', actor => {
+      it.each(Object.keys(kinds))('refuses %s in another organization in the words for one that does not exist', async kind => {
+        const [refusal, make] = kinds[kind]!
+        const own = await create(make(named.a), actor)
+        expect(own.status, own.text).toBe(200)
+        const before = await table()
+        for (const save of [(rule: object) => create(rule, actor), (rule: object) => edit(own.data.data.rule.id, rule, actor)]) {
+          const nobody = strangers()
+          const foreign = await save(make(named.b))
+          expect.soft([foreign.status, foreign.code]).toEqual(refusal)
+          expect.soft(plain(foreign, named.b)).toEqual(plain(await save(make(nobody)), nobody))
+        }
+        expect(await table()).toEqual(before)
+      })
+    })
+
+    it('lets a rule keep what it named when that is gone, and adds nothing foreign to it', async () => {
+      const gone = strangers()
+      const keeps: Step[] = [
+        dingTalk({ userIds: [gone.person], memberGroupIds: [gone.group] }), group({ destinationIds: [gone.destination] }), approval(gone.template),
+      ]
+      for (const step of keeps) {
+        const id = await store({ steps: [step] })
+        const changed = { ...step, config: { ...step.config, titleTemplate: 'Another title', formDataMapping: { reason: 'Again {{recordId}}' } } }
+        const saved = await edit(id, flow(changed))
+        expect.soft([step.type, saved.status, saved.text]).toEqual([step.type, 200, expect.any(String)])
+      }
+      const id = await store({ steps: [group({ destinationIds: [gone.destination] })] })
+      expect((await edit(id, flow(group({ destinationIds: [gone.destination, named.b.destination] })))).code).toBe('CROSS_ORG_REFERENCE')
+      const foreign = await store({ steps: [group({ destinationIds: [named.b.destination] })] })
+      expect((await edit(foreign, { name: 'renamed' })).code).toBe('CROSS_ORG_REFERENCE')
+    })
+
+    it('switches a rule off although one of its receivers left', async () => {
+      const receiver = await person()
+      const id = await store({ steps: [notify([receiver])] })
+      await leave(receiver)
+      const off = await edit(id, { enabled: false })
+      expect([off.status, off.data?.data?.rule?.enabled], off.text).toEqual([200, false])
+      expect((await edit(id, { enabled: true })).code).toBe('RECIPIENT_NOT_AUTHORIZED')
+      expect(await q('SELECT enabled FROM automation_rules WHERE id = $1', [id])).toEqual([{ enabled: false }])
+    })
+
+    it('binds integration work to the organization of the sheet, whatever else its creator belongs to', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED', 'true')
+      const creator = await person()
+      const input = () => ({
+        name: 'finished', triggerType: 'integration.run_finished', triggerConfig: { job: { kind: 'pipeline', pipelineId: 'pipeline' }, statuses: ['failed'] },
+        actionType: 'send_notification', actionConfig: notify([named.a.person]).config, createdBy: creator, enabled: false,
+      })
+      await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [creator, fx.orgs.b])
+      const rule = await service.createRule(named.a.sheet, input(), { organizationId: fx.orgs.a })
+      expect(rule.trigger_config.binding).toEqual({ principalId: creator, tenantId: fx.orgs.a })
+      await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+      await expect(service.createRule(named.a.sheet, input(), { organizationId: fx.orgs.a })).rejects.toThrow('none found')
+      const edited = await edit(rule.id, { triggerConfig: input().triggerConfig }, 'aAdmin')
+      expect([edited.status, edited.text]).toEqual([400, expect.stringContaining('none found')])
+      expect((await service.getRule(rule.id))!.trigger_config.binding).toEqual({ principalId: creator, tenantId: fx.orgs.a })
+    })
+  })
+
+  /** Writes a rule into the table, on, and switches every other one off. */
+  async function store({ org = 'a', owner = fx.users[`${org}Member`], trigger = 'record.created', when = {}, steps }: StoredRule): Promise<string> {
+    const id = 'atr_' + randomUUID()
+    await q('UPDATE automation_rules SET enabled = false')
+    await q(`INSERT INTO automation_rules
+        (id, sheet_id, name, trigger_type, trigger_config, action_type, action_config, actions, execution_mode, enabled, created_by, created_at)
+      VALUES ($1, $2, $1, $3, $4::jsonb, $5, $6::jsonb, $7::jsonb, $8, true, $9, now() - interval '2 days')`,
+    [id, named[org].sheet, trigger, JSON.stringify(when), steps[0]!.type, JSON.stringify(steps[0]!.config), JSON.stringify(steps), FLOW, owner])
+    return id
+  }
+  const event = (org: Org, actorId = fx.users[`${org}Member`], eventId: string = randomUUID()) =>
+    ({ sheetId: named[org].sheet, recordId: named[org].record, data: {}, actorId, _eventId: eventId, _automationDepth: 0 })
+  const created = (payload: ReturnType<typeof event>) => service.handleEvent('multitable.record.created', payload)
+  const runs = (rule: string) => q('SELECT id, status, error, steps FROM multitable_automation_executions WHERE rule_id = $1 ORDER BY created_at', [rule])
+  async function run(rule: StoredRule, actorId?: string): Promise<any> {
+    const id = await store(rule)
+    await created(event(rule.org ?? 'a', actorId))
+    const recorded = await runs(id)
+    expect(recorded).toHaveLength(1)
+    return recorded[0]
+  }
+  const notified = async (message: string) => (await q('SELECT user_id FROM meta_record_subscription_notifications WHERE message = $1 ORDER BY user_id', [message])).map(row => row.user_id)
+  const tick = async (rule: string) => {
+    const { toExecutorRule } = await import('../../src/multitable/automation-service')
+    await (service as any).scheduler.callback(toExecutorRule((await service.getRule(rule))!))
+  }
+  const completion = (instanceId: string, templateId: string, toStatus: 'approved' | 'rejected' = 'approved'): any => ({
+    version: 1, eventId: `approval:${instanceId}:1:approval.${toStatus}`, eventType: `approval.${toStatus}`, occurredAt: new Date().toISOString(), source: 'approval-product',
+    approval: { instanceId, requestNo: null, templateId, templateVersionId: null, publishedDefinitionId: null, businessKey: null, workflowKey: null },
+    transition: { action: 'approve', fromStatus: 'pending', toStatus, fromVersion: 0, toVersion: 1, nodeKey: 'approve' }, actor: { id: fx.users.aAdmin, name: null }, requester: { id: fx.users.aMember },
+  })
+  const task = (instanceId: string, templateId: string): any => ({
+    version: 1, eventId: `task:${instanceId}`, eventType: 'approval.task_created', occurredAt: new Date().toISOString(), source: 'approval-product',
+    approval: completion(instanceId, templateId).approval, task: { nodeKey: 'approve', entryEpoch: 1, assigneeUserId: fx.users.aAdmin, sourceStep: 1 }, requester: { id: fx.users.aMember },
+  })
+  const job = { kind: 'pipeline', pipelineId: 'pipeline' }
+  /** What a rule waits for that hears of the integration runs of an organization. */
+  const jobOf = (org: Org, principalId = fx.users[`${org}Member`]) => ({ job, statuses: ['failed'], binding: { tenantId: fx.orgs[org], principalId } })
+  function finish(org: Org): () => Promise<void> {
+    vi.stubEnv('INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED', 'true')
+    const finished: any = {
+      eventId: 'finished-' + randomUUID(), occurredAt: new Date().toISOString(), job, status: 'failed', canApply: false,
+      counts: { read: 0, cleaned: 0, written: 0, failed: 1, add: 0, update: 0, skip: 0, inactive: 0, manual_confirm: 0 },
+      durationMs: 1, attempts: 1, triggeredBy: 'schedule', _automationDepth: 0,
+    }
+    return () => service.dispatchIntegrationRunFinished(finished, { tenantId: fx.orgs[org] })
+  }
+  async function instance(org: Org): Promise<string> {
+    const id = 'instance-' + randomUUID()
+    await q("INSERT INTO approval_instances (id, org_id, status, current_node_key) VALUES ($1, $2, 'pending', 'approve')", [id, fx.orgs[org]])
+    return id
+  }
+
+  /** An approval whose form links a record of `to`, and a rule that writes a value of the form there; `deliver` is its end. */
+  async function formRule(to: Named, owner = fx.users.aMember): Promise<{ rule: string; deliver: () => Promise<void> }> {
+    vi.stubEnv('APPROVAL_FWB_WRITEBACK_ENABLED', 'true')
+    vi.stubEnv('AUTOMATION_DURABLE_DELIVERY_ENABLED', 'true')
+    const [version, approved, template] = [randomUUID(), await instance('a'), named.a.template]
+    const fields = [{ id: 'value', type: 'text', label: 'Value' }, { id: 'link', type: 'record-link', label: 'Record', props: { baseId: to.base, sheetId: to.sheet } }]
+    await q(`INSERT INTO approval_template_versions (id, template_id, version, status, form_schema)
+      SELECT $1, $2, max(version) + 1, 'published', $3 FROM approval_template_versions WHERE template_id = $2`, [version, template, JSON.stringify({ fields })])
+    await q("UPDATE approval_instances SET status = 'approved', template_id = $2, template_version_id = $3, form_snapshot = $4 WHERE id = $1",
+      [approved, template, version, JSON.stringify({ value: 'x', link: { recordId: to.record } })])
+    const rule = await store({ owner, trigger: 'approval.completed', when: { templateId: template }, steps: [{ type: 'write_approval_form_values', config: {
+      mode: 'update', recordLinkFieldId: 'link', sourceTemplateVersionId: version, confirmationHash: '0'.repeat(64),
+      mappings: [{ formFieldId: 'value', targetFieldId: to.field, targetType: 'text' }],
+    } }] })
+    const end = completion(approved, template)
+    end.approval.templateVersionId = version
+    return { rule, deliver: () => service.handleApprovalCompletionTrigger(end) }
+  }
+
+  describe('a run', () => {
+    it.each(['update_record', 'delete_record', 'lock_record', 'create_record'])('ends %s on a foreign sheet like one on a missing sheet', async type => {
+      const records = () => q('SELECT * FROM meta_records WHERE sheet_id = $1 ORDER BY id', [named.b.sheet])
+      const before = await records()
+      const answers = []
+      for (const to of [named.b, strangers()]) {
+        const config = type === 'create_record' ? { sheetId: to.sheet, targetBaseId: to.base, data: { [to.field]: 'x' } }
+          : { ...target(to), ...(type === 'update_record' ? { fields: { [to.field]: 'x' } } : { locked: true }) }
+        const { status, error, steps } = await run({ owner: fx.users.aAdmin, steps: [{ type, config }, notify([named.a.person])] })
+        expect.soft([status, steps.map((step: any) => step.status)]).toEqual(['failed', ['failed', 'skipped']])
+        answers.push(plain({ status: 0, text: error }, to))
+      }
+      expect(answers[0]).toEqual(answers[1])
+      expect(answers[0]![1]).toContain('<sheet> is missing')
+      expect(await records()).toEqual(before)
+    })
+
+    it('leaves out receivers of a notification who are no active members, says how many, and goes on', async () => {
+      const left = await person()
+      await leave(left)
+      const message = randomUUID()
+      const heard: string[][] = []
+      const { eventBus } = await import('../../src/integration/events/event-bus')
+      const subscription = eventBus.subscribe<{ userIds: string[]; message: string }>('automation.notification', payload => {
+        if (payload.message === message) heard.push(payload.userIds)
+      })
+      const { status, steps } = await run({ steps: [notify([left, named.a.person, named.b.person], message), group({ destinationIds: [named.a.destination] })] })
+      eventBus.unsubscribe(subscription)
+      expect([status, steps[0].output]).toEqual(['success', {
+        notifiedUsers: 1, persisted: 1, skippedRecipientCount: 2, skippedReasonCounts: { notLinked: 0, inactive: 0, notFound: 2 },
+      }])
+      expect([await notified(message), heard, sent]).toEqual([[named.a.person], [[named.a.person]], [named.a.destination]])
+    })
+
+    it('skips a notification nobody is left for', async () => {
+      const message = randomUUID()
+      const { status, steps } = await run({ steps: [notify([named.b.person], message)] })
+      expect([status, steps[0].status, steps[0].error]).toEqual(['skipped', 'skipped', expect.stringContaining('RECIPIENT_NOT_AUTHORIZED')])
+      expect(steps[0].output).toMatchObject({ notifiedUsers: 0, persisted: 0, skippedRecipientCount: 1 })
+      expect(await notified(message)).toEqual([])
+    })
+
+    it('counts who leaves between the check of the receivers and the insert like who had left before', async () => {
+      const left = await person()
+      const { deps } = (service as any).executor
+      const { queryFn } = deps
+      const spy = vi.spyOn(deps, 'queryFn').mockImplementation(async (sql: any, params: any) => {
+        if (sql.includes('INSERT INTO meta_record_subscription_notifications')) await leave(left)
+        return queryFn(sql, params)
+      })
+      try {
+        for (const [others, status] of [[[named.a.person], 'success'], [[], 'skipped']] as Array<[string[], string]>) {
+          await comeBack(left)
+          const message = randomUUID()
+          const { steps } = await run({ steps: [notify([left, ...others], message)] })
+          expect([steps[0].status, steps[0].output]).toEqual([status, {
+            notifiedUsers: others.length, persisted: others.length, skippedRecipientCount: 1, skippedReasonCounts: { notLinked: 0, inactive: 0, notFound: 1 },
+          }])
+          expect(await notified(message)).toEqual(others)
+        }
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it('sends a DingTalk message to active members only, named themselves or by a group', async () => {
+      const [left, here] = [await person(), await person()]
+      for (const id of [left, here, fx.users.bMember]) {
+        await q('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [named.a.group, id])
+      }
+      await leave(left)
+      const { status, steps } = await run({ steps: [dingTalk({ userIds: [named.a.person, named.b.person], memberGroupIds: [named.a.group] })] })
+      expect(status, JSON.stringify(steps)).toBe('success')
+      expect(steps[0].output).toMatchObject({ notifiedUsers: 3, skippedRecipientCount: 3, skippedReasonCounts: { notLinked: 0, inactive: 0, notFound: 3 } })
+      expect([...sent].sort()).toEqual([fx.users.aMember, named.a.person, here].sort())
+      // The place in the group outlives the membership.
+      expect(await q('SELECT 1 FROM platform_member_group_members WHERE group_id = $1 AND user_id = $2', [named.a.group, left])).toHaveLength(1)
+    })
+
+    it.each([
+      ['a group of receivers', 'group', (to: Named) => dingTalk({ userIds: [named.a.person], memberGroupIds: [to.group] })],
+      ['a DingTalk group', 'destination', (to: Named) => group({ destinationIds: [named.a.destination, to.destination] })],
+    ] as const)('sends nothing when %s belongs to another organization, as if it did not exist', async (_, name, step) => {
+      const nobody = strangers()
+      const foreign = await run({ steps: [step(named.b)] })
+      const missing = await run({ steps: [step(nobody)] })
+      expect(String(foreign.error)).toContain(`not found: ${named.b[name]}`)
+      expect(plain({ status: 0, text: foreign.error }, named.b)).toEqual(plain({ status: 0, text: missing.error }, nobody))
+      expect([foreign.status, missing.status, sent]).toEqual(['failed', 'failed', []])
+    })
+
+    it('starts no approval for somebody outside the organization, as for somebody unknown', async () => {
+      const approvals = () => q('SELECT id FROM approval_instances ORDER BY id')
+      const before = await approvals()
+      const nobody = randomUUID()
+      const answers = []
+      for (const actor of [fx.users.bMember, nobody]) {
+        const { status, error } = await run({ steps: [approval(named.a.template)] }, actor)
+        answers.push(plain({ status: 0, text: `${status}: ${error}` }, { actor }))
+      }
+      expect(answers[0]).toEqual(answers[1])
+      expect(answers[0]![1]).toMatch(/^failed: .*requester/)
+      expect(await approvals()).toEqual(before)
+      expect((await run({ steps: [approval(named.a.template)] })).status).toBe('running')
+      expect(await approvals()).toHaveLength(before.length + 1)
+    })
+
+    it('writes the result of an approval into no foreign sheet, as into none that is missing', async () => {
+      const record = () => q('SELECT * FROM meta_records WHERE id = $1', [named.b.record])
+      const before = await record()
+      const answers = []
+      for (const to of [named.b, strangers()]) {
+        const { id } = await run({ steps: [approval(named.a.template, { resultWriteback: { statusField: to.field, ...target(to) } })] })
+        const [bridge] = await q('SELECT approval_instance_id AS instance FROM multitable_automation_approval_bridges WHERE execution_id = $1', [id])
+        await service.handleApprovalCompletionEvent(completion(bridge.instance, named.a.template))
+        const [{ steps }] = await q('SELECT steps FROM multitable_automation_executions WHERE id = $1', [id])
+        answers.push(plain({ status: 0, text: steps[0].output.backwriteSkipped }, to))
+      }
+      expect(answers[0]).toEqual(answers[1])
+      expect(await record()).toEqual(before)
+    })
+
+    it('writes the values of an approval form into no foreign sheet, as into none that is missing', async () => {
+      const record = () => q('SELECT * FROM meta_records WHERE id = $1', [named.b.record])
+      const before = await record()
+      const errors = []
+      for (const to of [named.b, strangers(), named.a]) {
+        const { rule, deliver } = await formRule(to)
+        await deliver()
+        errors.push(...(await runs(rule)).map(row => row.error))
+      }
+      expect(errors).toEqual(['fwb_rejected:target_schema', 'fwb_rejected:target_schema', expect.stringMatching(/^fwb_rejected:(?!target_schema)/)])
+      expect(await record()).toEqual(before)
+    })
+
+    it('calls no integration job and no connection in an organization that is not that of the sheet', async () => {
+      const { checkRunIntegrationJobRuleSheet } = await import('../../src/multitable/automation-run-integration-job-rule-sheet')
+      const env = { MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED: 'true' } as NodeJS.ProcessEnv
+      const register = (tenant: string) => q(`INSERT INTO integration_stock_prep_project_target
+          (id, tenant_id, project_no, sheet_id, object_id, status, created_by) VALUES ('rules', $1, 'P-1', $2, 'object', 'active', 'test')
+        ON CONFLICT (id) DO UPDATE SET tenant_id = excluded.tenant_id`, [tenant, named.a.sheet])
+      const check = (tenantId: string) => checkRunIntegrationJobRuleSheet((sql, params) => fx.db.query(sql, params), { sheetId: named.a.sheet, tenantId }, env)
+      try {
+        await register(fx.orgs.a)
+        expect(await check(fx.orgs.a)).toEqual({ ok: true })
+        // A register that names another organization than the sheet has.
+        await register(fx.orgs.b)
+        expect(await check(fx.orgs.b)).toEqual({ ok: false, refusal: 'tenant_mismatch' })
+        vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+        expect(await check(fx.orgs.b)).toEqual({ ok: true })
+      } finally {
+        await q("DELETE FROM integration_stock_prep_project_target WHERE id = 'rules'")
+      }
+    })
+
+    it.each(['approval.completed', 'approval.task_created'])('is started by %s of its own organization only, though the template is the same', async trigger => {
+      const [mine, theirs] = await Promise.all(['a', 'b'].map(async org => {
+        const id = await store({ org: org as Org, trigger, when: { templateId: named.a.template }, steps: [notify([named[org as Org].person])] })
+        return id
+      }))
+      await q('UPDATE automation_rules SET enabled = true WHERE id = ANY($1)', [[mine, theirs]])
+      const start = async (org: Org) => {
+        const id = await instance(org)
+        await (trigger === 'approval.completed'
+          ? service.handleApprovalCompletionTrigger(completion(id, named.a.template))
+          : service.handleApprovalTaskCreatedTrigger(task(id, named.a.template)))
+      }
+      await start('a')
+      expect([(await runs(mine!)).length, (await runs(theirs!)).length]).toEqual([1, 0])
+    })
+  })
+
+  describe('the owner of a rule', () => {
+    const refused = (recorded: any[]) => {
+      expect(recorded).toEqual([expect.objectContaining({ status: 'failed', error: expect.stringContaining(OWNER) })])
+      expect(recorded[0].steps.map((step: any) => step.status)).toEqual(['failed', ...recorded[0].steps.slice(1).map(() => 'skipped')])
+    }
+
+    it.each(['an event', 'a timer', 'an approval', 'an integration run', 'a test'])('who left the organization has no run started by %s', async lane => {
+      const [owner, message] = [await person(), randomUUID()]
+      await leave(owner)
+      const triggers: Record<string, [string, object]> = {
+        'a timer': ['schedule.cron', { expression: '0 3 * * *' }],
+        'an approval': ['approval.completed', { templateId: named.a.template }],
+        'an integration run': ['integration.run_finished', jobOf('a', owner)],
+      }
+      const [trigger, when] = triggers[lane] ?? ['record.created', {}]
+      const id = await store({ owner, trigger, when, steps: [notify([named.a.person], message), group({ destinationIds: [named.a.destination] })] })
+      if (lane === 'a timer') await tick(id)
+      else if (lane === 'an approval') await service.handleApprovalCompletionTrigger(completion(await instance('a'), named.a.template))
+      else if (lane === 'an integration run') await finish('a')()
+      else if (lane === 'an event') await created(event('a'))
+      // The stored row of a test says only that it failed; the editor gets the reason.
+      else refused([await service.testRun(id, named.a.sheet, { mode: 'simulate', actorId: fx.users.aAdmin })])
+      if (lane === 'a test') expect(await runs(id)).toMatchObject([{ status: 'failed', error: 'SIMULATION_FAILED' }])
+      else refused(await runs(id))
+      expect([await notified(message), sent]).toEqual([[], []])
+    })
+
+    it('is somebody: a rule without an owner has no runs', async () => {
+      const { withholdRunText } = await import('../../src/multitable/automation-mirror-values')
+      const id = await store({ owner: null, steps: [group({ destinationIds: [named.a.destination] })] })
+      await created(event('a'))
+      const recorded = await runs(id)
+      refused(recorded)
+      // Somebody who may not read the texts of a run still reads this one.
+      refused(recorded.map(one => withholdRunText(one)))
+      expect(sent).toEqual([])
+    })
+
+    it('who left has the end of an approval recorded once, and who could not be looked up has it delivered again', async () => {
+      const { withholdRunText } = await import('../../src/multitable/automation-mirror-values')
+      const owner = await person()
+      const { rule, deliver } = await formRule(named.a, owner)
+      const ask = (service as any).queryFn
+      const lookup = vi.spyOn(service as any, 'queryFn').mockImplementation((sql: any, params: any) =>
+        sql.includes('JOIN orgs o') ? Promise.reject(new Error('unavailable')) : ask(sql, params))
+      try {
+        await expect(deliver()).rejects.toThrow('retryable')
+      } finally {
+        lookup.mockRestore()
+      }
+      await leave(owner)
+      await q("UPDATE meta_automation_event_fires SET lease_expires_at = now() - interval '1 minute' WHERE rule_id = $1", [rule])
+      await deliver()
+      await deliver()
+      const errors = (await runs(rule)).map(row => withholdRunText(row).error)
+      expect(errors).toEqual([expect.stringContaining('RULE_OWNER_UNAVAILABLE'), expect.stringContaining(OWNER)])
+    })
+
+    it('who left has a failed run retried only after coming back, and the refusal uses nothing up', async () => {
+      const owner = await person()
+      const id = await store({ owner, steps: [group({ destinationIds: [randomUUID()] })] })
+      await created(event('a'))
+      const [failed] = await runs(id)
+      const retry = () => fx.call('aAdmin', 'POST', `/api/multitable/automation-executions/${failed.id}/retry`, { body: { confirmSideEffects: true } })
+      await leave(owner)
+      const refusal = await retry()
+      expect([refusal.status, refusal.code, refusal.text]).toEqual([409, 'RULE_MISSING_OR_DISABLED', expect.stringContaining(OWNER)])
+      expect(await q('SELECT first_retry_attempted_at AS at FROM multitable_automation_executions WHERE rule_id = $1', [id])).toEqual([{ at: null }])
+      await comeBack(owner)
+      expect(await retry()).toMatchObject({ status: 200, data: { rerunOfExecutionId: failed.id } })
+    })
+
+    it('who left has a waiting run resumed only after coming back, and the token stays good', async () => {
+      const [owner, message] = [await person(), randomUUID()]
+      const id = await store({ owner, steps: [{ type: 'wait_for_callback', config: { reason: 'manual' } }, notify([named.a.person], message)] })
+      await created(event('a'))
+      const [{ token }] = await q('SELECT resume_token AS token FROM multitable_automation_suspensions WHERE rule_id = $1', [id])
+      const resume = () => fx.call('aAdmin', 'POST', '/api/multitable/automation/resume', { body: { resumeToken: token, confirmSideEffects: true } })
+      await leave(owner)
+      const refusal = await resume()
+      expect([refusal.status, refusal.code, refusal.text]).toEqual([409, 'RULE_MISSING_OR_DISABLED', expect.stringContaining(OWNER)])
+      expect(await notified(message)).toEqual([])
+      await comeBack(owner)
+      expect((await resume()).status).toBe(200)
+      expect(await notified(message)).toEqual([named.a.person])
+    })
+
+    it.each(['approved', 'rejected'] as const)('who left while an approval was pending gets no result of it written: %s', async outcome => {
+      const [owner, message] = [await person(), randomUUID()]
+      const { id } = await run({ owner, steps: [approval(named.a.template, { resultWriteback: { statusField: named.a.field, onNonApproved: true } }), notify([named.a.person], message)] })
+      const [bridge] = await q('SELECT approval_instance_id AS instance FROM multitable_automation_approval_bridges WHERE execution_id = $1', [id])
+      const record = () => q('SELECT data, version FROM meta_records WHERE id = $1', [named.a.record])
+      const before = await record()
+      await leave(owner)
+      await service.handleApprovalCompletionEvent(completion(bridge.instance, named.a.template, outcome))
+      const [after] = await q('SELECT status, error, steps FROM multitable_automation_executions WHERE id = $1', [id])
+      expect([after.status, after.error]).toEqual(['failed', expect.stringContaining(OWNER)])
+      expect(after.steps[0].output).toMatchObject({ approvalInstanceId: bridge.instance, outcome })
+      expect([await record(), await notified(message)]).toEqual([before, []])
+    })
+  })
+
+  describe('an organization that is not active', () => {
+    const status = (value: string) => q('UPDATE orgs SET status = $2 WHERE org_id = $1', [fx.orgs.b, value])
+    afterEach(() => status('active'))
+    const durable = (on: boolean) => vi.stubEnv('AUTOMATION_DURABLE_DELIVERY_ENABLED', String(on))
+    const used = (rule: string) => q('SELECT dedup_key FROM meta_automation_event_fires WHERE rule_id = $1', [rule])
+    const steps = () => [group({ destinationIds: [named.b.destination] })]
+
+    it('has no timer run, and the next one after its return runs', async () => {
+      const id = await store({ org: 'b', trigger: 'schedule.cron', when: { expression: '0 3 * * *' }, steps: steps() })
+      await status('suspended')
+      await tick(id)
+      expect([await runs(id), sent]).toEqual([[], []])
+      await status('active')
+      await tick(id)
+      expect([(await runs(id)).map(row => row.status), sent]).toEqual([['success'], [named.b.destination]])
+    })
+
+    it('keeps the reminders of its records for its return', async () => {
+      const due = 'due-' + randomUUID()
+      await q("INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, 'due', 'date', '{}', 9)", [due, named.b.sheet])
+      await q('UPDATE meta_records SET data = data || jsonb_build_object($2::text, $3::text) WHERE id = $1', [named.b.record, due, new Date().toISOString().slice(0, 10)])
+      const id = await store({ org: 'b', trigger: 'schedule.date_field', when: { dateFieldId: due, offsetDays: 0, direction: 'before' }, steps: steps() })
+      const claimed = () => q('SELECT record_id FROM meta_automation_date_reminder_fires WHERE rule_id = $1', [id])
+      await status('suspended')
+      await tick(id)
+      expect([await runs(id), await claimed()]).toEqual([[], []])
+      await status('active')
+      await tick(id)
+      expect([(await runs(id)).map(row => row.status), await claimed()]).toEqual([['success'], [{ record_id: named.b.record }]])
+    })
+
+    const lanes: Record<string, () => Promise<{ rule: string; deliver: () => Promise<void> }>> = {
+      'an event of a record': async () => {
+        const rule = await store({ org: 'b', steps: steps() })
+        const payload = event('b')
+        return { rule, deliver: () => created(payload) }
+      },
+      'an approval that ended': async () => {
+        const rule = await store({ org: 'b', trigger: 'approval.completed', when: { templateId: named.b.template }, steps: steps() })
+        const ended = completion(await instance('b'), named.b.template)
+        return { rule, deliver: () => service.handleApprovalCompletionTrigger(ended) }
+      },
+      'a new task of an approval': async () => {
+        const rule = await store({ org: 'b', trigger: 'approval.task_created', when: { templateId: named.b.template }, steps: steps() })
+        const arrived = task(await instance('b'), named.b.template)
+        return { rule, deliver: () => service.handleApprovalTaskCreatedTrigger(arrived) }
+      },
+      'an integration run': async () => {
+        const rule = await store({ org: 'b', trigger: 'integration.run_finished', when: jobOf('b'), steps: steps() })
+        return { rule, deliver: finish('b') }
+      },
+    }
+
+    it.each(Object.keys(lanes))('has nothing of %s used up: the queue keeps it, and without a queue it passes', async lane => {
+      const { rule, deliver } = await lanes[lane]!()
+      await status('suspended')
+      durable(false)
+      await deliver()
+      expect([await runs(rule), await used(rule), sent]).toEqual([[], [], []])
+      durable(true)
+      await expect(deliver()).rejects.toThrow('not active')
+      expect([await runs(rule), await used(rule), sent]).toEqual([[], [], []])
+      await status('active')
+      await deliver()
+      expect([(await runs(rule)).map(row => row.status), sent]).toEqual([['success'], [named.b.destination]])
+    })
+
+    it('lets the queue finish an event no rule waits for', async () => {
+      await store({ org: 'b', trigger: 'record.deleted', steps: steps() })
+      await status('suspended')
+      durable(true)
+      await created(event('b'))
+    })
+
+    it('leaves the event of a record in the queue, which delivers it after the return', async () => {
+      const rule = await store({ org: 'b', trigger: 'record.updated', steps: steps() })
+      durable(true)
+      const change = await fx.call('bMember', 'PATCH', `/api/multitable/records/${named.b.record}`, { body: { sheetId: named.b.sheet, data: { [named.b.field]: 'changed' } } })
+      expect(change.status, change.text).toBe(200)
+      await status('suspended')
+      const { bootDurableDelivery } = await import('../../src/multitable/automation-durable-activation')
+      const { buildDurableConsumerHandlers } = await import('../../src/multitable/automation-durable-consumer-handlers')
+      const nothing = async () => {}
+      const handlers = buildDurableConsumerHandlers({
+        automationService: service, projectionService: { reconcile: nothing }, webhookService: { deliverEvent: nothing },
+        recordApprovalService: { handleApprovalCompletion: nothing }, todoMirrorService: { handleApprovalTaskCreated: nothing, handleApprovalCompletion: nothing },
+      })
+      const queued = () => q(`SELECT c.status, c.last_error FROM meta_automation_outbox_consumer c JOIN meta_automation_outbox o ON o.id = c.outbox_id
+        WHERE c.consumer_key = 'automation-record-trigger' AND o.payload->>'sheetId' = $1`, [named.b.sheet])
+      const loop = bootDurableDelivery(fx.db, handlers, {
+        onUnknownConsumerKeys: nothing, onTickError: nothing, onHeartbeatError: nothing, onClaimTimePoison: nothing,
+      }, { intervalMs: 50 })!
+      try {
+        await vi.waitFor(async () => expect(await queued()).toEqual([{ status: 'in_progress', last_error: 'adapter_error' }]), { timeout: 20_000, interval: 100 })
+        expect([await runs(rule), await used(rule), sent]).toEqual([[], [], []])
+        await status('active')
+        await q("UPDATE meta_automation_outbox_consumer SET lease_expires_at = now() WHERE status = 'in_progress'")
+        await vi.waitFor(async () => expect(await queued()).toMatchObject([{ status: 'done' }]), { timeout: 20_000, interval: 100 })
+      } finally {
+        await loop.stop()
+      }
+      expect([(await runs(rule)).map(row => row.status), sent]).toEqual([['success'], [named.b.destination]])
+    })
+
+    it('has a run that waits for an approval continued by the queue after its return, and without a queue recorded as failed', async () => {
+      for (const on of [true, false]) {
+        durable(on)
+        const { id } = await run({ org: 'b', steps: [approval(named.b.template), ...steps()] })
+        const [bridge] = await q('SELECT approval_instance_id AS instance FROM multitable_automation_approval_bridges WHERE execution_id = $1', [id])
+        const deliver = () => service.handleApprovalCompletionEvent(completion(bridge.instance, named.b.template))
+        const recorded = async () => (await q('SELECT status, error FROM multitable_automation_executions WHERE id = $1', [id]))[0]
+        await status('suspended')
+        if (on) await expect(deliver()).rejects.toThrow('not active')
+        else await deliver()
+        expect(await recorded()).toEqual(on ? { status: 'running', error: null } : { status: 'failed', error: expect.stringContaining(OWNER) })
+        expect(sent).toEqual([])
+        await status('active')
+        if (!on) continue
+        await q("UPDATE multitable_automation_approval_bridges SET lease_expires_at = now() - interval '1 minute' WHERE approval_instance_id = $1", [bridge.instance])
+        await deliver()
+        expect(await recorded()).toEqual({ status: 'success', error: null })
+        expect(sent.splice(0)).toEqual([named.b.destination])
+      }
+    })
+  })
+
+  // The last column is what the owner of the rule gets for the same request.
+  it.each([
+    ['GET', 'sheets/:sheet/automations/integration-preview/catalog', undefined, [200]],
+    ['POST', 'sheets/:sheet/automations/:rule/integration-preview',
+      { planId: 'plm-material-to-yida-preview.v1', fixtureId: 'synthetic-materials.two-page.v1', mappingPresetId: 'yida-material-v3.original.v1' }, [200]],
+    ['POST', 'sheets/:sheet/automations/:rule/steps-preview', {}, [400, 'STEPS_PREVIEW_NOT_PREVIEWABLE']],
+    ['POST', 'sheets/:sheet/automations/:rule/steps-preview/write-back', { recordId: 'record', recordVersion: 1, digest: '0'.repeat(64) }, [400, 'STEPS_PREVIEW_NOT_PREVIEWABLE']],
+    ['POST', 'sheets/:sheet/automations/:rule/test', { mode: 'simulate' }, [200]],
+    ['POST', 'sheets/:sheet/automations/dingtalk-person-recipient-status', { userIds: ['somebody'] }, [200]],
+    ['POST', 'sheets/:sheet/automations/fwb/confirm', {}, [400, 'FWB_CONFIRM_SUBJECT_REQUIRED']],
+    ['POST', 'automation/webhooks/:rule', { hello: 'there' }, [202]],
+  ] as const)('%s %s answers another organization as for a sheet and a rule that do not exist', async (method, path, body, own) => {
+    for (const name of [
+      'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED',
+      'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'APPROVAL_FWB_WRITEBACK_ENABLED',
+    ]) vi.stubEnv(name, 'true')
+    const secret = 'secret-' + randomUUID()
+    const rule = await store({ org: 'b', owner: fx.users.bAdmin, trigger: 'webhook.received', when: { secret }, steps: [group({ destinationIds: [named.b.destination] })] })
+    const { signInboundWebhookBody } = await import('../../src/multitable/automation-inbound-webhook')
+    const time = String(Math.floor(Date.now() / 1000))
+    const headers = { 'x-ms-webhook-timestamp': time, 'x-ms-webhook-signature': signInboundWebhookBody(JSON.stringify(body ?? {}), secret, time) }
+    const ask = (actor: ActorKey, ids: { sheet: string; rule: string }) =>
+      fx.call(actor, method, '/api/multitable/' + path.replace(':sheet', ids.sheet).replace(':rule', ids.rule), { body, headers })
+    // The rule is asked for on its own sheet and on one of the person's organization.
+    const sheets = path.includes(':sheet') && path.includes(':rule') ? [named.b.sheet, named.a.sheet] : [named.b.sheet]
+    for (const actor of ['aMember', 'aAdmin'] as const) {
+      for (const sheet of sheets) {
+        const theirs = { sheet, rule }
+        const nothing = { sheet: sheet === named.a.sheet ? sheet : randomUUID(), rule: randomUUID() }
+        const foreign = await ask(actor, theirs)
+        expect.soft([401, 403, 404]).toContain(foreign.status)
+        expect.soft(plain(foreign, theirs)).toEqual(plain(await ask(actor, nothing), nothing))
+      }
+    }
+    expect([await runs(rule), sent]).toEqual([[], []])
+    const answer = await ask('bAdmin', { sheet: named.b.sheet, rule })
+    expect([answer.status, ...(answer.code ? [answer.code] : [])], answer.text).toEqual(own)
+  })
+
+  it('answers an administrator of another organization as for a run that does not exist', async () => {
+    const id = await store({ org: 'b', steps: [group({ destinationIds: [randomUUID()] })] })
+    await created(event('b'))
+    const [failed] = await runs(id)
+    const waiting = await store({ org: 'b', steps: [{ type: 'wait_for_callback', config: { reason: 'manual' } }, group({ destinationIds: [named.b.destination] })] })
+    await created(event('b'))
+    const [{ token }] = await q('SELECT resume_token AS token FROM multitable_automation_suspensions WHERE rule_id = $1', [waiting])
+    const confirmed = { confirmSideEffects: true }
+    const requests: ((actor: ActorKey, id: string) => Promise<Reply>)[] = [
+      (actor, run) => fx.call(actor, 'GET', `/api/multitable/automation-executions/${run}`),
+      (actor, run) => fx.call(actor, 'POST', `/api/multitable/automation-executions/${run}/retry`, { body: confirmed }),
+      (actor, run) => fx.call(actor, 'POST', '/api/multitable/automation/resume', { body: { resumeToken: run, ...confirmed } }),
+    ]
+    for (const [index, request] of requests.entries()) {
+      const known = index === 2 ? token : failed.id
+      await q('UPDATE automation_rules SET enabled = (id = ANY($1))', [[id, waiting]])
+      const unknown = randomUUID()
+      const foreign = await request('aAdmin', known)
+      expect.soft(foreign.status).toBe(404)
+      expect.soft(plain(foreign, { known })).toEqual(plain(await request('aAdmin', unknown), { known: unknown }))
+      expect.soft((await request('bAdmin', known)).status).toBe(200)
+    }
+    expect((await runs(id)).length).toBe(2)
+    expect(sent).toEqual([named.b.destination])
+  })
+
+  it('changes nothing in compatibility mode', async () => {
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    const [left, message] = [await person(), randomUUID()]
+    await leave(left)
+    const saver = { organizationId: fx.orgs.a }
+    const save = (step: Step, more: object = {}) => service.createRule(named.a.sheet, {
+      name: 'rule', triggerType: 'record.created', triggerConfig: {}, actionType: step.type, actionConfig: step.config, createdBy: left, enabled: false, ...more,
+    } as never, saver)
+    const saved = [
+      await save(dingTalk({ userIds: [named.b.person], memberGroupIds: [named.b.group] })),
+      await save(group({ destinationIds: [randomUUID()] })),
+      await save(approval(randomUUID()), { executionMode: FLOW }),
+      await save(notify([named.b.person, left], message)),
+    ]
+    await expect(save(notify([named.a.person]), { triggerType: 'approval.completed', triggerConfig: { templateId: randomUUID() } }))
+      .rejects.toThrow('must reference an existing approval template')
+    await q('UPDATE automation_rules SET enabled = (id = ANY($1))', [[saved[0]!.id, saved[3]!.id]])
+    await created(event('a'))
+    expect((await runs(saved[0]!.id))[0]).toMatchObject({ status: 'success', steps: [{ output: { notifiedUsers: 2 } }] })
+    expect([...sent].sort()).toEqual([fx.users.bMember, named.b.person].sort())
+    expect((await runs(saved[3]!.id))[0]).toMatchObject({ status: 'success', steps: [{ output: { notifiedUsers: 2, persisted: 2 } }] })
+    expect(await notified(message)).toEqual([named.b.person, left].sort())
+  })
+})

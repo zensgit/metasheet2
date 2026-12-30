@@ -499,6 +499,14 @@ export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
   'PATCH /api/multitable/webhooks/:id': ['b injected admin moved', ''],
   'DELETE /api/multitable/webhooks/:id': ['b injected admin moved', ''],
   'OVERRIDE DELETE /api/multitable/webhooks/:id': ['b injected admin moved', ''],
+  'POST /api/multitable/sheets/:sheetId/automations': ['b admin moved', ''],
+  'PATCH /api/multitable/sheets/:sheetId/automations/:ruleId': ['b admin moved', ''],
+  'DELETE /api/multitable/sheets/:sheetId/automations/:ruleId': ['b admin moved', ''],
+  'OVERRIDE DELETE /api/multitable/sheets/:sheetId/automations/:ruleId': ['b admin moved', ''],
+  'POST /api/univer-meta/sheets/:sheetId/automations': ['b admin moved', ''],
+  'PATCH /api/univer-meta/sheets/:sheetId/automations/:ruleId': ['b admin moved', ''],
+  'DELETE /api/univer-meta/sheets/:sheetId/automations/:ruleId': ['b admin moved', ''],
+  'OVERRIDE DELETE /api/univer-meta/sheets/:sheetId/automations/:ruleId': ['b admin moved', ''],
   'PUT /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
   'DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
   'OVERRIDE DELETE /api/multitable/sheets/:sheetId/records/:recordId/subscriptions/me': ['b injected admin moved', ''],
@@ -1026,6 +1034,74 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     rows: [
       'start src/index.ts MetaSheetServer.startOnce startApprovalSlaScheduler({ leaderOptions, runtime: { leaderStateGauge: promMetrics.approvalSlaSchedule...)',
       'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/multitable-org-fence-bases.db.test.ts',
+    test: 'filters automation runs before limits and counts, and resolves only names in the session organization',
+    rows: ['GET /api/multitable/automation-executions'],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'answers an administrator of another organization as for a run that does not exist',
+    rows: [
+      'GET /api/multitable/automation-executions/:executionId',
+      'POST /api/multitable/automation-executions/:executionId/retry',
+      'POST /api/multitable/automation/resume',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: '%s %s answers another organization as for a sheet and a rule that do not exist',
+    rows: [
+      'GET /api/multitable/sheets/:sheetId/automations/integration-preview/catalog',
+      'POST /api/multitable/automation/webhooks/:ruleId',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/integration-preview',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview/write-back',
+      'POST /api/multitable/sheets/:sheetId/automations/:ruleId/test',
+      'POST /api/multitable/sheets/:sheetId/automations/dingtalk-person-recipient-status',
+      'POST /api/multitable/sheets/:sheetId/automations/fwb/confirm',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has no timer run, and the next one after its return runs',
+    rows: [
+      'delay src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer setTimeout((function))',
+      'timer src/multitable/automation-scheduler.ts AutomationScheduler.register setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'keeps the reminders of its records for its return',
+    rows: ['delay src/multitable/automation-scheduler.ts AutomationScheduler.armDateFieldTimer setTimeout((function))'],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'has nothing of %s used up: the queue keeps it, and without a queue it passes',
+    rows: [
+      'port src/index.ts MetaSheetServer.startOnce registerIntegrationRunFinishedSink(automation-service)',
+      'subscription src/multitable/automation-service.ts AutomationService.init this.eventBus.subscribe(approval.task_created)',
+      'subscription src/multitable/automation-service.ts AutomationService.init this.eventBus.subscribe(eventType)',
+      'subscription src/multitable/automation-service.ts AutomationService.init this.eventBus.subscribe(eventType) #2',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'leaves the event of a record in the queue, which delivers it after the return',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce bootDurableDelivery(poolManager.get())',
+      'timer src/multitable/automation-durable-dispatch-loop.ts processClaimedRow setInterval((function))',
+      'timer src/multitable/automation-durable-dispatch-loop.ts startDurableDispatchLoop setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/automation-org-rules.db.test.ts',
+    test: 'calls no integration job and no connection in an organization that is not that of the sheet',
+    rows: [
+      'port src/index.ts MetaSheetServer.createPluginContext.register registerConnectionCallPort(pluginName)',
+      'port src/index.ts MetaSheetServer.createPluginContext.register registerIntegrationRunPort(pluginName)',
     ],
   },
 ]

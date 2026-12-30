@@ -31,6 +31,7 @@
  */
 import type { IntegrationRunPrincipalContext, IntegrationRunPrincipalUser } from '../core/integration-run-port'
 import { evaluateUserAuthenticationGate } from '../auth/user-activation'
+import { activeMemberInOrgSql, type OrgQuery } from '../org/org-membership'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { listUserPermissions, type RbacPermissionQueryFn } from '../rbac/service'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
@@ -58,6 +59,30 @@ async function lockMemberRows(trx: { query: RbacPermissionQueryFn }, binding: Bi
     [binding.principalId, binding.tenantId],
   )).rows as Array<Record<string, unknown>>
   return { users, memberships }
+}
+
+/** The error of a run without an owner in the organization it acts for, and the refusal of a retry or resume of it. */
+export const RULE_OWNER_NOT_IN_ORGANIZATION_MESSAGE =
+  'RULE_OWNER_NOT_IN_ORGANIZATION: the owner of this rule is not an active member of the active organization of its sheet. Nothing was sent or written.'
+
+/** The error of a run whose owner could not be looked up. */
+export const RULE_OWNER_UNAVAILABLE_MESSAGE =
+  'RULE_OWNER_UNAVAILABLE: whether the owner of this rule is an active member of the organization of its sheet could not be checked. Nothing was sent or written.'
+
+/**
+ * The organization a rule on this sheet acts for with this person as its owner: that of the sheet, when it is active and
+ * the person is an active member of it. Null otherwise. Asked in strict mode only.
+ */
+export async function memberOrgOfSheet(query: OrgQuery, sheetId: string, userId: string | null | undefined): Promise<string | null> {
+  if (!userId) return null
+  const { rows } = await query(
+    `SELECT b.org_id FROM meta_sheets s
+       JOIN meta_bases b ON b.id = s.base_id
+       JOIN orgs o ON o.org_id = b.org_id AND o.status = 'active'
+      WHERE s.id = $1 AND ${activeMemberInOrgSql('$2::text', 'b.org_id')}`,
+    [sheetId, userId],
+  )
+  return (rows[0] as { org_id: string } | undefined)?.org_id ?? null
 }
 
 type MemberRows = Awaited<ReturnType<typeof lockMemberRows>>

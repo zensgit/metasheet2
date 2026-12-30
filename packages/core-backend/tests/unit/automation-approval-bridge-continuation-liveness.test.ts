@@ -168,9 +168,11 @@ function makeHarness(opts: {
       return { rows: [{ org_id: opts.approvalOrg }], rowCount: 1 }
     }
     if (opts.approvalOrg && sqlText.startsWith('SELECT b.org_id FROM meta_sheets')) {
-      expect(params).toEqual([ruleSheetId])
+      // Asked for the sheet, and with the owner of the rule: is this person an active member there.
+      expect(params).toEqual(sqlText.includes('user_orgs') ? [ruleSheetId, 'u_creator'] : [ruleSheetId])
       return { rows: [{ org_id: ruleSheetId === 'sheet_a' ? 'org_a' : 'org_b' }], rowCount: 1 }
     }
+    if (opts.approvalOrg && sqlText.startsWith('SELECT 1 FROM orgs')) return { rows: [{}], rowCount: 1 }
     if (opts.approvalOrg && sqlText === SHEETS_OF_ORG_SQL) {
       const rows = params[1] === 'org_a' ? [{ id: 'sheet_a' }] : []
       return { rows, rowCount: rows.length }

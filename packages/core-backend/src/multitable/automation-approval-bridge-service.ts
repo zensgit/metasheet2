@@ -19,6 +19,8 @@ import type { ApprovalCompletionEventV1, ApprovalCompletionOutcome } from '../se
 import type { UnifiedApprovalDTO } from '../services/approval-bridge-types'
 import { isAdmin } from '../rbac/service'
 import { filterPermissionCodesByNamespaceAdmission } from '../rbac/namespace-admission'
+import { memberOrgOfSheet } from '../integration/automation-run-authority'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { redactValue } from './automation-log-redact'
 import { AutomationJobService } from './automation-job-service'
 import type { ExecutionLedgerKind } from './automation-execution-ledger'
@@ -230,6 +232,9 @@ async function loadApprovalActorRoles(userId: string, legacyRole: string | null)
   return Array.from(roles)
 }
 
+const requesterNotFound = () =>
+  new ServiceError('start_approval requester user not found or inactive', 404, 'START_APPROVAL_REQUESTER_NOT_FOUND')
+
 /**
  * Load + AUTHORIZE the approval requester from the DATABASE (never from the JWT): the users row must
  * exist and be active, and the identity must hold `approvals:write` (or be a DB admin).
@@ -266,7 +271,7 @@ export async function loadAuthorizedApprovalActor(
   )
   const user = userResult.rows[0]
   if (!user || user.is_active === false) {
-    throw new ServiceError('start_approval requester user not found or inactive', 404, 'START_APPROVAL_REQUESTER_NOT_FOUND')
+    throw requesterNotFound()
   }
 
   const permissions = await listRbacPermissionCodes(userId)
@@ -548,6 +553,7 @@ export class AutomationApprovalBridgeService {
     const preferred = config.requester?.mode === 'rule_creator'
       ? ruleCreatedBy
       : (context.actorId || ruleCreatedBy)
+    if (preferred && isMultiOrgStrict() && !await memberOrgOfSheet(query, context.sheetId, preferred)) throw requesterNotFound()
     return loadAuthorizedApprovalActor(preferred)
   }
 

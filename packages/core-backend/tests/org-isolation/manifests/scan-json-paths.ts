@@ -79,6 +79,8 @@ const stepConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> =>
   ...automationConfig(root),
   [`${root}.resultWriteback.targetBaseId`, 'base'], [`${root}.resultWriteback.targetSheetId`, 'sheet'],
   [`${root}.resultWriteback.targetRecordId`, 'record'], [`${root}.publicFormViewId`, 'view'], [`${root}.internalViewId`, 'view'],
+  // What a rule writes: people in a person field, records in a link field, a literal in any other.
+  [`${root}.fields.**`, 'any'], [`${root}.data.**`, 'any'],
 ]
 
 /**
@@ -192,7 +194,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'automation_rules.conditions': { paths: [['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
   'automation_rules.trigger_config': { paths: [
     ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.job.pipelineId', 'pipeline'],
-    ['$.binding.principalId', 'user'], ['$.binding.tenantId', 'org'],
+    ['$.binding.principalId', 'user'], ['$.binding.tenantId', 'org'], ['$.value', 'any'], ['$.value[*]', 'any'],
   ] },
   'bpmn_user_tasks.candidate_groups': { paths: [['$[*]', 'group']] },
   'bpmn_user_tasks.candidate_users': { paths: [['$[*]', 'user']] },

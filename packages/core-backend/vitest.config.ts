@@ -316,6 +316,7 @@ export default defineConfig({
       'tests/integration/multitable-cross-org-values-wall.db.test.ts',
       'tests/integration/approval-projection-org.db.test.ts',
       'tests/integration/approval-breach-org.db.test.ts',
+      'tests/integration/automation-org-rules.db.test.ts',
       'tests/integration/org-people-grants.db.test.ts',
       'tests/integration/org-people-cells.db.test.ts',
       'tests/integration/org-grant-writers.db.test.ts',
