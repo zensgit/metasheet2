@@ -257,6 +257,19 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)': 'object',
   'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()': 'object',
   'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))': 'object',
+  // MX-51
+  'port src/index.ts MetaSheetServer.startOnce commentService.setCommentTargetReadChecker((function))': 'object',
+  'push src/services/CommentService.ts CommentService.createComment this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: data.spreadsheetId, rowId: data.rowId }))': 'object',
+  'push src/services/CommentService.ts CommentService.createComment this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: data.spreadsheetId }))': 'object',
+  'push src/services/CommentService.ts CommentService.createComment this.collabService.sendTo(mentionUserId)': 'object',
+  'push src/services/CommentService.ts CommentService.publishCommentActivity this.collabService.broadcastTo(buildCommentInboxRoom({ userId }))': 'object',
+  'push src/services/CommentService.ts CommentService.publishCommentDeleted this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: row.spreadsheet_id, rowId: row.row_id }))': 'object',
+  'push src/services/CommentService.ts CommentService.publishCommentDeleted this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: row.spreadsheet_id }))': 'object',
+  'push src/services/CommentService.ts CommentService.publishCommentUpdated this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: comment.spreadsheetId, rowId: comment...)': 'object',
+  'push src/services/CommentService.ts CommentService.publishCommentUpdated this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: comment.spreadsheetId }))': 'object',
+  'push src/services/CommentService.ts CommentService.resolveComment this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: result.spreadsheet_id, rowId: result....)': 'object',
+  'push src/services/CommentService.ts CommentService.resolveComment this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: result.spreadsheet_id }))': 'object',
+  'push src/services/CommentService.ts CommentService.updateComment this.collabService.sendTo(mentionUserId)': 'object',
   // MX-56
   'listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)': 'session',
 }

@@ -23,7 +23,9 @@ const EVIDENCE = `
 
 /** Run again after dispositions: evidence is read anew, and tokens that were assigned before are corrected. */
 export const APPLY_API_TOKEN_VERDICTS = [
-  `DELETE FROM org_backfill_evidence WHERE noted_by = 'migration:api-tokens'`,
+  // Only its own: what somebody decided, or noted from elsewhere, stays.
+  `DELETE FROM org_backfill_evidence
+    WHERE table_name = 'multitable_api_tokens' AND noted_by = 'migration:api-tokens' AND level = 'direct'`,
   `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
    SELECT 'multitable_api_tokens', e.id, e.org_id, e.source, 'migration:api-tokens' FROM (${EVIDENCE}) e`,
   `UPDATE multitable_api_tokens t SET org_id = v.org_id FROM org_backfill_verdict v

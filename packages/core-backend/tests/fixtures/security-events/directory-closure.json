@@ -8453,6 +8453,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/services/CommentService.ts",
+      "symbol": "eventSource",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b18ca2cf56d8991457b28014b9331cbee97b71dae36c16c47e3650f605ec0a56",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/services/ConfigService.ts",
       "symbol": "loadConfig",
       "category": "warning-or-error",

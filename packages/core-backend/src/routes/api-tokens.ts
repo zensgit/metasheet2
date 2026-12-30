@@ -417,7 +417,7 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     status = 404
     // Strict mode: the word for "there is no such object", whatever was asked of it.
     if (isMultiOrgStrict()) code = 'NOT_FOUND'
-  } else if (message === 'Not authorized') {
+  } else if (message === 'Not authorized' || message === 'Not authorized to revoke this token' || message === 'Not authorized to rotate this token') {
     status = 403
     code = 'FORBIDDEN'
   } else if (message === 'Webhook sheetId cannot be changed') {
@@ -504,6 +504,12 @@ export function apiTokensRouter(): Router {
     }
     const org = tokenSessionOrg(req, res)
     if (org === null) return
+    if (isMultiOrgStrict()) {
+      const page = listPage(req.query)
+      const { rows: tokens, hasMore } = pageOf(await apiTokenService.listTokens(userId, org, page), page)
+      res.json({ ok: true, data: { tokens, hasMore } })
+      return
+    }
     const tokens = await apiTokenService.listTokens(userId, org)
     res.json({ ok: true, data: { tokens } })
   })
