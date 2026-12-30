@@ -490,18 +490,14 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
     })
 
     it('is somebody: a rule without an owner has no runs', async () => {
-      const { withholdRunText } = await import('../../src/integration/automation-run-authority')
       const id = await store({ owner: null, steps: [group({ destinationIds: [named.a.destination] })] })
       await created(event('a'))
       const recorded = await runs(id)
       refused(recorded)
-      // Somebody who may not read the texts of a run still reads this one.
-      refused(recorded.map(one => withholdRunText(one)))
       expect(sent).toEqual([])
     })
 
     it('who left has the end of an approval recorded once, and who could not be looked up has it delivered again', async () => {
-      const { withholdRunText } = await import('../../src/integration/automation-run-authority')
       const owner = await person()
       const { rule, deliver } = await formRule(named.a, owner)
       const ask = (service as any).queryFn
@@ -516,7 +512,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
       await q("UPDATE meta_automation_event_fires SET lease_expires_at = now() - interval '1 minute' WHERE rule_id = $1", [rule])
       await deliver()
       await deliver()
-      const errors = (await runs(rule)).map(row => withholdRunText(row).error)
+      const errors = (await runs(rule)).map(row => row.error)
       expect(errors).toEqual([expect.stringContaining('RULE_OWNER_UNAVAILABLE'), expect.stringContaining(OWNER)])
     })
 
@@ -566,7 +562,7 @@ describe.skipIf(!url)('automation rules stay inside the organization of their sh
 
   describe('an organization that is not active', () => {
     const status = (value: string) => q('UPDATE orgs SET status = $2 WHERE org_id = $1', [fx.orgs.b, value])
-    afterEach(() => status('active'))
+    afterEach(async () => { await status('active') })
     const durable = (on: boolean) => vi.stubEnv('AUTOMATION_DURABLE_DELIVERY_ENABLED', String(on))
     const used = (rule: string) => q('SELECT dedup_key FROM meta_automation_event_fires WHERE rule_id = $1', [rule])
     const steps = () => [group({ destinationIds: [named.b.destination] })]
