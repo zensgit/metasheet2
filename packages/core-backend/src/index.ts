@@ -296,6 +296,7 @@ import { approvalsRouter, publishApprovalCountsForUsers } from './routes/approva
 import { todoRouter } from './routes/todo'
 import { tasksRouter } from './routes/tasks'
 import { setTaskCountsBroadcaster } from './services/task-counts-realtime'
+import { assertPluginRoom } from './services/plugin-websocket-rooms'
 import { pendingSourceRegistry } from './services/pending-source-registry'
 import { approvalPendingSource } from './services/approval-pending-source'
 import { handlerPendingSource } from './services/handler-pending-source'
@@ -505,6 +506,7 @@ import { createMultitableCopySheetRoutes } from './routes/multitable-copy-sheet'
 import { apiTokensRouter } from './routes/api-tokens'
 import { SnapshotService } from './services/SnapshotService'
 import { MetricsStreamService } from './services/MetricsStreamService'
+import { isMetricsStreamEnabled } from './services/metrics-stream-flag'
 import { DingTalkInteractiveCardStreamWorker } from './integrations/dingtalk/interactive-card-stream'
 import { DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED, isDingTalkIntegrationScopedCredentialsEnabled } from './integrations/dingtalk/integration-scoped-credentials-flag'
 import { notificationService } from './services/NotificationService'
@@ -918,10 +920,12 @@ export class MetaSheetServer {
     
     // Bind CoreAPI to container (needed by PluginLoader)
     this.injector.add([ICoreAPI, { useValue: coreAPI }])
-    // RULED(2026-10-07): [R16] task writes send tasks:counts-updated through the server's websocket
-    // API, which looks the collaboration service up when a message is sent. ASSUMPTION(task-m4):
-    // [own-3c-06].
-    setTaskCountsBroadcaster((room, event, payload) => coreAPI.websocket.broadcastTo(room, event, payload))
+    // Task counts use internal authenticated user rooms, which plugins cannot address in strict mode.
+    if (isMultiOrgStrict()) {
+      setTaskCountsBroadcaster((room, event, payload) => this.injector.get(ICollabService).broadcastTo(room, event, payload))
+    } else {
+      setTaskCountsBroadcaster((room, event, payload) => coreAPI.websocket.broadcastTo(room, event, payload))
+    }
     this.afterSalesApprovalBridgeService = new AfterSalesApprovalBridgeService(
       undefined,
       undefined,
@@ -1779,12 +1783,15 @@ export class MetaSheetServer {
           this.injector.get(ICollabService).broadcast(event, data)
         },
         broadcastTo: (room: string, event: string, data: unknown) => {
+          assertPluginRoom(room, this.logger)
           this.injector.get(ICollabService).broadcastTo(room, event, data)
         },
         sendTo: (userId: string, event: string, data: unknown) => {
+          assertPluginRoom(userId, this.logger)
           this.injector.get(ICollabService).sendTo(userId, event, data)
         },
-        join: (room: string, options?: { userId?: string; socketId?: string }) => {
+        join: async (room: string, options?: { userId?: string; socketId?: string }) => {
+          assertPluginRoom(room, this.logger)
           return this.injector.get(ICollabService).join(room, options)
         },
         leave: (room: string, options?: { userId?: string; socketId?: string }) => {
@@ -4785,6 +4792,9 @@ export class MetaSheetServer {
     if (this.multiOrgFence.isStrict() && !isDingTalkIntegrationScopedCredentialsEnabled()) {
       throw new Error(`Strict multi-organization mode requires ${DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED}=true`)
     }
+    if (this.multiOrgFence.isStrict() && isMetricsStreamEnabled()) {
+      throw new Error('ENABLE_METRICS_STREAM must be off in strict multi-organization mode')
+    }
     // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.
     this.multiOrgFence.start()
 
@@ -5510,17 +5520,16 @@ export class MetaSheetServer {
         }
       })
       const commentService = this.injector.get(ICommentService)
-      commentService.setCommentTargetReadChecker(async ({ spreadsheetId, rowId, userId }) => {
+      commentService.setCommentTargetReadChecker(async ({ spreadsheetId, rowId, userId, actingOrgId }) => {
         try {
-          // Mention and inbox recipients may be offline. Only their one active organization can receive a push.
-          const authenticatedTenantId = isMultiOrgStrict() ? await authService.resolveSessionTenantId(userId) : undefined
           const pool = poolManager.get()
           const query = pool.query.bind(pool)
           const { capabilities, isAdminRole } = await resolveSheetCapabilitiesForUser(
             query,
             spreadsheetId,
             userId,
-            authenticatedTenantId,
+            undefined,
+            { actingOrgId },
           )
           if (!capabilities.canRead) return false
           // No mention notification about a comment on a soft-deleted sheet.

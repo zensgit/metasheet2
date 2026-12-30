@@ -468,7 +468,7 @@ export interface CommentInboxScope {
 }
 
 export interface ICommentService {
-    setCommentTargetReadChecker(checker: (input: { spreadsheetId: string; rowId: string; userId: string }) => Promise<boolean>): void;
+    setCommentTargetReadChecker(checker: (input: { spreadsheetId: string; rowId: string; userId: string; actingOrgId?: string }) => Promise<boolean>): void;
     /**
      * Create a comment.
      *

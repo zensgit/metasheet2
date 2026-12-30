@@ -589,6 +589,125 @@ export const REALTIME_CASES = {
 /** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
   {
+    file: 'integration/multitable-org-fence.db.test.ts',
+    test: 'fences single-record shortcuts and formula prompts before provider preflight',
+    rows: [
+      'POST /api/multitable/sheets/:sheetId/ai/shortcut/preview',
+      'POST /api/multitable/sheets/:sheetId/ai/shortcut/run',
+      'POST /api/multitable/sheets/:sheetId/ai/suggest-formula',
+    ],
+  },
+  {
+    file: 'integration/multitable-org-fence.db.test.ts',
+    test: 'fences bulk preview and cached commits before reading fields or cached values',
+    rows: [
+      'POST /api/multitable/sheets/:sheetId/ai/shortcut/bulk-commit',
+      'POST /api/multitable/sheets/:sheetId/ai/shortcut/bulk-preview',
+    ],
+  },
+  {
+    file: 'integration/multitable-org-fence-bases.db.test.ts',
+    test: 'binds bulk job review, commit and cancellation to the current organization of %s',
+    rows: [
+      'GET /api/multitable/sheets/:sheetId/ai/shortcut/bulk-job/:jobId',
+      'POST /api/multitable/sheets/:sheetId/ai/shortcut/bulk-job/:jobId/cancel',
+      'POST /api/multitable/sheets/:sheetId/ai/shortcut/bulk-job/:jobId/commit',
+      'GET /api/multitable/sheets/:sheetId/ai/shortcut/bulk-job/:jobId/rows',
+    ],
+  },
+  {
+    file: 'unit/plugin-websocket-rooms.test.ts',
+    test: 'delivers the task invalidation through the internal user room',
+    rows: [
+      'port src/index.ts MetaSheetServer.constructor setTaskCountsBroadcaster((function))',
+      'port src/index.ts MetaSheetServer.constructor setTaskCountsBroadcaster((function)) #2',
+      'push src/index.ts MetaSheetServer.constructor coreAPI.websocket.broadcastTo(room)',
+      'push src/index.ts MetaSheetServer.constructor this.injector.get(ICollabService).broadcastTo(room)',
+    ],
+  },
+  {
+    file: 'integration/multitable-org-fence.db.test.ts',
+    test: 'delivers comment mentions and inbox activity only to readers in the sheet organization',
+    rows: [
+      'port src/index.ts MetaSheetServer.startOnce commentService.setCommentTargetReadChecker((function))',
+      'push src/services/CommentService.ts CommentService.createComment this.collabService.sendTo(mentionUserId)',
+      'push src/services/CommentService.ts CommentService.publishCommentActivity this.collabService.broadcastTo(buildCommentInboxRoom({ userId }))',
+      'push src/services/CommentService.ts CommentService.updateComment this.collabService.sendTo(mentionUserId)',
+    ],
+  },
+  {
+    file: 'integration/multitable-org-fence.db.test.ts',
+    test: 'filters approval mentions in one batch by the active organization of the instance',
+    rows: [
+      'port src/index.ts MetaSheetServer.startOnce setApprovalCommentNotifyChecker((function))',
+      'push src/index.ts MetaSheetServer.startOnce collabService.sendTo(userId)',
+    ],
+  },
+  {
+    file: 'unit/realtime-push-sites.guard.test.ts',
+    test: 'matches every reviewed event, destination and enclosing function in both directions',
+    rows: [
+      'push src/services/CommentService.ts CommentService.createComment this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: data.spreadsheetId, rowId: data.rowId }))',
+      'push src/services/CommentService.ts CommentService.createComment this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: data.spreadsheetId }))',
+      'push src/services/CommentService.ts CommentService.publishCommentDeleted this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: row.spreadsheet_id, rowId: row.row_id }))',
+      'push src/services/CommentService.ts CommentService.publishCommentDeleted this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: row.spreadsheet_id }))',
+      'push src/services/CommentService.ts CommentService.publishCommentUpdated this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: comment.spreadsheetId, rowId: comment...)',
+      'push src/services/CommentService.ts CommentService.publishCommentUpdated this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: comment.spreadsheetId }))',
+      'push src/services/CommentService.ts CommentService.resolveComment this.collabService.broadcastTo(buildCommentRecordRoom({ spreadsheetId: result.spreadsheet_id, rowId: result....)',
+      'push src/services/CommentService.ts CommentService.resolveComment this.collabService.broadcastTo(buildCommentSheetRoom({ spreadsheetId: result.spreadsheet_id }))',
+    ],
+  },
+  {
+    file: 'unit/approval-realtime.test.ts',
+    test: 'publishes all/platform/plm count snapshots to the current user room',
+    rows: [
+      'push src/services/approval-realtime.ts publishApprovalCountsUpdate collabService.broadcastTo(buildAuthenticatedUserRoom(input.userId))',
+    ],
+  },
+  {
+    file: 'unit/todo-realtime.test.ts',
+    test: 'defaults roles/permissions to empty arrays rather than throwing when the trigger site does not carry them',
+    rows: [
+      'push src/services/todo-realtime.ts publishTodoCountsUpdate collabService.broadcastTo(buildAuthenticatedUserRoom(input.userId))',
+    ],
+  },
+  {
+    file: 'unit/multi-org-fenced-startup.test.ts',
+    test: 'refuses the metrics stream in strict mode before starting any consumer',
+    rows: [
+      'socket src/services/MetricsStreamService.ts MetricsStreamService.handleConnection socket.on(disconnect)',
+      'socket src/services/MetricsStreamService.ts MetricsStreamService.handleConnection socket.on(metrics:ack)',
+      'socket src/services/MetricsStreamService.ts MetricsStreamService.handleConnection socket.on(metrics:subscribe)',
+      'socket src/services/MetricsStreamService.ts MetricsStreamService.initialize this.io.of(/metrics-stream)',
+      'socket src/services/MetricsStreamService.ts MetricsStreamService.initialize this.nsp.on(connection)',
+      'start src/index.ts MetaSheetServer.startOnce this.metricsStreamService.initialize(this.httpServer)',
+      'timer src/services/MetricsStreamService.ts MetricsStreamService.initialize setInterval((function))',
+    ],
+  },
+  {
+    file: 'unit/plugin-websocket-rooms.test.ts',
+    test: 'refuses %s before forwarding and records no room value',
+    rows: [
+      'push src/index.ts MetaSheetServer.createCoreAPI.broadcastTo this.injector.get(ICollabService).broadcastTo(room)',
+      'push src/index.ts MetaSheetServer.createCoreAPI.sendTo this.injector.get(ICollabService).sendTo(userId)',
+    ],
+  },
+  {
+    file: 'integration/lost-rights-org.db.test.ts',
+    test: 'AI delivery stops after %s during the first call',
+    rows: [
+      'queue src/services/ai-bulk-job-service.ts BulkFillJobService.constructor this.queue.process(AI_BULK_JOB_QUEUE)',
+    ],
+  },
+  {
+    file: 'integration/lost-rights-org.db.test.ts',
+    test: 'task delivery stops after %s during preparation',
+    rows: [
+      'delay src/services/task-notification-delivery-worker.ts set setTimeout(callback)',
+      'job-name src/services/task-scheduler.ts task-notification-delivery',
+    ],
+  },
+  {
     file: 'integration/org-grant-writers.db.test.ts',
     test: '$actor – $name: nobody outside the organization',
     rows: [

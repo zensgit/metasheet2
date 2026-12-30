@@ -24,6 +24,7 @@
  */
 import { randomUUID } from 'crypto'
 import { canReadApprovalInstance, isPlmApprovalId } from './approval-instance-readability'
+import { commentPushRecipients } from './comment-push-recipients'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { orgPeopleCondition } from '../org/org-directory-search'
@@ -591,9 +592,7 @@ export async function listMentionCandidates(
 }
 
 // ==================================================================================================
-// §7.3 — the notify seam (OD-S1-15, G-S1-9). FAIL-CLOSED default: the multitable sibling
-// (`CommentService.ts`'s `commentTargetReadChecker`) initializes to `async () => true` — that is
-// the anti-pattern this ruling names by file:line. An unwired seam here notifies NOBODY.
+// An unwired approval checker notifies nobody.
 // ==================================================================================================
 
 export type ApprovalCommentNotifyChecker = (input: { instanceId: string; userId: string }) => Promise<boolean>
@@ -648,8 +647,8 @@ export async function notifyApprovalCommentMentions(input: {
   previousMentions?: string[]
 }): Promise<void> {
   const previous = new Set(input.previousMentions ?? [])
-  for (const userId of input.mentions) {
-    if (!userId || userId === input.authorId || previous.has(userId)) continue
+  const added = input.mentions.filter(id => id && id !== input.authorId && !previous.has(id))
+  for (const { userId } of await commentPushRecipients({ instanceId: input.instanceId }, added)) {
     const allowed = await canNotifyAboutApprovalInstance(input.instanceId, userId)
     if (!allowed) continue
     approvalCommentMentionDelivery(userId, APPROVAL_COMMENT_MENTION_EVENT, {

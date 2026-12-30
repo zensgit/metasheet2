@@ -174,6 +174,142 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     }
   })
 
+  it('delivers comment mentions and inbox activity only to readers in the sheet organization', async () => {
+    const { CollabService } = await import('../../src/services/CollabService')
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const { aAdmin, bAdmin, aMember, bMember, noOrg, moved } = fx.users
+    const recipients = [aAdmin, bAdmin, bMember, noOrg]
+    const subscribers = vi.spyOn(CollabService.prototype, 'getCommentInboxSubscriberIds').mockReturnValue(recipients)
+    const sends = vi.spyOn(CollabService.prototype, 'sendTo')
+    const broadcasts = vi.spyOn(CollabService.prototype, 'broadcastTo')
+    const queries = vi.spyOn(poolManager.get(), 'query')
+    try {
+      const { sheet, record } = fx.objects.a.ids
+      const body = { spreadsheetId: sheet, rowId: record, content: 'new', mentions: recipients }
+      const create = await request('aMember', 'POST', '/api/comments', body)
+      expect(create.status).toBe(201)
+      const edit = await request('aMember', 'PATCH', '/api/comments/' + create.data.data.comment.id, {
+        content: 'edited', mentions: [...recipients, aMember, moved],
+      })
+      expect(edit.status).toBe(200)
+      const activity = broadcasts.mock.calls.filter(([, event]) => event === 'comment:activity')
+      expect.soft(activity.map(([room]) => room)).toEqual(['comments-inbox:' + aAdmin, 'comments-inbox:' + aAdmin])
+      expect.soft(sends.mock.calls.filter(([, event]) => event === 'comment:mention').map(([id]) => id))
+        .toEqual([aAdmin, moved])
+      const batches = queries.mock.calls.filter(([sql, args]) =>
+        sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === sheet)
+      expect(batches.map(([, args]) => args?.[0])).toEqual([recipients, recipients, recipients, [moved]])
+      vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+      sends.mockClear()
+      broadcasts.mockClear()
+      queries.mockClear()
+      expect((await request('aMember', 'POST', '/api/comments', body)).status).toBe(201)
+      expect(sends.mock.calls).toContainEqual([bAdmin, 'comment:mention', expect.anything()])
+      expect(broadcasts.mock.calls).toContainEqual(['comments-inbox:' + bAdmin, 'comment:activity', expect.anything()])
+      expect(queries.mock.calls.some(([sql, args]) =>
+        sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === sheet)).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+      subscribers.mockRestore()
+      sends.mockRestore()
+      broadcasts.mockRestore()
+      queries.mockRestore()
+    }
+  })
+
+  it('filters approval mentions in one batch by the active organization of the instance', async () => {
+    const { CollabService } = await import('../../src/services/CollabService')
+    const { notifyApprovalCommentMentions } = await import('../../src/services/approval-comment-service')
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const { aAdmin, bAdmin, bMember, noOrg } = fx.users
+    const input = {
+      instanceId: fx.objects.b.ids.approval!, commentId: randomUUID(), authorId: bMember,
+      mentions: [aAdmin, bAdmin, noOrg, fx.targets.users.bind],
+    }
+    const sends = vi.spyOn(CollabService.prototype, 'sendTo')
+    const queries = vi.spyOn(poolManager.get(), 'query')
+    try {
+      vi.stubEnv('APPROVAL_S1_ORG_PIN_ENABLED', 'false')
+      await notifyApprovalCommentMentions(input)
+      expect.soft(sends.mock.calls.map(([id]) => id)).toEqual([bAdmin])
+      const batches = () => queries.mock.calls.filter(([sql, args]) =>
+        sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === input.instanceId)
+      expect.soft(batches()).toHaveLength(1)
+      sends.mockClear()
+      await fx.db.query("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [fx.orgs.b])
+      try {
+        await notifyApprovalCommentMentions(input)
+        expect.soft(sends).not.toHaveBeenCalled()
+      } finally {
+        await fx.db.query("UPDATE orgs SET status = 'active' WHERE org_id = $1", [fx.orgs.b])
+      }
+      vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+      sends.mockClear()
+      queries.mockClear()
+      await notifyApprovalCommentMentions(input)
+      expect(sends.mock.calls.map(([id]) => id)).toEqual([aAdmin, bAdmin])
+      expect(batches()).toHaveLength(0)
+    } finally {
+      vi.unstubAllEnvs()
+      sends.mockRestore()
+      queries.mockRestore()
+    }
+  })
+
+  it('fences bulk preview and cached commits before reading fields or cached values', async () => {
+    const { sheet, field, record } = fx.objects.b.ids
+    const check = (actor: ActorKey, id: string) => {
+      const path = root + '/sheets/' + id + '/ai/shortcut/'
+      return Promise.all([
+        request(actor, 'POST', path + 'bulk-preview', { fieldId: field, scope: 'sheet' }),
+        request(actor, 'POST', path + 'bulk-commit', { runId: 'absent', recordIds: [record] }),
+      ])
+    }
+    for (const actor of outsiders) {
+      const absent = await check(actor, randomUUID())
+      const foreign = await check(actor, sheet!)
+      for (const [i, reply] of foreign.entries()) {
+        expect(reply.status).toBe(403)
+        sameResponse(reply, absent[i]!, actor)
+      }
+    }
+    const [preview, commit] = await check('bMember', sheet!)
+    expect(preview.text).toContain('no persisted aiShortcut config')
+    expect(commit.data.outcomes).toEqual([{ recordId: record, outcome: 'not_in_cache' }])
+  })
+
+  it('fences single-record shortcuts and formula prompts before provider preflight', async () => {
+    const { AiProviderClient } = await import('../../src/services/ai-provider-client')
+    const preflight = vi.spyOn(AiProviderClient.prototype, 'preflight').mockReturnValue({ ok: false, message: 'offline' })
+    const { sheet, field, record } = fx.objects.b.ids
+    const check = (actor: ActorKey, id: string) => {
+      const path = root + '/sheets/' + id + '/ai/'
+      return Promise.all([
+        request(actor, 'POST', path + 'shortcut/preview', { fieldId: field, recordId: record }),
+        request(actor, 'POST', path + 'shortcut/run', { fieldId: field, recordId: record }),
+        request(actor, 'POST', path + 'suggest-formula', { instruction: 'Sum the amounts' }),
+      ])
+    }
+    try {
+      for (const actor of outsiders) {
+        const absent = await check(actor, randomUUID())
+        const foreign = await check(actor, sheet!)
+        for (const [i, reply] of foreign.entries()) {
+          expect(reply.status).toBe(403)
+          sameResponse(reply, absent[i]!, actor)
+        }
+      }
+      expect(preflight).not.toHaveBeenCalled()
+      const [preview, run, formula] = await check('bMember', sheet!)
+      expect(preview.text).toContain('no persisted aiShortcut config')
+      expect(run.text).toContain('no persisted aiShortcut config')
+      expect(formula.text).toContain('AI_BLOCKED')
+      expect(preflight).toHaveBeenCalledOnce()
+    } finally {
+      preflight.mockRestore()
+    }
+  })
+
   it('applies the sheet limit after the fence', async () => {
     const list = await request('aAdmin', 'GET', root + '/sheets')
     expect(list.data.data.sheets).toContainEqual(expect.objectContaining({ id: fx.objects.a.ids.sheet }))

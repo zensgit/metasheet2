@@ -22,6 +22,7 @@ import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
 import { keepPrincipals } from '../org/principal-wall'
 import { nowTimestamp } from '../db/type-helpers'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
+import { commentPushRecipients } from './comment-push-recipients'
 import { insertCommittedAuditKysely, type OapiWriteAuditContext } from '../multitable/oapi-write-audit'
 import { notifyRecordSubscribersWithKysely } from '../multitable/record-subscription-service'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
@@ -299,6 +300,7 @@ export type CommentTargetReadChecker = (input: {
   spreadsheetId: string
   rowId: string
   userId: string
+  actingOrgId?: string
 }) => Promise<boolean>
 
 /** The last argument of a push; empty in compatibility mode, so that the push is made as before. */
@@ -316,7 +318,7 @@ export class CommentService {
     private logger: ILogger,
   ) {}
 
-  private commentTargetReadChecker: CommentTargetReadChecker = async () => true
+  private commentTargetReadChecker: CommentTargetReadChecker = async () => !isMultiOrgStrict()
 
   setCommentTargetReadChecker(checker: CommentTargetReadChecker): void {
     this.commentTargetReadChecker = checker
@@ -362,9 +364,10 @@ export class CommentService {
     if (source === null) return this.writeResponse(comment, data.includeAuthorNames)
     await this.publishCommentUpdated(comment, normalizedUserId, source)
 
-    for (const mentionUserId of added) {
-      if (mentionUserId === normalizedUserId) continue
-      if (!(await this.canNotifyUserAboutCommentTarget(comment.spreadsheetId, comment.rowId, mentionUserId))) continue
+    const others = added.filter(id => id !== normalizedUserId)
+    for (const recipient of await commentPushRecipients({ sheetId: comment.spreadsheetId }, others)) {
+      if (!(await this.canNotifyUserAboutCommentTarget(comment.spreadsheetId, comment.rowId, recipient))) continue
+      const mentionUserId = recipient.userId
       this.collabService.sendTo(mentionUserId, 'comment:mention', {
         containerId: comment.containerId,
         targetId: comment.targetId,
@@ -527,11 +530,10 @@ export class CommentService {
         commentId: comment.id,
         authorId: data.authorId,
       }, source)
-      for (const mentionUserId of mentions) {
-        if (mentionUserId && mentionUserId !== data.authorId) {
-          if (!(await this.canNotifyUserAboutCommentTarget(data.spreadsheetId, data.rowId, mentionUserId))) continue
-          this.collabService.sendTo(mentionUserId, 'comment:mention', createdPayload, ...source)
-        }
+      const others = mentions.filter(id => id && id !== data.authorId)
+      for (const recipient of await commentPushRecipients({ sheetId: data.spreadsheetId }, others)) {
+        if (!(await this.canNotifyUserAboutCommentTarget(data.spreadsheetId, data.rowId, recipient))) continue
+        this.collabService.sendTo(recipient.userId, 'comment:mention', createdPayload, ...source)
       }
     }
     try {
@@ -1459,9 +1461,11 @@ export class CommentService {
     return [...new Set((rowIds ?? []).map((rowId) => rowId.trim()).filter((rowId) => rowId.length > 0))]
   }
 
-  private async canNotifyUserAboutCommentTarget(spreadsheetId: string, rowId: string, userId: string): Promise<boolean> {
+  private async canNotifyUserAboutCommentTarget(
+    spreadsheetId: string, rowId: string, recipient: { userId: string; actingOrgId?: string },
+  ): Promise<boolean> {
     try {
-      return await this.commentTargetReadChecker({ spreadsheetId, rowId, userId })
+      return await this.commentTargetReadChecker({ spreadsheetId, rowId, ...recipient })
     } catch (error) {
       this.logger.warn('Comment mention read-target check failed', error instanceof Error ? error : undefined)
       return false
@@ -1490,8 +1494,9 @@ export class CommentService {
       .getCommentInboxSubscriberIds
     if (!getSubscriberIds) return
     const subscriberIds = getSubscriberIds.call(this.collabService)
-    for (const userId of subscriberIds) {
-      if (!(await this.canNotifyUserAboutCommentTarget(payload.spreadsheetId, payload.rowId, userId))) continue
+    for (const recipient of await commentPushRecipients({ sheetId: payload.spreadsheetId }, subscriberIds)) {
+      if (!(await this.canNotifyUserAboutCommentTarget(payload.spreadsheetId, payload.rowId, recipient))) continue
+      const { userId } = recipient
       this.collabService.broadcastTo(
         buildCommentInboxRoom({ userId }),
         'comment:activity',

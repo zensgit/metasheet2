@@ -48,6 +48,7 @@ vi.mock('../../src/services/ApprovalProjectionSweepScheduler', async (importOrig
 import { MetaSheetServer } from '../../src/index'
 import type { MultiOrgLatch } from '../../src/org/multi-org-mode'
 import * as observability from '../../src/config/observability'
+import * as workflow from '../../src/routes/workflow'
 
 const servers: MetaSheetServer[] = []
 afterEach(async () => {
@@ -113,6 +114,30 @@ describe('MO-A2b fenced startup', () => {
         .rejects.toThrow('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED')
       expect(started.calls).toEqual([])
     } finally {
+      vi.unstubAllEnvs()
+    }
+  }, 60_000)
+
+  it('refuses the metrics stream in strict mode before starting any consumer', async () => {
+    // Stop the permitted starts at the first consumer, before any worker or socket runs.
+    const first = vi.spyOn(workflow, 'startWorkflowEngine').mockImplementation(() => { throw new Error('first consumer') })
+    try {
+      vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+      vi.stubEnv('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'true')
+      for (const [strict, stream] of [[false, 'true'], [true, 'TRUE'], [true, 'true']] as const) {
+        vi.stubEnv('ENABLE_METRICS_STREAM', stream)
+        const server = new MetaSheetServer({
+          port: 0, manageProcessSignals: false,
+          multiOrg: { buildCompleteOverride: strict, readLatch: async () => 'absent' },
+        })
+        servers.push(server)
+        const blocked = strict && stream === 'true'
+        await expect(server.start()).rejects.toThrow(blocked ? 'ENABLE_METRICS_STREAM' : 'first consumer')
+        expect(first).toHaveBeenCalledTimes(blocked ? 0 : 1)
+        first.mockClear()
+      }
+    } finally {
+      first.mockRestore()
       vi.unstubAllEnvs()
     }
   }, 60_000)

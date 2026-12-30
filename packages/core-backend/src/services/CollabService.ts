@@ -8,6 +8,8 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { baselineRealtimeProtection, type AdmitResult, type ProtectionEvent, type RealtimeProtection } from '../realtime-authz/protection'
 import { realtimeHandshakeError, type ProtectedConnections, type ProtectedSocket } from '../realtime-authz/protected-connections'
 import type { RealtimeSessionBinding } from '../realtime-authz/session-binding'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { assertPluginRoom } from './plugin-websocket-rooms'
 
 export function buildAuthenticatedUserRoom(userId: string): string {
   return `auth-user:${userId}`
@@ -997,6 +999,13 @@ export class CollabService {
 
   /** The baseline way a plugin connection handler meets a connection: it is given the transport. */
   private runPluginHandlerAtBaseline(socket: Socket, handler: (socket: Socket) => void): void {
+    if (isMultiOrgStrict()) {
+      // A handler with the transport could join or address internal rooms directly.
+      void this.resolveTrustedUserId(socket).then(userId => {
+        if (userId && socket.connected) handler(this.constrainedPluginSocket(socket, userId) as unknown as Socket)
+      }).catch(() => this.logger.warn('Plugin connection handler failed'))
+      return
+    }
     this.rawPluginSockets.add(socket)
     socket.once('disconnect', () => this.rawPluginSockets.delete(socket))
     try {
@@ -1010,6 +1019,10 @@ export class CollabService {
     if (!this.io) return
     this.io.on('connection', (socket: Socket) => {
       if (!this.isProtected() || !this.connections) {
+        if (isMultiOrgStrict()) {
+          this.runPluginHandlerAtBaseline(socket, handler)
+          return
+        }
         this.rawPluginSockets.add(socket)
         socket.once('disconnect', () => this.rawPluginSockets.delete(socket))
         handler(socket)
@@ -1034,7 +1047,7 @@ export class CollabService {
           this.heldPluginHandlers.set(socket, [...(this.heldPluginHandlers.get(socket) ?? []), handler])
           return
         }
-        handler(this.constrainedPluginSocket(socket, binding) as unknown as Socket)
+        handler(this.constrainedPluginSocket(socket, binding.userId) as unknown as Socket)
       }).catch((error) => {
         this.logger.warn('Plugin connection handler failed', error instanceof Error ? error : undefined)
       })
@@ -1047,9 +1060,12 @@ export class CollabService {
     return { resourceCheck: (binding: RealtimeSessionBinding, socket: ProtectedSocket) => this.checkRoomScope(scope, binding, socket.id) }
   }
 
-  private constrainedPluginSocket(socket: Socket, binding: RealtimeSessionBinding): ConstrainedPluginSocket {
-    const userId = binding.userId
+  private constrainedPluginSocket(socket: Socket, userId: string): ConstrainedPluginSocket {
     const deliverToSelf = (send: (target: ProtectedSocket) => void, room?: string): void => {
+      if (isMultiOrgStrict() && !this.isProtected()) {
+        if (socket.connected && this.getTrustedUserId(socket) === userId) send(socket)
+        return
+      }
       if (!this.connections) return
       void this.connections.deliver([socket], send, room === undefined ? undefined : this.joinChecks(room)).catch((error) => {
         this.logger.warn('Protected plugin send failed', error instanceof Error ? error : undefined)
@@ -1076,6 +1092,7 @@ export class CollabService {
         return true
       },
       join: (room) => {
+        assertPluginRoom(room, this.logger)
         deliverToSelf((target) => {
           (target as Socket).join(room)
         }, room)
@@ -1085,6 +1102,7 @@ export class CollabService {
       },
       to: (room) => ({
         emit: (event, payload) => {
+          assertPluginRoom(room, this.logger)
           this.emitToRoom(room, event, payload, socket)
           return true
         },

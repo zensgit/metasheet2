@@ -295,6 +295,7 @@ export default defineConfig({
       // Departures of a member of several organizations, and what is left to them there (own scratch databases).
       'tests/integration/deprovision-other-org-membership.db.test.ts',
       'tests/integration/departed-member-abilities.db.test.ts',
+      'tests/integration/lost-rights-org.db.test.ts',
       // Multitable API token organizations (own scratch database).
       'tests/integration/multitable-api-token-org.db.test.ts',
       // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.

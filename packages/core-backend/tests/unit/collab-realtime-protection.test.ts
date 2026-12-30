@@ -25,6 +25,12 @@ import {
   type ProtectionHarness,
 } from '../helpers/realtime-protection-harness'
 
+const strict = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
+
 const quietLogger = { info() {}, warn() {}, error() {}, debug() {} }
 
 interface Stage {
@@ -94,6 +100,7 @@ async function joinSheet(socket: ClientSocket, sheetId: string): Promise<void> {
 beforeEach(() => { current = null })
 
 afterEach(async () => {
+  strict.on = false
   if (!current) return
   for (const socket of current.clients) socket.close()
   current.harness.connections.dispose()
@@ -583,6 +590,23 @@ describe('switch on: pushes addressed to a user and the plugin bridge pass the s
     await until(() => keptAll.length === 1 && keptRoom.length === 1)
     await settle()
     expect(revokedAny).toEqual([])
+  })
+
+  it.each([true, false])('checks plugin socket rooms in strict mode with protection on=%s', async on => {
+    strict.on = true
+    const s = await open({ on })
+    const seen: ConstrainedPluginSocket[] = []
+    s.collab.onConnection(socket => { seen.push(socket as unknown as ConstrainedPluginSocket) })
+    const kept = await connected(s, 'token:kept')
+    await until(() => seen.length === 1)
+    const socket = seen[0]!
+    expect(() => socket.join('auth-user:other')).toThrow('Plugin WebSocket room is not registered')
+    expect(() => socket.to('other').emit('update', {})).toThrow('Plugin WebSocket room is not registered')
+    socket.join('gantt:view')
+    await until(async () => (await s.collab.getRoomMembers('gantt:view')).includes('kept'))
+    const update = once(kept, 'update')
+    s.collab.broadcastTo('gantt:view', 'update', { n: 1 })
+    expect(await update).toEqual({ n: 1 })
   })
 
   it('hands a plugin connection handler a constrained connection, only after admission, and re-checks its inbound events', async () => {
