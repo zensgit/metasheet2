@@ -418,7 +418,7 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
   } else if (message === 'Destination not found' || message === 'Token not found' || message === 'Webhook not found') {
     status = 404
     // Strict mode: the word for "there is no such object", whatever was asked of it.
-    if (isMultiOrgStrict()) code = 'NOT_FOUND'
+    if (false) code = 'NOT_FOUND'
   } else if (message === 'Not authorized') {
     status = 403
     code = 'FORBIDDEN'
