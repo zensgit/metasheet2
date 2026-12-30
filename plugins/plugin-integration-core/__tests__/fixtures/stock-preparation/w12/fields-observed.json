@@ -1,0 +1,252 @@
+{
+  "commit": "0e4df8e35caf97664ab00b931813279741a1423b",
+  "origin": "plugins/plugin-integration-core/lib/stock-preparation-templates.cjs",
+  "status": "observation-only",
+  "fields": [
+    {
+      "id": "projectNo",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": true,
+      "labelZh": "项目号"
+    },
+    {
+      "id": "idempotencyKey",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": true,
+      "labelZh": "唯一键"
+    },
+    {
+      "id": "componentSourceId",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": true,
+      "labelZh": "PLM 物料ID"
+    },
+    {
+      "id": "parentSourceId",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "父件源ID"
+    },
+    {
+      "id": "parentComponentCode",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "父组件图号"
+    },
+    {
+      "id": "parentComponentName",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "父组件名称"
+    },
+    {
+      "id": "path",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": true,
+      "labelZh": "BOM 路径"
+    },
+    {
+      "id": "depth",
+      "type": "number",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "BOM层级"
+    },
+    {
+      "id": "componentCode",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "图号"
+    },
+    {
+      "id": "componentName",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "名称"
+    },
+    {
+      "id": "componentSpec",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "组件规格"
+    },
+    {
+      "id": "material",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "材料"
+    },
+    {
+      "id": "sourceVersion",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "源版本"
+    },
+    {
+      "id": "rawQuantity",
+      "type": "number",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "单层用量"
+    },
+    {
+      "id": "totalQuantity",
+      "type": "number",
+      "ownership": "plm_system",
+      "required": true,
+      "labelZh": "总用量"
+    },
+    {
+      "id": "active",
+      "type": "boolean",
+      "ownership": "plm_system",
+      "required": true,
+      "labelZh": "有效"
+    },
+    {
+      "id": "lastPlmRefreshRunId",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "最近刷新RunID"
+    },
+    {
+      "id": "lastPlmRefreshAt",
+      "type": "date",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "最近刷新时间"
+    },
+    {
+      "id": "lastPlmRefreshDecision",
+      "type": "select",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "最近刷新决定"
+    },
+    {
+      "id": "lastPlmConflictSummary",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "冲突摘要"
+    },
+    {
+      "id": "materialType",
+      "type": "select",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "材料类型"
+    },
+    {
+      "id": "blankType",
+      "type": "select",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "毛胚类型"
+    },
+    {
+      "id": "stockPreparationStatus",
+      "type": "select",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "备料状态"
+    },
+    {
+      "id": "demandDate",
+      "type": "date",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "需求日期"
+    },
+    {
+      "id": "leadTimeDays",
+      "type": "number",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "提前周期(天)"
+    },
+    {
+      "id": "notes",
+      "type": "string",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "备注"
+    },
+    {
+      "id": "procurementReply",
+      "type": "string",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "采购回复"
+    },
+    {
+      "id": "warehouseConfirmation",
+      "type": "string",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "仓库确认"
+    },
+    {
+      "id": "makeOrBuy",
+      "type": "select",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "自制/外购"
+    },
+    {
+      "id": "procurementDone",
+      "type": "boolean",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "采购完成"
+    },
+    {
+      "id": "procurementReplyDate",
+      "type": "date",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "采购回复日期"
+    },
+    {
+      "id": "warehouseDone",
+      "type": "boolean",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "仓库完成"
+    },
+    {
+      "id": "actualArrivalDate",
+      "type": "date",
+      "ownership": "human_preserved",
+      "required": false,
+      "labelZh": "实际到货日期"
+    },
+    {
+      "id": "issueConfirmDate",
+      "type": "date",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "发料确认日期"
+    },
+    {
+      "id": "projectSpecModel",
+      "type": "string",
+      "ownership": "plm_system",
+      "required": false,
+      "labelZh": "项目规格型号"
+    }
+  ]
+}
