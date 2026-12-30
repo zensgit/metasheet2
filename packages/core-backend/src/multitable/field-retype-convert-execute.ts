@@ -749,7 +749,7 @@ export async function undoFieldRetypeConvert(
   if (expectedTouched.length > 0) {
     if (mapFieldType(String(job.source_type ?? '')) === 'person') {
       await assertPersonCells(query, sheetId,
-        expectedTouched.filter(row => row.hasKey).map(row => ({ [fieldId]: row.value })).map(data => ({ data, stored: data })),
+        expectedTouched.filter(row => row.hasKey).map(row => ({ data: { [fieldId]: row.value } })),
         [{ id: fieldId, type: 'person' }])
     }
     // lock-exempt: field retype undo — schema op restoring the converted field's key sheet-wide from its pre-image under canManageFields + the full-table-read gate; not a per-record user edit.

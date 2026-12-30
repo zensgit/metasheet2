@@ -69,6 +69,68 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     }
   })
 
+  it('records what a plugin formula depends on with each write, and nothing of what it named before', async () => {
+    const { ensureFields, ensureMissingObjectFields, ensureObject, getObjectFieldId, patchObjectFieldProperty } =
+      await import('../../src/multitable/provisioning')
+    const fixture = get()
+    const projectId = `${fixture.orgs.a}:${randomUUID()}`
+    const objectId = 'tasks'
+    const id = (field: string) => getObjectFieldId(projectId, objectId, field)
+    const formula = (field: string, ...named: string[]) =>
+      ({ id: field, name: field, type: 'formula' as const, property: { expression: '=' + named.map(name => `{${id(name)}}`).join('+') } })
+    const dependencies = async (field: string) => (await fixture.db.query(
+      'SELECT depends_on_field_id AS field, depends_on_sheet_id AS sheet FROM formula_dependencies WHERE field_id = $1 ORDER BY 1', [id(field)])).rows
+    const on = (sheet: string, ...named: string[]) => named.map(name => ({ field: id(name), sheet })).sort((a, b) => (a.field < b.field ? -1 : 1))
+    const sheet = await transaction(fixture, async query => (await ensureObject({
+      // The formula comes before one of the fields it names.
+      query, projectId, baseId: fixture.objects.a.ids.base, descriptor: { id: objectId, name: 'Tasks', fields: [
+        { id: 'one', name: 'One', type: 'number' }, formula('sum', 'one', 'two'), { id: 'two', name: 'Two', type: 'number' },
+      ] },
+    })).sheet.id)
+    expect(await dependencies('sum')).toEqual(on(sheet, 'one', 'two'))
+
+    await transaction(fixture, query => ensureMissingObjectFields({ query, projectId, objectId, fields: [formula('later', 'one')] }))
+    expect(await dependencies('later')).toEqual(on(sheet, 'one'))
+
+    await transaction(fixture, query => patchObjectFieldProperty({ query, projectId, objectId, fieldId: 'sum', propertyPatch: formula('sum', 'two').property }))
+    expect(await dependencies('sum')).toEqual(on(sheet, 'two'))
+
+    const overwrite = (field: Parameters<typeof ensureFields>[0]['fields'][number]) =>
+      transaction(fixture, query => ensureFields({ query, sheetId: sheet, overwriteMode: 'overwrite', fields: [{ ...field, id: id('sum') }] }))
+    await overwrite(formula('sum', 'one'))
+    expect(await dependencies('sum')).toEqual(on(sheet, 'one'))
+    // A refused write leaves the expression and what it depends on as they were.
+    await expect(overwrite({ ...formula('sum'), property: { expression: `={${fixture.objects.b.ids.field}}` } })).rejects.toMatchObject(refusal)
+    expect(await dependencies('sum')).toEqual(on(sheet, 'one'))
+    await overwrite({ id: 'sum', name: 'sum', type: 'string' })
+    expect(await dependencies('sum')).toEqual([])
+  })
+
+  it('finds an old setting that names a new sheet beyond the first read of the candidates', async () => {
+    const { ensureSheet } = await import('../../src/multitable/provisioning')
+    const fixture = get()
+    const { db, objects } = fixture
+    const sheetId = `sheet_${randomUUID()}`
+    // Settings kept as a JSON string are candidates whatever they say.
+    await db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
+      SELECT 'fld_candidate_' || lpad(n::text, 4, '0'), $1, 'Old', 'string', to_jsonb('{}'::text), n FROM generate_series(1, 1001) n`, [objects.b.ids.sheet])
+    await db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ('fld_candidate_9999', $1, 'Old link', 'link', to_jsonb($2::text), 1)`,
+      [objects.b.ids.sheet, JSON.stringify({ foreignSheetId: sheetId })])
+    try {
+      const reads: string[] = []
+      const write = transaction(fixture, query => ensureSheet({
+        query: (sql, params) => { if (sql.includes('FROM meta_fields') && sql.includes('LIMIT')) reads.push(String(params?.[2])); return query(sql, params) },
+        sheetId, baseId: objects.a.ids.base, name: 'New', access: { authenticatedTenantId: fixture.orgs.a },
+      }))
+      await expect(write).rejects.toMatchObject(refusal)
+      expect(reads.length).toBeGreaterThan(2)
+      expect(new Set(reads).size).toBe(reads.length)
+      expect((await db.query('SELECT id FROM meta_sheets WHERE id = $1', [sheetId])).rows).toEqual([])
+    } finally {
+      await db.query("DELETE FROM meta_fields WHERE id LIKE 'fld\\_candidate\\_%'")
+    }
+  })
+
   it('does not update a field of another organization on a provisioning id conflict', async () => {
     const { ensureFields } = await import('../../src/multitable/provisioning')
     const fixture = get()

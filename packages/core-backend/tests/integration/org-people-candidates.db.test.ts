@@ -140,6 +140,117 @@ suite('People and member groups offered to the session organization', () => {
     }
   })
 
+  describe('the People sheet of a large organization', () => {
+    const members = 1_001
+    type Query = (text: string, params?: unknown[]) => Promise<{ rows: any[] }>
+    /** Everything happens in one transaction that is not kept: other cases count the members of this organization. */
+    async function inBigOrganization(check: (query: Query, sync: () => Promise<Array<{ recordId: string }>>, sheetId: string) => Promise<void>) {
+      const { syncOrganizationPeople } = await import('../../src/multitable/people-sheet-sync')
+      const client = await fx.db.connect()
+      try {
+        await client.query('BEGIN')
+        const query: Query = (text, params) => client.query(text, params)
+        const sheetId = randomUUID()
+        await query("INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, 'People')", [sheetId, fx.objects.b.ids.base])
+        await query(`INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status)
+          SELECT id, id, id || '@s2a.test', id, 'x', 'user', false, true, 'activated'
+            FROM (SELECT 'bulk_' || lpad(n::text, 4, '0') AS id FROM generate_series(1, $1::int) n) bulk`, [members])
+        await query("INSERT INTO user_orgs (user_id, org_id, is_active) SELECT id, $1, true FROM users WHERE id LIKE 'bulk%'", [fx.orgs.b])
+        await check(query, () => syncOrganizationPeople(query, {
+          orgId: fx.orgs.b, sheetId, userIdFieldId: 'uid', nameFieldId: 'name', retiredFieldIds: ['email'], newRecordId: randomUUID,
+        }), sheetId)
+      } finally {
+        await client.query('ROLLBACK')
+        client.release()
+      }
+    }
+    const bulk = `SELECT id, data, version FROM meta_records WHERE sheet_id = $1 AND data ->> 'uid' LIKE 'bulk%' ORDER BY data ->> 'uid', id`
+
+    it('has each member once, and nobody of another organization', async () => {
+      await inBigOrganization(async (query, sync, sheetId) => {
+        expect(await sync()).toEqual([])
+        const { rows } = await query(bulk, [sheetId])
+        expect(rows.map(row => row.data.uid)).toEqual(Array.from({ length: members }, (_, i) => `bulk_${String(i + 1).padStart(4, '0')}`))
+        const others = await query("SELECT data ->> 'uid' AS id FROM meta_records WHERE sheet_id = $1 AND data ->> 'uid' NOT LIKE 'bulk%'", [sheetId])
+        const ids = others.rows.map(row => row.id)
+        expect(ids).toContain(fx.users.bMember)
+        expect(ids).not.toContain(fx.users.aMember)
+        expect(new Set(ids).size).toBe(ids.length)
+      })
+    })
+
+    it('rewrites every stale row of a member once, wherever in the batches, and then nothing', async () => {
+      await inBigOrganization(async (query, sync, sheetId) => {
+        await sync()
+        // The last batch: a second row of one member, both with the old address; data stored as a string; a new name.
+        await query(`UPDATE meta_records SET data = data || '{"email": "old@s2a.test", "kept": 1}' WHERE sheet_id = $1 AND data ->> 'uid' = 'bulk_1001'`, [sheetId])
+        await query(`INSERT INTO meta_records (id, sheet_id, data, version) VALUES ('people-second', $1, '{"uid": "bulk_1001", "name": "Old", "kept": 2}', 4)`, [sheetId])
+        await query(`UPDATE meta_records SET data = to_jsonb('{"uid": "bulk_1000", "name": "Old"}'::text) WHERE sheet_id = $1 AND data ->> 'uid' = 'bulk_1000'`, [sheetId])
+        await query("UPDATE users SET name = '  ' WHERE id = 'bulk_0001'")
+        await query("UPDATE users SET name = 'New name' WHERE id = 'bulk_0002'")
+        const rewritten = await sync()
+        // Without a name the id is shown, which is what stood there: that row is not stale.
+        expect(rewritten).toHaveLength(4)
+        expect(rewritten.map(row => row.recordId)).toContain('people-second')
+        const { rows } = await query(bulk, [sheetId])
+        expect(rows).toHaveLength(members + 1)
+        expect(rows.filter(row => row.data.uid === 'bulk_1001').map(row => row.data).sort((a, b) => a.kept - b.kept)).toEqual([
+          { uid: 'bulk_1001', name: 'bulk_1001', kept: 1 }, { uid: 'bulk_1001', name: 'bulk_1001', kept: 2 },
+        ])
+        expect(rows.find(row => row.data.uid === 'bulk_1000')?.data).toEqual({ uid: 'bulk_1000', name: 'bulk_1000' })
+        expect(rows.find(row => row.data.uid === 'bulk_0002')?.data).toEqual({ uid: 'bulk_0002', name: 'New name' })
+        expect(await sync()).toEqual([])
+        expect((await query(bulk, [sheetId])).rows).toEqual(rows)
+      })
+    })
+
+    it('is not left half written when a later batch fails', async () => {
+      const sheet = fx.objects.b.ids.sheet
+      const prepare = () => fx.call('bAdmin', 'POST', '/api/multitable/person-fields/prepare', { body: { sheetId: sheet } })
+      const people = (await prepare()).data.data.targetSheet.id
+      const names = async () => (await fx.db.query('SELECT id, data, version FROM meta_records WHERE sheet_id = $1 ORDER BY id', [people])).rows
+      const before = await names()
+      const { rows: [first] } = await fx.db.query(`SELECT id, name FROM users WHERE id IN (SELECT user_id FROM user_orgs WHERE org_id = $1 AND is_active) ORDER BY id LIMIT 1`, [fx.orgs.b])
+      await fx.db.query("UPDATE users SET name = 'Renamed' WHERE id = $1", [first.id])
+      // A member of a second batch whose row cannot be written.
+      await fx.db.query(`INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status)
+        SELECT id, id, id || '@s2a.test', id, 'x', 'user', false, true, 'activated'
+          FROM (SELECT 'zz_bulk_' || lpad(n::text, 4, '0') AS id FROM generate_series(1, 501) n) bulk`)
+      await fx.db.query("INSERT INTO user_orgs (user_id, org_id, is_active) SELECT id, $1, true FROM users WHERE id LIKE 'zz\\_bulk%'", [fx.orgs.b])
+      await fx.db.query(`CREATE FUNCTION refuse_last() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.data::text LIKE '%zz_bulk_0501%' THEN RAISE EXCEPTION 'refused by the test'; END IF; RETURN NEW; END $$`)
+      await fx.db.query('CREATE TRIGGER refuse_last BEFORE INSERT ON meta_records FOR EACH ROW EXECUTE FUNCTION refuse_last()')
+      try {
+        expect((await prepare()).status).toBe(500)
+        expect(await names()).toEqual(before)
+      } finally {
+        await fx.db.query('DROP TRIGGER refuse_last ON meta_records')
+        await fx.db.query('DROP FUNCTION refuse_last()')
+        await fx.db.query('UPDATE users SET name = $2 WHERE id = $1', [first.id, first.name])
+        await fx.db.query("DELETE FROM user_orgs WHERE user_id LIKE 'zz\\_bulk%'")
+        await fx.db.query("DELETE FROM users WHERE id LIKE 'zz\\_bulk%'")
+      }
+    })
+  })
+
+  it('pages the delegation roster in one order where members were created at the same time', async () => {
+    const list = async (page: number, pageSize: number): Promise<string[]> =>
+      (await get('bAdmin', `/api/admin/role-delegation/users?page=${page}&pageSize=${pageSize}`)).data.data.items.map((item: { id: string }) => item.id)
+    const everyone = await list(1, 100)
+    const created = (await fx.db.query('SELECT id, created_at FROM users WHERE id = ANY($1::text[])', [everyone])).rows
+    try {
+      // Written from the last id to the first, so the order of the rows in the table is no help.
+      for (const id of [...everyone].sort().reverse()) await fx.db.query("UPDATE users SET created_at = '2026-01-01' WHERE id = $1", [id])
+      const sorted = (await fx.db.query('SELECT id FROM users WHERE id = ANY($1::text[]) ORDER BY id', [everyone])).rows.map(row => row.id)
+      expect(await list(1, 100)).toEqual(sorted)
+      const pages: string[] = []
+      for (let page = 1; page <= sorted.length; page += 1) pages.push(...await list(page, 1))
+      expect(pages).toEqual(sorted)
+    } finally {
+      for (const row of created) await fx.db.query('UPDATE users SET created_at = $2 WHERE id = $1', [row.id, row.created_at])
+    }
+  })
+
   it.each(['bMember', 'bAdmin'] as const)('limits both comment mention pickers before the extra row for %s', async (actor) => {
     const { aMember, bMember } = fx.users
     const sheet = fx.objects.b.ids.sheet

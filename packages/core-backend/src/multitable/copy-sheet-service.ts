@@ -961,7 +961,7 @@ async function copyInsideTransaction(
         throw rowFailure(err, rowIndex, plan.ctx)
       }
     }
-    if (personCells) await assertPersonCells(query, plan.newSheetId, personCells.map(({ data }) => ({ data, stored: data })), pending)
+    if (personCells) await assertPersonCells(query, plan.newSheetId, personCells, pending)
   }
 
   // ⑧ 授权行逐行复制（主体照抄、id remap），逐条 permission create 修订共用 batchId。

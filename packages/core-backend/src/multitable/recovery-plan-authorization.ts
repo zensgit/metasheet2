@@ -54,8 +54,7 @@ export const createRecoveryAuthorizationStabilizer = () =>
  *      sheet own-write scope, and record permission scopes;
  *   3. layer-3 writable field permission for every true changedFieldId (visible ∧ not readOnly ∧ not
  *      always-read-only);
- *   4. native person membership / restrict-group validity for every changed person value (in strict mode people who
- *      have left the organization may stay in it);
+ *   4. native person membership / restrict-group validity for every changed person value;
  *   5. for every changed forward link: an unambiguous foreign sheet the actor can CURRENTLY read + edit,
  *      and every target record readable (row-deny) + editable (created_by / record scopes).
  */
@@ -145,7 +144,7 @@ export const createRecoveryPlanAuthorization = (
       }
     }
     try {
-      await assertPersonCells(query, sheetId, ctx.revertWrites.map(({ patch }) => ({ data: patch, stored: patch })), fields, resolvePersonMemberUserIds)
+      await assertPersonCells(query, sheetId, ctx.revertWrites.map(({ patch }) => ({ data: patch })), fields, resolvePersonMemberUserIds)
     } catch {
       return false
     }
