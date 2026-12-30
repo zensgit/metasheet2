@@ -1079,30 +1079,6 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
-      "from": "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "specifier": "<non-literal>",
-      "typeOnly": false,
-      "kind": "require",
-      "sourceHash": "bce6e9ba2efc2753350ab26a8eba72224a2f724c0891e1f128a1df6f8e203829",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
-    },
-    {
-      "from": "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "specifier": "<non-literal>",
-      "typeOnly": false,
-      "kind": "require",
-      "sourceHash": "bce6e9ba2efc2753350ab26a8eba72224a2f724c0891e1f128a1df6f8e203829",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
-    },
-    {
-      "from": "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "specifier": "<non-literal>",
-      "typeOnly": false,
-      "kind": "require",
-      "sourceHash": "bce6e9ba2efc2753350ab26a8eba72224a2f724c0891e1f128a1df6f8e203829",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
-    },
-    {
       "from": "scripts/ops/stock-preparation-erp-material-sync-realdb-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
