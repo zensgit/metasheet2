@@ -218,6 +218,7 @@ const used: ScanRetired = { column: 'consumed_at', is: 'set' }
  * A completed approval seat is inactive, and so is a seat still queued in a sequential approval — that one is live.
  */
 export const SCAN_RETIRED: Readonly<Record<string, ReadonlyArray<ScanRetired>>> = {
+  approval_personal_notices: [{ column: 'finished_at', is: 'set' }],
   approval_assignments: [{ column: 'is_active', is: 'false', unless: { column: 'metadata', path: ['sequentialQueue', 'state'], equals: 'queued' } }],
   admin_grant_target_ceremony_challenges: [used, expired],
   business_assistant_empty_table_drafts: [expired],

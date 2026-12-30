@@ -15320,6 +15320,7 @@ components:
         - due_time
         - time_zone
         - subtask_progress
+        - assignees
       properties:
         id:
           type: string
@@ -15364,6 +15365,26 @@ components:
             total:
               type: integer
               minimum: 0
+        assignees:
+          type: array
+          readOnly: true
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - userId
+              - name
+              - completedAt
+            properties:
+              userId:
+                type: string
+              name:
+                type: string
+                nullable: true
+              completedAt:
+                type: string
+                format: date-time
+                nullable: true
     TaskRow:
       type: object
       additionalProperties: false
@@ -15883,6 +15904,14 @@ components:
           type: boolean
         canLeave:
           type: boolean
+        canNudge:
+          type: boolean
+          enum:
+            - true
+          readOnly: true
+          description: >-
+            Present when the caller can remind the unfinished assignees of this
+            task, and work notifications are on.
         version:
           type: integer
         parentId:
@@ -15936,6 +15965,19 @@ components:
             baseId:
               type: string
               nullable: true
+    TaskNudge:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - notified
+      properties:
+        id:
+          type: string
+        notified:
+          type: integer
+          minimum: 1
+          description: How many people a work notification was queued for.
     TaskActivityEvent:
       type: object
       additionalProperties: false
@@ -16197,6 +16239,13 @@ components:
           type: string
           format: date-time
           nullable: true
+        reminderMissed:
+          type: boolean
+          enum:
+            - true
+          description: >-
+            Present when this change set a reminder time that had already
+            passed, so no reminder will be sent.
     TaskVersionConflict:
       type: object
       additionalProperties: false
@@ -16247,8 +16296,8 @@ components:
           description: >-
             false when the person was not asked. When the completion mode of the
             task is any, a write that changes anything is then refused if
-            someone else is assigned. The all mode is not checked. Omit to skip
-            this check.
+            someone else is assigned. When it is all, a write that clears the
+            completed part of someone else is refused. Omit to skip this check.
     TaskReopenResult:
       type: object
       additionalProperties: false
@@ -16854,6 +16903,13 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740991
+        expectedGroupId:
+          type: string
+          nullable: true
+          description: >-
+            The group the task was shown in, null for the default group. The
+            request is refused with TASK_GROUP_CHANGED when the task is in
+            another group. Omit to skip this check.
     TaskGroupPlacement:
       type: object
       additionalProperties: false
@@ -51359,6 +51415,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskError'
+        '409':
+          description: TASK_GROUP_CHANGED when the task is no longer in expectedGroupId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '422':
           description: Invalid request
           content:
@@ -51609,6 +51671,12 @@ paths:
                   - $ref: '#/components/schemas/ElearningError'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: TASK_GROUP_CHANGED when the task is no longer in expectedGroupId
           content:
             application/json:
               schema:
@@ -52362,8 +52430,9 @@ paths:
                   description: >-
                     false when the person was not asked. When the completion
                     mode of the task is any, a write that changes anything is
-                    then refused if someone else is assigned. The all mode is
-                    not checked. Omit to skip this check.
+                    then refused if someone else is assigned. When it is all, a
+                    write that clears the completed part of someone else is
+                    refused. Omit to skip this check.
       responses:
         '200':
           description: >-
@@ -52457,8 +52526,8 @@ paths:
                 $ref: '#/components/schemas/TaskError'
         '409':
           description: >-
-            WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the
-            completion mode is any and someone else is assigned
+            WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the
+            write would change the part of someone else
           content:
             application/json:
               schema:
@@ -52992,6 +53061,64 @@ paths:
                   - $ref: '#/components/schemas/ElearningError'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
+  /api/tasks/{id}/nudge:
+    post:
+      summary: Remind the unfinished assignees of a task
+      operationId: nudgeTask
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Queued work notifications
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskNudge'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: >-
+            TASK_NOT_OPEN when the task is done, NUDGE_NOBODY when nobody else
+            is unfinished, NUDGE_UNAVAILABLE when work notifications are off,
+            NUDGE_TOO_SOON within an hour of the last reminder
           content:
             application/json:
               schema:

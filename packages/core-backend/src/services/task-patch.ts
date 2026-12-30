@@ -105,7 +105,7 @@ export async function patchTask(input: {
   actorId: string
   taskId: string
   body: unknown
-}): Promise<{ id: string; version: number; remindAt: string | null }> {
+}): Promise<{ id: string; version: number; remindAt: string | null; reminderMissed?: true }> {
   // RULED(2026-10-07): [R03] a body that is not a plain object is read as `{}` (so it lands on
   // INVALID_VERSION once the task is visible and editable); unknown keys are ignored.
   const body: Record<string, unknown> = isPlainObject(input.body) ? input.body : {}
@@ -156,7 +156,7 @@ export async function patchTask(input: {
            updated_at = s.at, version = t.version + 1
        FROM (SELECT clock_timestamp() AS at) AS s
        WHERE t.id = $1 AND t.version = $2
-       RETURNING t.version`,
+       RETURNING t.version, t.updated_at`,
       [
         input.taskId, currentVersion,
         next.title, next.description, next.dueDate, next.dueTime, next.startDate, next.startTime,
@@ -182,7 +182,16 @@ export async function patchTask(input: {
     if (patchChangesPendingInputs(current, next)) {
       counts.note({ before: assigneeIds(assignees), after: assigneeIds(assignees) })
     }
-    return { id: input.taskId, version: Number(updated.rows[0].version), remindAt: isoOrNull(next.remindAt) }
+    // As on create: the scan sends nothing due before the event that wrote the reminder.
+    const writtenAt = toDate(updated.rows[0].updated_at)
+    const missed = plan.events.includes('remind_changed') && next.remindAt !== null && writtenAt !== null
+      && next.remindAt.getTime() < writtenAt.getTime()
+    return {
+      id: input.taskId,
+      version: Number(updated.rows[0].version),
+      remindAt: isoOrNull(next.remindAt),
+      ...(missed ? { reminderMissed: true as const } : {}),
+    }
   })
   // RULED(2026-10-07): [R16] sent only once the transaction above committed.
   counts.publish()

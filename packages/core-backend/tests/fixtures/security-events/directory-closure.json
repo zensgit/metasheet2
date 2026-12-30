@@ -9841,6 +9841,14 @@
       "symbol": "canReadApprovalInstance",
       "category": "warning-or-error",
       "ordinal": 1,
+      "sha256": "3f96185ab5462af29749f51e8134000aa515b07d24ef72cbf76e2aa5c142dcc0",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/approval-instance-readability.ts",
+      "symbol": "canReadApprovalInstance",
+      "category": "warning-or-error",
+      "ordinal": 2,
       "sha256": "0f7857c818ad7e498e855fd87d8c806f4b0540dc11e8cb52c2fecf1d42c67aef",
       "coverage": "pending_other_source"
     },

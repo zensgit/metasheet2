@@ -591,9 +591,13 @@ describe('list page — items', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
       expect(timeout).toHaveBeenCalledWith(expect.any(Function), 30_001)
+      await click(el, 'tasks-list-summary-overdue')
+      expect(text(el, 'tasks-list-summary-overdue')).toBe('其中逾期 0')
+      expect(itemRows(el)).toEqual([])
       await vi.advanceTimersByTimeAsync(30_000)
       expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
       await vi.advanceTimersByTimeAsync(1)
+      expect(text(el, 'tasks-list-summary-overdue')).toBe('其中逾期 1')
       expect(shown(el, 'tasks-list-detail-item-overdue')?.textContent).toBe('已逾期')
     } finally {
       timeout.mockRestore()
@@ -783,6 +787,84 @@ describe('list page — local filters', () => {
 
   const filters = 'tasks-list-detail-filters-toggle'
   const organize = 'tasks-group-organize'
+  const assignee = 'tasks-list-detail-assignee'
+  const rowPeople = 'tasks-list-detail-item-assignees'
+
+  async function choosePerson(el: HTMLElement, name: string): Promise<void> {
+    const select = must(el, assignee) as HTMLSelectElement
+    select.selectedIndex = Array.from(select.options).findIndex(option => option.text === name)
+    expect(select.selectedIndex).toBeGreaterThanOrEqual(0)
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  it('shows unfinished people first and filters all names including those past the first three', async () => {
+    phone()
+    const alex = { userId: 'u1', name: 'Alex', completedAt: null }
+    const finished = { userId: 'u2', name: 'Alex', completedAt: '2026-01-01T00:00:00Z' }
+    items.tl_1 = [
+      item('a', 'First', { assignees: [finished, alex, { ...alex, userId: 'u3', name: null },
+        { ...alex, userId: 'u4', name: 'Chen' }] }),
+      item('b', 'Second', { status: 'done', assignees: [finished] }),
+      item('c', 'Third', { assignees: [] }), item('d', 'Unknown'),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    busListeners.push(installTaskListReturn(router!))
+    const rows = shownAll(el, 'tasks-list-detail-item')
+    expect(text(rows[0], rowPeople)).toContain('Alex · u1、u3、Chen 等 4 人')
+    expect(text(rows[0], rowPeople)).not.toContain('u2')
+    expect(text(rows[1], rowPeople)).toContain('Alex · u2 已完成')
+    expect(text(rows[2], rowPeople)).toBe('无人负责')
+    expect(shown(rows[3], rowPeople)).toBeNull()
+    await click(el, filters)
+    const select = must(el, assignee) as HTMLSelectElement
+    expect(select.labels?.[0].textContent).toBe('负责人')
+    expect(Array.from(select.options, o => o.text)).toEqual(['全部负责人', 'Alex · u2', 'Alex · u1', 'u3', 'Chen', '无人负责'])
+    await choosePerson(el, '无人负责')
+    expect(ids(el)).toEqual(['c'])
+    await choosePerson(el, 'Alex · u2')
+    expect(ids(el)).toEqual(['a', 'b'])
+    await click(el, 'tasks-list-summary-open')
+    expect(ids(el)).toEqual(['a'])
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toContain('3')
+    expect(fetchCalls()).toHaveLength(4)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await click(el, 'tasks-list-detail-item-link')
+    await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/a'))
+    await go('/task-lists/tl_1')
+    expect(text(el, filters)).toBe('筛选 (2)')
+    expect(ids(el)).toEqual(['a'])
+    await click(el, filters)
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(ids(el)).toEqual(['a', 'b', 'c', 'd'])
+    expect(h_.peopleReply).not.toHaveBeenCalled()
+  })
+
+  it('drops people and the active filter when the next response omits assignees or has malformed data', async () => {
+    items.tl_1[0].assignees = [{ userId: 'u1', name: 'Sam', completedAt: null }]
+    const el = await mountAt('/task-lists/tl_1')
+    await choosePerson(el, 'Sam')
+    expect(ids(el)).toEqual(['t1'])
+    items.tl_1 = [item('x', 'Other'), item('y', 'Bad', { assignees: [{ userId: 'x' }] })]
+    await click(el, 'tasks-groups-refresh')
+    expect(shown(el, assignee)).toBeNull()
+    expect(shown(el, rowPeople)).toBeNull()
+    expect(shown(el, 'tasks-list-detail-clear-filters')).toBeNull()
+    expect(ids(el)).toEqual(['x', 'y'])
+  })
+
+  it('removes withdrawn assignees even when a sibling group read fails', async () => {
+    items.tl_1 = [item('a', 'Old', { assignees: [{ userId: 'x', name: 'Private', completedAt: null }] })]
+    const el = await mountAt('/task-lists/tl_1')
+    await choosePerson(el, 'Private')
+    items.tl_1 = [item('a', 'Changed')]
+    h_.apiFetch.mockImplementation((path, init) => path.includes('/groups?') ? jsonResponse(503, {}) : fakeFetch(path, init))
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(itemRows(el)).toEqual([['a', 'Old']])
+    expect(shown(el, assignee)).toBeNull()
+    expect(shown(el, rowPeople)).toBeNull()
+  })
 
   function phone() {
     const media = Object.assign(new EventTarget(), { matches: true })
@@ -797,6 +879,52 @@ describe('list page — local filters', () => {
   }
 
   afterEach(() => { vi.unstubAllGlobals() })
+
+  it('filters from loaded totals and restores overdue, title and phone count on return', async () => {
+    const resize = phone()
+    const old = { due_date: '2000-01-01', due_time: null, time_zone: 'UTC' }
+    items.tl_1 = [
+      item('a', 'Line A', old), item('b', 'Line B', { ...old, status: 'done' }),
+      item('c', 'Line C'), item('d', 'Other', old),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    await resize(320)
+    busListeners.push(installTaskListReturn(router!))
+    const totals = () => ['done', 'open', 'overdue'].map(key => text(el, 'tasks-list-summary-' + key))
+    expect(totals()).toEqual(['已完成 1', '未完成 3', '其中逾期 2'])
+    await click(el, filters)
+    await typeInto(el, 'tasks-list-detail-search', 'Line')
+    await click(el, 'tasks-list-summary-done')
+    expect(ids(el)).toEqual(['b'])
+    await click(el, 'tasks-list-summary-open')
+    expect(ids(el)).toEqual(['a', 'c'])
+    await click(el, 'tasks-list-summary-overdue')
+    expect(ids(el)).toEqual(['a'])
+    const pressed = must(el, 'tasks-list-summary-overdue')
+    expect(pressed.getAttribute('aria-pressed')).toBe('true')
+    expect(pressed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true }))).toBe(false)
+    expect(totals()).toEqual(['已完成 1', '未完成 3', '其中逾期 2'])
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toContain('3')
+    expect(itemReads()).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await click(el, 'tasks-list-detail-item-link')
+    await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/a'))
+    await go('/task-lists/tl_1')
+    expect(text(el, filters)).toBe('筛选 (2)')
+    expect(ids(el)).toEqual(['a'])
+    await click(el, filters)
+    const overdue = must(el, 'tasks-list-detail-overdue') as HTMLInputElement
+    expect(overdue.checked).toBe(true)
+    expect(overdue.labels?.[0].textContent?.trim()).toBe('仅逾期')
+    await chooseStatus(el, 'done')
+    expect(overdue.checked).toBe(false)
+    expect(ids(el)).toEqual(['b'])
+    await click(el, 'tasks-list-detail-overdue')
+    expect(ids(el)).toEqual(['a'])
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(ids(el)).toEqual(['a', 'b', 'c', 'd'])
+    expect(text(el, filters)).toBe('筛选')
+  })
 
   it('counts active phone list filters and preserves fields, focus and requests across 640px', async () => {
     const resize = phone()
@@ -986,6 +1114,10 @@ describe('list page — local filters', () => {
     expect(compact).toMatch(/\.tasks-list-page--compact :deep\(a\)\s*\{[^}]*display: inline-flex;/)
     expect(compact).toMatch(/\.tasks-list-page--compact\s*\{[^}]*overflow-wrap: anywhere;/)
     expect(compact).toMatch(/\.tasks-list-page__filters\[hidden\]\s*\{[^}]*display: none;/)
+    expect(source).toMatch(/\.tasks-list-page__summary,[^{]*\{[^}]*flex-wrap: wrap;/)
+    expect(source).toMatch(/\.tasks-list-page__assignees\s*\{[^}]*overflow-wrap: anywhere;/)
+    expect(create).toMatch(/\.list-create-task textarea,\s*\.list-create-task__preview,[^{]*\{[^}]*min-width: 0;[^}]*max-width: 100%;/)
+    expect(create).toMatch(/\.list-create-task__preview\s*\{[^}]*overflow-wrap: anywhere;/)
     expect(create.split('@media (max-width: 640px)')[1]).toMatch(/fieldset label\s*\{[^}]*display: inline-flex;[^}]*min-height: 32px;/)
   })
 
@@ -1342,6 +1474,8 @@ describe('list page — local filters', () => {
     h_.itemsReply.mockResolvedValueOnce(jsonResponse(200, { items: items.tl_1, total: 3 }))
       .mockResolvedValueOnce(jsonResponse(200, { items: [], total: 3 }))
     const el = await mountAt('/task-lists/tl_1')
+    expect(text(el, 'tasks-list-summary-scope')).toBe('仅统计已加载任务。')
+    expect(text(el, 'tasks-list-summary-open')).toBe('未完成 1')
     expect(text(el, 'tasks-list-detail-filter-scope')).toBe('搜索和筛选仅限已加载的任务。')
     await typeInto(el, 'tasks-list-detail-search', 'three')
     expect(itemReads()).toBe(2)
@@ -1351,6 +1485,8 @@ describe('list page — local filters', () => {
       items: [...items.tl_1, item('t3', 'Three')], total: 99, nextCursor: null,
     }))
     await click(el, 'tasks-groups-refresh')
+    expect(shown(el, 'tasks-list-summary-scope')).toBeNull()
+    expect(text(el, 'tasks-list-summary-open')).toBe('未完成 2')
     expect(shown(el, 'tasks-list-detail-filter-scope')).toBeNull()
     expect(ids(el)).toEqual(['t3'])
   })
@@ -3661,6 +3797,170 @@ describe('creating a task in the current list', () => {
     expect(document.activeElement).toBe(must(el, picker))
   }
 
+  describe('pasting list tasks', () => {
+    const paste = 'list-paste-toggle'
+    const input = 'list-paste-input'
+    const preview = 'list-paste-preview'
+    const confirm = 'list-paste-confirm'
+    const retry = 'list-paste-retry'
+    const results = (el: HTMLElement) => shownAll(el, 'list-paste-status').map(row => row.textContent?.trim())
+    const listed = (id: string) => jsonResponse(200, { id, version: 1, listed: true })
+
+    async function previewRows(el: HTMLElement, raw: string): Promise<void> {
+      await click(el, paste)
+      expect(document.activeElement).toBe(must(el, input))
+      expect((must(el, input) as HTMLTextAreaElement).labels[0].textContent).toBe(TASKS_ZH.listPasteTitles)
+      await typeInto(el, input, raw)
+      await click(el, preview)
+      expect(writes()).toEqual([])
+    }
+
+    it('previews the first nonblank cells, sends duplicate titles serially and retries only unsettled rows with their keys', async () => {
+      const zone = vi.spyOn(tasksApi, 'resolveViewerTimeZone').mockReturnValue('Pacific/Chatham')
+      try {
+        const el = await mountAt('/task-lists/tl_1')
+        await pick(el, 'u2')
+        await click(el, 'list-create-options-toggle')
+        await typeInto(el, 'list-create-due-date', '2031-03-04')
+        await typeInto(el, 'list-create-due-time', '16:00:00')
+        await previewRows(el, ' \t One \tIgnore\r\n \t\u200b \n One\n\tTwo\tLate')
+        expect(document.activeElement?.getAttribute('aria-label')).toBe(TASKS_ZH.listPaste)
+        expect(must(el, confirm).dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter', repeat: true, bubbles: true, cancelable: true,
+        }))).toBe(false)
+        expect(shownAll(el, 'list-paste-row').map(row => text(row, 'list-paste-title'))).toEqual(['One', 'One', 'Two'])
+        expect(must(el, self).matches(':disabled')).toBe(true)
+        expect(disabled(el, 'list-create-due-date')).toBe(true)
+        await submit(el, 'list-create-form')
+        expect(writes()).toEqual([])
+        const first = deferred<Response>()
+        h_.createReply.mockReturnValueOnce(first.promise)
+          .mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_TITLE' } }))
+          .mockResolvedValueOnce(jsonResponse(503, {}))
+        await click(el, confirm)
+        expect(disabled(el, paste)).toBe(true)
+        expect(writes()).toHaveLength(1)
+        expect(itemReads()).toBe(1)
+        first.resolve(listed('a'))
+        await flush(48)
+        const original = writeBodies()
+        expect(original).toEqual(['One', 'One', 'Two'].map(title => ['/api/tasks', {
+          title, listId: 'tl_1', assignees: ['u1', 'u2'], dueDate: '2031-03-04', dueTime: '16:00',
+          timeZone: 'Pacific/Chatham', createKey: expect.stringMatching(CREATE_KEY),
+        }]))
+        expect(new Set(original.map(([, body]) => body.createKey)).size).toBe(3)
+        expect(results(el)).toEqual(['成功', '失败', '结果待核对'])
+        expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+        expect(itemReads()).toBe(2)
+        expect(must(el, retry).dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter', repeat: true, bubbles: true, cancelable: true,
+        }))).toBe(false)
+        must(el, retry).dispatchEvent(new MouseEvent('click', { detail: 2, bubbles: true }))
+        expect(writes()).toHaveLength(3)
+        zone.mockReturnValue('UTC')
+        h_.createReply.mockResolvedValueOnce(listed('b')).mockResolvedValueOnce(listed('c'))
+        await click(el, retry)
+        await flush(32)
+        expect(writeBodies().slice(3)).toEqual(original.slice(1))
+        expect(results(el)).toEqual(['成功', '成功', '成功'])
+        expect(itemReads()).toBe(3)
+        expect(shown(el, retry)).toBeNull()
+      } finally {
+        zone.mockRestore()
+      }
+    })
+
+    it('flags invalid titles in preview, rejects over 50 nonblank lines and preserves the single draft', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await typeInto(el, 'list-create-title', 'Single')
+      await previewRows(el, 'A\n' + '长'.repeat(201) + '\nNo\u0000title')
+      const rows = shownAll(el, 'list-paste-row')
+      expect(rows[1].textContent).toContain('200')
+      expect(rows[2].textContent).toContain(TASKS_ZH.createInvalidTitle)
+      expect(disabled(el, confirm)).toBe(true)
+      await click(el, 'list-paste-edit')
+      await typeInto(el, input, 'A\n'.repeat(51))
+      await click(el, preview)
+      expect(text(el, 'list-paste-error')).toContain('50')
+      expect(shown(el, confirm)).toBeNull()
+      await typeInto(el, input, ' \t\u200b\n')
+      await click(el, preview)
+      expect(shown(el, confirm)).toBeNull()
+      await typeInto(el, input, '😀'.repeat(200) + '\n\n' + 'A\n'.repeat(49))
+      await click(el, preview)
+      expect(shownAll(el, 'list-paste-row')).toHaveLength(50)
+      expect(disabled(el, confirm)).toBe(false)
+      await click(el, paste)
+      expect(titleInput(el).value).toBe('Single')
+      expect(writes()).toEqual([])
+    })
+
+    it('checks folded due fields before preview and retries only the add on a legacy server', async () => {
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, toggle)
+      await click(el, self)
+      await click(el, 'list-create-options-toggle')
+      await typeInto(el, 'list-create-due-time', '11:00')
+      await click(el, 'list-create-options-toggle')
+      await previewRows(el, 'Plan')
+      expect(text(el, 'list-create-due-error')).toBe(TASKS_ZH.codeInvalidDate)
+      expect(shown(el, confirm)).toBeNull()
+      await typeInto(el, 'list-create-due-time', '')
+      await click(el, preview)
+      h_.addItemReply.mockResolvedValueOnce(jsonResponse(503, {}))
+      await click(el, confirm)
+      await flush()
+      expect(results(el)).toEqual(['结果待核对'])
+      expect(text(el, 'list-paste-row')).toContain('任务已创建，重试只会加入清单。')
+      expect(itemReads()).toBe(2)
+      await click(el, retry)
+      await flush()
+      expect(writeBodies()).toEqual([['/api/tasks', {
+        title: 'Plan', listId: 'tl_1', createKey: expect.stringMatching(CREATE_KEY), assignees: [],
+      }], addWrite, addWrite])
+      expect(results(el)).toEqual(['成功'])
+      expect(itemReads()).toBe(3)
+    })
+
+    it.each(['list', 'account', 'org', 'exit'])('stops remaining rows and ignores a late batch answer on %s change', async change => {
+      const previous = localStorage.getItem('auth_token')
+      const signIn = (sub: string, tenantId: string) =>
+        localStorage.setItem('auth_token', 'h.' + btoa(JSON.stringify({ sub, tenantId, exp: 4102444800 })) + '.s')
+      try {
+        signIn('viewer', 'org1')
+        const late = deferred<Response>()
+        h_.createReply.mockReturnValueOnce(late.promise)
+        const el = await mountAt('/task-lists/tl_1')
+        await previewRows(el, 'Private\nNever send')
+        await click(el, confirm)
+        expect(writes()).toHaveLength(1)
+        if (change === 'list' || change === 'exit') await go(change === 'list' ? '/task-lists/tl_2' : '/tasks')
+        else {
+          signIn(change === 'account' ? 'other' : 'viewer', change === 'org' ? 'org2' : 'org1')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+          await flush()
+        }
+        expect(shown(el, 'list-paste-row')).toBeNull()
+        if (change !== 'exit') {
+          await click(el, paste)
+          expect((must(el, input) as HTMLTextAreaElement).value).toBe('')
+          await typeInto(el, input, 'New')
+        }
+        const reads = itemReads()
+        late.resolve(jsonResponse(200, { id: 'old', version: 1, reminderMissed: true }))
+        await flush(32)
+        expect(writes()).toHaveLength(1)
+        expect(itemReads()).toBe(reads)
+        expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+        expect(el.textContent).not.toContain('Private')
+        if (change !== 'exit') expect((must(el, input) as HTMLTextAreaElement).value).toBe('New')
+      } finally {
+        if (previous === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', previous)
+      }
+    })
+  })
+
   describe('optional due date and time', () => {
     const options = 'list-create-options-toggle'
     const date = 'list-create-due-date'
@@ -4812,7 +5112,7 @@ describe('list page — task link origin', () => {
     expect(must(el, 'tasks-list-detail-item-link').getAttribute('href')).toBe(href)
     await click(el, 'tasks-list-detail-item-link')
     expect(h_.rememberTaskListOrigin).toHaveBeenCalledTimes(1)
-    expect(h_.rememberTaskListOrigin).toHaveBeenCalledWith(href, listId, 'list', '', 'all')
+    expect(h_.rememberTaskListOrigin).toHaveBeenCalledWith(href, listId, 'list', '', 'all', false, null)
     await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe(href))
   })
 

@@ -103,6 +103,7 @@ describe('task-notification-text', () => {
         reopened: '任务「T」已重启',
         deleted: '任务「T」已被删除',
         commented: '任务「T」有新评论',
+        nudged: '创建人提醒你完成任务「T」',
       }
       expect(Object.keys(expected).sort()).toEqual([...TASK_NOTIFIABLE_EVENTS].sort())
       for (const event of TASK_NOTIFIABLE_EVENTS) {
