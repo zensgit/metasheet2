@@ -13,7 +13,7 @@ import { readDirectoryIdentityVerification, type DirectoryIdentityVerification }
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket } from '../auth/access-presets'
-import { AccountLinkRefusedError } from '../auth/account-link-refusal'
+import { AccountLinkRefusedError, accountsGivenNewSignIn, type StoredSignInIdentity } from '../auth/account-link-refusal'
 import { recordInvite } from '../auth/invite-ledger'
 import { issueInviteToken } from '../auth/invite-tokens'
 import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
@@ -85,6 +85,7 @@ import {
   isDirectoryPendingActivationEnabled,
 } from '../auth/user-activation'
 import { LoginAliasClaimError, claimNonEmptyLoginAliasesOrThrow } from '../auth/login-alias-service'
+import { normalizeLoginIdentifier } from '../auth/login-identifier'
 import { SimpleCronExpression } from '../services/SchedulerService'
 import {
   captureApprovalDepartureManagerContexts,
@@ -320,13 +321,7 @@ type DirectoryLinkedAccountByUserRow = {
   directory_account_id: string
 }
 
-type DirectoryIdentityByUserRow = {
-  local_user_id: string
-  external_key: string
-  provider_union_id: string | null
-  provider_open_id: string | null
-  corp_id: string | null
-}
+type DirectoryIdentityByUserRow = StoredSignInIdentity
 
 type DirectoryReviewRecommendationResult = {
   recommendations: DirectoryBindingRecommendation[]
@@ -980,6 +975,14 @@ export function evaluateDirectoryAutoAdmissionEligibility(options: {
     inScope: true,
     missingEmail: !normalizeText(options.email),
   }
+}
+
+/**
+ * Whether an admission makes an account that waits for activation. In strict mode always: the identity stored with a new
+ * account is a way to sign in, and it is the owner who says yes to it, by activating the account.
+ */
+function admissionWaitsForActivation(): boolean {
+  return isMultiOrgStrict() || isDirectoryPendingActivationEnabled()
 }
 
 /**
@@ -4812,8 +4815,8 @@ export async function syncDirectoryIntegration(
                     })
                 const cleanMobile = sanitizeDirectoryAdmissionMobile(account.mobile)
                 // T1 pending mode: unusable hash, no temp password, no invite/onboarding packet.
-                // Default-off path keeps temporary password + invite semantics for activated users.
-                const pendingMode = isDirectoryPendingActivationEnabled()
+                // Default-off path (compatibility mode only) keeps temporary password + invite semantics for activated users.
+                const pendingMode = admissionWaitsForActivation()
                 let generatedPassword: string | null = null
                 let passwordHash: string
                 const passwordHashStartedAtMs = Date.now()
@@ -6541,17 +6544,11 @@ async function assertExistingAccountLinkable(
     query: async (sql, params) => ({ rowCount: null, ...await client.query(sql, params) }),
   }, userId)
   if (privilegeClass !== 'standard') throw new AccountLinkRefusedError('LINK_TARGET_PRIVILEGED')
-  const stored = await client.query(
-    `SELECT i.local_user_id, i.external_key, i.provider_union_id, i.provider_open_id, i.corp_id, g.enabled
-       FROM user_external_identities i
-       LEFT JOIN user_external_auth_grants g ON g.provider = i.provider AND g.local_user_id = i.local_user_id
-      WHERE i.provider = $1 AND i.local_user_id = $2`,
-    [account.provider, userId],
-  )
-  const identity = stored.rows[0] as (DirectoryIdentityByUserRow & { enabled: boolean | null }) | undefined
-  if (!identity || !doesExternalIdentityMatchAccount(identity, account) || (link.enablesGrant && identity.enabled !== true)) {
-    throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
-  }
+  const toConfirm = await accountsGivenNewSignIn(client, {
+    provider: account.provider, userIds: [userId], permission: link.enablesGrant,
+    isSameIdentity: (stored) => doesExternalIdentityMatchAccount(stored, account),
+  })
+  if (toConfirm.length > 0) throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
 }
 
 /**
@@ -6723,7 +6720,7 @@ async function applyDirectoryAccountBindInTransaction(
      * Default false preserves W4-PRE-1b membership maintenance for normal bind/admit.
      */
     skipUserOrgMembership?: boolean
-    /** The account was created in this transaction: the identity stored with it is its owner's first way in. */
+    /** The account was created in this transaction. */
     targetIsNew?: boolean
   },
 ): Promise<void> {
@@ -6762,7 +6759,9 @@ async function applyDirectoryAccountBindInTransaction(
   if (strict && !await isDirectoryAdmitting(client, orgId, [account.integration_id])) {
     throw new DirectoryConflictError(DIRECTORY_NOT_ADMITTING)
   }
-  const keepsIdentity = strict && !targetIsNew
+  // The identity is stored without a confirmation only with an account that is made here and waits for activation: its
+  // owner takes it over by activating it. Every other account keeps the identity it has.
+  const keepsIdentity = strict && !(targetIsNew && skipUserOrgMembership)
   if (keepsIdentity) {
     await assertExistingAccountLinkable(client, {
       userId: localUser.id, orgId, account,
@@ -7000,9 +6999,9 @@ async function createDirectoryAdmittedUserInTransaction(
   role: 'user'
 }> {
   const userId = crypto.randomUUID()
-  // T1: pending-create runtime is default OFF. When enabled, admit creates pending users
-  // (is_active=false, no active user_orgs, grant off). When off, preserve pre-T1 behavior.
-  const pendingMode = isDirectoryPendingActivationEnabled()
+  // T1: pending-create runtime is default OFF. When enabled, and always in strict mode, admit creates
+  // pending users (is_active=false, no active user_orgs, grant off). When off, preserve pre-T1 behavior.
+  const pendingMode = admissionWaitsForActivation()
   const enableDingTalkGrant = pendingMode ? false : options.enableDingTalkGrant
   const isActive = pendingMode ? false : true
   const activationStatus = pendingMode ? 'pending_activation' : 'activated'
@@ -7072,6 +7071,13 @@ async function createDirectoryAdmittedUserInTransaction(
     if (existingMobileResult.rows.length > 0) {
       throw new DirectoryConflictError('User with this mobile already exists')
     }
+  }
+
+  if (isMultiOrgStrict()) {
+    // The account claims its login names when it is activated. One that is taken is refused now, where somebody sees it.
+    const names = [options.email, options.username, options.mobile].map(normalizeLoginIdentifier).filter((name) => name !== null)
+    const taken = await client.query('SELECT 1 FROM user_login_aliases WHERE normalized_value = ANY($1::text[]) LIMIT 1', [names])
+    if (taken.rows.length > 0) throw new LoginAliasClaimError('ALIAS_CONFLICT')
   }
 
   let expectedPriorLocalUserId = options.expectedPriorLocalUserId
@@ -7841,7 +7847,7 @@ export async function admitDirectoryAccountUser(
   const cleanUsername = sanitizeDirectoryAdmissionUsername(input.username)
   const cleanMobile = sanitizeDirectoryAdmissionMobile(input.mobile)
   const requestedPassword = normalizeText(input.password)
-  const pendingMode = isDirectoryPendingActivationEnabled()
+  const pendingMode = admissionWaitsForActivation()
   // Pending create: never grant DingTalk login; credentials deferred to T3 activate.
   const enableDingTalkGrant = pendingMode ? false : input.enableDingTalkGrant !== false
 

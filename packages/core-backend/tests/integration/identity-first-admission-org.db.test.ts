@@ -58,9 +58,9 @@ suite('first admission of people from a directory (real tables, strict mode)', (
 
   const get = (org: string, path: string) => request(server.url()).get(`/api/admin/directory${path}`).set('x-org', org)
   const post = (org: string, path: string, body: object) => request(server.url()).post(`/api/admin/directory${path}`).set('x-org', org).send(body)
-  const admit = (way: Way, org: string, account: DirectoryAccount) => way === 'single'
-    ? post(org, `/accounts/${account.id}/admit-user`, { name: account.name, email: account.email, mobile: account.mobile, enableDingTalkGrant: false })
-    : post(org, '/accounts/batch-admit-users', { accountIds: [account.id] })
+  const admit = (way: Way, org: string, account: DirectoryAccount, enableDingTalkGrant = false) => way === 'single'
+    ? post(org, `/accounts/${account.id}/admit-user`, { name: account.name, email: account.email, mobile: account.mobile, enableDingTalkGrant })
+    : post(org, '/accounts/batch-admit-users', { accountIds: [account.id], enableDingTalkGrant })
   const activate = (userId: string) => activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: DIRECTORY_ADMIN })
 
   /** One run of the connection over exactly these people; its statistics. */
@@ -104,34 +104,41 @@ suite('first admission of people from a directory (real tables, strict mode)', (
     await people?.close()
   }, 60_000)
 
-  describe('the organization of a newcomer is that of the connection', () => {
-    it.each(['sync', 'single', 'batch'] as const)('membership and home, by %s', async (way) => {
+  describe('a newcomer waits for activation, and then belongs to the organization of the connection', () => {
+    // The switch for accounts that wait is off here: strict mode does not depend on it.
+    it.each(['sync', 'single', 'batch'] as const)('by %s', async (way) => {
       const org = await people.org()
       const source = await people.connection(org, AUTOMATIC)
       const who = member('newcomer')
       if (way === 'sync') expect(await pull(source, who)).toMatchObject({ autoAdmittedCount: 1, autoAdmissionFailedCount: 0 })
       else {
-        const answer = await admit(way, org, await people.account(source, who))
+        const answer = await admit(way, org, await people.account(source, who), true)
         expect(answer.status, JSON.stringify(answer.body)).toBe(200)
       }
       const userId = String((await linkTo(source, who))?.local_user_id)
-      expect([await people.homeOf(userId), await people.orgsOf(userId)]).toEqual([org, [org]])
-    })
-
-    it('an account that waits for activation gets both when it is activated', async () => {
-      const org = await people.org()
-      const source = await people.connection(org)
-      const account = await people.account(source)
-      process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
-      try {
-        expect((await admit('single', org, account)).status).toBe(200)
-      } finally {
-        delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
-      }
-      const userId = String((await people.linkOf(account.id))?.local_user_id)
+      expect(await people.q(
+        `SELECT u.is_active, u.activation_status, u.local_password_set, i.provider_union_id,
+                EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.local_user_id = u.id) AS permitted,
+                EXISTS (SELECT 1 FROM user_invites v WHERE v.user_id = u.id) AS invited
+           FROM users u LEFT JOIN user_external_identities i ON i.local_user_id = u.id WHERE u.id = $1`, [userId],
+      )).toEqual([{
+        is_active: false, activation_status: 'pending_activation', local_password_set: false, provider_union_id: who.unionId,
+        permitted: false, invited: false,
+      }])
       expect([await people.homeOf(userId), await people.orgsOf(userId)]).toEqual([null, []])
       await activate(userId)
       expect([await people.homeOf(userId), await people.orgsOf(userId)]).toEqual([org, [org]])
+    })
+
+    it('a login name in use is refused at the admission, without saying whose it is', async () => {
+      const [org, holder] = [await people.org(), await people.person([await people.org()])]
+      const account = await people.account(await people.connection(org))
+      await people.q(`INSERT INTO user_login_aliases (user_id, kind, normalized_value) VALUES ($1, 'email', $2)`, [holder.id, account.email])
+      const before = await people.written()
+      const answer = await admit('single', org, account)
+      expect([answer.status, answer.body.error?.code]).toEqual([409, 'LOGIN_ALIAS_CONFLICT'])
+      for (const secret of [holder.id, holder.username, holder.email]) expect(answer.text).not.toContain(secret)
+      expect(await people.written()).toBe(before)
     })
   })
 

@@ -236,17 +236,16 @@ suite('linking a directory account to an account that exists (real tables, stric
     expect(await people.linkOf(accounts[0].id)).toMatchObject({ local_user_id: fine.id, link_status: 'linked' })
   })
 
-  it('a new account that waits for activation is given its first identity, as before', async () => {
+  it('an account made for the member is given its first identity, waits for activation, and has no permission to sign in until then', async () => {
     const account = await people.account(source)
-    process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
-    try {
-      const answer = await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })
-      expect(answer.status, JSON.stringify(answer.body)).toBe(200)
-    } finally {
-      delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
-    }
+    const answer = await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200)
+    expect(answer.body.data).toMatchObject({ activationStatus: 'pending_activation', enableDingTalkGrantApplied: false, onboarding: null })
     const userId = String((await people.linkOf(account.id))?.local_user_id)
     expect(await identityOf(userId)).toMatchObject({ corp_id: account.corpId, provider_open_id: account.openId, provider_union_id: account.unionId })
+    expect(await grantOf(userId)).toBeUndefined()
+    // From now on it is an account that exists: the switch of an administrator writes no permission for it.
+    await refused(() => setGrant(userId, true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
   })
 
   describe('the permission to sign in with DingTalk, by itself', () => {
@@ -282,14 +281,14 @@ suite('linking a directory account to an account that exists (real tables, stric
       expect(await people.written()).toBe(before)
     })
 
-    it('stays on, can be switched off, and is free for an account that waits for activation', async () => {
+    it('stays on and can be switched off, and is not switched on for an account that waits for activation', async () => {
       const who = await signsInAs(await people.account(source))
       const waiting = await people.person([], { pending: true })
       await people.identity(waiting.id, await people.account(source))
       expect((await setGrant(who.id, true)).status).toBe(200)
-      expect((await setGrant(waiting.id, true)).status).toBe(200)
-      expect((await setGrants([who.id, waiting.id], true)).status).toBe(200)
-      expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([true, true])
+      await refused(() => setGrant(waiting.id, true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+      await refused(() => setGrants([who.id, waiting.id], true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+      expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([true, undefined])
       expect((await setGrant(who.id, false)).status).toBe(200)
       expect((await setGrants([who.id, waiting.id], false)).status).toBe(200)
       expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([false, false])
