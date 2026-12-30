@@ -173,7 +173,7 @@ test('an applied pull with held rows warns on the overview, home and board', () 
   const { stockPrepPosture, stockPrepPullGap } = require('tsx/cjs/api').require(
     '../../../apps/web/src/services/integration/stockPreparation/projectPosture.ts', __filename)
   const input = { pulledRowCount: 5, lastPullOutcome: 'applied', lastPullCode: HELD[1], refreshStatus: 'not_governed' }
-  const warning = { key: 'pull_incomplete', zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' }
+  const warning = { key: 'pull_incomplete', zh: '写入结果待核对', en: 'Check the write result', tone: 'warning' }
   assert.deepEqual(projectOverviewPosture(input), warning)
   assert.deepEqual(stockPrepPosture(input), warning)
   assert.equal(stockPrepPullGap(input), 'partial')

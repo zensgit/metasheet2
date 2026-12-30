@@ -916,32 +916,35 @@ test('LP-30 a failed in-lease registration read exposes no host error and leaves
   })
 })
 
-test('LP-31 a failed pull needs a complete unchanged preview starting strictly after the failure', async () => {
-  await world({ lines: numbered(1) }, async (w) => {
-    await w.apply(await w.dryRun())
-    const stamp = (facts) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, ...facts })
-    const at = new Date(20)
-    await stamp({ outcome: 'failed', code: 'VALIDATION_ERROR', at })
-    const preview = { outcome: 'previewed', complete: true, nothingToWrite: true }
-    for (const startedAt of [new Date(19), at, undefined, new Date(NaN)]) {
-      assert.equal(await stamp({ ...preview, startedAt }), false)
-      assert.equal(await stamp({ outcome: 'applied', wroteNothing: true, startedAt }), false)
-    }
-    const later = new Date(21)
-    assert.equal(await stamp({ ...preview, startedAt: later, complete: false }), false)
-    assert.equal(await stamp({ ...preview, startedAt: later, nothingToWrite: false }), false)
-    assert.deepEqual(w.lastPull(), ['failed', 'VALIDATION_ERROR'])
-    assert.equal(w.row().last_pull_at, at)
-    w.row().last_pull_at = null
-    assert.equal(await stamp({ ...preview, startedAt: later }), false)
-    w.row().last_pull_at = at
+for (const mark of [['failed', 'VALIDATION_ERROR'], ['applied', HELD[1]]]) {
+  test(`LP-31 a pull that left rows out (${mark[0]}) needs a complete unchanged preview starting strictly after it`, async () => {
+    await world({ lines: numbered(1) }, async (w) => {
+      await w.apply(await w.dryRun())
+      const stamp = (facts) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, ...facts })
+      const at = new Date(20)
+      await stamp({ outcome: mark[0], code: mark[1], at })
+      const preview = { outcome: 'previewed', complete: true, nothingToWrite: true }
+      for (const startedAt of [new Date(19), at, undefined, new Date(NaN)]) {
+        assert.equal(await stamp({ ...preview, startedAt }), false)
+        assert.equal(await stamp({ outcome: 'applied', wroteNothing: true, startedAt }), false)
+      }
+      const later = new Date(21)
+      assert.equal(await stamp({ ...preview, startedAt: later, complete: false }), false)
+      assert.equal(await stamp({ ...preview, startedAt: later, nothingToWrite: false }), false)
+      assert.equal(await stamp({ outcome: 'refused', code: 'SOURCE_UNAVAILABLE', startedAt: later }), false)
+      assert.deepEqual(w.lastPull(), mark)
+      assert.equal(w.row().last_pull_at, at)
+      w.row().last_pull_at = null
+      assert.equal(await stamp({ ...preview, startedAt: later }), false)
+      w.row().last_pull_at = at
 
-    w.store.now = () => later
-    assert.equal((await w.dryRun()).counts.skip, 1)
-    assert.deepEqual(w.lastPull(), ['previewed', null])
-    assert.equal((await w.shown()).overview, 'ready')
+      w.store.now = () => later
+      assert.equal((await w.dryRun()).counts.skip, 1)
+      assert.deepEqual(w.lastPull(), ['previewed', null])
+      assert.equal((await w.shown()).overview, 'ready')
+    })
   })
-})
+}
 
 for (const lane of ['ordinary', 'background']) {
   test(`LP-32 a late all-skip ${lane} apply cannot clear a newer row failure`, async () => {
