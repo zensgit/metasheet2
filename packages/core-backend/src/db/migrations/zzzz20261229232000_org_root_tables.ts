@@ -19,7 +19,7 @@ const EVIDENCE = `INSERT INTO org_backfill_evidence (table_name, row_id, org_id,
       ) a ON a.resource_id = d.id JOIN user_home_org h ON h.user_id = a.user_id::text
     UNION ALL
     SELECT 'data_sources', d.id, o.org_id, 'tenant'
-      FROM data_sources d JOIN orgs o ON o.org_id = COALESCE(d.tenant_before, d.tenant_id) AND o.shape_ok WHERE NOT d.tenant_backfilled
+      FROM data_sources d JOIN orgs o ON o.org_id = COALESCE(d.tenant_before, d.tenant_id) AND o.shape_ok WHERE false
     UNION ALL
     SELECT 'data_sources', d.id, o.org_id, 'connection'
       FROM data_sources d JOIN integration_external_systems c ON c.connection_id = d.id
