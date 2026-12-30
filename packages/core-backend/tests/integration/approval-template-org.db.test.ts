@@ -7,6 +7,7 @@ import * as approvals from '../../src/db/migrations/zzzz20261229238000_org_appro
 import { CANCEL_ROUND_TEMPLATE_ID } from '../../src/db/seeds/approval-cancel-round-published-definition'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture } from '../helpers/multi-org-fixture'
+import { orgMigrationsAfter } from '../helpers/org-migrations-after'
 
 const mode = vi.hoisted(() => ({ strict: true }))
 vi.mock('../../src/org/multi-org-mode', async (original) => ({
@@ -47,6 +48,10 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
       throw done
     }).catch(error => { if (error !== done) throw error })
   }
+  /** The migrations that build on this one go back first. */
+  const takeBackLater = async (trx: Kysely<unknown>) => {
+    for (const later of orgMigrationsAfter('20261229238000')) await later.down(trx)
+  }
   /** The statement fails with this constraint, and the transaction goes on. */
   const refused = async (q: Query, run: () => Promise<unknown>, expected: Record<string, unknown>) => {
     await q('SAVEPOINT attempt')
@@ -82,6 +87,7 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
   const enforce = (q: Query) => q(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'isolation'`)
 
   it('gives everything to the only organization, also what a writer leaves that does not know the columns', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
     await approvals.down(trx)
     const old = await template(q, 'old')
     await approval(q, 'of-template', null, old)
@@ -111,6 +117,7 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
   }))
 
   it('attributes by use with several organizations, counts what contradicts itself and does not stop', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
     await approvals.down(trx)
     await secondOrg(q)
     await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('at-home', 'other', true)`)
@@ -169,6 +176,7 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
   }))
 
   it('can be repeated: takes in later rows and corrects a filled one after a decision', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
     await approvals.down(trx)
     await secondOrg(q)
     await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ('gone', 'backfill', 'test')`)
@@ -359,6 +367,7 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
   }))
 
   it('upgrades a database that enforces isolation already, as a whole or not at all', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
     await approvals.down(trx)
     await secondOrg(q)
     await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('at-home', 'other', true)`)
@@ -381,6 +390,7 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
   }))
 
   it('goes back to the previous release unless ownership was decided or could not be derived again', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
     const id = await template(q, 'used')
     await approval(q, 'named', 'default', id)
     await approval(q, 'filled', null, id)
