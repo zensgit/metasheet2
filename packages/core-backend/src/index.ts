@@ -479,7 +479,7 @@ import plmEmbedDiscussionWriteRouter from './routes/plm-embed-discussion'
 import plmEmbedDiscussionReadRouter from './routes/plm-embed-discussion-read'
 import { createHostPluginStorage } from './plugins/plugin-durable-storage'
 import { univerMockRouter } from './routes/univer-mock'
-import { invalidateSheetDisplayNameCaches, univerMetaRouter } from './routes/univer-meta'
+import { invalidateSheetDisplayNameCaches, stockPreparationExportDates, univerMetaRouter } from './routes/univer-meta'
 import {
   createRecoveryArchiveApplication,
   type RecoveryArchiveApplication,
@@ -767,7 +767,7 @@ export class MetaSheetServer {
     database: { transaction: yidaOwnerTransaction },
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
-    hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    hasVerifiedFormRead: (actor, input, missing) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, false, missing),
     readRotationEnablement: () => process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED,
     hasVerifiedRotationForm: (actor, command, form, saved) =>
       this.yidaConnectionTestRuntime.hasVerifiedRotationForm(actor, command, form, saved),
@@ -1292,7 +1292,7 @@ export class MetaSheetServer {
               })
             })
           },
-          patchObjectFieldProperty: async ({ projectId, objectId, fieldId, propertyPatch }) => {
+          patchObjectFieldProperty: async ({ projectId, objectId, fieldId, propertyPatch, expectedSelectProperty }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableProvisioningQueryFn = async (sql, params) => {
                 const result = await query(sql, params)
@@ -1311,6 +1311,7 @@ export class MetaSheetServer {
                 objectId,
                 fieldId,
                 propertyPatch,
+                expectedSelectProperty,
               })
             })
           },
@@ -3935,7 +3936,7 @@ export class MetaSheetServer {
         // new prep-lines/export route calls `stockPreparationXlsxExport.buildWorkbookBuffer(...)`;
         // absent for every other plugin.
         stockPreparationXlsxExport: manifest.name === 'plugin-integration-core'
-          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer }
+          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer, datesFor: stockPreparationExportDates }
           : undefined,
         stockPreparationProjectWriterActivity: manifest.name === 'plugin-integration-core'
           ? createStockPreparationProjectWriterActivity(() => poolManager.getStockPreparationActivityPool().getInternalPool())

@@ -923,9 +923,9 @@ describe('StockPreparationProjectSyncPanel', () => {
   })
 
   // ---- P-03 --------------------------------------------------------------------------------
-  it('P-03: a failed batch archive shows its own FAIL line while the headline still says imported', async () => {
+  it.each(['PERSIST_PLAN_TOO_LARGE', 'UNLISTED'])('P-03: a failed archive shows %s in technical details while the headline still says imported', async (code) => {
     const double = api({
-      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, '/mvp-persist', { code: 'PERSIST_PLAN_TOO_LARGE' })),
+      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, '/mvp-persist', { code })),
     })
     const root = mountPanel({ api: double, projectNo: PROJECT_NO, canOpenProjectBatches: true })
     await runSync(root)
@@ -941,12 +941,17 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(archive.textContent).toContain('导入本身不受影响')
     // 客户反馈 2026-10-21 9b: and it no longer promises that a re-sync fixes what it cannot name.
     expect(archive.textContent).not.toContain('通常就补上了')
+    const tech = root.querySelector('[data-testid="stock-prep-project-sync-tech"]') as HTMLElement
+    expect(tech.textContent).toContain('BATCH_ARCHIVE_FAILED')
+    const details = Array.from(tech.querySelectorAll('[data-testid="stock-prep-project-sync-step-detail"]')).map((el) => el.textContent)
+    expect(details).toContain('status=500')
+    expect(details).toContain(`code=${code}`)
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
   })
 
-  it('9b: a code-less 404 on the archive names the missing PLM source, and 技术详情 carries the HTTP status', async () => {
+  it.each([null, 'ExternalSystemNotFoundError'])('9b: an archive 404 (%s) names the missing PLM source and keeps the status and available code', async (code) => {
     const double = api({
-      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(404, '/mvp-persist', {})),
+      archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(404, '/mvp-persist', { code })),
     })
     const root = mountPanel({ api: double })
     await runSync(root)
@@ -960,7 +965,12 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(tech.textContent).toContain('BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND')
     const details = Array.from(tech.querySelectorAll('[data-testid="stock-prep-project-sync-step-detail"]')).map((el) => el.textContent)
     expect(details).toContain('status=404')
-    expect(details.some((text) => (text ?? '').startsWith('code='))).toBe(false)
+    if (code) {
+      expect(details).toContain(`code=${code}`)
+      expect(archive.textContent).not.toContain('没有给错误码')
+    } else {
+      expect(details.some((text) => (text ?? '').startsWith('code='))).toBe(false)
+    }
   })
 
   it('P-03: the archive being off for this deployment renders as a setting, not a fault', async () => {
@@ -1184,7 +1194,7 @@ describe('StockPreparationProjectSyncPanel', () => {
   })
 
   // ---- P-06: the partial-write headline tells the truth ------------------------------------
-  it('P-06: a partial write says rows landed, counts what did not, and KEEPS the sheet link', async () => {
+  it('P-06: a partial write counts the rows to check and keeps the sheet link', async () => {
     const double = api({
       apply: vi.fn().mockResolvedValue({
         status: 'partial',
@@ -1198,18 +1208,37 @@ describe('StockPreparationProjectSyncPanel', () => {
     // THE VERDICT AND THE HEADLINE, both pinned. Asserting only the step reason is what let the false
     // headline ship: the step said WRITE_PARTIAL while the sentence above it said nothing changed.
     expect(verdict.getAttribute('data-verdict')).toBe('partial')
-    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent?.trim()).toBe('有些行没有写进去')
-    expect(verdict.textContent).toContain('写入了一部分')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent?.trim()).toBe('写入结果待核对')
+    expect(verdict.textContent).toContain('部分行已确认写入')
     expect(verdict.textContent).not.toContain('数据没有变化')
     expect(verdict.textContent).not.toContain('没有导入成功')
 
-    // ...and HOW MANY are missing, which is what makes it actionable.
     const count = root.querySelector('[data-testid="stock-prep-project-sync-verdict-count"]') as HTMLElement
     expect(count).not.toBeNull()
-    expect(count.textContent).toContain('1')
+    expect(count.textContent).toContain('1 行写入结果待核对')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('已确认新增 2\u00a0行')
+    expect(root.textContent).not.toMatch(/没写进去|没写成|没有写成/)
 
     // The rows ARE in the sheet, so the way to look at them must be on screen.
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-multitable"]')).not.toBeNull()
+  })
+
+  it('asks for a sheet check when the writer reported only failed rows', async () => {
+    const double = api({
+      apply: vi.fn().mockResolvedValue({
+        status: 'failed',
+        apply: { counts: { created: 0, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 2 } },
+      }),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')
+    expect(verdict?.textContent).toContain('未能确认写入结果')
+    expect(verdict?.textContent).toContain('请先核对备料表')
+    expect(verdict?.textContent).toContain('失败 1')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-created-count"]')?.textContent).toContain('已确认新增 0\u00a0行')
+    expect(root.textContent).not.toMatch(/数据没有变化|这次没有写入数据/)
+    expect(double.archive).not.toHaveBeenCalled()
   })
 
   it('P-06: a genuinely blocked run keeps the "nothing changed" headline and hides the sheet link', async () => {

@@ -25919,7 +25919,8 @@ export interface components {
             id: string;
             name: string;
             /** @enum {string} */
-            type: "string" | "longText" | "number" | "boolean" | "date";
+            type: "string" | "longText" | "number" | "boolean" | "date" | "select";
+            options?: string[];
             value: (string | null) | number | boolean;
         };
         StockPrepHandoffSummary: {
@@ -38559,7 +38560,14 @@ export interface operations {
                     data?: {
                         [key: string]: (string | null) | number | boolean;
                     };
-                };
+                } & ({
+                    /** @enum {string} */
+                    action: "save" | "skip" | "correct";
+                    recordVersion: number;
+                } | {
+                    /** @enum {string} */
+                    action: "withdraw" | "void";
+                });
             };
         };
         responses: {

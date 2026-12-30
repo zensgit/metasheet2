@@ -28,7 +28,7 @@ export type HandoffBatch = {
   status: 'open' | 'completed'
   completion_cc?: HandoffCompletionCc | null
 }
-type Outcome = { status: 'saved' | 'skipped'; result: string | null }
+type Outcome = { status: 'saved' | 'skipped'; result: string | null; recordVersion?: number }
 export type HandoffItem = {
   batch_id: string
   record_id: string
@@ -259,6 +259,7 @@ export async function changeItem(
   permission: ReturnType<typeof rights>,
   targetStep: HandoffStep,
   priorCells: Record<string, unknown> | null,
+  recordVersion: number,
   notifyAffected = true,
 ) {
   if (item.version !== input.expectedVersion) conflict('本行办理状态已改变，请刷新后再操作')
@@ -274,12 +275,12 @@ export async function changeItem(
   let status = item.status
   const outcomes = { ...item.outcomes }
   if (input.action === 'save' || input.action === 'skip')
-    outcomes[key] = { status: input.action === 'save' ? 'saved' : 'skipped', result: input.result ?? null }
+    outcomes[key] = { status: input.action === 'save' ? 'saved' : 'skipped', result: input.result ?? null, recordVersion }
   if (input.action === 'withdraw') status = 'withdrawn'
   if (input.action === 'void') status = 'voided'
   if (input.action === 'correct') {
     if (!outcomes[key]) conflict('所选步骤尚未办理，不能更正')
-    outcomes[key] = { status: 'saved', result: input.result ?? outcomes[key].result }
+    outcomes[key] = { status: 'saved', result: input.result ?? outcomes[key].result, recordVersion }
   }
   await q(
     'UPDATE stock_prep_row_handoff_items SET status=$3,outcomes=$4::jsonb,version=version+1 WHERE batch_id=$1 AND record_id=$2',

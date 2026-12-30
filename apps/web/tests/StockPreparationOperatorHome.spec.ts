@@ -256,7 +256,7 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(asker.zh).toContain('请先不要导出。请联系拉取人员再拉取一次')
     // Decisions and missing parts still come first: a pull cannot finish before them.
     expect(operatorNextStep({ ...base, pullGap: 'unfinished', pendingDecisionCount: 2 }).key).toBe('pending')
-    expect(operatorNextStep({ ...base, pullGap: 'partial' }).zh).toContain('上次拉取有些行没有写进表里')
+    expect(operatorNextStep({ ...base, pullGap: 'partial' }).zh).toContain('上次拉取有些行的写入结果未确认。请先核对备料表')
   })
 
   it('4b. the last pull stopped at held rows → the table holds the earlier data; a decision just made on this page speaks first', () => {
@@ -516,7 +516,7 @@ describe('本机记忆 (D1=A 的本机那一半 / D8) — operatorHomeMemory.ts'
 
 describe('目录 ∪ 本机记忆的合并方向 (D1=A) — operatorHomeCards.ts', () => {
   it.each([
-    ['failed', 'SELECT_OPTION_NOT_FOUND', '有些行没有写进去'],
+    ['failed', 'SELECT_OPTION_NOT_FOUND', '写入结果待核对'],
     ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入'],
   ])('a live %s pull without counts wins over a remembered ready badge', (lastPullOutcome, lastPullCode, word) => {
     const [card] = buildOperatorHomeCards(
@@ -727,7 +727,7 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
   it.each([
     ['failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', '上次没有写完', '表里可能只有一部分数据,请先不要导出'],
     ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入', '表里还是之前拉取的数据'],
-    ['failed', 'SELECT_OPTION_NOT_FOUND', '有些行没有写进去', '上次拉取有些行没有写进表里'],
+    ['failed', 'SELECT_OPTION_NOT_FOUND', '写入结果待核对', '上次拉取有些行的写入结果未确认'],
   ])('the list says that the last pull is not in the table (%s, %s): neither 可以导出 nor 待填写', (lastPullOutcome, lastPullCode, badge, note) => {
     const projectTargets = { count: 1, limit: 200, items: [{
       projectNo: PROJECT_NO, sheetId: 'sheet_syn', status: 'active', activeRowCount: 100, rowCount: 100, countsBounded: false, procurementOpenCount: 5,

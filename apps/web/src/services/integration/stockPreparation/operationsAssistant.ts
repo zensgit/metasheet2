@@ -80,7 +80,7 @@ async function missingAnswer(board: StockPreparationProjectBoard, scope: Integra
 
 async function handoffAnswer(board: StockPreparationProjectBoard, scope: IntegrationScope, isCurrent: () => boolean): Promise<OperationsAnswer> {
   const cursor = await readStockPreparationHandoff({ ...scope, projectNo: board.projectNo! })
-  if (!isCurrent()) return unavailable()
+  if (!isCurrent() || cursor === undefined) return unavailable()
   const source = text('当前项目交接游标', 'Current project handoff cursor')
   const separation = text('交接表示项目流转环节。采购与仓库的行级完成情况需要分别核对。', 'The cursor identifies the project handoff stage. Procurement and warehouse row completion must be checked separately.')
   if (!cursor) return { kind: 'answer', source, lines: [text('当前部署未配置可读取的项目流转顺序。', 'No readable project handoff order is configured on this deployment.'), separation], action: 'project' }

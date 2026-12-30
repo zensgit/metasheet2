@@ -520,6 +520,9 @@ const NON_GH_EXACT = new Set([
   // read moves into core-backend, when it keeps the completeness check from demanding a
   // Global-History entry this flag does not belong in.
   'MULTITABLE_STOCK_PREP_BATCH_KEY_LOOKUP',
+  // Existing switch of plugin-integration-core (automatic PLM archive), older than this registry. The sign-in
+  // middleware reads it only to name the archive route in its log line; it is not a Global-History flag.
+  'MULTITABLE_STOCK_PREP_PLM_AUTOPERSIST_ENABLED',
   'MULTITABLE_FIELD_INPUT_TYPES', // field-input-type registry
   'MULTITABLE_FIELD_TYPES', // field-type registry
   'MULTITABLE_FIELDS', // e-learning projection field registry suffix, not a flag

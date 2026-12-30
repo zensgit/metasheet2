@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { createIntegrationYidaOwnerRouter, yidaOwnerNoStoreMiddleware,
   type YidaInitializationHttpPort, type YidaOwnerHttpPort } from '../../src/routes/integration-yida-owner'
 import { YidaInitializationError } from '../../src/integration/yida-initialization-runtime'
+import { YidaInitializationMappingError } from '../../src/integration/yida-initialization-bootstrap'
 import { draftInput, syntheticMaterial } from '../utils/stock-preparation-yida-owner-http-fixture'
 
 const commandId = '11111111-1111-4111-8111-111111111111'
@@ -37,15 +38,22 @@ function port(result: unknown = initialized()) {
   return { value, calls }
 }
 async function dispatch(method: string, body: unknown, value?: YidaInitializationHttpPort,
-  options: { query?: Record<string, unknown>; headers?: Record<string, string>; authenticated?: boolean; url?: string; owner?: YidaOwnerHttpPort } = {}) {
+  options: { query?: Record<string, unknown>; headers?: Record<string, string>; authenticated?: boolean; url?: string; owner?: YidaOwnerHttpPort
+    setupDrafts?: boolean } = {}) {
   const req = Object.assign(new EventEmitter(), { method, url: options.url ?? '/initialization',
     originalUrl: '/api/integration/yida-owner-send/initialization', headers: options.headers ?? {}, query: options.query ?? {},
     body, user: options.authenticated === false ? undefined : { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
   const headers: Record<string, unknown> = {}
   let status = 0
-  const router = createIntegrationYidaOwnerRouter(options.owner ?? {} as YidaOwnerHttpPort, value)
+  const unused = async () => { throw new Error('unexpected draft or connection call') }
+  const router = createIntegrationYidaOwnerRouter(options.owner ?? {} as YidaOwnerHttpPort, value,
+    options.setupDrafts ? { test: unused, connectionTestEnabled: () => true, savedConnectionsEnabled: () => true } : undefined,
+    undefined, undefined,
+    options.setupDrafts ? { enabled: () => true, list: unused, save: unused, replace: unused, revoke: unused } : undefined,
+    options.setupDrafts ? { enabled: () => true, read: unused, write: unused, discard: unused } : undefined)
   const res = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false,
     setHeader(key: string, value: unknown) { headers[key.toLowerCase()] = value },
+    append(key: string, value: string) { headers[key.toLowerCase()] = value },
     status(value: number) { status = value; return this },
     json(_body: unknown) {},
   })
@@ -59,7 +67,9 @@ async function dispatch(method: string, body: unknown, value?: YidaInitializatio
   await Promise.resolve()
   expect(req.listenerCount('aborted')).toBe(0); expect(res.listenerCount('close')).toBe(0)
   expect(headers['cache-control']).toBe('no-store'); expect(headers['x-content-type-options']).toBe('nosniff')
-  return { status, result }
+  const fieldIndex = headers['x-yida-field-index']
+  expect(headers['access-control-expose-headers']).toBe(fieldIndex === undefined ? undefined : 'X-Yida-Field-Index')
+  return { status, result, ...(fieldIndex === undefined ? {} : { fieldIndex }) }
 }
 function actualInputBoundary(removeIdentityGuard = false): (value: unknown) => unknown {
   const source = ts.createSourceFile('integration-yida-owner.ts', readFileSync(new URL('../../src/routes/integration-yida-owner.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
@@ -88,6 +98,30 @@ describe('YiDa initialization HTTP contract — no IO fake host port', () => {
     expect(f.calls).toHaveLength(2); expect(f.calls[1].actor).toEqual(actor)
     expect(f.calls[1].input).toEqual(request); expect(f.calls[1].signal.aborted).toBe(false)
     expect(JSON.stringify(initialized())).not.toContain(request.material.appSecret)
+  })
+  it('requires the observed setup version for both first-form requests only while drafts are enabled', async () => {
+    const refresh = { status: 409, result: { ok: false,
+      error: { code: 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED', message: '请刷新页面后重试。' } } }
+    const saved = { commandId, connectionId: targetRef, draft: draftInput(),
+      attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-http-review' } }
+    for (const candidate of [input(), saved]) {
+      const observed: unknown[] = []
+      const value: YidaInitializationHttpPort = { ...port().value, async initialize(_actor, request, options) {
+        observed.push({ request, version: options.expectedDraftVersion })
+        if (options.expectedDraftVersion === 3) throw new YidaInitializationError('DRAFT_CHANGED')
+        return initialized()
+      } }
+      const post = (body: unknown) => dispatch('POST', body, value, { setupDrafts: true })
+      expect(await post(candidate)).toEqual(refresh)
+      for (const expectedDraftVersion of [-1, 0.5, '1', 2147483648]) {
+        expect((await post({ ...candidate, expectedDraftVersion })).status).toBe(400)
+      }
+      expect(observed).toEqual([])
+      expect(await post({ ...candidate, expectedDraftVersion: 3 })).toEqual(refresh)
+      for (const expectedDraftVersion of [0, 4]) expect((await post({ ...candidate, expectedDraftVersion })).status).toBe(201)
+      expect(observed).toEqual([3, 0, 4].map(version => ({ request: candidate, version })))
+    }
+    expect((await dispatch('POST', { ...input(), expectedDraftVersion: 0 }, port().value)).status).toBe(400)
   })
   it('shows credential rotation only on an authorized, opted-in status with the switch on, independently of sending', async () => {
     const legacy = { 'x-metasheet-yida-targets-version': '2' }
@@ -192,6 +226,12 @@ describe('YiDa initialization HTTP contract — no IO fake host port', () => {
     expect(await dispatch('GET', undefined, denied, { owner: owner(true) }))
       .toEqual({ status: 403, result: { ok: false, error: { code: 'YIDA_INITIALIZATION_DENIED' } } })
     expect(reads).toEqual([])
+  })
+  it.each([['IDENTITY_ALTERED', 400], ['REQUIRED_FIELD', 409]] as const)('reports a position only for submitted mapping rows (%s)', async (reason, status) => {
+    const refused = { ...port().value, async initialize() { throw new YidaInitializationMappingError(reason, 4) } }
+    expect(await dispatch('POST', input(), refused)).toEqual({
+      status, ...(reason === 'IDENTITY_ALTERED' ? { fieldIndex: '4' } : {}), result: { ok: false, error: { code: `YIDA_INITIALIZATION_${reason}` } },
+    })
   })
   it('ENCRYPTION_NOT_READY from the host is its own closed 503 code; a forged code string is not', async () => {
     const f = port()
@@ -317,6 +357,19 @@ describe('YD configurable defaults at the HTTP boundary — no IO fake host port
   }
   const drafts = (body: unknown, owner: YidaOwnerHttpPort) => dispatch('POST', body, port().value, { url: '/drafts', owner })
 
+  it('asks for a refresh when setup, a sheet or pasted rows omit the mapping version', async () => {
+    const request = input(), f = port(), sheet = ownerPort(false, true)
+    const { version: _version, ...config } = request.draft.config
+    const expected = { status: 409, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_REFRESH_REQUIRED', message: '请刷新页面后重试。' } } }
+    expect(await dispatch('POST', { ...request, draft: { ...request.draft, config } }, f.value)).toEqual(expected)
+    expect(await drafts({ ...sheetBody, config }, sheet.value)).toEqual(expected)
+    expect([...f.calls, ...sheet.calls]).toHaveLength(0)
+    for (const [multi, source] of [[false, false], [false, true], [true, false], [true, true]]) {
+      const pasted = ownerPort(multi, source)
+      expect(await drafts({ ...request.draft, config, ...(multi ? { targetRef } : {}) }, pasted.value)).toEqual(expected)
+      expect(pasted.calls).toHaveLength(0)
+    }
+  })
   it('D17 b: with multi-target OFF the sheet source is admitted only while the switch bit is exactly true, never with a targetRef', async () => {
     for (const sheet of [false, undefined, 'true', 1]) {
       const f = ownerPort(false, sheet)
