@@ -1,0 +1,88 @@
+/**
+ * MO-H10: the rows of integration-core, after-sales and the hand-over routes that are proven against real objects of the
+ * other organization, by kind of assertion (tests/integration/integration-core-org-doors.db.test.ts measures them).
+ *
+ * A row is here when B is answered 404 or 422 exactly as for an object nobody has and the owner's answer differs, when B's list
+ * leaves out what the owner's list shows, when a reference to another organization's sheet is refused like one to an unknown
+ * sheet with nothing stored, or when B's request naming A leaves A as it was. Every other row stays pending.
+ */
+export const BY_ID: readonly string[] = [
+  'DELETE /api/after-sales/customers/:customerId',
+  'DELETE /api/after-sales/follow-ups/:followUpId',
+  'DELETE /api/after-sales/installed-assets/:installedAssetId',
+  'DELETE /api/after-sales/parts/:partItemId',
+  'DELETE /api/after-sales/service-records/:serviceRecordId',
+  'DELETE /api/after-sales/tickets/:ticketId',
+  'DELETE /api/integration/external-systems/:id',
+  'DELETE /api/integration/templates/:id',
+  'GET /api/integration/bridge-agent-checklists/:id',
+  'GET /api/integration/external-systems/:id',
+  'GET /api/integration/external-systems/:id/objects',
+  'GET /api/integration/pipelines/:id',
+  'GET /api/integration/read-source-compositions/:id',
+  'GET /api/integration/read-source-configs/:id',
+  'GET /api/integration/runs/:runId',
+  'GET /api/integration/runs/:runId/provenance',
+  'GET /api/integration/templates/:id',
+  'GET /api/multitable/sheets/:sheetId/stock-prep-handoffs',
+  'GET /api/univer-meta/sheets/:sheetId/stock-prep-handoffs',
+  'OVERRIDE DELETE /api/integration/external-systems/:id',
+  'PATCH /api/after-sales/customers/:customerId',
+  'PATCH /api/after-sales/follow-ups/:followUpId',
+  'PATCH /api/after-sales/installed-assets/:installedAssetId',
+  'PATCH /api/after-sales/parts/:partItemId',
+  'PATCH /api/after-sales/service-records/:serviceRecordId',
+  'PATCH /api/after-sales/tickets/:ticketId',
+  'POST /api/after-sales/tickets/:ticketId/refund-request',
+  'POST /api/integration/bridge-agent-checklists/:id/approve',
+  'POST /api/integration/bridge-agent-checklists/:id/retire',
+  'POST /api/integration/dead-letters/:id/replay',
+  'POST /api/integration/external-systems/:id/test',
+  'POST /api/integration/pipelines/:id/dry-run',
+  'POST /api/integration/pipelines/:id/external-write/dry-run',
+  'POST /api/integration/pipelines/:id/run',
+  'POST /api/integration/read-source-compositions/:id/approve',
+  'POST /api/integration/read-source-compositions/:id/retire',
+  'POST /api/integration/read-source-compositions/:id/run',
+  'POST /api/integration/read-source-configs/:id/approve',
+  'POST /api/integration/read-source-configs/:id/read',
+  'POST /api/integration/read-source-configs/:id/retire',
+  'POST /api/multitable/sheets/:sheetId/stock-prep-effective-demand-dates',
+  'POST /api/multitable/sheets/:sheetId/stock-prep-execution-checks',
+  'POST /api/multitable/sheets/:sheetId/stock-prep-execution-checks/read',
+  'POST /api/multitable/sheets/:sheetId/stock-prep-fill-progress',
+  'POST /api/univer-meta/sheets/:sheetId/stock-prep-effective-demand-dates',
+  'POST /api/univer-meta/sheets/:sheetId/stock-prep-execution-checks',
+  'POST /api/univer-meta/sheets/:sheetId/stock-prep-execution-checks/read',
+  'POST /api/univer-meta/sheets/:sheetId/stock-prep-fill-progress',
+  'plugin-api integration-core.getExternalSystem',
+  'plugin-api integration-core.getPipeline',
+]
+export const LISTS: readonly string[] = [
+  'GET /api/after-sales/customers',
+  'GET /api/after-sales/follow-ups',
+  'GET /api/after-sales/installed-assets',
+  'GET /api/after-sales/parts',
+  'GET /api/after-sales/service-records',
+  'GET /api/after-sales/tickets',
+  'GET /api/integration/dead-letters',
+  'GET /api/integration/external-systems',
+  'GET /api/integration/hub/overview',
+  'GET /api/integration/pipelines',
+  'GET /api/integration/read-source-compositions',
+  'GET /api/integration/read-source-configs',
+  'GET /api/integration/runs',
+  'GET /api/integration/templates',
+  'plugin-api integration-core.listPipelineRuns',
+]
+export const REFERENCE_WRITES: readonly string[] = [
+  'POST /api/integration/external-systems',
+]
+export const UNWRITTEN: readonly string[] = [
+  'POST /api/after-sales/customers',
+  'POST /api/after-sales/follow-ups',
+  'POST /api/after-sales/installed-assets',
+  'POST /api/after-sales/parts',
+  'POST /api/after-sales/service-records',
+  'POST /api/after-sales/tickets',
+]

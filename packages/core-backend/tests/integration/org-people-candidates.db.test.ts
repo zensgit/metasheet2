@@ -528,6 +528,27 @@ suite('People and member groups offered to the session organization', () => {
     }
   })
 
+  it('pages invitations made at the same moment in one order', async () => {
+    const { issueInviteToken } = await import('../../src/auth/invite-tokens')
+    const { recordInvite } = await import('../../src/auth/invite-ledger')
+    const userId = fx.targets.users.localAccount
+    const email = `${userId}@s2a.test`
+    try {
+      const made: string[] = []
+      for (let i = 0; i < 6; i++) {
+        made.push((await recordInvite({ userId, email, productMode: 'platform', inviteToken: issueInviteToken({ userId, email }) }))!.id)
+      }
+      await fx.db.query("UPDATE user_invites SET created_at = '2026-01-01T00:00:00Z' WHERE user_id = $1", [userId])
+      const seen: string[] = []
+      for (let page = 1; page <= made.length; page++) {
+        seen.push((await get('bAdmin', `/api/admin/invites?userId=${userId}&pageSize=1&page=${page}`)).data.data.items[0].id)
+      }
+      expect(seen).toEqual([...made].sort().reverse())
+    } finally {
+      await fx.db.query('DELETE FROM user_invites WHERE user_id = $1', [userId])
+    }
+  })
+
   it('ends a pending invitation when its account moves to another organization, where it can be sent again', async () => {
     const { issueInviteToken } = await import('../../src/auth/invite-tokens')
     const { recordInvite } = await import('../../src/auth/invite-ledger')

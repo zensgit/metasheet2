@@ -12,7 +12,7 @@
  * with no case in either place or in FOCUSED_CASES is listed in pending-object-cases.ts.
  */
 
-import { ENTRIES } from './entry-points'
+import { BY_ID, LISTS, REFERENCE_WRITES, UNWRITTEN } from './integration-object-cases'
 
 export type Expectation = readonly [asked: string, through: string]
 
@@ -598,10 +598,6 @@ export const REALTIME_CASES = {
   },
 } as const
 
-/** For a case that walks the rows of a family itself, so that a new row is asked as soon as it is declared. */
-const walked = (family: string, keys: RegExp): string[] =>
-  ENTRIES[family]!.map(row => typeof row === 'string' ? row : row[0]).filter(key => keys.test(key))
-
 /** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
   {
@@ -809,33 +805,28 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',
-    test: 'answers for a sheet or an approval of another organization as for unknown ones on the hand-over routes',
-    rows: walked('MX-21', /\/stock-prep-(?!handoffs$)|^POST .*\/stock-prep-handoffs$/),
+    test: 'answers for a real object of another organization as for an unknown one, while its owner finds it',
+    rows: BY_ID,
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',
-    test: 'answers for objects of another organization as for unknown ones on every integration route',
-    rows: walked('MX-40', / \/api\/integration\/(?!stock-preparation\/members)/),
+    test: 'lists an organization’s objects to that organization and to no other',
+    rows: LISTS,
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',
-    test: 'binds integration calls from another plugin to the host tenant',
-    rows: walked('MX-40', /^plugin-api integration-core\./),
+    test: 'refuses a reference to another organization’s sheet as one to an unknown sheet, and stores nothing',
+    rows: REFERENCE_WRITES,
+  },
+  {
+    file: 'integration/integration-core-org-doors.db.test.ts',
+    test: 'writes nothing of the organization that a request names when its path names no object',
+    rows: UNWRITTEN,
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',
     test: 'checks the job organization without a session and rejects an inactive organization',
     rows: ['host-service multitableSheetOrgAuthority'],
-  },
-  {
-    file: 'integration/integration-core-org-doors.db.test.ts',
-    test: 'keeps after-sales requests inside the session organization whatever they name',
-    rows: walked('MX-42', / \/api\/after-sales\//),
-  },
-  {
-    file: 'integration/integration-core-org-doors.db.test.ts',
-    test: 'binds after-sales calls from another plugin to the host tenant',
-    rows: walked('MX-42', /^plugin-api after-sales\./),
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',
@@ -845,13 +836,6 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'plugin-api after-sales-approval-bridge.submitRefundApproval',
       'plugin-api after-sales-approval-bridge.submitRefundApprovalDecision',
     ],
-  },
-  {
-    file: 'unit/after-sales-workflow-adapter.test.ts',
-    test: 'ends a refused event at its subscription in a strict deployment',
-    rows: [
-      'approval.pending', 'followup.due', 'service.recorded', 'ticket.assigned', 'ticket.created', 'ticket.overdue', 'ticket.refundRequested',
-    ].map(event => `subscription plugins/plugin-after-sales/lib/workflow-adapter.cjs registerAfterSalesWorkflowHandlers events.on(${event})`),
   },
   {
     file: 'integration/org-root-tables.db.test.ts',

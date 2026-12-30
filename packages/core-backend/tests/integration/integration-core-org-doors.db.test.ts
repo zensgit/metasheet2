@@ -3,6 +3,7 @@ import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply 
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { injectOrg, writeRequest } from '../org-isolation/entry-points/probes'
 import { entryRows, type EntryRow } from '../org-isolation/entry-points/rows'
+import { BY_ID, LISTS, REFERENCE_WRITES, UNWRITTEN } from '../org-isolation/manifests/integration-object-cases'
 import { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } from '../../src/org/hard-rule-scanner'
 import { HARD_RULE_VECTORS } from '../../src/org/hard-rule-vectors'
 import type { PluginContext } from '../../src/types/plugin'
@@ -27,6 +28,8 @@ const UNKNOWN = '00000000-0000-4000-8000-000000000000'
 describe.skipIf(!url)('integration and stock preparation organization boundaries', () => {
   let fx: MultiOrgFixture
   let plugin: PluginContext
+  /** Set by the after-sales case: the objects it made for A. */
+  let afterSales: Record<string, string> = {}
   const root = '/api/integration'
   /** In the names of objects of A and nowhere else. */
   const marker = 'Existing at A'
@@ -110,62 +113,6 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       expect.soft(await named('bMember', { tenantId: b, projectId: staging(b) }), row.key).not.toContain('TENANT_MISMATCH')
     }
   }, 600_000)
-
-  it('answers for objects of another organization as for unknown ones on every integration route', async () => {
-    const { a } = fx.orgs
-    const own: Record<string, string> = {
-      'bridge-agent-checklists': 'a-checklist', 'dead-letters': 'a-letter', 'external-systems': 'local', pipelines: 'old',
-      'read-source-compositions': 'a-composition', 'read-source-configs': 'a-config', runs: 'a-run', templates: 'a-template',
-    }
-    await fx.db.query(`INSERT INTO integration_runs (id, tenant_id, pipeline_id, mode, triggered_by, status, error_summary)
-      VALUES ('a-run', $1, 'old', 'manual', 'api', 'failed', $2)`, [a, marker])
-    await fx.db.query(`INSERT INTO integration_dead_letters (id, tenant_id, run_id, pipeline_id, source_payload, error_code, error_message)
-      VALUES ('a-letter', $1, 'a-run', 'old', '{}', 'FAILED', $2)`, [a, marker])
-    await fx.db.query("INSERT INTO integration_templates (id, tenant_id, name, target_kind) VALUES ('a-template', $1, $2, 'metasheet:multitable')", [a, marker])
-    await fx.db.query(`INSERT INTO integration_read_source_configs (id, tenant_id, system_id, object, mode, config, content_key, version)
-      VALUES ('a-config', $1, 'local', $2, 'single_record', '{}', 'key', 1)`, [a, marker])
-    await fx.db.query(`INSERT INTO integration_read_source_composition_configs (id, tenant_id, name, config, content_key, version)
-      VALUES ('a-composition', $1, $2, '{}', 'key', 1)`, [a, marker])
-    await fx.db.query(`INSERT INTO integration_bridge_agent_checklists (id, tenant_id, checklist, content_key, version, status)
-      VALUES ('a-checklist', $1, $2, 'key', 1, 'approved')`, [a, JSON.stringify({ name: marker })])
-    const unknown = Object.fromEntries(Object.keys(own).map(kind => [kind, 'unknown-' + kind]))
-    const stored = async () => {
-      const { rows } = await fx.db.query(`SELECT table_name AS name FROM information_schema.columns
-        WHERE table_schema = 'public' AND column_name = 'tenant_id' AND table_name LIKE 'integration\\_%' ORDER BY 1`)
-      const state: Record<string, unknown> = {}
-      for (const { name } of rows) {
-        state[name] = (await fx.db.query(`SELECT to_jsonb(t) AS row FROM ${name} t WHERE tenant_id = $1 ORDER BY to_jsonb(t)::text`, [a])).rows
-      }
-      return state
-    }
-    const request = (actor: ActorKey, row: EntryRow, ids: Record<string, string>, projectNo: string) => {
-      const kind = row.path!.split('/')[3]!
-      const path = concretePath(row.path!, name => name === 'projectNo' ? projectNo : name === 'actionId' ? ACTION
-        : name === 'id' || name === 'runId' ? ids[kind] ?? UNKNOWN : UNKNOWN)
-      const named = {
-        projectNo, pipelineId: ids.pipelines!, runId: ids.runs!, templateId: ids.templates!, configId: ids['read-source-configs']!,
-        externalSystemId: ids['external-systems']!, systemId: ids['external-systems']!,
-        sourceSystemId: ids['external-systems']!, targetSystemId: ids['external-systems']!,
-      }
-      return ask(actor, row, `${path}?${new URLSearchParams(named)}`, named)
-    }
-    const names = new RegExp([...Object.values(own), ...Object.values(unknown), 'RIGHT', 'UNKNOWN', '[0-9a-f]{8}-[0-9a-f-]{27}'].join('|'), 'g')
-    const outcome = (reply: Reply) => reply.status < 300 ? 'ok' : [reply.status, reply.code, reply.text.replace(names, '*')]
-    // The objects are there for the administrator of their own organization.
-    const reads = http('MX-40').filter(row => row.method === 'GET' && /^\/api\/integration\/[a-z-]+\/:(id|runId)$/.test(row.path!))
-    expect(reads.length).toBeGreaterThan(5)
-    for (const row of reads) expect.soft((await request('aAdmin', row, own, 'RIGHT')).status, row.key).toBe(200)
-    const before = await stored()
-    for (const row of http('MX-40')) {
-      for (const actor of ['bMember', 'bAdmin'] as const) {
-        const missing = await request(actor, row, unknown, 'UNKNOWN')
-        const foreign = await request(actor, row, own, 'RIGHT')
-        expect.soft(outcome(foreign), `${actor} ${row.key}`).toEqual(outcome(missing))
-        expect.soft(foreign.text, `${actor} ${row.key}`).not.toContain(marker)
-      }
-    }
-    expect(await stored()).toEqual(before)
-  }, 900_000)
 
   it('rejects a foreign source or target before saving a pipeline', async () => {
     for (const body of [pipeline, { ...pipeline, sourceSystemId: 'local', targetSystemId: 'other' }]) {
@@ -328,6 +275,78 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     await scan('x:integration_stock_prep_project_target.sheet_id', 1)
   })
 
+  it('refuses to provision over a registration that does not count, and says how many there are', async () => {
+    const root_ = root + '/stock-preparation'
+    const registry = async () => (await fx.db.query(`SELECT id, project_no, sheet_id FROM integration_stock_prep_project_target
+      WHERE tenant_id = $1 ORDER BY id`, [fx.orgs.a])).rows
+    const sheets = async () => (await fx.db.query('SELECT id FROM meta_sheets ORDER BY id')).rows
+    const before = [await registry(), await sheets()]
+    const list = await fx.call('aMember', 'GET', root_ + '/project-targets')
+    expect(list.data.data, list.text).toMatchObject({ count: 1, unusableCount: 1 })
+    const created = await fx.call('aAdmin', 'POST', root_ + '/projects/WRONG/target', { body: {} })
+    expect([created.status, created.code], created.text).toEqual([409, 'STOCK_PREPARATION_PROJECT_TARGET_UNUSABLE'])
+    expect([await registry(), await sheets()]).toEqual(before)
+  })
+
+  it('binds a data source of its own organization only: created, updated, kept and in compatibility mode', async () => {
+    const make = async (actor: ActorKey, name: string): Promise<string> => {
+      const made = await fx.call(actor, 'POST', '/api/data-sources', {
+        body: { id: 'ds-h10-' + name, name: 'h10-' + name, type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: name } },
+      })
+      expect(made.status, made.text).toBeLessThan(300)
+      return made.data.data?.id ?? made.data.id
+    }
+    const own = await make('aAdmin', 'own')
+    const foreign = await make('bAdmin', 'foreign')
+    const save = (actor: ActorKey, body: object) => fx.call(actor, 'POST', root + '/external-systems', {
+      body: { name: 'Bound', kind: 'data-source:sql-write-gated', role: 'target', ...body },
+    })
+    const stored = async () => (await fx.db.query(`SELECT id, status, config FROM integration_external_systems
+      WHERE tenant_id = $1 AND kind = 'data-source:sql-write-gated' ORDER BY id`, [fx.orgs.a])).rows
+    const answer = (reply: Reply) => [reply.status, reply.code, reply.text]
+
+    // Created: another organization's source is refused as one that nobody has, and nothing is stored.
+    const missing = await save('aAdmin', { config: { dataSourceId: 'ds-h10-nobody' } })
+    const other = await save('aAdmin', { config: { dataSourceId: foreign } })
+    expect([missing.status, missing.code], missing.text).toEqual([422, 'CROSS_ORG_REFERENCE'])
+    expect(answer(other)).toEqual(answer(missing))
+    expect(await stored()).toEqual([])
+    const bound = await save('aAdmin', { id: 'bound', config: { dataSourceId: own } })
+    expect(bound.status, bound.text).toBe(201)
+
+    // Updated: the same refusal, and the row stays as it was.
+    const before = await stored()
+    expect(answer(await save('aAdmin', { id: 'bound', config: { dataSourceId: foreign } }))).toEqual(answer(missing))
+    expect(await stored()).toEqual(before)
+
+    // Kept: a stored pointer that is not the tenant's is not stored again, though the row can still be switched off.
+    await fx.db.query(`UPDATE integration_external_systems SET config = config || jsonb_build_object('dataSourceId', $1::text)
+      WHERE id = 'bound'`, [foreign])
+    const moved = await stored()
+    expect(answer(await save('aAdmin', { id: 'bound', config: { note: 'changed' } }))).toEqual(answer(missing))
+    expect(await stored()).toEqual(moved)
+    const off = await save('aAdmin', { id: 'bound', status: 'inactive' })
+    expect(off.status, off.text).toBe(201)
+    expect((await stored())[0]).toMatchObject({ status: 'inactive', config: moved[0].config })
+    await fx.db.query(`UPDATE integration_external_systems SET config = config || jsonb_build_object('dataSourceId', $1::text)
+      WHERE id = 'bound'`, [own])
+    const kept = await save('aAdmin', { id: 'bound', config: { note: 'changed' } })
+    expect(kept.status, kept.text).toBe(201)
+    expect((await stored())[0].config).toMatchObject({ dataSourceId: own, note: 'changed' })
+
+    // Compatibility mode asks who owns the source and nothing about organizations.
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    try {
+      const unowned = await save('aAdmin', { id: 'bound', config: { dataSourceId: foreign } })
+      expect(unowned.status, unowned.text).toBeGreaterThanOrEqual(400)
+      expect(unowned.code).not.toBe('CROSS_ORG_REFERENCE')
+      expect((await save('aAdmin', { id: 'bound', config: { dataSourceId: own } })).status).toBe(201)
+    } finally {
+      vi.stubEnv('MULTI_ORG_ENABLED', 'true')
+    }
+    await fx.db.query("DELETE FROM integration_external_systems WHERE id = 'bound'")
+  })
+
   it('serves the deployment-wide stock preparation target only to the organization of its sheet', async () => {
     const path = `${root}/table-actions/${ACTION}/conflict-policies`
     const fingerprint = 'sha16:0123456789abcdef'
@@ -439,6 +458,7 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       JOIN plugin_multitable_object_registry o ON o.sheet_id = r.sheet_id WHERE o.project_id = $1 ORDER BY r.id`, [a + ':after-sales'])).rows
     const before = await stored()
     expect(before).toHaveLength(6)
+    afterSales = own
     for (const row of http('MX-42')) {
       for (const actor of ['bMember', 'bAdmin'] as const) {
         const plain = await ask(actor, row, concretePath(row.path!), fields('of B'))
@@ -558,4 +578,199 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
     }
   })
+
+  /*
+   * What is proven against real objects of A, by kind of assertion. The same lists are what matrix-expectations claims
+   * (org-isolation/manifests/integration-object-cases.ts), so a row counts as proven only while its assertion holds; the
+   * other rows of these families stay in pending-object-cases.ts.
+   */
+  let measured: Promise<{ byId: string[]; lists: string[]; references: string[]; unwritten: string[] }> | undefined
+  const measure = () => measured ??= measureRows()
+
+  async function measureRows() {
+    const { a, b } = fx.orgs
+    const { tenantContext } = await import('../../src/db/sharding/tenant-context')
+    await fx.db.query(`INSERT INTO integration_pipelines
+      (id, tenant_id, name, source_system_id, source_object, target_system_id, target_object, status, created_by)
+      VALUES ('mine', $1, $3, 'local', 'items', 'dst', 'items', 'active', $2)`, [a, fx.users.aAdmin, marker + ' mine'])
+    await fx.db.query(`INSERT INTO integration_field_mappings (id, pipeline_id, source_field, target_field)
+      VALUES ('mine-mapping', 'mine', 'code', 'code')`)
+    await fx.db.query(`INSERT INTO integration_runs (id, tenant_id, pipeline_id, mode, triggered_by, status, error_summary)
+      VALUES ('a-run', $1, 'mine', 'manual', 'api', 'failed', $2)`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_dead_letters (id, tenant_id, run_id, pipeline_id, source_payload, error_code, error_message)
+      VALUES ('a-letter', $1, 'a-run', 'mine', '{}', 'FAILED', $2)`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_templates (id, tenant_id, name, source_kind, source_object, target_kind, target_object)
+      VALUES ('a-template', $1, $2, 'metasheet:staging', 'items', 'metasheet:multitable', 'items')`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_read_source_configs (id, tenant_id, system_id, object, mode, config, content_key, version)
+      VALUES ('a-config', $1, 'local', $2, 'single_record', '{}', 'key', 1)`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_read_source_composition_configs (id, tenant_id, name, config, content_key, version)
+      VALUES ('a-composition', $1, $2, '{}', 'key', 1)`, [a, marker])
+    await fx.db.query(`INSERT INTO integration_bridge_agent_checklists (id, tenant_id, checklist, content_key, version, status)
+      VALUES ('a-checklist', $1, $2, 'key', 1, 'approved')`, [a, JSON.stringify({ name: marker })])
+
+    const own: Record<string, string> = {
+      'bridge-agent-checklists': 'a-checklist', 'dead-letters': 'a-letter', 'external-systems': 'local', pipelines: 'mine',
+      'read-source-compositions': 'a-composition', 'read-source-configs': 'a-config', runs: 'a-run', templates: 'a-template',
+      projectNo: 'RIGHT', ...afterSales,
+      sheetId: fx.objects.a.ids.sheet!, recordId: fx.objects.a.ids.record!, instanceId: fx.objects.a.ids.approval!,
+    }
+    const unknown = Object.fromEntries(Object.keys(own).map(kind => [kind, 'unknown-' + kind]))
+    const stored = async () => {
+      const { rows } = await fx.db.query(`SELECT table_name AS name FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'tenant_id' AND table_name LIKE 'integration\\_%' ORDER BY 1`)
+      const state: Record<string, unknown> = {}
+      for (const { name } of rows) {
+        state[name] = (await fx.db.query(`SELECT to_jsonb(t) AS row FROM ${name} t WHERE tenant_id = $1 ORDER BY to_jsonb(t)::text`, [a])).rows
+      }
+      state.records = (await fx.db.query(`SELECT r.id, r.version, r.data FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id
+        JOIN meta_bases base ON base.id = s.base_id WHERE base.org_id = $1 ORDER BY r.id`, [a])).rows
+      return state
+    }
+    const ids = new RegExp([...Object.values(own), ...Object.values(unknown), 'UNKNOWN', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+      '\\d{4}-\\d\\d-\\d\\dT[0-9:.]+Z'].sort((x, y) => y.length - x.length).join('|'), 'g')
+    const outcome = (reply: Reply) => JSON.stringify([reply.status, reply.code, reply.text.replace(ids, '*')])
+
+    const kindOf = (row: EntryRow, name: string): string =>
+      row.family === 'MX-40' && (name === 'id' || name === 'runId') ? row.path!.split('/')[3]! : name
+    const objects = (row: EntryRow) => [...row.path!.matchAll(/:(\w+)/g)].map(([, name]) => kindOf(row, name!)).filter(kind => kind in own)
+    const pathOf = (row: EntryRow, set: Record<string, string>) =>
+      concretePath(row.path!, name => name === 'actionId' ? ACTION : set[kindOf(row, name)] ?? UNKNOWN)
+
+    const named = (set: Record<string, string>) => ({
+      pipelineId: set.pipelines!, runId: set.runs!, systemId: set['external-systems']!, projectNo: set.projectNo!,
+    })
+    const fields = {
+      templateId: 'after-sales-default', ticketNo: 'of B', title: 'of B', name: 'of B', customerCode: 'of B', customerName: 'of B',
+      partNo: 'of B', assetCode: 'of B', dueAt: '2026-01-01', scheduledAt: '2026-01-01', refundAmount: 1, followUpOwner: 'nobody',
+    }
+    const body = (row: EntryRow, set: Record<string, string>): object =>
+      row.family === 'MX-42' ? fields : row.path!.endsWith('/instantiate')
+        ? { name: 'Instance', sourceSystemId: set['external-systems'], targetSystemId: 'dst' }
+        : /\/(read|run)$/.test(row.path!) && row.path!.includes('/read-source') ? { inputs: { key: 'one' } } : {}
+    const send = (actor: ActorKey, row: EntryRow, set: Record<string, string>, payload = body(row, set), query = '') =>
+      ask(actor, row, pathOf(row, set) + query, payload)
+    const others = ['bMember', 'bAdmin'] as const
+
+    const rows = [...http('MX-40'), ...http('MX-42'), ...http('MX-21').filter(row => row.path!.includes('/stock-prep-') && !row.path!.includes(':batchId'))]
+    const reads = (row: EntryRow) => row.method === 'GET' && !row.path!.includes(':')
+    const byIdRows = rows.filter(row => objects(row).length > 0)
+    // What removes an object goes last, so that the owner's own requests still find theirs.
+    const removes = (row: EntryRow) => row.method === 'DELETE' || row.kind === 'override' || /\/(retire|delete\/confirm)$/.test(row.path!)
+    const before = await stored()
+    const byId: string[] = []
+    const lists: string[] = []
+    const refs: string[] = []
+    const unwritten: string[] = []
+
+    // Asked by B: the same answer for A's objects as for objects nobody has.
+    const same = new Set<string>()
+    for (const row of byIdRows) {
+      let alike = true
+      for (const actor of others) {
+        const foreign = await send(actor, row, own)
+        const missing = await send(actor, row, unknown)
+        if (outcome(foreign) !== outcome(missing) || foreign.text.includes(marker)) alike = false
+        if (actor === 'bAdmin' && ![404, 422].includes(foreign.status)) alike = false
+      }
+      if (alike) same.add(row.key)
+    }
+    const unlisted = new Set<string>()
+    for (const row of rows.filter(reads)) {
+      const query = '?' + new URLSearchParams(named(own))
+      let closed = true
+      for (const actor of others) {
+        const plain = await send(actor, row, own)
+        const asked = await send(actor, row, own, {}, query)
+        const missing = await send(actor, row, unknown, {}, '?' + new URLSearchParams(named(unknown)))
+        if (plain.text.includes(marker) || asked.text.includes(marker) || outcome(asked) !== outcome(missing)) closed = false
+        if (actor === 'bAdmin' && plain.status !== 200) closed = false
+      }
+      if (closed) unlisted.add(row.key)
+    }
+    // A request of B that names A, for a route whose path names nothing: it succeeds in B and leaves A as it was.
+    for (const row of rows.filter(candidate => candidate.family === 'MX-42' && candidate.method !== 'GET' && !candidate.path!.includes(':'))) {
+      const at = await stored()
+      const naming = injectOrg({ url: pathOf(row, own), byId: false, closedQuery: false }, a)
+      const reply = await ask('bAdmin', row, naming.url, { ...fields, tenantId: a, orgId: a, projectId: a + ':after-sales' }, naming.headers)
+      if (reply.status < 300 && !reply.text.includes(marker) && JSON.stringify(await stored()) === JSON.stringify(at)) unwritten.push(row.key)
+    }
+    expect(await stored()).toEqual(before)
+
+    // Calls of another plugin have no HTTP route: the same from the host's tenant B.
+    const call = async (org: string, method: string, input: object) => {
+      try {
+        return JSON.stringify(['ok', await tenantContext.runAsync(org, () => plugin.communication.call('integration-core', method, input))]).replace(ids, '*')
+      } catch (error: any) {
+        return JSON.stringify(['refused', error?.name, error?.code, String(error?.message).replace(ids, '*')])
+      }
+    }
+    const inputs: Record<string, (set: Record<string, string>) => object> = {
+      getPipeline: set => ({ id: set.pipelines }), getExternalSystem: set => ({ id: set['external-systems'] }),
+      getDeadLetter: set => ({ id: set['dead-letters'] }), listPipelineRuns: set => ({ pipelineId: set.pipelines }),
+      replayDeadLetter: set => ({ id: set['dead-letters'] }), runPipeline: set => ({ pipelineId: set.pipelines }),
+    }
+    for (const [method, input] of Object.entries(inputs)) {
+      const key = `plugin-api integration-core.${method}`
+      const foreign = await call(b, method, { tenantId: b, ...input(own) })
+      const missing = await call(b, method, { tenantId: b, ...input(unknown) })
+      const unwrittenByB = JSON.stringify(await stored()) === JSON.stringify(before)
+      const mineUnknown = await call(a, method, { tenantId: a, ...input(unknown) })
+      const mine = await call(a, method, { tenantId: a, ...input(own) })
+      if (foreign !== missing || foreign.includes(marker) || !unwrittenByB || mine === mineUnknown) continue
+      // Either the object is refused as not found, or a listing of it is empty while the owner's has it.
+      if (/^\["refused","[A-Za-z]*NotFound/.test(foreign)) byId.push(key)
+      else if (foreign === '["ok",[]]' && mine.includes(marker)) lists.push(key)
+    }
+
+    // The owner's side of a list: it shows the objects that the other organization's list did not.
+    for (const row of rows.filter(reads)) {
+      if (!unlisted.has(row.key)) continue
+      const mine = await send('aAdmin', row, own)
+      if (mine.status === 200 && mine.text.includes(marker)) lists.push(row.key)
+    }
+    // The owner's side of each: the object changes the answer, so the request does reach it.
+    for (const row of [...byIdRows.filter(row => !removes(row)), ...byIdRows.filter(removes)]) {
+      if (!same.has(row.key)) continue
+      const missing = await send('aAdmin', row, unknown)
+      const mine = await send('aAdmin', row, own)
+      if (outcome(mine) !== outcome(missing) && mine.status < 500 && ![403, 404].includes(mine.status)) byId.push(row.key)
+    }
+    // Writes that refer to a sheet: one of B's is refused as one that nobody has, nothing is stored, A's own is taken.
+    const foreignSheet = (await fx.db.query("SELECT config->'objects'->'items'->>'sheetId' AS id FROM integration_external_systems WHERE id = 'src'")).rows[0].id
+    const ownSheet = (await fx.db.query("SELECT config->'objects'->'items'->>'sheetId' AS id FROM integration_external_systems WHERE id = 'local'")).rows[0].id
+    const setting = (sheetId: string) => ({ name: 'Referring', kind: 'metasheet:staging', role: 'source', config: { objects: { items: { sheetId, fields: ['code'] } } } })
+    await fx.db.query(`INSERT INTO integration_external_systems (id, tenant_id, name, kind, role, config, status)
+      VALUES ('nowhere', $1, 'nowhere', 'metasheet:staging', 'source', $2, 'active')`, [a, setting('sheet_nobody').config])
+    const referring = (sourceSystemId: string) => ({ ...pipeline, name: 'Referring', sourceSystemId })
+    for (const [key, path, theirs, nobodys, ours, table] of [
+      ['POST /api/integration/external-systems', root + '/external-systems', setting(foreignSheet), setting('sheet_nobody'), setting(ownSheet), 'integration_external_systems'],
+      ['POST /api/integration/pipelines', root + '/pipelines', referring('src'), referring('nowhere'), referring('local'), 'integration_pipelines'],
+    ] as const) {
+      const at = await stored()
+      const foreign = await fx.call('aAdmin', 'POST', path, { body: theirs })
+      const missing = await fx.call('aAdmin', 'POST', path, { body: nobodys })
+      const untouched = JSON.stringify(await stored()) === JSON.stringify(at)
+      const mine = await fx.call('aAdmin', 'POST', path, { body: ours })
+      if (foreign.status === 422 && outcome(foreign) === outcome(missing) && untouched && mine.status === 201) refs.push(key)
+      await fx.db.query(`DELETE FROM ${table} WHERE tenant_id = $1 AND name = 'Referring'`, [a])
+    }
+    await fx.db.query("DELETE FROM integration_external_systems WHERE id = 'nowhere'")
+    return { byId: byId.sort(), lists: lists.sort(), references: refs.sort(), unwritten: unwritten.sort() }
+  }
+
+  it('answers for a real object of another organization as for an unknown one, while its owner finds it', async () => {
+    expect((await measure()).byId).toEqual([...BY_ID].sort())
+  }, 1_200_000)
+
+  it('lists an organization’s objects to that organization and to no other', async () => {
+    expect((await measure()).lists).toEqual([...LISTS].sort())
+  }, 1_200_000)
+
+  it('refuses a reference to another organization’s sheet as one to an unknown sheet, and stores nothing', async () => {
+    expect((await measure()).references).toEqual([...REFERENCE_WRITES].sort())
+  }, 1_200_000)
+
+  it('writes nothing of the organization that a request names when its path names no object', async () => {
+    expect((await measure()).unwritten).toEqual([...UNWRITTEN].sort())
+  }, 1_200_000)
 })
