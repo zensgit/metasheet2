@@ -5008,10 +5008,12 @@ export function adminUsersRouter(): Router {
   r.get('/api/admin/users/profile-options', authenticate, async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
+      // Suggestions come from the same active members as the picker of people.
+      const params: unknown[] = []
       const { rows } = await query(`SELECT
         array_agg(DISTINCT department ORDER BY department) FILTER (WHERE trim(department) <> '') AS departments,
         array_agg(DISTINCT position ORDER BY position) FILTER (WHERE trim(position) <> '') AS positions
-        FROM users WHERE deleted_at IS NULL`)
+        FROM users WHERE deleted_at IS NULL${orgPeopleCondition(req, 'users.id', params)}`, params)
       return jsonOk(res, { departments: rows[0]?.departments || [], positions: rows[0]?.positions || [] })
     } catch (error) {
       return sendAdminUsersServerFailure(req, res, 'USER_PROFILE_OPTIONS_FAILED', 'Failed to load profile options', error)

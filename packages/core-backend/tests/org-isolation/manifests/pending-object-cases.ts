@@ -79,7 +79,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/admin/directory/org-transfers/:transferId/apply',
   'POST /api/admin/directory/org-transfers/:transferId/cancel',
   'POST /api/admin/directory/org-transfers/:transferId/scan',
-  'GET /api/admin/users/profile-options',
   // MX-10
   'DELETE /api/admin/org-profile/logo',
   'GET /api/admin/org-profile',

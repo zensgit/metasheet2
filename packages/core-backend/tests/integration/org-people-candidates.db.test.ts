@@ -303,6 +303,40 @@ suite('People and member groups offered to the session organization', () => {
     }
   })
 
+  it('offers department and position choices only from active members of the acting organization', async () => {
+    const path = '/api/admin/users/profile-options'
+    const { aMember, bMember } = fx.users
+    const a = fx.objects.a.marker
+    const b = fx.objects.b.marker
+    const prior = await fx.db.query('SELECT id, department, position FROM users WHERE id = ANY($1::text[])', [[aMember, bMember]])
+    const setProfile = (id: string, department: string | null, position: string | null) =>
+      fx.db.query('UPDATE users SET department = $2, position = $3 WHERE id = $1', [id, department, position])
+    const options = async (actor: ActorKey, suffix = '') => (await get(actor, path + suffix)).data.data
+    try {
+      await setProfile(aMember, a + '-department', a + '-position')
+      await setProfile(bMember, b + '-department', b + '-position')
+      expect((await fx.call('aMember', 'GET', path)).status).toBe(403)
+      const own = await options('aAdmin', '?orgId=' + fx.orgs.b)
+      expect(own.departments).toContain(a + '-department')
+      expect(own.positions).toContain(a + '-position')
+      expect(own.departments).not.toContain(b + '-department')
+      expect(own.positions).not.toContain(b + '-position')
+      const other = await options('bAdmin')
+      expect(other.departments).toContain(b + '-department')
+      expect(other.positions).toContain(b + '-position')
+      // The inactive membership of aMember in B must never contribute a suggestion.
+      expect(other.departments).not.toContain(a + '-department')
+      expect(other.positions).not.toContain(a + '-position')
+      await compatibility(async () => {
+        const all = await options('aAdmin')
+        expect(all.departments).toEqual(expect.arrayContaining([a + '-department', b + '-department']))
+        expect(all.positions).toEqual(expect.arrayContaining([a + '-position', b + '-position']))
+      })
+    } finally {
+      for (const row of prior.rows) await setProfile(row.id, row.department, row.position)
+    }
+  })
+
   it('uses the same roster for an off-page pinned profile, summary and role options', async () => {
     const id = fx.users.aMember
     const list = async () => (await get('bAdmin', `/api/admin/users?meta=1&q=${id}&page=2&userId=${id}`)).data.data
