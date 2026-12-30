@@ -258,6 +258,63 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     })
   })
 
+  it('a chart and a dashboard keep the name of something that was deleted', async () => {
+    const gone = randomUUID(), chart = randomUUID(), dash = randomUUID()
+    const foreign = fx.objects.b.ids
+    await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $2, $1, 'number')", [gone, owner.sheet])
+    const dataSource = { groupByFieldId: gone, aggregation: { function: 'count', fieldId: owner.field } }
+    const panels = [{ id: 'panel', chartId: chart, metricConfig: { valueFieldId: gone } }]
+    await fx.db.query(`INSERT INTO multitable_charts (id, name, type, sheet_id, data_source)
+      VALUES ($1, 'before', 'bar', $2, $3)`, [chart, owner.sheet, dataSource])
+    await fx.db.query('INSERT INTO multitable_dashboards (id, name, sheet_id, panels) VALUES ($1, $1, $2, $3)',
+      [dash, owner.sheet, JSON.stringify(panels)])
+    await fx.db.query('DELETE FROM meta_fields WHERE id = $1', [gone])
+    const save = (kind: 'charts' | 'dashboards', id: string, body: unknown) =>
+      fx.call('aAdmin', 'PATCH', `/api/multitable/sheets/${owner.sheet}/${kind}/${id}`, { body })
+    const stored = async () => ({
+      chart: (await fx.db.query('SELECT name, data_source FROM multitable_charts WHERE id = $1', [chart])).rows[0],
+      dash: (await fx.db.query('SELECT name, panels FROM multitable_dashboards WHERE id = $1', [dash])).rows[0],
+    })
+
+    for (const [kind, id] of [['charts', chart], ['dashboards', dash]] as const) {
+      const reply = await save(kind, id, { name: 'after' })
+      expect(reply.status, reply.text).toBe(200)
+    }
+    const renamed = { chart: { name: 'after', data_source: dataSource }, dash: { name: 'after', panels } }
+    expect(await stored()).toEqual(renamed)
+
+    // One id more than what was stored: an unknown one and one of the other organization get the same answer.
+    const refusal = { status: 422, code: 'CROSS_ORG_REFERENCE' }
+    const more = [
+      (id: string) => save('charts', chart, { dataSource: { ...dataSource, filterFieldId: id } }),
+      (id: string) => save('dashboards', dash, { panels: [...panels, { id: 'more', filterConfig: { fieldId: id } }] }),
+      (id: string) => save('dashboards', dash, { panels: [...panels, { id: 'more', chartId: id }] }),
+    ]
+    for (const [index, send] of more.entries()) {
+      const unknown = await send(randomUUID())
+      expect(unknown, unknown.text).toMatchObject(refusal)
+      expect((await send(index === 2 ? foreign.chart : foreign.field)).text).toBe(unknown.text)
+    }
+
+    // What was stored and now belongs to the other organization is refused.
+    await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type) VALUES ($1, $2, 'Other', 'string')", [gone, foreign.sheet])
+    for (const [kind, id] of [['charts', chart], ['dashboards', dash]] as const) {
+      const reply = await save(kind, id, { name: 'last' })
+      expect(reply, reply.text).toMatchObject(refusal)
+    }
+    await fx.db.query('DELETE FROM meta_fields WHERE id = $1', [gone])
+    expect(await stored()).toEqual(renamed)
+
+    // A panel outlives its chart when the chart's row is removed without the dashboard.
+    await fx.db.query('DELETE FROM multitable_charts WHERE id = $1', [chart])
+    const later = await save('dashboards', dash, { name: 'later' })
+    expect(later.status, later.text).toBe(200)
+    await fx.db.query("INSERT INTO multitable_charts (id, name, type, sheet_id) VALUES ($1, $1, 'bar', $2)", [chart, foreign.sheet])
+    const last = await save('dashboards', dash, { name: 'last' })
+    expect(last, last.text).toMatchObject(refusal)
+    await fx.db.query('DELETE FROM multitable_charts WHERE id = $1', [chart])
+  })
+
   describe.each([
     { strict: true, other: true, refused: true },
     { strict: true, other: false, refused: false },

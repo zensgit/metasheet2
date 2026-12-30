@@ -29,10 +29,14 @@ function dashboardWrite<T>(write: (tx: typeof db) => Promise<T>): Promise<T> {
   return isMultiOrgStrict() ? db.transaction().execute(write) : write(db)
 }
 
+type SheetReferences = Partial<Record<'meta_views' | 'meta_fields' | 'multitable_charts', unknown[]>>
+
+/** `stored` is what the same chart or dashboard named before this write: of that, an id that nothing has any more may stay. */
 async function assertSameSheet(
   tx: typeof db,
   sheetId: string,
-  refs: Partial<Record<'meta_views' | 'meta_fields' | 'multitable_charts', unknown[]>>,
+  refs: SheetReferences,
+  stored: SheetReferences = {},
 ): Promise<void> {
   let hasReferences = false
   for (const table of ['meta_views', 'meta_fields', 'multitable_charts'] as const) {
@@ -42,22 +46,56 @@ async function assertSameSheet(
     if (!ids.every((id): id is string => typeof id === 'string')) throw new CrossOrgReferenceError()
     const found = await tx.selectFrom(table).select('id')
       .where('sheet_id', '=', sheetId).where('id', 'in', ids).forShare().execute()
-    if (found.length !== ids.length) throw new CrossOrgReferenceError()
+    if (found.length === ids.length) continue
+    const here = new Set(found.map(row => row.id))
+    const rest = ids.filter(id => !here.has(id))
+    if (rest.some(id => !stored[table]?.includes(id))) throw new CrossOrgReferenceError()
+    const elsewhere = await tx.selectFrom(table).select('id').where('id', 'in', rest).limit(1).execute()
+    if (elsewhere.length) throw new CrossOrgReferenceError()
   }
   if (hasReferences) {
     await assertSheetReferences((text, params) => tx.executeQuery(CompiledQuery.raw(text, params)), { sheetId }, [sheetId])
   }
 }
 
-async function assertChartReferences(tx: typeof db, chart: ChartConfig): Promise<void> {
+/** What a chart names. `strict` refuses a data source that is no object; what was stored before is read as far as it goes. */
+function chartReferences(chart: Pick<ChartConfig, 'viewId' | 'dataSource'>, strict: boolean): SheetReferences {
+  let source: unknown = chart.dataSource
+  try {
+    if (typeof source === 'string') source = JSON.parse(source)
+  } catch (error) {
+    if (strict) throw error
+    source = null
+  }
+  if (Array.isArray(source) || typeof source === 'string') {
+    if (strict) throw new CrossOrgReferenceError()
+    source = null
+  }
+  const settings = (source ?? {}) as Record<string, unknown> & { aggregation?: { fieldId?: unknown } }
+  const fields = Object.entries(settings).filter(([key]) => key.endsWith('FieldId')).map(([, id]) => id)
+  return { meta_views: [chart.viewId], meta_fields: [...fields, settings.aggregation?.fieldId] }
+}
+
+async function assertChartReferences(tx: typeof db, chart: ChartConfig, stored?: ChartConfig): Promise<void> {
   if (!isMultiOrgStrict()) return
-  const source = typeof chart.dataSource === 'string' ? JSON.parse(chart.dataSource) : chart.dataSource
-  if (Array.isArray(source) || typeof source === 'string') throw new CrossOrgReferenceError()
-  const fields = Object.entries(source ?? {}).filter(([key]) => key.endsWith('FieldId')).map(([, id]) => id)
-  await assertSameSheet(tx, chart.sheetId, {
-    meta_views: [chart.viewId],
-    meta_fields: [...fields, source?.aggregation?.fieldId],
-  })
+  await assertSameSheet(tx, chart.sheetId, chartReferences(chart, true), stored ? chartReferences(stored, false) : {})
+}
+
+/** What the panels of a dashboard name, as far as they can be read. */
+function panelReferences(input: unknown): SheetReferences {
+  let panels = input
+  try {
+    if (typeof panels === 'string') panels = JSON.parse(panels)
+  } catch {
+    panels = []
+  }
+  const charts: unknown[] = []
+  const fields: unknown[] = []
+  for (const panel of Array.isArray(panels) ? panels : []) {
+    charts.push(panel?.chartId)
+    fields.push(panel?.metricConfig?.valueFieldId, panel?.filterConfig?.fieldId)
+  }
+  return { multitable_charts: charts, meta_fields: fields }
 }
 
 // Bind the checked array as JSONB. The driver encodes a JS array as a PostgreSQL array.
@@ -67,7 +105,7 @@ function panelsValue(panels: DashboardPanel[]) {
     : panels as unknown as Record<string, unknown>[]
 }
 
-async function checkedPanels(tx: typeof db, sheetId: string, input: DashboardPanel[]) {
+async function checkedPanels(tx: typeof db, sheetId: string, input: DashboardPanel[], stored?: unknown) {
   if (!isMultiOrgStrict()) return panelsValue(input)
   const panels = typeof input === 'string' ? JSON.parse(input) : input
   if (!Array.isArray(panels)) {
@@ -84,7 +122,7 @@ async function checkedPanels(tx: typeof db, sheetId: string, input: DashboardPan
     charts.push(panel?.chartId)
     fields.push(panel?.metricConfig?.valueFieldId, panel?.filterConfig?.fieldId)
   }
-  await assertSameSheet(tx, sheetId, { multitable_charts: charts, meta_fields: fields })
+  await assertSameSheet(tx, sheetId, { multitable_charts: charts, meta_fields: fields }, panelReferences(stored))
   return panelsValue(panels)
 }
 
@@ -174,7 +212,7 @@ export class DashboardService {
     }
 
     await dashboardWrite(async (tx) => {
-      await assertChartReferences(tx, updated)
+      await assertChartReferences(tx, updated, existing)
       await tx
         .updateTable('multitable_charts')
         .set({
@@ -214,7 +252,7 @@ export class DashboardService {
         if (filtered.length !== panels.length) {
           await tx
             .updateTable('multitable_dashboards')
-            .set({ panels: await checkedPanels(tx, dash.sheet_id, filtered) })
+            .set({ panels: await checkedPanels(tx, dash.sheet_id, filtered, panels) })
             .where('id', '=', dash.id)
             .execute()
         }
@@ -284,7 +322,7 @@ export class DashboardService {
     }
 
     await dashboardWrite(async (tx) => {
-      const panels = await checkedPanels(tx, updated.sheetId, updated.panels)
+      const panels = await checkedPanels(tx, updated.sheetId, updated.panels, existing.panels)
       await tx
         .updateTable('multitable_dashboards')
         .set({ name: updated.name, panels })
