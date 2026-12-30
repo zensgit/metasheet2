@@ -1,4 +1,5 @@
 import { sql, type Kysely } from 'kysely'
+import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts } from '../migration-timeouts'
 
 // The projection base of a deployment is the one of 'default'. Any other organization gets a base of its own, and its
 // id has a fixed form: the id alone says that a base holds projected approvals.
@@ -85,10 +86,17 @@ const DOWN: readonly string[] = [
   `DROP FUNCTION mo.mo_projection_base_guard()`,
 ]
 
-export async function up(db: Kysely<unknown>): Promise<void> {
-  for (const statement of UP) await sql.raw(statement).execute(db)
+async function run(db: Kysely<unknown>, statements: readonly string[]): Promise<void> {
+  const saved = await readMigrationTimeouts(db)
+  await applyMigrationTimeouts(db)
+  for (const statement of statements) await sql.raw(statement).execute(db)
+  await restoreMigrationTimeouts(db, saved)
 }
 
-export async function down(db: Kysely<unknown>): Promise<void> {
-  for (const statement of DOWN) await sql.raw(statement).execute(db)
+export function up(db: Kysely<unknown>): Promise<void> {
+  return run(db, UP)
+}
+
+export function down(db: Kysely<unknown>): Promise<void> {
+  return run(db, DOWN)
 }
