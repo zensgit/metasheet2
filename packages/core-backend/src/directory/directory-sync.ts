@@ -1641,7 +1641,8 @@ export function evaluateDirectoryDeprovisionCircuitBreaker(options: {
  *      AND is now the circuit breaker's input (owner P2 item 3).
  *   2. GLOBAL candidates (`globalCandidateCount` / `globallyClearUserIds` below) — the
  *      pre-existing "anywhere" guard, relocated here. Governs ONLY the DingTalk grant-disable
- *      and (for `mark_inactive`) `users.is_active` writes.
+ *      and (for `mark_inactive`) `users.is_active` writes. An active member of another
+ *      organization is not one either, whether or not a directory lists them there.
  * A person can now be set-1-yes/set-2-no: org A membership deactivates, grant and platform
  * account survive because org B still vouches for them.
  */
