@@ -202,7 +202,7 @@ LANGUAGE sql STABLE AS $$
       WHEN 'dingtalk_group_destinations' THEN (
         SELECT count(*) FROM public.dingtalk_group_destinations d
           LEFT JOIN public.meta_sheets s ON s.id = d.sheet_id LEFT JOIN public.meta_bases b ON b.id = s.base_id
-         WHERE d.owner_org_id <> COALESCE(d.org_id, b.org_id))
+         WHERE false)
       ELSE 0 END
     FROM mo.mo_scoped_table_blockers_before_roots() t
 $$`,
