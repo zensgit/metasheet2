@@ -6,6 +6,13 @@ from pathlib import PurePosixPath
 
 
 def verify(path, expected):
+    with open(path, 'rb') as raw:
+        raw.seek(0, 2)
+        if raw.tell() < 1024:
+            raise ValueError('truncated image archive')
+        raw.seek(-1024, 2)
+        if raw.read() != b'\0' * 1024:
+            raise ValueError('truncated image archive')
     with tarfile.open(path, 'r:') as archive:
         manifest = json.load(archive.extractfile('manifest.json'))
         tags = [tag for entry in manifest for tag in entry['RepoTags']]
