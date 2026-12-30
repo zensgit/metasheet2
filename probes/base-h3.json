@@ -1,0 +1,39 @@
+{
+  "id": "base-h3",
+  "items": [
+    {
+      "id": "base-h3-token-unit",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts",
+        "tests/unit/multi-org-fenced-startup.test.ts"
+      ]
+    },
+    {
+      "id": "base-h3-realtime-unit",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ]
+    },
+    {
+      "id": "base-h3-token-db",
+      "db": ["tests/integration/multitable-api-token-org.db.test.ts"]
+    },
+    {
+      "id": "base-h3-realtime-db",
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ]
+    },
+    {
+      "id": "base-h3-web",
+      "web": ["tests/multitable-api-token-pages.spec.ts"]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "base-h13",
+  "items": [
+    {
+      "id": "base-h13-unit",
+      "unit": [
+        "tests/unit/strict-mode-plugin-routes.test.ts",
+        "tests/unit/strict-mode-readiness.test.ts",
+        "tests/unit/strict-mode-closed-surfaces-readiness.test.ts",
+        "tests/unit/strict-mode-platform-admin.test.ts",
+        "tests/unit/platform-apps-router.test.ts"
+      ]
+    },
+    {
+      "id": "base-h13-db",
+      "db": ["tests/integration/strict-mode-closed-surfaces.db.test.ts"]
+    }
+  ]
+}

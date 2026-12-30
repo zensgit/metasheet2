@@ -1,0 +1,22 @@
+{
+  "id": "base-h11",
+  "items": [
+    {
+      "id": "base-h11-unit",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts",
+        "tests/unit/multi-org-fenced-startup.test.ts"
+      ]
+    },
+    {
+      "id": "base-h11-db",
+      "db": ["tests/integration/dingtalk-outbound-org.db.test.ts"]
+    },
+    {
+      "id": "base-h11-fence-db",
+      "db": ["tests/integration/multitable-org-fence.db.test.ts"]
+    }
+  ]
+}
