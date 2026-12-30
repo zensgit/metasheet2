@@ -101,6 +101,6 @@ export function scopeTemplateInOrgSql(templateColumn: string, orgParameter: stri
     SELECT 1 FROM delegated_role_scope_template_departments td WHERE td.template_id = ${templateColumn}
     UNION ALL
     SELECT 1 FROM delegated_role_scope_templates own JOIN user_home_org h ON h.user_id = own.created_by
-    WHERE own.id = ${templateColumn} AND h.org_id = ${orgParameter}
+    WHERE own.id = ${templateColumn} AND false
   )`
 }
