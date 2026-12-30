@@ -338,39 +338,59 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
 
     it('hands over the seats of the own approvals only', async () => {
       const seats: Kind = { seats: [['user', 'leaving']] }
-      const [own, later, foreign, unowned] = [await make(seats), await make(seats), await make({ ...seats, org: 'b' }), await make({ ...seats, org: null })]
-      const move = async (instanceIds?: string[]) => (await send('aMember', ['POST', '/api/approvals/admin/reassign',
-        { fromUserId: 'leaving', toUserId: target(), reason: 'x', ...(instanceIds ? { instanceIds } : {}) }])).data.data
-      const before = [await stateOf(foreign), await stateOf(unowned)]
-      const [unknown, told] = await listen(() => move([UNKNOWN]))
-      const [{ reason }] = unknown.skipped
-      const [refused, notices] = await listen(() => move([foreign, unowned]))
-      expect.soft(refused).toEqual({ succeeded: [], skipped: [foreign, unowned].map(id => ({ id, reason })), affectedRequesterIds: [] })
-      expect.soft(notices).toEqual(told)
-      expect.soft(await move([own, foreign])).toMatchObject({ succeeded: [own], skipped: [{ id: foreign, reason }] })
+      const ids = [await make(seats), await make(seats), await make({ ...seats, org: 'b' }), await make({ ...seats, org: null })]
+      const [own, later, foreign, unowned] = ids as [string, string, string, string]
+      const ask = (instanceIds?: string[]) => send('aMember', ['POST', '/api/approvals/admin/reassign',
+        { fromUserId: 'leaving', toUserId: target(), reason: 'x', ...(instanceIds ? { instanceIds } : {}) }])
+      const move = async (instanceIds?: string[]) => (await ask(instanceIds)).data.data
+      const before = await Promise.all(ids.map(stateOf))
+      const unknown = await ask([UNKNOWN])
+      expect([unknown.status, unknown.code]).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      // One of them refuses the whole request, in the same words.
+      for (const named of [[foreign], [unowned], [own, foreign], [own, unowned], [own, UNKNOWN]]) {
+        const [refused, notices] = await listen(() => ask(named))
+        expect.soft([refused.status, refused.text], String(named)).toEqual([unknown.status, unknown.text])
+        expect.soft(notices, String(named)).toEqual([])
+      }
+      expect.soft(await Promise.all(ids.map(stateOf))).toEqual(before)
+      expect.soft(await move([own])).toMatchObject({ succeeded: [own], skipped: [] })
       // Without ids the server looks for them itself.
       expect.soft(await move()).toMatchObject({ succeeded: [later], skipped: [] })
-      expect.soft([await stateOf(foreign), await stateOf(unowned)]).toEqual(before)
-      expect.soft((await compatible(() => move())).succeeded.sort()).toEqual([foreign, unowned].sort())
+      expect.soft([await stateOf(foreign), await stateOf(unowned)]).toEqual(before.slice(2))
+      expect.soft(await compatible(() => move([foreign, UNKNOWN]))).toMatchObject({ succeeded: [foreign], skipped: [{ id: UNKNOWN, reason: 'not-found' }] })
+      expect.soft((await compatible(() => move())).succeeded).toEqual([unowned])
     })
   })
 
   describe('what an action stores', () => {
-    it('keeps the mentioned people of the organization of the approval', async () => {
+    it('names in a comment only people of the organization of the approval', async () => {
       const id = await make({ org: 'b' })
       const { bAdmin, bMember, aMember, suspended } = fx.users
+      const ask = (method: string, tail: string, body: object) => send('bMember', [method, `/api/approvals/${id}/comments${tail}`, body])
       const write = async (method: string, tail: string, body: object): Promise<{ id: string; mentions: string[] }> => {
-        const reply = await send('bMember', [method, `/api/approvals/${id}/comments${tail}`, body])
+        const reply = await ask(method, tail, body)
         expect(reply.status, reply.text).toBeLessThan(300)
         const { rows: [{ mentions }] } = await fx.db.query('SELECT mentions FROM approval_comments WHERE id = $1', [reply.data.data.comment.id])
         return { id: reply.data.data.comment.id, mentions }
       }
-      const made = await write('POST', '', { body: 'x', mentions: [aMember, bAdmin, 'nobody', suspended] })
+      const made = await write('POST', '', { body: 'x', mentions: [bAdmin] })
       expect.soft(made.mentions).toEqual([bAdmin])
+      // People found in the text are kept or left out; a list of people is taken whole or refused.
       expect.soft((await write('POST', '', { body: `@[a](${aMember}) @[b](${bAdmin})` })).mentions).toEqual([bAdmin])
       // A change is asked about the people it adds. Somebody who has left since stays where they were named.
       await fx.db.query('UPDATE approval_comments SET mentions = $2 WHERE id = $1', [made.id, JSON.stringify(['former', bAdmin])])
-      expect.soft((await write('PATCH', `/${made.id}`, { body: 'y', mentions: ['former', aMember, bMember] })).mentions).toEqual(['former', bMember])
+      expect.soft((await write('PATCH', `/${made.id}`, { body: 'y', mentions: ['former', bMember] })).mentions).toEqual(['former', bMember])
+      const before = await stateOf(id)
+      const unknown = await ask('POST', '', { body: 'x', mentions: ['nobody'] })
+      expect([unknown.status, unknown.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+      for (const [method, tail] of [['POST', ''], ['PATCH', `/${made.id}`]] as const) {
+        for (const mentions of [['nobody'], [aMember], [suspended], [bAdmin, aMember], ['former', bMember, aMember]]) {
+          const [refused, notices] = await listen(() => ask(method, tail, { body: 'z', mentions }))
+          expect.soft([refused.status, refused.text], `${method} ${mentions}`).toEqual([unknown.status, unknown.text])
+          expect.soft(notices, `${method} ${mentions}`).toEqual([])
+        }
+      }
+      expect.soft(await stateOf(id)).toEqual(before)
       expect.soft((await compatible(() => write('POST', '', { body: 'x', mentions: [aMember, 'nobody'] }))).mentions).toEqual([aMember, 'nobody'])
     })
 

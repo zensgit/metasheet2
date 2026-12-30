@@ -115,6 +115,13 @@ function truncatedNoticeText(): string {
     : 'Showing the most recent comments only. There are too many earlier comments to load them all.'
 }
 
+/** For somebody mentioned who is not in the organization. The draft stays, so the mention can be taken out. */
+function mentionRefusedText(): string {
+  return isZh.value
+    ? '评论没有保存：被 @ 的人里有人不在本组织。请去掉该 @ 后再提交。'
+    : 'The comment was not saved: someone mentioned in it does not belong to this organization. Remove that mention and submit again.'
+}
+
 const truncatedNotice = computed(() => (client.truncated.value ? truncatedNoticeText() : ''))
 
 // -----------------------------------------------------------------------------------------------
@@ -297,6 +304,9 @@ async function handleSubmit(payload: { content: string; mentions: string[] }): P
     }
   } catch (e) {
     if (isStaleViewError(e)) await comments.loadComments(scopeTarget.value)
+    else if (comments.error.value && (e as { code?: unknown } | null)?.code === 'PRINCIPAL_NOT_IN_ORG') {
+      comments.error.value = mentionRefusedText()
+    }
   }
 }
 

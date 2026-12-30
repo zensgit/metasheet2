@@ -38,6 +38,7 @@ import { Router } from 'express'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard } from '../rbac/rbac'
 import { pool } from '../db/pg'
+import { PrincipalNotInOrgError } from '../org/principal-wall'
 import {
   createApprovalComment,
   deleteApprovalComment,
@@ -236,6 +237,9 @@ function handleApprovalCommentError(res: Response, error: unknown, fallbackCode:
   }
   if (error instanceof ApprovalCommentDeletedError) {
     return res.status(409).json(approvalCommentErrorResponse(error.code, error.message))
+  }
+  if (error instanceof PrincipalNotInOrgError) {
+    return res.status(error.statusCode).json(approvalCommentErrorResponse(error.code, error.message))
   }
   if (error instanceof ApprovalCommentValidationError) {
     return res.status(400).json(approvalCommentErrorResponse(error.code, error.message))

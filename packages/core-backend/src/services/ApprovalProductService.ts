@@ -4,6 +4,7 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql } from '../org/org-membership'
 import { assertPrincipals, keepPrincipals } from '../org/principal-wall'
+import { assertApprovalInstanceReferences } from '../org/reference-wall'
 import { orgRoleCondition } from '../org/role-home-org'
 import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batch-posts'
 import type { InboxSession } from './approval-inbox-decision'
@@ -11171,6 +11172,7 @@ export class ApprovalProductService {
     if (explicitIds.length > 200) {
       throw new ServiceError('Bulk reassign supports at most 200 instances per request', 400, 'VALIDATION_ERROR')
     }
+    await assertApprovalInstanceReferences(pool.query.bind(pool), actor, explicitIds)
 
     // In strict mode only the approvals of the acting organization, which the target is a member of.
     let candidateIds = explicitIds

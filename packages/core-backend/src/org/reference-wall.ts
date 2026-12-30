@@ -10,7 +10,7 @@
  * In compatibility mode nothing here issues a statement and nothing is refused.
  */
 import { isMultiOrgStrict } from './multi-org-mode'
-import type { ObjectOrgQuery } from './object-org'
+import { approvalInstancesInsideFence, type ObjectOrgQuery, type OrgBoundAccess } from './object-org'
 
 export const CROSS_ORG_REFERENCE = 'CROSS_ORG_REFERENCE'
 
@@ -62,4 +62,12 @@ export function assertBaseReferences(
   query: ObjectOrgQuery, owner: ReferenceOwner, baseIds: readonly string[], stored: readonly string[] = [],
 ): Promise<void> {
   return assertBeside(query, BASES_BESIDE, 'meta_bases', owner, baseIds, stored)
+}
+
+/** Refuses unless every approval instance a request names belongs to the organization of the access. */
+export async function assertApprovalInstanceReferences(
+  query: ObjectOrgQuery, access: OrgBoundAccess, instanceIds: readonly string[],
+): Promise<void> {
+  const inside = await approvalInstancesInsideFence(query, instanceIds, access)
+  if (instanceIds.some(id => !inside.has(id))) throw new CrossOrgReferenceError()
 }
