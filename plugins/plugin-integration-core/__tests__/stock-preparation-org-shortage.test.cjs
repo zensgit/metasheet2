@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
 const { mountProjectSheetRoutes, call, seedObject } = require('./support/stock-preparation-project-sheet-harness.cjs')
-const { sheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const { sheetReadPort, withElapsedTime } = require('./support/sheet-read-authority-kit.cjs')
 const { createStockPreparationInventoryRefresh } = require('../lib/stock-preparation-inventory-refresh.cjs')
 const { sheetWriteScopeKey } = require('../lib/stock-preparation-project-write-lock.cjs')
 
@@ -27,7 +27,7 @@ function mount() {
     id: 'i1:0000000001:' + key + ':sample', tenant_id: tenantId, ledger, complete: true, source: source.kind,
     data_as_of: asOf, started_at: asOf, finished_at: asOf, inventory: [stock('A')],
   }
-  const state = { snapshot, now: asOf, warehouseCode: 'W', reads: [], source }
+  const state = { snapshot, now: asOf, warehouseCode: 'W', version: 1, reads: [], loads: 0, source }
   const db = {
     async transaction(fn) { return fn(this) },
     async setTransactionIsolationLevel(level) { assert.equal(level, 'repeatable read') },
@@ -40,12 +40,13 @@ function mount() {
     async selectOne(table, where) {
       assert.equal(table, 'integration_stock_prep_inventory_snapshot')
       assert.deepEqual(where, { tenant_id: tenantId, ledger, id: snapshot.id })
+      state.loads++
       return state.snapshot
     },
   }
   const h = mountProjectSheetRoutes({ tenantId, projectNo: 'P1', serviceExtras: {
     stockPreparationDefaultWarehouseStore: {
-      async read(input) { assert.deepEqual(input, { tenantId }); return { warehouseCode: state.warehouseCode, version: 1 } },
+      async read(input) { assert.deepEqual(input, { tenantId }); return { warehouseCode: state.warehouseCode, version: state.version } },
       write() { assert.fail('read only') },
     },
     stockPreparationInventory: createStockPreparationInventoryRefresh({ db, now: () => new Date(state.now) }),
@@ -75,11 +76,11 @@ function mount() {
     sheets.set(sheetId, sheet)
     return sheet
   }
-  const port = sheetReadPort(({ sheetId }, n) => {
-    state.duringAccess?.(n)
+  const port = sheetReadPort(({ sheetId, userId }, n) => {
+    state.duringAccess?.(n, userId)
     const sheet = sheets.get(sheetId)
-    if (sheet.denied) return null
-    return { readableFieldIds: [...sheet.fields.keys()].map(sheet.field), hiddenFieldIds: sheet.hidden || [] }
+    if (sheet.denied || sheet.deniedUser === userId) return null
+    return { readableFieldIds: [...sheet.fields.keys()].map(sheet.field).filter(id => id !== sheet.omit?.[userId]), hiddenFieldIds: sheet.hidden || [] }
   })
   h.context.services.multitableSheetReadAuthority = port
   h.records.readSheetChangeTimes = async ({ projectId, sheetIds, includeRowStats }) => {
@@ -96,8 +97,9 @@ function mount() {
     state.reads.push(sheetId)
     await state.duringRead?.(sheet)
     if (sheet.unreadable) throw new Error('private detail ' + sheetId)
-    assert.deepEqual(filters, { [sheet.field('projectNo')]: sheet.registry.project_no })
-    return sheet.rows.slice(offset, offset + limit)
+    const entries = Object.entries(filters)
+    const rows = entries.length ? sheet.rows.filter(row => entries.every(([key, value]) => row.data[key] === value)) : sheet.rows
+    return rows.slice(offset, offset + limit)
   }
   const get = (query = {}, req = {}) => call(h.routes, 'GET', route, { query, user, authenticatedTenantId: tenantId, ...req })
   return { ...h, state, snapshot, project, port, get }
@@ -120,7 +122,9 @@ function conflict(res, reason, count) {
   assert.equal(res.body.data, undefined)
   assert.equal(res.body.error.details.reason, reason)
   if (count !== undefined) assert.equal(res.body.error.details.affectedProjectCount, count)
-  assert.doesNotMatch(JSON.stringify(res.body), /private detail|sheet_org|P1|P2/)
+  assert.doesNotMatch(JSON.stringify(res.body), /private detail|sheet_org/)
+  assert.ok(res.body.error.details.projects.length <= 20)
+  return res.body.error.details
 }
 
 test('two projects share stock once, with exact decimals, independent assemblies and manual additions', async h => {
@@ -140,6 +144,9 @@ test('two projects share stock once, with exact decimals, independent assemblies
   assert.equal(data.warehouseCode, 'W')
   assert.equal(data.excludedIssuedRowCount, 0)
   assert.equal(data.projectCount, 2)
+  assert.equal(data.complete, true)
+  assert.equal(data.incompleteProjectCount, 0)
+  assert.deepEqual(data.incompleteProjects, [])
   assert.equal(data.total, 2)
   assert.equal(data.reviewCount, 0)
   const [a, b] = data.items
@@ -151,7 +158,8 @@ test('two projects share stock once, with exact decimals, independent assemblies
   assert.deepEqual(a.projects, [{ projectNo: 'P1', quantity: '4.3' }, { projectNo: 'P2', quantity: '5' }])
   assert.equal(b.componentCode, 'B')
   assert.equal(b.shortage, '1')
-  assert.equal(h.port.calls.length, 4)
+  // Initial, read stability and final delivery checks on both sheets.
+  assert.equal(h.port.calls.length, 6)
   assert.equal(h.tenantDirectoryCalls.length, 2)
   assert.deepEqual(h.auditAppends, [])
   assert.equal(h.db.calls.some(c => /insert|update|delete/i.test(c)), false)
@@ -174,15 +182,75 @@ test('one review per material, with no partial result for mixed units or invalid
   assert.equal(data.reviewCount, 7)
   assert.equal(data.items[0].status, 'ready')
   assert.equal(data.items[0].shortage, '2')
-  assert.deepEqual(data.items.slice(1).map(item => [item.componentCode, item.reason]), [
-    ['B', 'unit_mismatch'], ['C', 'invalid_quantity'], ['D', 'missing_unit'], ['E', 'unit_mismatch'],
-    ['F', 'unit_mismatch'], ['a', 'missing_stock'], [null, 'missing_component_code'],
+  assert.deepEqual(data.items.slice(1).map(item => [item.componentCode, item.reason, item.demand]), [
+    ['E', 'unit_mismatch', '5'], ['F', 'unit_mismatch', '5'], ['a', 'code_not_in_stock', '10'],
+    ['B', 'unit_mismatch', null], ['C', 'invalid_quantity', null], ['D', 'missing_unit', null], [null, 'missing_component_code', null],
   ])
   for (const item of data.items.slice(1)) {
     assert.equal(item.status, 'review')
     assert.equal(item.shortage, null)
     assert.ok(item.projects.length)
   }
+})
+
+test('a human row without a manual key puts all demand for that code in review', async h => {
+  const p = h.project('P1')
+  p.add('A', 10)
+  p.add('A', 500, { idempotencyKey: '' }, true)
+  p.add('B', 500, { idempotencyKey: 'copied', active: false }, true)
+  const data = ok(await h.get())
+  assert.equal(data.total, 1)
+  const [a] = data.items
+  assert.equal(a.reason, 'unverified_row')
+  assert.equal(a.demand, null)
+  assert.equal(a.projects[0].quantity, null)
+  assert.equal(a.shortage, null)
+})
+
+test('active true, string true and numeric one all contribute, unknown flags require review', async h => {
+  const p = h.project('P1')
+  p.add('A', 10)
+  p.add('A', 500, { active: 'true' })
+  p.add('A', 500, { active: 1 })
+  for (const active of [false, 'false', 0, '0', ' N ', 'no']) p.add('A', 20, { active })
+  for (const active of [null, '', 'unknown', {}, 2]) p.add('B' + p.rows.length, 20, { active })
+  const data = ok(await h.get())
+  assert.equal(data.items[0].demand, '1010')
+  assert.equal(data.reviewCount, 5)
+  assert.ok(data.items.slice(1).every(i => i.reason === 'unverified_row' && i.demand === null))
+})
+
+test('foreign, empty, copied manual and ambiguous rows affect only their materials', async h => {
+  const p = h.project('P1')
+  p.add('A', 10)
+  p.add('B', 7, { projectNo: '' })
+  p.add('C', 6, { projectNo: 'elsewhere' })
+  p.add('D', 5, { idempotencyKey: 'manual:v1:other' }, true)
+  p.add('E', 4)
+  p.rows.at(-1).data.totalQuantity = 5
+  p.add('F', 4)
+  Object.assign(p.rows.at(-1).data, { active: false, componentCode: 'G' })
+  p.add('', 1, { projectNo: '' })
+  const data = ok(await h.get())
+  assert.equal(data.items[0].shortage, '7')
+  assert.deepEqual(data.items.slice(1, -1).map(i => i.componentCode), ['B', 'C', 'D', 'E', 'F', 'G'])
+  assert.ok(data.items.slice(1, -1).every(i => i.reason === 'unverified_row' && i.demand === null))
+  assert.equal(data.items.at(-1).reason, 'missing_component_code')
+})
+
+test('other warehouses establish identity and unit only, and reliable review demand is exact', async h => {
+  const p = h.project('P1')
+  for (const code of ['B', 'C', 'D', 'E', 'F']) p.add(code, '1.1')
+  h.project('P2').add('E', '2.00000000000000001')
+  const elsewhere = (code, extra) => stock(code, '100', { warehouse: 'other', ...extra })
+  h.snapshot.inventory.push(elsewhere('B'), elsewhere('C', { issueUnit: 'g' }), elsewhere('D'),
+    elsewhere('D', { erpMaterialInternalId: 'other-id' }), elsewhere('F'), elsewhere('F', { issueUnit: 'g' }))
+  const [b, ...review] = ok(await h.get()).items
+  assert.deepEqual([b.componentCode, b.netAvailable, b.shortage, b.inTransit], ['B', '0', '1.1', '0'])
+  assert.deepEqual(review.map(i => [i.componentCode, i.reason, i.demand]), [
+    ['C', 'unit_mismatch', '1.1'], ['D', 'conflicting_stock', '1.1'],
+    ['E', 'code_not_in_stock', '3.10000000000000001'], ['F', 'unit_mismatch', '1.1'],
+  ])
 })
 
 test('a material code with multiple IDs in one warehouse never uses just the first balance', async h => {
@@ -249,6 +317,203 @@ test('every project must be readable, including on recheck, without revealing an
   forbidden(await h.get())
 })
 
+test('concurrent readers share a full computation and a denied user gets no data or error detail', async h => {
+  const p = h.project('P1')
+  p.add('A', 8)
+  p.add('B', 4)
+  p.deniedUser = 'denied'
+  const denied = { user: { ...user, id: 'denied' } }
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let started
+  const reading = new Promise(resolve => { started = resolve })
+  h.state.duringRead = () => { started(); return gate }
+  const first = h.get({ pageSize: '1' })
+  await reading
+  const second = h.get({ page: '2', pageSize: '1' }, { user: { ...user, id: 'reader2' } })
+  const refused = await h.get({}, denied)
+  release()
+  const [a, b] = (await Promise.all([first, second])).map(ok)
+  assert.equal(refused.statusCode, 403)
+  assert.equal(refused.body.error.details, undefined)
+  assert.doesNotMatch(JSON.stringify(refused.body), /P1|sheet_org|count|total/i)
+  assert.equal(a.items[0].componentCode, 'A')
+  assert.equal(b.items[0].componentCode, 'B')
+  assert.equal(a.computedAt, b.computedAt)
+  assert.equal(h.state.reads.length, 1)
+  assert.equal(h.state.loads, 1)
+  assert.equal(h.port.calls.filter(c => c.userId === 'reader2').length, 2)
+  p.deniedUser = null
+  p.omit = { denied: p.field('totalQuantity') }
+  assert.equal((await h.get({}, denied)).statusCode, 403)
+  p.omit = null
+  h.state.duringAccess = (n, id) => { if (id === 'denied' && h.port.calls.filter(c => c.userId === id).length === 4) p.deniedUser = id }
+  assert.equal((await h.get({}, denied)).statusCode, 403)
+  assert.equal(h.state.reads.length, 1)
+})
+
+test('a missing readable column on the first check stays forbidden if a later check would grant access', async h => {
+  const p = h.project('P1')
+  p.add('A', 8)
+  p.omit = { reader: p.field('componentCode') }
+  h.state.duringAccess = n => { if (n === 2) p.omit = null }
+  const res = await h.get()
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.error.details, undefined)
+  assert.equal(h.state.loads, 0)
+})
+
+test('a temporary failure reading project fields is a read error for only the affected project', async h => {
+  const p = h.project('P1')
+  p.add('A', 8)
+  h.project('P2')
+  const resolve = h.provisioning.resolveExistingObjectFieldIds
+  h.provisioning.resolveExistingObjectFieldIds = async () => {
+    h.provisioning.resolveExistingObjectFieldIds = resolve
+    throw new Error('private detail')
+  }
+  assert.deepEqual(conflict(await h.get(), 'project_read_failed', 1).projects, ['P1'])
+})
+
+test('a records permission refusal during the count cannot become a named conflict', async h => {
+  h.project('P1').add('A', 1)
+  h.records.readSheetChangeTimes = async () => { throw Object.assign(new Error('private detail'), { status: 403 }) }
+  const res = await h.get()
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.error.details, undefined)
+  assert.doesNotMatch(JSON.stringify(res.body), /P1|private detail/)
+})
+
+test('a shared read error is withheld when the waiting user loses access, and is not cached', async h => {
+  const p = h.project('P1')
+  p.add('A', 8)
+  p.unreadable = true
+  h.state.duringRead = async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    p.deniedUser = 'waiting'
+  }
+  const [one, two] = await Promise.all([h.get(), h.get({}, { user: { ...user, id: 'waiting' } })])
+  assert.deepEqual(conflict(one, 'project_read_failed', 1).projects, ['P1'])
+  assert.equal(two.statusCode, 403)
+  assert.equal(two.body.error.details, undefined)
+  assert.equal(h.state.reads.length, 1)
+  p.unreadable = false
+  assert.equal(ok(await h.get()).items[0].demand, '8')
+  assert.equal(h.state.reads.length, 2)
+})
+
+test('revocation on a failed retry masks all project details', async h => {
+  const p = h.project('P1')
+  p.add('A', 3)
+  h.state.duringRead = () => {
+    if (h.state.reads.length === 1) p.rows[0].version++
+    else Object.assign(p, { denied: true, unreadable: true })
+  }
+  const res = await h.get()
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.error.details, undefined)
+})
+
+test('a revoked initiating user cannot withhold the result from another authorised reader', async h => {
+  const p = h.project('P1')
+  p.add('A', 3)
+  h.state.duringRead = async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    p.deniedUser = user.id
+  }
+  const [first, other] = await Promise.all([h.get(), h.get({}, { user: { ...user, id: 'other' } })])
+  assert.equal(first.statusCode, 403)
+  assert.equal(first.body.error.details, undefined)
+  assert.equal(ok(other).items[0].demand, '3')
+})
+
+test('revocation during the final inventory check masks results and does not populate the cache', async h => {
+  const p = h.project('P1')
+  p.add('A', 8)
+  h.state.duringHead = () => { if (h.state.reads.length) p.denied = true }
+  const res = await h.get()
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.error.details, undefined)
+  h.state.duringHead = null
+  p.denied = false
+  p.add('A', 3)
+  assert.equal(ok(await h.get()).items[0].demand, '11')
+  assert.equal(h.state.loads, 2)
+})
+
+test('cache expires after 60 seconds, with fresh checks of snapshot, warehouse version and registry', async h => {
+  const p = h.project('P1')
+  p.add('A', 5)
+  await withElapsedTime(async advance => {
+    const first = ok(await h.get())
+    assert.equal(first.computedAt, new Date(Date.now()).toISOString())
+    const checks = h.port.calls.length
+    advance(59999)
+    const cached = ok(await h.get())
+    assert.equal(cached.computedAt, first.computedAt)
+    assert.equal(h.port.calls.length, checks + 2)
+    assert.equal(h.state.reads.length, 1)
+    assert.equal(h.state.loads, 1)
+    advance(1)
+    assert.notEqual(ok(await h.get()).computedAt, first.computedAt)
+    assert.equal(h.state.loads, 2)
+    h.state.version++
+    ok(await h.get())
+    assert.equal(h.state.loads, 3)
+    h.snapshot.id += '-next'
+    assert.equal(ok(await h.get()).inventorySnapshot, h.snapshot.id)
+    assert.equal(h.state.loads, 4)
+    const q = h.project('P2')
+    q.add('A', 7)
+    assert.equal(ok(await h.get()).items[0].demand, '12')
+    q.registry.last_pull_outcome = 'failed'
+    assert.equal(ok(await h.get()).complete, false)
+    q.registry.status = 'archived'
+    assert.equal(ok(await h.get()).items[0].demand, '5')
+    h.registryRows().splice(0, 1)
+    assert.equal(ok(await h.get()).total, 0)
+    assert.equal(h.state.loads, 8)
+  })
+})
+
+test('in-process entries stay tenant bound, and evict the oldest of 16 completed organisations', async h => {
+  const { readOrgShortage } = require('../lib/stock-preparation-org-shortage.cjs')
+  const loads = []
+  const read = id => readOrgShortage({
+    context: h.context, scope: { tenantId: id }, registry: { async list() { return [] }, async count() { return 0 } },
+    async refreshFacts() { return { ready: true, byProjectNo: new Map() } },
+    async recheckAccess() {},
+    warehouse: { async read() { return { warehouseCode: 'W', version: 1 } } },
+    inventory: { async latest({ tenantId, headOnly }) {
+      if (!headOnly) loads.push(tenantId)
+      return { tenant: tenantId, ledger, inventorySnapshot: 'shared-id', dataAsOf: asOf, inventory: [] }
+    } },
+    records: { async readSheetChangeTimes() { return [] } },
+  }, { page: 1, pageSize: 1 })
+  for (let i = 0; i < 17; i++) await read('org-' + i)
+  assert.equal(loads.length, 17)
+  await read('org-16')
+  assert.equal(loads.length, 17)
+  await read('org-0')
+  assert.equal(loads.length, 18)
+})
+
+test('a newer warehouse version waits for the previous scan but does not share its refusal', async h => {
+  const p = h.project('P1')
+  p.add('A', 2)
+  let second
+  h.state.duringRead = async () => {
+    if (h.state.reads.length > 1) return
+    h.state.version++
+    second = h.get()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.state.reads.length, 1)
+  }
+  conflict(await h.get(), 'warehouse_changed')
+  assert.equal(ok(await second).items[0].demand, '2')
+  assert.equal(h.state.reads.length, 2)
+})
+
 test('deny missing tier and foreign scope before any main table read', async h => {
   const p = h.project('P1')
   assert.equal((await h.get({}, { user: null })).statusCode, 401)
@@ -262,39 +527,104 @@ test('deny missing tier and foreign scope before any main table read', async h =
   assert.deepEqual(h.state.reads, [])
 })
 
-test('an unreadable, incomplete or never pulled project blocks the whole answer', async h => {
+test('unreadable and truncated reads block the answer and name the authorised projects', async h => {
   h.project('P1').add('A', 6)
   const p = h.project('P2')
   p.unreadable = true
-  conflict(await h.get(), 'project_read_failed', 1)
+  assert.deepEqual(conflict(await h.get(), 'project_read_failed', 1).projects, ['P2'])
   p.unreadable = false
   p.count = 1
   conflict(await h.get(), 'project_incomplete', 1)
   delete p.count
-  p.registry.last_pull_outcome = null
-  conflict(await h.get(), 'pull_required', 1)
+  assert.equal(ok(await h.get()).items[0].demand, '6')
+})
+
+test('new and failed projects contribute existing demand and report incomplete pulls', async h => {
+  const p = h.project('P1')
+  p.add('A', 5)
+  const q = h.project('P2')
+  q.add('A', 7)
+  Object.assign(p.registry, { last_pull_outcome: null, last_pull_at: null })
+  q.registry.last_pull_outcome = 'failed'
+  const data = ok(await h.get())
+  assert.equal(data.items[0].demand, '12')
+  assert.equal(data.complete, false)
+  assert.equal(data.incompleteProjectCount, 2)
+  assert.deepEqual(data.incompleteProjects, [
+    { projectNo: 'P1', reason: 'pull_required' }, { projectNo: 'P2', reason: 'pull_incomplete' },
+  ])
+})
+
+test('a pending refresh hold invalidates cached completion without hiding demand', async h => {
+  const p = h.project('P1')
+  p.add('A', 5)
+  assert.equal(ok(await h.get()).complete, true)
+  const { hold } = await require('./support/stock-preparation-refresh-store-kit.cjs').candidateHoldFixture()
+  await h.refresh.seedHolds({ tenantId, sheetId: p.sheetId, projectNo: 'P1' }, [hold])
+  const data = ok(await h.get())
+  assert.deepEqual(data.incompleteProjects, [{ projectNo: 'P1', reason: 'pull_incomplete' }])
+  assert.equal(data.items[0].demand, '5')
+})
+
+test('pages of an incomplete answer come from one computation until the pull state changes', async h => {
+  const p = h.project('P1')
   p.registry.last_pull_outcome = 'failed'
-  conflict(await h.get(), 'pull_incomplete', 1)
+  p.add('A', 5)
+  p.add('B', 2)
+  const first = ok(await h.get({ pageSize: '1' }))
+  assert.equal(first.complete, false)
+  const reads = h.state.reads.length
+  const second = ok(await h.get({ page: '2', pageSize: '1' }))
+  assert.equal(second.computedAt, first.computedAt)
+  assert.equal(h.state.reads.length, reads)
+  p.registry.last_pull_outcome = 'applied'
+  assert.equal(ok(await h.get()).complete, true)
+  assert.ok(h.state.reads.length > reads)
+})
+
+test('say when the default warehouse is nowhere in the stock snapshot', async h => {
+  h.project('P1').add('A', 5)
+  assert.equal(ok(await h.get()).warehouseInStock, true)
+  h.state.warehouseCode = 'w'
+  h.state.version++
+  const data = ok(await h.get())
+  assert.equal(data.warehouseInStock, false)
+  assert.equal(data.items[0].netAvailable, '0')
+})
+
+test('incomplete list is capped at 200 and project errors at 20, with totals', async h => {
+  const sheets = Array.from({ length: 201 }, (_, i) => h.project('Q' + String(i).padStart(3, '0')))
+  for (const sheet of sheets) sheet.registry.last_pull_outcome = null
+  const data = ok(await h.get())
+  assert.equal(data.incompleteProjects.length, 200)
+  assert.equal(data.incompleteProjectCount, 201)
+  for (const sheet of sheets) sheet.unreadable = true
+  h.state.version++ // leave the 60 second cache
+  const details = conflict(await h.get(), 'project_read_failed', 201)
+  assert.deepEqual(details.projects, sheets.slice(0, 20).map(s => s.registry.project_no))
 })
 
 test('a preview is not a pull, but does not erase evidence of an earlier completed write', async h => {
   const p = h.project('P1')
   p.registry.last_pull_outcome = 'previewed'
   p.add('A', 4, {}, true)
-  conflict(await h.get(), 'pull_required', 1)
+  assert.equal(ok(await h.get()).incompleteProjects[0].reason, 'pull_required')
   p.add('A', 2, { lastPlmRefreshRunId: 'run', lastPlmRefreshAt: asOf })
+  h.state.version++ // leave the 60 second cache
   assert.equal(ok(await h.get()).items[0].demand, '6')
   p.registry.last_pull_code = 'STOCK_PREP_PULL_HELD'
-  conflict(await h.get(), 'pull_incomplete', 1)
+  assert.equal(ok(await h.get()).incompleteProjects[0].reason, 'pull_incomplete')
 })
 
-test('a change on the current sheet takes priority over an apparent incomplete read', async h => {
+test('only continuous demand changes exhaust three reads', async h => {
   const p = h.project('P1')
   p.add('A', 2)
-  h.state.duringRead = () => { p.rows[0].version++ }
+  h.state.duringRead = () => { p.rows[0].data[p.field('totalQuantity')] = ++p.rows[0].version }
   const res = await h.get()
+  assert.equal(h.state.reads.length, 3)
   conflict(res, 'project_changed', 1)
   assert.equal(res.body.error.details.retryable, true)
+  assert.deepEqual(res.body.error.details.projects, ['P1'])
 })
 
 test('recheck every input column and count only the registrations which changed', async h => {
@@ -322,17 +652,23 @@ test('reject duplicate record ids and truncated registry reads', async h => {
   p.rows[1].id = p.rows[0].id
   conflict(await h.get(), 'project_incomplete', 1)
   h.projectTargetStore.count = async () => 2
-  conflict(await h.get(), 'registry_incomplete')
+  assert.equal(conflict(await h.get(), 'registry_incomplete').retryable, true)
 })
 
 test('do not return the old page when the sheet changes during the last access check', async h => {
   const p = h.project('P1')
   p.add('A', 9)
-  h.state.duringAccess = n => { if (n === 2) p.rows[0].version++ }
-  conflict(await h.get(), 'project_changed', 1)
+  h.state.duringAccess = n => {
+    if (n === 2) {
+      p.rows[0].version++
+      p.rows[0].data[p.field('totalQuantity')] = 11
+    }
+  }
+  assert.equal(ok(await h.get()).items[0].demand, '11')
+  assert.equal(h.state.reads.length, 2)
 })
 
-test('an active writer or a writer that already finished on a different project invalidates the read', async h => {
+test('a live writer blocks, a completed lease triggers only a local reread', async h => {
   const p = h.project('P1')
   p.add('A', 2)
   const q = h.project('P2')
@@ -343,9 +679,37 @@ test('an active writer or a writer that already finished on a different project 
   h.state.duringRead = async sheet => {
     if (sheet === q) await h.projectWriteLock.withProjectWriteLease(key, options, async () => {})
   }
-  conflict(await h.get(), 'project_changed', 1)
-  h.state.duringRead = sheet => { if (sheet === q) p.rows[0].version++ }
-  conflict(await h.get(), 'project_changed', 1)
+  assert.equal(ok(await h.get()).items[0].demand, '6')
+  assert.deepEqual(h.state.reads, [p.sheetId, q.sheetId, p.sheetId])
+  await h.projectWriteLock.withProjectWriteLease(key, options, async () => conflict(await h.get(), 'project_writing', 1))
+})
+
+test('ongoing procurement, warehouse or writeback edits leave demand stable', async h => {
+  const p = h.project('P1')
+  p.add('A', 7)
+  h.state.duringRead = () => {
+    const row = p.rows[0]
+    row.version++
+    row.data[p.field('procurementDone')] = row.version % 2 === 0
+    row.data[p.field('warehouseDone')] = row.version % 2 === 0
+    row.data[p.field('issueConfirmDate')] = '2026-01-0' + row.version
+  }
+  assert.equal(ok(await h.get()).items[0].demand, '7')
+  assert.equal(h.state.reads.length, 2)
+})
+
+test('alternating warehouse edits do not restart reads of stable projects', async h => {
+  const p = h.project('P1')
+  const q = h.project('P2')
+  p.add('A', 2)
+  q.add('A', 4)
+  h.state.duringRead = sheet => {
+    if (h.state.reads.length === 1) return
+    const other = sheet === p ? q : p
+    other.rows[0].data[other.field('warehouseDone')] = ++other.rows[0].version % 2 === 0
+  }
+  assert.equal(ok(await h.get()).items[0].demand, '6')
+  assert.deepEqual(h.state.reads, [p.sheetId, q.sheetId, p.sheetId])
 })
 
 test('50000 is an organization limit, including inactive and manual records', async h => {
@@ -353,6 +717,8 @@ test('50000 is an organization limit, including inactive and manual records', as
   p.add('A', 2, { active: false })
   p.add('A', 2, {}, true)
   h.project('P2').count = 49999
+  const stats = h.records.readSheetChangeTimes
+  h.records.readSheetChangeTimes = async input => (await stats(input)).map(({ sheetId, rowCount }) => ({ sheetId, rowCount }))
   conflict(await h.get(), 'row_limit_exceeded', 2)
   assert.deepEqual(h.state.reads, [])
 })
@@ -379,7 +745,12 @@ test('membership lost during the last inventory check withholds the answer', asy
   h.state.duringHead = () => {
     if (h.state.reads.length) h.services.tenantPrincipalDirectory.verifyTenantMembership = async () => ({ member: false })
   }
+  const membership = h.services.tenantPrincipalDirectory.verifyTenantMembership
   assert.equal((await h.get()).statusCode, 403)
+  h.services.tenantPrincipalDirectory.verifyTenantMembership = membership
+  h.state.duringHead = null
+  ok(await h.get())
+  assert.equal(h.state.loads, 2)
 })
 
 test('inventory replacement, changed warehouse and foreign snapshot entries fail closed', async h => {

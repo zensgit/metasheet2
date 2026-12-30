@@ -283,6 +283,7 @@ export async function isSheetOwnedByProject(
 }
 
 type SheetChangeInput = Parameters<NonNullable<MultitableAPI['records']['readSheetChangeTimes']>>[0]
+const ROW_STATS_LIMIT = 50_000
 
 /**
  * When did the rows of these sheets last change (written, or moved to the recycle bin)? For a reader that keeps
@@ -297,24 +298,37 @@ export async function readSheetChangeTimes(
 ) {
   if (input.sheetIds.length === 0) return []
   const stats = input.includeRowStats === true
-  const result = await query(
-    `SELECT r.sheet_id, GREATEST(
+  const registry = `FROM plugin_multitable_object_registry r
+     WHERE r.project_id = $1 AND r.sheet_id = ANY($2::text[])`
+  const changedAt = `GREATEST(
        (SELECT max(m.updated_at) FROM meta_records m WHERE m.sheet_id = r.sheet_id),
        (SELECT max(t.deleted_at) FROM meta_records_trash t WHERE t.sheet_id = r.sheet_id)
-     ) AS changed_at${stats ? ', s.row_count, s.version_sum' : ''}
-     FROM plugin_multitable_object_registry r
-     ${stats ? `CROSS JOIN LATERAL (
-       SELECT count(*)::int AS row_count, coalesce(sum(m.version), 0)::text AS version_sum
-       FROM meta_records m WHERE m.sheet_id = r.sheet_id
-     ) s` : ''}
-     WHERE r.project_id = $1 AND r.sheet_id = ANY($2::text[])`,
-    [input.projectId, input.sheetIds],
-  )
-  type Row = { sheet_id: string; changed_at: Date | string | null; row_count?: number; version_sum?: string }
+     ) AS changed_at`
+  // Keep the bounded count and the conditional version scan on the same statement snapshot.
+  const sql = stats
+    ? `WITH registered AS (SELECT r.sheet_id ${registry}),
+       bounded AS MATERIALIZED (
+         SELECT r.sheet_id FROM registered r
+         CROSS JOIN LATERAL (
+           SELECT 1 FROM meta_records m WHERE m.sheet_id = r.sheet_id LIMIT ${ROW_STATS_LIMIT + 1}
+         ) live
+         LIMIT ${ROW_STATS_LIMIT + 1}
+       ), counts AS (
+         SELECT sheet_id, count(*)::int AS row_count FROM bounded GROUP BY sheet_id
+       )
+       SELECT r.sheet_id, ${changedAt}, coalesce(c.row_count, 0) AS row_count,
+         CASE WHEN (SELECT count(*) FROM bounded) <= ${ROW_STATS_LIMIT} THEN
+           (SELECT coalesce(sum(m.version), 0)::text FROM meta_records m WHERE m.sheet_id = r.sheet_id)
+         END AS version_sum
+       FROM registered r LEFT JOIN counts c ON c.sheet_id = r.sheet_id`
+    : `SELECT r.sheet_id, ${changedAt} ${registry}`
+  const result = await query(sql, [input.projectId, input.sheetIds])
+  type Row = { sheet_id: string; changed_at: Date | string | null; row_count?: number; version_sum?: string | null }
   return (result.rows as Row[]).map((row) => ({
     sheetId: row.sheet_id,
     changedAt: row.changed_at === null ? null : new Date(row.changed_at).toISOString(),
-    ...(stats ? { rowCount: row.row_count, versionSum: row.version_sum } : {}),
+    ...(stats ? { rowCount: row.row_count } : {}),
+    ...(stats && row.version_sum != null ? { versionSum: row.version_sum } : {}),
   }))
 }
 

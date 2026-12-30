@@ -108,6 +108,7 @@ describe('multitable plugin scope helper', () => {
     ])
     expect(query.mock.calls[0][0]).toContain('r.project_id = $1 AND r.sheet_id = ANY($2::text[])')
     expect(query.mock.calls[0][0]).not.toContain('version_sum')
+    expect(query.mock.calls[0][0]).not.toContain('row_count')
     expect(query.mock.calls[0][1]).toEqual([input.projectId, input.sheetIds])
     await expect(readSheetChangeTimes(query, { ...input, sheetIds: [] })).resolves.toEqual([])
     expect(query).toHaveBeenCalledTimes(1)
@@ -127,7 +128,7 @@ describe('multitable plugin scope helper', () => {
   it('reads live row counts and exact version sums with the timestamp only on request', async () => {
     const query = vi.fn(async (_sql: string, _params?: unknown[]) => ({
       rows: [
-        { sheet_id: 'a', changed_at: '2026-12-20T00:00:00Z', row_count: 5000000, version_sum: '9007199254740993' },
+        { sheet_id: 'a', changed_at: '2026-12-20T00:00:00Z', row_count: 50000, version_sum: '9007199254740993' },
         { sheet_id: 'empty', changed_at: null, row_count: 0, version_sum: '0' },
       ],
     }))
@@ -138,7 +139,7 @@ describe('multitable plugin scope helper', () => {
     }
     const scoped = createPluginScopedMultitableApi(host as MultitableAPI, 'plugin-integration-core')
     await expect(scoped.records.readSheetChangeTimes!(input)).resolves.toEqual([
-      { sheetId: 'a', changedAt: '2026-12-20T00:00:00.000Z', rowCount: 5000000, versionSum: '9007199254740993' },
+      { sheetId: 'a', changedAt: '2026-12-20T00:00:00.000Z', rowCount: 50000, versionSum: '9007199254740993' },
       { sheetId: 'empty', changedAt: null, rowCount: 0, versionSum: '0' },
     ])
     expect(query).toHaveBeenCalledTimes(1)
@@ -146,8 +147,27 @@ describe('multitable plugin scope helper', () => {
     expect(params).toEqual([input.projectId, input.sheetIds])
     expect(sql).toContain('r.project_id = $1 AND r.sheet_id = ANY($2::text[])')
     expect(sql).toMatch(/count\(\*\).*row_count/i)
-    expect(sql).toMatch(/coalesce\(sum\(m.version\), 0\)::text AS version_sum/i)
+    expect(sql).toMatch(/coalesce\(sum\(m.version\), 0\)::text/i)
     expect(sql).toContain('FROM meta_records m WHERE m.sheet_id = r.sheet_id')
+  })
+
+  it('bounds the count across registered sheets and skips version sums above 50000 in the same snapshot', async () => {
+    const query = vi.fn(async (_sql: string, _params?: unknown[]) => ({
+      rows: [
+        { sheet_id: 'a', changed_at: null, row_count: 40000, version_sum: null },
+        { sheet_id: 'b', changed_at: null, row_count: 10001, version_sum: null },
+      ],
+    }))
+    const input = { projectId: 'tenant_a:integration-core', sheetIds: ['a', 'b', 'other'], includeRowStats: true }
+    await expect(readSheetChangeTimes(query, input)).resolves.toStrictEqual([
+      { sheetId: 'a', changedAt: null, rowCount: 40000 },
+      { sheetId: 'b', changedAt: null, rowCount: 10001 },
+    ])
+    expect(query).toHaveBeenCalledTimes(1)
+    const sql = query.mock.calls[0][0].replace(/\s+/g, ' ')
+    expect(sql).toContain('r.project_id = $1 AND r.sheet_id = ANY($2::text[])')
+    expect(sql).toMatch(/FROM registered r CROSS JOIN LATERAL .* LIMIT 50001 \) \w+ LIMIT 50001/i)
+    expect(sql).toMatch(/CASE WHEN \(SELECT count\(\*\) FROM bounded\) <= 50000 THEN \(SELECT coalesce\(sum\(m.version\).*END AS version_sum/i)
   })
 
   it('isSheetOwnedByProject asks the registry for the (sheet, project) PAIR, never for the owner', async () => {

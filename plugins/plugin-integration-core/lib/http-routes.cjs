@@ -14988,19 +14988,15 @@ function requireStockPreparationAudit() {
       if (![page, pageSize].every(value => typeof value === 'string' && /^[1-9]\d{0,8}$/.test(value)) || Number(pageSize) > 200) {
         throw new HttpRouteError(400, 'STOCK_PREP_SHORTAGE_INVALID', '页码从 1 开始，每页最多 200 条。')
       }
-      let data
-      try {
-        data = await readOrgShortage({
-          context, scope, projectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
-          registry: requireStockPreparationProjectTargets(), lock: requireStockPreparationProjectWriteLock(),
-          warehouse: requireStockPreparationDefaultWarehouseStore(), inventory: services.stockPreparationInventory,
-          provisioning: getMultitableProvisioning(), records: getMultitableRecordsApi(),
-          pullBatchBand: target => pullBatchBandFor(scope.tenantId, target),
-          refreshFacts: projects => directoryRefreshFactsFor(scope.tenantId, projects),
-        }, { page: Number(page), pageSize: Number(pageSize) })
-      } finally {
-        await recheckOperatorAccess(req, scope)
-      }
+      const data = await readOrgShortage({
+        context, scope, projectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
+        registry: requireStockPreparationProjectTargets(), lock: requireStockPreparationProjectWriteLock(),
+        warehouse: requireStockPreparationDefaultWarehouseStore(), inventory: services.stockPreparationInventory,
+        provisioning: getMultitableProvisioning(), records: getMultitableRecordsApi(),
+        pullBatchBand: target => pullBatchBandFor(scope.tenantId, target),
+        refreshFacts: projects => directoryRefreshFactsFor(scope.tenantId, projects),
+        async recheckAccess() { await recheckOperatorAccess(req, scope) },
+      }, { page: Number(page), pageSize: Number(pageSize) })
       return sendOk(res, data)
     },
 

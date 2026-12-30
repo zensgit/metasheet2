@@ -1,16 +1,20 @@
 'use strict'
 
+const { isDeepStrictEqual } = require('node:util')
 const { authorizeSheetRead } = require('./multitable-sheet-read-authority.cjs')
 const { buildProjectTargetBinding, isPlmLockTargetObjectId, MAX_PROJECT_TARGETS_PER_TENANT } = require('./stock-preparation-project-targets.cjs')
 const { PROJECT_TARGET_PULL_CODE_HELD } = require('./stock-preparation-project-target-store.cjs')
 const { sheetWriteScopeKey, generationMatchesObservation } = require('./stock-preparation-project-write-lock.cjs')
 const { __internals: tableActionInternals } = require('./stock-preparation-table-actions.cjs')
 const { EXISTING_ROW_CREATED_BY, EXISTING_ROW_RECORD_REF, EXISTING_ROW_AMBIGUOUS_FIELDS } = require('./stock-preparation-conflict-planner.cjs')
-const { manualPrefixRowsOf } = require('./stock-preparation-manual-rows.cjs')
+const { exportRowSourceOf, ROW_SOURCES } = require('./stock-preparation-manual-rows.cjs')
 const { calculateStockPreparationShortage, shortageQuantity } = require('./stock-preparation-shortage.cjs')
 const { formatDecimal } = require('./stock-preparation-quantity.cjs')
 
 const MAX_ROWS = 50_000
+const MAX_READS = 3
+const CACHE_TTL_MS = 60_000
+const MAX_CACHE_ENTRIES = 16
 class IncompleteRead extends Error {}
 
 const REQUIRED = ['projectNo', 'idempotencyKey', 'active', 'componentCode', 'totalQuantity']
@@ -25,8 +29,6 @@ const MESSAGES = {
   inventory_changed: '库存快照已更新，请重试。',
   inventory_unavailable: '无法读取库存，请稍后重试。',
   registry_incomplete: '项目清单不完整，请重试。',
-  pull_required: '有项目尚未确认拉取成功，请先完成拉取。',
-  pull_incomplete: '有项目拉取未完成，请先核对。',
   project_read_failed: '无法读取部分项目的备料主表，请重试。',
   project_incomplete: '备料主表没有读全，请核对后重试。',
   project_writing: '正在写入备料主表，请稍后重试。',
@@ -34,11 +36,12 @@ const MESSAGES = {
   row_limit_exceeded: '在用项目的备料主表合计超过 50000 行。',
 }
 
-function conflict(reason, affectedProjectCount, reasons) {
-  const retryable = ['project_writing', 'project_changed', 'inventory_changed', 'warehouse_changed'].includes(reason)
+function conflict(reason, affected = [], reasons) {
+  const projects = affected.map(project => project.projectNo).filter(no => typeof no === 'string' && no.trim()).slice(0, 20)
+  const retryable = ['registry_incomplete', 'project_writing', 'project_changed', 'inventory_changed', 'warehouse_changed'].includes(reason)
   return Object.assign(new Error(MESSAGES[reason]), {
     status: 409, code: 'STOCK_PREP_SHORTAGE_UNAVAILABLE',
-    details: { reason, affectedProjectCount, retryable, reasons },
+    details: { reason, projects, affectedProjectCount: affected.length, retryable, reasons },
   })
 }
 
@@ -52,15 +55,35 @@ async function activeProjects({ registry, scope: { tenantId }, provisioning, pro
     rows = await registry.list({ tenantId })
     if (!Array.isArray(rows) || rows.length !== await registry.count({ tenantId })
       || rows.some(row => !['active', 'archived', 'deleted'].includes(row.status))) throw new Error()
-  } catch {
+  } catch (error) {
+    if (error?.status === 403) throw forbidden()
     throw conflict('registry_incomplete')
   }
-  const active = rows.filter(row => row.status === 'active')
+  const active = rows.filter(row => row.status === 'active').map(row => ({ ...row }))
   for (const row of active) {
     if (row.tenantId !== tenantId || !isPlmLockTargetObjectId(row.objectId)
       || row.sheetId !== provisioning.getObjectSheetId(projectId, row.objectId)) throw forbidden()
   }
   return active.sort((a, b) => compare(a.projectNo, b.projectNo))
+}
+
+async function checkProjects(projects, check) {
+  const reasons = new Set()
+  const affected = []
+  for (const project of projects) {
+    let reason
+    try {
+      reason = await check(project)
+    } catch (error) {
+      if (error?.status === 403) throw forbidden()
+      reason = error instanceof IncompleteRead ? 'project_incomplete' : 'project_read_failed'
+    }
+    if (reason) {
+      affected.push(project)
+      reasons.add(reason)
+    }
+  }
+  if (affected.length) throw conflict([...reasons][0], affected, [...reasons])
 }
 
 async function authorize({ context, scope }, projects) {
@@ -73,82 +96,104 @@ async function authorize({ context, scope }, projects) {
   }
 }
 
+async function projectFacts({ provisioning, projectId, refreshFacts }, projects) {
+  // Check each caller's actual columns even when another reader already computed the page.
+  await checkProjects(projects, async project => {
+    const installed = await provisioning.resolveExistingObjectFieldIds({
+      projectId, objectId: project.objectId, fieldIds: [...REQUIRED, 'designUnit', 'lastPlmRefreshRunId', 'lastPlmRefreshAt'],
+    })
+    if (Object.values(installed).some(id => !project.readable.has(id))) throw forbidden()
+    project.installed = installed
+    project.hasUnit = Boolean(installed.designUnit)
+  })
+  let refresh
+  try {
+    refresh = await refreshFacts(projects)
+  } catch (error) {
+    if (error?.status === 403) throw forbidden()
+    throw conflict('project_read_failed', projects)
+  }
+  if (!refresh?.ready || !(refresh.byProjectNo instanceof Map)) throw conflict('project_read_failed', projects)
+  for (const project of projects) {
+    project.blocked = refresh.byProjectNo.get(project.projectNo)?.refreshBlocked
+    project.signature = JSON.stringify([project.projectNo, project.targetId, project.sheetId, project.objectId,
+      project.updatedAt, project.lastPullAt, project.lastPullOutcome, project.lastPullCode, project.blocked, project.installed])
+  }
+}
+
 async function recheckProjects(deps, projects) {
   const current = await activeProjects(deps)
   await authorize(deps, current)
+  await projectFacts(deps, current)
   const previous = new Map(projects.map(row => [row.projectNo, row]))
-  let changed = 0
+  const changed = []
   for (const row of current) {
     const prior = previous.get(row.projectNo)
     previous.delete(row.projectNo)
-    if (!prior || row.targetId !== prior.targetId || row.sheetId !== prior.sheetId
-      || row.updatedAt !== prior.updatedAt || row.lastPullAt !== prior.lastPullAt
-      || row.lastPullOutcome !== prior.lastPullOutcome || row.lastPullCode !== prior.lastPullCode
-      || [...prior.readable].some(id => !row.readable.has(id)) || row.readable.size !== prior.readable.size) changed++
+    if (!prior || (prior.signature && row.signature !== prior.signature) || !isDeepStrictEqual(prior.readable, row.readable)) changed.push(row)
   }
-  changed += previous.size
-  if (changed) throw conflict('project_changed', changed)
-}
-
-async function checkProjects(projects, check) {
-  const reasons = []
-  for (const project of projects) {
-    try {
-      const reason = await check(project)
-      if (reason) reasons.push(reason)
-    } catch (error) {
-      if (error?.status === 403) throw forbidden()
-      reasons.push(error instanceof IncompleteRead ? 'project_incomplete' : 'project_read_failed')
-    }
-  }
-  if (reasons.length) throw conflict(reasons[0], reasons.length, [...new Set(reasons)])
+  changed.push(...previous.values())
+  if (changed.length) throw conflict('project_changed', changed)
 }
 
 async function readStats({ records, projectId }, projects) {
+  let stats
   try {
-    const stats = await records.readSheetChangeTimes({
+    const rows = await records.readSheetChangeTimes({
       projectId, sheetIds: projects.map(row => row.sheetId), includeRowStats: true,
     })
-    return new Map(stats.map(row => [row.sheetId, row]))
-  } catch {
-    throw conflict('project_read_failed', projects.length)
+    stats = new Map(rows.map(row => [row.sheetId, row]))
+  } catch (error) {
+    if (error?.status === 403) throw forbidden()
+    throw conflict('project_read_failed', projects)
   }
-}
-
-async function prepareProjects(deps, projects) {
-  const { provisioning, projectId, lock, refreshFacts } = deps
-  const stats = await readStats(deps, projects)
-  const refresh = await refreshFacts(projects)
-  let total = 0
-  await checkProjects(projects, async project => {
-    const { sheetId, objectId, projectNo, lastPullOutcome, lastPullCode } = project
-    const stat = stats.get(sheetId)
-    if (!project.targetId || !projectNo || !stat || !Number.isSafeInteger(stat.rowCount)
-      || stat.rowCount < 0 || typeof stat.versionSum !== 'string') return 'project_incomplete'
-    total += stat.rowCount
-    project.stat = stat
-    project.before = await lock.readGeneration(sheetWriteScopeKey(sheetId))
-    if (project.before.leaseId) return 'project_writing'
-    if (!refresh?.ready || refresh.byProjectNo.get(projectNo)?.refreshBlocked
-      || lastPullOutcome === 'failed' || lastPullCode === PROJECT_TARGET_PULL_CODE_HELD) return 'pull_incomplete'
-    if (!['applied', 'previewed', 'refused'].includes(lastPullOutcome) || !project.lastPullAt) return 'pull_required'
-
-    const target = await buildProjectTargetBinding({ provisioning, projectId, target: project })
-    const installed = await provisioning.resolveExistingObjectFieldIds({ projectId, objectId, fieldIds: [...REQUIRED, 'designUnit'] })
-    if (REQUIRED.some(key => !installed[key])) return 'project_incomplete'
-    for (const [key, id] of Object.entries(installed)) {
-      if (target.fieldIdMap[key] !== id) return 'project_incomplete'
-      if (!project.readable.has(id)) throw forbidden()
-    }
-    project.target = target
-    project.hasUnit = Boolean(installed.designUnit)
+  const total = projects.reduce((n, project) => n + (stats.get(project.sheetId)?.rowCount ?? 0), 0)
+  // The host deliberately omits version sums when its bounded count overflows.
+  if (total > MAX_ROWS) throw conflict('row_limit_exceeded', projects)
+  await checkProjects(projects, project => {
+    const stat = stats.get(project.sheetId)
+    if (!stat || !Number.isSafeInteger(stat.rowCount) || stat.rowCount < 0
+      || typeof stat.versionSum !== 'string') return 'project_incomplete'
   })
-  if (total > MAX_ROWS) throw conflict('row_limit_exceeded', projects.length)
+  return stats
 }
 
-async function collectProject({ records, pullBatchBand }, project, materials) {
-  const { sheetId, projectNo, target, stat } = project
+async function checkWriters({ lock }, projects) {
+  const observations = new Map()
+  await checkProjects(projects, async project => {
+    const observation = await lock.readGeneration(sheetWriteScopeKey(project.sheetId))
+    if (observation.leaseId) return 'project_writing'
+    observations.set(project.sheetId, observation)
+  })
+  return observations
+}
+
+async function prepareProjects({ provisioning, projectId }, projects) {
+  await checkProjects(projects, async project => {
+    if (project.blocked === 'unreadable') return 'project_read_failed'
+    if (!project.targetId || !project.projectNo || REQUIRED.some(key => !project.installed[key])) return 'project_incomplete'
+    const target = await buildProjectTargetBinding({ provisioning, projectId, target: project })
+    if (Object.entries(project.installed).some(([key, id]) => target.fieldIdMap[key] !== id)) return 'project_incomplete'
+    project.target = target
+    project.attempts = 0
+  })
+}
+
+function pullReason(project, pulled) {
+  if (project.blocked || project.lastPullOutcome === 'failed' || project.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD) {
+    return 'pull_incomplete'
+  }
+  if (!project.lastPullAt || !pulled || !['applied', 'previewed', 'refused'].includes(project.lastPullOutcome)) return 'pull_required'
+}
+
+function componentCode(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+async function collectProject({ records, pullBatchBand }, project, stat) {
+  const { sheetId, projectNo, target } = project
   const ids = new Set()
+  const aliases = new Map()
   let versions = 0n
   const reader = {
     async queryRecords(input) {
@@ -159,45 +204,103 @@ async function collectProject({ records, pullBatchBand }, project, materials) {
           || ids.has(record.id) || !Number.isSafeInteger(record.version) || record.version < 1) throw new IncompleteRead()
         ids.add(record.id)
         versions += BigInt(record.version)
+        // An unmapped logical cell may shadow a physical code or an active flag.
+        const { data } = record
+        if (Object.hasOwn(data, 'componentCode') || Object.hasOwn(data, 'active')) aliases.set(record.id, data)
       }
       return page
     },
   }
-  const rows = await tableActionInternals.readExistingStockPreparationRows(reader, target, projectNo, { pullBatchBand: pullBatchBand(target) })
-  const prefix = manualPrefixRowsOf(rows)
-  if (ids.size !== stat.rowCount || String(versions) !== stat.versionSum || prefix?.unboundKeyCount) return 'project_incomplete'
-  // A later preview or refusal can replace the successful pull stamp, but cannot clear an unfinished write.
+  const rows = await tableActionInternals.readExistingStockPreparationRows(reader, target, projectNo, {
+    wholeSheetForDemand: true, pullBatchBand: pullBatchBand(target),
+  })
+  if (ids.size !== stat.rowCount || rows.length !== ids.size) throw new IncompleteRead()
+  const demand = new Map()
   let pulled = project.lastPullOutcome === 'applied'
   for (const row of rows) {
-    if (row[EXISTING_ROW_AMBIGUOUS_FIELDS] || row.projectNo !== projectNo) return 'project_incomplete'
-    if (row[EXISTING_ROW_CREATED_BY]) continue
-    if (row.lastPlmRefreshRunId && Number.isFinite(Date.parse(row.lastPlmRefreshAt))) pulled = true
-    if (row.active === true) addDemand(materials, project, row)
+    const id = row[EXISTING_ROW_RECORD_REF].id
+    const source = exportRowSourceOf({ objectId: project.objectId, createdBy: row[EXISTING_ROW_CREATED_BY], recordId: id, key: row.idempotencyKey })
+    const ambiguous = Boolean(row[EXISTING_ROW_AMBIGUOUS_FIELDS])
+    if (!ambiguous && row.projectNo === projectNo && source === ROW_SOURCES.PLM
+      && row.lastPlmRefreshRunId && Number.isFinite(Date.parse(row.lastPlmRefreshAt))) pulled = true
+    const data = aliases.get(id)
+    const values = key => data && Object.hasOwn(data, key) && Object.hasOwn(data, target.fieldIdMap[key])
+      ? [data[key], data[target.fieldIdMap[key]]] : [row[key]]
+    const flags = values('active')
+    const codes = values('componentCode')
+    const active = flags.map(value => tableActionInternals.stockPreparationRowIsActive(value, { strict: true }))
+    demand.set(id, {
+      projectNo: row.projectNo, flags, codes, key: row.idempotencyKey, totalQuantity: row.totalQuantity, designUnit: row.designUnit,
+      inactive: active.every(flag => flag === false),
+      unverified: ambiguous || row.projectNo !== projectNo || active.includes(null) || source === ROW_SOURCES.MANUAL_OTHER,
+    })
   }
-  if (!pulled) return 'pull_required'
-  for (const { row } of prefix?.manualRows || []) {
-    if (row[EXISTING_ROW_AMBIGUOUS_FIELDS] || row.projectNo !== projectNo) return 'project_incomplete'
-    if (row.active === true || row.active == null) addDemand(materials, project, row)
-  }
+  return { demand, versionSum: String(versions), reason: pullReason(project, pulled) }
 }
 
-async function verifyProjects(deps, projects) {
-  const stats = await readStats(deps, projects)
-  await checkProjects(projects, async ({ sheetId, before, stat }) => {
-    const after = await deps.lock.readGeneration(sheetWriteScopeKey(sheetId))
-    const latest = stats.get(sheetId)
-    if (after.leaseId || !generationMatchesObservation(after, before)
-      || latest?.changedAt !== stat.changedAt || latest?.rowCount !== stat.rowCount
-      || latest?.versionSum !== stat.versionSum) return 'project_changed'
-  })
+async function readDemand(deps, projects) {
+  await prepareProjects(deps, projects)
+  let before = await readStats(deps, projects)
+  let locks = await checkWriters(deps, projects)
+  let pending = projects
+  let settledRows = 0
+  do {
+    await checkProjects(pending, async project => {
+      project.attempts++
+      project.previous = project.sample
+      try {
+        project.sample = await collectProject(deps, project, before.get(project.sheetId))
+      } catch (error) {
+        if (!(error instanceof IncompleteRead)) throw error
+        project.sample = null
+      }
+    })
+    await recheckProjects(deps, projects)
+    const after = await readStats(deps, pending)
+    const latestLocks = await checkWriters(deps, projects)
+    const retry = []
+    let total = settledRows
+    await checkProjects(pending, project => {
+      const { sheetId, sample } = project
+      const stat = after.get(sheetId)
+      total += stat.rowCount
+      const changed = !generationMatchesObservation(latestLocks.get(sheetId), locks.get(sheetId))
+        || !isDeepStrictEqual(before.get(sheetId), stat)
+      if (!changed && (!sample || sample.versionSum !== stat.versionSum)) return 'project_incomplete'
+      if (changed && (!sample || sample.demand.size !== stat.rowCount
+        || !isDeepStrictEqual(sample.demand, project.previous?.demand))) {
+        if (project.attempts >= MAX_READS) return 'project_changed'
+        retry.push(project)
+      } else settledRows += stat.rowCount
+      project.previous = null
+    })
+    if (total > MAX_ROWS) throw conflict('row_limit_exceeded', projects)
+    pending = retry
+    before = after
+    locks = latestLocks
+  } while (pending.length)
+
+  const materials = new Map()
+  for (const project of projects) {
+    for (const [id, row] of project.sample.demand) {
+      if (row.inactive) continue
+      for (const code of new Set(row.codes.map(componentCode))) addDemand(materials, project, row, id, code)
+    }
+  }
+  return materials
 }
 
 function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-function addDemand(materials, project, row) {
-  const code = typeof row.componentCode === 'string' ? row.componentCode.trim() : ''
+function addAmount(total, amount) {
+  const places = Math.max(total.places, amount.places)
+  total.units = total.units * 10n ** BigInt(places - total.places) + amount.units * 10n ** BigInt(places - amount.places)
+  total.places = places
+}
+
+function addDemand(materials, project, row, id, code) {
   const key = code || Symbol()
   if (!materials.has(key)) materials.set(key, { componentCode: code || null, lines: [], projects: new Map(), units: new Set() })
   const material = materials.get(key)
@@ -207,14 +310,11 @@ function addDemand(materials, project, row) {
   if (!material.projects.has(projectNo)) material.projects.set(projectNo, { projectNo, unit, units: 0n, places: 0 })
   const detail = material.projects.get(projectNo)
   const amount = shortageQuantity(row.totalQuantity)
-  if (!amount || unit !== detail.unit) detail.invalid = true
-  else {
-    const places = Math.max(detail.places, amount.places)
-    detail.units = detail.units * 10n ** BigInt(places - detail.places) + amount.units * 10n ** BigInt(places - amount.places)
-    detail.places = places
-  }
+  if (row.unverified) material.unverified = true
+  if (row.unverified || !amount || unit !== detail.unit) detail.invalid = true
+  else addAmount(detail, amount)
   material.lines.push({
-    projectInstance: targetId, snapshotBatchId: sheetId, stockPrepLineId: row[EXISTING_ROW_RECORD_REF].id,
+    projectInstance: targetId, snapshotBatchId: sheetId, stockPrepLineId: id,
     issueUnit: unit, issueQtyFinal: row.totalQuantity,
   })
 }
@@ -227,15 +327,27 @@ function materialResult(material, inventory, scope, warehouse) {
     ...(units.size > 1 && { designUnit: detail.invalid ? null : detail.unit }),
   }))
   const base = { componentCode, designUnit: units.size === 1 ? designUnit : null, projects, projectCount: material.projects.size }
-  const review = reason => ({ ...base, status: 'review', reason, shortage: null })
+  const review = reason => {
+    const total = { units: 0n, places: 0 }
+    let reliable = Boolean(componentCode && !material.unverified && base.designUnit)
+    for (const detail of material.projects.values()) {
+      if (detail.invalid) reliable = false
+      else addAmount(total, detail)
+    }
+    return { ...base, status: 'review', reason, demand: reliable ? formatDecimal(total.units, total.places) : null, shortage: null }
+  }
   if (!componentCode) return review('missing_component_code')
+  if (material.unverified) return review('unverified_row')
   if (units.has(null) || inventory.some(row => !row.issueUnit)) return review('missing_unit')
   if (units.size > 1 || inventory.some(row => row.issueUnit !== designUnit)) return review('unit_mismatch')
-  if (inventory.some(row => row.erpMaterialInternalId !== inventory[0].erpMaterialInternalId)) return review('conflicting_stock')
-  // One material per call keeps the individual reason even when every material needs review.
-  const erpMaterialInternalId = inventory[0]?.erpMaterialInternalId || componentCode
+  if (!inventory.length) return review('code_not_in_stock')
+  const { erpMaterialInternalId, issueUnit } = inventory[0]
+  if (inventory.some(row => row.erpMaterialInternalId !== erpMaterialInternalId)) return review('conflicting_stock')
+  const local = inventory.filter(row => row.warehouse === warehouse)
+  // Another warehouse establishes identity and unit, never a balance for this warehouse.
+  if (!local.length) local.push({ warehouse, erpMaterialInternalId, issueUnit, fresh: true, netAvailable: '0', inTransit: '0' })
   const result = calculateStockPreparationShortage({
-    ...scope, completeScope: true, upstream: 'ready', inventory,
+    ...scope, completeScope: true, upstream: 'ready', inventory: local,
     lines: lines.map(line => ({ ...line, warehouse, erpMaterialInternalId })),
   })
   if (result.status !== 'ready') return review(result.reason)
@@ -243,11 +355,11 @@ function materialResult(material, inventory, scope, warehouse) {
   return { ...base, status: 'ready', demand, netAvailable, shortage, inTransit, ...(inTransitReason && { inTransitReason }) }
 }
 
-function summarize(materials, snapshot, warehouseCode, projectCount, { page, pageSize }) {
+function summarize(materials, snapshot, warehouseCode, projects) {
   const { tenant, ledger, inventorySnapshot, dataAsOf } = snapshot
   const stock = new Map()
   for (const row of snapshot.inventory) {
-    if (row.warehouse !== warehouseCode || !materials.has(row.erpMaterialCode)) continue
+    if (!materials.has(row.erpMaterialCode)) continue
     if (!stock.has(row.erpMaterialCode)) stock.set(row.erpMaterialCode, [])
     stock.get(row.erpMaterialCode).push(row)
   }
@@ -260,14 +372,18 @@ function summarize(materials, snapshot, warehouseCode, projectCount, { page, pag
     if (a.status === 'ready') {
       const order = compare(b.shortage.split('.')[0].length, a.shortage.split('.')[0].length) || compare(b.shortage, a.shortage)
       if (order) return order
-    }
+    } else if ((a.demand === null) !== (b.demand === null)) return a.demand === null ? 1 : -1
     return compare(a.componentCode === null, b.componentCode === null) || compare(a.componentCode, b.componentCode)
   })
-  const offset = (page - 1) * pageSize
+  const incomplete = projects.filter(p => p.sample.reason).map(p => ({ projectNo: p.projectNo, reason: p.sample.reason }))
   return {
-    inventorySnapshot, dataAsOf, warehouseCode, projectCount, excludedIssuedRowCount: 0,
-    page, pageSize, total: items.length, reviewCount, projectDetailLimit: MAX_PROJECT_TARGETS_PER_TENANT,
-    items: items.slice(offset, offset + pageSize),
+    inventorySnapshot, dataAsOf, warehouseCode,
+    // False usually means a mistyped warehouse code: every balance then counts as zero.
+    warehouseInStock: snapshot.inventory.some(row => row.warehouse === warehouseCode),
+    projectCount: projects.length, excludedIssuedRowCount: 0,
+    complete: incomplete.length === 0, incompleteProjectCount: incomplete.length, incompleteProjects: incomplete.slice(0, 200),
+    computedAt: new Date(Date.now()).toISOString(), total: items.length, reviewCount, projectDetailLimit: MAX_PROJECT_TARGETS_PER_TENANT,
+    items,
   }
 }
 
@@ -282,30 +398,90 @@ async function latestInventory({ scope: { tenantId }, inventory }, headOnly = fa
   return result
 }
 
-async function readOrgShortage(deps, pagination) {
-  const { scope: { tenantId }, warehouse } = deps
-  const projects = await activeProjects(deps)
-  await authorize(deps, projects)
-  const setting = await warehouse.read({ tenantId })
-  if (!setting.warehouseCode) throw conflict('default_warehouse_missing')
-  const snapshot = await latestInventory(deps)
-  let result
-  let reading = false
-  try {
-    await prepareProjects(deps, projects)
-    reading = true
-    const materials = new Map()
-    await checkProjects(projects, project => collectProject(deps, project, materials))
-    result = summarize(materials, snapshot, setting.warehouseCode, projects.length, pagination)
-  } finally {
-    await recheckProjects(deps, projects)
-    if (reading) await verifyProjects(deps, projects)
+// Route contexts have independent stores. Within one, never run two scans for one tenant.
+const readers = new WeakMap()
+
+async function sharedResult(context, tenantId, key, projects, compute) {
+  if (!readers.has(context)) readers.set(context, { cache: new Map(), running: new Map() })
+  const { cache, running } = readers.get(context)
+  while (running.has(tenantId)) {
+    const flight = running.get(tenantId)
+    // A different input or another caller's permission failure cannot be shared.
+    try {
+      const result = await flight.promise
+      if (flight.key === key) return result
+    } catch (error) {
+      if (flight.key === key && error?.code === 'STOCK_PREP_SHORTAGE_UNAVAILABLE'
+        && error.details.projects.every(no => projects.some(p => p.projectNo === no))) throw error
+    }
   }
-  const current = await warehouse.read({ tenantId })
+  const cached = cache.get(tenantId)
+  if (cached?.key === key && cached.expires > Date.now()) return cached.result
+  cache.delete(tenantId)
+  const promise = compute()
+  running.set(tenantId, { key, promise })
+  try {
+    const result = await promise
+    // Pull state is part of the key, so an answer naming unfinished projects is as reusable as a complete one.
+    if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value)
+    cache.set(tenantId, { key, result, expires: Date.parse(result.computedAt) + CACHE_TTL_MS })
+    return result
+  } finally {
+    running.delete(tenantId)
+  }
+}
+
+async function verifySource(deps, setting, inventorySnapshot) {
+  const current = await deps.warehouse.read({ tenantId: deps.scope.tenantId })
   if (current.version !== setting.version || current.warehouseCode !== setting.warehouseCode) throw conflict('warehouse_changed')
   const head = await latestInventory(deps, true)
-  if (head.inventorySnapshot !== snapshot.inventorySnapshot) throw conflict('inventory_changed')
-  return result
+  if (head.inventorySnapshot !== inventorySnapshot) throw conflict('inventory_changed')
+}
+
+async function readOrgShortage(deps, { page, pageSize }) {
+  const { context, scope: { tenantId }, warehouse } = deps
+  let projects
+  let checked = false
+  async function finish() {
+    checked = true
+    try {
+      if (projects) await recheckProjects(deps, projects)
+    } finally {
+      await deps.recheckAccess()
+    }
+  }
+  try {
+    const active = await activeProjects(deps)
+    await authorize(deps, active)
+    projects = active
+    await projectFacts(deps, projects)
+    const setting = await warehouse.read({ tenantId })
+    if (!setting.warehouseCode) throw conflict('default_warehouse_missing')
+    const { inventorySnapshot } = await latestInventory(deps, true)
+    const key = JSON.stringify([inventorySnapshot, setting.version, setting.warehouseCode, projects.map(p => p.signature)])
+    const data = await sharedResult(context, tenantId, key, projects, async () => {
+      const snapshot = await latestInventory(deps)
+      if (snapshot.inventorySnapshot !== inventorySnapshot) throw conflict('inventory_changed')
+      const materials = await readDemand(deps, projects)
+      const result = summarize(materials, snapshot, setting.warehouseCode, projects)
+      await verifySource(deps, setting, inventorySnapshot)
+      await finish()
+      return result
+    })
+    if (!checked) {
+      await checkWriters(deps, projects)
+      await verifySource(deps, setting, inventorySnapshot)
+    }
+    const offset = (page - 1) * pageSize
+    return { ...data, page, pageSize, items: data.items.slice(offset, offset + pageSize) }
+  } catch (error) {
+    // A later grant must never turn an earlier denial into a detailed conflict.
+    if (error?.status === 403) projects = null
+    throw error
+  } finally {
+    // Recheck cache hits, waiting readers and failures before returning even error details.
+    if (!checked) await finish()
+  }
 }
 
 module.exports = { readOrgShortage }
