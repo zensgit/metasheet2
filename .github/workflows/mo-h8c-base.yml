@@ -1,0 +1,43 @@
+name: MO-H8c scratch base comparison
+on: [push]
+concurrency: { group: "mo-h8c-scratch-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  db:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: matrix-base, files: org-entry-points-matrix.db, ref: 5a8614ee8b275855f1bee381656e415ff40fc3f4, units: 'tests/unit/multitable-people-sheet-read-bound-closure.guard.test.ts' }
+          - { name: matrix-head-again, files: org-entry-points-matrix.db, ref: '', units: '' }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref || github.sha }}
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - run: createdb -U postgres metasheet_test || true
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          list=(); for f in ${{ matrix.files }}; do list+=("tests/integration/$f.test.ts"); done
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run "${list[@]}" --reporter=verbose --reporter=json --outputFile.json=db.json
+      - if: always() && matrix.units != ''
+        run: cd packages/core-backend && pnpm exec vitest run ${{ matrix.units }} --reporter=default
