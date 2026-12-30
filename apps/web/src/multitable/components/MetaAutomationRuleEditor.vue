@@ -12,7 +12,7 @@
     </template>
 
     <div class="meta-rule-editor__body" ref="editorBodyRef">
-        <div v-if="error || saveError" class="meta-rule-editor__error" role="alert" data-field="saveError">{{ error || saveError }}</div>
+        <div v-if="!hasMergedDraft && (error || saveError)" class="meta-rule-editor__error" role="alert" data-field="saveError">{{ error || saveError }}</div>
 
         <!-- Name -->
         <label class="meta-rule-editor__label">{{ automationLabel('editor.name', isZh) }}</label>
@@ -603,6 +603,7 @@
             <MetaAutomationMergeRowsConfig
               v-if="isMergeMessage(action.type) && (canMergeRows(draft.triggerType) || action.mergeRows)"
               v-model="action.mergeRows"
+              :group="action.type === 'send_dingtalk_group_message'"
               :is-zh="isZh"
               :rule-name="draft.name"
               :initial-title="mergeTitle(action.config)"
@@ -766,7 +767,15 @@
             </div>
 
             <!-- start_approval config -->
-            <div v-if="action.type === 'start_approval'" class="meta-rule-editor__action-config">
+            <MetaAutomationMergeApprovalConfig
+              v-if="action.type === 'start_approval' && (canMergeRows(draft.triggerType) || action.mergeApproval)"
+              v-model="action.mergeApproval"
+              :is-zh="isZh"
+              :workflows="batchWorkflows"
+              :errors="mergeErrors[idx]"
+              @reload="reloadBatchWorkflows"
+            />
+            <div v-if="action.type === 'start_approval' && !action.mergeApproval" class="meta-rule-editor__action-config">
               <label class="meta-rule-editor__label">{{ isZh ? '审批模板' : 'Approval template' }}</label>
               <el-select v-if="approvalTemplates.length > 0" v-model="(action.config.templateId as string)" class="meta-rule-editor__select" :placeholder="isZh ? '请选择审批模板' : 'Select an approval template'" data-field="approvalTemplateId">
                 <el-option value="" data-value="" :label="isZh ? '请选择审批模板' : 'Select an approval template'" />
@@ -879,7 +888,7 @@
 
             <!-- send_dingtalk_group_message config -->
             <div v-if="action.type === 'send_dingtalk_group_message'" class="meta-rule-editor__action-config">
-              <div class="meta-rule-editor__preset-row">
+              <div v-if="!action.mergeRows" class="meta-rule-editor__preset-row">
                 <span class="meta-rule-editor__preset-label">{{ automationLabel('dingtalk.preset', isZh) }}</span>
                 <el-button size="small" class="meta-rule-editor__btn" data-field="groupPresetForm" @click="applyGroupPreset(action, 'form_request')">{{ automationDingTalkPresetLabel('form_request', isZh) }}</el-button>
                 <el-button size="small" class="meta-rule-editor__btn" data-field="groupPresetInternal" @click="applyGroupPreset(action, 'internal_process')">{{ automationDingTalkPresetLabel('internal_process', isZh) }}</el-button>
@@ -991,6 +1000,8 @@
               >
                 {{ warning }}
               </div>
+            </div>
+            <div v-if="action.type === 'send_dingtalk_group_message' && !action.mergeRows" class="meta-rule-editor__action-config">
               <label class="meta-rule-editor__label">{{ automationLabel('dingtalk.titleTemplate', isZh) }}</label>
               <el-input
                 v-model="action.config.titleTemplate"
@@ -1897,7 +1908,7 @@
           <!-- R-69 I6d fix round 2 (F2): no second action beside run_integration_job — it is its rule's only action
                (the server refuses anything else; the job's own config block says so). -->
           <el-button
-            v-if="draft.actions.length < 3 && !draftCarriesRunIntegrationJob"
+            v-if="draft.actions.length < 3 && !draftCarriesRunIntegrationJob && !hasBatchApproval"
             v-show="editorMode === 'form'"
             size="small"
             class="meta-rule-editor__btn"
@@ -1930,8 +1941,16 @@
     <template #footer>
       <div class="meta-rule-editor__footer">
         <div class="meta-rule-editor__test-run-feedback">
-          <div v-if="hasMergedDraft && !props.testRunState?.simulatedMerge" class="meta-rule-editor__merge-note" data-field="mergeRowsTestRunHint">
-            {{ automationLabel('mergeRows.simulated', isZh) }}
+          <div v-if="hasMergedDraft && (error || saveError)" class="meta-rule-editor__error" role="alert" data-field="saveError">
+            {{ error || saveError }}
+          </div>
+          <div v-if="hasBatchApproval" class="meta-rule-editor__merge-note" data-field="mergeApprovalNotice">
+            {{ automationLabel('mergeApproval.only', isZh) }}
+            {{ automationLabel('mergeApproval.creator', isZh) }}
+            {{ automationLabel('mergeApproval.repeat', isZh) }}
+          </div>
+          <div v-if="hasMergedDraft && (!props.testRunState?.simulatedMerge || isDraftDirty)" class="meta-rule-editor__merge-note" data-field="mergeRowsTestRunHint">
+            {{ automationLabel(hasBatchApproval ? 'mergeApproval.simulated' : 'mergeRows.simulated', isZh) }}
           </div>
           <div v-if="savedRuleHasDingTalkActions" class="meta-rule-editor__hint meta-rule-editor__hint--warning" data-field="dingtalkTestRunWarning">
             {{ automationLabel('testRun.warning', isZh) }}
@@ -2128,6 +2147,10 @@ import { fieldTypeLabel } from '../utils/meta-core-labels'
 import { isFieldReadOnlyForPeople } from '../utils/field-permissions'
 import MetaAutomationReadStepConfig from './MetaAutomationReadStepConfig.vue'
 import MetaAutomationMergeRowsConfig from './MetaAutomationMergeRowsConfig.vue'
+import MetaAutomationMergeApprovalConfig from './MetaAutomationMergeApprovalConfig.vue'
+import {
+  buildMergeApproval, mergeApprovalErrors, storedMergeApproval, useBatchWorkflowList, type MergeApprovalDraft,
+} from '../automationMergeApproval'
 import {
   applyMergeRows, canMergeRows, isMergeMessage, mergeGridViews, mergeRowsErrors, mergeTitle, storedMergeRows,
   type MergeRowsDraft,
@@ -2302,6 +2325,7 @@ interface DraftAction {
   type: AutomationActionType
   config: DraftActionConfig
   mergeRows?: MergeRowsDraft
+  mergeApproval?: MergeApprovalDraft
   persisted?: boolean
   // #5739 泛化: the RAW persisted config of this action as loaded (deep-cloned), for EVERY action type.
   // buildPayload rebuilds each action's config from THIS snapshot and overlays only the keys the UI owns
@@ -3687,6 +3711,7 @@ function createDraftAction(
   return {
     draftId: `draft-action-${draftActionIdSequence}`, type, config, persisted, originalConfig,
     mergeRows: isMergeMessage(type) ? storedMergeRows(config) : undefined,
+    mergeApproval: type === 'start_approval' && originalConfig ? storedMergeApproval(originalConfig) : undefined,
   }
 }
 
@@ -3770,14 +3795,14 @@ function draftConfigFromAction(type: AutomationActionType, config: Record<string
     }
   }
   if (type === 'send_dingtalk_group_message') {
+    // The executor combines both sources, even when a stored plural list is empty.
     return {
       ...config,
-      destinationIds: parseGroupDestinationIds(config.destinationIds ?? config.destinationId),
-      destinationFieldPath: Array.isArray(config.destinationIdFieldPaths)
-        ? config.destinationIdFieldPaths.join(', ')
-        : typeof config.destinationIdFieldPath === 'string'
-          ? config.destinationIdFieldPath
-          : '',
+      destinationIds: groupTargets(config.destinationIds, config.destinationId),
+      destinationFieldPath: groupTargets(config.destinationIdFieldPaths, config.destinationIdFieldPath).join(', '),
+      // A saved batch can carry static text under the old aliases. Show it when opting out.
+      titleTemplate: groupMessageText(config.titleTemplate, config.title),
+      bodyTemplate: groupMessageText(config.bodyTemplate, config.content),
       destinationPickerId: '',
     }
   }
@@ -3904,17 +3929,29 @@ function draftFromTemplateSeed(seed: AutomationRuleTemplateSeed): Draft {
   const seeded = draftFromRule({ ...seed, id: '', sheetId: props.sheetId, enabled: false })
   for (const action of seeded.actions) {
     action.persisted = false
+    // A template creates a new rule under a new creator. Only copy its workflow and waits.
+    if (action.mergeApproval) {
+      delete action.config.batchApprovalPin
+      action.mergeApproval.keepStoredPin = false
+    }
     if (!action.mergeRows) action.originalConfig = null
   }
   return seeded
 }
 
 const draft = ref<Draft>(emptyDraft())
-const hasMergedDraft = computed(() => draft.value.actions.some(action => !!action.mergeRows))
+const hasBatchApproval = computed(() => draft.value.actions.some(action => !!action.mergeApproval))
+const hasMergedDraft = computed(() => hasBatchApproval.value || draft.value.actions.some(action => !!action.mergeRows))
+const { list: batchWorkflows, reload: reloadBatchWorkflows } = useBatchWorkflowList(
+  () => props.visible && hasBatchApproval.value ? props.sheetId : '', () => props.client, isZh,
+)
 const mergeErrors = computed(() => draft.value.actions.map(action => {
+  if (action.mergeApproval) {
+    return mergeApprovalErrors(action.mergeApproval, draft.value.triggerType, draft.value.actions.length, batchWorkflows.value, isZh.value)
+  }
   const errors = mergeRowsErrors(action.mergeRows, draft.value.triggerType, mergeViews.value, isZh.value)
   // The worker also checks an old DingTalk internal link. Reselecting the batch view retires it.
-  if (action.mergeRows?.keepStoredView && action.type === 'send_dingtalk_person_message'
+  if (action.mergeRows?.keepStoredView && isDingTalkActionType(action.type)
     && internalViewLinkBlockingErrors(action.config.internalViewId).length) {
     errors.mergeRowsViewId = automationLabel('mergeRows.missingView', isZh.value)
   }
@@ -4501,6 +4538,7 @@ const saveBlockActionSnapshots = computed<SaveBlockActionSnapshot[]>(() => {
       const destinationIds = parseGroupDestinationIds(action.config.destinationIds ?? action.config.destinationId)
       const destinationFieldPaths = parseRecipientFieldPathsText(action.config.destinationFieldPath)
       snapshot.groupMessage = {
+        merged: !!action.mergeRows,
         destinationIdCount: destinationIds.length,
         destinationFieldPathCount: destinationFieldPaths.length,
         titleTemplate: typeof action.config.titleTemplate === 'string' ? action.config.titleTemplate : '',
@@ -4582,6 +4620,7 @@ function countAuthoredFieldPairs(pairs: unknown): number {
 // uses above, so the summary and the save-block reasons can never silently disagree about counts.
 function buildActionSummarySnapshot(action: DraftAction): ActionSummarySnapshot {
   const snapshot: ActionSummarySnapshot = { type: action.type }
+  if (action.mergeApproval) return { ...snapshot, mergedApproval: true }
   if (action.mergeRows) snapshot.mergedTitle = action.mergeRows.title
   if (action.type === 'update_record') {
     const pairs = (action.config.fieldUpdates as FieldPair[] | undefined) ?? []
@@ -4726,7 +4765,7 @@ const flowSteps = computed<FlowEditStep[]>(() =>
   draft.value.actions.map((action, idx) => ({
     id: action.draftId,
     type: action.type,
-    label: automationActionTypeLabel(action.type, isZh.value),
+    label: action.mergeApproval ? automationLabel('mergeApproval.short', isZh.value) : automationActionTypeLabel(action.type, isZh.value),
     summary: actionSummaries.value[idx] ?? '',
     category: flowStepCategory(action.type),
   })),
@@ -4734,6 +4773,7 @@ const flowSteps = computed<FlowEditStep[]>(() =>
 
 // Mirrors addAction()'s own refusals (and the Form layout hiding its add button) — never a third rule.
 const flowAddBlockedReason = computed(() => {
+  if (hasBatchApproval.value) return automationLabel('mergeApproval.only', isZh.value)
   if (draftCarriesRunIntegrationJob.value) return automationLabel('editor.flowAddStepIntegrationOnly', isZh.value)
   if (draft.value.actions.length >= 3) return automationLabel('editor.flowAddStepMaxReached', isZh.value)
   return ''
@@ -5617,7 +5657,7 @@ function removeConditionNode(path: ConditionPath) {
 const NEW_ACTION_TYPE: AutomationActionType = 'update_record'
 
 function addAction() {
-  if (draft.value.actions.length >= 3) return
+  if (draft.value.actions.length >= 3 || hasBatchApproval.value) return
   // R-69 I6d fix round 2 (F2): run_integration_job is its rule's only action — nothing is added beside it.
   if (draftCarriesRunIntegrationJob.value) return
   draft.value.actions.push(createDraftAction(NEW_ACTION_TYPE))
@@ -5686,6 +5726,15 @@ function fieldPairsToRecord(value: unknown): Record<string, unknown> {
     fields[fieldId] = savedFieldPairValue(pair, fieldId)
   }
   return fields
+}
+
+function groupTargets(plural: unknown, singular: unknown): string[] {
+  return Array.from(new Set([...parseGroupDestinationIds(plural), ...parseGroupDestinationIds(singular)]))
+}
+
+function groupMessageText(template: unknown, alias: unknown): string {
+  const text = typeof template === 'string' ? template : ''
+  return !text.trim() && typeof alias === 'string' ? alias : text
 }
 
 function parseGroupDestinationIds(value: unknown): string[] {
@@ -6479,6 +6528,7 @@ function onDraftActionTypeChange(action: DraftAction) {
   advanceFwbConfirmationGeneration(action.draftId)
   action.config = defaultConfigForActionType(action.type)
   action.mergeRows = undefined
+  action.mergeApproval = undefined
   action.persisted = false
   // #5739 泛化: the raw-config snapshot belongs to the type it was LOADED as. Switching the type must drop
   // it, or buildPayload's preserve-unmodelled-keys spread would carry the old type's keys (an update_record
@@ -6743,7 +6793,7 @@ function setResultWritebackOnNonApproved(action: DraftAction, value: boolean): v
 const resultWritebackOutcomeBlocks = computed<StartApprovalOutcomeValueBlock[]>(() => {
   const blocks: StartApprovalOutcomeValueBlock[] = []
   for (const [index, action] of draft.value.actions.entries()) {
-    if (action.type !== 'start_approval') continue
+    if (action.type !== 'start_approval' || action.mergeApproval) continue
     if (resultWritebackIsCrossBase(action)) continue
     const field = resultWritebackStatusField(action)
     if (!field || field.type !== 'select') continue
@@ -6855,6 +6905,8 @@ const ACTION_OWNED_CONFIG_KEYS: Partial<Record<AutomationActionType, readonly st
   // `requester` is deliberately NOT owned (no UI in this slice → it must pass through); the writeback
   // sub-object's own owned/unowned split is handled inside the start_approval branch.
   start_approval: [
+    'mergeRows',
+    'batchApprovalPin',
     'templateId',
     'formDataMapping',
     'resultWriteback',
@@ -6939,23 +6991,32 @@ function buildActionConfigFromOriginal(
 function buildMessageActionConfig(action: DraftAction, modelled: Record<string, unknown>): Record<string, unknown> {
   const original = action.originalConfig
   // Rebuilding untouched controls would add empty text fields, trim stored text and normalize
-  // recipient paths. Only the old quick form's userId mirror still needs migration (#5739).
+  // recipient paths. Keep migrating the quick form's userId mirror and ordinary group aliases (#5739).
   const legacyRecipient = action.type === 'send_notification' && original && Object.hasOwn(original, 'userId')
     && (!original.mergeRows || !Array.isArray(original.userIds))
-  if (original && !legacyRecipient) {
+  const group = action.type === 'send_dingtalk_group_message'
+  const legacyGroupText = group && !action.mergeRows && original && (
+    ('title' in original && 'titleTemplate' in original) || ('content' in original && 'bodyTemplate' in original)
+  )
+  if (original && !legacyRecipient && !legacyGroupText) {
     const loaded = draftConfigFromAction(action.type, original)
+    const recipients = group
+      ? ['destinationIds', 'destinationFieldPath']
+      : ['userIdsText', 'memberGroupIdsText', 'recipientFieldPath', 'memberGroupRecipientFieldPath']
     const controls = action.type === 'send_notification'
       ? ['userId', 'message']
-      : ['userIdsText', 'memberGroupIdsText', 'recipientFieldPath', 'memberGroupRecipientFieldPath',
-        'titleTemplate', 'bodyTemplate', 'publicFormViewId', 'internalViewId']
-    if (controls.every(key => action.config[key] === loaded[key]) && (!original.mergeRows || action.mergeRows)) {
+      : [...recipients, 'titleTemplate', 'bodyTemplate', 'publicFormViewId', 'internalViewId']
+    const unchanged = controls.every(key => key === 'destinationIds'
+      ? JSON.stringify(action.config[key]) === JSON.stringify(loaded[key])
+      : action.config[key] === loaded[key])
+    if (unchanged && (!original.mergeRows || action.mergeRows)) {
       return applyMergeRows(action.type, cloneRawActionConfig(original), action.mergeRows)
     }
   }
   const config = buildActionConfigFromOriginal(action, modelled)
   if (action.mergeRows) {
     // Hidden controls may have normalized or synthesized text while editing recipients.
-    for (const key of ['titleTemplate', 'title', 'message', 'body', 'bodyTemplate', 'content']) {
+    for (const key of ['titleTemplate', 'title', 'message', 'body', 'bodyTemplate', 'content', 'internalViewId', 'publicFormViewId']) {
       if (original && Object.hasOwn(original, key)) config[key] = original[key]
       else delete config[key]
     }
@@ -7055,6 +7116,10 @@ function buildPayload(): Partial<AutomationRule> {
       return { type: action.type, config: buildActionConfigFromOriginal(action, {}) }
     }
     if (action.type === 'start_approval') {
+      if (action.mergeApproval) {
+        const original = props.rule?.id ? cloneRawActionConfig(action.originalConfig) : {}
+        return { type: action.type, config: buildMergeApproval(action.mergeApproval, original) }
+      }
       // Assemble the {key: value} formDataMapping the backend requires from the editable rows. templateId +
       // mapping non-emptiness are enforced server-side (validateStartApprovalConfig) — the UI is authoring,
       // not the validation gate.
@@ -7174,7 +7239,7 @@ function buildPayload(): Partial<AutomationRule> {
         .map((path) => `record.${path}`)
       return {
         type: action.type,
-        config: buildActionConfigFromOriginal(action, {
+        config: buildMessageActionConfig(action, {
           // #5739 泛化 round-2: singular + plural are TWINS — emit the shape that was loaded, never grow it
           // on an untouched save (see twinListKeys).
           ...twinListKeys(action, 'destinationId', 'destinationIds', destinationIds),

@@ -405,8 +405,128 @@ async function expandLog(container: HTMLElement, id: string): Promise<HTMLElemen
   return item
 }
 
-describe('MetaAutomationLogViewer — merged messages', () => {
+describe('MetaAutomationLogViewer — merged messages and approvals', () => {
   const joined = { message: '已加入批次', batchId: 'private-batch-id' }
+
+  async function showSteps(steps: AutomationExecution['steps']) {
+    useLocale().setLocale('zh-CN')
+    const client = makeMockClient({ logs: [{ ...PASS_EXECUTION, steps }] })
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client })
+    await flushPromises()
+    const item = await expandLog(mounted.container, PASS_EXECUTION.id)
+    return [...item.querySelectorAll('.meta-log-viewer__step')]
+  }
+
+  it('links to the instance on a live approval result, never on collection or simulation', async () => {
+    const batchResult = { status: 'sent', label: '已发起审批', instanceId: 'approval_1', rows: 20, sent: 1, failed: 0 }
+    const [done, waiting, simulation, ordinary] = await showSteps([
+      { actionType: 'start_approval', status: 'success', output: { ...joined, batchResult } },
+      { actionType: 'start_approval', status: 'success', output: joined },
+      {
+        actionType: 'start_approval', status: 'success', simulated: true,
+        output: { dryRun: true, dispatched: false, plan: { wouldMerge: true, mergeRows: { templateId: 'private-template' } } },
+      },
+      { actionType: 'start_approval', status: 'success', output: { approvalInstanceId: 'ordinary' } },
+    ])
+    expect(done.querySelector('.meta-log-viewer__step-type')?.textContent).toBe('整批审批')
+    expect(done.querySelector('[data-field="step-reason"]')?.textContent).toBe('已加入批次 · 已发起审批\n20 行')
+    expect(done.querySelector('a')?.getAttribute('href')).toBe('/approvals/approval_1')
+    expect(done.querySelector('a')?.textContent).toBe('查看审批')
+    expect(waiting.textContent).toContain('已加入批次')
+    expect(waiting.textContent).not.toContain('已发起审批')
+    expect(simulation.textContent).toContain('不会创建审批')
+    expect(simulation.textContent).not.toMatch(/已加入批次|合并消息/)
+    for (const step of [done, waiting, simulation]) {
+      expect(step.querySelector('[data-field="step-output"]')).toBeNull()
+      expect(step.textContent).not.toMatch(/private-|approval_1|instanceId|wouldMerge/)
+    }
+    for (const step of [waiting, simulation, ordinary]) expect(step.querySelector('a')).toBeNull()
+    expect(ordinary.textContent).not.toContain('整批审批')
+    expect(ordinary.textContent).toContain('ordinary')
+
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(done.textContent).toContain('Batch approval')
+    expect(done.textContent).toContain('Approval started\n20 rows')
+    expect(done.querySelector('a')?.textContent).toBe('Open the approval')
+    expect(simulation.textContent).toContain('No approval is created.')
+  })
+
+  it('localizes approval failure reasons and retains the retry override without showing codes', async () => {
+    const results = [
+      { status: 'failed', label: '审批发起失败', reason: 'approval_template_changed', reasonText: '批量下推流程或发布版本已变化或不可用，请重新选择流程' },
+      { status: 'failed', reason: 'approval_rows_changed' },
+      { status: 'cancelled', reason: 'approval_rule_changed' },
+      { status: 'failed', reason: 'approval_failed' },
+      { status: 'failed', reason: 'creator_unauthorized' },
+      { status: 'sealed', label: '等待重试', reason: 'internal_error', reasonText: '系统出错' },
+    ]
+    const steps = await showSteps(results.map(batchResult => ({
+      actionType: 'start_approval', status: 'success', output: { ...joined, batchResult },
+    })))
+    const reasons = () => steps.map(step => step.querySelector('[data-field="step-reason"]')?.textContent).join('\n')
+    expect(reasons()).toContain('审批发起失败 · 批量下推流程或发布版本已变化或不可用，请重新选择流程')
+    expect(reasons()).toContain('本批记录已变化，请重新核对')
+    expect(reasons()).toContain('已取消 · 合并审批规则已更改')
+    expect(reasons()).toContain('审批未发起，请检查流程设置和发起权限')
+    expect(reasons()).toContain('规则创建人已无权限')
+    expect(reasons()).toContain('等待重试 · 系统出错')
+    expect(reasons()).not.toMatch(/_|已发起审批/)
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(reasons()).toContain('Failed to start approval')
+    expect(reasons()).toContain('Select the workflow again.')
+    expect(reasons()).toContain('The rows in this batch changed.')
+    expect(reasons()).toContain('Cancelled · The batch approval rule changed.')
+    expect(reasons()).toContain('Check the workflow settings')
+    expect(reasons()).toContain('Rule creator no longer has access')
+    expect(reasons()).toContain('Waiting to retry · System error')
+    expect(reasons()).not.toMatch(/_|[\u4e00-\u9fff]|after multiple retries/)
+  })
+
+  it('says how many rows were left out because their previous approval is still open', async () => {
+    const [some, all] = await showSteps([
+      { status: 'sent', label: '已发起审批', instanceId: 'approval_1', rows: 3, skipped: 2 },
+      { status: 'cancelled', label: '已取消', reason: 'approval_pending', reasonText: '上一个审批还没结束，已跳过', rows: 1, skipped: 1 },
+    ].map(batchResult => ({ actionType: 'start_approval', status: 'success', output: { ...joined, batchResult } })))
+    const text = (step: Element) => step.querySelector('[data-field="step-reason"]')?.textContent
+    expect(text(some)).toBe('已加入批次 · 已发起审批\n3 行 · 2 行的上一个审批还没结束，已跳过')
+    expect(text(all)).toBe('已加入批次 · 已取消 · 上一个审批还没结束，已跳过\n1 行')
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(text(some)).toContain('3 rows · 2 skipped: previous approval still open')
+    expect(text(all)).toContain('Skipped: the previous approval is still open.')
+  })
+
+  it('counts merged DingTalk deliveries by group without exposing the batch id', async () => {
+    const batchResult = { status: 'partly', label: '部分发送', reason: 'dingtalk_refused', sent: 2, failed: 1 }
+    const [step] = await showSteps([
+      { actionType: 'send_dingtalk_group_message', status: 'success', output: { ...joined, batchResult } },
+    ])
+    expect(step.textContent).toContain('钉钉拒绝发送\n已发送 2 个群 · 失败 1 个群')
+    expect(step.textContent).not.toMatch(/private-|dingtalk_refused/)
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(step.textContent).toContain('DingTalk rejected the message\nSent to 2 groups · 1 group failed')
+  })
+
+  it('explains approval collection failures and group simulations in the selected language', async () => {
+    const [failure, simulation] = await showSteps([
+      { actionType: 'start_approval', status: 'failed', error: '加入批次失败' },
+      {
+        actionType: 'send_dingtalk_group_message', status: 'success', simulated: true,
+        output: { dryRun: true, dispatched: false, plan: { wouldMerge: true, message: 'private-title' } },
+      },
+    ])
+    expect(failure.textContent).toContain('整批审批')
+    expect(failure.textContent).toContain('加入批次失败')
+    expect(simulation.textContent).toContain('只模拟合并消息')
+    expect(simulation.textContent).not.toMatch(/private-title|wouldMerge/)
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(failure.textContent).toContain('Failed to add the row to the batch.')
+    expect(simulation.textContent).toContain('no message is sent')
+  })
 
   it('separates a successful collection from the live batch result and localizes all counts', async () => {
     useLocale().setLocale('zh-CN')
