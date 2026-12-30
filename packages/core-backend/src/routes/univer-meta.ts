@@ -10444,7 +10444,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           const looked: Awaited<ReturnType<typeof readableOf>> = []
           // A base is listed for one sheet the caller may read, so the rest of its sheets is looked at for the counts only.
           page = await firstReadable(200, (after, size) => run(basesOfOrg(orgId, ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, after, size)), async (rows) => {
-            const ids = rows.map((row: any) => String(row.id)).filter(id => id.length > 0)
+            const ids = rows.map((row: any) => String(row.id))
             const found = new Set<string | null>()
             for (let open = ids; open.length > 0; open = sheets.unfinished(ids).filter(id => !found.has(id))) {
               for (const sheet of await readableOf(await sheets.next(open))) {
