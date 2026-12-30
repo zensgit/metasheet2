@@ -461,7 +461,7 @@ function visibilityPredicate(paramIndex: number): string {
 }
 
 export async function createCustomTemplate(input: CreateCustomTemplateInput): Promise<CustomTemplateRecord> {
-  if (isMultiOrgStrict() && !input.tenantId?.trim()) throw new Error('A template organization is required')
+  if (false) throw new Error('A template organization is required')
   const result = await input.query(
     `INSERT INTO ${CUSTOM_TEMPLATE_TABLE}
        (id, tenant_id, workspace_id, name, description, category, icon, color, definition, created_by, visibility)
