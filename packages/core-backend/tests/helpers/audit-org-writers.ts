@@ -276,6 +276,47 @@ export function auditOrgWriters(fixture: () => MultiOrgFixture, setStrict: (stri
       }, { timeout: 3000 })
     })
 
+    it('keeps a row and any organization supported by the older schema before the migration', async () => {
+      const { auditLog } = await import('../../src/audit/audit')
+      const { logSafetyOperation } = await import('../../src/guards/audit-integration')
+      const { OperationType } = await import('../../src/guards/types')
+      const { call, db, objects, orgs } = fixture()
+      const made = await call('bMember', 'POST', '/api/multitable/sheets', { body: { baseId: objects.b.ids.base, name: randomUUID() } })
+      const sheetId = made.data.data.sheet.id
+      await db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
+        VALUES ($1, $2, 'unknown', 'no-such-type', '{}'::jsonb, 9)`, [randomUUID(), sheetId])
+      const id = randomUUID()
+      const added = [['audit_logs', 'org_id'], ['audit_logs', 'org_attribution'], ['operation_audit_logs', 'org_attribution']]
+      const rename = async (from: string, to: string) => {
+        for (const [table, column] of added) await db.query(`ALTER TABLE ${table} RENAME ${from}${column} TO ${to}${column}`)
+      }
+      setStrict(false)
+      await rename('', 'later_')
+      try {
+        await auditLog({ actorType: 'system', resourceId: id, resourceType: 'probe', action: 'probe', orgId: orgs.b })
+        await logSafetyOperation({
+          operationType: OperationType.CLEAR_CACHE, riskLevel: 'low', action: 'denied', timestamp: new Date(), userIp: '', userId: id,
+        })
+        await call('bMember', 'POST', '/api/plm-workbench/views/team/batch', { body: { action: 'archive', ids: [id] } })
+        await call('bMember', 'POST', `/api/multitable/sheets/${sheetId}/copy/dry-run`, { body: { withData: false, permissionMode: 'inherit' } })
+        await withSwitches(['ATTENDANCE_SESSION_ORG_ENFORCE_V1'], async () => {
+          await call('bMember', 'POST', '/api/attendance/punch', { body: {}, headers: { 'x-request-id': id } })
+          // This row is written after the answer.
+          await vi.waitFor(async () => {
+            expect((await db.query('SELECT 1 FROM operation_audit_logs WHERE request_id = $1', [id])).rows).toHaveLength(1)
+          }, { timeout: 3000 })
+        })
+      } finally {
+        await rename('later_', '')
+      }
+      expect.soft(await auditRows('resource_id = $1', [id])).toEqual([UNATTRIBUTED])
+      expect.soft(await operationRows('actor_id = $1', [id])).toEqual([UNATTRIBUTED])
+      for (const [column, value] of [['resource_id', id], ['resource_id', sheetId], ['request_id', id]]) {
+        expect.soft(await operationRows(`${column} = $1`, [value]), column)
+          .toEqual([{ org_id: orgs.b, org_attribution: 'legacy' }])
+      }
+    })
+
     const privateWriters: Array<[string, number, (fx: MultiOrgFixture) => unknown[], 'platform'?]> = [
       ['scripts/dingtalk-corp-backfill', 0, () => [1], 'platform'],
       ['src/auth/admin-login-grant-command', 0, f => [1, 'command', f.orgs.b]],
