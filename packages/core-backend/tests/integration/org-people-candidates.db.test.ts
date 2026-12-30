@@ -286,6 +286,23 @@ suite('People and member groups offered to the session organization', () => {
     }
   })
 
+  it('lists deleted accounts to the administrator of their own organization', async () => {
+    const id = fx.targets.users.localAccount
+    const bin = async (actor: ActorKey, q: string) => (await get(actor, `/api/admin/users/recycle?q=${q}`)).data.data
+    await fx.db.query('UPDATE users SET deleted_at = now() WHERE id = $1', [id])
+    try {
+      for (const q of ['', id]) {
+        expect(await bin('bAdmin', q)).toMatchObject({ items: [{ id }], total: 1 })
+        expect(await bin('aAdmin', q)).toMatchObject({ items: [], total: 0 })
+        await compatibility(async () => {
+          expect(await bin('aAdmin', q)).toMatchObject({ items: [{ id }], total: 1 })
+        })
+      }
+    } finally {
+      await fx.db.query('UPDATE users SET deleted_at = NULL WHERE id = $1', [id])
+    }
+  })
+
   it('uses the same roster for an off-page pinned profile, summary and role options', async () => {
     const id = fx.users.aMember
     const list = async () => (await get('bAdmin', `/api/admin/users?meta=1&q=${id}&page=2&userId=${id}`)).data.data
