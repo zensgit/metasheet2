@@ -77,13 +77,13 @@ suite('linking a directory account to an account that exists (real tables, stric
     return who
   }
   type Answer = { status: number; body: { error?: { code: string; message: string } } }
-  /** The request is refused with this status and code, and nothing is written; its sentence. */
-  async function refused(run: () => PromiseLike<Answer>, status: number, code: string): Promise<string> {
+  /** The request is refused with this status and code, and nothing is written; the whole answer. */
+  async function refused(run: () => PromiseLike<Answer>, status: number, code: string): Promise<Answer> {
     const before = await people.written()
     const answer = await run()
     expect([answer.status, answer.body.error?.code]).toEqual([status, code])
     expect(await people.written()).toBe(before)
-    return answer.body.error!.message
+    return { status: answer.status, body: answer.body }
   }
   async function linked(run: PromiseLike<{ status: number; body: unknown }>, account: DirectoryAccount, who: Person): Promise<void> {
     const answer = await run
@@ -138,7 +138,7 @@ suite('linking a directory account to an account that exists (real tables, stric
       await people.grant(who.id, true)
       const ask = (ref: string) => refused(() => bind(way, account, ref), 422, 'PRINCIPAL_NOT_IN_ORG')
       const unknown = await ask(`nobody-${uid()}`)
-      for (const ref of [who.id, who.email, who.username, who.mobile]) expect(await ask(ref)).toBe(unknown)
+      for (const ref of [who.id, who.email, who.username, who.mobile]) expect(await ask(ref)).toEqual(unknown)
     })
 
     it('somebody of another organization does not make a reference ambiguous', async () => {
@@ -153,7 +153,7 @@ suite('linking a directory account to an account that exists (real tables, stric
       const who = await people.person([org])
       for (const extra of [{}, NO_GRANT]) {
         const said = await refused(() => bind(way, account, who.id, extra), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
-        expect(said).not.toContain(who.id)
+        expect(JSON.stringify(said)).not.toContain(who.id)
       }
     })
 

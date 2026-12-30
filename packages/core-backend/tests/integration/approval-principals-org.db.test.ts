@@ -260,6 +260,36 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       }
     })
 
+    it('gets the same answer to the letter for one id before and after the other organization has somebody or something with it', async () => {
+      const bring: Partial<Record<Kind, (id: string) => Promise<unknown>>> = {
+        person: async id => {
+          await q(`INSERT INTO users (id, username, email, name, password_hash, role, is_active, activation_status)
+            VALUES ($1, $1, $1 || '@example.test', $1, 'x', 'user', true, 'activated')`, [id])
+          await member(id, fx.orgs.b, true)
+        },
+        role: async id => {
+          await q('INSERT INTO roles (id, name) VALUES ($1, $1)', [id])
+          await q('INSERT INTO role_home_org (role_id, org_id) VALUES ($1, $2)', [id, fx.orgs.b])
+        },
+        'member group': id => q('INSERT INTO platform_member_groups (id, name, org_id) VALUES ($1, $2, $3)', [id, `raw-${tag}`, fx.orgs.b]),
+        sheet: id => q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $1)', [id, fx.objects.b.ids.base]),
+      }
+      for (const [what, kind, id] of [
+        ['an approver', 'person', `apo-raw-${tag}`], ['an approving role', 'role', made()],
+        ['an approving member group', 'member group', randomUUID()], ['the sheet of a record field', 'sheet', `sheet_${randomUUID()}`],
+      ] as const) {
+        const [, , , parts] = references.find(row => row[0] === what)!
+        const answer = async () => {
+          const { status, text } = await fx.call('aMember', 'POST', root, { body: template(parts(id)) })
+          return { status, text }
+        }
+        const nobodys = await answer()
+        expect.soft(nobodys.status, what).toBe(422)
+        await bring[kind]!(id)
+        expect.soft(await answer(), what).toEqual(nobodys)
+      }
+    })
+
     it('is checked with as many statements however many steps and fields it has, and the first wrong place is named', async () => {
       const { assertApprovalTemplateNames, assertWrittenContacts } = await import('../../src/services/approval-org-principals')
       let statements = 0
