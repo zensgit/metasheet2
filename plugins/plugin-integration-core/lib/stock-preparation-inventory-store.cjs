@@ -5,6 +5,12 @@ const { readStockPreparationInventory, inventorySnapshotAt, isInventorySnapshotF
 
 const TABLE = 'integration_stock_prep_inventory_snapshot'
 
+// 缺编码的旧 JSON 快照不可用，调用方应刷新。写入前每行都已校验，状态查询只看第一行。
+function hasMaterialCodes(inventory) {
+  return Array.isArray(inventory) && inventory.length > 0
+    && inventory.every(row => typeof row?.erpMaterialCode === 'string' && row.erpMaterialCode.trim())
+}
+
 // db is the plugin's scoped db.cjs helper. Only a completed channel read can reach the insert.
 // The snapshot and its groups are one append-only row. No preceding snapshot is ever updated.
 function createStockPreparationInventoryStore({ db, now = () => new Date(), ttlMs }) {
@@ -44,7 +50,7 @@ function createStockPreparationInventoryStore({ db, now = () => new Date(), ttlM
     // Check the newest publication, never search backwards for a matching old source.
     const row = await reader.inventorySnapshotHead(tenant, ledger)
     if (!row || row.tenant_id !== tenant || row.ledger !== ledger || row.complete !== true
-      || !sourceKey || row.id.split(':')[2] !== sourceKey) return null
+      || !sourceKey || row.id.split(':')[2] !== sourceKey || !row.first_material_code) return null
     return metadata(row, row.row_count)
   }
 
@@ -61,7 +67,7 @@ function createStockPreparationInventoryStore({ db, now = () => new Date(), ttlM
     try {
       const row = await db.selectOne(TABLE, { tenant_id: tenant, ledger, id: inventorySnapshot })
       if (!row || row.tenant_id !== tenant || row.ledger !== ledger || row.id !== inventorySnapshot
-        || row.complete !== true || !Array.isArray(row.inventory) || !row.inventory.length) return null
+        || row.complete !== true || !hasMaterialCodes(row.inventory)) return null
       return inventorySnapshotAt({
         tenant, ledger, inventorySnapshot, complete: true, source: row.source, dataAsOf: row.data_as_of,
         startedAt: row.started_at, finishedAt: row.finished_at, inventory: row.inventory,
