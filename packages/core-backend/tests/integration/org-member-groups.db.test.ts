@@ -452,8 +452,6 @@ suite('member groups belong to one organization', () => {
       expect(await assign(foreign, 'default')).toMatchObject({ refused: 'missing-group' })
       await expect(assign(local)).rejects.toThrow()
       expect(await assign(local, 'default')).toMatchObject({ refused: false })
-      // The cases below start without a group of the own organization.
-      await q(`DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = 'delegate' AND group_id = $1`, [local])
     })
 
     describe('delegation by department', () => {
@@ -477,6 +475,8 @@ suite('member groups belong to one organization', () => {
         .map((item: { directoryDepartmentId: string }) => item.directoryDepartmentId).sort()
 
       beforeAll(async () => {
+        // Here the delegate has no group of the own organization.
+        await q(`DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = 'delegate' AND group_id = $1`, [local])
         const [connection] = await q(`INSERT INTO directory_integrations (org_id, provider, name, corp_id, status)
           VALUES ('default', 'dingtalk', 'Local directory', 'local', 'active') RETURNING id`)
         const owners = { local: [connection!.id, 'local'], beside: [connection!.id, 'local'], foreign: [integration, 'other'] }
