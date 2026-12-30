@@ -347,7 +347,7 @@ import {
 } from '../multitable/sheet-liveness'
 import { isSheetOutsideFence, sendForbidden, sendSheetNotLive } from '../multitable/sheet-refusals'
 import {
-  SHEET_LIST_COLUMNS, basesOfOrg, firstReadable, sheetsOfBase, sheetsOfOrg, walkSheetsOfBases, type ListStatement,
+  basesOfOrg, firstReadable, sheetsOfBase, sheetsOfOrg, walkSheetsOfBases, type ListStatement,
 } from '../multitable/readable-batches'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions, fieldVisibilityTriggerWouldFire } from '../multitable/authz-version-protocol'
 import {
@@ -11921,7 +11921,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const readableOf = (rows: any[]) => filterReadableSheetRowsForAccess(pool.query.bind(pool), filterVisibleSheetRows(rows), access)
       const readableSheetRows = orgId === undefined
         ? await readableOf(((await pool.query(
-          `SELECT ${SHEET_LIST_COLUMNS}
+          `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
+                (to_jsonb(meta_sheets) ->> 'copied_from_kind') AS copied_from_kind,
+                (to_jsonb(meta_sheets) ->> 'copied_at') AS copied_at
            FROM meta_sheets WHERE deleted_at IS NULL AND id !~ $1 ORDER BY created_at ASC LIMIT 200`,
           [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
         )) as any).rows ?? [])

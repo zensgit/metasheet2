@@ -52,9 +52,6 @@ function batch(columns: string, from: string, params: unknown[], after: ListPosi
 }
 
 const SYSTEM_KIND = `(to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind`
-export const SHEET_LIST_COLUMNS = `id, base_id, name, description, ${SYSTEM_KIND},
-                (to_jsonb(meta_sheets) ->> 'copied_from_kind') AS copied_from_kind,
-                (to_jsonb(meta_sheets) ->> 'copied_at') AS copied_at`
 
 /** GET /bases. Index: meta_bases_listed. `hiddenIds` is a pattern of ids that are nobody's to list. */
 export const basesOfOrg = (orgId: string | null, hiddenIds: string, after: ListPosition | null, size: number): ListStatement => batch(
@@ -64,15 +61,11 @@ export const basesOfOrg = (orgId: string | null, hiddenIds: string, after: ListP
 
 /** GET /sheets. Index: meta_sheets_listed. */
 export const sheetsOfOrg = (orgId: string | null, hiddenIds: string, after: ListPosition | null, size: number): ListStatement => batch(
-  SHEET_LIST_COLUMNS,
+  `id, base_id, name, description, ${SYSTEM_KIND},
+             (to_jsonb(meta_sheets) ->> 'copied_from_kind') AS copied_from_kind,
+             (to_jsonb(meta_sheets) ->> 'copied_at') AS copied_at`,
   'meta_sheets WHERE deleted_at IS NULL AND id !~ $1 AND base_id IN (SELECT id FROM meta_bases WHERE org_id = $2)',
   [hiddenIds, orgId], after, size)
-
-/** POST /templates. Index: meta_sheets_base_listed. `sheetIds` null asks for every sheet of the base. */
-export const sheetsOfBase = (baseId: string, sheetIds: string[] | null, after: ListPosition | null, size: number): ListStatement => batch(
-  `id, base_id, name, description, ${SYSTEM_KIND}`,
-  'meta_sheets WHERE base_id = $1 AND deleted_at IS NULL AND ($2::text[] IS NULL OR id = ANY($2::text[]))',
-  [baseId, sheetIds], after, size)
 
 /** The first rows of a list the caller may read, `limit` at most. */
 export async function firstReadable<Row extends ListedRow, Kept>(
@@ -94,7 +87,13 @@ export async function firstReadable<Row extends ListedRow, Kept>(
 /** Before every row: the smallest time, and an id shorter than any. */
 const BEGINNING: ListPosition = { listedAt: '-infinity', id: '' }
 
-/** The next `each` sheets of every base given, after the position in it. Index: meta_sheets_base_listed. */
+/**
+ * The next `each` sheets of every base given, after the position in it. Index: meta_sheets_base_listed.
+ *
+ * The limit is on the rows of the index after the position, whichever base they are of, and the rows of the next base
+ * are dropped afterwards. With `base_id = c.base` inside, the planner reckons with a base of average size and reads and
+ * sorts all of a large one for every batch; like this no statement looks at more than `each` rows for a base.
+ */
 export function sheetsOfBases(bases: ReadonlyArray<ListPosition & { readonly baseId: string }>, each: number): ListStatement {
   return {
     sql: `SELECT s.* FROM unnest($1::text[], $2::timestamptz[], $3::text[]) AS c(base, listed_at, id)
@@ -103,14 +102,22 @@ export function sheetsOfBases(bases: ReadonlyArray<ListPosition & { readonly bas
              (to_jsonb(meta_sheets) ->> 'row_level_read_permissions_enabled')::boolean AS row_level_read_permissions_enabled,
              ${LISTED_AT} AS position, ${LISTED_AT}::text AS listed_at
            FROM meta_sheets
-           WHERE base_id = c.base AND deleted_at IS NULL AND (${LISTED_AT}, id) > (c.listed_at, c.id)
-           ORDER BY ${LISTED_AT} ASC, id ASC
+           WHERE deleted_at IS NULL AND (base_id, ${LISTED_AT}, id) > (c.base, c.listed_at, c.id)
+           ORDER BY base_id ASC, ${LISTED_AT} ASC, id ASC
            LIMIT $4
          ) s
+         WHERE s.base_id = c.base
          ORDER BY s.base_id, s.position, s.id`,
     params: [bases.map(base => base.baseId), bases.map(base => base.listedAt), bases.map(base => base.id), each],
   }
 }
+
+/** POST /templates: the sheets of one base, or of these ids the ones that are in it (found by the ids themselves). */
+export const sheetsOfBase = (baseId: string, sheetIds: string[] | null, after: ListPosition | null, size: number): ListStatement => (
+  sheetIds === null
+    ? sheetsOfBases([{ baseId, ...(after ?? BEGINNING) }], size)
+    : batch(`id, base_id, name, description, ${SYSTEM_KIND}`,
+      'meta_sheets WHERE base_id = $1 AND deleted_at IS NULL AND id = ANY($2::text[])', [baseId, sheetIds], after, size))
 
 export interface SheetOfBase extends ListedRow {
   readonly base_id: string

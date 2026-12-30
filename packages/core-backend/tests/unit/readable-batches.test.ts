@@ -69,7 +69,7 @@ describe('the statement of a batch', () => {
   it.each([
     ['bases', (p: ListPosition | null) => basesOfOrg('org', '^hidden', p, 400), ['^hidden', 'org']],
     ['sheets', (p: ListPosition | null) => sheetsOfOrg('org', '^hidden', p, 400), ['^hidden', 'org']],
-    ['sheets of a base', (p: ListPosition | null) => sheetsOfBase('base', ['sheet'], p, 400), ['base', ['sheet']]],
+    ['sheets of a base by their ids', (p: ListPosition | null) => sheetsOfBase('base', ['sheet'], p, 400), ['base', ['sheet']]],
   ] as const)('compares and orders %s by the expression of the index, and compares nothing at the beginning', (_name, statement, own) => {
     const order = ` ORDER BY ${LISTED_AT} ASC, id ASC LIMIT 400`
     const first = statement(null)
@@ -81,9 +81,14 @@ describe('the statement of a batch', () => {
     expect(next.params).toEqual([...own, 'infinity', 'x'])
   })
 
+  it('reads all sheets of one base as it reads those of several', () => {
+    expect(sheetsOfBase('a', null, null, 400)).toEqual(sheetsOfBases([{ baseId: 'a', listedAt: '-infinity', id: '' }], 400))
+    expect(sheetsOfBase('a', null, at, 400)).toEqual(sheetsOfBases([{ baseId: 'a', ...at }], 400))
+  })
+
   it('begins every base at its own position', () => {
     const { sql, params } = sheetsOfBases([{ baseId: 'a', listedAt: '-infinity', id: '' }, { baseId: 'b', ...at }], 7)
-    expect(flat(sql)).toContain(`WHERE base_id = c.base AND deleted_at IS NULL AND (${LISTED_AT}, id) > (c.listed_at, c.id) ORDER BY ${LISTED_AT} ASC, id ASC LIMIT $4`)
+    expect(flat(sql)).toContain(`WHERE deleted_at IS NULL AND (base_id, ${LISTED_AT}, id) > (c.base, c.listed_at, c.id) ORDER BY base_id ASC, ${LISTED_AT} ASC, id ASC LIMIT $4 ) s WHERE s.base_id = c.base`)
     expect(params).toEqual([['a', 'b'], ['-infinity', 'infinity'], ['', 'x'], 7])
   })
 })

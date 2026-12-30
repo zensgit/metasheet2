@@ -394,8 +394,8 @@ describe.runIf(baseUrl)('organization ownership of bases and sheets', () => {
     expect(sheets).toMatchObject({ index: 'meta_sheets_listed', sorts: 0 })
     expect(sheets.looked).toBeLessThan(600)
     const ofBase = await plan(sheetsOfBase('b1', null, await at('meta_sheets', `base_id = 'b1'`, 3000), 200))
-    expect(ofBase).toEqual({ index: 'meta_sheets_base_listed', sorts: 0, looked: 200 })
     // The one sort is of the rows of the batch itself.
+    expect(ofBase).toEqual({ index: 'meta_sheets_base_listed', sorts: 1, looked: 200 })
     const reached = await at('meta_sheets', `base_id = 'b1'`, 3000)
     const ofBases = await plan(sheetsOfBases([{ baseId: 'b1', ...reached }, { baseId: 'b2', listedAt: '-infinity', id: '' }], 100))
     expect(ofBases).toMatchObject({ index: 'meta_sheets_base_listed', sorts: 1 })
