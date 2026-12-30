@@ -9998,6 +9998,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/services/approval-instance-readability.ts",
+      "symbol": "readableApprovalInstances",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "8e63c908b0b047239245d40fbf2568b4a6ec289535cd26d4f02c622aeec0a458",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/services/approval-realtime.ts",
       "symbol": "publishApprovalCountsUpdate",
       "category": "warning-or-error",
