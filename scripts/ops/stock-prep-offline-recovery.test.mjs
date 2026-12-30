@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -48,3 +48,12 @@ for (const name of ['attachments.tar', 'app.dump', 'source.dump', 'uploads.tar',
     assert.notEqual(check().status, 0)
   })
 }
+
+test('do not publish a receipt when manifest creation is incomplete', t => {
+  const { dir, run } = setup(t)
+  rmSync(join(dir, 'backup', 'CHECKSUMS'))
+  rmSync(join(dir, 'backup', 'source.dump'))
+  const result = run('seal_backup')
+  assert.notEqual(result.status, 0)
+  assert.equal(existsSync(join(dir, 'backup', 'CHECKSUMS')), false)
+})
