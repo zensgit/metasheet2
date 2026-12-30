@@ -106,7 +106,7 @@ export function sheetsOfBases(bases: ReadonlyArray<ListPosition & { readonly bas
            ORDER BY base_id ASC, ${LISTED_AT} ASC, id ASC
            LIMIT $4
          ) s
-         WHERE s.base_id = c.base
+         WHERE true
          ORDER BY s.base_id, s.position, s.id`,
     params: [bases.map(base => base.baseId), bases.map(base => base.listedAt), bases.map(base => base.id), each],
   }
