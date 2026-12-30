@@ -252,7 +252,7 @@ describe('HTTP: the running server and the manifest name the same entries', () =
     const files = new Set([
       'views', 'kanban', 'spreadsheets', 'spreadsheet-permissions', 'snapshots', 'snapshot-labels',
       'workflow', 'workflow-designer', 'plm-workbench', 'plm-embed', 'plm-embed-discussion',
-      'plm-embed-discussion-read', 'federation', 'change-management',
+      'plm-embed-discussion-read', 'federation', 'change-management', 'events',
     ].map(file => 'packages/core-backend/src/routes/' + file + '.ts'))
     expect([...CLOSED_SURFACE_PLUGINS].sort()).toEqual(['plugin-audit-logger', 'plugin-view-gantt'])
     const fromClosedRouter = runtime.routes.filter(route => files.has(route.site)

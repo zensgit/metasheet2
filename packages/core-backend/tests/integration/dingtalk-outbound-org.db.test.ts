@@ -14,6 +14,7 @@ import { __resetDingTalkAppAccessTokenCacheForTests, sendDingTalkWorkNotificatio
 import { notificationTupleFingerprint } from '../../src/integrations/dingtalk/notification-fingerprint'
 import { AutomationBatchWorker } from '../../src/multitable/automation-batch-worker'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
+import { listAutomationDingTalkPersonDeliveries } from '../../src/multitable/dingtalk-person-delivery-service'
 import { readDingTalkPersonRecipientStatuses } from '../../src/multitable/dingtalk-person-recipient-status'
 import { createRecipientResolver } from '../../src/notifications/recipient-resolver'
 import { writeNotificationVerification } from '../../src/notifications/verification-evidence'
@@ -196,6 +197,41 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     expect(deliveryInserts).toHaveLength(1)
     expect(deliveryInserts[0]).not.toContain('org_id')
     expect((await query('SELECT status, org_id FROM dingtalk_person_deliveries')).rows).toEqual([{ status: 'success', org_id: null }])
+  })
+
+  it('lists the deliveries of the organization only: a former member by name, and somebody who never was one like an id of nobody', async () => {
+    await query('DELETE FROM dingtalk_person_deliveries')
+    const people = ['listed-former', 'listed-outsider']
+    for (const id of people) {
+      await query(`INSERT INTO users (id, username, name, email, password_hash, role, is_active, activation_status)
+        VALUES ($1, $1, $1, $1 || '@example.invalid', 'x', 'user', true, 'activated')`, [id])
+    }
+    await query("INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('listed-former', $1, false), ('listed-outsider', $2, true)", [orgB, orgA])
+    try {
+      const recipients = [user, ...people, 'listed-nobody']
+      for (const [org, recipient] of [...recipients.map(id => [orgB, id]), [orgA, user]]) {
+        await query(`INSERT INTO dingtalk_person_deliveries
+          (id, local_user_id, dingtalk_user_id, source_type, subject, content, success, status, error_message, automation_rule_id, org_id)
+          VALUES ($1::text || '-' || $2::text, $2::text, 'ding-' || $2::text, 'automation', 'T', 'B', false, 'failed', 'error of ' || $2::text, 'listed', $1::text)`, [org, recipient])
+      }
+      const list = async (sessionOrgId: string) => Object.fromEntries((await listAutomationDingTalkPersonDeliveries(queryFn, 'listed', 50, { sessionOrgId }))
+        .map(({ id, localUserId, localUserLabel, localUserSubtitle, dingtalkUserId, errorMessage, localUserExists, localUserIsActive, localUserDingTalkLinked }) =>
+          [id, { localUserId, localUserLabel, localUserSubtitle, dingtalkUserId, errorMessage, localUserExists, localUserIsActive, localUserDingTalkLinked }]))
+      const ofB = await list(orgB)
+      expect(Object.keys(ofB).sort()).toEqual(recipients.map(id => `${orgB}-${id}`).sort())
+      expect(Object.keys(await list(orgA))).toEqual([`${orgA}-${user}`])
+      const row = (id: string) => ofB[`${orgB}-${id}`]!
+      expect(row(user)).toMatchObject({ dingtalkUserId: 'ding-' + user, errorMessage: 'error of ' + user })
+      expect(row('listed-former')).toMatchObject({ localUserLabel: 'listed-former', dingtalkUserId: undefined, errorMessage: undefined })
+      expect(JSON.stringify(row('listed-former'))).not.toMatch(/example\.invalid|ding-|error of/)
+      const asNobody = JSON.parse(JSON.stringify(row('listed-outsider')).replaceAll('listed-outsider', 'listed-nobody'))
+      expect(asNobody).toEqual(JSON.parse(JSON.stringify(row('listed-nobody'))))
+      expect(JSON.stringify(row('listed-outsider'))).not.toMatch(/example\.invalid|ding-|error of/)
+    } finally {
+      await query('DELETE FROM dingtalk_person_deliveries')
+      await query('DELETE FROM user_orgs WHERE user_id = ANY($1)', [people])
+      await query('DELETE FROM users WHERE id = ANY($1)', [people])
+    }
   })
 
   describe('the organization of deliveries already recorded', () => {
