@@ -1,6 +1,7 @@
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
-import { assertGrantTargets, hasGroupScope, isInMemberGroup, keepGrantTargets, sendIfGrantTargetOutsideOrg } from '../org/grant-target'
+import { assertGrantTargets, hasGroupScope, isInMemberGroup, keepGrantTargets, sendIfGrantTargetOutsideOrg, sendPrincipalNotInOrg } from '../org/grant-target'
 import { orgRoleCondition, type RoleAccess } from '../org/role-home-org'
+import { PrincipalNotInOrgError } from '../org/principal-refusal'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
@@ -245,6 +246,12 @@ function sendSessionRevocationFailed(res: Response, applied: Record<string, bool
   jsonError(res, 409, SESSION_REVOCATION_FAILED_CODE, SESSION_REVOCATION_FAILED_MESSAGE, { retryable: true, applied, existingSessionsRevoked: false })
 }
 
+/** The role a body names is not there; in strict mode one that another organization made is answered alike. */
+function sendNamedRoleNotFound(res: Response): void {
+  if (isMultiOrgStrict()) return sendPrincipalNotInOrg(res, 'role')
+  return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+}
+
 function sendAdminUsersServerFailure(
   req: Request,
   res: Response,
@@ -256,13 +263,11 @@ function sendAdminUsersServerFailure(
     if (error.code === 'NOT_FOUND') return jsonError(res, 404, 'NOT_FOUND', 'User not found')
     return jsonError(res, 409, 'USER_IN_RECYCLE_BIN', error.message)
   }
-  if (sendIfGrantTargetOutsideOrg(res, error)) return
+  if (sendIfGrantTargetOutsideOrg(res, error, 'path')) return
   if (error instanceof DelegationAuthorityRefusal || error instanceof PlatformActorAuthorityLost) {
     return jsonError(res, 403, error.code, error.message)
   }
-  if (error instanceof RoleRowMissingError) {
-    return jsonError(res, 404, error.code, error.message)
-  }
+  if (error instanceof RoleRowMissingError) return sendNamedRoleNotFound(res)
   // The wait for the account ran out before the transaction took any other lock or wrote anything.
   if (isUserAccessBusyError(error)) {
     return jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
@@ -1435,7 +1440,7 @@ function sendDelegatedRoleRefusal(res: Response, refusal: DelegatedRoleRefusal):
     case 'ROLE_DELEGATION_PLATFORM_PERMISSION_FORBIDDEN':
       return jsonError(res, 403, 'ROLE_DELEGATION_PLATFORM_PERMISSION_FORBIDDEN', 'Only a platform administrator can assign or revoke a role that carries permissions outside your delegated namespace')
     default:
-      return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+      return sendNamedRoleNotFound(res)
   }
 }
 
@@ -3138,7 +3143,8 @@ export function adminUsersRouter(): Router {
     if (error instanceof AuthorizationOperationError || error instanceof AuthorizationOperationInvalid || error instanceof OperationAdmissionConflict || error instanceof AuthorizationOperationFenceUnavailable || error instanceof AuthorizationInputContractError) {
       return jsonError(res, error.status, error.code, error.message)
     }
-    if (sendIfGrantTargetOutsideOrg(res, error)) return
+    if (error instanceof PrincipalNotInOrgError) return jsonError(res, error.statusCode, error.code, error.message)
+    if (sendIfGrantTargetOutsideOrg(res, error, 'body')) return
     if (error instanceof PlatformActorAuthorityLost) return jsonError(res, 403, 'FORBIDDEN', 'Admin access required')
     return jsonError(res, 503, commit ? 'AUTHORIZATION_OPERATION_OUTCOME_UNKNOWN' : 'AUTHORIZATION_OPERATION_UNAVAILABLE', commit ? 'Operation outcome is unknown; query its receipt.' : 'Authorization operation is unavailable.')
   }
@@ -4379,7 +4385,7 @@ export function adminUsersRouter(): Router {
       ])
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
       await assertGrantTargets(query, orgId, [userId])
-      if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+      if (!roleRow.rows.length) return sendNamedRoleNotFound(res)
       if (!delegation.isPlatformAdmin && !roleIdMatchesNamespaces(roleId, delegation.delegableNamespaces)) {
         return jsonError(res, 403, 'ROLE_DELEGATION_FORBIDDEN', 'Role is outside your delegated namespaces')
       }
@@ -5171,7 +5177,7 @@ export function adminUsersRouter(): Router {
           [roleId],
         )
         if (!roleRow.rows.length) {
-          return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+          return sendNamedRoleNotFound(res)
         }
         const storedCodes = roleRow.rows[0]?.permissions
         rolePermissionCodes = Array.isArray(storedCodes)
@@ -6008,7 +6014,7 @@ export function adminUsersRouter(): Router {
         query<{ id: string }>('SELECT id FROM roles WHERE id = $1', [roleId]),
         fetchUserProfile(userId),
       ])
-      if (!roleRow.rows.length) return jsonError(res, 404, 'ROLE_NOT_FOUND', 'Role not found')
+      if (!roleRow.rows.length) return sendNamedRoleNotFound(res)
       if (!profile) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
       const membership = await assignPlatformUserRoleCommand({ actorId: adminUserId, userId, roleId, expectedUpdatedAt })

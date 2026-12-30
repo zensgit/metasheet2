@@ -125,11 +125,10 @@ const sessionRows = rows.filter(row => (row.kind === 'route' || row.kind === 'ov
 const gatedRows = sessionRows.filter(row => !gateExempt(row))
 const platformRows = rows.filter(row => (row.kind === 'route' || row.kind === 'override') && row.status === 'platform' && reachable(row))
 
-/** Platform rows with cases of their own below: each needs a request the route takes before it can refuse the caller. */
+/** Each needs a request the route takes before it can refuse the caller. Whom a delegate decides about: org-grant-writers.db.test.ts. */
 const PREVIEW = 'POST /api/admin/authorization-operations/preview'
 const COMMIT = 'POST /api/admin/authorization-operations'
 const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
-const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
 
 const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
   ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES, ...REFERENCE_WRITES,
@@ -252,8 +251,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   })
 
   describe('platform rows refuse a member who is not a platform administrator', () => {
-    const plain = platformRows.filter(row => !AUTHORIZATION_OPERATIONS.includes(row.key))
-    it.each(plain.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
+    it.each(platformRows.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
       const { method, headers } = writeRequest(row)
       const body = method === 'GET' ? undefined : await platformBody(row.key)
       const reply = await fx.call('bMember', method, concretePath(row.path!), { headers, body })
@@ -261,7 +259,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     })
 
     // Preview, commit and receipt of one operation, in that order: each needs what the one before produced.
-    describe('authorization operations', () => {
+    describe('authorization operations refuse a member who gives no rights', () => {
       const clientOperationId = randomUUID()
       const operation = (): Record<string, unknown> => ({
         targetUserId: fx.targets.users.localAccount, action: { kind: 'role.assign', roleId: 'user' }, admissionChanges: [], reason: 'mo-s2a',
@@ -272,7 +270,6 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       const refused = (reply: Reply): void => expect([reply.status, reply.code], describeReply(reply)).toEqual([403, 'FORBIDDEN'])
 
       it(rowOf(PREVIEW).caseId, async () => {
-        expect(rowOf(PREVIEW).status).toBe('platform')
         refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations/preview', { body: operation() }))
         const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
         expect(control.status, describeReply(control)).toBe(200)

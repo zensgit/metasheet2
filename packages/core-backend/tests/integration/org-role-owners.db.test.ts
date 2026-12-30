@@ -85,7 +85,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   interface Use { name: string; actor: ActorKey; send: (roleId: string) => Promise<Reply>; refusal: { status: number; code: string } }
   const change = (actor: ActorKey, roleId: string, body: Record<string, unknown>) => fx.call(actor, 'PATCH', `${MEMBERS}/custom-roles/${roleId}`, { body })
   const UNKNOWN_CUSTOM = { status: 404, code: 'STOCK_PREP_CUSTOM_ROLE_NOT_FOUND' }
-  const UNKNOWN_ROLE = { status: 404, code: 'ROLE_NOT_FOUND' }
+  /** The role is named in the body, or as the subject of a multitable permission. */
   const NOT_HERE = { status: 422, code: 'PRINCIPAL_NOT_IN_ORG' }
 
   const managed = (actor: ActorKey): Use[] => [
@@ -99,10 +99,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       })
       return work.then(data => ({ status: 200, text: JSON.stringify(data), data }), error => ({ status: error.status, code: error.code, text: error.message, data: undefined }))
     } },
-    { name: 'a person', actor, refusal: UNKNOWN_ROLE,
+    { name: 'a person', actor, refusal: NOT_HERE,
       send: role => fx.call(actor, 'POST', `/api/admin/role-delegation/users/${member}/roles/assign`, { body: { roleId: role } }) },
-    { name: 'a person, as an authorization operation', actor,
-      refusal: actor === 'delegate' ? { status: 403, code: 'FORBIDDEN' } : { status: 409, code: 'AUTHORIZATION_INPUT_INCOMPLETE' }, send: async (role) => {
+    { name: 'a person, as an authorization operation', actor, refusal: NOT_HERE, send: async (role) => {
       const request = { targetUserId: member, admissionChanges: [], action: { kind: 'role.assign', roleId: role } }
       const preview = await fx.call(actor, 'POST', '/api/admin/authorization-operations/preview', { body: request })
       if (preview.status !== 200) return preview
@@ -125,7 +124,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     { name: 'the history of a base', actor: 'aAdmin', refusal: NOT_HERE, send: role => fx.call('aAdmin', 'POST',
       `/api/multitable/bases/${fx.objects.a.ids.base}/history-audit-grants`,
       { body: { subjectType: 'role', subjectId: role }, headers: { authorization: historySession } }) },
-    { name: 'a person, on the platform\'s own page', actor: 'aAdmin', refusal: UNKNOWN_ROLE,
+    { name: 'a person, on the platform\'s own page', actor: 'aAdmin', refusal: NOT_HERE,
       send: role => admin('POST', `/api/admin/users/${member}/roles/assign`, { roleId: role }) },
   ]
 
@@ -261,7 +260,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
         await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [member, role])
       }
       const unknown = await take(roles.unknown)
-      expect(unknown).toMatchObject(UNKNOWN_ROLE)
+      expect(unknown).toMatchObject(NOT_HERE)
       expect(await take(roles.theirs)).toEqual(unknown)
       expect((await take(roles.ours)).status).toBe(200)
       expect(await Promise.all(held.map(async role => (await stored(role)).holders))).toEqual([0, 1])
@@ -362,7 +361,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   it('is given by a platform administrator only to the people of its organization, and taken from everybody', async () => {
     const send = (user: string, role: string, action: string) => admin('POST', `/api/admin/users/${user}/roles/${action}`, { roleId: role })
     for (const role of Object.values(roles)) await reset(role)
-    expect(said(await send(fx.users.bMember, roles.ours, 'assign'))).toEqual(UNKNOWN_ROLE)
+    expect(said(await send(fx.users.bMember, roles.ours, 'assign'))).toEqual(NOT_HERE)
     expect((await send(fx.users.bMember, roles.theirs, 'assign')).status).toBe(200)
     await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [member, roles.theirs])
     expect((await send(member, roles.theirs, 'unassign')).status).toBe(200)
@@ -384,7 +383,7 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       return { ...said(reply), accounts: (await q('SELECT id FROM users WHERE email = $1', [email])).length, text: reply.text }
     }
     const unknown = await born(roles.unknown, { attendanceOrgId: fx.orgs.a })
-    expect(unknown).toMatchObject({ ...UNKNOWN_ROLE, accounts: 0 })
+    expect(unknown).toMatchObject({ ...NOT_HERE, accounts: 0 })
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.a })).toEqual(unknown)
     expect(await born(roles.theirs)).toEqual(unknown)
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.b })).toMatchObject({ status: 200, accounts: 1 })
