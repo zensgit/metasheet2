@@ -20,6 +20,7 @@ import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vu
 //      call it a 抽屉), and collapsing does not remove a single row from the DOM.
 //   H6 诚实空态: the empty state carries a `data-empty-state` value (G2) and says "not in this
 //      reference", never "no such code" (G4).
+//   H7 已下线页面: no entry sends the reader to a page that is no longer in the menu.
 
 const h = vi.hoisted(() => ({ locale: 'zh-CN' as string }))
 
@@ -235,6 +236,39 @@ describe('BOM备料 错误码对照抽屉 (P1-6)', () => {
 
     // The intro/search placeholder/count line switch too — not just the row content.
     expect(enRoot.querySelector('[data-testid="stock-prep-code-help-intro"]')?.textContent).not.toContain('对照')
+  })
+
+  // ---------------------------------------------------------------------------
+  // H7 — 已下线页面
+  // ---------------------------------------------------------------------------
+
+  it('H7: no entry names a retired page, in either language', () => {
+    // The labels those four pages carried in the menu, plus the short names the archive entries used.
+    const retired = [
+      '项目工作台', 'Project Workspace',
+      'BOM 快照批次与差异', 'BOM Snapshot Batch & Diff', 'snapshot-batch and diff',
+      '批次与差异', 'batches and differences', '「差异对比」', 'diff view',
+      '物料映射确认', 'Material Mapping Confirm',
+      '单位换算确认', 'Unit Conversion Confirm',
+    ].map((name) => name.toLowerCase())
+    const named = stockPrepCodeHelpEntries().flatMap((entry) => {
+      const text = [entry.zh, entry.zhNext, entry.en, entry.enNext].join('\n').toLowerCase()
+      return retired.filter((name) => text.includes(name)).map((name) => `${entry.group}:${entry.code} -> ${name}`)
+    })
+    expect(named).toEqual([])
+  })
+
+  it('H7: archive help distinguishes archived snapshots from receipts registered to the active sheet', () => {
+    const archived = STOCK_PREP_SYNC_REASON_PLAIN.BATCH_ARCHIVED
+    expect(archived.zhNext).toContain('有拉取权限')
+    expect(archived.zhNext).toContain('当前项目表已登记的接收批次')
+    expect(archived.enNext).toContain('pull access and an active project sheet')
+    expect(archived.enNext).toContain('receipts registered to the current sheet')
+    const outcomes = Object.entries(STOCK_PREP_SYNC_REASON_PLAIN).filter(([code]) => code.startsWith('BATCH_ARCHIVE'))
+    for (const [, entry] of outcomes) {
+      expect(entry.zhNext ?? '').not.toMatch(/只影响「按批次查看」|「按批次查看」会少这一批|没有页面可以查看/)
+      expect(entry.enNext ?? '').not.toMatch(/only affects “View by batch”|no page shows it/)
+    }
   })
 
   // ---------------------------------------------------------------------------

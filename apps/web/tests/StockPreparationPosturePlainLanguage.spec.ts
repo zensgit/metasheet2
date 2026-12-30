@@ -364,8 +364,11 @@ describe('stock-prep posture plain language', () => {
     return [...new Set(codes)].sort()
   }
 
-  it('names the snapshot menu when explaining a missing archive', () => {
-    expect(stockPrepSyncReasonPlain('BATCH_ARCHIVE_KEPT_DUPLICATES')?.zhNext).toContain('「BOM 快照批次与差异」')
+  it('directs the operator to an administrator when a duplicate group cannot be archived', () => {
+    const next = stockPrepSyncReasonPlain('BATCH_ARCHIVE_KEPT_DUPLICATES')
+    expect(next?.zhNext).toContain('需要留底请告诉平台管理员')
+    expect(next?.enNext).toContain('platform administrator')
+    expect(next?.zhNext).not.toContain('BOM 快照批次与差异')
   })
 
   it('the handoff tenant-wall codes each have their own sentence, send the reader to an admin, and never invite a retry', () => {

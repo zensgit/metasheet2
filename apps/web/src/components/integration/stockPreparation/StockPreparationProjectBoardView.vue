@@ -1733,8 +1733,8 @@ const archiveText = computed<StockPrepPlainEntry>(() => {
   const current = board.value
   if (!current || !current.archivedSnapshotPresent) {
     return {
-      zh: '管理员还没有为这个项目留存快照 —— 这不影响您上面的数据,只影响「BOM 快照批次与差异」。',
-      en: 'An administrator has not archived a snapshot of this project — that does not affect your data above, only “BOM Snapshot Batch & Diff”.',
+      zh: '这里暂无管理员留存的快照。是否已拉取，请看上方的备料表行数。',
+      en: 'No administrator snapshots are shown here. Check the prep sheet row count above to see what was pulled.',
     }
   }
   return {

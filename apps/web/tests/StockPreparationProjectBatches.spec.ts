@@ -1609,7 +1609,22 @@ describe('registered project batch picker', () => {
     root.querySelectorAll('button')[1].click()
     await flush()
     expect(root.textContent).toContain('暂无可查看的接收批次')
+    expect(root.textContent).toContain('换表前的记录或未登记的归档快照不会列出')
+    locale.value = 'en'
+    await flush()
+    expect(root.textContent).toContain('Only receipts registered to this sheet')
     expect(calls.received).not.toHaveBeenCalled()
+  })
+
+  it('describes an empty later page without claiming that the whole project has no receipts', async () => {
+    calls.list.mockResolvedValueOnce(first).mockResolvedValueOnce({ page: { index: 1, next: null }, batches: [] })
+    await press('project-batches-open')
+    await press('project-batches-next')
+    expect(root.textContent).toContain('本页暂无可查看的接收批次，请返回上一页')
+    expect(root.textContent).not.toContain('当前项目表暂无')
+    await press('project-batches-prev')
+    expect(root.querySelector('select')).not.toBeNull()
+    expect(calls.list).toHaveBeenLastCalledWith('SYN-A', 0)
   })
 
   it('a fresh private access refusal withdraws the entire registered selector and its sibling details', async () => {

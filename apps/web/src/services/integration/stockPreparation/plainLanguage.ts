@@ -4458,8 +4458,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVED: Object.freeze({
     zh: '这次的样子已经存了一份',
     en: 'A copy of what this sync saw has been kept',
-    zhNext: '到「BOM 快照批次与差异」可以拿它和上一份比。',
-    enNext: 'Compare it with the previous one on the snapshot-batch and diff tab.',
+    zhNext: '项目表启用后，有拉取权限的账号可在「项目备料」点「按批次查看」。这里只列当前项目表已登记的接收批次，可能少于归档快照。',
+    enNext: 'With pull access and an active project sheet, open “View by batch” on Project Board. It lists only receipts registered to the current sheet. Some archived snapshots may be absent.',
   }),
   BATCH_ALREADY_ARCHIVED: Object.freeze({
     zh: '这一批之前已经存过了,没有重复存',
@@ -4468,8 +4468,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_OUTCOME_UNKNOWN: Object.freeze({
     zh: '存档这一步跑完了,但服务器没说清这批是新存的还是原本就有',
     en: 'The archive step finished, but the server did not say whether this batch is new or was already there',
-    zhNext: '到「BOM 快照批次与差异」看一眼就知道;导入本身不受影响。',
-    enNext: 'The snapshot-batch and diff tab shows which; the import itself is unaffected.',
+    zhNext: '导入本身不受影响。「按批次查看」里没列出,不代表没有存。',
+    enNext: 'The import itself is unaffected. A batch missing from “View by batch” may still have been kept.',
   }),
   BATCH_ARCHIVE_DISABLED: Object.freeze({
     zh: '这套部署没有开启批次存档',
@@ -4489,8 +4489,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_NOT_PERMITTED: Object.freeze({
     zh: '数据已经写进去了;留存这一批快照不归您做',
     en: 'The data is in; keeping a copy of this batch is not your step',
-    zhNext: '导入本身已经完成,可以照常用。留快照这一步由平台管理员来跑,少这一批只影响「BOM 快照批次与差异」。',
-    enNext: 'The import itself is done and usable. A platform administrator keeps the snapshot; missing this batch only affects the diff view.',
+    zhNext: '导入本身已经完成，可以照常用。需要留存这批快照时，请联系平台管理员。',
+    enNext: 'The import is complete and the data is ready to use. Contact a platform administrator if you need this snapshot archived.',
   }),
   /**
    * THE BUCKET FOR WHAT THE PAGE DOES NOT RECOGNISE. It used to end 「再同步一次通常就补上了」, which
@@ -4501,8 +4501,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_FAILED: Object.freeze({
     zh: '数据已经写进去了,但这次的存档没成功',
     en: 'The data is in, but keeping a copy of this sync did not work',
-    zhNext: '导入本身不受影响,可以照常用,只是差异对比会少这一批。这个原因页面认不出来,再同步一次不一定能补上:请把技术详情里第④步的 HTTP 状态码(status)和错误码(code,有的话)交给平台管理员。',
-    enNext: 'The import itself is fine and usable; the diff view will just be missing this batch. The page does not recognise this reason, so syncing again may not add it: give step 4’s HTTP status (status) and error code (code, if there is one) from the technical details to a platform administrator.',
+    zhNext: '导入本身不受影响。再次同步不一定能补上存档。请把技术详情里第④步的 HTTP 状态码和错误码（如有）交给平台管理员。',
+    enNext: 'The import is unaffected. Syncing again may not add it to the archive. Give a platform administrator the HTTP status and any error code from step 4 in the technical details.',
   }),
   /**
    * #6475 — the archive's own refusals (projectSync.ts STOCK_PREP_ARCHIVE_REFUSAL_OUTCOMES). Every one
@@ -4517,8 +4517,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zh: '数据已经写进去了;快照表还没建,这次没有存档',
     en: 'The data is in; the snapshot tables have not been built yet, so nothing was kept',
     // 9b: there is no 「建快照表」 button anywhere in the UI — the old quotes made it read like one.
-    zhNext: '页面上没有建表按钮,由平台管理员调用一次建快照表接口(给管理员看的接口名:mvp/ensure,每个租户一次),之后再同步就会存档。这套部署如果用不到批次存档,也可以请平台管理员把批次存档的部署开关关掉,这一步以后就显示「这套部署没有开启批次存档」。少这一批只影响「BOM 快照批次与差异」。',
-    enNext: 'There is no button for this on the page: a platform administrator calls the snapshot-table build API once (the API name, for the administrator: mvp/ensure, once per tenant), and syncs after that keep their batch. A deployment that does not use batch archiving can instead have a platform administrator switch the batch-archive deployment flag off; this step then reads “This deployment does not keep snapshot batches”. Missing this one only affects the diff view.',
+    zhNext: '页面上没有建表按钮，请平台管理员按租户建好快照表（给管理员看的接口名:mvp/ensure）。如果不需要存档，管理员可将批次存档的部署开关关掉，之后这一步会显示「这套部署没有开启批次存档」。',
+    enNext: 'There is no button for this on the page. Ask a platform administrator to create the snapshot tables for the tenant using mvp/ensure. If archiving is unnecessary, an administrator can turn the deployment flag off. This step will then read “This deployment does not keep snapshot batches”.',
   }),
   BATCH_ARCHIVE_LEDGER_CONFLICT: Object.freeze({
     zh: '数据已经写进去了;快照账本里已有的记录和这次要存的对不上,这次没有存档',
@@ -4584,8 +4584,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_KEPT_DUPLICATES: Object.freeze({
     zh: '数据已经写进去了,只是这次没有存档:「几条都留着」的物料,存档现在还存不下',
     en: 'The data is in; only the archive copy is missing, because it cannot yet hold materials that were kept as several rows',
-    zhNext: '不用为这个再同步,备料表里的数据不受影响。只是「BOM 快照批次与差异」里不会有这一次;需要留底请告诉平台管理员。',
-    enNext: 'There is no need to sync again for this; the sheet’s data is not affected. This sync just will not appear under batches and differences; tell a platform administrator if you need a copy kept.',
+    zhNext: '不用为这个再同步，备料表里的数据不受影响。需要留底请告诉平台管理员。',
+    enNext: 'There is no need to sync again for this. The sheet is unaffected. Contact a platform administrator if you need a copy.',
   }),
   BATCH_ARCHIVE_PLAN_NOT_READY: Object.freeze({
     zh: '数据已经写进去了;存档时重新算出的这批物料里还有没解决的冲突行,快照存不下,这次没有存档',
@@ -4612,8 +4612,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_LARGE_BOM_BOUNDED: Object.freeze({
     zh: '数据已经写进去了;这个项目的 BOM 太大,存档这一步当场展开不完,这次没有存档',
     en: 'The data is in; this project’s BOM is too large for the archive step to expand on the spot, so nothing was kept',
-    zhNext: '存档会自己把 BOM 重新展开一遍,只能存当场展开得完的 BOM;同一份 BOM 再同步还会停在这里。导入本身不受影响,少这一批只影响「BOM 快照批次与差异」。这个项目需要留历史批次的话,请把错误码交给平台管理员。',
-    enNext: 'The archive expands the BOM again on its own and can only keep a BOM it can expand on the spot; syncing the same BOM again stops here too. The import itself is unaffected; missing this batch only affects the diff view. If this project needs its batch history kept, give the error code to a platform administrator.',
+    zhNext: '存档需要当场重新展开 BOM，同一份 BOM 再同步还会停在这里。导入本身不受影响。如需保留历史批次，请把错误码交给平台管理员。',
+    enNext: 'Archiving needs to expand the BOM on the spot. Syncing the same BOM again will stop here again. The import is unaffected. Give a platform administrator the error code if you need batch history.',
   }),
   BATCH_ARCHIVE_POINTER_STALE: Object.freeze({
     zh: '数据已经写进去了;快照账本里这个项目的「最新批次」记录和已存的批次对不上,为了不存错,这次没有存档',
@@ -4636,8 +4636,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_SERVICE_UNAVAILABLE: Object.freeze({
     zh: '数据已经写进去了;存档时服务器(或它前面的网关)没能正常答复,这次存档没有确认完成',
     en: 'The data is in; the server (or a gateway in front of it) did not answer the archive step normally, so this batch is not confirmed as kept',
-    zhNext: '可以过一会儿再同步一次:如果其实已经存上了,会显示「这一批之前已经存过了」,不会重复存。如果每次都这样,多半是服务器缺少存档要用的功能或连接,等也等不好,请把技术详情里的 status 和错误码(有的话)交给平台管理员。少这一批只影响「BOM 快照批次与差异」。',
-    enNext: 'You can sync again after a while: if the batch was in fact kept, the step says it was already kept and nothing is stored twice. If it happens every time, the server is most likely missing a feature or connection the archive needs and waiting will not fix it — give the status and error code (if any) from the technical details to a platform administrator. Missing this batch only affects the diff view.',
+    zhNext: '可以过一会儿再同步一次。如果已经存上了，会显示「这一批之前已经存过了」，不会重复存。如果每次都这样，请把技术详情里的状态码和错误码（如有）交给平台管理员。',
+    enNext: 'Try syncing again later. If the batch was archived, the step will say it was already kept and will not store it twice. If this keeps happening, give a platform administrator the status and any error code from the technical details.',
   }),
   /**
    * #6475 round 2 — step ③ was partial, so step ④ was not attempted. A SKIP, and deliberately NOT
