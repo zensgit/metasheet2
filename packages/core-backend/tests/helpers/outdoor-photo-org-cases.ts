@@ -48,8 +48,8 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
     })
     beforeEach(async () => {
       const { db, users } = fixture()
-      await db.query(`DELETE FROM approval_instances WHERE business_key IN (SELECT 'attendance-request:' || id FROM attendance_requests WHERE user_id = $1)`, [users.aMember])
-      await db.query('DELETE FROM attendance_requests WHERE user_id = $1', [users.aMember])
+      const { rows } = await db.query("DELETE FROM attendance_requests WHERE user_id = $1 RETURNING 'attendance-request:' || id AS key", [users.aMember])
+      await db.query('DELETE FROM approval_instances WHERE business_key = ANY($1)', [rows.map(row => row.key)])
     })
 
     const memberOfB = async (active: boolean) => {
