@@ -13,6 +13,7 @@ import * as migration from '../../src/db/migrations/zzzz20261229239000_approval_
 import type { ApprovalRecordProjectionService } from '../../src/multitable/approval-record-projection-service'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture } from '../helpers/multi-org-fixture'
+import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
   const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
@@ -30,6 +31,8 @@ if (!url && process.env.EXPECT_DB === '1') throw new Error('DATABASE_URL is requ
 const DEFAULT_BASE = 'base_apr_projection'
 const OWN_BASE = /^base_apr_projection_[0-9a-f]{24}$/
 type Move = typeof import('../../scripts/move-approval-projection-rows').moveApprovalProjectionRows
+/** What a run of that command says when it finds nothing. */
+const summary = { found: 0, moved: 0, left: 0, kept: 0, attached: {}, failed: 0 }
 
 /** An approval as its creation stores it. */
 async function storeInstance(
@@ -267,6 +270,105 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [sheetId])
   })
 
+  it('keeps a row where it is while something hangs on it that its approval does not say, and names what', async () => {
+    const template = fx.objects.b.ids.approvalTemplate!
+    const sheet = `sht_apr_proj_${template}`
+    const own = fx.objects.b.ids.record!
+    const link = (from: string, to: string) => fx.db.query(
+      'INSERT INTO meta_links (id, field_id, record_id, foreign_record_id) VALUES ($1, $2, $3, $4)', [randomUUID(), `${sheet}__status`, from, to])
+    const comment = (id: string) => fx.db.query(
+      `INSERT INTO meta_comments (id, spreadsheet_id, row_id, target_id, container_id, content, author_id)
+       VALUES ($1, $2, $3, $3, $2, 'Note', 'somebody')`, [randomUUID(), sheet, id])
+    const cases: Array<[hangs: string, add: (id: string) => Promise<unknown>]> = [
+      ['comments 2', async id => { await comment(id); await comment(id) }],
+      ['links 1', id => link(id, own)],
+      ['links 1', id => link(own, id)],
+      ['attachments 1', id => fx.db.query(
+        `INSERT INTO multitable_attachments (id, sheet_id, record_id, storage_file_id, filename, mime_type, storage_path)
+         VALUES ($1, $2, $3, $1, 'note.txt', 'text/plain', $1)`, [randomUUID(), sheet, id])],
+      ['permissions 1', id => fx.db.query(
+        `INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1, $2, 'user', 'somebody', 'read')`,
+        [sheet, id])],
+      ['subscriptions 1', id => fx.db.query(
+        'INSERT INTO meta_record_subscriptions (sheet_id, record_id, user_id) VALUES ($1, $2, $3)', [sheet, id, 'somebody'])],
+      ['values 1', id => fx.db.query(`UPDATE meta_records SET data = data || '{"own": "note", "empty": ""}' WHERE id = $1`, [id])],
+      ['lock 1', id => fx.db.query('UPDATE meta_records SET locked = true WHERE id = $1', [id])],
+      ['unsaved edits 2', id => fx.db.query(
+        `INSERT INTO meta_record_yjs_control (record_id, epoch, written_seq, confirmed_seq) VALUES ($1, 'epoch', 3, 1)`, [id])],
+      ['API writes 1, history 1', async id => {
+        await fx.db.query(`INSERT INTO meta_record_revisions (sheet_id, record_id, version, action) VALUES ($1, $2, 2, 'update')`, [sheet, id])
+        await fx.db.query(`INSERT INTO oapi_write_audit (token_id, actor_id, operation, scope, sheet_id, record_ids, outcome)
+          VALUES ('token', 'somebody', 'update', 'records:write', $1, $2, 'committed')`,
+          [sheet, [id]])
+      }],
+    ]
+    const ids: string[] = []
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    for (let count = 0; count <= cases.length; count += 1) {
+      const id = await storeInstance(fx.db, fx.orgs.b, { template })
+      expect(await service.reconcile(id)).toMatchObject({ status: 'projected' })
+      ids.push(id)
+    }
+    vi.unstubAllEnvs()
+    const [plain, ...held] = ids as [string, ...string[]]
+    for (const [index, [, add]] of cases.entries()) await add(record(held[index]!))
+    const tables = ['meta_links', 'meta_comments', 'multitable_attachments', 'record_permissions', 'meta_record_subscriptions']
+    const hanging = async () => Promise.all([...tables.map(table => `SELECT to_jsonb(t) AS row FROM ${table} t`),
+      `SELECT to_jsonb(r) AS row FROM meta_records r WHERE id IN (${held.map(id => `'${record(id)}'`).join(', ')})`]
+      .map(async statement => (await fx.db.query(`${statement} ORDER BY 1`)).rows))
+    const before = await hanging()
+    const kept = { ...summary, found: ids.length, kept: held.length, attached: {
+      comments: 2, links: 2, attachments: 1, permissions: 1, subscriptions: 1, values: 1, lock: 1, 'unsaved edits': 2, 'API writes': 1, history: 1,
+    } }
+    const lines: string[] = []
+    const log = (message: string) => { lines.push(message) }
+    const said = held.map((id, index) => `approval ${id} stays where it is: ${cases[index]![0]}`).sort()
+    expect(await move({ apply: false, log })).toEqual(kept)
+    expect(lines.splice(0).sort()).toEqual(said)
+    expect(await move({ apply: true, log })).toEqual({ ...kept, moved: 1 })
+    expect(lines.splice(0).sort()).toEqual(said)
+    expect(await hanging()).toEqual(before)
+    for (const id of held) expect((await placeOf(id)).base).toBe(DEFAULT_BASE)
+    const target = await placeOf(fx.objects.b.ids.approval!)
+    expect(await placeOf(plain)).toEqual(target)
+
+    // Somebody takes care of what hangs on them, and the next run moves them.
+    for (const table of ['meta_comments', 'record_permissions', 'meta_record_subscriptions', 'meta_record_revisions']) {
+      await fx.db.query(`DELETE FROM ${table} WHERE ${table === 'meta_comments' ? 'row_id' : 'record_id'} = ANY($1::text[])`, [held.map(record)])
+    }
+    await fx.db.query('DELETE FROM meta_links WHERE field_id = $1', [`${sheet}__status`])
+    await fx.db.query('DELETE FROM oapi_write_audit WHERE sheet_id = $1', [sheet])
+    await fx.db.query('UPDATE multitable_attachments SET deleted_at = now() WHERE sheet_id = $1', [sheet])
+    await fx.db.query('UPDATE meta_record_yjs_control SET confirmed_seq = written_seq WHERE record_id = ANY($1::text[])', [held.map(record)])
+    await fx.db.query(`UPDATE meta_records SET locked = false, data = data - 'own' WHERE id = ANY($1::text[])`, [held.map(record)])
+    expect(await move({ apply: true })).toEqual({ ...summary, found: held.length, moved: held.length })
+    for (const id of held) expect(await placeOf(id)).toEqual(target)
+  })
+
+  it('counts every column that names a record, or says why not', async () => {
+    const { NAMES_A_RECORD } = await import('../../scripts/move-approval-projection-rows')
+    const pluginRows = 'names a row of the sheets a plugin registered as its own, and a projection sheet is none of them'
+    const notCounted: Record<string, string> = {
+      'approval_record_projection.record_id': 'the mapping, written anew with the row',
+      'oapi_write_audit.record_ids': 'a list: counted by a statement of its own',
+      'meta_comments.target_id': 'names the same row as row_id',
+      'meta_record_yjs_control.record_id': 'counted while it holds edits the row does not have',
+      'meta_record_yjs_states.record_id': 'made from the row, and not opened again for the one that takes its place',
+      'meta_record_yjs_updates.record_id': 'made from the row, and not opened again for the one that takes its place',
+      'multitable_ai_bulk_preview_cache.record_id': 'a cache',
+      'dingtalk_person_deliveries.record_id': 'says what a message was about when it was sent',
+      'attendance_report_projection_anchors.projection_record_id': pluginRows,
+      'integration_yida_setting_operations.record_id': pluginRows,
+    }
+    const names = Object.entries(REFERENCE_COLUMNS)
+      .filter(([column, entry]) => (entry.target === 'meta_records' || (entry.fks ?? []).some(fk => /-> meta_records\(/.test(fk)))
+        // Rows of the registered sheets of the stock preparation, like the two plugins above.
+        && !/^(integration_)?stock_prep_/.test(column))
+      .map(([column]) => column)
+    const counted = NAMES_A_RECORD.map(([, table, column]) => `${table}.${column}`)
+    expect([...counted, ...Object.keys(notCounted)].sort()).toEqual(names.sort())
+  })
+
   it('leaves older rows to the operator, whose command moves each of them once', async () => {
     const template = fx.objects.b.ids.approvalTemplate!
     const moved = [await storeInstance(fx.db, fx.orgs.b, { template }), await storeInstance(fx.db, fx.orgs.b, { template })]
@@ -289,10 +391,18 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     await fx.db.query('DELETE FROM approval_instances WHERE id = $1', [next])
     expect(await stored(fx.db)).toEqual(before)
 
-    expect(await move({ apply: false })).toEqual({ found: 3, moved: 0, left: 1, failed: 0 })
+    expect(await move({ apply: false })).toEqual({ ...summary, found: 3, left: 1 })
     expect(await stored(fx.db)).toEqual(before)
 
-    expect(await move({ apply: true })).toEqual({ found: 3, moved: 2, left: 1, failed: 0 })
+    // Batch by batch it says where it is, and it goes on from there.
+    const inOrder = (await fx.db.query<{ id: string }>('SELECT id FROM unnest($1::text[]) AS id ORDER BY id', [[...moved, unowned]]))
+      .rows.map(row => row.id)
+    const lines: string[] = []
+    expect(await move({ apply: false, batchSize: 1, log: (message) => { lines.push(message) } })).toEqual({ ...summary, found: 3, left: 1 })
+    expect(lines).toEqual(inOrder.map((id, index) => `${index + 1} row(s) so far; to go on from here: --after ${id}`))
+    expect((await move({ apply: false, after: inOrder[0] })).found).toBe(2)
+
+    expect(await move({ apply: true, batchSize: 1 })).toEqual({ ...summary, found: 3, moved: 2, left: 1 })
     const target = await placeOf(fx.objects.b.ids.approval!)
     for (const [index, id] of moved.entries()) {
       expect(await placeOf(id)).toEqual(target)
@@ -302,7 +412,7 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     expect((await rowsRead('aAdmin', `sht_apr_proj_${template}`)).rows).toEqual([record(unowned)])
 
     before = await stored(fx.db)
-    expect(await move({ apply: true })).toEqual({ found: 1, moved: 0, left: 1, failed: 0 })
+    expect(await move({ apply: true })).toEqual({ ...summary, found: 1, left: 1 })
     expect(await stored(fx.db)).toEqual(before)
   })
 
@@ -347,8 +457,8 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     expect(await service.sweep({ limit: 1 })).toEqual({ scanned: 1, reconciled: 1 })
     expect(await placeOf(next)).toMatchObject({ base: DEFAULT_BASE, sheet: newSheet })
 
-    const { found, moved, left, failed } = await move({ apply: true })
-    expect({ failed, rest: found - moved - left }).toEqual({ failed: 0, rest: 0 })
+    const { found, moved, left, kept, failed } = await move({ apply: true })
+    expect({ kept, failed, rest: found - moved - left }).toEqual({ kept: 0, failed: 0, rest: 0 })
     for (const id of approvals) {
       expect(await placeOf(id)).toEqual(await placeOf(next))
       expect(await service.reconcile(id)).toMatchObject({ status: 'noop' })
@@ -479,7 +589,7 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
     await service.reconcile(without)
     vi.stubEnv('MULTI_ORG_ENABLED', 'true')
     const before = await stored(db)
-    expect(await move({ apply: true })).toEqual({ found: 1, moved: 0, left: 1, failed: 0 })
+    expect(await move({ apply: true })).toEqual({ ...summary, found: 1, left: 1 })
     expect(await stored(db)).toEqual(before)
     const id = await storeInstance(db, 'default', { template })
     expect(await service.reconcile(id)).toEqual({ status: 'projected', version: 1 })
@@ -494,7 +604,7 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
       { cwd: path.resolve(__dirname, '../..'), env: { ...process.env, DATABASE_URL: scratch.url }, encoding: 'utf8', timeout: 60_000 },
     )
     const counted = start()
-    expect(counted.stdout).toContain('[dry-run] 1 row(s) in a base or sheet that is not their approval\'s: 0 to move, 1 without one to go to')
+    expect(counted.stdout).toContain('[dry-run] 1 row(s) in a base or sheet that is not their approval\'s: 0 to move, 1 without one to go to, 0 kept')
     expect(counted.status).toBe(0)
     const refused = start('--apply')
     expect(refused.stderr).toContain('MULTI_ORG_ENABLED=true')

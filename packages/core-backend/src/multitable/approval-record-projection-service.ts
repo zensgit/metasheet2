@@ -123,6 +123,11 @@ const PROJECTION_COLUMNS: readonly ProjectionColumn[] = [
   { key: 'currentNodeKey', name: 'Current Node Key', type: 'text' },
 ]
 
+/** The keys a projection writes into a row, of whichever projection sheet: a regular expression for Postgres. */
+export const PROJECTED_KEY_PATTERN = `^${deriveProjectionFieldId(
+  `${APPROVAL_PROJECTION_SHEET_ID_PREFIX}.*`, `(${PROJECTION_COLUMNS.map((column) => column.key).join('|')})`,
+)}$`
+
 /** The built-in template belongs to every organization, so the sheet of any but `default` is told by both ids. */
 export function deriveProjectionSheetId(templateId: string, orgId: string = DEFAULT_ORG_ID): string {
   const family = orgId === DEFAULT_ORG_ID
@@ -148,7 +153,8 @@ export type ProjectionOutcome =
   | { status: 'absent' }
   | { status: 'skipped'; reason: 'no-pool' | 'no-template' | 'no-organization' | 'misplaced' }
 
-type VacateRow = (client: PoolClient) => Promise<void>
+/** False when the row has to stay where it is; nothing was taken out then. */
+type VacateRow = (client: PoolClient) => Promise<boolean>
 
 interface AuthoritativeInstance {
   id: string
@@ -278,11 +284,10 @@ export class ApprovalRecordProjectionService {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`approval-projection:${instanceId}`])
 
       if (isMultiOrgStrict() && await this.liesElsewhere(client, instanceId, recordId, sheetId)) {
-        if (!vacate) {
+        if (!vacate || !await vacate(client)) {
           await client.query('COMMIT')
           return { status: 'skipped', reason: 'misplaced' }
         }
-        await vacate(client)
       }
 
       const existing = await client.query<{ projected_version: number }>(
