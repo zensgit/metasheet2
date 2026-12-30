@@ -3,7 +3,7 @@ import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply 
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { injectOrg, writeRequest } from '../org-isolation/entry-points/probes'
 import { entryRows, type EntryRow } from '../org-isolation/entry-points/rows'
-import { BY_ID, BY_PROJECT_NO, LISTS, REFERENCE_WRITES, UNWRITTEN } from '../org-isolation/manifests/integration-object-cases'
+import { BY_ID, BY_PROJECT_NO, LISTS, PROJECT_NO_ANSWERS, REFERENCE_WRITES, UNWRITTEN } from '../org-isolation/manifests/integration-object-cases'
 import { HARD_RULE_SPEC, readScanCatalog, runHardRuleCheck } from '../../src/org/hard-rule-scanner'
 import { HARD_RULE_VECTORS } from '../../src/org/hard-rule-vectors'
 import type { PluginContext } from '../../src/types/plugin'
@@ -588,12 +588,64 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     }
   })
 
+  it('answers B for a project number the same, byte for byte, whether or not A has a project under it', async () => {
+    const { a, b } = fx.orgs
+    const numbered = http('MX-40').filter(row => row.path!.includes(':projectNo'))
+    expect(numbered.length).toBeGreaterThan(40)
+    const create = numbered.find(row => row.method === 'POST' && row.path!.endsWith('/:projectNo/target'))!
+    const others = numbered.filter(row => row !== create)
+    const raw = async (actor: ActorKey, rows: EntryRow[]) => {
+      const answers: Record<string, string> = {}
+      for (const row of rows) {
+        const reply = await ask(actor, row, concretePath(row.path!, name => name === 'projectNo' ? 'NUMBERED' : UNKNOWN), {})
+        answers[row.key] = `${reply.status} ${reply.text}`
+      }
+      return answers
+    }
+    const reads = others.filter(row => row.method === 'GET')
+    // Nobody has a project under the number yet.
+    const nobody = { member: await raw('bMember', others), admin: await raw('bAdmin', others) }
+    const ownerBefore = await raw('aAdmin', reads)
+    const sheet = await ensure(a, 'numbered')
+    await fx.db.query(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id)
+      VALUES ('numbered', $1, 'NUMBERED', $2, 'numbered')`, [a, sheet.sheet.id])
+    // Now A has one. B asks the very same requests again.
+    const theirs = { member: await raw('bMember', others), admin: await raw('bAdmin', others) }
+    const ownerAfter = await raw('aAdmin', reads)
+    // Byte for byte: nothing is replaced, B asks the same requests of the same number both times.
+    expect(theirs).toEqual(nobody)
+    // And the answer is the one each route keeps: 409 where it asks for a project that is there, its own 200 where "none" is a state.
+    const said = (answer: string) => answer.startsWith('200 ') ? answer : `${answer.split(' ')[0]} ${JSON.parse(answer.slice(answer.indexOf(' ') + 1)).error.code}`
+    expect(Object.fromEntries(others.map(row => [row.key, [said(nobody.admin[row.key]!), said(nobody.member[row.key]!)]]))).toEqual(PROJECT_NO_ANSWERS)
+    // The route that creates a project: B gets one of its own under the number, and A's stays as it was.
+    const projectsOfA = async () => (await fx.db.query(`SELECT to_jsonb(t) AS row FROM integration_stock_prep_project_target t
+      WHERE tenant_id = $1 ORDER BY t.id`, [a])).rows
+    const recordsOfA = async () => (await fx.db.query(`SELECT r.id, r.version, r.data FROM meta_records r JOIN meta_sheets s ON s.id = r.sheet_id
+      JOIN meta_bases base ON base.id = s.base_id WHERE base.org_id = $1 ORDER BY r.id`, [a])).rows
+    const before = [await projectsOfA(), await recordsOfA()]
+    const made: string[] = []
+    for (const [actor, status, created] of [['bMember', 201, true], ['bAdmin', 200, false]] as const) {
+      const reply = await ask(actor, create, concretePath(create.path!, () => 'NUMBERED'), {})
+      expect([reply.status, reply.data.data.projectNo, reply.data.data.created], reply.text).toEqual([status, 'NUMBERED', created])
+      made.push(reply.data.data.sheetId)
+    }
+    expect(made[0]).toBe(made[1])
+    expect(made[0]).not.toBe(sheet.sheet.id)
+    expect((await fx.db.query('SELECT base.org_id FROM meta_sheets s JOIN meta_bases base ON base.id = s.base_id WHERE s.id = $1', [made[0]])).rows)
+      .toEqual([{ org_id: b }])
+    expect([await projectsOfA(), await recordsOfA()]).toEqual(before)
+    // A row is claimed when its owner is answered otherwise once the project is there, and it names nothing below the project:
+    // the routes of a continuation, an execution and a hold have no real one of A here, so they stay pending.
+    const found = reads.filter(row => ownerBefore[row.key] !== ownerAfter[row.key] && !/:(?!projectNo\b)\w+/.test(row.path!))
+    expect([...found.map(row => row.key), create.key].sort()).toEqual([...BY_PROJECT_NO].sort())
+  }, 1_200_000)
+
   /*
    * What is proven against real objects of A, by kind of assertion. The same lists are what matrix-expectations claims
    * (org-isolation/manifests/integration-object-cases.ts), so a row counts as proven only while its assertion holds; the
    * other rows of these families stay in pending-object-cases.ts.
    */
-  let measured: Promise<Record<'byId' | 'lists' | 'references' | 'unwritten' | 'byProjectNo' | 'toldApart', string[]>> | undefined
+  let measured: Promise<Record<'byId' | 'lists' | 'references' | 'unwritten', string[]>> | undefined
   const measure = () => measured ??= measureRows()
 
   async function measureRows() {
@@ -641,7 +693,7 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       return state
     }
     const ids = new RegExp([...Object.values(own), ...Object.values(again), ...Object.values(unknown), 'UNKNOWN', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
-      '\\d{4}-\\d\\d-\\d\\dT[0-9:.]+Z', '(?:sheet|view|fld|rec|base)_[0-9a-f]{16,}', 'NUMBERED', 'NOBODY', 'WARM', 'plm_stock_preparation_sandbox_p_[0-9a-f]+'].sort((x, y) => y.length - x.length).join('|'), 'g')
+      '\\d{4}-\\d\\d-\\d\\dT[0-9:.]+Z'].sort((x, y) => y.length - x.length).join('|'), 'g')
     const outcome = (reply: Reply) => JSON.stringify([reply.status, reply.code, reply.text.replace(ids, '*')])
 
     const kindOf = (row: EntryRow, name: string): string =>
@@ -672,42 +724,12 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     const byIdRows = rows.filter(row => objects(row).length > 0 && !row.path!.includes(':projectNo'))
     // What removes an object goes last, so that the owner's own requests still find theirs.
     const removes = (row: EntryRow) => row.method === 'DELETE' || row.kind === 'override' || /\/(retire|delete\/confirm)$/.test(row.path!)
-    // A project of A under a number that B never uses, so that B's own projects cannot stand in for it.
-    const numberedSheet = await ensure(a, 'numbered')
-    await fx.db.query(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id)
-      VALUES ('numbered', $1, 'NUMBERED', $2, 'numbered')`, [a, numberedSheet.sheet.id])
     const before = await stored()
     const byId: string[] = []
-    const byProjectNo: string[] = []
-    const toldApart: string[] = []
     const lists: string[] = []
     const refs: string[] = []
     const unwritten: string[] = []
 
-    // A project number names a project within an organization, so its routes keep answering 409 "not there": what B is
-    // answered for A's number has to be, word for word, what it is answered for a number nobody uses.
-    // Reads first: a write of B under the same number makes B's own project of that number, as it may.
-    const rank = (row: EntryRow) => row.method === 'GET' ? 0 : row.method === 'POST' && row.path!.endsWith('/:projectNo/target') ? 2 : 1
-    const numbered = rows.filter(row => row.path!.includes(':projectNo')).sort((x, y) => rank(x) - rank(y))
-    const theirs = { ...own, projectNo: 'NUMBERED' }
-    const nobodys = { ...own, projectNo: 'NOBODY' }
-    const sameNumber = new Set<string>()
-    // B has a project of its own first: what the first one of an organization brings with it is not about the number.
-    const create = numbered.find(row => rank(row) === 2)!
-    expect((await send('bAdmin', create, { ...own, projectNo: 'WARM' })).status).toBe(201)
-    for (const row of numbered) {
-      let alike = true
-      let refusedUpFront = false
-      for (const actor of others) {
-        const foreign = await send(actor, row, theirs)
-        const missing = await send(actor, row, nobodys)
-        if (outcome(foreign) !== outcome(missing) || foreign.text.includes(marker)) alike = false
-        if (actor === 'bAdmin' && [401, 403].includes(foreign.status)) refusedUpFront = true
-      }
-      if (!alike) toldApart.push(row.key)
-      else if (!refusedUpFront) sameNumber.add(row.key)
-    }
-    expect(numbered.length).toBeGreaterThan(40)
     // Asked by B: the same answer for A's objects as for objects nobody has.
     const same = new Set<string>()
     for (const row of byIdRows) {
@@ -782,13 +804,6 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       const mine = await send('aAdmin', row, setOf(row))
       if (outcome(mine) !== outcome(missing) && mine.status < 500 && ![403, 404].includes(mine.status)) byId.push(row.key)
     }
-    // And where the number's owner is answered differently, the request does reach the project.
-    for (const row of [...numbered.filter(row => !removes(row)), ...numbered.filter(removes)]) {
-      if (!sameNumber.has(row.key)) continue
-      const missing = await send('aAdmin', row, nobodys)
-      const mine = await send('aAdmin', row, theirs)
-      if (outcome(mine) !== outcome(missing) && mine.status < 500 && ![401, 403].includes(mine.status)) byProjectNo.push(row.key)
-    }
     // Writes that refer to another object: the other organization's is refused as one that nobody has, nothing is stored in
     // either organization, and the same write of the object's own organization is taken.
     const written = async () => {
@@ -841,18 +856,11 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     await reference('POST /api/integration/external-systems', 'aAdmin', setting(foreignSheet), setting('sheet_nobody'), 'aAdmin', setting(ownSheet))
     return {
       byId: byId.sort(), lists: lists.sort(), references: refs.sort(), unwritten: unwritten.sort(),
-      byProjectNo: byProjectNo.sort(), toldApart,
     }
   }
 
   it('answers for a real object of another organization as for an unknown one, while its owner finds it', async () => {
     expect((await measure()).byId).toEqual([...BY_ID].sort())
-  }, 1_200_000)
-
-  it('answers for another organization’s project number as for one nobody uses, on every route that takes one', async () => {
-    const { byProjectNo, toldApart } = await measure()
-    expect(toldApart).toEqual([])
-    expect(byProjectNo).toEqual([...BY_PROJECT_NO].sort())
   }, 1_200_000)
 
   it('lists an organization’s objects to that organization and to no other', async () => {

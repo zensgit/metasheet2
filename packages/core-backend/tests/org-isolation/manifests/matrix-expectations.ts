@@ -810,7 +810,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',
-    test: 'answers for another organization’s project number as for one nobody uses, on every route that takes one',
+    test: 'answers B for a project number the same, byte for byte, whether or not A has a project under it',
     rows: BY_PROJECT_NO,
   },
   {
