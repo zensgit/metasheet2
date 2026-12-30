@@ -519,9 +519,6 @@ async function writeDelegatedAdminMemberGroupsOnTx(
   if (context.orgId) {
     const group = await tx.query('SELECT id FROM platform_member_groups WHERE id = $1 AND org_id = $2', [context.groupId, context.orgId])
     if (!group.rows.length) return { refused: 'missing-group', adminNamespaces }
-    if (!await isActiveMember(tx.query, context.userId, context.orgId)) {
-      throw new AccessGraphUserUnavailableError('NOT_FOUND')
-    }
   }
   if (context.action === 'assign' && !adminNamespaces.includes(context.namespace)) {
     return { refused: true, adminNamespaces }
