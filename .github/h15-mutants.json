@@ -256,8 +256,8 @@
     "new": "    return sid ? [sid] : [id]\n",
     "lane": "db",
     "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
-    "filter": "does not resolve a sheet id as a public view",
-    "check": "对不上的视图在未限定范围时不把原 id 当成表"
+    "filter": "finds the target of a request the way its route does",
+    "check": "对不上的视图在未限定范围时不把原 id 当成表；限定范围时未知视图按空目标拒绝"
   },
   {
     "id": "playback-skip-suspended",
@@ -318,5 +318,155 @@
     "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
     "filter": "keeps person values, group restrictions",
     "check": "读表单时丢掉指向组织外的字段"
+  },
+  {
+    "id": "meta-public-no-tenant",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "    if (!args.access.authenticatedTenantId) return { sheetId: sheetId ?? viewId ?? '', view: null }\n",
+    "new": "    if (false) return { sheetId: sheetId ?? viewId ?? '', view: null }\n",
+    "filter": "whether the form of a link that opens nothing exists",
+    "check": "没有会话组织时，对不上的公开表单按打不开的链接回答",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "form-context-map-absent",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "      if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)\n      if (err instanceof PublicFormGrantRefused) return res.status(403).json({ ok: false, error: { code: 'DINGTALK_GRANT_REQUIRED', message: 'A DingTalk-authorized account is required for this form' } })\n",
+    "new": "      if (false) return sendSheetNotLive(res, err.liveness)\n      if (err instanceof PublicFormGrantRefused) return res.status(403).json({ ok: false, error: { code: 'DINGTALK_GRANT_REQUIRED', message: 'A DingTalk-authorized account is required for this form' } })\n",
+    "filter": "until the form organization is suspended",
+    "check": "表单上下文把组织不存在的异常答成表不存在",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "form-context-skip-allowed",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "      if (publicTokenParam && !publicAccessAllowed && isMultiOrgStrict() && access.userId && requestAuthority.sheetLiveness === 'absent') {\n",
+    "new": "      if (publicTokenParam && isMultiOrgStrict() && access.userId && requestAuthority.sheetLiveness === 'absent') {\n",
+    "filter": "until the form organization is suspended",
+    "check": "公开令牌有效时，不因登录者提前按表不存在拒绝",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "form-enrich-drop-org",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "  enrichRequestContext({ authenticatedTenantId: entry.actingOrgId })\n",
+    "new": "  void entry.actingOrgId\n",
+    "filter": "opens and submits without a session",
+    "check": "表单后续审计记在表单组织上",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "submit-skip-public-exemption",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "      if (!view || (!publicRequest && isMultiOrgStrict() && req.user && !await requestIncludesSheet(req, pool.query.bind(pool), view.sheetId))) {\n",
+    "new": "      if (!view || (isMultiOrgStrict() && req.user && !await requestIncludesSheet(req, pool.query.bind(pool), view.sheetId))) {\n",
+    "filter": "as anonymous on another",
+    "check": "公开提交不按访客会话组织挡掉表单",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "submit-absent-with-session",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "        if (publicRequest && req.authenticatedTenantId) return sendSheetNotLive(res, 'absent')\n",
+    "new": "        if (false) return sendSheetNotLive(res, 'absent')\n",
+    "filter": "whether the form of a link that opens nothing exists",
+    "check": "有会话时，打不开的公开提交按表不存在回答",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "submit-absent-anonymous",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "        if (publicRequest) {\n          // Without a session organization an unknown form gets the answer of a wrong token.\n          const refuseSetAside = setAsideSessionRefusal(req)\n          return refuseSetAside ? refuseSetAside(res) : res.status(401).json({ error: 'Authentication required' })\n        }\n",
+    "new": "        if (false) {\n          const refuseSetAside = setAsideSessionRefusal(req)\n          return refuseSetAside ? refuseSetAside(res) : res.status(401).json({ error: 'Authentication required' })\n        }\n",
+    "filter": "whether the form of a link that opens nothing exists",
+    "check": "没有会话时，打不开的公开提交按未登录回答",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "submit-rejected-on-absent",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "      if (publicRequest && !publicAccessAllowed && access.userId && requestAuthority.sheetLiveness === 'absent') {\n",
+    "new": "      if (false) {\n",
+    "filter": "whether the form of a link that opens nothing exists",
+    "check": "令牌不对且表不存在时，登录者按表不存在回答",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "readiness-count-suspended",
+    "file": "packages/core-backend/src/org/readiness.ts",
+    "old": "    LEFT JOIN tokens t ON t.org_id = o.org_id AND o.status = 'active' AND o.org_id <> ''\n",
+    "new": "    LEFT JOIN tokens t ON t.org_id = o.org_id AND o.org_id <> ''\n",
+    "filter": "reports enabled public forms",
+    "check": "停用的组织不计入可用令牌",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "readiness-count-foreign-base",
+    "file": "packages/core-backend/src/org/readiness.ts",
+    "old": "        AND NOT EXISTS (SELECT FROM unnest(t.base_ids) a(id) WHERE NOT EXISTS\n          (SELECT FROM meta_bases b WHERE b.id = a.id AND b.org_id = t.org_id))\n",
+    "new": "",
+    "filter": "reports enabled public forms",
+    "check": "可用令牌只计列出的库都属于该组织的",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "readiness-count-foreign-sheet",
+    "file": "packages/core-backend/src/org/readiness.ts",
+    "old": "        AND NOT EXISTS (SELECT FROM unnest(t.sheet_ids) a(id) WHERE NOT EXISTS\n          (SELECT FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id\n            WHERE s.id = a.id AND b.org_id = t.org_id))\n",
+    "new": "",
+    "filter": "reports enabled public forms",
+    "check": "可用令牌只计列出的表都属于该组织的",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "oapi-record-skip-trim",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "strict && req.method !== 'DELETE' ? recordId.trim() : recordId",
+    "new": "recordId",
+    "filter": "finds the target of a request the way its route does",
+    "check": "严格模式按去掉空白后的记录定位表",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "oapi-sheet-skip-trim",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "return [strict ? directSheetId.trim() : directSheetId]",
+    "new": "return [directSheetId]",
+    "filter": "finds the target of a request the way its route does",
+    "check": "严格模式按去掉空白后的表定位",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "oapi-view-skip-trim",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "const id = strict ? viewId.trim() : viewId",
+    "new": "const id = viewId",
+    "filter": "finds the target of a request the way its route does",
+    "check": "严格模式按去掉空白后的视图定位表",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
+  },
+  {
+    "id": "fields-ignore-strict",
+    "file": "packages/core-backend/src/multitable/field-reference-wall.ts",
+    "old": "  if (!isMultiOrgStrict() || fields.length === 0) return [...fields]\n",
+    "new": "  if (fields.length === 0) return [...fields]\n",
+    "filter": "keeps person values, group restrictions",
+    "check": "不是严格模式时公开表单仍返回全部字段",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts"
   }
 ]
