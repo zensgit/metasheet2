@@ -7229,7 +7229,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
          )
          VALUES ($1, $2, $3, $3, NOW(), NOW()${strict ? ', $4' : ''})
          RETURNING id`,
-        [plan.name, plan.marker, auditUserId, ...(strict ? [options.orgId] : [])],
+        [plan.name, plan.marker, auditUserId, ...(strict ? [null] : [])],
       )
       groupId = normalizeText(createdGroupResult.rows[0]?.id)
       if (!groupId) throw new Error('Failed to create projected platform member group')
