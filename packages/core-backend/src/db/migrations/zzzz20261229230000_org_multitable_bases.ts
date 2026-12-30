@@ -12,7 +12,7 @@ if (!blockers) throw new Error('Missing organization registry blocker function')
 const ORIGINAL_BLOCKERS = blockers.replace(/^CREATE /, 'CREATE OR REPLACE ')
 const BASE_BLOCKERS = ORIGINAL_BLOCKERS
   .replace(identifierArrayLiteral(MO_A2A_ORGANIZATION_ID_TABLES, MO_A2A_TABLE_SHAPE),
-    identifierArrayLiteral([...MO_A2A_ORGANIZATION_ID_TABLES, 'meta_bases', 'meta_sheets'], MO_A2A_TABLE_SHAPE))
+    identifierArrayLiteral([...MO_A2A_ORGANIZATION_ID_TABLES, 'meta_bases'], MO_A2A_TABLE_SHAPE))
   .replace(identifierArrayLiteral(MO_A2A_ORGANIZATION_ID_COLUMNS, MO_A2A_COLUMN_SHAPE),
     identifierArrayLiteral([...MO_A2A_ORGANIZATION_ID_COLUMNS, 'meta_bases.org_id'], MO_A2A_COLUMN_SHAPE))
 
