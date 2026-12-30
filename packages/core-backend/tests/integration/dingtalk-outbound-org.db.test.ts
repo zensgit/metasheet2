@@ -404,6 +404,93 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     await query(`INSERT INTO dingtalk_todo_mirrors (org_id, instance_id, node_key, recipient_user_id, source_key, next_attempt_at)
       VALUES ($1, $2, 'approve', $3, 'seat', now() - interval '1 minute')`, [orgId, instanceId, user])
   }
+  it('runs the scheduled reminder and digest only for active organization members and local sources', async () => {
+    const { runTaskDailyDigestScan, runTaskReminderScan, startTaskScheduler, stopTaskScheduler } =
+      await import('../../src/services/task-scheduler')
+    const { insertTaskNotificationDeliveries } = await import('../../src/services/task-notification-producer')
+    const { findActiveOrgMembers } = await import('../../src/services/task-org-members')
+    const { planTaskReminderDeliveries, planTaskListEventDeliveries, planTaskDailyDigestDelivery } =
+      await import('../../src/tasks/task-notifications')
+    const flags = { TASKS_ENABLED: 'true', TASKS_SCHEDULER_ENABLED: 'true' }
+    // Start the real timer with external channels off. Exercise the jobs separately on a fixed synthetic clock.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const scheduler = startTaskScheduler({ env: flags, pool: db as never })!
+      const tick = vi.spyOn(scheduler, 'runTick')
+      vi.advanceTimersToNextTimer()
+      expect(tick).toHaveBeenCalledOnce()
+      await tick.mock.results[0]!.value
+    } finally {
+      await stopTaskScheduler()
+      vi.useRealTimers()
+    }
+
+    const env = { ...flags, TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED: 'true', TASKS_NOTIFICATION_DINGTALK_WORK_NOTIFICATION_ENABLED: 'true' }
+    const now = new Date('2031-04-01T01:30:00.000Z'), due = new Date(now.getTime() - 600_000)
+    const ctx = { now: () => now, stopping: () => false, leaderLost: () => false }
+    const client = await db.connect()
+    await client.query('BEGIN')
+    try {
+      const read = client.query.bind(client)
+      for (const org of [orgA, orgB]) {
+        const taskId = `task-${org}`
+        await read(`INSERT INTO task_lists (id, org_id, name, created_by) VALUES ($1, $2, 'test', $3)`, [`list-${org}`, org, user])
+        await read(`INSERT INTO tasks (id, org_id, title, created_by, remind_at) VALUES ($1, $2, 'test', $3, $4)`, [taskId, org, user, due])
+        await read(`INSERT INTO task_events (id, task_id, actor_id, event_type, occurred_at)
+          VALUES ($1, $2, $3, 'remind_changed', $4)`, [`event-${org}`, taskId, user, new Date(due.getTime() - 60_000)])
+        await read(`INSERT INTO task_user_settings (user_id, org_id, daily_reminder_enabled, time_zone)
+          VALUES ($1, $2, true, 'Asia/Shanghai')`, [user, org])
+      }
+      const scan = async () => {
+        await read('DELETE FROM task_notification_deliveries')
+        await runTaskReminderScan(ctx, { env, query: read })
+        await runTaskDailyDigestScan(ctx, { env, query: read })
+        return (await read('SELECT org_id, source_type, recipient_user_id FROM task_notification_deliveries ORDER BY source_type')).rows
+      }
+      const expected = ['task_daily', 'task_reminder'].map(source_type => ({ org_id: orgB, source_type, recipient_user_id: user }))
+      expect(await scan()).toEqual(expected)
+      const foreign = planTaskReminderDeliveries({
+        orgId: orgB, taskId: `task-${orgA}`, creatorId: user, remindAt: due, assignees: [], channels: ['dingtalk_work_notification'],
+      })
+      expect(foreign).toHaveLength(1)
+      expect(await insertTaskNotificationDeliveries(client, foreign)).toBe(0)
+      const listPlans = (org: string) => planTaskListEventDeliveries({
+        orgId: orgB, listId: `list-${org}`, listCreatorId: user, actorId: 'archiver', event: 'archived',
+        eventId: 'planned-event', channels: ['dingtalk_work_notification'],
+      })
+      const daily = planTaskDailyDigestDelivery({
+        orgId: orgB, userId: user, date: '2031-04-02', timeZone: 'Asia/Shanghai', channels: ['dingtalk_work_notification'],
+      })
+      expect(await insertTaskNotificationDeliveries(client, listPlans(orgA))).toBe(0)
+      expect(await insertTaskNotificationDeliveries(client, daily.map(plan => ({ ...plan, sourceId: 'other' })))).toBe(0)
+      // Retain the same plans through suspension, membership withdrawal and a move to another home.
+      const delayed = () => insertTaskNotificationDeliveries(client, [...listPlans(orgB), ...daily])
+      expect(await delayed()).toBe(2)
+      await read("UPDATE orgs SET status = 'suspended' WHERE org_id = $1", [orgB])
+      expect(await scan()).toEqual([])
+      expect(await delayed()).toBe(0)
+      await read("UPDATE orgs SET status = 'active' WHERE org_id = $1", [orgB])
+      expect(await scan()).toEqual(expected)
+      expect(await delayed()).toBe(2)
+      await read('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [user])
+      expect(await scan()).toEqual([])
+      expect(await delayed()).toBe(0)
+      await read('UPDATE user_orgs SET is_active = true WHERE user_id = $1', [user])
+      // A stale active membership is not the user's home. Test with invalid historical data in this transaction only.
+      await read('SET LOCAL session_replication_role = replica')
+      await read("UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'single_home'")
+      await read('DELETE FROM user_home_org WHERE user_id = $1', [user])
+      await read("INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1, $2, 'test')", [user, orgA])
+      await read('SET LOCAL session_replication_role = origin')
+      expect(await findActiveOrgMembers(client, orgB, [user])).toEqual(new Set())
+      expect(await scan()).toEqual([])
+      expect(await delayed()).toBe(0)
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
   const queueNotices = async (orgId: string, channels: readonly string[]) => {
     await query('DELETE FROM attendance_notification_deliveries')
     await query(`INSERT INTO attendance_notification_deliveries

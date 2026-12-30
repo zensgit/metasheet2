@@ -779,6 +779,23 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
     ],
   },
+  {
+    file: 'integration/dingtalk-outbound-org.db.test.ts',
+    test: 'runs the scheduled reminder and digest only for active organization members and local sources',
+    rows: [
+      'job-name src/services/task-scheduler.ts task-daily-digest-scan',
+      'job-name src/services/task-scheduler.ts task-reminder-scan',
+      'start src/index.ts MetaSheetServer.startOnce startTaskScheduler()',
+      'timer src/services/task-scheduler.ts TaskScheduler.start setInterval((function))',
+    ],
+  },
+  {
+    file: 'integration/dingtalk-outbound-org.db.test.ts',
+    test: 'keeps the attendance notices of a suspended organization on every channel until it is active again',
+    rows: [
+      'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
+    ],
+  },
 ]
 
 /** HTTP status and optional error code in compatibility mode, for a member and a platform administrator. */

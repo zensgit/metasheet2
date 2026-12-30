@@ -35,6 +35,8 @@ import {
   type TaskNotificationChannel,
   type TaskNotificationDeliveryPlan,
 } from '../tasks/task-notifications'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { activeMemberInOrgSql } from '../org/org-membership'
 import { buildTaskListsOfTaskCondition } from '../tasks/task-list-access'
 import { resolveTaskDeliveryChannelNames } from './task-notification-flags'
 import type { Db } from './task-records'
@@ -84,7 +86,8 @@ export async function resolveTaskDeliveryChannelsForOrg(
  * Inserts the planned rows in one statement and returns how many were new. A row whose
  * `(org_id, source_key)` already exists is left as it is (`DO NOTHING`), so a repeated call for the
  * same event, recipient and channel never adds or changes a row. The single INSERT text of the
- * outbox: the event producer here and the scheduler scans use it.
+ * outbox: the event producer here and the scheduler scans use it. In strict mode check current membership,
+ * active organization and source ownership in that same statement, even for a plan made before a membership change.
  */
 export async function insertTaskNotificationDeliveries(
   db: Db,
@@ -97,7 +100,14 @@ export async function insertTaskNotificationDeliveries(
      SELECT r.org_id, r.source_type, r.source_id, r.source_key, r.recipient_user_id, r.recipient_role,
             r.channel, r.payload::jsonb
        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
-         AS r(org_id, source_type, source_id, source_key, recipient_user_id, recipient_role, channel, payload)
+         AS r(org_id, source_type, source_id, source_key, recipient_user_id, recipient_role, channel, payload)${isMultiOrgStrict() ? `
+      WHERE EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = r.org_id AND o.status = 'active')
+        AND ${activeMemberInOrgSql('r.recipient_user_id', 'r.org_id')}
+        AND ((r.source_type = 'task_daily' AND r.source_id = r.recipient_user_id)
+          OR (r.source_type IN ('task_event', 'task_reminder') AND EXISTS (
+               SELECT 1 FROM tasks t WHERE t.id = r.source_id AND t.org_id = r.org_id))
+          OR (r.source_type = 'task_list_event' AND EXISTS (
+               SELECT 1 FROM task_lists l WHERE l.id = r.source_id AND l.org_id = r.org_id)))` : ''}
      ON CONFLICT (org_id, source_key) DO NOTHING
      RETURNING id`,
     [
