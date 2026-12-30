@@ -6,7 +6,7 @@
  *
  * Uses a fake fetchFn only; global fetch is hard-blocked so zero real requests can ever leave the test.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Pool, type PoolClient } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventBus } from '../../src/integration/events/event-bus'
@@ -182,6 +182,7 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
     vi.stubEnv('USER_NOTIFICATION_PREFERENCES_ENABLED', 'true')
     vi.stubEnv('DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED', 'true')
     vi.stubEnv('APPROVAL_PERSONAL_DINGTALK_ENABLED', 'true')
+    vi.stubEnv('APPROVAL_S1_ORG_PIN_ENABLED', 'true')
     vi.stubEnv('ELEARNING_ENABLED', 'true')
     vi.stubEnv('ELEARNING_CONTENT_ENABLED', 'true')
     vi.stubEnv('ELEARNING_NOTIFICATIONS_ENABLED', 'true')
@@ -207,10 +208,12 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
            (integration_id, bound_provider, bound_org_id, notification_enabled, notification_bound_tenant, notification_bound_app_scope, revision, created_by, updated_by)
          VALUES ($1, 'dingtalk', $2, true, $3, $4, 1, $5, $5)
          ON CONFLICT (integration_id) DO UPDATE SET
-           bound_org_id = EXCLUDED.bound_org_id,
            notification_enabled = true,
            notification_bound_tenant = EXCLUDED.notification_bound_tenant,
-           notification_bound_app_scope = EXCLUDED.notification_bound_app_scope`,
+           notification_bound_app_scope = EXCLUDED.notification_bound_app_scope,
+           revision = directory_integration_capabilities.revision + 1,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()`,
         [app.id, app.org, corpId, app.appKey, approverA],
       )
       const fp = notificationTupleFingerprint({ appKey: app.appKey, appSecret: app.appSecret, agentId: '1' })
@@ -245,6 +248,16 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
     await query(
       `INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin'), ($2, 'admin') ON CONFLICT DO NOTHING`,
       [creatorUser, approverA],
+    )
+    await query(
+      `INSERT INTO permissions (code, name) VALUES ('approvals:read', 'approvals:read'), ('approvals:act', 'approvals:act'), ('elearning:read', 'elearning:read') ON CONFLICT DO NOTHING`,
+    )
+    await query(
+      `INSERT INTO user_permissions (user_id, permission_code) VALUES
+         ($1, 'approvals:read'), ($1, 'approvals:act'), ($1, 'elearning:read'),
+         ($2, 'approvals:read'), ($2, 'approvals:act'), ($2, 'elearning:read')
+       ON CONFLICT DO NOTHING`,
+      [dualUser, bOnlyUser],
     )
 
     for (const app of [appA, appB]) {
@@ -477,10 +490,29 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
 
     it('A1: never falls back to org B credentials or env DingTalk creds when org A notification capability is disabled', async () => {
       vi.stubGlobal('fetch', makeFetch())
+      // Positive control: before disabling org A capability, the notice sends with org A credentials.
+      const ctrlId = `atk3s-a1-ctrl-${randomUUID().slice(0, 8)}`
+      const ctrlRec = await createInstanceAndRecord(ctrlId, orgA, dualUser)
+      await enqueueApprovalNotice(db, ctrlId, ctrlRec)
+      await runApprovalPersonalNotices(db)
+      expect(requests).toEqual(['token:a', 'notice:a:ext-a'])
+      expect((await query(`SELECT status, reason FROM approval_personal_notices WHERE instance_id = $1`, [ctrlId])).rows)
+        .toEqual([{ status: 'sent', reason: null }])
+      requests = []
+
       vi.stubEnv('DINGTALK_APP_KEY', appB.appKey)
       vi.stubEnv('DINGTALK_APP_SECRET', appB.appSecret)
       vi.stubEnv('DINGTALK_AGENT_ID', '1')
-      await query(`UPDATE directory_integration_capabilities SET notification_enabled = false WHERE integration_id = $1`, [appA.id])
+      await query(
+        `UPDATE directory_integration_capabilities
+            SET notification_enabled = false,
+                notification_bound_tenant = NULL,
+                notification_bound_app_scope = NULL,
+                revision = revision + 1,
+                updated_at = now()
+          WHERE integration_id = $1`,
+        [appA.id],
+      )
       const instanceId = `atk3s-a1-${randomUUID().slice(0, 8)}`
       const recordId = await createInstanceAndRecord(instanceId, orgA, dualUser)
       await enqueueApprovalNotice(db, instanceId, recordId)
@@ -498,7 +530,11 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
         await query(`UPDATE directory_integrations SET config = $2::jsonb WHERE id = $1`, [app.id, JSON.stringify(cfg)])
         const corpId = app.org.toUpperCase()
         await query(
-          `UPDATE directory_integration_capabilities SET notification_bound_app_scope = $2 WHERE integration_id = $1`,
+          `UPDATE directory_integration_capabilities
+              SET notification_bound_app_scope = $2,
+                  revision = revision + 1,
+                  updated_at = now()
+            WHERE integration_id = $1`,
           [app.id, sharedKey],
         )
         const fp = notificationTupleFingerprint({ appKey: sharedKey, appSecret: app.appSecret, agentId: '1' })
@@ -622,7 +658,7 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
       await query(
         `INSERT INTO elearning_assignments (id, org_id, course_version_id, source_key, request_hash, request_hash_version, deadline, assigned_by)
          VALUES ($1, $2, $3, $4, $5, 1, '2027-01-01T00:00:00.000Z', $6)`,
-        [assignmentId, orgId, versionId, `h11-3s:${assignmentId}`, randomUUID().replaceAll('-', ''), approverA],
+        [assignmentId, orgId, versionId, `h11-3s:${assignmentId}`, createHash('sha256').update(assignmentId).digest('hex'), approverA],
       )
       await query(
         `INSERT INTO elearning_assignment_members (id, org_id, assignment_id, course_version_id, user_id, source)
@@ -677,9 +713,22 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
       expect(prepSusp).toEqual({ outcome: 'failed', code: 'ELEARNING_ORG_SUSPENDED' })
       expect(requests).toEqual(['token:a'])
 
+      // (b2) Recipient leaves org A between prepare() and send(): beforeWorkNotificationSend blocks egress.
+      requests = []
+      await query(`UPDATE orgs SET status = 'active' WHERE org_id = $1`, [orgA])
+      await query(`UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2`, [dualUser, orgA])
+      const prepLate = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' })
+      expect(prepLate.outcome).toBe('prepared')
+      await query(`UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2`, [dualUser, orgA])
+      if (prepLate.outcome === 'prepared') {
+        expect(await prepLate.send()).toEqual({ outcome: 'failed', code: 'RECIPIENT_IDENTITY_CHANGED' })
+      }
+      expect(requests).toEqual(['token:a'])
+
       // (c) Dispatch a queued org A delivery row pointing to bOnlyUser.
       requests = []
       await query(`UPDATE orgs SET status = 'active' WHERE org_id = $1`, [orgA])
+      await query(`UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2`, [dualUser, orgA])
       const seeded = await seedCourseAndAssignment(orgA, dualUser)
       const deliveryId = randomUUID()
       const workerId = 'atk-worker-1'
@@ -693,7 +742,7 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
            'learner', $6, 'platform', '{}'::jsonb, now(), now(),
            'sending', 1, $7, now(), now() + interval '5 minutes'
          )`,
-        [deliveryId, orgA, seeded.memberId, `assignment_reminder:${deliveryId}`, randomUUID().replaceAll('-', ''), bOnlyUser, workerId],
+        [deliveryId, orgA, seeded.memberId, `assignment_reminder:${deliveryId}`, createHash('sha256').update(deliveryId).digest('hex'), bOnlyUser, workerId],
       )
       const dispatchDb = {
         query: (sql: string, params?: unknown[]) => query(sql, params),
