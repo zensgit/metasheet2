@@ -16,13 +16,15 @@
  * its control have to show. That the manifest names every entry is tests/unit/org-entry-points-closed-world.guard.test.ts.
  */
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type OrgObjects, type Reply } from '../helpers/multi-org-fixture'
 import { CONNECTION_READS, CONNECTION_WRITES, disconnectSources } from '../org-isolation/entry-points/connection-cases'
 import { CREDENTIAL_CASES, EMBED_ENV } from '../org-isolation/entry-points/credentials'
 import { concretePath } from '../org-isolation/entry-points/gate'
-import { MULTITABLE_READS, openMultitable, type Multitable, type MultitableRead } from '../org-isolation/entry-points/multitable-objects'
+import { MULTITABLE_READS, learningDay, openMultitable, type Multitable, type MultitableRead } from '../org-isolation/entry-points/multitable-objects'
 import { MULTITABLE_WRITES } from '../org-isolation/entry-points/multitable-writes'
 import { namedInputError } from '../org-isolation/entry-points/named-inputs'
 import {
@@ -208,6 +210,11 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     Object.assign(process.env, env)
     delete process.env.PLM_EMBED_DATA_SOURCE_ID
     fx = await createMultiOrgFixture(baseUrl!, { createRecoveryArchiveComposition: () => archive })
+    // The e-learning plugin projects waiting statistics into their tables once a minute, on its own. This suite compares
+    // rows before and after a refused request, so that task does not run here; what it does has a case of its own below.
+    const producer = createRequire(__filename)(path.resolve(__dirname, '../../../../plugins/plugin-elearning/lib/stats-daily-producer-runtime.cjs'))
+    expect(producer.getStatsDailyProducerRuntimeState().running).toBe(true)
+    producer.stopStatsDailyProducerRuntime()
     // While they still belong to `a`: what the person to be moved sees, and what they make for the writes.
     for (const key of Object.keys(READ_CASES)) moverSaw.set(key, await sees('moved', rowOf(key), 'mover'))
     for (const [key, probe] of Object.entries(SEALED_WRITES)) if (leaksOf(probe).includes('moved')) await objectsOf(rowOf(key), 'mover')
@@ -452,6 +459,25 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       const { reply, crossed } = await crossing.run(fx)
       if (status === 'sealed') expect(reply.status, describeReply(reply)).toBe(crossing.sealedStatus)
       expect(crossed, describeReply(reply)).toBe(status === 'gap')
+    })
+  })
+
+  describe('the background projection of the e-learning statistics, run by itself', () => {
+    it('writes the waiting statistics of each organization into a table of that organization, with no request', async () => {
+      const sets = ['a', 'b'] as const
+      const departments: string[] = []
+      for (const set of sets) departments.push((await learningDay(fx, set)).department!)
+      const written = () => Promise.all(departments.map(async department => (await fx.db.query(
+        `SELECT base.org_id, record.modified_by FROM meta_records record
+           JOIN meta_sheets sheet ON sheet.id = record.sheet_id JOIN meta_bases base ON base.id = sheet.base_id
+          WHERE strpos(record.data::text, $1) > 0`, [department])).rows))
+      expect(await written()).toEqual([[], []])
+      const { reconcileElearningStatsMultitable } = await import('../../src/services/elearning-stats-multitable-projection')
+      const { poolManager } = await import('../../src/integration/db/connection-pool')
+      expect((await reconcileElearningStatsMultitable(poolManager.get())).failed).toBe(0)
+      expect(await written()).toEqual(sets.map(set => [{ org_id: fx.orgs[set], modified_by: 'system:elearning-projection' }]))
+      // Once written, a row is left alone.
+      expect(await reconcileElearningStatsMultitable(poolManager.get())).toEqual({ scanned: 0, projected: 0, failed: 0 })
     })
   })
 
