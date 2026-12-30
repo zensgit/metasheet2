@@ -280,12 +280,14 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
         ['an approving member group', 'member group', randomUUID()], ['the sheet of a record field', 'sheet', `sheet_${randomUUID()}`],
       ] as const) {
         const [, , , parts] = references.find(row => row[0] === what)!
+        // A draft may say anything; what it names is asked about when it is published.
+        const draft = await make(parts(id))
         const answer = async () => {
-          const { status, text } = await fx.call('aMember', 'POST', root, { body: template(parts(id)) })
+          const { status, text } = await publish('aMember', draft)
           return { status, text }
         }
         const nobodys = await answer()
-        expect.soft(nobodys.status, what).toBe(422)
+        expect.soft(nobodys.status, what).toBe(kind === 'member group' ? 400 : 422)
         await bring[kind]!(id)
         expect.soft(await answer(), what).toEqual(nobodys)
       }
