@@ -1,0 +1,322 @@
+[
+  {
+    "id": "tenant-clear-keeps",
+    "file": "packages/core-backend/src/db/sharding/tenant-context.ts",
+    "old": "    delete store.tenantId\n",
+    "new": "    void store.tenantId\n",
+    "lane": "unit",
+    "testFile": "src/tests/shard-routing.test.ts",
+    "filter": "after clear",
+    "check": "clear() 清掉当前租户"
+  },
+  {
+    "id": "tenant-context-without-id",
+    "file": "packages/core-backend/src/db/sharding/tenant-context.ts",
+    "old": "    return store?.tenantId === undefined ? undefined : store\n",
+    "new": "    return store\n",
+    "lane": "unit",
+    "testFile": "src/tests/shard-routing.test.ts",
+    "filter": "after clear",
+    "check": "没有租户 id 时上下文视为不存在"
+  },
+  {
+    "id": "derive-skip-trim",
+    "file": "packages/core-backend/src/org/acting-org.ts",
+    "old": "  if (!orgId || orgId.trim() !== orgId || !await isOrgActive(query, orgId)) return null\n",
+    "new": "  if (!orgId || !await isOrgActive(query, orgId)) return null\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "until the form organization is suspended",
+    "check": "入口组织拒绝首尾空白"
+  },
+  {
+    "id": "derive-skip-active",
+    "file": "packages/core-backend/src/org/acting-org.ts",
+    "old": "  if (!orgId || orgId.trim() !== orgId || !await isOrgActive(query, orgId)) return null\n",
+    "new": "  if (!orgId || orgId.trim() !== orgId) return null\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "until the form organization is suspended",
+    "check": "入口组织必须仍是活跃组织"
+  },
+  {
+    "id": "token-auth-skip-org",
+    "file": "packages/core-backend/src/middleware/api-token-auth.ts",
+    "old": "  if (result.actingOrgId) {\n",
+    "new": "  if (false) {\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "writes a record with a token",
+    "check": "令牌请求带上令牌的组织"
+  },
+  {
+    "id": "token-omit-acting",
+    "file": "packages/core-backend/src/multitable/api-token-service.ts",
+    "old": "    return { valid: true, token, ...entry }\n",
+    "new": "    return { valid: true, token }\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "reads the issuing organization",
+    "check": "校验结果带上入口组织"
+  },
+  {
+    "id": "token-creator-missing-open",
+    "file": "packages/core-backend/src/multitable/api-token-service.ts",
+    "old": "      return strict ? revoked : { valid: false, reason: 'Token creator not found' }\n",
+    "new": "      return { valid: false, reason: 'Token creator not found' }\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "when its creator leaves",
+    "check": "严格模式创建者不见时与已撤销同一回答"
+  },
+  {
+    "id": "token-gate-open",
+    "file": "packages/core-backend/src/multitable/api-token-service.ts",
+    "old": "      return strict ? revoked : { valid: false, reason: gate.message }\n",
+    "new": "      return { valid: false, reason: gate.message }\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "or is disabled",
+    "check": "严格模式创建者被停用时与已撤销同一回答"
+  },
+  {
+    "id": "token-fence-off",
+    "file": "packages/core-backend/src/multitable/api-token-service.ts",
+    "old": "      if (!entry\n        || (row.base_ids && (await basesInsideFence(query, row.base_ids, entry)).size !== new Set(row.base_ids).size)\n        || (row.sheet_ids && (await sheetsInsideFence(query, row.sheet_ids, entry)).size !== new Set(row.sheet_ids).size)) {\n        return revoked\n      }\n",
+    "new": "      if (false) return revoked\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "rechecks the entire base and sheet allow lists",
+    "check": "令牌列出的库和表必须属于令牌组织"
+  },
+  {
+    "id": "token-touch-skip-org",
+    "file": "packages/core-backend/src/multitable/api-token-service.ts",
+    "old": "      touch = touch.where('org_id', '=', entry.actingOrgId)\n",
+    "new": "      touch = touch\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "changes home despite an active membership",
+    "check": "记使用时组织必须仍是入口组织"
+  },
+  {
+    "id": "token-touch-skip-home",
+    "file": "packages/core-backend/src/multitable/api-token-service.ts",
+    "old": "        .where(sql.raw<boolean>(apiTokenCreatorInOrgSql('multitable_api_tokens.created_by', 'multitable_api_tokens.org_id')))\n",
+    "new": "\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "changes home despite an active membership",
+    "check": "记使用时创建者必须仍以该组织为家且未停用"
+  },
+  {
+    "id": "creator-sql-skip-disabled",
+    "file": "packages/core-backend/src/org/org-membership.ts",
+    "old": "    AND u.role <> 'disabled'\n",
+    "new": "\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "or is disabled",
+    "check": "令牌创建者停用后不再算本组织"
+  },
+  {
+    "id": "creator-sql-skip-home",
+    "file": "packages/core-backend/src/org/org-membership.ts",
+    "old": "    AND u.role <> 'disabled'\n    AND EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = uo.user_id AND h.org_id = uo.org_id))`\n",
+    "new": "    AND u.role <> 'disabled')`\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "changes home despite an active membership",
+    "check": "令牌创建者的家必须是令牌组织"
+  },
+  {
+    "id": "oapi-get-reads-body",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "  const body = (strict && req.method === 'GET' ? {} : req.body ?? {}) as Record<string, unknown>\n",
+    "new": "  const body = (req.body ?? {}) as Record<string, unknown>\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "finds the target of a request the way its route does",
+    "check": "严格模式 GET 不从正文取目标"
+  },
+  {
+    "id": "oapi-write-reads-query",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "  const query = (strict && req.method !== 'GET' ? {} : req.query ?? {}) as Record<string, unknown>\n",
+    "new": "  const query = (req.query ?? {}) as Record<string, unknown>\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "finds the target of a request the way its route does",
+    "check": "严格模式写请求不从查询串取目标"
+  },
+  {
+    "id": "oapi-unscoped-allow",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "  if (!scoped && !isMultiOrgStrict()) return true\n",
+    "new": "  if (!scoped) return true\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "rejects an unattributed token",
+    "check": "严格模式未限定范围的令牌仍限制在自己的组织"
+  },
+  {
+    "id": "oapi-fence-ignore",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "      if (!targetSheetIds.length || (await sheetsInsideFence(pool.query.bind(pool), targetSheetIds, req)).size !== targetSheetIds.length) {\n",
+    "new": "      if (false) {\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "gives foreign and unknown sheets the same answer",
+    "check": "未限定范围的令牌目标必须在围栏内"
+  },
+  {
+    "id": "comments-skip-token-scope",
+    "file": "packages/core-backend/src/routes/comments.ts",
+    "old": "  if (isMultiOrgStrict() && req.apiTokenId && !await allowOapiTarget(req, res, spreadsheetId)) return null\n",
+    "new": "  if (false) return null\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "confines comments to the same scope",
+    "check": "评论沿用令牌的库表范围"
+  },
+  {
+    "id": "form-closed-org-continues",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "  if (!entry) throw new SheetNotLiveError(sheetId, 'absent')\n",
+    "new": "  if (false) throw new SheetNotLiveError(sheetId, 'absent')\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "until the form organization is suspended",
+    "check": "表单组织不活跃时按不存在回答"
+  },
+  {
+    "id": "form-keep-visitor",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "  if (!member) {\n    delete req.user\n    delete req.authenticatedTenantId\n    tenantContext.clear()\n  }\n",
+    "new": "  if (false) {\n    delete req.user\n    delete req.authenticatedTenantId\n    tenantContext.clear()\n  }\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "requires a local member on a protected form",
+    "check": "不是本组织成员时丢掉访客身份"
+  },
+  {
+    "id": "form-other-org-stays-401",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "    if (signedInUserId) return FORM_ABSENT\n",
+    "new": "    if (false) return FORM_ABSENT\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "requires a local member on a protected form",
+    "check": "登录在别的组织时按表单不存在回答"
+  },
+  {
+    "id": "form-groups-unfiltered",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "      const { groupIds } = await keepPrincipals(query, { sheetId: view!.sheetId }, { groupIds: allowedMemberGroupIds })\n",
+    "new": "      const groupIds = allowedMemberGroupIds\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "refuses foreign people and groups",
+    "check": "受保护表单的成员组先滤到表单组织"
+  },
+  {
+    "id": "form-fields-unfiltered",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "      const fields = effectivePublicAccessAllowed && isMultiOrgStrict()\n        ? await keepLocalFields(pool.query.bind(pool), sheetId, allFields)\n        : allFields\n",
+    "new": "      const fields = allFields\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "keeps person values, group restrictions",
+    "check": "公开表单只留下本组织的字段"
+  },
+  {
+    "id": "formula-ignores-form-org",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "      const formulaAccess = isMultiOrgStrict() && !req.user ? effectiveAccess : undefined\n",
+    "new": "      const formulaAccess = undefined\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "opens and submits without a session",
+    "check": "没有会话的提交按表单组织读公式"
+  },
+  {
+    "id": "attachment-skip-entry",
+    "file": "packages/core-backend/src/routes/univer-meta.ts",
+    "old": "            if (!entry || entry.actingOrgId !== access.authenticatedTenantId) return sendSheetNotLive(res, 'absent')\n",
+    "new": "            if (false) return sendSheetNotLive(res, 'absent')\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "checks the sheet of an authenticated draft attachment",
+    "check": "草稿附件的表必须属于当前入口组织"
+  },
+  {
+    "id": "public-sheet-as-view",
+    "file": "packages/core-backend/src/middleware/oapi-scope-guard.ts",
+    "old": "    return sid ? [sid] : scoped ? [] : [id]\n",
+    "new": "    return sid ? [sid] : [id]\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "does not resolve a sheet id as a public view",
+    "check": "对不上的视图在未限定范围时不把原 id 当成表"
+  },
+  {
+    "id": "playback-skip-suspended",
+    "file": "packages/core-backend/src/services/elearning-media-playback.ts",
+    "old": "      if (!access) fail('not_found')\n",
+    "new": "      if (false) fail('not_found')\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "stops before storage when the issuing organization is suspended",
+    "check": "签发组织不活跃时播放按找不到回答"
+  },
+  {
+    "id": "playback-skip-member",
+    "file": "packages/core-backend/src/services/elearning-media-playback.ts",
+    "old": "      if (!member.rows.length) fail('assignment_unavailable')\n",
+    "new": "      if (false) fail('assignment_unavailable')\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "refuses a former member",
+    "check": "不再是成员时播放拒绝，即使课还在"
+  },
+  {
+    "id": "readiness-omit",
+    "file": "packages/core-backend/src/org/readiness.ts",
+    "old": "  const sessionless = isMultiOrgStrict() && organization && home ? await readSessionlessEntriesReadiness(query) : null\n",
+    "new": "  const sessionless = null\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "reports enabled public forms",
+    "check": "严格模式且已有组织和家时才报无会话入口"
+  },
+  {
+    "id": "readiness-count-foreign-creator",
+    "file": "packages/core-backend/src/org/readiness.ts",
+    "old": "        AND ${apiTokenCreatorInOrgSql('t.created_by', 't.org_id')}\n",
+    "new": "\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "reports enabled public forms",
+    "check": "可用令牌只计创建者仍属于该组织的"
+  },
+  {
+    "id": "readiness-missing-zero",
+    "file": "packages/core-backend/src/org/readiness.ts",
+    "old": "    (SELECT count(*) FROM multitable_api_tokens WHERE coalesce(org_id, '') = '') AS missing\n",
+    "new": "    (SELECT 0) AS missing\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "counts tokens without one",
+    "check": "没有组织的令牌要单独计数"
+  },
+  {
+    "id": "fields-keep-all",
+    "file": "packages/core-backend/src/multitable/field-reference-wall.ts",
+    "old": "  return named.filter(({ kind, relation, userIds, groupIds, inputs }) =>\n    relationLocal(sheetId, kind, relation, false)\n    && userIds.every(id => users.has(id)) && groupIds.every(id => groups.has(id))\n    && inputs.every((id) => {\n      const input = rows.get(id)\n      if (!input || sheets.get(input.sheet_id) !== true) return false\n      const refs = inputSettings.get(id)\n      return !refs || relationLocal(input.sheet_id, mapFieldType(input.type), refs, true)\n    })).map(entry => entry.field)\n",
+    "new": "  return named.map(entry => entry.field)\n",
+    "lane": "db",
+    "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
+    "filter": "keeps person values, group restrictions",
+    "check": "读表单时丢掉指向组织外的字段"
+  }
+]
