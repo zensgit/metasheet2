@@ -18,6 +18,7 @@
 //   - values-free: a planted drawing number / quantity / exception message never reaches a summary.
 
 const assert = require('node:assert/strict')
+const { execFileSync } = require('node:child_process')
 const path = require('node:path')
 
 const {
@@ -416,6 +417,36 @@ async function main() {
     assert.deepEqual(second.rows.map(row => row.componentCode), ['P100'])
     assert.equal(projectSnapshotChanges(after, before, 2), null)
     assert.equal(projectSnapshotChanges(after, before, -1), null)
+  })
+
+  await run('the order of a page does not depend on the system language of the server', () => {
+    const codes = ['右-1', '中-1', '左-1', 'b-1', 'B-1', 'a-1', 'A-10', 'A-2']
+    // Several places of one code that all moved: the code, the name and the specification set the review items apart.
+    const unclear = side => [['Z-1', '箱体 右'], ['Z-1', '箱体 中'], ['Z-1', '箱体 左'], ['左-9', '盖'], ['中-9', '盖']]
+      .flatMap(([code, childName]) => ['右', '左', '中'].map(spec =>
+        [code, 1, { childName, spec, pathKey: JSON.stringify([side, code, childName, spec]) }]))
+    const before = changeBatch(1, [...codes.map(code => [code, 1]), ...unclear('before')])
+    const after = changeBatch(2, [...codes.map(code => [code, 2]), ...unclear('after')])
+    const script = `
+      const { projectReceivedSnapshot, projectSnapshotChanges } = require(${JSON.stringify(require.resolve('../lib/stock-preparation-snapshot-reads.cjs'))})
+      const [before, after] = JSON.parse(require('node:fs').readFileSync(0, 'utf8')).map(batch => ({ ...batch, lines: new Map(batch.lines) }))
+      const changes = projectSnapshotChanges(after, before)
+      process.stdout.write(JSON.stringify({ language: Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2),
+        received: projectReceivedSnapshot(after).rows, rows: changes.rows, details: changes.details.rows, reviewItems: changes.details.reviewItems }))`
+    const input = JSON.stringify([before, after].map(batch => ({ ...batch, lines: [...batch.lines] })))
+    const [chinese, english] = ['zh_CN.UTF-8', 'en_US.UTF-8'].map(locale => JSON.parse(execFileSync(process.execPath, ['-e', script],
+      { env: { ...process.env, LC_ALL: locale, LC_MESSAGES: locale, LANG: locale }, encoding: 'utf8', input })))
+    assert.deepEqual([chinese.language, english.language], ['zh', 'en'], 'control: the two processes really differ in language')
+    const byCode = ['A-10', 'A-2', 'B-1', 'a-1', 'b-1', '中-1', '右-1', '左-1']
+    for (const { received, rows, details, reviewItems } of [chinese, english]) {
+      assert.deepEqual(received.map(row => row.componentCode).filter(code => codes.includes(code)), byCode)
+      assert.deepEqual(rows.map(row => row.componentCode), byCode)
+      assert.deepEqual(details.map(row => row.componentCode), byCode)
+      assert.deepEqual(reviewItems.map(item => [item.componentCode, item.componentName, item.specification]),
+        [['Z-1', '箱体 中'], ['Z-1', '箱体 右'], ['Z-1', '箱体 左'], ['中-9', '盖'], ['左-9', '盖']]
+          .flatMap(names => ['中', '右', '左'].map(spec => [...names, spec])))
+    }
+    assert.deepEqual({ ...chinese, language: null }, { ...english, language: null })
   })
 
   const detailOf = (after, before, page) => projectSnapshotChanges(after, before, page).details
