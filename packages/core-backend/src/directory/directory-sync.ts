@@ -6539,7 +6539,7 @@ async function assertExistingAccountLinkable(
     `SELECT 1 FROM user_home_org h WHERE h.user_id = $1 AND h.org_id = $2 AND ${activeMemberInOrgSql('h.user_id', 'h.org_id')}`,
     [userId, orgId],
   )
-  if (atHome.rows.length === 0) throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+  if (atHome.rows.length === 0) throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
   const { privilegeClass } = await assessSecurityActionPrivilege({
     query: async (sql, params) => ({ rowCount: null, ...await client.query(sql, params) }),
   }, userId)
@@ -7785,7 +7785,7 @@ export async function bindDirectoryAccount(
 
   const localUser = await resolveDirectoryBindingUser(normalizedLocalUserRef, account.integration_id)
   if (!localUser) {
-    if (isMultiOrgStrict()) throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+    if (isMultiOrgStrict()) throw new AccountLinkRefusedError('PRINCIPAL_NOT_IN_ORG')
     throw new DirectoryNotFoundError('Local user not found')
   }
   const expectedPriorLocalUserId = previousLinkedUser?.local_user_id ?? null

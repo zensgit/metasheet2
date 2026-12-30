@@ -5,8 +5,8 @@ import type { AccessGraphTransactionClient } from '../directory/access-graph-mut
  * person signs in is for the person to confirm. Fixed codes and sentences, without a name in them.
  */
 const REFUSALS = {
-  /** Also the answer for an account that does not exist: the two are not told apart. */
-  LINK_TARGET_NOT_IN_ORG: [422, 'The local user was not found among the members of this organization.'],
+  /** The code of every reference to a person (org/principal-wall.ts). Somebody who does not exist gets the same answer. */
+  PRINCIPAL_NOT_IN_ORG: [422, 'The local user named here does not belong to this organization.'],
   LINK_TARGET_PRIVILEGED: [409, 'The local user holds administrative rights and cannot be linked by an administrator.'],
   LOGIN_IDENTITY_CONFIRMATION_REQUIRED: [409, 'This would give the user a new way to sign in, which they have to confirm themselves; nothing was changed.'],
 } as const

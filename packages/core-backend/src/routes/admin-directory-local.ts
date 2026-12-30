@@ -41,6 +41,7 @@ import {
 import { localMemberProfileEnabled } from '../directory/local-member-profile-flag'
 import { createLocalMemberProfile, isLocalMemberProfileTenant } from '../directory/local-member-profile'
 import { setLocalMembershipManager } from '../directory/directory-sync'
+import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { HomeOrgElsewhereError } from '../org/home-org'
 import { jsonError, jsonOk } from '../util/response'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
@@ -98,6 +99,11 @@ function handleLocalDirectoryError(res: Response, error: unknown, fallbackMessag
   }
   if (error instanceof HomeOrgElsewhereError) {
     jsonError(res, 409, error.code, error.message)
+    return
+  }
+  // Strict mode: the person named in the body is not one of this organization, or does not exist.
+  if (error instanceof AccountLinkRefusedError) {
+    jsonError(res, error.status, error.code, error.message)
     return
   }
   if (error instanceof LocalDirectoryMembershipHistoryError) {

@@ -388,7 +388,7 @@ suite('first admission of people from a directory (real tables, strict mode)', (
 
   describe('somebody at home in another organization is not brought in while the rule of one home only watches', () => {
     it.each([
-      ['a local account', 'DIRECTORY_LOCAL_NOT_FOUND'],
+      ['a local account', 'PRINCIPAL_NOT_IN_ORG'],
       ['the undoing of a departure', 'HOME_ORG_ELSEWHERE'],
       ['an activation', 'ACTIVATE_HOME_ORG_ELSEWHERE'],
     ])('by %s', async (way, code) => {
@@ -418,7 +418,7 @@ suite('first admission of people from a directory (real tables, strict mode)', (
         return [answer.status, answer.text]
       }
       const unknown = await ask(`nobody-${uid()}`)
-      expect(unknown[0]).toBe(404)
+      expect([unknown[0], JSON.parse(String(unknown[1])).error.code]).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
       const [active, off, free] = [await people.person([other]), await people.person([other]), await people.person([])]
       await people.q('UPDATE users SET is_active = false WHERE id = $1', [off.id])
       expect([await ask(active.id), await ask(off.id)]).toEqual([unknown, unknown])

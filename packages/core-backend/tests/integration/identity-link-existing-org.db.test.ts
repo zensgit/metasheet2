@@ -136,7 +136,7 @@ suite('linking a directory account to an account that exists (real tables, stric
       const who = await ELSEWHERE[kind]()
       await people.identity(who.id, account)
       await people.grant(who.id, true)
-      const ask = (ref: string) => refused(() => bind(way, account, ref), 422, 'LINK_TARGET_NOT_IN_ORG')
+      const ask = (ref: string) => refused(() => bind(way, account, ref), 422, 'PRINCIPAL_NOT_IN_ORG')
       const unknown = await ask(`nobody-${uid()}`)
       for (const ref of [who.id, who.email, who.username, who.mobile]) expect(await ask(ref)).toBe(unknown)
     })
@@ -230,7 +230,7 @@ suite('linking a directory account to an account that exists (real tables, stric
     expect([answer.status, answer.body.data.updatedCount, answer.body.data.failedCount]).toEqual([200, 1, 2])
     expect(answer.body.data.failed).toEqual([
       { accountId: accounts[1].id, code: 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED', error: expect.any(String) },
-      { accountId: accounts[2].id, code: 'LINK_TARGET_NOT_IN_ORG', error: expect.any(String) },
+      { accountId: accounts[2].id, code: 'PRINCIPAL_NOT_IN_ORG', error: expect.any(String) },
     ])
     expect(JSON.stringify(answer.body)).not.toContain(foreigner.id)
     expect(await people.linkOf(accounts[0].id)).toMatchObject({ local_user_id: fine.id, link_status: 'linked' })
