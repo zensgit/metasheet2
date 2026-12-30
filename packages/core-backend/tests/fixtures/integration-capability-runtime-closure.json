@@ -1157,7 +1157,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
+      "sourceHash": "89c01acc13ddfb8f661ffb7c3b52f4e83dc0337204430af1903ddb440252f441",
       "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1165,7 +1165,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
+      "sourceHash": "89c01acc13ddfb8f661ffb7c3b52f4e83dc0337204430af1903ddb440252f441",
       "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1173,7 +1173,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
+      "sourceHash": "89c01acc13ddfb8f661ffb7c3b52f4e83dc0337204430af1903ddb440252f441",
       "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1181,7 +1181,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
+      "sourceHash": "89c01acc13ddfb8f661ffb7c3b52f4e83dc0337204430af1903ddb440252f441",
       "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1189,7 +1189,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
+      "sourceHash": "89c01acc13ddfb8f661ffb7c3b52f4e83dc0337204430af1903ddb440252f441",
       "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
