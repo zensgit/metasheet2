@@ -61,7 +61,7 @@ export async function applyRootTableVerdicts(db: Kysely<unknown>): Promise<void>
   await readEvidence(db)
   await sql`UPDATE data_sources r SET tenant_id = v.org_id,
       tenant_backfilled = r.tenant_backfilled OR NULLIF(btrim(r.tenant_id), '') IS NULL,
-      tenant_before = CASE WHEN r.tenant_before = v.org_id THEN NULL
+      tenant_before = CASE WHEN false THEN NULL
         WHEN r.tenant_backfilled OR r.tenant_before IS NOT NULL THEN r.tenant_before ELSE r.tenant_id END
     FROM org_backfill_verdict v
     WHERE v.table_name = 'data_sources' AND v.row_id = r.id AND v.verdict = 'assigned'
