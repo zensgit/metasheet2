@@ -18,6 +18,7 @@ import {
   summarizeAutomationAction,
   type ActionSummarySnapshot,
 } from './automationActionSummary'
+import { isMergeMessage, mergeTitle } from './automationMergeRows'
 import { CALL_CONNECTION_ACTION_TYPE, type CallConnectionRequest } from './callConnectionAuthoring'
 import type {
   AutomationAction,
@@ -121,6 +122,10 @@ export function ruleActions(rule: AutomationRule): AutomationAction[] {
   return []
 }
 
+export function hasMergedMessages(rule: AutomationRule): boolean {
+  return ruleActions(rule).some(({ type, config }) => isMergeMessage(type) && Object.hasOwn(config, 'mergeRows'))
+}
+
 export function firstReadConfig(rule: AutomationRule): Partial<CallConnectionRequest> | undefined {
   return ruleActions(rule).find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)?.config
 }
@@ -164,6 +169,7 @@ export function savedConfigSnapshot(
   fieldLabel: (fieldId: string) => string,
 ): ActionSummarySnapshot {
   const snapshot: ActionSummarySnapshot = { type }
+  if (isMergeMessage(type) && config.mergeRows) snapshot.mergedTitle = mergeTitle(config)
   switch (type) {
     case 'update_record': {
       const fields = isRecord(config.fields) ? config.fields : {}

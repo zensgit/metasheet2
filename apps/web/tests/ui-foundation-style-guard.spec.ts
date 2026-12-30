@@ -69,6 +69,7 @@ const TARGET_FILES = [
   'src/components/status/EmptyState.vue',
   'src/multitable/components/MetaAutomationManager.vue',
   'src/multitable/components/MetaAutomationRuleEditor.vue',
+  'src/multitable/components/MetaAutomationMergeRowsConfig.vue',
   // 客户反馈 2026-09-24 #4b: the typed condition value control extracted for the rule editor's condition
   // rows joins in its introducing slice, born token-only (var(--ms-*)/--el-* exclusively).
   'src/multitable/components/ConditionValueInput.vue',

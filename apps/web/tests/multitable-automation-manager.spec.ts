@@ -518,6 +518,54 @@ describe('MetaAutomationManager', () => {
     expect(container.querySelectorAll('[placeholder]')).toHaveLength(2)
   })
 
+  it('labels merged actions on each card and only offers links for ordinary messages', async () => {
+    useLocale().setLocale('zh-CN')
+    const mergeRows = { viewId: 'view_grid' }
+    const { client } = mockClient([
+      fakeRule({
+        actionType: 'send_notification',
+        actionConfig: { userIds: ['user_1'], mergeRows },
+      }),
+      fakeRule({
+        id: 'rule_2',
+        actionType: 'send_dingtalk_group_message',
+        actionConfig: { destinationId: 'dt_1', publicFormViewId: 'view_form' },
+        actions: [
+          { type: 'send_dingtalk_group_message', config: { destinationId: 'dt_1', publicFormViewId: 'view_form' } },
+          { type: 'send_dingtalk_person_message', config: { userIds: ['user_1'], mergeRows, internalViewId: 'view_grid' } },
+        ],
+      }),
+    ])
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const summary = (id: string) => container.querySelector(`[data-automation-rule="${id}"] .meta-automation__card-desc`)?.textContent
+    expect(summary('rule_1')).toContain('发送通知 · 合并多行')
+    expect(summary('rule_2')).toContain('发送钉钉个人消息 · 合并多行')
+    expect(summary('rule_2')).not.toContain('Grid')
+    expect(container.querySelector('[data-automation-card-link="internal-view:view_grid"]')).toBeNull()
+    expect(container.querySelector('[data-automation-card-link="public-form:view_form"]')).not.toBeNull()
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(summary('rule_2')).toContain('Send DingTalk person message · Merge rows')
+  })
+
+  it('routes a merged rule to the full editor even when opened through quick edit', async () => {
+    const rule = fakeRule({
+      actionType: 'send_notification',
+      actionConfig: { userIds: ['user_1'], mergeRows: { viewId: 'view_grid' } },
+    })
+    const { client } = mockClient([rule])
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const { setupState } = app._instance!.subTree.component as unknown as {
+      setupState: { openEditForm(rule: AutomationRule): void }
+    }
+    setupState.openEditForm(rule)
+    await flushPromises()
+    expect(container.querySelector('[data-automation-field="name"]')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('[data-field="name"]')?.value).toBe(rule.name)
+  })
+
   it('localizes zh-CN card-level DingTalk links and preserves raw access summaries', async () => {
     useLocale().setLocale('zh-CN')
     const zhViews = [
@@ -3254,6 +3302,24 @@ describe('MetaAutomationManager', () => {
 
   it('keeps the successful test-run sentence byte-identical without read or conversion steps', async () => {
     expect(await successfulTestStatus(fakeRule())).toBe('Test run succeeded (32 ms).')
+  })
+
+  it.each([
+    ['zh-CN', 'send_notification'],
+    ['en', 'send_dingtalk_person_message'],
+  ] as const)('explains the simulated merge on the %s test result for %s', async (locale, actionType) => {
+    useLocale().setLocale(locale)
+    const rule = fakeRule({ actionType, actionConfig: { userIds: ['user_1'], mergeRows: { viewId: 'view_grid' } } })
+    const text = await successfulTestStatus(rule, [{
+      actionType, status: 'success', simulated: true,
+      output: { dryRun: true, dispatched: false, plan: { wouldMerge: true, message: 'private title' } },
+    }])
+    expect(text).toContain('32 ms')
+    expect(text).toContain(locale === 'zh-CN'
+      ? '只模拟合并消息，不会将行加入批次，也不会发送消息'
+      : 'only simulates merged messages. No rows are batched and no message is sent')
+    expect(text).not.toContain('private title')
+    if (actionType === 'send_dingtalk_person_message') expect(text).toContain('recipients were not checked')
   })
 
   it('says that a top-level read was simulated', async () => {
