@@ -183,6 +183,65 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     }
   })
 
+  it.each(['outside', 'inside'] as const)('shows what a field had computed only if it always stayed in the organization: %s', async where => {
+    const linked = where === 'outside' ? fx.objects.b.ids : owner
+    const id = (name: string) => `fld_${name}_${randomUUID()}`
+    const [link, lookup, changed, retyped, plain] = ['link', 'lookup', 'changed', 'retyped', 'plain'].map(id) as [string, string, string, string, string]
+    const record = await addRecord()
+    const trash = randomUUID()
+    const data = { [changed]: 'computed', [retyped]: 'computed', [plain]: 'own' }
+    const sheet = `/api/multitable/sheets/${owner.sheet}`
+    // Today no field leads anywhere: the link and the lookup are deleted, one formula is another one, one is a text field.
+    for (const [field, type, property] of [
+      [changed, 'formula', { expression: '=1+1' }], [retyped, 'string', {}], [plain, 'formula', { expression: '=2+2' }],
+    ]) await fx.db.query('INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, $3, $4)', [field, owner.sheet, type, property])
+    for (const [field, action, before] of [
+      [link, 'delete', { type: 'link', property: { foreignSheetId: linked.sheet } }],
+      [lookup, 'delete', { type: 'lookup', property: { linkFieldId: link, targetFieldId: linked.field } }],
+      [changed, 'update', { property: { expression: `={${lookup}}` } }],
+      [retyped, 'update', { type: 'formula', property: { expression: `={${changed}}` } }],
+      [plain, 'update', { property: { expression: '=3+3' } }],
+    ] as const) await fx.db.query(`INSERT INTO meta_config_revisions (sheet_id, entity_type, entity_id, action, before, changed_keys)
+      VALUES ($1, 'field', $2, $3, $4, $5)`, [owner.sheet, field, action, before, Object.keys(before)])
+    await fx.db.query(`INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids, patch, snapshot, batch_id)
+      VALUES ($1, $2, 1, 'create', 'rest', $3, $4, $4, $5)`, [owner.sheet, record, Object.keys(data), data, trash])
+    await fx.db.query('INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version) VALUES ($1, $2, $3, 1)', [trash, owner.sheet, data])
+    const call = async (method: string, path: string, body?: unknown) => {
+      const reply = await fx.call('aAdmin', method, path, body ? { body } : undefined)
+      expect(reply.status, reply.text).toBe(200)
+      return reply.data.data
+    }
+    const read = async () => {
+      const [item] = (await call('GET', `${sheet}/records/${record}/history`)).items
+      const [change] = (await call('GET', `/api/multitable/bases/${owner.base}/history/events/${trash}`)).changes
+      const at = await call('GET', `${sheet}/point-in-time?asOf=${new Date(Date.now() + 10000).toISOString()}`)
+      const bin = await call('GET', sheet + '/trash')
+      const one = await call('POST', `${sheet}/records/${record}/restore-preview`, { targetVersion: 1 })
+      const many = await call('POST', sheet + '/restore-batch-preview', { targetVersion: 1, recordIds: [record] })
+      return {
+        stored: [item.patch, item.snapshot, change.after, at.records.find((row: { recordId: string }) => row.recordId === record).data,
+          bin.records.find((row: { recordId: string }) => row.recordId === trash).data],
+        restores: [one.changes, many.records[0].changes ?? []],
+      }
+    }
+    const all = { stored: Array(5).fill(data), restores: Array(2).fill([{ fieldId: retyped, op: 'set', value: 'computed' }]) }
+    try {
+      expect.soft(await read()).toEqual(where === 'inside' ? all : { stored: Array(5).fill({ [plain]: 'own' }), restores: [[], []] })
+      if (where === 'outside') {
+        const restored = await call('POST', `${sheet}/records/${record}/restore`, { targetVersion: 1, expectedVersion: 1 })
+        expect.soft(restored).toMatchObject({ noop: true, restoredFieldIds: [] })
+      }
+      mode.strict = false
+      expect(await read()).toEqual(all)
+    } finally {
+      await fx.db.query('DELETE FROM meta_records_trash WHERE record_id = $1', [trash])
+      await fx.db.query('DELETE FROM meta_record_revisions WHERE record_id = $1', [record])
+      await fx.db.query('DELETE FROM meta_config_revisions WHERE entity_id = ANY($1)', [[link, lookup, changed, retyped, plain]])
+      await fx.db.query('DELETE FROM meta_records WHERE id = $1', [record])
+      await fx.db.query('DELETE FROM meta_fields WHERE id = ANY($1)', [[changed, retyped, plain]])
+    }
+  })
+
   it.each(['base', 'sheet'] as const)('withholds a stored link when the target %s is soft-deleted', async kind => {
     const linked = fx.objects.mover.ids
     const field = await addLinkField('foreignSheetId', linked)
