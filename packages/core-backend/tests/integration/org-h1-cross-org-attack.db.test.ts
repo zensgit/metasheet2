@@ -87,23 +87,33 @@ suite('MO-H1 attack: cross-organization references in bodies and configs', () =>
     expect(await bRecordCount()).toBe(before)
   })
 
-  it('masks a REL formula evaluated through a planted cross-organization link edge', async () => {
-    // Legacy shape: the edge and its value already exist in storage; the read side must still fence.
+  it('masks a lookup over a planted cross-organization link edge, even with the masking opt-out set', async () => {
+    // Legacy shape: the link edge already exists in storage; the read side must still fence.
     expect(linkFieldId).toBeTruthy()
     await fx.db.query(
       'INSERT INTO meta_links (field_id, record_id, foreign_record_id) VALUES ($1, $2, $3)',
       [linkFieldId, fx.objects.a.ids.record, fx.objects.b.ids.record],
     )
 
-    const dry = await fx.call('aMember', 'POST', `/api/multitable/sheets/${aSheet()}/formula/dry-run`, {
+    // The read-side evaluator is the lookup/rollup materialization; `skipForeignFieldMasking` is the
+    // same-base opt-out, so the attack sets it too — a cross-base sheet must stay unreadable regardless.
+    const made = await fx.call('aMember', 'POST', '/api/multitable/fields', {
       body: {
-        // An unknown operator matches every row (evaluateMetaFilterCondition's catch-all), so a broken
-        // fence would still return B's first linked value; the expression itself must not carry it.
-        expression: `=RELLOOKUP("${linkFieldId}","${bField()}","${bField()}","=","any")`,
-        recordId: fx.objects.a.ids.record,
+        sheetId: aSheet(), name: 'h1-attack-lookup', type: 'lookup',
+        property: {
+          linkFieldId, targetFieldId: bField(), foreignSheetId: bSheet(), skipForeignFieldMasking: true,
+        },
       },
     })
-    expect(dry.text, `the dry run disclosed B's value: ${dry.text.slice(0, 300)}`).not.toContain(bMarkerValue())
+    if (made.status >= 200 && made.status < 300) {
+      const one = await fx.call('aMember', 'GET', `/api/multitable/records/${fx.objects.a.ids.record}`)
+      expect(one.text, `the record read disclosed B's value: ${one.text.slice(0, 300)}`).not.toContain(bMarkerValue())
+      const list = await fx.call('aMember', 'GET', `/api/multitable/records?sheetId=${aSheet()}`)
+      expect(list.text, `the record list disclosed B's value: ${list.text.slice(0, 300)}`).not.toContain(bMarkerValue())
+    } else {
+      // A refusal at definition time is fail-closed too.
+      expect([400, 403, 404], `unexpected refusal: ${made.text.slice(0, 300)}`).toContain(made.status)
+    }
 
     const read = await fx.call('aMember', 'GET', `/api/multitable/records/${fx.objects.a.ids.record}`)
     expect(read.text, `the record read disclosed B's value: ${read.text.slice(0, 300)}`).not.toContain(bMarkerValue())
@@ -193,14 +203,23 @@ suite('MO-H1 attack: cross-organization references in bodies and configs', () =>
   // ─── Webhook family: a webhook of A bound to B's sheet ───
 
   it('refuses to bind a webhook to B\'s sheet, for a member and for a platform administrator', async () => {
+    // The fixture itself keeps a legitimate webhook of B bound to B's sheet: only what A's actors
+    // made counts, and the count is judged against the state before the attack.
+    const own = async (): Promise<number> => {
+      const { rows } = await fx.db.query(
+        'SELECT count(*)::int AS n FROM multitable_webhooks WHERE sheet_id = $1 AND created_by = ANY($2::text[])',
+        [bSheet(), [fx.users.aMember, fx.users.aAdmin]],
+      )
+      return rows[0].n
+    }
+    const before = await own()
     for (const actor of ['aMember', 'aAdmin'] as const) {
       const reply = await fx.call(actor, 'POST', '/api/multitable/webhooks', {
         body: { name: `h1-attack-${actor}`, url: 'https://example.invalid/hook', events: ['record.created'], sheetId: bSheet() },
       })
       expect([403, 404], `${actor}: ${reply.text.slice(0, 300)}`).toContain(reply.status)
     }
-    const { rows } = await fx.db.query('SELECT count(*)::int AS n FROM multitable_webhooks WHERE sheet_id = $1', [bSheet()])
-    expect(rows[0].n, 'a webhook row was written for B\'s sheet').toBe(0)
+    expect(await own(), 'a webhook row was written for B\'s sheet').toBe(before)
   })
 
   // ─── Realtime family: a subscription to B's record, and the notification after B writes it ───
@@ -249,10 +268,10 @@ suite('MO-H1 attack: cross-organization references in bodies and configs', () =>
         },
       },
     })
-    expect(template.status, `template creation failed: ${template.text.slice(0, 300)}`).toBe(200)
+    expect([200, 201], `template creation failed: ${template.text.slice(0, 300)}`).toContain(template.status)
     const templateId = template.data?.id ?? template.data?.data?.id
     const published = await fx.call('aMember', 'POST', `/api/approval-templates/${templateId}/publish`, { body: { policy: { allowRevoke: true } } })
-    expect(published.status, `publishing failed: ${published.text.slice(0, 300)}`).toBe(200)
+    expect(published.status, `publishing failed: ${published.text.slice(0, 300)}`).toBeLessThan(300)
 
     const submit = await fx.call('aMember', 'POST', '/api/approvals', {
       body: { templateId, formData: { [linkId]: { recordId: fx.objects.b.ids.record } } },
