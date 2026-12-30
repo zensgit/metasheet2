@@ -13,21 +13,11 @@
 import { isMultiOrgStrict } from './multi-org-mode'
 import type { ObjectOrgQuery } from './object-org'
 import { ACTIVE_ORG_MEMBERS } from './org-membership'
+import { PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError } from './principal-refusal'
 import { ORG_OF_BASE, ORG_OF_SHEET, type ReferenceOwner } from './reference-wall'
 import { roleOfOrgSql } from './role-home-org'
 
-export const PRINCIPAL_NOT_IN_ORG = 'PRINCIPAL_NOT_IN_ORG'
-
-export class PrincipalNotInOrgError extends Error {
-  readonly code = PRINCIPAL_NOT_IN_ORG
-  readonly statusCode = 422
-  /** The error handlers of plugins read this name. */
-  readonly status = this.statusCode
-  constructor(named = 'person or member group') {
-    super(`A ${named} named here does not belong to this organization`)
-    this.name = 'PrincipalNotInOrgError'
-  }
-}
+export { PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError }
 
 /** The object that names the people: a sheet, a base, or an organization the caller has established itself. */
 export type PrincipalOwner = ReferenceOwner | { readonly orgId: string }

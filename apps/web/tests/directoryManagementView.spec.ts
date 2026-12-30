@@ -7078,7 +7078,7 @@ describe('DirectoryManagementView', () => {
 
   it('names in Chinese why a member was not bound, alone and in a batch', async () => {
     const [first, second] = [createAccount({ id: 'account-1', name: '成员一' }), createAccount({ id: 'account-2', name: '成员二' })]
-    const refusal = { code: 'LINK_TARGET_NOT_IN_ORG', message: 'The local user is not a member of this organization.' }
+    const refusal = { code: 'PRINCIPAL_NOT_IN_ORG', message: 'The local user named here does not belong to this organization.' }
     apiFetchMock.mockImplementation(async (url: string) => {
       const path = url.split('?')[0]
       if (path.endsWith('/bind')) return createJsonResponse({ ok: false, error: refusal }, 422)
@@ -7120,7 +7120,7 @@ describe('DirectoryManagementView', () => {
     await flushUi(2)
     Array.from(accountsSection.querySelectorAll('button')).find((button) => button.textContent?.includes('绑定用户'))!.click()
     await flushUi(8)
-    expect(status()?.textContent).toContain('没有在本组织找到这名本地用户，请重新搜索并选择本组织的成员。')
+    expect(status()?.textContent).toContain('所选的人员、成员组或角色不在本组织，或已不存在，请重新搜索后选择。')
     expect(status()?.className).toContain('directory-admin__status--error')
 
     for (const field of container!.querySelectorAll<HTMLInputElement>('.directory-admin__review-item input[placeholder="例如 user-123 或 alpha@example.com"]')) {

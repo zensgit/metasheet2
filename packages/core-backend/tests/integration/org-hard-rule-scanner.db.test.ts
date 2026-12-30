@@ -868,6 +868,15 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await seeder.insert('users', { id: 'h0-nobody', is_active: false }) },
         expected: { listed: 1 },
       },
+      'v:V-36.made-role-without-organization': {
+        bad: async () => { await seeder.insert('roles', { id: 'stock-prep_c_0000000a' }) },
+        good: async () => {
+          await seeder.insert('roles', { id: 'stock-prep_c_0000000b' })
+          await seeder.insert('role_home_org', { role_id: 'stock-prep_c_0000000b', org_id: A })
+          await seeder.insert('roles', { id: 'h0-catalog-role' })
+        },
+        expected: { unresolved: 1 },
+      },
       'v:V-37.scope-template-spanning-organizations': {
         bad: async () => { await scopeTemplate([A, B]); await scopeTemplate([A], B); await scopeTemplate([], A, B) },
         good: async () => { await scopeTemplate([A, A], A); await scopeTemplate([], B, B) },

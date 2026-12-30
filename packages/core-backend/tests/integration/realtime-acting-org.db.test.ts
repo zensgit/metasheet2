@@ -308,6 +308,58 @@ suite('realtime acting organization', () => {
       ])
     })
 
+    it('reads all recipients of a count push together and tells each what their own read counts', async () => {
+      const { publishApprovalCountsForUsers } = await import('../../src/routes/approvals')
+      const { countApprovalPendingForViewer } = await import('../../src/services/approval-pending-query')
+      const { loadApprovalUserRoleIds } = await import('../../src/services/approval-actor-roles')
+      const pool = (await import('../../src/db/pg')).pool!
+      const people = Array.from({ length: 12 }, (_, index) => `counted-${index}`)
+      await db.query(`INSERT INTO users (id, username, email, name, password_hash, role, permissions, is_active, activation_status)
+        SELECT id, id, id || '@synthetic.invalid', id, 'x', 'user', '[]', true, 'activated' FROM unnest($1::text[]) AS id`, [people])
+      await db.query("INSERT INTO user_orgs (user_id, org_id, is_active) SELECT id, 'other', true FROM unnest($1::text[]) AS id", [people])
+      await db.query(`INSERT INTO roles (id, name) VALUES ('counter', 'Counter');
+        INSERT INTO user_roles (user_id, role_id) VALUES ('counted-0', 'counter'), ('counted-3', 'counter');
+        INSERT INTO approval_instances (id, status, org_id, source_system) VALUES ('c-own', 'pending', 'other', 'platform'),
+          ('c-plm', 'pending', 'other', 'plm'), ('c-role', 'pending', 'other', 'platform'), ('c-queue', 'pending', 'other', 'plm'),
+          ('c-done', 'approved', 'other', 'platform'), ('c-foreign', 'pending', 'default', 'platform');
+        INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id) VALUES ('c-own', 'user', 'counted-0'),
+          ('c-own', 'user', 'counted-1'), ('c-plm', 'user', 'counted-0'), ('c-role', 'role', 'counter'),
+          ('c-queue', 'source_queue', 'counts:approve'), ('c-done', 'user', 'counted-0'), ('c-foreign', 'user', 'counted-0');
+        INSERT INTO approval_reads (user_id, instance_id) VALUES ('counted-0', 'c-own')`)
+      const broadcastTo = vi.fn()
+      const permissionsOf = (userId: string) => (userId === 'counted-2' ? ['counts:approve'] : [])
+      const push = async (userIds: string[]) => {
+        const run = vi.spyOn(pool, 'query')
+        try {
+          await publishApprovalCountsForUsers({ injector: { get: () => ({ broadcastTo }) } as never },
+            userIds.map(userId => ({ userId, permissions: permissionsOf(userId) })), 'remind', { instanceId: 'c-own' })
+          return run.mock.calls.filter(call => JSON.stringify(call).includes('counted-')).length
+        } finally {
+          run.mockRestore()
+        }
+      }
+      // The members among them, their roles, their counts.
+      expect.soft(await push(people.slice(0, 1))).toBe(3)
+      broadcastTo.mockClear()
+      expect.soft(await push(people)).toBe(3)
+      expect(broadcastTo).toHaveBeenCalledTimes(2 * people.length)
+      const counts = new Map(broadcastTo.mock.calls.filter(call => call[1] === 'approval:counts-updated')
+        .map(call => [call[0], call[2].countsBySourceSystem]))
+      expect(counts.get('auth-user:counted-0')).toEqual({
+        all: { count: 3, unreadCount: 2 }, platform: { count: 2, unreadCount: 1 }, plm: { count: 1, unreadCount: 1 },
+      })
+      for (const userId of people) {
+        const viewer = {
+          actorId: userId, roles: await loadApprovalUserRoleIds(userId), permissions: permissionsOf(userId), organizationId: 'other',
+        }
+        const [all, platform, plm] = await Promise.all(
+          ([null, 'platform', 'plm'] as const).map(system => countApprovalPendingForViewer(pool, viewer, system)))
+        expect(counts.get(`auth-user:${userId}`)).toEqual({ all, platform, plm })
+        expect(broadcastTo).toHaveBeenCalledWith(`auth-user:${userId}`, 'todo:counts-updated',
+          expect.objectContaining({ count: all.count, sources: { approval: 'ok' } }), 'other')
+      }
+    })
+
     it.each([true, false])('sends the counts after a request to the sessions of its organization (strict=%s)', async strict => {
       mode.strict = strict
       await db.query("INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('adminA', 'other', true)")

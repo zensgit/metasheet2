@@ -85,7 +85,7 @@ describe('attendance approval inbox access', () => {
 describe('keepOrgMembers is scoped to plugin-after-sales', () => {
   it('keeps everybody in compatibility mode, without a statement, and no other plugin receives it', async () => {
     const keep = contextFor('plugin-after-sales').services?.keepOrgMembers
-    expect(await keep!('org', ['one', 'two'])).toEqual(['one', 'two'])
+    expect(await keep!('org:after-sales', 'another', ['one', 'two'])).toEqual(['one', 'two'])
     for (const name of ['plugin-attendance', 'plugin-integration-core', 'plugin-some-other']) {
       expect(contextFor(name).services?.keepOrgMembers).toBeUndefined()
     }

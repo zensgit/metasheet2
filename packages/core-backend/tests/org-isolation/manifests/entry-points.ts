@@ -247,9 +247,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   'MX-08': [
     ['GET /api/admin/access-capabilities', { target: 'empty', status: 'empty', org: 'none' }],
     'GET /api/admin/access-presets',
-    'POST /api/admin/authorization-operations',
-    'GET /api/admin/authorization-operations/:clientOperationId',
-    'POST /api/admin/authorization-operations/preview',
+    ['POST /api/admin/authorization-operations', { target: 'isolate', status: 'sealed', org: 'session' }],
+    ['GET /api/admin/authorization-operations/:clientOperationId', { target: 'isolate', status: 'sealed', org: 'session' }],
+    ['POST /api/admin/authorization-operations/preview', { target: 'isolate', status: 'sealed', org: 'session' }],
     'GET /api/admin/invites',
     'POST /api/admin/invites/:inviteId/resend',
     'POST /api/admin/invites/:inviteId/revoke',
