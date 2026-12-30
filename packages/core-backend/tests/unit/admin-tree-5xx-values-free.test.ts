@@ -1848,6 +1848,11 @@ const ADMIN_USERS_SELF_WRITTEN_ERROR_TEXT: ReadonlyArray<{ route: string; code: 
     reason: 'authorization operation helper maps only explicitly typed command errors; untyped failures get fixed 503 sentences',
   },
   {
+    route: 'function adminUsersRouter',
+    code: 'PrincipalNotInOrgError.code',
+    reason: 'typed error class of principal-refusal.ts: status 422, its fixed code, and a sentence that states only the kind of what was named',
+  },
+  {
     route: 'POST /api/admin/users',
     code: 'AttendanceShiftReferenceUnavailableError.code',
     reason: 'typed error class of admin-users.ts: status 422, its own code, a message that states only a segment count, details it writes itself',
@@ -2059,7 +2064,7 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
     for (const entry of ADMIN_USERS_SELF_WRITTEN_ERROR_TEXT) expect(entry.reason.length).toBeGreaterThan(20)
   })
 
-  it('the only sinks that send text taken from an error are exactly the eight allowlisted ones (by route and error code)', () => {
+  it('the only sinks that send text taken from an error are exactly the nine allowlisted ones (by route and error code)', () => {
     expect(adminUsersOffenderKeys(readRoute(ADMIN_USERS)).sort()).toEqual(
       ADMIN_USERS_SELF_WRITTEN_ERROR_TEXT.map(allowlistKey).sort(),
     )
