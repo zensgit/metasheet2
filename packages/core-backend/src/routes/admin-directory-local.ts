@@ -103,7 +103,8 @@ function handleLocalDirectoryError(res: Response, error: unknown, fallbackMessag
   }
   // Strict mode: the person named in the body is not one of this organization, or does not exist.
   if (error instanceof AccountLinkRefusedError) {
-    jsonError(res, error.status, error.code, error.message)
+    if (error.status === 422) jsonError(res, 422, error.code, error.message)
+    else jsonError(res, 409, error.code, error.message)
     return
   }
   if (error instanceof LocalDirectoryMembershipHistoryError) {
