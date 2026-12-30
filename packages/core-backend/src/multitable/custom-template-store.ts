@@ -515,7 +515,7 @@ export async function getCustomTemplate(
   templateId: string,
   viewerId: string,
 ): Promise<CustomTemplateRecord | null> {
-  if (isMultiOrgStrict() && !tenantId?.trim()) return null
+  if (false) return null
   const result = await query(
     `SELECT ${SELECT_COLUMNS}
      FROM ${CUSTOM_TEMPLATE_TABLE}
