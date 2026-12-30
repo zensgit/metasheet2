@@ -30,6 +30,7 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
   let plugin: PluginContext
   /** Set by the after-sales case: the objects it made for A. */
   let afterSales: Record<string, string> = {}
+  let afterSalesAgain: Record<string, string> = {}
   const root = '/api/integration'
   /** In the names of objects of A and nowhere else. */
   const marker = 'Existing at A'
@@ -471,6 +472,14 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     }
     expect(await stored()).toEqual(before)
     expect((await fx.call('aMember', 'GET', prefix + '/tickets')).text).toContain(marker)
+    for (const [id, kind] of Object.entries({
+      ticketId: 'tickets', customerId: 'customers', followUpId: 'follow-ups', installedAssetId: 'installed-assets',
+      partItemId: 'parts', serviceRecordId: 'service-records',
+    })) {
+      const made = await fx.call('aMember', 'POST', `${prefix}/${kind}`, { body: fields(marker + ' again') })
+      expect(made.status, made.text).toBe(201)
+      afterSalesAgain[id] = Object.values<any>(made.data.data).find(value => value?.id).id
+    }
     // The event of a refund request reaches the workflow of its own organization.
     const ticket = `${prefix}/tickets/${own.ticketId}`
     const requested = await fx.call('aMember', 'POST', ticket + '/refund-request', { body: { refundAmount: 5 } })
@@ -600,7 +609,8 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     await fx.db.query(`INSERT INTO integration_dead_letters (id, tenant_id, run_id, pipeline_id, source_payload, error_code, error_message)
       VALUES ('a-letter', $1, 'a-run', 'mine', '{}', 'FAILED', $2)`, [a, marker])
     await fx.db.query(`INSERT INTO integration_templates (id, tenant_id, name, source_kind, source_object, target_kind, target_object)
-      VALUES ('a-template', $1, $2, 'metasheet:staging', 'items', 'metasheet:multitable', 'items')`, [a, marker])
+      VALUES ('a-template', $1, $2, 'metasheet:staging', 'items', 'metasheet:multitable', 'items'),
+        ('a-template-again', $1, $2 || ' again', 'metasheet:staging', 'items', 'metasheet:multitable', 'items')`, [a, marker])
     await fx.db.query(`INSERT INTO integration_read_source_configs (id, tenant_id, system_id, object, mode, config, content_key, version)
       VALUES ('a-config', $1, 'local', $2, 'single_record', '{}', 'key', 1)`, [a, marker])
     await fx.db.query(`INSERT INTO integration_read_source_composition_configs (id, tenant_id, name, config, content_key, version)
@@ -615,6 +625,10 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
       sheetId: fx.objects.a.ids.sheet!, recordId: fx.objects.a.ids.record!, instanceId: fx.objects.a.ids.approval!,
     }
     const unknown = Object.fromEntries(Object.keys(own).map(kind => [kind, 'unknown-' + kind]))
+    const again: Record<string, string> = { ...own, templates: 'a-template-again', ...afterSalesAgain }
+    const setOf = (row: EntryRow) => row.kind === 'override' ? again : own
+    // The approval of a hand-over, so that its owner's side of the context route has something to find.
+    await fx.db.query(`UPDATE approval_instances SET metadata = metadata || '{"stockPreparationFlowId": "flow"}' WHERE id = $1`, [own.instanceId])
     const stored = async () => {
       const { rows } = await fx.db.query(`SELECT table_name AS name FROM information_schema.columns
         WHERE table_schema = 'public' AND column_name = 'tenant_id' AND table_name LIKE 'integration\\_%' ORDER BY 1`)
@@ -626,13 +640,14 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
         JOIN meta_bases base ON base.id = s.base_id WHERE base.org_id = $1 ORDER BY r.id`, [a])).rows
       return state
     }
-    const ids = new RegExp([...Object.values(own), ...Object.values(unknown), 'UNKNOWN', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+    const ids = new RegExp([...Object.values(own), ...Object.values(again), ...Object.values(unknown), 'UNKNOWN', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
       '\\d{4}-\\d\\d-\\d\\dT[0-9:.]+Z'].sort((x, y) => y.length - x.length).join('|'), 'g')
     const outcome = (reply: Reply) => JSON.stringify([reply.status, reply.code, reply.text.replace(ids, '*')])
 
     const kindOf = (row: EntryRow, name: string): string =>
       row.family === 'MX-40' && (name === 'id' || name === 'runId') ? row.path!.split('/')[3]! : name
     const objects = (row: EntryRow) => [...row.path!.matchAll(/:(\w+)/g)].map(([, name]) => kindOf(row, name!)).filter(kind => kind in own)
+    const queryOf = (row: EntryRow) => row.path!.endsWith('/schema') ? '?object=items' : ''
     const pathOf = (row: EntryRow, set: Record<string, string>) =>
       concretePath(row.path!, name => name === 'actionId' ? ACTION : set[kindOf(row, name)] ?? UNKNOWN)
 
@@ -645,9 +660,9 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     }
     const body = (row: EntryRow, set: Record<string, string>): object =>
       row.family === 'MX-42' ? fields : row.path!.endsWith('/instantiate')
-        ? { name: 'Instance', sourceSystemId: set['external-systems'], targetSystemId: 'dst' }
+        ? { sourceSystemId: set['external-systems'], targetSystemId: 'dst' }
         : /\/(read|run)$/.test(row.path!) && row.path!.includes('/read-source') ? { inputs: { key: 'one' } } : {}
-    const send = (actor: ActorKey, row: EntryRow, set: Record<string, string>, payload = body(row, set), query = '') =>
+    const send = (actor: ActorKey, row: EntryRow, set: Record<string, string>, payload = body(row, set), query = queryOf(row)) =>
       ask(actor, row, pathOf(row, set) + query, payload)
     const others = ['bMember', 'bAdmin'] as const
 
@@ -667,10 +682,11 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     for (const row of byIdRows) {
       let alike = true
       for (const actor of others) {
-        const foreign = await send(actor, row, own)
+        const foreign = await send(actor, row, setOf(row))
         const missing = await send(actor, row, unknown)
         if (outcome(foreign) !== outcome(missing) || foreign.text.includes(marker)) alike = false
-        if (actor === 'bAdmin' && ![404, 422].includes(foreign.status)) alike = false
+        // Access by id answers as not found; 422 is how a write that names another object is refused.
+        if (actor === 'bAdmin' && foreign.status !== 404) alike = false
       }
       if (alike) same.add(row.key)
     }
@@ -732,29 +748,55 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     for (const row of [...byIdRows.filter(row => !removes(row)), ...byIdRows.filter(removes)]) {
       if (!same.has(row.key)) continue
       const missing = await send('aAdmin', row, unknown)
-      const mine = await send('aAdmin', row, own)
+      const mine = await send('aAdmin', row, setOf(row))
       if (outcome(mine) !== outcome(missing) && mine.status < 500 && ![403, 404].includes(mine.status)) byId.push(row.key)
     }
-    // Writes that refer to a sheet: one of B's is refused as one that nobody has, nothing is stored, A's own is taken.
+    // Writes that refer to another object: the other organization's is refused as one that nobody has, nothing is stored in
+    // either organization, and the same write of the object's own organization is taken.
+    const written = async () => (await fx.db.query(`SELECT
+      (SELECT count(*) FROM integration_external_systems) AS systems, (SELECT count(*) FROM integration_pipelines) AS pipelines,
+      (SELECT count(*) FROM integration_read_source_configs) AS configs,
+      (SELECT count(*) FROM integration_read_source_composition_configs) AS compositions`)).rows[0]
+    const rowOf = (key: string) => entryRows().find(row => row.key === key)!
+    const reference = async (key: string, actor: ActorKey, theirs: object, nobodys: object, ownerActor: ActorKey, ours: object) => {
+      const at = await written()
+      const foreign = await ask(actor, rowOf(key), rowOf(key).path!, theirs)
+      const missing = await ask(actor, rowOf(key), rowOf(key).path!, nobodys)
+      const untouched = JSON.stringify(await written()) === JSON.stringify(at)
+      const mine = await ask(ownerActor, rowOf(key), rowOf(key).path!, ours)
+      if (foreign.status === 422 && foreign.code === 'CROSS_ORG_REFERENCE' && outcome(foreign) === outcome(missing) && untouched && mine.status < 300) {
+        refs.push(key)
+      }
+    }
+    const referring = (sourceSystemId: string, targetSystemId: string) => ({ ...pipeline, name: 'Referring', sourceSystemId, targetSystemId })
+    await reference('POST /api/integration/pipelines', 'bAdmin', referring('local', 'dst'), referring('nobody-source', 'nobody-target'),
+      'aAdmin', referring('local', 'dst'))
+    const lookup = {
+      version: 1, systemId: 'local', requiredKind: 'erp:k3-wise-webapi', object: 'material', mode: 'resolver_lookup',
+      readPath: '/K3API/Material/GetList', readMethod: 'POST', operations: ['read'], keyField: 'FNumber',
+      containerPaths: ['Data.Rows'], resolverRule: 'exactly_one', fieldMap: [{ source: 'FItemID', target: 'internal_id' }],
+    }
+    await reference('POST /api/integration/read-source-configs', 'bAdmin', { config: lookup }, { config: { ...lookup, systemId: 'nobody' } },
+      'aAdmin', { config: lookup })
+    const approved: string[] = []
+    for (const object of ['unit', 'group']) {
+      const made = await ask('aAdmin', rowOf('POST /api/integration/read-source-configs'), root + '/read-source-configs', { config: { ...lookup, object } })
+      expect(made.status, made.text).toBeLessThan(300)
+      const id = made.data.data.id
+      await fx.call('aAdmin', 'POST', `${root}/read-source-configs/${id}/approve`, { body: {} })
+      approved.push(id)
+    }
+    const composed = (first: string, second: string) => ({ config: {
+      version: 1, name: 'Referring', operations: ['read'],
+      steps: [{ id: 'a', readSourceConfigId: first }, { id: 'b', readSourceConfigId: second, input: { fromStep: 'a', sourceTarget: 'internal_id', toInput: 'key' } }],
+    } })
+    await reference('POST /api/integration/read-source-compositions', 'bAdmin', composed(approved[0]!, approved[1]!),
+      composed('nobody-first', 'nobody-second'), 'aAdmin', composed(approved[0]!, approved[1]!))
+    // A sheet of another organization in a setting: the same, asked by the organization that writes it.
     const foreignSheet = (await fx.db.query("SELECT config->'objects'->'items'->>'sheetId' AS id FROM integration_external_systems WHERE id = 'src'")).rows[0].id
     const ownSheet = (await fx.db.query("SELECT config->'objects'->'items'->>'sheetId' AS id FROM integration_external_systems WHERE id = 'local'")).rows[0].id
     const setting = (sheetId: string) => ({ name: 'Referring', kind: 'metasheet:staging', role: 'source', config: { objects: { items: { sheetId, fields: ['code'] } } } })
-    await fx.db.query(`INSERT INTO integration_external_systems (id, tenant_id, name, kind, role, config, status)
-      VALUES ('nowhere', $1, 'nowhere', 'metasheet:staging', 'source', $2, 'active')`, [a, setting('sheet_nobody').config])
-    const referring = (sourceSystemId: string) => ({ ...pipeline, name: 'Referring', sourceSystemId })
-    for (const [key, path, theirs, nobodys, ours, table] of [
-      ['POST /api/integration/external-systems', root + '/external-systems', setting(foreignSheet), setting('sheet_nobody'), setting(ownSheet), 'integration_external_systems'],
-      ['POST /api/integration/pipelines', root + '/pipelines', referring('src'), referring('nowhere'), referring('local'), 'integration_pipelines'],
-    ] as const) {
-      const at = await stored()
-      const foreign = await fx.call('aAdmin', 'POST', path, { body: theirs })
-      const missing = await fx.call('aAdmin', 'POST', path, { body: nobodys })
-      const untouched = JSON.stringify(await stored()) === JSON.stringify(at)
-      const mine = await fx.call('aAdmin', 'POST', path, { body: ours })
-      if (foreign.status === 422 && outcome(foreign) === outcome(missing) && untouched && mine.status === 201) refs.push(key)
-      await fx.db.query(`DELETE FROM ${table} WHERE tenant_id = $1 AND name = 'Referring'`, [a])
-    }
-    await fx.db.query("DELETE FROM integration_external_systems WHERE id = 'nowhere'")
+    await reference('POST /api/integration/external-systems', 'aAdmin', setting(foreignSheet), setting('sheet_nobody'), 'aAdmin', setting(ownSheet))
     return { byId: byId.sort(), lists: lists.sort(), references: refs.sort(), unwritten: unwritten.sort() }
   }
 
@@ -766,7 +808,7 @@ describe.skipIf(!url)('integration and stock preparation organization boundaries
     expect((await measure()).lists).toEqual([...LISTS].sort())
   }, 1_200_000)
 
-  it('refuses a reference to another organization’s sheet as one to an unknown sheet, and stores nothing', async () => {
+  it('refuses a write that refers to another organization’s object as one that refers to nothing, and stores nothing', async () => {
     expect((await measure()).references).toEqual([...REFERENCE_WRITES].sort())
   }, 1_200_000)
 

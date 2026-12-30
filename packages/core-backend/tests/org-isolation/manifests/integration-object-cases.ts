@@ -2,9 +2,9 @@
  * MO-H10: the rows of integration-core, after-sales and the hand-over routes that are proven against real objects of the
  * other organization, by kind of assertion (tests/integration/integration-core-org-doors.db.test.ts measures them).
  *
- * A row is here when B is answered 404 or 422 exactly as for an object nobody has and the owner's answer differs, when B's list
- * leaves out what the owner's list shows, when a reference to another organization's sheet is refused like one to an unknown
- * sheet with nothing stored, or when B's request naming A leaves A as it was. Every other row stays pending.
+ * A row is here when access by id is answered 404 to B exactly as for an object nobody has and the owner's answer differs, when B's list
+ * leaves out what the owner's list shows, when a write that refers to another organization's object is refused 422 like one that refers to nothing, with nothing
+ * stored, or when B's request naming A leaves A as it was. Every other row stays pending.
  */
 export const BY_ID: readonly string[] = [
   'DELETE /api/after-sales/customers/:customerId',
@@ -18,15 +18,27 @@ export const BY_ID: readonly string[] = [
   'GET /api/integration/bridge-agent-checklists/:id',
   'GET /api/integration/external-systems/:id',
   'GET /api/integration/external-systems/:id/objects',
+  'GET /api/integration/external-systems/:id/schema',
   'GET /api/integration/pipelines/:id',
   'GET /api/integration/read-source-compositions/:id',
+  'GET /api/integration/read-source-compositions/:id/audit',
   'GET /api/integration/read-source-configs/:id',
+  'GET /api/integration/read-source-configs/:id/audit',
   'GET /api/integration/runs/:runId',
   'GET /api/integration/runs/:runId/provenance',
   'GET /api/integration/templates/:id',
   'GET /api/multitable/sheets/:sheetId/stock-prep-handoffs',
+  'GET /api/multitable/stock-prep-flow-context/:instanceId',
   'GET /api/univer-meta/sheets/:sheetId/stock-prep-handoffs',
+  'GET /api/univer-meta/stock-prep-flow-context/:instanceId',
+  'OVERRIDE DELETE /api/after-sales/customers/:customerId',
+  'OVERRIDE DELETE /api/after-sales/follow-ups/:followUpId',
+  'OVERRIDE DELETE /api/after-sales/installed-assets/:installedAssetId',
+  'OVERRIDE DELETE /api/after-sales/parts/:partItemId',
+  'OVERRIDE DELETE /api/after-sales/service-records/:serviceRecordId',
+  'OVERRIDE DELETE /api/after-sales/tickets/:ticketId',
   'OVERRIDE DELETE /api/integration/external-systems/:id',
+  'OVERRIDE DELETE /api/integration/templates/:id',
   'PATCH /api/after-sales/customers/:customerId',
   'PATCH /api/after-sales/follow-ups/:followUpId',
   'PATCH /api/after-sales/installed-assets/:installedAssetId',
@@ -47,6 +59,7 @@ export const BY_ID: readonly string[] = [
   'POST /api/integration/read-source-configs/:id/approve',
   'POST /api/integration/read-source-configs/:id/read',
   'POST /api/integration/read-source-configs/:id/retire',
+  'POST /api/integration/templates/:id/instantiate',
   'POST /api/multitable/sheets/:sheetId/stock-prep-effective-demand-dates',
   'POST /api/multitable/sheets/:sheetId/stock-prep-execution-checks',
   'POST /api/multitable/sheets/:sheetId/stock-prep-execution-checks/read',
@@ -57,6 +70,7 @@ export const BY_ID: readonly string[] = [
   'POST /api/univer-meta/sheets/:sheetId/stock-prep-fill-progress',
   'plugin-api integration-core.getExternalSystem',
   'plugin-api integration-core.getPipeline',
+  'plugin-api integration-core.replayDeadLetter',
 ]
 export const LISTS: readonly string[] = [
   'GET /api/after-sales/customers',
@@ -77,6 +91,9 @@ export const LISTS: readonly string[] = [
 ]
 export const REFERENCE_WRITES: readonly string[] = [
   'POST /api/integration/external-systems',
+  'POST /api/integration/pipelines',
+  'POST /api/integration/read-source-compositions',
+  'POST /api/integration/read-source-configs',
 ]
 export const UNWRITTEN: readonly string[] = [
   'POST /api/after-sales/customers',

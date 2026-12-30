@@ -815,7 +815,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/integration-core-org-doors.db.test.ts',
-    test: 'refuses a reference to another organization’s sheet as one to an unknown sheet, and stores nothing',
+    test: 'refuses a write that refers to another organization’s object as one that refers to nothing, and stores nothing',
     rows: REFERENCE_WRITES,
   },
   {
