@@ -601,7 +601,7 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
     expect(requests).toEqual(['token-b', 'notice-b'])
   })
 
-  it.each([['b', ['token-b', 'notice-b'], 'sent', null], ['a', [], 'failed', 'creator_unauthorized']] as const)(
+  it.each([['b', ['token-b', 'notice-b'], 'sent', null], ['a', [], 'cancelled', 'dingtalk_not_linked']] as const)(
     'sends the merged message of a rule on the sheet of %s only through the connection of its organization', async (sheet, expected, status, reason) => {
       const [ruleId, viewId, recordId, sheetId] = [randomUUID(), randomUUID(), randomUUID(), 'sheet-' + sheet]
       const deps: AutomationDeps = {
