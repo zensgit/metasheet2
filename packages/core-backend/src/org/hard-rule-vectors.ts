@@ -14,6 +14,15 @@ const counts = (select: { violations?: string; unresolved?: string; listed?: str
 const builtInTemplate = (alias: string): string =>
   `COALESCE(${alias}.id::text = '${CANCEL_ROUND_TEMPLATE_ID}' AND ${alias}.key = '${CANCEL_ROUND_TEMPLATE_KEY}', false)`
 
+/**
+ * The field arguments of a relation call, as `parseRelationAggregationCall` (multitable/relation-aggregation.ts) takes
+ * them: the link and one field more for a count, two more for the other functions. The operator and the value compared
+ * with come after them, and a value may be spelled like the id of a field. A call it cannot parse names none.
+ */
+const relationCall = (names: string, fields: number): string =>
+  String.raw`^\s*=?\s*(?:${names})\s*\(\s*${Array.from({ length: fields }, () => String.raw`"([^"]+)"\s*,\s*`).join('')}"[^"]+"\s*,\s*(?:[^"(),]|"[^"]*")+\)\s*$`
+const RELATION_FIELDS = [relationCall('RELSUMIF|RELAVGIF|RELLOOKUP|RELVALUES', 3), relationCall('RELCOUNTIF', 2)]
+
 /** Hand-written checks, beside the ones generated from the manifests. */
 export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
   {
@@ -21,9 +30,9 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     // A dependency written without its sheet (ordinary save, sheet copy) cannot be judged by comparing its two ends.
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(depends_on_sheet_id, '') = '')" }, 'public.formula_dependencies'),
   },
-  // The expression itself is text, so no JSON path reads it: `{fld_…}`, and the quoted ids of a relation call. A field it
-  // names lies in the organization of the formula. One without a dependency row is listed (a plugin's formula from before
-  // it recorded any); an id that no field has stays in the text and is none (formula-references.ts).
+  // The expression itself is text, so no JSON path reads it: `{fld_…}`, and the arguments of a relation call that are
+  // fields (RELATION_FIELDS above). A field it names lies in the organization of the formula. One without a dependency
+  // row is listed (a plugin's formula from before it recorded any); an id that no field has stays in the text and is none.
   {
     id: 'v:V-04.expression', kind: 'sql', owner: 'MO-H2',
     needs: ['meta_fields.property', 'meta_fields.sheet_id', 'formula_dependencies.depends_on_field_id', 'meta_sheets.base_id', 'meta_bases.org_id'],
@@ -32,8 +41,9 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
              EXISTS (SELECT 1 FROM public.formula_dependencies d WHERE d.sheet_id = f.sheet_id AND d.field_id = f.id AND d.depends_on_field_id = ref.id) AS recorded
         FROM public.meta_fields f
         CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(f.property) WHEN 'object' THEN f.property ->> 'expression' ELSE f.property #>> '{}' END AS text) e
-        CROSS JOIN LATERAL regexp_matches(e.text, '\\{(fld_[A-Za-z0-9_-]+)\\}|"([^"]+)"', 'g') AS named
-        JOIN public.meta_fields ref ON ref.id = COALESCE(named[1], CASE WHEN e.text ~* '^[\\s=]*REL[A-Z]+\\s*\\(' THEN named[2] END)
+        CROSS JOIN LATERAL (SELECT m[1] AS id FROM regexp_matches(e.text, '\\{(fld_[A-Za-z0-9_-]+)\\}', 'g') AS m
+          ${RELATION_FIELDS.map(call => `UNION SELECT unnest(regexp_match(e.text, '${call}', 'i'))`).join(' ')}) named
+        JOIN public.meta_fields ref ON ref.id = named.id
         LEFT JOIN public.meta_sheets own ON own.id = f.sheet_id LEFT JOIN public.meta_bases own_base ON own_base.id = own.base_id
         LEFT JOIN public.meta_sheets other ON other.id = ref.sheet_id LEFT JOIN public.meta_bases ref_base ON ref_base.id = other.base_id
        WHERE f.type = 'formula') x`),
