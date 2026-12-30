@@ -2169,7 +2169,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "4805bc77dabafed802cbeb2e1fe79f4796d4f46c9ccf84518a06e7956adbad66",
+      "sha256": "4ba488361f2bd9648dca74edc4c257a840dcde5c7b5916c1715bc517848f026a",
       "coverage": "pending_other_source"
     },
     {
@@ -3235,7 +3235,7 @@
       "symbol": "DERIVED",
       "category": "audit-sql-text",
       "ordinal": 1,
-      "sha256": "3fc6c819e57514d6245f22b7d62fb193a5f69e2ce1776f6b60e621fc00bfc0bc",
+      "sha256": "1464909fbb4566278e65574dbb3952631dbb0c065a6193d6fbf0cd70b2c370e9",
       "coverage": "pending_other_source"
     },
     {
