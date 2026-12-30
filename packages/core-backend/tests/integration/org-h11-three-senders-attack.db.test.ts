@@ -274,8 +274,8 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
     )
     // Creator's home org is B so membershipAtHomeSql allows B destinations if owner_org_id were missed.
     await query(
-      `INSERT INTO user_home_org (user_id, org_id, source, set_by)
-       VALUES ($1, $2, 'test', 'test')
+      `INSERT INTO user_home_org (user_id, org_id, set_by)
+       VALUES ($1, $2, 'test')
        ON CONFLICT (user_id) DO UPDATE SET org_id = EXCLUDED.org_id`,
       [creatorUser, orgB],
     )

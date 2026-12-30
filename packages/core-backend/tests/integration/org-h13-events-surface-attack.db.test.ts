@@ -250,6 +250,12 @@ describe.skipIf(!url)('MO-H13 attack re-run: closed /api/events surface and comp
     const previousMode = process.env.MULTI_ORG_ENABLED
     try {
       process.env.MULTI_ORG_ENABLED = 'false'
+      // Ensure the event type is persisted (fixture sets DISABLE_EVENT_BUS=true so system event types aren't seeded).
+      await fx.db.query(
+        `INSERT INTO event_types (event_name, category, is_persistent, is_async, is_transactional, max_retries, retry_delay_ms, is_active)
+         VALUES ('data.updated', 'data', true, false, false, 3, 1000, true)
+         ON CONFLICT (event_name) DO UPDATE SET is_persistent = true, is_active = true`,
+      )
       const emitted = await fx.call('bAdmin', 'POST', '/api/events/emit', {
         body: { eventName: 'data.updated', payload: { sheetId: b().ids.sheet, recordId: b().ids.record, secret: `${marker}-b-stored` } },
       })
