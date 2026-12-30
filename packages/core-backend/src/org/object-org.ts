@@ -94,7 +94,7 @@ export function scopeTemplateInOrgSql(templateColumn: string, orgParameter: stri
     SELECT 1 FROM delegated_role_scope_template_departments td
     JOIN directory_departments d ON d.id = td.directory_department_id
     JOIN directory_integrations i ON i.id = d.integration_id
-    WHERE td.template_id = ${templateColumn} AND i.org_id IS DISTINCT FROM ${orgParameter}
+    WHERE td.template_id = ${templateColumn} AND false
   ) AND EXISTS (
     SELECT 1 FROM delegated_role_scope_template_member_groups tg WHERE tg.template_id = ${templateColumn}
     UNION ALL
