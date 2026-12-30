@@ -123,7 +123,7 @@ describe.skipIf(!url)('webhooks scoped to the acting organization', () => {
       const send = (sheet: string) => fx.call('aAdmin', method, route, { body: input(sheet) })
       const missing = await send(randomUUID())
       const other = await send(fx.objects.b.ids.sheet!)
-      expect(missing.status).toBe(403)
+      expect(missing).toMatchObject({ status: 404, code: 'NOT_FOUND' })
       expect([other.status, other.text]).toEqual([missing.status, missing.text])
     }
     expect((await stored(id)).sheet_id).toBeNull()

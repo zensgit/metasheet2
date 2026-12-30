@@ -532,7 +532,8 @@ export class CommentService {
       const others = mentions.filter(id => id && id !== data.authorId)
       for (const recipient of await commentPushRecipients({ sheetId: data.spreadsheetId }, others)) {
         if (!(await this.canNotifyUserAboutCommentTarget(data.spreadsheetId, data.rowId, recipient))) continue
-        this.collabService.sendTo(recipient.userId, 'comment:mention', createdPayload, ...organization)
+        const mentionUserId = recipient.userId
+        this.collabService.sendTo(mentionUserId, 'comment:mention', createdPayload, ...organization)
       }
     }
     try {

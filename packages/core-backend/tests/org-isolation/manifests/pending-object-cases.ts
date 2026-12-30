@@ -252,7 +252,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/univer-meta/sheets/:sheetId/stock-prep-handoffs/:batchId/retry-flow',
   'POST /api/univer-meta/sheets/:sheetId/stock-prep-handoffs/:batchId/rows/:recordId',
   // MX-23
-  'POST /api/multitable/dingtalk-groups/:id/test-send',
   // MX-24
   // MX-26
   'GET /api/integration/yida-owner-send/approvals/:grantId',
@@ -696,7 +695,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'subscription plugins/plugin-after-sales/lib/workflow-adapter.cjs registerAfterSalesWorkflowHandlers events.on(ticket.created)',
   'subscription plugins/plugin-after-sales/lib/workflow-adapter.cjs registerAfterSalesWorkflowHandlers events.on(ticket.overdue)',
   'subscription plugins/plugin-after-sales/lib/workflow-adapter.cjs registerAfterSalesWorkflowHandlers events.on(ticket.refundRequested)',
-  'subscription plugins/hello-world/dist/index.js activate core.messaging.subscribePattern(demo.*)',
   // MX-52
   'listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)',
   'subscription src/index.ts MetaSheetServer.createCoreAPI.onConnection this.injector.get(ICollabService).onConnection(handler)',

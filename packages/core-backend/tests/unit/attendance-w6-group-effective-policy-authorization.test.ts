@@ -1188,6 +1188,8 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>FirstStatement>VariableDeclarationList>VariableDeclaration>ObjectLiteralExpression>PropertyAssignment>PropertyAccessExpression//.pluginStatus//#0",
       "setupMiddleware//Block>IfStatement>Block>IfStatement>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#0",
       "setupMiddleware//Block>IfStatement>Block>IfStatement>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#1",
+      // The strict task-count callback resolves the collab service to broadcast to an org's room. It never mounts a router.
+      "constructor//Block>IfStatement>Block>ExpressionStatement>CallExpression>ArrowFunction>CallExpression>PropertyAccessExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.injector//#0",
       // MO-A2b: the multi-organization fence (constructor field and its stop-on-latch callback; the setupMiddleware mount).
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.logger//#1",

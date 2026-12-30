@@ -2184,6 +2184,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   // MX-52 服务端按用户推送
   'MX-52': [
     'port src/index.ts MetaSheetServer.constructor setTaskCountsBroadcaster((function))',
+    'port src/index.ts MetaSheetServer.constructor setTaskCountsBroadcaster((function)) #2',
     'port src/index.ts MetaSheetServer.startOnce setApprovalCommentNotifyChecker((function))',
     'push src/index.ts MetaSheetServer.constructor coreAPI.websocket.broadcastTo(room)',
     'push src/index.ts MetaSheetServer.constructor this.injector.get(ICollabService).broadcastTo(room)',

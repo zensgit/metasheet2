@@ -200,7 +200,8 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
         .toEqual([[aAdmin, fx.orgs.a], [moved, fx.orgs.a]])
       const batches = queries.mock.calls.filter(([sql, args]) =>
         sql.includes('user_orgs') && Array.isArray(args?.[0]) && args[1] === sheet)
-      expect(batches.map(([, args]) => args?.[0])).toEqual([recipients, recipients, recipients, [moved]])
+      // A comment keeps the mentions of members only, so nobody else is asked about when they are sent.
+      expect(batches.map(([, args]) => args?.[0])).toEqual([recipients, [aAdmin], recipients, [moved]])
       vi.stubEnv('MULTI_ORG_ENABLED', 'false')
       sends.mockClear()
       broadcasts.mockClear()
@@ -271,7 +272,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
       const absent = await check(actor, randomUUID())
       const foreign = await check(actor, sheet!)
       for (const [i, reply] of foreign.entries()) {
-        expect(reply.status).toBe(404)
+        expect(reply.status).toBe(actor === 'noOrg' ? 403 : 404)
         sameResponse(reply, absent[i]!, actor)
       }
     }
@@ -297,7 +298,7 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
         const absent = await check(actor, randomUUID())
         const foreign = await check(actor, sheet!)
         for (const [i, reply] of foreign.entries()) {
-          expect(reply.status).toBe(404)
+          expect(reply.status).toBe(actor === 'noOrg' ? 403 : 404)
           sameResponse(reply, absent[i]!, actor)
         }
       }

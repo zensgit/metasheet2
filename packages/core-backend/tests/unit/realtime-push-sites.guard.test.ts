@@ -72,7 +72,7 @@ const reviewed: Record<string, Review[]> = {
     ['updateComment', 'sendTo', 'comment:mention', 'mentionUserId', mention, '...organization'],
     ['createComment', 'broadcastTo', 'comment:created', 'buildCommentRecordRoom({ spreadsheetId: data.spreadsheetId, rowId: data.rowId })', comment, '...organization'],
     ['createComment', 'broadcastTo', 'comment:created', 'buildCommentSheetRoom({ spreadsheetId: data.spreadsheetId })', comment, '...organization'],
-    ['createComment', 'sendTo', 'comment:mention', 'recipient.userId', mention, '...organization'],
+    ['createComment', 'sendTo', 'comment:mention', 'mentionUserId', mention, '...organization'],
     ['resolveComment', 'broadcastTo', 'comment:resolved', 'buildCommentRecordRoom({ spreadsheetId: result.spreadsheet_id, rowId: result.row_id })', comment, '...organization'],
     ['resolveComment', 'broadcastTo', 'comment:resolved', 'buildCommentSheetRoom({ spreadsheetId: result.spreadsheet_id })', comment, '...organization'],
     ['publishCommentActivity', 'broadcastTo', 'comment:activity', 'buildCommentInboxRoom({ userId })', mention, '...organization'],
