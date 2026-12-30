@@ -152,9 +152,11 @@ values only. The route is documented in `packages/openapi/src/paths/auth.yml`.
 the account's `name`, `departments` and `enterprise`. The route reads membership, source eligibility
 and display fields in one read-only snapshot. Only active departments on the same connection appear.
 
-An absent, inactive, foreign or already claimed account returns
-`403 SECURITY_ACTION_CONNECTION_NOT_PERMITTED`. This also applies when the connection is inactive,
-or when a request for `login_grant_enable` names an account not linked to the caller.
+What is shown: a member of the organization of the session sees, of a connection that is in force there, an account
+linked to them or to nobody (`external_identity_bind`), or only one linked to them (`login_grant_enable`). An absent,
+inactive, foreign or already claimed account returns `404 SECURITY_ACTION_CONNECTION_NOT_PERMITTED`, one answer for all
+of them. This also applies when the connection is inactive, or when a request for `login_grant_enable` names an account
+not linked to the caller.
 The other errors are `401 SECURITY_ACTION_SESSION_REQUIRED`, `403 SECURITY_ACTION_PURPOSE_UNAVAILABLE`,
 `409 SECURITY_ACTION_ORG_CONTEXT_REQUIRED`, `422 SECURITY_ACTION_INVALID_REQUEST` (`fields`),
 `429 SECURITY_ACTION_RATE_LIMITED` (`retryAfter` and a `Retry-After` header) and
@@ -166,13 +168,17 @@ password verification attempts. Only `verify` can issue a proof.
 
 In strict mode, the single and bulk switches require an acting organization. A platform
 administrator can still switch a permission for a confirmed account holder in another
-organization or for an account awaiting activation. Only local roster members have a
-directory snapshot in the response. For other accounts the single switch acknowledges
+organization. Switching one on takes the account holder's proof, also for an account that
+waits for activation, which has no password of its own to give one with: without a proof
+the permission is written only together with an account made in the same request. Switching
+one off takes no proof. Only local roster members have a directory snapshot in the response. For other accounts the single switch acknowledges
 the user, administrator, provider and resulting grant. Bulk changes stay atomic.
 
 The optional `proofs` field on a bulk enable is an object keyed by selected user id. A
 malformed object, a proof for an unselected user or an invalid proof is refused with
-`LOGIN_IDENTITY_CONFIRMATION_REQUIRED`, including when no proof is needed.
+`LOGIN_IDENTITY_CONFIRMATION_REQUIRED`, including when no proof is needed. In strict mode one
+request brings at most 50 proofs (`400 CONFIRMATION_BATCH_TOO_LARGE`), because each is checked
+on its own while the whole batch is held in one transaction.
 
 ## Operations
 

@@ -23,17 +23,19 @@ export async function assertUsersCanEnableDingTalkGrant(
   if (userIds.length === 0) return
 
   if (isMultiOrgStrict()) {
-    // Switching the permission on is the person's to confirm; one who waits for activation does so by activating.
+    // Switching the permission on is the person's to confirm, also for one who still waits for activation. Without a
+    // confirmation it is written only with an account that is made in the same request, by whatever makes it.
     const toConfirm = await client.query(
       `SELECT u.id FROM users u
-        WHERE u.id = ANY($2::text[]) AND u.activation_status IS DISTINCT FROM 'pending_activation'
+        WHERE u.id = ANY($2::text[])
           AND NOT EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.provider = $1 AND g.local_user_id = u.id AND g.enabled)`,
       [DINGTALK_PROVIDER, userIds],
     )
     const confirmed = [...confirmations?.owners.values() ?? []]
       .map((owner) => ({ owner, proof: confirmations?.proofOf(owner.id) }))
       .filter(({ proof }) => isProofSent(proof))
-    if (toConfirm.rows.some((row) => !confirmed.some(({ owner }) => owner.id === row.id))) {
+    const confirmedIds = new Set(confirmed.map(({ owner }) => owner.id))
+    if (toConfirm.rows.some((row) => !confirmedIds.has(String(row.id)))) {
       throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
     }
     if (confirmed.length > 0) await consumePermissionConfirmations(client, confirmed)

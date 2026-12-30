@@ -2,8 +2,11 @@
  * What somebody sees of the directory account they are asked to confirm: its name, its departments and its enterprise.
  * Nothing is written, and whether they can confirm it is not said here; that is decided when they do.
  *
- * Every directory account they are not asked about has the same answer: one that does not exist, one of another
- * organization, one that has left or whose connection is not in force, and one that belongs to somebody else.
+ * Who sees what: a member of the organization of the session sees a directory account of a connection that is in force
+ * there. For a link (external_identity_bind) that is an account linked to them or to nobody; for the permission to sign
+ * in (login_grant_enable) only an account linked to them. Every directory account they are not asked about answers as
+ * one that does not exist (404): one of another organization, one that has left or whose connection is not in force,
+ * and one that belongs to somebody else.
  */
 import { transaction } from '../db/pg'
 import { activeMemberInOrgSql } from '../org/org-membership'
@@ -62,5 +65,5 @@ export async function readSecurityActionTargetView(
     const row = rows[0] as SecurityActionTargetView | undefined
     return row ? { name: row.name, departments: row.departments, enterprise: row.enterprise } : null
   })
-  return view ? { ok: true, view } : { ok: false, status: 403, code: 'SECURITY_ACTION_CONNECTION_NOT_PERMITTED' }
+  return view ? { ok: true, view } : { ok: false, status: 404, code: 'SECURITY_ACTION_CONNECTION_NOT_PERMITTED' }
 }

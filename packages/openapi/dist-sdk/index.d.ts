@@ -9481,7 +9481,7 @@ export interface paths {
         };
         /**
          * Show the signed-in user the directory account they are asked to confirm
-         * @description Uses the same sign-in and feature gates as /api/auth/security-actions/verify. Shows the directory account name, its active departments on the requested connection and its enterprise. The user can review a proposed link (external_identity_bind) or a new sign-in permission (login_grant_enable). Unavailable accounts all return the same refusal. This read issues no proof. Responses must not be cached.
+         * @description Uses the same sign-in and feature gates as /api/auth/security-actions/verify, and answers only in strict multi-organization mode. Shows three things about one directory account: its name, its active departments on the requested connection and its enterprise. What a caller is shown: an active member of the organization of the session, only accounts of a connection of that organization that is in force. For external_identity_bind that is an account linked to the caller or to nobody, so a member who names an unlinked account of their organization sees these three things about it; for login_grant_enable only an account linked to the caller. An account that does not exist, belongs to another organization or another person, has left, or whose connection is not in force is answered 404, one and the same answer for all of them. Ten reads per person in fifteen minutes. This read issues no proof. Responses must not be cached.
          */
         get: {
             parameters: {
@@ -9523,8 +9523,17 @@ export interface paths {
                         "application/json": components["schemas"]["SecurityActionError"];
                     };
                 };
-                /** @description Refused (purpose unavailable, or a directory account the person is not asked about) */
+                /** @description Refused (purpose unavailable) */
                 403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SecurityActionError"];
+                    };
+                };
+                /** @description No such directory account for this person (also one that exists and is not theirs to see) */
+                404: {
                     headers: {
                         [name: string]: unknown;
                     };

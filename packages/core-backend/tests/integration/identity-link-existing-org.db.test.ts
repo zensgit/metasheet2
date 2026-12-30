@@ -282,14 +282,14 @@ suite('linking a directory account to an account that exists (real tables, stric
       expect(await people.written()).toBe(before)
     })
 
-    it('stays on, can be switched off, and is free for an account that waits for activation', async () => {
+    it('stays on and can be switched off, and is not switched on for an account that waits for activation', async () => {
       const who = await signsInAs(await people.account(source))
       const waiting = await people.person([], { pending: true })
       await people.identity(waiting.id, await people.account(source))
       expect((await setGrant(who.id, true)).status).toBe(200)
-      expect((await setGrant(waiting.id, true)).status).toBe(200)
-      expect((await setGrants([who.id, waiting.id], true)).status).toBe(200)
-      expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([true, true])
+      await refused(() => setGrant(waiting.id, true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+      await refused(() => setGrants([who.id, waiting.id], true), 409, 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+      expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([true, undefined])
       expect((await setGrant(who.id, false)).status).toBe(200)
       expect((await setGrants([who.id, waiting.id], false)).status).toBe(200)
       expect([await grantOf(who.id), await grantOf(waiting.id)]).toEqual([false, false])

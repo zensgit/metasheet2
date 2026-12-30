@@ -7,7 +7,7 @@ import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
-import { proofsByUser } from '../auth/login-identity-confirmation'
+import { countProofsSent, MAX_CONFIRMATIONS_PER_REQUEST, proofsByUser } from '../auth/login-identity-confirmation'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
 import {
@@ -5902,7 +5902,7 @@ export function adminUsersRouter(): Router {
       })
 
       // Platform operators may switch a permission for a confirmed owner in another
-      // organization, or an account awaiting activation. Only a local roster member
+      // organization, and switch one off for an account awaiting activation. Only a local roster member
       // can be read back here. Elsewhere acknowledge just the requested change.
       const visible = orgId === undefined || (await fetchUserProfile(userId, orgId)) !== null
       return jsonOk(res, {
@@ -5943,6 +5943,9 @@ export function adminUsersRouter(): Router {
       const userIds = normalizeUserIdList(req.body?.userIds)
       if (typeof enabled !== 'boolean') return jsonError(res, 400, 'ENABLED_REQUIRED', 'enabled boolean is required')
       if (userIds.length === 0) return jsonError(res, 400, 'USER_IDS_REQUIRED', 'userIds array is required')
+      if (enabled && orgId !== undefined && countProofsSent(req.body?.proofs) > MAX_CONFIRMATIONS_PER_REQUEST) {
+        return jsonError(res, 400, 'CONFIRMATION_BATCH_TOO_LARGE', `at most ${MAX_CONFIRMATIONS_PER_REQUEST} confirmations in one request`)
+      }
 
       const missingUserIds = await transaction(async (client) => {
         await declareUsersForAccessGraphWrite(client, userIds, { deadlineAt })

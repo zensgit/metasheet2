@@ -556,6 +556,6 @@ describe('wiring', () => {
     const shown = doc.paths['/api/auth/security-actions/target']?.get as Record<string, unknown> | undefined
     expect(shown?.security).toEqual([{ bearerAuth: [] }])
     expect((shown?.parameters as Array<{ name: string }>).map(({ name }) => name)).toEqual(['purpose', 'connectionId', 'directoryAccountId'])
-    expect(Object.keys(shown?.responses as object).sort()).toEqual(['200', '401', '403', '409', '422', '429', '503'])
+    expect(Object.keys(shown?.responses as object).sort()).toEqual(['200', '401', '403', '404', '409', '422', '429', '503'])
   })
 })

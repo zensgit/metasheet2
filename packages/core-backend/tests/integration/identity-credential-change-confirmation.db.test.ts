@@ -485,17 +485,18 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
     })
 
     it('checks every proof sent for a batch even when nobody in it needs one', async () => {
-      const waiting = await people.person([], { pending: true })
-      await people.identity(waiting.id, await people.account(source))
-      await refused(() => permit(waiting, true, { proof: 'incomplete' }))
-      for (const proofs of ['incomplete', ['incomplete'], { other: 'incomplete' }, { [waiting.id]: 'incomplete' }]) {
-        await refused(() => permitMany([waiting], true, { proofs }))
+      // Its permission is on already, so switching it on again asks for nothing.
+      const { who } = await switchedOff()
+      await people.q('UPDATE user_external_auth_grants SET enabled = true WHERE local_user_id = $1', [who.id])
+      await refused(() => permit(who, true, { proof: 'incomplete' }))
+      for (const proofs of ['incomplete', ['incomplete'], { other: 'incomplete' }, { [who.id]: 'incomplete' }]) {
+        await refused(() => permitMany([who], true, { proofs }))
       }
-      expect((await permitMany([waiting], true)).status).toBe(200)
-      await refused(() => permitMany([waiting], true, { proofs: ['incomplete'] }))
+      expect((await permitMany([who], true)).status).toBe(200)
+      await refused(() => permitMany([who], true, { proofs: ['incomplete'] }))
       mode.strict = false
       try {
-        expect((await permitMany([waiting], true, { proofs: ['incomplete'] }).unset('x-org')).status).toBe(200)
+        expect((await permitMany([who], true, { proofs: ['incomplete'] }).unset('x-org')).status).toBe(200)
       } finally {
         mode.strict = true
       }
@@ -507,14 +508,33 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       const [one, two, on, waiting] = [await switchedOff(), await switchedOff(), await switchedOff(), await people.person([], { pending: true })]
       await people.q('UPDATE user_external_auth_grants SET enabled = true WHERE local_user_id = $1', [on.who.id])
       await people.identity(waiting.id, await people.account(source))
-      const everybody = [one.who, two.who, on.who, waiting]
+      const everybody = [one.who, two.who, on.who]
       const [first, second] = [await confirms(one.who, one.account, 'login_grant_enable'), await confirms(two.who, two.account, 'login_grant_enable')]
+      // One who waits for activation cannot confirm, and is not let through with the others.
+      await refused(() => permitMany([...everybody, waiting], true, { proofs: { [one.who.id]: first, [two.who.id]: second } }))
       await refused(() => permitMany(everybody, true, { proofs: { [one.who.id]: first } }))
       await refused(() => permitMany(everybody, true, { proofs: { [one.who.id]: first, [two.who.id]: first } }))
       await refused(() => permitMany(everybody, true, { proofs: [first, second] }))
       expect((await permitMany(everybody, true, { proofs: { [one.who.id]: first, [two.who.id]: second } })).status).toBe(200)
-      expect(await Promise.all(everybody.map(permissionOf))).toEqual([true, true, true, true])
+      expect(await Promise.all(everybody.map(permissionOf))).toEqual([true, true, true])
+      expect(await permissionOf(waiting)).toBeUndefined()
       expect([await stateOf(first), await stateOf(second)]).toEqual(['consumed', 'consumed'])
+    })
+
+    it('takes fifty confirmations in one request at most', async () => {
+      const asking = (count: number) => {
+        const nobody = Array.from({ length: count }, () => ({ id: randomUUID() }) as Person)
+        return permitMany(nobody, true, { proofs: Object.fromEntries(nobody.map(({ id }) => [id, 'incomplete'])) })
+      }
+      await refused(() => asking(51), 400, 'CONFIRMATION_BATCH_TOO_LARGE')
+      // Fifty are looked at: these name accounts nobody has.
+      await refused(() => asking(50), 404, 'USERS_NOT_FOUND')
+      mode.strict = false
+      try {
+        expect((await asking(51).unset('x-org')).body.error?.code).toBe('USERS_NOT_FOUND')
+      } finally {
+        mode.strict = true
+      }
     })
   })
 
@@ -578,11 +598,11 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
   })
 
   describe('whose confirmation it is', () => {
-    it('an account that waits for activation needs none, and needs one from the moment its owner activated it', async () => {
+    it('an account that waited for activation before the request needs one, as it does once its owner activated it', async () => {
       const waiting = await people.person([], { pending: true })
       const account = await people.account(source)
       await people.identity(waiting.id, account)
-      expect((await permit(waiting, true)).status).toBe(200)
+      await refused(() => permit(waiting, true))
       expect((await permit(waiting, false)).status).toBe(200)
       // Activated, and without a session ever since.
       await people.q(`UPDATE users SET activation_status = 'activated', is_active = true WHERE id = $1`, [waiting.id])
@@ -600,6 +620,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       }
       const userId = String((await people.linkOf(account.id))?.local_user_id)
       expect(await identityOf({ id: userId } as Person)).toMatchObject({ provider_union_id: account.unionId })
+      expect(await permissionOf({ id: userId } as Person)).toBe(true)
       expect(await people.q('SELECT activation_status FROM users WHERE id = $1', [userId])).toEqual([{ activation_status: 'pending_activation' }])
     })
 
@@ -773,7 +794,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       for (const [what, named] of cases) {
         const answer = await look((await owner()).token, named)
         expect([what, answer.status, answer.text, answer.headers['cache-control']]).toEqual([
-          what, 403, '{"ok":false,"error":{"code":"SECURITY_ACTION_CONNECTION_NOT_PERMITTED","message":"Security action refused"}}', 'no-store',
+          what, 404, '{"ok":false,"error":{"code":"SECURITY_ACTION_CONNECTION_NOT_PERMITTED","message":"Security action refused"}}', 'no-store',
         ])
       }
       // A suggestion that names somebody is no link.
@@ -785,7 +806,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       const [account, visitor, left] = [await people.account(source), await owner([org, other]), await owner()]
       expect((await look(visitor.token, asks(account))).status).toBe(200)
       const abroad = await look(await session(visitor.id, other), asks(account))
-      expect([abroad.status, abroad.body.error.code]).toEqual([403, 'SECURITY_ACTION_CONNECTION_NOT_PERMITTED'])
+      expect([abroad.status, abroad.body.error.code]).toEqual([404, 'SECURITY_ACTION_CONNECTION_NOT_PERMITTED'])
       await people.q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [left.id])
       const gone = await look(left.token, asks(account))
       expect([gone.status, gone.body.error.code]).toEqual([409, 'SECURITY_ACTION_ORG_CONTEXT_REQUIRED'])
@@ -797,7 +818,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       const state = async () => [await people.written(), await confirmations(), await people.q('SELECT count(*)::int AS n FROM audit_logs')]
       const before = await state()
       expect((await look(who.token, asks(account))).status).toBe(200)
-      expect((await look(who.token, asks({ ...account, id: randomUUID() }))).status).toBe(403)
+      expect((await look(who.token, asks({ ...account, id: randomUUID() }))).status).toBe(404)
       expect(await state()).toEqual(before)
       expect((await verify(who.token, asks(account))).body.error.code).toBe('SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED')
     })
@@ -806,7 +827,7 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       const [who, account] = [await owner(), await people.account(source)]
       const nobody = { ...account, id: randomUUID() }
       for (let asked = 0; asked < 10; asked += 1) {
-        expect((await look(who.token, asks(asked % 2 ? nobody : account))).status).toBe(asked % 2 ? 403 : 200)
+        expect((await look(who.token, asks(asked % 2 ? nobody : account))).status).toBe(asked % 2 ? 404 : 200)
       }
       for (const named of [account, nobody]) {
         const answer = await look(who.token, asks(named))

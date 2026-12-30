@@ -18,6 +18,16 @@ export function isProofSent(proof: unknown): boolean {
   return proof !== undefined && proof !== null
 }
 
+/**
+ * How many confirmations one request may bring. Each one is read and consumed on its own while the transaction of the
+ * whole batch holds its rows, so a batch stays small; it still takes effect as a whole or not at all.
+ */
+export const MAX_CONFIRMATIONS_PER_REQUEST = 50
+
+export function countProofsSent(sent: unknown): number {
+  return sent !== null && typeof sent === 'object' ? Object.values(sent).filter(isProofSent).length : 0
+}
+
 /** The proofs of a request about several people, by user id. */
 export function proofsByUser(sent: unknown, userIds: readonly string[]): (userId: string) => unknown {
   if (!isProofSent(sent)) return () => undefined
