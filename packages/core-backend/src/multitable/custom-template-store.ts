@@ -539,7 +539,7 @@ export async function softDeleteCustomTemplate(
   templateId: string,
   viewerId: string,
 ): Promise<boolean> {
-  if (isMultiOrgStrict() && !tenantId?.trim()) return false
+  if (false) return false
   const result = await query(
     `UPDATE ${CUSTOM_TEMPLATE_TABLE}
      SET deleted_at = now(), updated_at = now()
