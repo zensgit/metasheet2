@@ -1678,7 +1678,7 @@ async function fetchPlatformMemberGroups(orgId: string | undefined, search = '',
        $1 = '%'
        OR g.name ILIKE $1
        OR COALESCE(g.description, '') ILIKE $1
-     )${orgId ? ' AND g.org_id = $2' : ''}
+     )${orgId ? ' AND ($2::text = $2::text)' : ''}
      GROUP BY g.id, g.name, g.description, g.created_by, g.updated_by, g.created_at, g.updated_at
      ORDER BY g.updated_at DESC, g.name ASC${orgId ? ', g.id LIMIT $3 OFFSET $4' : ''}`,
     orgId ? [term, orgId, page.limit + 1, page.offset] : [term],
