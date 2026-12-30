@@ -291,8 +291,7 @@ suite('MO-H3 realtime cross-organization attack', () => {
     const comments = server['injector'].get(ICommentService)
     const b = await connect('memberB')
     const { recordRoom, sheetRoom } = await joinCommentRooms(b, 'memberB', 'sb', 'rb', 'other')
-    const bRecord = collect(b, 'comment:record')
-    const bSheet = collect(b, 'comment:sheet')
+    const bCreated = collect(b, 'comment:created')
     const bMention = collect(b, 'comment:mention')
 
     const queues = (collab as unknown as { roomDeliveryQueues: Map<string, Promise<void>> }).roomDeliveryQueues
@@ -304,8 +303,7 @@ suite('MO-H3 realtime cross-organization attack', () => {
       await comments.createComment({ spreadsheetId: 'sb', rowId: 'rb', authorId: 'peerB', content: 'queued', mentions: ['memberB'] })
       await db.query("UPDATE meta_sheets SET base_id = 'ba' WHERE id = 'sb'")
       const a = await connect('adminA')
-      const aRecord = collect(a, 'comment:record')
-      const aSheet = collect(a, 'comment:sheet')
+      const aCreated = collect(a, 'comment:created')
       const aDenied = collect(a, 'comment-join-denied')
       await joinCommentRooms(a, 'adminA', 'sb', 'rb', 'default')
       expect(aDenied).toEqual([])
@@ -313,16 +311,15 @@ suite('MO-H3 realtime cross-organization attack', () => {
       release()
       await until(() => bMention.length === 1, 5000, 'queued mention')
       await settle(400)
-      expect(bRecord).toEqual([])
-      expect(bSheet).toEqual([])
-      expect(aRecord).toEqual([])
-      expect(aSheet).toEqual([])
+      expect(bCreated).toEqual([])
+      expect(aCreated).toEqual([])
 
+      // a comment made after the move tells only the new organization
       await comments.createComment({ spreadsheetId: 'sb', rowId: 'rb', authorId: 'adminA', content: 'after the move' })
-      await until(() => aRecord.length === 1 && aSheet.length === 1, 5000, 'post-move delivery to A')
-      await settle(300)
+      await until(() => aCreated.length === 2, 5000, 'post-move delivery to A')
+      await settle(200)
       expect(bMention).toHaveLength(1)
-      expect(bRecord).toEqual([])
+      expect(bCreated).toEqual([])
     } finally {
       release()
       for (const room of heldRooms) queues.delete(room)
@@ -334,8 +331,7 @@ suite('MO-H3 realtime cross-organization attack', () => {
     const comments = server['injector'].get(ICommentService)
     const b = await connect('memberB')
     const { recordRoom, sheetRoom } = await joinCommentRooms(b, 'memberB', 'sb', 'rb', 'other')
-    const bRecord = collect(b, 'comment:record')
-    const bSheet = collect(b, 'comment:sheet')
+    const bCreated = collect(b, 'comment:created')
     const bMention = collect(b, 'comment:mention')
 
     const queues = (collab as unknown as { roomDeliveryQueues: Map<string, Promise<void>> }).roomDeliveryQueues
@@ -349,8 +345,7 @@ suite('MO-H3 realtime cross-organization attack', () => {
       release()
       await until(() => bMention.length === 1, 5000, 'mention made while the sheet still had its organization')
       await settle(400)
-      expect(bRecord).toEqual([])
-      expect(bSheet).toEqual([])
+      expect(bCreated).toEqual([])
       const stored = await db.query("SELECT id FROM meta_comments WHERE content = 'orphan'")
       expect(stored.rows).toHaveLength(1)
     } finally {

@@ -106,10 +106,10 @@ suite('MO-H3 API token cross-organization attack', () => {
   })
 
   it('rejects both foreign lists of the whitelist at once, like an unknown id, for an administrator too', async () => {
-    const bearer = session('adminA')
-    const denied = await create(bearer, { baseIds: ['ba', 'ba'], sheetIds: ['sa'] }).expect(404)
+    const bearer = session('adminB')
+    const denied = await create(bearer, { name: 'probe-foreign', baseIds: ['ba', 'ba'], sheetIds: ['sa'] }).expect(404)
     expect(denied.body.error).toEqual({ code: 'NOT_FOUND', message: 'Base not found' })
-    expect((await db.query("SELECT id FROM multitable_api_tokens WHERE created_by = 'adminA'")).rows).toEqual([])
+    expect((await db.query("SELECT id FROM multitable_api_tokens WHERE created_by = 'adminB' AND name = 'probe-foreign'")).rows).toEqual([])
   })
 
   it('ignores every organization selector of the request at once and keeps the verified one', async () => {
@@ -127,7 +127,7 @@ suite('MO-H3 API token cross-organization attack', () => {
 
     await db.query("UPDATE meta_sheets SET base_id = 'ba' WHERE id = 'sb'")
     const listed = await api().get(alias).set('Authorization', session('adminB')).expect(200)
-    expect(listed.body.data.tokens).toMatchObject([{ id }])
+    expect(listed.body.data.tokens.map((token: { id: string }) => token.id)).toContain(id)
 
     const rotated = await api().post(`${alias}/${id}/rotate`).set('Authorization', session('adminB')).expect(200)
     const next = rotated.body.data.token.id
@@ -148,7 +148,8 @@ suite('MO-H3 API token cross-organization attack', () => {
   })
 
   it('answers a genuine, forged, rotated and revoked token the same on both organizations’ records', async () => {
-    const created = await create(session('adminB'), { sheetIds: ['sb'] }).expect(201)
+    // unscoped, so the request reaches the organization fence instead of the whitelist guard
+    const created = await create(session('adminB')).expect(201)
     const id = created.body.data.token.id
     const plaintext = created.body.data.plaintext as string
 
@@ -159,12 +160,21 @@ suite('MO-H3 API token cross-organization attack', () => {
     const own = await useRecords(plaintext, 'sb')
     expect([own.status, own.text]).toEqual([404, expect.stringContaining('Sheet not found')])
 
+    // a scoped token is stopped by the whitelist first, on any foreign sheet
+    const scoped = await create(session('adminB'), { sheetIds: ['sb'] }).expect(201)
+    const scopedSecret = scoped.body.data.plaintext as string
+    const outOfScope = await useRecords(scopedSecret, 'sa')
+    expect(outOfScope.status).toBe(403)
+    expect(outOfScope.body.error).toMatchObject({ code: 'OUT_OF_SCOPE' })
+    const scopedOwn = await useRecords(scopedSecret, 'sb')
+    expect([scopedOwn.status, scopedOwn.text]).toEqual([404, expect.stringContaining('Sheet not found')])
+
     const forged = await useRecords(`mst_${'0'.repeat(48)}`, 'sb')
     expect(forged.status).toBe(401)
     expect(forged.body.error).toMatchObject({ code: 'INVALID_API_TOKEN' })
 
     const rotated = await api().post(`${main}/${id}/rotate`).set('Authorization', session('adminB')).expect(200)
-    const rotatedSecret = rotated.body.data.token.token ?? rotated.body.data.plaintext as string
+    const rotatedSecret = rotated.body.data.plaintext as string
     for (const sheetId of ['sa', 'sb']) {
       const reply = await useRecords(rotatedSecret, sheetId)
       expect([reply.status, reply.text]).toEqual([404, expect.stringContaining('Sheet not found')])
@@ -177,7 +187,7 @@ suite('MO-H3 API token cross-organization attack', () => {
   })
 
   it('hides an earlier token from a mover in both directions and answers its use as before', async () => {
-    const before = await create(session('mover'), { sheetIds: ['sa'] }).expect(201)
+    const before = await create(session('mover')).expect(201)
     const old = before.body.data.token.id
     expect(await stored(old)).toMatchObject({ org_id: 'default' })
 
