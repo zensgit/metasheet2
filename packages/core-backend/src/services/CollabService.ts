@@ -330,6 +330,11 @@ export class CollabService {
     // An event of the server says its organization itself: whoever it is for may belong to another one by the time it is sent.
     const senderOrg = !isMultiOrgStrict() ? undefined : except ? this.connections?.boundOrganizationOf(except) : source?.organizationId
     if (except && isMultiOrgStrict() && !senderOrg) return
+    // What is said about a comment names the organization of its sheet. Where that is left out nobody is told.
+    if (!except && isMultiOrgStrict() && !senderOrg && event.startsWith('comment:')) {
+      this.logger.warn('A comment event without its organization was not sent')
+      return
+    }
     const previous = this.roomDeliveryQueues.get(room) ?? Promise.resolve()
     const next = previous
       .then(() => this.deliverToRoom(room, event, payload, except, senderOrg))
