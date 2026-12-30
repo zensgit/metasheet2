@@ -1241,13 +1241,20 @@ suite('MO-H0 hard-rule scan', () => {
       }
     })
 
-    it('reads the assignees of a role node as roles, not as people', async () => {
-      const found = await planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
+    it('reads the assignees of a role node as roles, not as people, and compares those that somebody made', async () => {
+      const approvers = (roleId: string, org?: string) => planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
+        if (org) await seeder.insert('role_home_org', { role_id: roleId, org_id: org })
         await seeder.row('approval_published_definitions', A, {
-          runtime_graph: JSON.stringify({ nodes: [{ config: { assigneeType: 'role', assigneeIds: ['h0-role-finance'] } }] }),
+          runtime_graph: JSON.stringify({ nodes: [
+            { config: { assigneeType: 'role', assigneeIds: [roleId] } },
+            { config: { targetType: 'role', targetIds: [roleId] } },
+          ] }),
         })
       })
-      expect(found).toEqual(NOTHING)
+      expect(await approvers('h0-role-finance')).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c')).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c', A)).toEqual(NOTHING)
+      expect(await approvers('stock-prep_c_0000000c', B)).toEqual({ ...NOTHING, violations: 1 })
     })
 
     it('says nothing about a grant to a member group once the grant has ended', async () => {

@@ -809,6 +809,7 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
       'start src/index.ts MetaSheetServer.startOnce subscribeDingTalkTodoMirrorBus(eventBus)',
       'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
       'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
+      'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
     ],
   },
   {

@@ -2295,7 +2295,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)', { status: 'sealed', owner: 'MO-H7a' }],
     'timer src/services/task-scheduler.ts TaskScheduler.start setInterval((function))',
     'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
-    'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
+    // Runs the worker of the to-do mirrors.
+    ['timer src/index.ts MetaSheetServer.startOnce setInterval((function))', { status: 'sealed', owner: 'MO-H7a' }],
   ],
   // MX-66 备料后台恢复与拉取
   'MX-66': [

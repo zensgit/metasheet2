@@ -693,7 +693,9 @@ class Builder {
         if (!table) throw new Error(`hard-rule scan: ${check.id}: unknown kind ${kind}`)
         try {
           const lookup = this.lookup([{ table }], 'x.v', 'text', true)
-          parts.push(this.countObjects(values, rowOrg, only, lookup, null, table))
+          const objects = this.countObjects(values, rowOrg, only, lookup, null, table)
+          // A role without an organization is the deployment's, or a made one that `v:V-36` counts.
+          parts.push(kind === 'role' ? `SELECT violations, 0 AS dangling, unresolved, listed FROM (${objects}) c` : objects)
         } catch (error) {
           if (!(error instanceof Pending)) throw error
           this.partial = true
