@@ -353,7 +353,7 @@ async function main() {
     await call(h.routes, 'GET', READ_PATH, { user: { ...PLATFORM_ADMIN, tenantId: OTHER_TENANT }, authenticatedTenantId: TENANT })
     assert.deepEqual(h.port.calls[0], ['describe', { actorId: PLATFORM_ADMIN.id, authenticatedTenantId: TENANT }])
     const granted = await call(h.routes, 'POST', TARGETS_PATH, {
-      user: PLATFORM_ADMIN, authenticatedTenantId: TENANT, params: { roleId: ROLE }, body: { projectNos: [PROJECT] },
+      user: PLATFORM_ADMIN, authenticatedTenantId: TENANT, params: { roleId: ROLE }, body: selectedProjects(PROJECT),
     })
     assert.equal(granted.statusCode, 200)
     assert.equal(grantTenant, TENANT)
