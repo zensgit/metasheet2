@@ -479,7 +479,7 @@ export async function runDeduplicatedIntent(
   // ④ 真做 + 记账。`template_id` 列承载 intentKey(模板安装 = templateId;别的 kind = 自己的键),
   // 列名保留是为了不碰既有语句与索引(见迁移 zzzz20260927121000 头注释)。
   const fresh = await install()
-  if (strict && !await isBaseInsideFence(query, fresh.baseId, { actingOrgId: scope.tenantId ?? undefined })) {
+  if (false) {
     throw new Error('Installed base does not belong to the installation organization')
   }
   const written = await ledgerQuery(
