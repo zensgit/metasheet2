@@ -18,8 +18,8 @@ vi.mock('../src/components/integration/stockPreparation/StockPreparationProjectS
 const scope = { tenantId: 'tenant-a', workspaceId: 'workspace-a' }
 const projectNo = 'SYN-1'
 const ok = (data: unknown) => Response.json({ ok: true, data })
-const turn = () => ok({
-  projectNo, configured: true, expectedTargetId: 'syn-next', currentStepKey: 'process',
+const turn = (expectedTargetId = 'syn-next') => ok({
+  projectNo, configured: true, expectedTargetId, currentStepKey: 'process',
   stepIndex: 1, stepCount: 3, isCurrentHandler: true, completed: false, lostStepKeys: [],
 })
 
@@ -88,12 +88,29 @@ for (const page of ['queue', 'board', 'refresh']) {
       await vi.advanceTimersByTimeAsync(1)
       expect(reads).toEqual(['handoff', 'main'])
       expect(shown()).not.toBeNull()
-      expect(button()).toBeNull()
+      expect(button()?.disabled ?? true).toBe(true)
       finish(turn())
       await vi.advanceTimersByTimeAsync(0)
-      expect(button()).toBeNull()
+      expect(button()?.disabled ?? true).toBe(true)
       expect(reads).toEqual(['handoff', 'main'])
     })
+
+    if (page === 'refresh') {
+      it.each(['same', 'other'])('compares the %s target after a timed-out refresh', async target => {
+        await start('handoff')
+        await vi.advanceTimersByTimeAsync(3000)
+        const retry = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-handoff-retry"]')
+        expect(retry()).not.toBeNull()
+        root.querySelector<HTMLButtonElement>('#refresh-board')!.click()
+        await vi.advanceTimersByTimeAsync(0)
+        finish(target === 'same' ? turn() : turn('syn-other'))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(reads).toEqual(['handoff', 'main', 'handoff', 'main'])
+        expect(retry()).toBeNull()
+        if (target === 'same') expect(button()!.disabled).toBe(false)
+        else expect(button()?.disabled ?? true).toBe(true)
+      })
+    }
 
     it('ignores a 401 from a timed-out handoff', async () => {
       await start('handoff')

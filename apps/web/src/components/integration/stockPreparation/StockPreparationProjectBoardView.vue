@@ -214,7 +214,7 @@
         </button>
       </div>
 
-      <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
+      <p v-if="handoffNotice || handoffRefresh === 'failed'" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
         {{ handoffNotice }}
         <template v-if="handoffRefresh === 'failed'">
           {{ bi('最新交接状态暂时读不到。', 'The latest handoff status is temporarily unavailable.') }}
@@ -2605,6 +2605,11 @@ const HANDOFF_STEP_MISMATCH_CODE = 'STOCK_PREPARATION_HANDOFF_STEP_MISMATCH'
 
 function applyHandoffRefresh(previous: typeof handoff.value, next: typeof handoff.value): void {
   if (handoffRefresh.value === 'reopen') return
+  // A timeout says nothing about the turn. Keep the known target to compare with the next answer.
+  if (previous && next === undefined) {
+    handoffRefresh.value = 'failed'
+    return
+  }
   if (previous && next && (previous.projectNo !== next.projectNo
     || (previous.expectedTargetId ?? null) !== (next.expectedTargetId ?? null))) {
     handoffRefresh.value = 'reopen'
