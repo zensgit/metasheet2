@@ -7086,7 +7086,7 @@ describe('DirectoryManagementView', () => {
         return createJsonResponse({
           ok: true,
           data: {
-            items: [first], updatedCount: 1, failedCount: 1,
+            items: [createLinkedAccount('account-1', '成员一', { id: 'user-1', email: 'beta@example.com' })], updatedCount: 1, failedCount: 1,
             failed: [{ accountId: 'account-2', error: 'The person has to confirm this.', code: 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED' }],
           },
         })
