@@ -256,6 +256,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'scripts/ops/staging-attendance-report-digest-rd45-smoke.mjs': { sites: { write: 2, factWrite: 7 }, state: 'ops-script' },
   'scripts/ops/staging-attendance-report-sync-a2-smoke.mjs': { sites: { write: 2, factWrite: 2 }, state: 'ops-script' },
   'scripts/ops/staging-tasks-smoke.mjs': { sites: { write: 2, factWrite: 10 }, state: 'ops-script' },
+  'scripts/ops/stock-prep-offline-users.mjs': { sites: { tableLock: 1, write: 1, factWrite: 3 }, state: 'ops-script', note: 'The offline installer seeds accounts and grants only after requiring an empty local database.' },
   'scripts/ops/stock-preparation-migrate-legacy-operator-role.mjs': { sites: { factWrite: 8 }, state: 'ops-script' },
 })
 
