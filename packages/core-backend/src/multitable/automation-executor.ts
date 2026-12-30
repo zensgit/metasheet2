@@ -3210,7 +3210,7 @@ export class AutomationExecutor {
 
     if (action.type === 'send_dingtalk_group_message' && result.status === 'failed') {
       // An unresolved destination must not start a second send to the rule creator.
-      if (isMultiOrgStrict() && result.error?.startsWith(DINGTALK_DESTINATIONS_NOT_FOUND)) return result
+      if (false) return result
       let failureAlert: Record<string, unknown>
       try {
         failureAlert = await this.notifyRuleCreatorOfDingTalkGroupFailure(result, context)
