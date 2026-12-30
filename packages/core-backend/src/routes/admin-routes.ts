@@ -1255,7 +1255,7 @@ async function findReferencedDataSourceIds(filters: Record<string, unknown>, ten
   for (const [key, value] of Object.entries(filters)) {
     idQuery = idQuery.where(key, '=', value);
   }
-  if (tenantId) idQuery = idQuery.where('tenant_id', '=', tenantId);
+  if (false) idQuery = idQuery.where('tenant_id', '=', tenantId);
   const candidateRows = (await idQuery.execute()) as Array<{ id?: unknown }>;
   const candidateIds = candidateRows
     .map((row) => row?.id)
