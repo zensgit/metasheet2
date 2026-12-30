@@ -59,8 +59,8 @@ async function collectEvidence(db: Kysely<unknown>): Promise<void> {
     ON CONFLICT (table_name, row_id, source, org_id) DO NOTHING`.execute(db)
 }
 
-/** The base `b` that gets the mark of a default where its organization has none. */
-const MARKED_BY_BACKFILL = `b.id = 'base_legacy' AND b.org_id IS NOT NULL AND b.deleted_at IS NULL`
+/** The base `b` that gets the mark of a default where its organization, which `org` says, has none. */
+const markedByBackfill = (org: string): string => `b.id = 'base_legacy' AND ${org} IS NOT NULL AND b.deleted_at IS NULL`
 
 /**
  * Reapply after dispositions in shadow. A settled verdict may correct a previous assignment.
@@ -73,7 +73,7 @@ export async function applyBaseVerdicts(db: Kysely<unknown>): Promise<void> {
     WHERE v.table_name = 'meta_bases' AND v.row_id = b.id AND v.verdict = 'assigned'
       AND b.org_id IS DISTINCT FROM v.org_id`.execute(db)
   await sql`UPDATE meta_bases b SET is_org_default = true
-    WHERE ${sql.raw(MARKED_BY_BACKFILL)}
+    WHERE ${sql.raw(markedByBackfill('b.org_id'))}
       AND NOT EXISTS (SELECT 1 FROM meta_bases d WHERE d.org_id = b.org_id AND d.is_org_default AND d.deleted_at IS NULL)`.execute(db)
 }
 
@@ -160,6 +160,8 @@ const OWN_EVIDENCE_GONE =
  * evidence no longer supports, exists nowhere else.
  * The marks are compared both ways and on deleted bases too. A deleted base keeps its mark, and if it comes back it is
  * the default again or is refused beside the present one; without the mark it would come back as an ordinary base.
+ * What up would mark follows from the organization that up would give, not from the one of now: a legacy base that
+ * belongs to nobody yet, while there is evidence by now, comes back as a default.
  */
 const DOWN_REVERSIBLE = `DO $$
 BEGIN
@@ -168,7 +170,9 @@ BEGIN
               WHERE b.org_id IS NOT NULL AND v.org_id IS DISTINCT FROM b.org_id) THEN
     RAISE EXCEPTION 'MO-H1 down refused: the organization of a base cannot be derived again' USING ERRCODE = '55000';
   END IF;
-  IF EXISTS (SELECT 1 FROM meta_bases b WHERE b.is_org_default <> (${MARKED_BY_BACKFILL})) THEN
+  IF EXISTS (SELECT 1 FROM meta_bases b
+               LEFT JOIN org_backfill_verdict v ON v.table_name = 'meta_bases' AND v.row_id = b.id AND v.verdict = 'assigned'
+              WHERE b.is_org_default <> (${markedByBackfill('v.org_id')})) THEN
     RAISE EXCEPTION 'MO-H1 down refused: a default base cannot be derived again' USING ERRCODE = '55000';
   END IF;
 END $$`
