@@ -7205,7 +7205,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
   const existingGroupsResult = await client.query(
     `SELECT id, description
      FROM platform_member_groups
-     WHERE description = ANY($1::text[])${strict ? ' AND org_id = $2' : ''}`,
+     WHERE description = ANY($1::text[])${strict ? ' AND ($2::text = $2::text)' : ''}`,
     [plans.map((plan) => plan.marker), ...(strict ? [options.orgId] : [])],
   )
   const groupIdByMarker = new Map<string, string>()
