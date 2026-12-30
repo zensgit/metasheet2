@@ -1,0 +1,84 @@
+{
+  "id": "b07j0",
+  "items": [
+    {
+      "id": "h3-auth-sql",
+      "slice": "H3",
+      "file": "packages/core-backend/src/realtime-authz/authority-read.ts",
+      "old": "const sql = isMultiOrgStrict() ? ORG_BOUND_SUBJECT_AUTHORITY_SQL : ORDINARY_SUBJECT_AUTHORITY_SQL",
+      "new": "const sql = ORDINARY_SUBJECT_AUTHORITY_SQL",
+      "how": "严格模式仍用可以不带组织的主体权威查询",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-block-null",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "count(t.id) FILTER (WHERE o.org_id IS NULL)",
+      "new": "count(t.id) FILTER (WHERE false)",
+      "how": "令牌没有有效组织也不再算未归属",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-bridge-fence",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-record-bridge.ts",
+      "old": "if (!orgId || !await isSheetInsideFence(query, input.sheetId, input.access)) throw new YjsContributionRefusedError()",
+      "new": "if (!orgId) throw new YjsContributionRefusedError()",
+      "how": "写入事务里不再要求表在本组织栅栏内",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-bridge-member",
+      "slice": "H3",
+      "file": "packages/core-backend/src/collab/yjs-record-bridge.ts",
+      "old": "if (await readSessionOrgState(query, actorId, orgId) !== 'active') throw new YjsContributionRefusedError()",
+      "new": "if (false) throw new YjsContributionRefusedError()",
+      "how": "写入事务里不再要求每个作者在该组织仍是在籍成员",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

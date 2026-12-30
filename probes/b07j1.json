@@ -1,0 +1,89 @@
+{
+  "id": "b07j1",
+  "items": [
+    {
+      "id": "h3-collab-hand",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "if (!this.connections || this.protection.decision().established !== 'revalidate') return next(realtimeHandshakeError(false))",
+      "new": "if (false) return next(realtimeHandshakeError(false))",
+      "how": "协作握手不再要求复核已经开着",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-collab-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "if (!result.binding.organizationId) return next(realtimeHandshakeError(true))",
+      "new": "if (false) return next(realtimeHandshakeError(true))",
+      "how": "协作握手没有组织也放行",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-collab-protect",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "return this.connections !== null && (this.protection.mode() !== 'baseline' || isMultiOrgStrict())",
+      "new": "return this.connections !== null && this.protection.mode() !== 'baseline'",
+      "how": "严格模式不再把协作连接当成受保护",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-comment-drop",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "if (!except && isMultiOrgStrict() && !senderOrg && event.startsWith('comment:')) {",
+      "new": "if (false) {",
+      "how": "不带组织的评论事件仍会发出去",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

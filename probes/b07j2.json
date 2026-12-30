@@ -1,0 +1,79 @@
+{
+  "id": "b07j2",
+  "items": [
+    {
+      "id": "h3-cross-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "if (senderOrg && senderOrg !== binding.organizationId) return",
+      "new": "if (false) return",
+      "how": "事件发给别的组织的连接",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-cursor-member",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "if (isMultiOrgStrict() && !this.sheetMembershipBySocket.get(socket.id)?.has(sheetId)) return",
+      "new": "if (false) return",
+      "how": "没加入这张表也继续发光标",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-down-derive",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "RAISE EXCEPTION 'API token down refused: ownership cannot be derived again'",
+      "new": "RAISE NOTICE 'API token down refused: ownership cannot be derived again'",
+      "how": "归属无法再推出来时回滚不再拒绝",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-down-evidence",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "AND (level = 'disposition' OR noted_by <> 'migration:api-tokens')",
+      "new": "AND false",
+      "how": "已有归属裁定时回滚仍继续",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
