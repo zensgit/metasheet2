@@ -2241,24 +2241,12 @@ export class DataSourceManager extends EventEmitter {
     return sources
   }
 
-  async healthCheck(filter?: { ownerId?: string; actor?: DataSourceActor }): Promise<Map<string, {
+  async healthCheck(filter?: { ownerId?: string; actor?: DataSourceActor }, page?: { limit: number; offset: number }): Promise<Map<string, {
     connected: boolean
     responsive: boolean
     latency?: number
   }>> {
-    const health = new Map<string, {
-      connected: boolean
-      responsive: boolean
-      latency?: number
-    }>()
-
-    for (const [id, adapter] of this.adapters) {
-      // A0.1: health is a read surface too; keep it scoped with list/get so
-      // fixing the /health route shadow does not leak cross-owner source ids.
-      if (!this.scopePermitsListing(id, filter)) {
-        continue
-      }
-
+    const check = async (adapter: BaseDataAdapter) => {
       const startTime = Date.now()
       const connected = adapter.isConnected()
       let responsive = false
@@ -2271,13 +2259,18 @@ export class DataSourceManager extends EventEmitter {
         }
       }
 
-      health.set(id, {
-        connected,
-        responsive,
-        latency: connected ? Date.now() - startTime : undefined
-      })
+      return { connected, responsive, latency: connected ? Date.now() - startTime : undefined }
     }
 
+    // A0.1: health is a read surface too; keep it scoped with list/get so
+    // fixing the /health route shadow does not leak cross-owner source ids.
+    const listed = [...this.adapters].filter(([id]) => this.scopePermitsListing(id, filter))
+    if (page) {
+      const asked = listed.slice(page.offset, page.offset + page.limit)
+      return new Map(await Promise.all(asked.map(async ([id, adapter]) => [id, await check(adapter)] as const)))
+    }
+    const health = new Map<string, Awaited<ReturnType<typeof check>>>()
+    for (const [id, adapter] of listed) health.set(id, await check(adapter))
     return health
   }
 

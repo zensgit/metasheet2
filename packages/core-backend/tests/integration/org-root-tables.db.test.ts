@@ -314,6 +314,38 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     }
   })
 
+  it('hands out destinations and sources a page at a time, and asks a few connections at once', async () => {
+    const { a } = fx.orgs
+    const user = fx.users.aMember
+    await query(`INSERT INTO dingtalk_group_destinations (id, name, webhook_url, created_by)
+      SELECT 'paged-' || n, 'paged', 'fake', $1 FROM generate_series(1, 201) n`, [user])
+    try {
+      const page = async (route: string) => {
+        const { data } = await fx.call('aMember', 'GET', '/api/multitable/dingtalk-groups' + route)
+        return [data.data.destinations.length, data.data.hasMore]
+      }
+      expect(await page('')).toEqual([200, true])
+      expect(await page('?pageSize=9999')).toEqual([200, true])
+      expect((await page('?page=2'))[1]).toBe(false)
+    } finally { await query("DELETE FROM dingtalk_group_destinations WHERE name = 'paged'") }
+
+    const manager = new DataSourceManager()
+    let asked = 0
+    let most = 0
+    const adapter = {
+      isConnected: () => true,
+      testConnection: async () => { asked += 1; most = Math.max(most, asked); await new Promise(next => setTimeout(next, 20)); asked -= 1; return true },
+    }
+    const inside = manager as unknown as { adapters: Map<string, unknown>; scopes: Map<string, unknown> }
+    for (let n = 0; n < 45; n += 1) {
+      inside.adapters.set('s' + n, adapter)
+      inside.scopes.set('s' + n, { ownerId: user, workspaceId: null, tenantId: a, scopeKind: 'private' })
+    }
+    const actor = { userId: user, tenantId: a }
+    expect([...(await manager.healthCheck({ actor }, { limit: 20, offset: 40 })).keys()]).toEqual(['s40', 's41', 's42', 's43', 's44'])
+    expect(most).toBe(5)
+  })
+
   it('refuses a rule outside the destination organization as missing even for the private creator', async () => {
     const executor = new AutomationExecutor({ eventBus: new EventBus(), queryFn: query, fetchFn: sent })
     const run = (set: 'a' | 'b') => {
