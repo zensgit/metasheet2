@@ -249,8 +249,12 @@ describe('G-4 / G-16 absence leg: no new participant predicate minted', () => {
     const exportedFns = [...src.matchAll(/^export (?:async )?function (\w+)/gm)].map((m) => m[1])
     expect(exportedFns).toContain('canReadApprovalInstance')
     // No sibling export named like a second admission predicate (e.g. canReadApprovalProcessAttachment).
-    const suspicious = exportedFns.filter((name) => name !== 'canReadApprovalInstance' && /read|participant|admission/i.test(name))
+    // `readableApprovalInstances` is the same admission for many ids: one statement builder, no predicate of its own.
+    const suspicious = exportedFns.filter((name) => !['canReadApprovalInstance', 'readableApprovalInstances'].includes(name)
+      && /read|participant|admission/i.test(name))
     expect(suspicious).toEqual([])
+    expect(src.match(/await admissionStatement\(/g)).toHaveLength(2)
+    expect(src.match(/FROM approval_instances i\n        WHERE i\.id = /g)).toHaveLength(1)
   })
 })
 

@@ -243,11 +243,10 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
         for (const [operation, run] of ways(actor)) {
           const theirs = await naming(foreign[kind], run)
           expect.soft(theirs, `${actor} ${operation}`).toEqual(await naming(nothing[kind], run))
-          // Two of these had an answer of their own at publishing before.
-          const [status, code] = operation !== 'publish' || (kind !== 'member group' && kind !== 'sheet') ? [422, CODES[kind]]
-            : kind === 'sheet' ? [400, 'VALIDATION_ERROR'] : [400, 'APPROVAL_ASSIGNEE_GROUP_NOT_BOUND']
+          // A group had an answer of its own at publishing before. The sheet of a record field is refused there without its place.
+          const [status, code] = operation === 'publish' && kind === 'member group' ? [400, 'APPROVAL_ASSIGNEE_GROUP_NOT_BOUND'] : [422, CODES[kind]]
           expect.soft([theirs.status, theirs.code], `${actor} ${operation}`).toEqual([status, code])
-          if (status === 422) expect.soft(JSON.parse(theirs.text).error.message).toBe(message)
+          if (status === 422 && (operation !== 'publish' || kind !== 'sheet')) expect.soft(JSON.parse(theirs.text).error.message).toBe(message)
         }
       }
       for (const [operation, run] of ways('aMember')) {
@@ -257,7 +256,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       // A published version that names it, too, does not let it stay.
       for (const [operation, run] of ways('aMember')) {
         const { status } = await naming(foreign[kind], run)
-        expect.soft(status, `${operation} after publishing`).toBe(operation === 'publish' && (kind === 'member group' || kind === 'sheet') ? 400 : 422)
+        expect.soft(status, `${operation} after publishing`).toBe(operation === 'publish' && kind === 'member group' ? 400 : 422)
       }
     })
 
