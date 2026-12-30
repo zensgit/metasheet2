@@ -696,7 +696,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
           { recordId: first, fieldId: owner.field, value: 'first' },
           { recordId: last, fieldId, value: [id] },
         ] },
-      }), target.record!, refused ? (partialSuccess ? 422 : 400) : 200)
+      }), target.record!, refused ? 422 : 200)
       const { rows } = await fx.db.query('SELECT version FROM meta_records WHERE id = ANY($1)', [[first, last]])
       expect(rows.map(row => row.version)).toEqual(refused ? [1, 1] : [2, 2])
       await checkStored(fieldId, refused ? 0 : 1)

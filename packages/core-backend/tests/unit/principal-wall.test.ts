@@ -16,7 +16,8 @@ let groups: string[] = []
 let elsewhere: string[] = []
 const query = async (sql: string, params?: unknown[]): Promise<{ rows: unknown[] }> => {
   asked.push({ sql, params })
-  const known = sql.startsWith('SELECT 1 ') ? elsewhere : sql.includes('platform_member_groups') ? groups : members
+  const never = sql.includes('NOT EXISTS') || (sql.includes('platform_member_groups') && !sql.includes('org_id'))
+  const known = never ? elsewhere : sql.includes('platform_member_groups') ? groups : members
   return { rows: (params?.[0] as string[]).filter(id => known.includes(id)).map(id => ({ id })) }
 }
 
@@ -81,7 +82,7 @@ describe('the people an object of an organization may name', () => {
     await expect(check(['left', 'foreign'], ['left', 'foreign'])).rejects.toBeInstanceOf(PrincipalNotInOrgError)
     asked.length = 0
     await expect(check(['left', 'added'], ['left'])).rejects.toBeInstanceOf(PrincipalNotInOrgError)
-    expect(asked).toHaveLength(1)
+    expect(asked.map(({ params }) => params?.[0])).toEqual([['left', 'added'], ['left']])
   })
 
   it('nothing more is asked when everybody stored is still here', async () => {

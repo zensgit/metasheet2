@@ -40,14 +40,14 @@ describe('the wall between organizations in stored references', () => {
   })
 
   it.each([
-    ['sheet', assertSheetReferences, 'FROM meta_sheets WHERE'],
-    ['base', assertBaseReferences, 'FROM meta_bases WHERE'],
+    ['sheet', assertSheetReferences, 'SELECT id FROM meta_sheets WHERE'],
+    ['base', assertBaseReferences, 'SELECT id FROM meta_bases WHERE'],
   ] as const)('lets a stored %s stay only when nothing has its id any more', async (_kind, assertReferences, existence) => {
     strict.on = true
     let exists = false
     const read = async (sql: string, params?: unknown[]) => {
       asked.push({ sql, params })
-      return { rows: sql.includes(existence) ? (exists ? [{}] : []) : [{ id: 'own' }] }
+      return { rows: sql.includes(existence) ? (exists ? [{ id: 'gone' }] : []) : [{ id: 'own' }] }
     }
     const check = (...stored: string[]) => assertReferences(read, { sheetId: 's1' }, ['own', 'gone', 'also gone'], stored)
     await check('gone', 'also gone')
@@ -57,7 +57,7 @@ describe('the wall between organizations in stored references', () => {
     exists = false
     asked.length = 0
     await expect(check('gone')).rejects.toBeInstanceOf(CrossOrgReferenceError)
-    expect(asked).toHaveLength(1)
+    expect(asked[1]?.params).toEqual([['gone']])
   })
 
   it('rejects a missing record on a local link, but leaves it out of the live targets on undelete', async () => {
@@ -111,7 +111,7 @@ it.each([
     asked.push({ sql, params })
     if (/ meta_views /.test(sql)) return { rows: [{ id: 'v1' }] }
     if (!foreign) return { rows: [] }
-    if (sql.startsWith('SELECT 1 FROM meta_sheets')) return { rows: [{}] }
+    if (sql.startsWith('SELECT id FROM meta_sheets')) return { rows: [{ id: 'gone' }] }
     return { rows: sql.includes('FROM meta_fields') ? [{ id: 'gone', sheet_id: 's2' }] : [] }
   }
   const revert = () => applyConfigRevert(read, {
@@ -137,7 +137,9 @@ it('checks every person of a sharing list that a restored view brings back', asy
   const { applyConfigRevert } = await import('../../src/multitable/config-restore')
   strict.on = true
   // The group exists and is not one of this organization.
-  const read = async (sql: string) => ({ rows: sql.includes('FROM meta_views') || sql.startsWith('SELECT 1 FROM platform_member_groups') ? [{}] : [] })
+  const read = async (sql: string) => ({
+    rows: sql.includes('FROM meta_views') ? [{}] : sql.includes('platform_member_groups') && !sql.includes('org_id') ? [{ id: 'foreign' }] : [],
+  })
   await expect(applyConfigRevert(read, {
     id: 'revision', sheet_id: 's1', entity_type: 'view', entity_id: 'v1', action: 'update',
     before: { config: { publicForm: { allowedMemberGroupIds: ['foreign'] } } }, after: {}, changed_keys: ['config'],
