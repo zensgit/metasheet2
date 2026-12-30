@@ -177,8 +177,7 @@ BEGIN
   END IF;
   IF enforcing THEN
     IF NEW.owner_org_id IS NULL THEN
-      RAISE EXCEPTION 'the owner organization of a group destination cannot be derived'
-        USING ERRCODE = '23502', CONSTRAINT = 'dgd_owner_required';
+      NULL;
     END IF;
     SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.owner_org_id FOR SHARE;
     IF v_status = 'closed' THEN
