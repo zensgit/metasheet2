@@ -517,7 +517,9 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'meta_links | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 2ecae6f4': 'parent:record_id',
   'meta_links | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 2ecae6f4~2': 'parent:record_id',
   'meta_multitable_custom_templates | packages/core-backend/src/multitable/custom-template-store.ts | createCustomTemplate | a38aebcc': 'column:tenant_id',
-  'meta_multitable_template_installs | packages/core-backend/src/multitable/template-install-dedupe.ts | runDeduplicatedIntent | c2b83b88': 'column:tenant_id',
+  'meta_multitable_template_installs | packages/core-backend/src/multitable/template-install-dedupe.ts | runDeduplicatedIntent | 3b9bec37': {
+    from: 'default', owner: 'MO-H14', why: 'mo_install_owner takes it from the base the statement names; in strict mode that base was found in the organization of the session just before',
+  },
   'meta_record_history_operation_members | packages/core-backend/src/multitable/recovery-archive-seals.ts | sealRestoreAggregateOperation | d9df85a7': 'parent:sheet_id',
   'meta_record_history_operations | packages/core-backend/src/multitable/operation-ledger.ts | sealOperation | 4376ed34': 'parent:sheet_id',
   'meta_record_history_operations | packages/core-backend/src/multitable/recovery-archive-seals.ts | sealArchiveSnapshotOperation | 09c1c8ff': 'parent:sheet_id',

@@ -227,6 +227,32 @@ suite('member groups belong to one organization', () => {
       expect(absent.body.error.code).toBe('SESSION_ORG_REQUIRED')
     })
 
+    it('hands out groups, their members and templates a page at a time, and says when there is more', async () => {
+      const names = async (path: string, key: string) => {
+        const { body } = await get('owner', path).expect(200)
+        const data = path.includes(local) ? body.data.item : body.data
+        return [data[key].length, data[key === 'members' ? 'membersHasMore' : 'hasMore']]
+      }
+      await q(`INSERT INTO platform_member_groups (name, org_id) SELECT 'paged-' || lpad(n::text, 3, '0'), 'default' FROM generate_series(1, 201) n`)
+      await q(`INSERT INTO delegated_role_scope_templates (name, created_by) SELECT 'paged-' || n, 'owner' FROM generate_series(1, 201) n`)
+      await q('INSERT INTO platform_member_group_members (group_id, user_id) SELECT $1, id FROM users WHERE id = ANY($2) ON CONFLICT DO NOTHING',
+        [local, ['member', 'outsider', 'delegate']])
+      try {
+        for (const path of ['/member-groups?q=paged-', '/scope-templates?q=paged-']) {
+          expect(await names(path, 'items')).toEqual([200, true])
+          expect(await names(path + '&pageSize=5000', 'items')).toEqual([200, true])
+          expect(await names(path + '&page=2', 'items')).toEqual([1, false])
+          expect(await names(path + '&page=nonsense&pageSize=-1', 'items')).toEqual([200, true])
+        }
+        expect(await names(`/member-groups/${local}?pageSize=2`, 'members')).toEqual([2, true])
+        expect(await names(`/member-groups/${local}?pageSize=2&page=2`, 'members')).toEqual([1, false])
+      } finally {
+        await q(`DELETE FROM platform_member_groups WHERE name LIKE 'paged-%'`)
+        await q(`DELETE FROM delegated_role_scope_templates WHERE name LIKE 'paged-%'`)
+        await q('DELETE FROM platform_member_group_members WHERE group_id = $1', [local])
+      }
+    })
+
     it('creates in the session organization and adds only its active members', async () => {
       await post('admin-b', '/member-groups', { name: 'Created', orgId: 'default' }).expect(200)
       expect(await q(`SELECT org_id FROM platform_member_groups WHERE name = 'Created'`)).toEqual([{ org_id: 'other' }])

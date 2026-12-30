@@ -159,7 +159,7 @@ import {
 } from '../admin/admin-user-birth-command'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { registerAdminUserRecycleRoutes } from './admin-user-recycle'
-import { jsonError, jsonOk, parsePagination } from '../util/response'
+import { jsonError, jsonOk, listPage, pageOf, parsePagination, type ListPage } from '../util/response'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contract'
 import { Logger } from '../core/logger'
@@ -1659,7 +1659,7 @@ function activeGroupMemberJoin(orgId: string | undefined, alias: 'gm' | 'gm2' = 
   return orgId ? ` AND ${activeMemberInOrgSql(`${alias}.user_id`, 'g.org_id')}` : ''
 }
 
-async function fetchPlatformMemberGroups(orgId: string | undefined, search = '') {
+async function fetchPlatformMemberGroups(orgId: string | undefined, search = '', page: ListPage = { limit: 200, offset: 0 }) {
   const trimmed = search.trim()
   const term = trimmed ? `%${trimmed}%` : '%'
   const result = await query<PlatformMemberGroupRow>(
@@ -1680,8 +1680,8 @@ async function fetchPlatformMemberGroups(orgId: string | undefined, search = '')
        OR COALESCE(g.description, '') ILIKE $1
      )${orgId ? ' AND g.org_id = $2' : ''}
      GROUP BY g.id, g.name, g.description, g.created_by, g.updated_by, g.created_at, g.updated_at
-     ORDER BY g.updated_at DESC, g.name ASC`,
-    orgId ? [term, orgId] : [term],
+     ORDER BY g.updated_at DESC, g.name ASC${orgId ? ', g.id LIMIT $3 OFFSET $4' : ''}`,
+    orgId ? [term, orgId, page.limit + 1, page.offset] : [term],
   )
 
   return result.rows.map((row) => ({
@@ -1696,7 +1696,7 @@ async function fetchPlatformMemberGroups(orgId: string | undefined, search = '')
   }))
 }
 
-async function fetchPlatformMemberGroupMembers(orgId: string | undefined, groupId: string) {
+async function fetchPlatformMemberGroupMembers(orgId: string | undefined, groupId: string, page: ListPage) {
   const result = await query<PlatformMemberGroupMemberRow>(
     `SELECT
         gm.group_id,
@@ -1710,8 +1710,8 @@ async function fetchPlatformMemberGroupMembers(orgId: string | undefined, groupI
      JOIN users u ON u.id = gm.user_id
      WHERE gm.group_id = $1${orgId ? ` AND ${memberGroupInOrgSql('gm.group_id', '$2')} AND ${activeMemberInOrgSql('gm.user_id', '$2')}` : ''}
        AND ${visibleUserPredicate('u')}
-     ORDER BY COALESCE(u.name, u.email) ASC, u.email ASC`,
-    orgId ? [groupId, orgId] : [groupId],
+     ORDER BY COALESCE(u.name, u.email) ASC, u.email ASC${orgId ? ', u.id LIMIT $3 OFFSET $4' : ''}`,
+    orgId ? [groupId, orgId, page.limit + 1, page.offset] : [groupId],
   )
 
   const userIds = result.rows.map((row) => row.user_id).filter(Boolean)
@@ -1827,7 +1827,7 @@ async function fetchPlatformMemberGroupMembershipsForUser(orgId: string | undefi
   }))
 }
 
-async function fetchPlatformMemberGroupDetail(orgId: string | undefined, groupId: string) {
+async function fetchPlatformMemberGroupDetail(orgId: string | undefined, groupId: string, page: ListPage = { limit: 200, offset: 0 }) {
   const [groupResult, members] = await Promise.all([
     query<PlatformMemberGroupRow>(
       `SELECT
@@ -1846,11 +1846,12 @@ async function fetchPlatformMemberGroupDetail(orgId: string | undefined, groupId
        LIMIT 1`,
       orgId ? [groupId, orgId] : [groupId],
     ),
-    fetchPlatformMemberGroupMembers(orgId, groupId),
+    fetchPlatformMemberGroupMembers(orgId, groupId, page),
   ])
 
   const group = groupResult.rows[0]
   if (!group) return null
+  const bounded = pageOf(members, page)
 
   return {
     id: group.id,
@@ -1861,7 +1862,7 @@ async function fetchPlatformMemberGroupDetail(orgId: string | undefined, groupId
     createdAt: group.created_at,
     updatedAt: group.updated_at,
     memberCount: Number(group.member_count || 0),
-    members,
+    ...(orgId ? { members: bounded.rows, membersHasMore: bounded.hasMore } : { members }),
   }
 }
 
@@ -1871,7 +1872,7 @@ function findDelegatedScopeTemplate(templateId: string, orgId: string | undefine
     : query<{ id: string }>('SELECT id FROM delegated_role_scope_templates WHERE id = $1 LIMIT 1', [templateId])
 }
 
-async function fetchDelegatedScopeTemplates(orgId: string | undefined, search = '') {
+async function fetchDelegatedScopeTemplates(orgId: string | undefined, search = '', page: ListPage = { limit: 200, offset: 0 }) {
   const trimmed = search.trim()
   const term = trimmed ? `%${trimmed}%` : '%'
   const result = await query<DelegatedScopeTemplateRow>(
@@ -1894,8 +1895,8 @@ async function fetchDelegatedScopeTemplates(orgId: string | undefined, search = 
        OR COALESCE(t.description, '') ILIKE $1
      )${orgId ? ` AND ${scopeTemplateInOrgSql('t.id', '$2')}` : ''}
      GROUP BY t.id, t.name, t.description, t.created_by, t.updated_by, t.created_at, t.updated_at
-     ORDER BY t.updated_at DESC, t.name ASC`,
-    orgId ? [term, orgId] : [term],
+     ORDER BY t.updated_at DESC, t.name ASC${orgId ? ', t.id LIMIT $3 OFFSET $4' : ''}`,
+    orgId ? [term, orgId, page.limit + 1, page.offset] : [term],
   )
 
   return result.rows.map((row) => ({
@@ -3270,10 +3271,12 @@ export function adminUsersRouter(): Router {
 
     try {
       const q = String(req.query.q || '').trim()
-      const items = await fetchPlatformMemberGroups(orgId, q)
+      const page = listPage(req.query)
+      const items = await fetchPlatformMemberGroups(orgId, q, page)
+      const bounded = pageOf(items, page)
       return jsonOk(res, {
         actorId: adminUserId,
-        items,
+        ...(orgId ? { items: bounded.rows, hasMore: bounded.hasMore } : { items }),
         query: q,
       })
     } catch (error) {
@@ -3335,7 +3338,7 @@ export function adminUsersRouter(): Router {
       const groupId = String(req.params.groupId || '').trim()
       if (!groupId) return jsonError(res, 400, 'GROUP_ID_REQUIRED', 'groupId is required')
 
-      const item = await fetchPlatformMemberGroupDetail(orgId, groupId)
+      const item = await fetchPlatformMemberGroupDetail(orgId, groupId, listPage(req.query))
       if (!item) return jsonError(res, 404, 'PLATFORM_MEMBER_GROUP_NOT_FOUND', 'Platform member group not found')
 
       return jsonOk(res, {
@@ -3355,10 +3358,12 @@ export function adminUsersRouter(): Router {
 
     try {
       const q = String(req.query.q || '').trim()
-      const items = await fetchDelegatedScopeTemplates(orgId, q)
+      const page = listPage(req.query)
+      const items = await fetchDelegatedScopeTemplates(orgId, q, page)
+      const bounded = pageOf(items, page)
       return jsonOk(res, {
         actorId: adminUserId,
-        items,
+        ...(orgId ? { items: bounded.rows, hasMore: bounded.hasMore } : { items }),
         query: q,
       })
     } catch (error) {

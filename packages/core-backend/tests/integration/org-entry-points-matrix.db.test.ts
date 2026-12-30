@@ -153,9 +153,10 @@ const ABSENT_IN_OTHER_WORDS: ReadonlyArray<readonly [path: RegExp, answer: Absen
   [/\/business-assistant\/model-center\/models\/:id$/, [404, 'MODEL_NOT_FOUND']],
   [/^\/api\/elearning\/admin\/analytics\/.*\/multitable$/, [404, 'not_found']],
 ]
-/** What a row of MO-H1 answers about an object of another organization; undefined for the rows of other slices. */
+/** What a row of these slices answers about an object of another organization; undefined for the rows of others. */
+const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H14'])
 const absentAnswerOf = (row: EntryRow): AbsentAnswer | undefined =>
-  row.owner === 'MO-H1' ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
+  ABSENT_IS_ABSENT.has(row.owner) ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
 /** E-learning says `{ error: CODE }`. */
 const answerOf = (reply: Reply): readonly [number, unknown] => [reply.status, reply.code ?? reply.data?.error]
 

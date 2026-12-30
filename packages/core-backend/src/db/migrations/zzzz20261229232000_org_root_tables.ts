@@ -3,7 +3,7 @@ import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts
 
 // Creation sets owner_id. Only numeric actors have a separate creator id in the audit log.
 // A legacy connection pointer counts only with the server's owner stamp.
-// A tenant that the backfill assigned is no evidence of its own.
+// A tenant that the backfill assigned is no evidence of its own: the one before it is.
 const EVIDENCE = `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
   SELECT DISTINCT e.*, 'migration:root-tables' FROM (
     SELECT 'data_sources' AS table_name, d.id, h.org_id, 'owner_home' AS source
@@ -19,7 +19,7 @@ const EVIDENCE = `INSERT INTO org_backfill_evidence (table_name, row_id, org_id,
       ) a ON a.resource_id = d.id JOIN user_home_org h ON h.user_id = a.user_id::text
     UNION ALL
     SELECT 'data_sources', d.id, o.org_id, 'tenant'
-      FROM data_sources d JOIN orgs o ON o.org_id = d.tenant_id AND o.shape_ok WHERE NOT d.tenant_backfilled
+      FROM data_sources d JOIN orgs o ON o.org_id = COALESCE(d.tenant_before, d.tenant_id) AND o.shape_ok WHERE NOT d.tenant_backfilled
     UNION ALL
     SELECT 'data_sources', d.id, o.org_id, 'connection'
       FROM data_sources d JOIN integration_external_systems c ON c.connection_id = d.id
@@ -57,13 +57,14 @@ export async function applyRootTableVerdicts(db: Kysely<unknown>): Promise<void>
   if (!db.isTransaction) return db.transaction().execute(applyRootTableVerdicts)
   await readEvidence(db)
   await sql`UPDATE data_sources r SET tenant_id = v.org_id,
-      tenant_backfilled = r.tenant_backfilled OR NULLIF(btrim(r.tenant_id), '') IS NULL
+      tenant_backfilled = r.tenant_backfilled OR NULLIF(btrim(r.tenant_id), '') IS NULL,
+      tenant_before = CASE WHEN r.tenant_backfilled OR r.tenant_before IS NOT NULL THEN r.tenant_before ELSE r.tenant_id END
     FROM org_backfill_verdict v
     WHERE v.table_name = 'data_sources' AND v.row_id = r.id AND v.verdict = 'assigned'
       AND r.tenant_id IS DISTINCT FROM v.org_id`.execute(db)
-  await sql`UPDATE meta_multitable_template_installs r SET tenant_id = v.org_id FROM org_backfill_verdict v
+  await sql`UPDATE meta_multitable_template_installs r SET owner_org_id = v.org_id FROM org_backfill_verdict v
     WHERE v.table_name = 'meta_multitable_template_installs' AND v.row_id = r.scope_digest AND v.verdict = 'assigned'
-      AND r.tenant_id IS DISTINCT FROM v.org_id`.execute(db)
+      AND r.owner_org_id IS DISTINCT FROM v.org_id`.execute(db)
   await sql`UPDATE dingtalk_group_destinations r SET owner_org_id = v.org_id FROM org_backfill_verdict v
     WHERE v.table_name = 'dingtalk_group_destinations' AND v.row_id = r.id AND v.verdict = 'assigned'
       AND r.owner_org_id IS DISTINCT FROM v.org_id`.execute(db)
@@ -74,7 +75,7 @@ export async function applyRootTableVerdicts(db: Kysely<unknown>): Promise<void>
 
 const GUARDS = [
   // These existing tenant columns accept unregistered tenants in shadow. A NULL template
-  // namespace (including the deduplication key of an install) is meaningful to older writers.
+  // namespace is meaningful to older writers.
   `CREATE FUNCTION mo.mo_root_tenant() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE enforcing boolean; v_status text;
 BEGIN
@@ -87,7 +88,9 @@ BEGIN
     IF TG_TABLE_NAME = 'data_sources' AND NOT enforcing THEN
       IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL THEN
         NEW.tenant_backfilled := false;
-      ELSIF OLD.tenant_backfilled AND NEW.tenant_id IS NULL THEN
+        NEW.tenant_before := NULL;
+      ELSIF OLD.tenant_backfilled AND NEW.tenant_id IS NULL OR NEW.tenant_id = OLD.tenant_before THEN
+        -- Compatibility mode saves the source with the tenant it goes on reading.
         NEW.tenant_id := OLD.tenant_id;
       END IF;
     END IF;
@@ -113,10 +116,35 @@ BEGIN
 END $$`,
   `CREATE TRIGGER ds_tenant BEFORE INSERT OR UPDATE OF tenant_id ON data_sources
     FOR EACH ROW EXECUTE FUNCTION mo.mo_root_tenant()`,
-  `CREATE TRIGGER mt_install_tenant BEFORE INSERT OR UPDATE OF tenant_id ON meta_multitable_template_installs
-    FOR EACH ROW EXECUTE FUNCTION mo.mo_root_tenant()`,
   `CREATE TRIGGER mt_template_tenant BEFORE INSERT OR UPDATE OF tenant_id ON meta_multitable_custom_templates
     FOR EACH ROW EXECUTE FUNCTION mo.mo_root_tenant()`,
+  // The tenant of an install is part of the key it is found by, so it stays what the request said. Whose the install is
+  // follows from its base. A row whose intent is carried out again gets a new base, and with it the owner of that one.
+  `CREATE FUNCTION mo.mo_install_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE enforcing boolean; v_status text;
+BEGIN
+  enforcing := mo.mo_rule_mode('isolation') = 'enforcing';
+  IF TG_OP = 'INSERT' AND NEW.owner_org_id IS NULL
+     OR TG_OP = 'UPDATE' AND NEW.base_id IS DISTINCT FROM OLD.base_id AND NEW.owner_org_id IS NOT DISTINCT FROM OLD.owner_org_id THEN
+    SELECT org_id INTO NEW.owner_org_id FROM public.meta_bases WHERE id = NEW.base_id;
+  END IF;
+  IF NOT enforcing THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' AND NEW.owner_org_id IS DISTINCT FROM OLD.owner_org_id THEN
+    RAISE EXCEPTION 'the owner organization of an install is immutable'
+      USING ERRCODE = '23514', CONSTRAINT = 'org_id_immutable';
+  END IF;
+  IF NEW.owner_org_id IS NULL THEN
+    RAISE EXCEPTION 'the owner organization of an install cannot be derived'
+      USING ERRCODE = '23502', CONSTRAINT = 'org_id_required';
+  END IF;
+  SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.owner_org_id FOR SHARE;
+  IF v_status = 'closed' THEN
+    RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';
+  END IF;
+  RETURN NEW;
+END $$`,
+  `CREATE TRIGGER mt_install_owner BEFORE INSERT OR UPDATE OF owner_org_id, base_id ON meta_multitable_template_installs
+    FOR EACH ROW EXECUTE FUNCTION mo.mo_install_owner()`,
   `CREATE FUNCTION mo.mo_dgd_owner() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE enforcing boolean; v_status text;
 BEGIN
@@ -164,7 +192,7 @@ LANGUAGE sql STABLE AS $$
   SELECT t.table_name, t.checked, t.unattributed, t.unresolved, t.drift + CASE t.table_name
       WHEN 'meta_multitable_template_installs' THEN (
         SELECT count(*) FROM public.meta_multitable_template_installs i JOIN public.meta_bases b ON b.id = i.base_id
-         WHERE i.tenant_id <> b.org_id)
+         WHERE i.owner_org_id <> b.org_id)
       WHEN 'dingtalk_group_destinations' THEN (
         SELECT count(*) FROM public.dingtalk_group_destinations d
           LEFT JOIN public.meta_sheets s ON s.id = d.sheet_id LEFT JOIN public.meta_bases b ON b.id = s.base_id
@@ -183,16 +211,19 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`LOCK TABLE integration_external_systems IN SHARE ROW EXCLUSIVE MODE`.execute(db)
   // Loading an originally tenantless source in compatibility mode must keep its original
   // registration policy, including the refusal of service runs.
-  await sql`ALTER TABLE data_sources ADD COLUMN tenant_backfilled boolean NOT NULL DEFAULT false`.execute(db)
+  // tenant_before is what the backfill replaced: down puts it back, and compatibility mode goes on reading it.
+  await sql`ALTER TABLE data_sources ADD COLUMN tenant_backfilled boolean NOT NULL DEFAULT false,
+    ADD COLUMN tenant_before text`.execute(db)
   await sql`ALTER TABLE dingtalk_group_destinations ADD COLUMN owner_org_id text
     CONSTRAINT dgd_owner_org_fk REFERENCES orgs (org_id)`.execute(db)
-  await sql`LOCK TABLE meta_multitable_template_installs, meta_multitable_custom_templates
-    IN SHARE ROW EXCLUSIVE MODE`.execute(db)
-  // All four tables are already checked by mo_scoped_table_blockers. For the new anchor
-  // it checks presence and verdict drift, and dgd_owner_org_fk enforces registration.
+  await sql`ALTER TABLE meta_multitable_template_installs ADD COLUMN owner_org_id text
+    CONSTRAINT mti_owner_org_fk REFERENCES orgs (org_id)`.execute(db)
+  await sql`LOCK TABLE meta_multitable_custom_templates IN SHARE ROW EXCLUSIVE MODE`.execute(db)
+  // All four tables are already checked by mo_scoped_table_blockers. For the two new anchors
+  // it checks presence and verdict drift, and their foreign keys enforce registration.
   await sql`INSERT INTO org_scoped_tables (table_name, anchor_column, null_policy, key_column) VALUES
     ('data_sources', 'tenant_id', 'forbidden', 'id'),
-    ('meta_multitable_template_installs', 'tenant_id', 'forbidden', 'scope_digest'),
+    ('meta_multitable_template_installs', 'owner_org_id', 'forbidden', 'scope_digest'),
     ('meta_multitable_custom_templates', 'tenant_id', 'forbidden', 'id'),
     ('dingtalk_group_destinations', 'owner_org_id', 'forbidden', 'id')`.execute(db)
   await applyRootTableVerdicts(db)
@@ -233,7 +264,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
       RAISE EXCEPTION 'root tables down refused: destination ownership cannot be recovered' USING ERRCODE = '55000';
     END IF;
   END $$`.execute(db)
-  // Down empties the organization that the backfill gave a source, so it has to be what up would write again, judged
+  // Down takes back the organization that the backfill gave a source, so it has to be what up would write again, judged
   // on the evidence of now. The locks come in the order of up.
   await sql`LOCK TABLE integration_external_systems IN SHARE ROW EXCLUSIVE MODE`.execute(db)
   await sql`LOCK TABLE data_sources IN ACCESS EXCLUSIVE MODE`.execute(db)
@@ -243,7 +274,8 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     IF EXISTS (SELECT 1 FROM data_sources d
                  LEFT JOIN org_backfill_verdict v ON v.table_name = 'data_sources' AND v.row_id = d.id
                   AND v.verdict = 'assigned'
-                WHERE d.tenant_backfilled AND d.tenant_id IS NOT NULL AND v.org_id IS DISTINCT FROM d.tenant_id) THEN
+                WHERE (d.tenant_backfilled OR d.tenant_before IS NOT NULL) AND d.tenant_id IS NOT NULL
+                  AND v.org_id IS DISTINCT FROM d.tenant_id) THEN
       RAISE EXCEPTION 'root tables down refused: the organization of a data source cannot be derived again'
         USING ERRCODE = '55000';
     END IF;
@@ -251,14 +283,15 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`DROP FUNCTION mo.mo_scoped_table_blockers()`.execute(db)
   await sql`ALTER FUNCTION mo.mo_scoped_table_blockers_before_roots() RENAME TO mo_scoped_table_blockers`.execute(db)
   await sql`DROP TRIGGER ds_tenant ON data_sources`.execute(db)
-  await sql`DROP TRIGGER mt_install_tenant ON meta_multitable_template_installs`.execute(db)
+  await sql`DROP TRIGGER mt_install_owner ON meta_multitable_template_installs`.execute(db)
   await sql`DROP TRIGGER mt_template_tenant ON meta_multitable_custom_templates`.execute(db)
   await sql`DROP TRIGGER dgd_owner ON dingtalk_group_destinations`.execute(db)
-  await sql`DROP FUNCTION mo.mo_root_tenant(), mo.mo_dgd_owner()`.execute(db)
+  await sql`DROP FUNCTION mo.mo_root_tenant(), mo.mo_dgd_owner(), mo.mo_install_owner()`.execute(db)
   await sql`DELETE FROM org_backfill_evidence WHERE table_name IN (${sql.join(TABLES)})`.execute(db)
   await sql`DELETE FROM org_scoped_tables WHERE table_name IN (${sql.join(TABLES)})`.execute(db)
-  await sql`UPDATE data_sources SET tenant_id = NULL WHERE tenant_backfilled`.execute(db)
-  await sql`ALTER TABLE data_sources DROP COLUMN tenant_backfilled`.execute(db)
+  await sql`UPDATE data_sources SET tenant_id = tenant_before WHERE tenant_backfilled OR tenant_before IS NOT NULL`.execute(db)
+  await sql`ALTER TABLE data_sources DROP COLUMN tenant_backfilled, DROP COLUMN tenant_before`.execute(db)
+  await sql`ALTER TABLE meta_multitable_template_installs DROP COLUMN owner_org_id`.execute(db)
   await sql`ALTER TABLE dingtalk_group_destinations DROP COLUMN owner_org_id`.execute(db)
   await restoreMigrationTimeouts(db, saved)
 }
