@@ -203,7 +203,6 @@ const omissions: Inventory = {
   },
   'integration/yida-sheet-source-host.ts': { 'loadFields → loadFieldsForSheet': [readable] },
   'integration/yida-source-reauthorization-host.ts': { 'loadFields → loadFieldsForSheet': [snapshot] },
-  'integrations/dingtalk/interactive-card-callback.ts': { 'dispatch → executeApprovalActionFromCardDelivery': ['open: MO-H6b MX-37'] },
   'multitable/automation-executor.ts': {
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteAuthority (conditional)': [behind('resolveCrossBaseWriteTarget → sheetsInsideFence')],
     'evaluateCrossBaseWriteGate → resolveCrossBaseWriteTarget (conditional)': [behind('actingForSheet → sheetsInsideFence')],
@@ -269,6 +268,7 @@ const omissions: Inventory = {
   },
   'routes/approvals.ts': {
     'GET /api/approvals/directory/departments → resolveApprovalRequesterOrgRelations (conditional)': [compatibility('requireActingOrg')],
+    'POST /api/approvals/:id/actions → isTemplateRuntimeInstance (conditional)': [compatibility('isTemplateRuntimeInstance')],
     'POST /api/approvals/:id/remind → canReadApprovalInstance (conditional)': [compatibility('canReadApprovalInstance')],
   },
   'routes/automation-test-run-sample.ts': {

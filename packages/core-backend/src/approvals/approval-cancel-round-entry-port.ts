@@ -886,6 +886,7 @@ export async function dispatchOnLatestCancelRound(
     : []
   try {
     const service = new ApprovalProductService()
+    const { actingOrgId } = await requestOrganization(query, documentInstanceId)
     // AOI-12: this very object, for this round's own instance, is what the service's cancel-round
     // gate recognises as coming from the entry port. Registered here and nowhere else; the object
     // carries no mark of it, so a copy of it (or a request built by any other door) is not recognised.
@@ -896,6 +897,7 @@ export async function dispatchOnLatestCancelRound(
       dispatchRequest,
       {
         userId: actor.userId,
+        ...(actingOrgId ? { actingOrgId } : {}),
         userName: actor.userName || actor.userId,
         roles: [...CANCEL_ROUND_DISPATCH_ROLE_CLAIMS],
         ip: actor.ip ?? null,
@@ -1058,7 +1060,7 @@ export async function listSeatedPendingCancelRoundsV1(
   return seated
 }
 
-/** The attendance side found the document through a request of its organization: that is the one it is read for. */
+/** The attendance side found the document through a request of its organization: that is the one it is read and decided for. */
 async function requestOrganization(query: Queryable, documentInstanceId: string): Promise<OrgBoundAccess> {
   if (!isMultiOrgStrict()) return {}
   const { rows } = await query.query('SELECT DISTINCT org_id FROM attendance_requests WHERE approval_instance_id = $1', [documentInstanceId])
@@ -1082,7 +1084,10 @@ export function buildApprovalCancelRoundEntryPort(deps: CancelRoundEntryPortDeps
         // the count push below.
         await service.createCancelRoundInstance(
           documentInstanceId,
-          { userId: actor.userId, ...(actor.userName !== undefined ? { userName: actor.userName } : {}) },
+          {
+            userId: actor.userId, ...(actor.userName !== undefined ? { userName: actor.userName } : {}),
+            ...await requestOrganization(db(), documentInstanceId),
+          },
           { reason: options.reason ?? null },
         )
       } catch (error) {

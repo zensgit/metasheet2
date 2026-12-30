@@ -40,6 +40,7 @@ import type {
 } from './approval-bridge-types'
 import { APPROVAL_ERROR_CODES } from './approval-bridge-types'
 import { collectRoutingDriverFieldIds } from './approval-routing-fields'
+import { lockApprovalInstance } from './approval-instance-org-loader'
 import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
 import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
@@ -1363,13 +1364,7 @@ export class ApprovalBridgeService {
     try {
       await client.query('BEGIN')
 
-      const lockedResult = await client.query<ApprovalInstanceRow>(
-        `SELECT * FROM approval_instances
-         WHERE id = $1
-         FOR UPDATE`,
-        [id],
-      )
-      const instance = lockedResult.rows[0]
+      const instance = await lockApprovalInstance<ApprovalInstanceRow>(client, 'bridge', id, actor)
       if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }

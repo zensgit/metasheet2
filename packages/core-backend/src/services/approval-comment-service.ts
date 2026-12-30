@@ -26,8 +26,9 @@ import { randomUUID } from 'crypto'
 import { canReadApprovalInstance, isPlmApprovalId } from './approval-instance-readability'
 import { commentPushRecipients } from './comment-push-recipients'
 import { visibleUserPredicate } from '../admin/user-visibility'
-import type { OrgBoundAccess } from '../org/object-org'
+import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { orgPeopleCondition } from '../org/org-directory-search'
+import { keepPrincipals } from '../org/principal-wall'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { transaction as runInTransaction } from '../db/pg'
 
@@ -184,6 +185,11 @@ function resolveMentions(body: string, explicit?: string[]): string[] {
   return explicit ? normalizeMentionList(explicit) : parseMentionsFromBody(body)
 }
 
+/** In strict mode a comment names active members of the approval's organization; anybody else is left out without a word. */
+async function memberMentions(db: Queryable, access: OrgBoundAccess, userIds: string[]): Promise<string[]> {
+  return (await keepPrincipals((text, params) => db.query(text, params), { orgId: fenceOrgOf(access) ?? '' }, { userIds })).userIds
+}
+
 // ------------------------------------------------------------------------------------------------
 // R7 — body validation, values-free (never echoes the body or its length back to the caller).
 // ------------------------------------------------------------------------------------------------
@@ -333,10 +339,11 @@ export async function createApprovalComment(
   if (input.parentId) {
     await resolveParentOrThrow(db, input.instanceId, input.parentId)
   }
-  const mentions = resolveMentions(body, input.mentions)
+  const requested = resolveMentions(body, input.mentions)
   const id = `acmt_${randomUUID()}`
 
   const row = await runInTransaction(async (client) => {
+    const mentions = await memberMentions(client, input, requested)
     const insertRes = await client.query(
       `INSERT INTO approval_comments (id, instance_id, parent_id, author_id, body, mentions)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb)
@@ -412,7 +419,11 @@ export async function editApprovalComment(
   if (existing.deleted_at) throw new ApprovalCommentDeletedError()
 
   const body = assertValidBody(input.body)
-  const mentions = resolveMentions(body, input.mentions)
+  const requested = resolveMentions(body, input.mentions)
+  // Somebody named here before may have left since.
+  const previous = new Set(normalizeMentionsColumn(existing.mentions))
+  const allowed = new Set([...previous, ...await memberMentions(db, input, requested.filter((id) => !previous.has(id)))])
+  const mentions = requested.filter((id) => allowed.has(id))
 
   // R8: updated_at + edited_at move; created_at + author_id NEVER do.
   const result = await db.query(

@@ -13,6 +13,7 @@ import { createRequire } from 'node:module'
 import { basename, resolve } from 'node:path'
 import type { Request, Response } from 'express'
 import { jsonError } from '../util/response'
+import { isOrgActive, type OrgQuery } from './org-membership'
 
 interface SharedSessionOrgResolver {
   readonly SESSION_ORG_REQUIRED_CODE: string
@@ -50,4 +51,12 @@ export function requireActingOrg(req: Request, res: Response): string | null {
   if (orgId) return orgId
   refuseWithoutSessionOrg(res)
   return null
+}
+
+/** Strict entries without a session act only for the active organization of the verified object. */
+export async function deriveEntryOrg(
+  query: OrgQuery, orgId: string | null | undefined,
+): Promise<{ actingOrgId: string } | null> {
+  if (!orgId || orgId.trim() !== orgId || !await isOrgActive(query, orgId)) return null
+  return { actingOrgId: orgId }
 }

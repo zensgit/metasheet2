@@ -400,7 +400,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       await done(returned, 'aAdmin', { action: 'return', targetNodeKey: 'one' })
       expect.soft(await seats(returned), 'return').toEqual([fx.users.aAdmin])
       await q(`UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute', current_node_timeout_effect = 'jump' WHERE instance_id = $1`, [timed])
-      await (await service()).applyNodeTimeoutEffect(timed, 'jump')
+      await (await service()).applyNodeTimeoutEffect(timed, 'jump', { actingOrgId: fx.orgs.a })
       expect.soft(await seats(timed), 'time limit').toEqual([boss])
     })
 
@@ -585,7 +585,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       for (const [to, expected] of [[left, fx.users.aAdmin], [boss, boss]] as const) {
         const id = await started(await passes(to))
         await q(`UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute', current_node_timeout_effect = 'transfer' WHERE instance_id = $1`, [id])
-        await (await service()).applyNodeTimeoutEffect(id, 'transfer')
+        await (await service()).applyNodeTimeoutEffect(id, 'transfer', { actingOrgId: fx.orgs.a })
         expect.soft(await seats(id)).toEqual([expected])
       }
     })
@@ -604,6 +604,9 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     const { buildApprovalCancelRoundEntryPort } = await import('../../src/approvals/approval-cancel-round-entry-port')
     const id = await started(await published({ config: people(fx.users.moved) }))
     await done(id, 'moved', { action: 'approve' })
+    // The attendance side starts it, and its request names the organization.
+    await q(`INSERT INTO attendance_requests (id, org_id, user_id, work_date, request_type, status, approval_instance_id, approval_workflow_key)
+      SELECT $1, $2, $3, CURRENT_DATE, 'leave', 'approved', id, workflow_key FROM approval_instances WHERE id = $4`, [randomUUID(), fx.orgs.a, fx.users.aMember, id])
     const cancel = () => buildApprovalCancelRoundEntryPort().launch(id, { userId: fx.users.aMember })
     await member(fx.users.moved, fx.orgs.a, false)
     const before = await picture()

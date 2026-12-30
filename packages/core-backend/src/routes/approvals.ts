@@ -67,6 +67,7 @@ import {
   buildApprovalRemindNotificationMessage,
 } from '../services/approval-remind-notification'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
+import { lockApprovalInstance } from '../services/approval-instance-org-loader'
 import {
   canReadApprovalInstance,
   canAccessBoundHandoffOrg,
@@ -1543,7 +1544,7 @@ async function settleLegacyDecisionThroughSharedPath(
   id: string,
   action: 'approve' | 'reject',
   comment: string | null,
-  actor: { userId: string; userName: string; roles: string[]; ip: string | null; userAgent: string | null },
+  actor: OrgBoundAccess & { userId: string; userName: string; roles: string[]; ip: string | null; userAgent: string | null },
   precondition: { expectedVersion: number; reason: string | null },
 ): Promise<{ status: string; version: number }> {
   await productService.dispatchAction(
@@ -3871,29 +3872,22 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       try {
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<{
+        const instance = await lockApprovalInstance<{
           id: string
           status: string
           source_system: string | null
           requester_snapshot: { id?: string | null } | null
           title: string | null
           request_no: string | null
-        }>(
-          `SELECT id, status, source_system, requester_snapshot, title, request_no
-           FROM approval_instances
-           WHERE id = $1
-           FOR UPDATE`,
-          [id],
-        )
+        }>(client, 'remind', id, approvalSessionOrg(req))
 
-        if (instanceResult.rows.length === 0) {
+        if (!instance) {
           await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
         }
 
-        const instance = instanceResult.rows[0]
         const requesterId = instance.requester_snapshot?.id ?? null
         const actorPerms = Array.isArray(req.user?.permissions)
           ? req.user!.permissions.filter((p): p is string => typeof p === 'string')
@@ -4510,7 +4504,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       if (!approval) {
         const templateRuntimeInstance = isPlmApprovalId(req.params.id)
           ? false
-          : await productService.isTemplateRuntimeInstance(req.params.id)
+          : await productService.isTemplateRuntimeInstance(req.params.id, ...approvalReadOrg(req))
         if (templateRuntimeInstance) {
           approval = await productService.dispatchAction(
             req.params.id,
@@ -4617,21 +4611,15 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       try {
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<ApprovalInstance>(
-          `SELECT * FROM approval_instances
-           WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform'
-           FOR UPDATE`,
-          [id],
-        )
+        const instance = await lockApprovalInstance<ApprovalInstance>(client, 'route', id, approvalSessionOrg(req))
 
-        if (instanceResult.rows.length === 0) {
+        if (!instance) {
           await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
         }
 
-        const instance = instanceResult.rows[0]
         if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
           await cleanup.rollback()
           return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
@@ -4943,21 +4931,15 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       try {
         await client.query('BEGIN')
 
-        const instanceResult = await client.query<ApprovalInstance>(
-          `SELECT * FROM approval_instances
-           WHERE id = $1 AND COALESCE(source_system, 'platform') = 'platform'
-           FOR UPDATE`,
-          [id],
-        )
+        const instance = await lockApprovalInstance<ApprovalInstance>(client, 'route', id, approvalSessionOrg(req))
 
-        if (instanceResult.rows.length === 0) {
+        if (!instance) {
           await cleanup.rollback()
           return res.status(404).json(
             approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
           )
         }
 
-        const instance = instanceResult.rows[0]
         if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
           await cleanup.rollback()
           return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))

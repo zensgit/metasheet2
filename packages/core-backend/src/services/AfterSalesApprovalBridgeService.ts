@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto'
 import { Logger } from '../core/logger'
 import { pool } from '../db/pg'
 import { pgClientCleanup } from '../db/pg-client-cleanup'
+import { tenantContext } from '../db/sharding/tenant-context'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { isOrgActive } from '../org/org-membership'
 import type {
@@ -455,6 +456,7 @@ export class AfterSalesApprovalBridgeService {
       } as ApprovalActionRequest,
       {
         userId: input.actorId,
+        ...(isMultiOrgStrict() ? { actingOrgId: tenantContext.getTenantId() } : {}),
         userName: input.actorName,
         ip: input.ip,
         userAgent: input.userAgent,

@@ -261,7 +261,7 @@ export async function executeApprovalActionFromCardDelivery(
     token: string
     decision: ApprovalCardDecision
     comment?: string
-    actor: { userId: string; userName: string; authenticatedTenantId?: string; roles?: string[]; ip?: string | null; userAgent?: string | null }
+    actor: { userId: string; userName: string; authenticatedTenantId?: string; actingOrgId?: string; roles?: string[]; ip?: string | null; userAgent?: string | null }
   },
 ): Promise<ApprovalCardActionOutcome> {
   // DT-R2: row first, then verify against the row's own integration secret (see summary path).
@@ -269,8 +269,8 @@ export async function executeApprovalActionFromCardDelivery(
   if (!delivery) return { status: 'not_found' }
   if (!(await verifyApprovalCardLinkToken(input.deliveryId, input.token, deps.query, delivery.integration_id))) return { status: 'not_found' }
 
-  // No organization in this path: a decision sent from the message itself comes without a session.
-  const preSummary = await buildSummary(deps.query, delivery, input.actor.userId, undefined)
+  const organization = fenceOrgOf(input.actor)
+  const preSummary = await buildSummary(deps.query, delivery, input.actor.userId, organization)
   if (!preSummary) return { status: 'not_found' }
   if (!preSummary.actionable) return { status: 'stale', summary: preSummary }
 
@@ -286,6 +286,7 @@ export async function executeApprovalActionFromCardDelivery(
       {
         userId: input.actor.userId,
         ...(input.actor.authenticatedTenantId ? { authenticatedTenantId: input.actor.authenticatedTenantId } : {}),
+        ...(input.actor.actingOrgId ? { actingOrgId: input.actor.actingOrgId } : {}),
         userName: input.actor.userName,
         roles: input.actor.roles ?? [],
         ip: input.actor.ip ?? null,
@@ -296,7 +297,7 @@ export async function executeApprovalActionFromCardDelivery(
     const err = error as { statusCode?: number; status?: number; code?: string; message?: string }
     const summary = (await (async () => {
       const fresh = await findDingTalkApprovalCardDeliveryById(deps.query, input.deliveryId)
-      return fresh ? buildSummary(deps.query, fresh, input.actor.userId, undefined) : null
+      return fresh ? buildSummary(deps.query, fresh, input.actor.userId, organization) : null
     })()) ?? preSummary
     // P1-1 TOCTOU close: the engine's authoritative in-txn card→round binding threw because a
     // concurrent advance (or same-node re-entry) raced the wrapper's pre-read — the card is stale,
@@ -326,6 +327,6 @@ export async function executeApprovalActionFromCardDelivery(
   // longer valid — and nothing surfaced it. Do not reintroduce a post-commit claim: a claim that runs
   // after the decision is durable cannot gate the decision.
   const fresh = await findDingTalkApprovalCardDeliveryById(deps.query, input.deliveryId)
-  const summary = fresh ? await buildSummary(deps.query, fresh, input.actor.userId, undefined) : null
+  const summary = fresh ? await buildSummary(deps.query, fresh, input.actor.userId, organization) : null
   return { status: 'ok', summary: summary ?? preSummary }
 }

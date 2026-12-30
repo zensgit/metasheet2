@@ -759,6 +759,28 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     rows: ['POST /api/approvals/sync/plm'],
   },
   {
+    file: 'integration/approval-action-org.db.test.ts',
+    test: '$name: a foreign approval is answered like an unknown id and stays as it was',
+    rows: [
+      'POST /api/approval-card-deliveries/:deliveryId/actions',
+      'POST /api/approvals/:id/actions',
+      'POST /api/approvals/:id/approve',
+      'POST /api/approvals/:id/jump',
+      'POST /api/approvals/:id/reject',
+      'POST /api/approvals/:id/remind',
+    ],
+  },
+  {
+    file: 'integration/approval-action-org.db.test.ts',
+    test: 'decides from the inbox in the own organization only',
+    rows: ['POST /api/approvals/:id/inbox-decision'],
+  },
+  {
+    file: 'integration/approval-action-org.db.test.ts',
+    test: 'hands over the seats of the own approvals only',
+    rows: ['POST /api/approvals/admin/reassign'],
+  },
+  {
     file: 'unit/multi-org-fenced-startup.test.ts',
     test: 'refuses the metrics stream in strict mode before starting any consumer',
     rows: [

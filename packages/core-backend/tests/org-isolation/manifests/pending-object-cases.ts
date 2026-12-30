@@ -312,17 +312,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer plugins/plugin-elearning/lib/jobs.cjs startJobsWorker setInterval((function))',
   'timer plugins/plugin-elearning/lib/notification-runtime.cjs startNotificationRuntime setInterval((function))',
   'timer plugins/plugin-elearning/lib/stats-daily-producer-runtime.cjs startStatsDailyProducerRuntime setInterval((function))',
-  // MX-37
-  'POST /api/approval-card-deliveries/:deliveryId/actions',
-  'POST /api/approvals/:id/actions',
-  'POST /api/approvals/:id/approve',
-  'POST /api/approvals/:id/inbox-decision',
-  'POST /api/approvals/:id/jump',
-  'POST /api/approvals/:id/reject',
-  'POST /api/approvals/:id/remind',
-  'POST /api/approvals/admin/reassign',
-  'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
-  'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
   // MX-38
   'FORM GET /api/multitable/form-context',
   'FORM POST /api/multitable/views/:viewId/submit',

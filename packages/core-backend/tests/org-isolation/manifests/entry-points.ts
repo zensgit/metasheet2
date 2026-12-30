@@ -81,7 +81,7 @@ export const FAMILIES: Readonly<Record<string, EntryFamily>> = {
   'MX-33': { title: 'PLM 与联邦', target: 'close', status: 'sealed', owner: 'MO-H13', auth: 'session', org: 'session' },
   'MX-34': { title: '平台级管理面', target: 'platform', status: 'platform', owner: 'MO-H13', auth: 'session', org: 'platform' },
   'MX-35': { title: '不含组织数据的端点', target: 'empty', status: 'empty', owner: 'MO-S2a', auth: 'none', org: 'none' },
-  'MX-37': { title: '审批决定事务', target: 'isolate', status: 'gap', owner: 'MO-H6b', auth: 'session', org: 'session' },
+  'MX-37': { title: '审批决定事务', target: 'isolate', status: 'sealed', owner: 'MO-H6b', auth: 'session', org: 'session' },
   'MX-38': { title: '公开表单（匿名）', target: 'isolate', status: 'gap', owner: 'MO-H15', auth: 'public-form', org: 'form-sheet' },
   'MX-39': { title: '不经会话的认证：API token、签名票据、全局门之前的路由', target: 'isolate', status: 'gap', owner: 'MO-H15', auth: 'api-token', org: 'token-row' },
   'MX-40': { title: 'integration-core（含备料）', target: 'isolate', status: 'gap', owner: 'MO-H10', auth: 'session', org: 'session' },

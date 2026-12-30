@@ -3017,6 +3017,7 @@ jobs:
             tests/integration/org-grant-writers.db.test.ts \
             tests/integration/org-role-owners.db.test.ts \
             tests/integration/approval-read-org.db.test.ts \
+            tests/integration/approval-action-org.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \
@@ -3064,7 +3065,7 @@ jobs:
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
             tests/integration/dingtalk-openid-review.db.test.ts \
             --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 220
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 221
           node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results

@@ -495,17 +495,26 @@ export class ApprovalMetricsService {
    * T1-1 node-timeout scan: rows whose current node has passed its deadline and not yet fired
    * (deadline NULL after firing/decision => excluded by the partial index). Single-shot is
    * enforced by `markNodeTimeoutFired` clearing the deadline.
+   * In strict mode only rows of an active organization, with that organization: the others keep their deadline.
    */
-  async scanNodeTimeouts(now: Date): Promise<Array<{ instanceId: string; effect: string }>> {
-    const result = await this.query<{ instance_id: string; current_node_timeout_effect: string | null }>(
-      `SELECT instance_id, current_node_timeout_effect
+  async scanNodeTimeouts(now: Date): Promise<Array<{ instanceId: string; effect: string; actingOrgId?: string }>> {
+    const result = await this.query<{ instance_id: string; current_node_timeout_effect: string | null; org_id?: string }>(
+      isMultiOrgStrict() ? `SELECT m.instance_id, m.current_node_timeout_effect, i.org_id
+         FROM approval_metrics m
+         JOIN approval_instances i ON i.id = m.instance_id
+         JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'
+        WHERE m.terminal_at IS NULL
+          AND m.current_node_deadline_at IS NOT NULL
+          AND m.current_node_deadline_at < $1` : `SELECT instance_id, current_node_timeout_effect
          FROM approval_metrics
         WHERE terminal_at IS NULL
           AND current_node_deadline_at IS NOT NULL
           AND current_node_deadline_at < $1`,
       [now.toISOString()],
     )
-    return result.rows.map((r) => ({ instanceId: r.instance_id, effect: r.current_node_timeout_effect ?? 'remind' }))
+    return result.rows.map((r) => ({
+      instanceId: r.instance_id, effect: r.current_node_timeout_effect ?? 'remind', ...(r.org_id ? { actingOrgId: r.org_id } : {}),
+    }))
   }
 
   /** Mark a node-timeout as fired (clear deadline + effect) so it can never re-fire for this activation. */
