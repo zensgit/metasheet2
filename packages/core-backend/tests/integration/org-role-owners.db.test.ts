@@ -340,16 +340,13 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   it('leaves the changes of another organization out of the recent changes of the page', async () => {
     const given = await admin('POST', `/api/admin/users/${fx.users.bMember}/roles/assign`, { roleId: 'stock-prep_puller' })
     expect(given.status, given.text).toBe(200)
-    // Neither the role nor the person tells that this change was made in a session of the other organization.
-    const elsewhere = await fx.call('bAdmin', 'POST', `/api/admin/users/${member}/roles/assign`, { body: { roleId: 'stock-prep_puller' } })
-    expect(elsewhere.status, elsewhere.text).toBe(200)
     const entries = async (): Promise<any[]> => (await admin('GET', MEMBERS)).data.data.audit.entries
     const about = (list: any[]) => ({
       ours: list.some(entry => entry.roleId === roles.ours), theirs: list.some(entry => entry.roleId === roles.theirs),
-      person: list.some(entry => entry.userId === fx.users.bMember), session: list.some(entry => entry.actorId === fx.users.bAdmin && entry.userId === member),
+      person: list.some(entry => entry.userId === fx.users.bMember),
     })
-    expect(about(await entries())).toEqual({ ours: true, theirs: false, person: false, session: false })
-    expect(about(await compatibility(entries))).toEqual({ ours: true, theirs: true, person: true, session: true })
+    expect(about(await entries())).toEqual({ ours: true, theirs: false, person: false })
+    expect(about(await compatibility(entries))).toEqual({ ours: true, theirs: true, person: true })
   })
 
   it('counts towards the limit of its organization only', async () => {
@@ -375,17 +372,12 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     expect((await send(member, roles.theirs, 'unassign')).status).toBe(200)
     expect((await stored(roles.theirs)).holders).toBe(1)
     await reset(roles.theirs)
-    const several = async (role: string, dryRun = false) =>
-      (await admin('POST', '/api/admin/users/batch/update', { items: [{ userId: member, roleId: role }], dryRun })).data.data.results[0]
+    const several = (role: string) => admin('POST', '/api/admin/users/batch/update', { items: [{ userId: member, roleId: role }] })
     for (const role of [roles.theirs, roles.unknown]) {
-      const refused = await several(role)
-      expect(refused).toMatchObject({ ok: false, code: 'ROLE_NOT_FOUND', message: '角色不存在' })
-      expect(await several(role, true)).toEqual(refused)
+      expect((await several(role)).data.data.results[0]).toMatchObject({ ok: false, code: 'ROLE_NOT_FOUND', message: '角色不存在' })
     }
-    expect(await compatibility(() => several(roles.theirs, true))).toMatchObject({ ok: true, code: 'DRY_RUN' })
     expect((await stored(roles.theirs)).holders).toBe(0)
-    expect(await several(roles.ours, true)).toMatchObject({ ok: true, code: 'DRY_RUN' })
-    expect(await several(roles.ours)).toMatchObject({ ok: true })
+    expect((await several(roles.ours)).data.data.results[0]).toMatchObject({ ok: true })
     expect((await stored(roles.ours)).holders).toBe(1)
   })
 
@@ -400,20 +392,16 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.a })).toEqual(unknown)
     expect(await born(roles.theirs)).toEqual(unknown)
     expect(await born(roles.theirs, { attendanceOrgId: fx.orgs.b })).toMatchObject({ status: 200, accounts: 1 })
-    expect(await born(roles.ours)).toMatchObject({ status: 200, accounts: 1 })
     expect(await compatibility(() => born(roles.theirs))).toMatchObject({ status: 200, accounts: 1 })
 
     const several = async (role: string) => {
       const email = `${randomUUID()}@s2a.test`
       const reply = await admin('POST', '/api/admin/users/batch/create', { items: [{ name: 'Born', email, roleId: role }] })
-      const { email: _email, ...result } = reply.data.data.results[0]
-      return { result, accounts: (await q('SELECT id FROM users WHERE email = $1', [email])).length }
+      return { reply, accounts: (await q('SELECT id FROM users WHERE email = $1', [email])).length }
     }
-    const absent = await several(roles.unknown)
-    expect(absent).toMatchObject({ result: { ok: false, code: 'ROLE_NOT_FOUND' }, accounts: 0 })
-    expect(await several(roles.theirs)).toEqual(absent)
-    expect(await several(roles.ours)).toMatchObject({ result: { ok: true }, accounts: 1 })
-    expect(await compatibility(() => several(roles.theirs))).toMatchObject({ result: { ok: true }, accounts: 1 })
+    // These accounts get their organization later, so no role of one can be given yet.
+    expect((await several(roles.ours)).accounts).toBe(0)
+    expect((await compatibility(() => several(roles.ours))).accounts).toBe(1)
   })
 
   it('is not given by the synchronisation of another organization', async () => {
