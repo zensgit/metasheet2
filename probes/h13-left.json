@@ -1,0 +1,41 @@
+{
+  "id": "h13-left",
+  "items": [
+    {
+      "id": "h13-engine",
+      "file": "packages/core-backend/src/index.ts",
+      "old": "if (!this.multiOrgFence.isStrict()) startWorkflowEngine()",
+      "new": "if (true) startWorkflowEngine()",
+      "unit": [
+        "tests/unit/multi-org-fence-consumers.guard.test.ts"
+      ]
+    },
+    {
+      "id": "h13-instance-key",
+      "file": "packages/core-backend/src/services/PlatformAppInstanceRegistryService.ts",
+      "old": "AND instance_key = 'primary'",
+      "new": "AND instance_key = instance_key",
+      "unit": [
+        "tests/platform-app-instance-registry.test.ts"
+      ]
+    },
+    {
+      "id": "h13-of-tenant",
+      "file": "packages/core-backend/src/services/PlatformAppInstanceRegistryService.ts",
+      "old": "const ofTenant = input.tenantId ? `",
+      "new": "const ofTenant = input.tenantId && false ? `",
+      "unit": [
+        "tests/platform-app-instance-registry.test.ts"
+      ]
+    },
+    {
+      "id": "h3-auth-session",
+      "file": "packages/core-backend/src/realtime-authz/authority-read.ts",
+      "old": "if (await deps.verifyStrict(binding) !== true) {",
+      "new": "if (false) {",
+      "unit": [
+        "tests/unit/realtime-authz-foundations.test.ts"
+      ]
+    }
+  ]
+}
