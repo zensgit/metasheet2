@@ -901,6 +901,8 @@ function createPipelineRunner(deps = {}) {
     const openByRow = new Map()
     // A held incremental watermark can return a row whose target write already has a feedback receipt.
     const targetWrites = new Set()
+    const writtenThisRun = []
+    let usePendingReceipts = true
     let waitingForFeedback = false
     const closed = new Set()
     let mayHaveUnlisted = false
@@ -921,6 +923,34 @@ function createPipelineRunner(deps = {}) {
       errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE,
       ...extra,
     })
+
+    // Pending feedback covers only unfinished rows. A held run can also contain completed rows and pages.
+    async function restoreTargetWrites() {
+      if (typeof pipelineRegistry.listPipelineRuns !== 'function') return
+      const limit = 5
+      for (let offset = 0; ; offset += limit) {
+        const runs = await pipelineRegistry.listPipelineRuns({
+          tenantId: context.tenantId, workspaceId: context.workspaceId, pipelineId: context.pipeline.id, limit, offset,
+        })
+        for (const previous of runs) {
+          if (previous.id === getRun().id || previous.details?.dryRun) continue
+          if (previous.details?.watermarkAdvanced) {
+            usePendingReceipts = false
+            return
+          }
+          if (previous.mode !== 'incremental') continue
+          const keys = previous.details?.erpFeedbackTargetWrites
+          if (previous.status === 'failed' && !keys) continue
+          // Earlier runs stored receipts only on pending updates.
+          usePendingReceipts = previous.status === 'partial' && !Array.isArray(keys)
+          if (previous.details?.targetObject === context.pipeline.targetObject && Array.isArray(keys)) {
+            for (const key of keys) targetWrites.add(key)
+          }
+          return
+        }
+        if (runs.length < limit) return
+      }
+    }
 
     // 'replayed' for a registration whose feedback landed; 'discarded' for one closed unsent (superseded, gone, invalid).
     async function close(letter, counter) {
@@ -1047,6 +1077,7 @@ function createPipelineRunner(deps = {}) {
       }
       for (const group of groups.values()) {
         let result
+        const rowReport = {}
         try {
           wrote = true
           result = await erpFeedbackWriter.writePending({
@@ -1055,6 +1086,7 @@ function createPipelineRunner(deps = {}) {
             workspaceId: context.workspaceId,
             runId: getRun().id,
             pipeline: context.pipeline,
+            rowReport,
             ...group.target,
             updates: group.entries.map((entry) => entry.update),
           })
@@ -1072,10 +1104,8 @@ function createPipelineRunner(deps = {}) {
           const key = entry.update.key
           const counter = written.has(key) ? 'resent' : gone.has(key) ? 'gone' : superseded.has(key) ? 'superseded' : null
           const targetWriteKey = entry.letter.sourcePayload.targetWriteKey
-          if (typeof targetWriteKey === 'string' && targetWriteKey && !result.skipped && !skipped.has(key)) {
-            targetWrites.add(targetWriteKey)
-            if (!counter) waitingForFeedback = true
-          }
+          if (usePendingReceipts && typeof targetWriteKey === 'string' && targetWriteKey) targetWrites.add(targetWriteKey)
+          if (rowReport.readFailed && targetWrites.has(targetWriteKey) && !counter && !skipped.has(key)) waitingForFeedback = true
           if (counter) {
             if (await close(entry.letter, counter)) openByRow.delete(entry.id)
             if (mayHaveUnlisted) await closeUnlisted(group.target, key, entry.letter.id)
@@ -1155,10 +1185,13 @@ function createPipelineRunner(deps = {}) {
       // A row read without a version, refused, or not reached: nothing is closed.
     }
 
-    function details() {
-      if (!touched) return {}
+    function details(held = false) {
+      const receipts = held && (targetWrites.size || writtenThisRun.length)
+        ? { erpFeedbackTargetWrites: [...targetWrites, ...writtenThisRun] } : {}
+      if (!touched) return receipts
       const counts = Object.fromEntries(Object.entries(stats).filter(([key, value]) => key !== 'reasons' && value > 0))
       return {
+        ...receipts,
         erpFeedbackPending: {
           ...counts,
           ...(stats.reasons.length > 0 ? { reasons: stats.reasons.slice() } : {}),
@@ -1166,7 +1199,10 @@ function createPipelineRunner(deps = {}) {
       }
     }
 
-    return { drain, afterFreshFeedback, details, targetWrites, get waitingForFeedback() { return waitingForFeedback } }
+    return {
+      drain, afterFreshFeedback, details, restoreTargetWrites, targetWrites, writtenThisRun,
+      get waitingForFeedback() { return waitingForFeedback },
+    }
   }
 
   async function processRecord({ context, run, sourceRecord, cleanRecords, metrics, preview, dryRun }) {
@@ -1430,6 +1466,11 @@ function createPipelineRunner(deps = {}) {
     // T-77: pending ERP feedback — re-sent (feedback only) before the first page, registered after each send. Declared
     // outside the try so a failed run still reports what its ledger did.
     const pendingErpFeedback = dryRun ? null : createPendingErpFeedbackLedger({ context, getRun: () => run })
+    const incrementalFeedback = !dryRun && mode === 'incremental' && typeof erpFeedbackWriter?.preflight === 'function'
+    let feedbackIncomplete = false
+    const feedbackDetails = held => pendingErpFeedback?.details(
+      incrementalFeedback && held && (feedbackIncomplete || pendingErpFeedback.targetWrites.size > 0),
+    )
 
     try {
       const watermarkConfig = resolveWatermarkConfig(context.pipeline, {
@@ -1456,7 +1497,6 @@ function createPipelineRunner(deps = {}) {
       let lastSuccessfulWatermark = null
       let exitedNormally = false
       const erpFeedback = []
-      let feedbackIncomplete = false
       const targetWriteSummaries = []
       let remainingDryRunSamples = dryRun && Number.isInteger(input.sampleLimit) && input.sampleLimit > 0
         ? input.sampleLimit
@@ -1469,6 +1509,7 @@ function createPipelineRunner(deps = {}) {
         enterStage('read')
         await passGovernedCheckpoint(governedEntry, 'read')
         if (page === 0 && pendingErpFeedback) {
+          if (incrementalFeedback) await pendingErpFeedback.restoreTargetWrites()
           // T-77: after the first checkpoint (a refused or aborted run re-sends nothing), before the first read, so a
           // re-sent update always lands before any fresher feedback this run writes for the same row. A drain that
           // wrote passes the checkpoint once more, so an abort that fired while it ran stops the run before the read.
@@ -1518,7 +1559,12 @@ function createPipelineRunner(deps = {}) {
 
         if (!dryRun && cleanRecords.length > 0) {
           enterStage('write')
-          await erpFeedbackWriter?.preflight?.({ pipeline: context.pipeline, operatorId: context.operatorId })
+          try {
+            await erpFeedbackWriter?.preflight?.({ pipeline: context.pipeline, operatorId: context.operatorId, tenantId: context.tenantId })
+          } catch (error) {
+            feedbackIncomplete = true
+            throw error
+          }
           if (mode === 'incremental' && pendingErpFeedback.targetWrites.size) {
             cleanRecords = cleanRecords.filter(item => !pendingErpFeedback.targetWrites.has(item.targetRecord._integration_idempotency_key))
           }
@@ -1602,6 +1648,7 @@ function createPipelineRunner(deps = {}) {
             if (!rowKey || erroredProvenanceKeys.has(rowKey)) continue
             if (cleanAttribution) {
               appendProvenanceEvent(rowKey, 'target_write_succeeded', {})
+              if (incrementalFeedback) pendingErpFeedback.writtenThisRun.push(rowKey)
             } else {
               provenanceAttributionSkipped += 1
             }
@@ -1663,7 +1710,7 @@ function createPipelineRunner(deps = {}) {
             watermarkAdvanced: watermarkMayAdvance && Boolean(lastSuccessfulWatermark),
             ...buildCursorRunDetails(cursor),
             erpFeedback,
-            ...(pendingErpFeedback ? pendingErpFeedback.details() : {}),
+            ...feedbackDetails(!watermarkMayAdvance || !lastSuccessfulWatermark),
             ...(targetWriteSummaries.length > 0 && {
               targetWriteSummaries,
             }),
@@ -1697,7 +1744,7 @@ function createPipelineRunner(deps = {}) {
         run = await runLogger.finishRun(run, metrics, 'failed', {
           provenanceEvents,
           errorSummary: error.message || String(error),
-          details: { ...buildProvenanceDetails(), ...(pendingErpFeedback ? pendingErpFeedback.details() : {}) },
+          details: { ...buildProvenanceDetails(), ...feedbackDetails(true) },
         })
         // R-69 1c: one summary for this failed run, after finishRun returned; the class only, never the message.
         notifyFinishedRun(run, context, 'failed', metrics, triggeredBy, governedErrorClassOf(error))

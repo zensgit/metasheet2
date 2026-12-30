@@ -16,7 +16,7 @@ const {
   isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
-const { authorizeTargetLookup, createTargetLookupCheck } = require('./multitable-sheet-read-authority.cjs')
+const { createTargetLookupCheck, sheetReadRefusal } = require('./multitable-sheet-read-authority.cjs')
 const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -347,19 +347,27 @@ function normalizeFeedbackItems({ writeResult = {}, cleanRecords = [], pipeline 
 }
 
 async function resolveObjectSheetId(provisioning, projectId, objectId) {
-  if (typeof provisioning.findObjectSheet === 'function') {
-    const sheet = await provisioning.findObjectSheet({ projectId, objectId })
-    if (sheet && sheet.id) return sheet.id
-  }
-  if (typeof provisioning.getObjectSheetId === 'function') {
-    return provisioning.getObjectSheetId(projectId, objectId)
-  }
-  throw new ErpFeedbackError('multitable object resolver is not available', { objectId })
+  // getObjectSheetId also returns an id for an unprovisioned object.
+  if (typeof provisioning.findObjectSheet !== 'function') return null
+  const sheet = await provisioning.findObjectSheet({ projectId, objectId })
+  return typeof sheet?.id === 'string' && sheet.id.trim() ? sheet.id : null
 }
 
-async function resolveFields(provisioning, projectId, objectId, fieldIds) {
+async function resolveFields(provisioning, projectId, objectId, fieldIds, keyField) {
+  if (typeof provisioning.resolveExistingObjectFieldIds === 'function') {
+    // The schema lookup is scoped to registered objects. Other sheets use the authority's column list.
+    let existing
+    try {
+      existing = await provisioning.resolveExistingObjectFieldIds({ projectId, objectId, fieldIds: [keyField] })
+    } catch (error) {
+      if (error?.code !== 'MULTITABLE_OBJECT_SCOPE_FORBIDDEN') throw error
+    }
+    if (existing && !existing[keyField]) throw new ErpFeedbackError('反馈列不存在。')
+  }
   if (typeof provisioning.resolveFieldIds === 'function') {
-    return provisioning.resolveFieldIds({ projectId, objectId, fieldIds })
+    const fields = await provisioning.resolveFieldIds({ projectId, objectId, fieldIds })
+    if (!fields?.[keyField]) throw new ErpFeedbackError('反馈列不存在。')
+    return fields
   }
   if (typeof provisioning.getFieldId === 'function') {
     const resolved = {}
@@ -375,6 +383,22 @@ function toPhysicalData(logicalData, fieldIdMap) {
     physical[fieldIdMap[logicalField] || logicalField] = value
   }
   return physical
+}
+
+function feedbackAccessCheck({ context, operatorId, sheetId, requiredFieldIds, report }) {
+  const check = createTargetLookupCheck({ context, operatorId, sheetId })
+  return async () => {
+    let columns
+    try {
+      columns = await check()
+      if (requiredFieldIds.some(id => columns.hidden.has(id))) throw sheetReadRefusal()
+    } catch (error) {
+      if (report) report.readFailed = true
+      throw error
+    }
+    // The host lists every column as either readable or hidden.
+    if (requiredFieldIds.some(id => !columns.readable.has(id))) throw new ErpFeedbackError('反馈列不存在。')
+  }
 }
 
 async function findRecordByKey(recordsApi, lookup, key) {
@@ -394,8 +418,7 @@ async function findRecordByKey(recordsApi, lookup, key) {
 // GOVERNED by the stock-preparation batch refresh is refused here, AFTER the sheet is resolved and BEFORE the field
 // resolve and any records IO (one probe per writeBack). `governedSheetProbe` is injected by index.cjs, never
 // request-supplied. Built WITHOUT a probe: an object id in the stock-prep namespace is refused 501 (the not-wired
-// backstop), every other object writes exactly as before. No resolved sheet: nothing can be governed and the host
-// refuses a write to no sheet on its own, so the probe is not asked (byte-identical to before PR-6).
+// backstop), every other object writes exactly as before. Only resolved sheets reach the probe.
 // Returns the probe's answer for a sheet that is not governed (null when no probe was asked) — D2 reads its
 // `registry.present` to recognise a registered stock-prep project sheet.
 async function assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId, objectId }) {
@@ -433,7 +456,7 @@ async function patchFeedbackRowFenced({ recordsApi, lookup, key, existing, chang
       if (!isHostVersionConflict(error)) throw error
       if (attempt >= FEEDBACK_FENCED_ATTEMPTS) return 'conflicted'
     }
-    current = await findRecordByKey(recordsApi, lookup, key).catch(lookup.onReadError)
+    current = await findRecordByKey(recordsApi, lookup, key)
     if (!current || !current.id) return 'conflicted'
   }
 }
@@ -550,11 +573,8 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       }
 
       const report = isPlainObject(input.rowReport) ? input.rowReport : null
-      const onReadError = error => {
-        if (report) report.readFailed = true
-        throw error
-      }
-      const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId).catch(onReadError)
+      const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId)
+      if (!sheetId) throw new ErpFeedbackError('未找到反馈表。')
       // PR-6: a governed stock-prep sheet is refused before the field resolve and before any records IO.
       const governance = await assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId: normalizeString(input.tenantId), objectId })
       const machineTarget = isStockPreparationMachineColumnTarget(objectId, governance)
@@ -563,7 +583,7 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
         ...updates.flatMap((update) => Object.keys(update.fields || {})),
         ...(machineTarget ? MACHINE_WRITEBACK_FIELD_IDS : []),
       ]))
-      const fieldIdMap = await resolveFields(provisioning, projectId, objectId, fieldIds).catch(onReadError)
+      const fieldIdMap = await resolveFields(provisioning, projectId, objectId, fieldIds, keyField)
       // D2: the payload keys that name a machine column here — logical ids, their resolved physical ids, and (round 2,
       // F0) on a REGISTERED sheet the physical ids its registry binding resolves to (refused when it cannot be).
       let machineKeys = null
@@ -602,9 +622,9 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       const physicalKeyField = fieldIdMap[keyField] || keyField
       const guardField = resend && resend.syncedAtField ? (fieldIdMap[resend.syncedAtField] || resend.syncedAtField) : null
       const lookup = {
-        sheetId, physicalKeyField, onReadError,
-        check: createTargetLookupCheck({
-          context, operatorId: input.operatorId, sheetId,
+        sheetId, physicalKeyField,
+        check: feedbackAccessCheck({
+          context, operatorId: input.operatorId, sheetId, report,
           requiredFieldIds: guardField ? [physicalKeyField, guardField] : [physicalKeyField],
         }),
       }
@@ -624,7 +644,7 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
         if (!key) continue
         try {
           const physicalChanges = toPhysicalData(update.fields || {}, fieldIdMap)
-          const existing = await findRecordByKey(recordsApi, lookup, key).catch(onReadError)
+          const existing = await findRecordByKey(recordsApi, lookup, key)
           if (resend && !(existing && existing.id)) {
             goneKeys.push(key)
             continue
@@ -720,26 +740,39 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
 function createErpFeedbackWriter({ stagingWriter, context, logger, clock, governedSheetProbe } = {}) {
   const resolvedWriter = stagingWriter || createMultitableFeedbackWriter({ context, logger, governedSheetProbe })
 
-  async function preflight({ pipeline, operatorId }) {
-    if (stagingWriter) return
+  async function preflight({ pipeline, operatorId, tenantId }) {
+    if (stagingWriter || !resolvedWriter) return
     const options = normalizeFeedbackOptions(pipeline)
-    if (normalizeOptionalBoolean(options.enabled, 'erpFeedback.enabled') === false) return
+    try {
+      if (normalizeOptionalBoolean(options.enabled, 'erpFeedback.enabled') === false) return
+    } catch {
+      return // writeBack reports invalid options.
+    }
     const projectId = resolveProjectId(pipeline, options)
     const objectId = resolveFeedbackObject(pipeline, options)
     const keyField = resolveKeyField(pipeline, options)
     if (!projectId || !objectId || !keyField) return
+    const provisioning = context.api.multitable.provisioning
+    const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId).catch(() => {
+      throw new ErpFeedbackError('反馈表查询失败，请重试。')
+    })
+    if (!sheetId) return
     if (typeof operatorId !== 'string' || !operatorId.trim()) {
-      throw new ErpFeedbackError('请指定有权读取反馈表的操作人。')
+      throw new ErpFeedbackError('请指定反馈表操作人。')
     }
+    let fields
     try {
-      const provisioning = context?.api?.multitable?.provisioning
-      if (!resolvedWriter || !provisioning) throw new ErpFeedbackError('反馈表不可用。')
-      const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId)
-      if (!sheetId) throw new ErpFeedbackError('反馈表不可用。')
-      const fields = await resolveFields(provisioning, projectId, objectId, [keyField])
-      await authorizeTargetLookup({ context, operatorId, sheetId, requiredFieldIds: [fields[keyField] || keyField] })
+      await assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId, objectId })
+      fields = await resolveFields(provisioning, projectId, objectId, [keyField], keyField)
     } catch {
-      throw new ErpFeedbackError('无法读取反馈表，请检查配置和权限。')
+      return // Governance and field resolution failures belong to writeBack.
+    }
+    const check = feedbackAccessCheck({ context, operatorId, sheetId, requiredFieldIds: [fields?.[keyField] || keyField] })
+    try {
+      await check()
+    } catch (error) {
+      if (error instanceof ErpFeedbackError) return
+      throw new ErpFeedbackError('无法确认反馈表读取权限。')
     }
   }
 
@@ -865,8 +898,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
       }
     } catch (error) {
       const report = input.rowReport
-      if (report && (report.readFailed || error?.status === 403 || error?.code === 'FORBIDDEN')) {
-        report.readFailed = true
+      if (report?.readFailed) {
         const reported = new Set([...(report.writtenKeys || []), ...(report.unreadableKeys || []),
           ...(report.pendingUpdates || []).map(update => update.key)])
         report.pendingUpdates ||= []
@@ -992,6 +1024,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         objectId,
         keyField,
         updates,
+        rowReport: input.rowReport,
         resend: { syncedAtField: fieldMap.syncedAt },
       })
       const keysOf = (value) => (result && Array.isArray(value) ? value.map(String) : [])
