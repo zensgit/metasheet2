@@ -1,0 +1,73 @@
+{
+  "id": "b03j1",
+  "items": [
+    {
+      "id": "h11-verify-acting",
+      "slice": "H11",
+      "file": "packages/core-backend/src/routes/admin-notification-verifications.ts",
+      "old": "if (!acting) return",
+      "new": "if (false) return",
+      "how": "通知核对路由没有当前操作身份也继续",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-verify-input",
+      "slice": "H11",
+      "file": "packages/core-backend/src/integrations/dingtalk/work-notification-verify.ts",
+      "old": "if (!input.orgId?.trim()) {",
+      "new": "if (false) {",
+      "how": "核对接的入口没有组织也继续",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-verify-org",
+      "slice": "H11",
+      "file": "packages/core-backend/src/notifications/verification-service.ts",
+      "old": "if (strict && !orgId?.trim()) throw new NotificationHttpError(404, 'NOT_FOUND')",
+      "new": "if (false) throw new NotificationHttpError(404, 'NOT_FOUND')",
+      "how": "核对接没有组织也不拒绝",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-verify-scope",
+      "slice": "H11",
+      "file": "packages/core-backend/src/notifications/verification-service.ts",
+      "old": "if (tuple.sourceScope?.orgId !== orgId) throw new NotificationHttpError(404, 'NOT_FOUND')",
+      "new": "if (false) throw new NotificationHttpError(404, 'NOT_FOUND')",
+      "how": "核对到的来源组织和这次的组织不一致也继续",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

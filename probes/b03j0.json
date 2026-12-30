@@ -1,0 +1,73 @@
+{
+  "id": "b03j0",
+  "items": [
+    {
+      "id": "h11-sync-inactive",
+      "slice": "H11",
+      "file": "packages/core-backend/src/directory/directory-sync-alert-delivery.ts",
+      "old": "if (isMultiOrgStrict()) return false\n  const thresholdDays = deps.thresholdDays",
+      "new": "if (false) return false\n  const thresholdDays = deps.thresholdDays",
+      "how": "严格模式仍发长期不活跃的目录告警",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-sync-robot",
+      "slice": "H11",
+      "file": "packages/core-backend/src/directory/directory-sync-alert-delivery.ts",
+      "old": "if (isMultiOrgStrict()) return false\n  const config = deps.config",
+      "new": "if (false) return false\n  const config = deps.config",
+      "how": "严格模式仍用部署级机器人发目录同步告警",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-task",
+      "slice": "H11",
+      "file": "packages/core-backend/src/services/task-notification-dingtalk.ts",
+      "old": "if (isMultiOrgStrict()) {",
+      "new": "if (false) {",
+      "how": "任务通知不再走严格模式的组织分支",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-todo-member",
+      "slice": "H11",
+      "file": "packages/core-backend/src/services/dingtalk-todo-mirror-worker.ts",
+      "old": "if (member.rows.length === 0) return { ok: false, outcome: 'skipped', code: TODO_MIRROR_ERROR_CODES.recipientNotMember }",
+      "new": "if (false) return { ok: false, outcome: 'skipped', code: TODO_MIRROR_ERROR_CODES.recipientNotMember }",
+      "how": "收件人已不是这个组织的成员仍去解析钉钉身份",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

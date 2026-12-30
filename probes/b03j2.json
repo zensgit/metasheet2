@@ -1,0 +1,73 @@
+{
+  "id": "b03j2",
+  "items": [
+    {
+      "id": "h11-verify-sql",
+      "slice": "H11",
+      "file": "packages/core-backend/src/notifications/verification-service.ts",
+      "old": "AND org_id = ${strict ? '$2' : \"'default'\"}",
+      "new": "AND org_id = 'default'",
+      "how": "核对连接时不再按这次的组织查",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-wn-lookup",
+      "slice": "H11",
+      "file": "packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts",
+      "old": "if (strict && !normalizedIntegrationId && !orgId?.trim()) return null",
+      "new": "if (false) return null",
+      "how": "没有点名连接、也没有组织，仍去找工作通知配置",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-wn-org",
+      "slice": "H11",
+      "file": "packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts",
+      "old": "if (!deps.orgId?.trim()) {",
+      "new": "if (false) {",
+      "how": "发工作通知不再因为没有组织而拒绝",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h11-wn-stored",
+      "slice": "H11",
+      "file": "packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts",
+      "old": "if (strict && !stored) {",
+      "new": "if (false) {",
+      "how": "这个组织没有存下的工作通知配置也继续",
+      "unit": [
+        "tests/unit/dingtalk-outbound-org.test.ts",
+        "tests/unit/dingtalk-outbound-callers.test.ts",
+        "tests/unit/dingtalk-outbound-workers-org.test.ts"
+      ],
+      "db": [
+        "tests/integration/dingtalk-outbound-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
