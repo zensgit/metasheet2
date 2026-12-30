@@ -2452,7 +2452,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'host-service elearningNotificationSource',
     'host-service elearningReminderProducer',
     'host-service elearningStatsDailyProjection',
-    ['host-service fileOrganization', { status: 'sealed', owner: 'MO-H12' }],
+    ['host-service fileOrganization', { target: 'isolate', status: 'sealed', owner: 'MO-H12' }],
     ['host-service getAttendanceApprovalInboxAccess', { owner: 'AOI' }],
     'host-service governedAi',
     'host-service integrationRun',
