@@ -172,7 +172,7 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM meta_bases b
                LEFT JOIN org_backfill_verdict v ON v.table_name = 'meta_bases' AND v.row_id = b.id AND v.verdict = 'assigned'
-              WHERE b.is_org_default <> (${markedByBackfill('v.org_id')})) THEN
+              WHERE b.is_org_default <> (${markedByBackfill('b.org_id')})) THEN
     RAISE EXCEPTION 'MO-H1 down refused: a default base cannot be derived again' USING ERRCODE = '55000';
   END IF;
 END $$`
