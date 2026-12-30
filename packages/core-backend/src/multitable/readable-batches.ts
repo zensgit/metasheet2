@@ -57,7 +57,7 @@ const SYSTEM_KIND = `(to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind`
 export const basesOfOrg = (orgId: string | null, hiddenIds: string, after: ListPosition | null, size: number): ListStatement => batch(
   `id, name, icon, color, owner_id, workspace_id, created_at,
              (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name`,
-  'meta_bases WHERE deleted_at IS NULL AND id !~ $1 AND org_id = $2', [hiddenIds, orgId], after, size)
+  'meta_bases WHERE id !~ $1 AND org_id = $2', [hiddenIds, orgId], after, size)
 
 /** GET /sheets. Index: meta_sheets_listed. */
 export const sheetsOfOrg = (orgId: string | null, hiddenIds: string, after: ListPosition | null, size: number): ListStatement => batch(
