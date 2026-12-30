@@ -14,8 +14,17 @@ export interface CheckedCells {
 }
 
 /**
+ * What a request links to and is not in the linked sheet. In strict mode a wrong reference, the same for a record that
+ * another organization has and for one nobody has; in compatibility mode the caller says it in its own words.
+ */
+export function refuseMissingLinkTargets(missing: readonly string[]): void {
+  if (missing.length > 0 && isMultiOrgStrict()) throw new CrossOrgReferenceError()
+}
+
+/**
  * Replays and direct cell writes can carry record ids that no longer match the field definition. `stored` holds the cells
  * a replay leaves alone or brings back: a record they name may be gone, and the sheet with it. No edge is drawn to it.
+ * With `mustExist` each record has to be in the sheet its field links to, as for a value somebody sends.
  */
 export async function assertLinkValueReferences(
   query: ObjectOrgQuery,
@@ -24,6 +33,7 @@ export async function assertLinkValueReferences(
   edgeFields: Iterable<string> = [],
   selfRecordId?: string,
   stored: readonly Record<string, unknown>[] = [],
+  mustExist = false,
 ): Promise<CheckedCells> {
   if (!isMultiOrgStrict() || values.length === 0) return { fields: [] }
   const keys = new Set<string>()
@@ -43,6 +53,7 @@ export async function assertLinkValueReferences(
   }
   const targets = new Set<string>()
   const recordIds = new Set<string>()
+  const linked: Array<readonly [recordId: string, sheetId: string]> = []
   for (const data of values) {
     for (const [id, value] of Object.entries(data)) {
       const foreign = links.get(id)
@@ -54,10 +65,12 @@ export async function assertLinkValueReferences(
       for (const recordId of ids) {
         if (recordId === selfRecordId) targets.add(sheetId)
         else recordIds.add(recordId)
+        linked.push([recordId, foreign.sheetId])
       }
     }
   }
   const live = new Set<string>()
+  const sheetOf = new Map<string, string>()
   if (selfRecordId) live.add(selfRecordId)
   if (recordIds.size) {
     const records = await query(
@@ -66,14 +79,16 @@ export async function assertLinkValueReferences(
     )
     for (const row of records.rows as Array<{ id: string; sheet_id: string }>) {
       live.add(row.id)
+      sheetOf.set(row.id, row.sheet_id)
       targets.add(row.sheet_id)
     }
     const kept = new Set(stored.flatMap(data => [...links.keys()].flatMap(id => normalizeLinkIds(data[id]))))
     if ([...recordIds].some(id => !live.has(id) && !kept.has(id))) throw new CrossOrgReferenceError()
   }
-  const linked = [...links].flatMap(([id, foreign]) =>
+  if (mustExist) refuseMissingLinkTargets(linked.filter(([recordId, linkedSheetId]) => sheetOf.get(recordId) !== linkedSheetId).map(([recordId]) => recordId))
+  const sheetsOfStored = [...links].flatMap(([id, foreign]) =>
     foreign.kind === 'resolved' && stored.some(data => normalizeLinkIds(data[id]).length) ? [foreign.sheetId] : [])
-  await assertSheetReferences(query, { sheetId }, [...targets], linked)
+  await assertSheetReferences(query, { sheetId }, [...targets], sheetsOfStored)
   return { fields, live }
 }
 
@@ -115,6 +130,6 @@ export async function preflightPartialCellWrites(
     return restore ? { checked, data } : { checked, data, previous }
   })
   const { fields } = await assertLinkValueReferences(query, sheetId, writes.map(write => write.checked), [], undefined,
-    restore ? [...snapshots.values()] : [])
+    restore ? [...snapshots.values()] : [], !restore)
   await assertPersonCells(query, sheetId, writes, fields)
 }
