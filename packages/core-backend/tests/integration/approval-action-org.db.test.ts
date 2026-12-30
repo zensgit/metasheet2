@@ -605,13 +605,36 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
     })
 
     it('leaves the seats of somebody who left', async () => {
+      const candidate = await make({ seats: [['user', 'other-departed']] })
+      // Check the first read too. The later principal check can independently refuse a foreign manager.
+      const { pool } = await import('../../src/db/pg')
+      const reads = vi.spyOn(pool!, 'query')
+      try {
+        const foreign = await modules.approvals.applyApprovalDepartureTransfer('other-departed',
+          { resolvedManagerId: fx.users.bAdmin, orgId: fx.orgs.a })
+        expect(foreign).toEqual({ transferred: [], noManagerResolved: [candidate], skipped: [] })
+        const check = reads.mock.calls.findIndex(([sql]) => typeof sql === 'string' && sql.startsWith('SELECT id FROM users WHERE id = $1'))
+        expect(check).toBeGreaterThanOrEqual(0)
+        expect(await reads.mock.results[check]!.value).toMatchObject({ rows: [] })
+      } finally {
+        reads.mockRestore()
+      }
       const seats: Kind = { seats: [['user', 'departed']] }
       const [own, resting] = [await make(seats), await make({ ...seats, org: 'c' })]
       await turnC('suspend')
       const before = await stateOf(resting)
-      const result = await modules.approvals.applyApprovalDepartureTransfer('departed', { resolvedManagerId: fx.users.aAdmin })
+      const beforeOwn = await stateOf(own)
+      const manager = { resolvedManagerId: fx.users.aAdmin }
+      for (const options of [undefined, manager, { ...manager, orgId: ' ' }, { ...manager, orgId: ` ${fx.orgs.a}` }]) {
+        await expect(modules.approvals.applyApprovalDepartureTransfer('departed', options)).rejects.toMatchObject({ code: 'DEPARTURE_ORG_REQUIRED' })
+      }
+      expect(await stateOf(own)).toEqual(beforeOwn)
+      const suspended = await modules.approvals.applyApprovalDepartureTransfer('departed', { ...manager, orgId: fx.orgs.c })
+      expect(suspended).toEqual({ transferred: [], noManagerResolved: [], skipped: [{ id: resting, reason: 'error' }] })
       await turnC('resume')
-      expect.soft(result).toEqual({ transferred: [own], noManagerResolved: [], skipped: [{ id: resting, reason: 'error' }] })
+      // The other organization is live again. It must not occur even in the list of skipped rows for this departure.
+      const result = await modules.approvals.applyApprovalDepartureTransfer('departed', { ...manager, orgId: fx.orgs.a })
+      expect.soft(result).toEqual({ transferred: [own], noManagerResolved: [], skipped: [] })
       expect.soft(await stateOf(resting)).toEqual(before)
     })
 
