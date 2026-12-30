@@ -521,6 +521,18 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       expect([await stateOf(first), await stateOf(second)]).toEqual(['consumed', 'consumed'])
     })
 
+    it('carries out fifty confirmations that one request brings', async () => {
+      const many: Array<{ who: Owner; proof: string }> = []
+      for (let made = 0; made < 50; made += 1) {
+        const at = await switchedOff()
+        many.push({ who: at.who, proof: await confirms(at.who, at.account, 'login_grant_enable') })
+      }
+      const answer = await permitMany(many.map(({ who }) => who), true, { proofs: Object.fromEntries(many.map(({ who, proof }) => [who.id, proof])) })
+      expect(answer.status).toBe(200)
+      expect(await Promise.all(many.map(({ who }) => permissionOf(who)))).toEqual(many.map(() => true))
+      expect(await Promise.all(many.map(({ proof }) => stateOf(proof)))).toEqual(many.map(() => 'consumed'))
+    }, 180_000)
+
     it('takes fifty confirmations in one request at most', async () => {
       const asking = (count: number) => {
         const nobody = Array.from({ length: count }, () => ({ id: randomUUID() }) as Person)
@@ -610,26 +622,58 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
       await refused(() => permit(waiting, true))
     })
 
-    it('an account made in the same request keeps its first identity without one', async () => {
+    /** Admitted by an administrator, who asks for the permission too. */
+    async function admitted(): Promise<{ who: Person; account: DirectoryAccount }> {
       const account = await people.account(source)
-      process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
-      try {
-        expect((await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })).status).toBe(200)
-      } finally {
-        delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
-      }
-      const userId = String((await people.linkOf(account.id))?.local_user_id)
-      expect(await identityOf({ id: userId } as Person)).toMatchObject({ provider_union_id: account.unionId })
-      expect(await people.q('SELECT activation_status FROM users WHERE id = $1', [userId])).toEqual([{ activation_status: 'pending_activation' }])
-      // It waits without the permission, which its activation writes.
-      expect(await permissionOf({ id: userId } as Person)).toBeUndefined()
+      const answer = await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email, enableDingTalkGrant: true })
+      expect(answer.status).toBe(200)
+      return { who: { id: String((await people.linkOf(account.id))?.local_user_id) } as Person, account }
+    }
+    const activationOf = async (who: Person): Promise<unknown> =>
+      (await people.q('SELECT activation_status FROM users WHERE id = $1', [who.id]))[0]?.activation_status
+
+    it('an account made in the same request keeps its first identity without one, and waits without the permission', async () => {
+      const { who, account } = await admitted()
+      expect(await identityOf(who)).toMatchObject({ provider_union_id: account.unionId })
+      expect([await activationOf(who), await permissionOf(who)]).toEqual(['pending_activation', undefined])
     })
 
-    it('an account made in the same request, ready to use, gets the permission without one', async () => {
+    it.each(['temp_password', 'admin_no_password', 'sso'])('an administrator who activates it (%s) gives no permission: asked for, nothing is activated', async (mode) => {
+      const { who } = await admitted()
+      await refused(() => send('post', `/users/${who.id}/activate`, { mode, enableDingTalkGrant: true }))
+      expect([await activationOf(who), await permissionOf(who)]).toEqual(['pending_activation', undefined])
+      expect((await send('post', `/users/${who.id}/activate`, { mode })).status).toBe(200)
+      expect([await activationOf(who), await permissionOf(who)]).toEqual(['activated', undefined])
+    })
+
+    it('in a batch of activations each one that asks for the permission is refused, and the others are activated without it', async () => {
+      const [asking, plain] = [await admitted(), await admitted()]
+      const answer = await send('post', '/users/activate/bulk', { items: [
+        { userId: asking.who.id, mode: 'temp_password', enableDingTalkGrant: true },
+        { userId: plain.who.id, mode: 'temp_password' },
+      ] })
+      expect(answer.status).toBe(200)
+      type Item = { userId: string; ok: boolean; error?: { status: number; code: string } }
+      expect((answer.body.data.items as Item[]).map((item) => [item.userId, item.ok, item.error?.status, item.error?.code])).toEqual([
+        [asking.who.id, false, 409, REFUSED], [plain.who.id, true, undefined, undefined],
+      ])
+      expect([await activationOf(asking.who), await permissionOf(asking.who)]).toEqual(['pending_activation', undefined])
+      expect([await activationOf(plain.who), await permissionOf(plain.who)]).toEqual(['activated', undefined])
+    })
+
+    it('in compatibility mode an activation by an administrator gives the permission, as before', async () => {
       const account = await people.account(source)
-      expect((await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })).status).toBe(200)
-      const userId = String((await people.linkOf(account.id))?.local_user_id)
-      expect(await permissionOf({ id: userId } as Person)).toBe(true)
+      mode.strict = false
+      process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
+      try {
+        expect((await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email }).unset('x-org')).status).toBe(200)
+        const who = { id: String((await people.linkOf(account.id))?.local_user_id) } as Person
+        expect((await send('post', `/users/${who.id}/activate`, { mode: 'temp_password', enableDingTalkGrant: true }).unset('x-org')).status).toBe(200)
+        expect([await activationOf(who), await permissionOf(who)]).toEqual(['activated', true])
+      } finally {
+        delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
+        mode.strict = true
+      }
     })
 
     it('is asked for with a password the person set themselves, and with no other', async () => {

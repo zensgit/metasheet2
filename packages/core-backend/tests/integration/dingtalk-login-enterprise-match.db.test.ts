@@ -391,6 +391,8 @@ suite('a sign-in with DingTalk stays inside the enterprise it came from (real ta
       const answer = await activate(who, userId, { body: { tenantId: other } })
       expect([answer.status, answer.body.data?.user.id, orgOf(answer)]).toEqual([200, userId, org])
       expect([await people.homeOf(userId), await people.orgsOf(userId)]).toEqual([org, [org]])
+      // The owner claimed the account themselves, so it may now be signed in to.
+      expect(await people.q(`SELECT enabled FROM user_external_auth_grants WHERE provider = 'dingtalk' AND local_user_id = $1`, [userId])).toEqual([{ enabled: true }])
       const again = await login('web', who, { headers: { 'x-tenant-id': other } })
       expect([again.status, orgOf(again)]).toEqual([200, org])
     })

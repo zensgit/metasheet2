@@ -2928,6 +2928,10 @@ export const ACTIVATE_ERROR_POLICY: Readonly<Record<ActivateErrorCode, ActivateP
     ),
   ) as Readonly<Record<ActivateErrorCode, ActivatePolicyRow>>
 
+const UNCONFIRMED_SIGN_IN = (({ status, code, message }) => Object.freeze({ status, code, message }))(
+  new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED'),
+)
+
 /**
  * Error surface for `POST /api/admin/users/:id/activate`.
  *
@@ -2987,6 +2991,8 @@ export function mapActivateError(error: unknown): { status: number; code: string
     }
   }
   const rawCode = (error as { code?: unknown } | null)?.code
+  // Not a reason of the activation itself: the permission to sign in that was asked for is the owner's to confirm.
+  if (rawCode === UNCONFIRMED_SIGN_IN.code) return { ...UNCONFIRMED_SIGN_IN }
   // Exact membership, never a prefix. `.code` is the only property read off the thrown value.
   if (typeof rawCode === 'string') {
     const policy = ACTIVATE_ERROR_POLICY_LOOKUP.get(rawCode)

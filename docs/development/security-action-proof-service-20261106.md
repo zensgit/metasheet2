@@ -170,8 +170,13 @@ In strict mode, the single and bulk switches require an acting organization. A p
 administrator can still switch a permission for a confirmed account holder in another
 organization. Switching one on takes the account holder's proof, also for an account that
 waits for activation, which has no password of its own to give one with: these switches
-write no permission without a proof. The request that makes an account, and the activation
-of a waiting one, write theirs as before. Switching one off takes no proof. Only local roster members have a directory snapshot in the response. For other accounts the single switch acknowledges
+write no permission without a proof. Switching one off takes no proof.
+
+An account that a directory admits waits for activation and gets no permission. Its owner
+gets it by activating the account with a DingTalk sign-in. An administrator who activates
+it, with a temporary password, without one or by naming `sso`, writes none: a request that
+asks for the permission is refused with `409 LOGIN_IDENTITY_CONFIRMATION_REQUIRED` and
+activates nothing; without it the account is activated. Only local roster members have a directory snapshot in the response. For other accounts the single switch acknowledges
 the user, administrator, provider and resulting grant. Bulk changes stay atomic.
 
 The optional `proofs` field on a bulk enable is an object keyed by selected user id. A
