@@ -72,7 +72,7 @@ BEGIN
   IF NEW.org_id IS NULL THEN RETURN NEW; END IF;
   SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'organization is not registered' USING ERRCODE = '23503', CONSTRAINT = 'org_not_registered';
+    NULL;
   END IF;
   IF v_status = 'closed' THEN
     RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';
