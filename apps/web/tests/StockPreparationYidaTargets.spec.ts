@@ -136,6 +136,10 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     const close = q('sp-target-close')
     const calls = fetchSpy.mock.calls.length
     const expanded = () => panel.parentElement!.classList.contains('sp-yida-targets__overlay--maximized')
+    expect(toggle.getAttribute('aria-label')).toBe('最大化')
+    expect(close.getAttribute('aria-label')).toBe('关闭')
+    expect(toggle.querySelector('svg')).toBeTruthy()
+    expect(close.querySelector('svg')).toBeTruthy()
     // jsdom has no layout. Model the smaller maximum scrollTop of a taller viewport.
     let offset = 360
     Object.defineProperty(body, 'scrollTop', {
@@ -146,16 +150,15 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       set: (value: number) => { offset = value },
     })
 
-    expect(toggle.textContent).toBe('最大化')
     toggle.focus()
     await click('sp-target-resize')
     expect(expanded()).toBe(true)
-    expect(toggle.textContent).toBe('还原')
+    expect(toggle.getAttribute('aria-label')).toBe('还原')
     expect(document.activeElement).toBe(toggle)
     expect(body.scrollTop).toBe(100)
     await click('sp-target-resize')
     expect(expanded()).toBe(false)
-    expect(toggle.textContent).toBe('最大化')
+    expect(toggle.getAttribute('aria-label')).toBe('最大化')
     expect(body.scrollTop).toBe(360)
     expect(document.activeElement).toBe(toggle)
 
