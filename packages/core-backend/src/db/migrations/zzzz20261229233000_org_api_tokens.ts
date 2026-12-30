@@ -1,6 +1,13 @@
 import { sql, type Kysely } from 'kysely'
 import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts } from '../migration-timeouts'
 
+// Release order: this migration runs before the version that needs it starts. That version names `org_id` when it issues
+// or rotates a token, in compatibility mode as well, so it cannot issue one on the older schema. Both ways of installing
+// keep the order and have a test for it: the production window (docker-build.yml: stop writes, back up, migrate, start;
+// scripts/ops/docker-build-prod-window.test.mjs) and the on-prem upgrade (multitable-onprem-package-upgrade-inplace.ps1).
+// The other way round is safe: an older version on this schema names no organization. The trigger below fills in the only
+// one there is; where there are several the token waits, counted, for the backfill to be applied again.
+
 // One vote per source and organization, including when several listed objects agree. The home is where the creator is
 // today. It says nothing about a token of somebody who has been elsewhere: whoever holds that token did not move along.
 const EVIDENCE = `

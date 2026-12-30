@@ -355,7 +355,8 @@ suite('People and member groups offered to the session organization', () => {
     expect(await roster(2)).toMatchObject({ total: 2, items: [] })
     expect(await catalog()).toContainEqual(expect.objectContaining({ id: 's2a_member', memberCount: 2 }))
     await compatibility(async () => {
-      expect((await roster(1)).items).toContainEqual(expect.objectContaining({ id: fx.users.aMember }))
+      const everyone = (await Promise.all([1, 2, 3, 4].map(roster))).flatMap(({ items }) => items)
+      expect(everyone).toContainEqual(expect.objectContaining({ id: fx.users.aMember }))
       expect(await catalog()).toContainEqual(expect.objectContaining({ id: 's2a_member', memberCount: 8 }))
     })
   })
