@@ -671,7 +671,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'GET /api/admin/role-delegation/users/:userId/access',
-    sealedStatus: 403,
+    sealedStatus: 404,
     run: async (fx) => {
       const reply = await fx.call('delegate', 'GET', delegated(`/users/${fx.targets.users.delegated}/access`))
       return { reply, crossed: answered(reply) && reply.text.includes(fx.targets.users.delegated) }
@@ -679,7 +679,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'PATCH /api/admin/role-delegation/users/:userId/namespaces/:namespace/admission',
-    sealedStatus: 403,
+    sealedStatus: 404,
     run: async (fx) => {
       const user = fx.targets.users.delegated
       const reply = await fx.call('delegate', 'PATCH', delegated(`/users/${user}/namespaces/stock-prep/admission`), { body: { enabled: true } })
@@ -689,7 +689,7 @@ export const CROSSINGS: readonly Crossing[] = [
   },
   {
     row: 'POST /api/admin/role-delegation/users/:userId/roles/:action(assign|unassign)',
-    sealedStatus: 403,
+    sealedStatus: 404,
     run: async (fx) => {
       const user = fx.targets.users.delegated
       const reply = await fx.call('delegate', 'POST', delegated(`/users/${user}/roles/assign`), { body: { roleId: 'stock-prep_puller' } })
