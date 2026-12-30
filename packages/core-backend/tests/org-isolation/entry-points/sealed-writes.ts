@@ -534,7 +534,7 @@ export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
   },
   'POST /api/approvals': {
     state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'),
-    refusal: 'APPROVAL_TEMPLATE_NOT_FOUND',
+    refusedAs: reply => reply.status === 422 && reply.code === 'CROSS_ORG_REFERENCE',
     owner: 'aMember',
     body: (fx, set) => ({ templateId: idOf(fx, set, 'approvalTemplate'), formData: { reason: 'filed-by-owner' } }),
     shows: (rows, sent, fx) => rows.some(row => row.form_snapshot?.reason === sent.formData.reason && row.org_id === fx.orgs.a),
