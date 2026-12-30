@@ -3,6 +3,7 @@ import { readBatchApprovalChoice } from './automation-batch-approval'
 import { parseMergeApproval } from './automation-batch-config'
 import type { AutomationDeps } from './automation-executor'
 import { actingForSheet } from '../org/object-org'
+import { isActiveMember } from '../org/org-membership'
 import { BatchPushError, BatchStaleError, type BatchQuery } from './batch-push'
 import { evaluateWebhookOwnerSheetAccess } from './webhook-delivery-authority'
 
@@ -131,12 +132,15 @@ async function authorize(query: BatchQuery, batch: ApprovalClaim, owned: Owned) 
   const merge = parseMergeApproval(action.config)
   if (typeof merge === 'string') throw new BatchPushError(409, 'approval_rule_changed', merge)
   const actorId = rule.created_by
+  const org = await actingForSheet(query, batch.sheet_id)
   const creator = actorId && await evaluateWebhookOwnerSheetAccess(query, actorId, batch.sheet_id, {
-    ...await actingForSheet(query, batch.sheet_id),
+    ...org,
     requireManageAutomation: true, refuseHiddenSheet: true,
   })
   if (!actorId || !creator || !creator.ok || !creator.capabilities.canSubmitApproval
-    || !await userHasApprovalsWriteOnQuery(query, actorId)) {
+    || !await userHasApprovalsWriteOnQuery(query, actorId)
+    // Permissions stay with a person who moved to another organization; the approval would go there with them.
+    || (org.actingOrgId && !await isActiveMember(query, actorId, org.actingOrgId))) {
     throw new BatchPushError(403, 'FORBIDDEN', '规则创建人已无权限')
   }
   const choice = await readBatchApprovalChoice(query, batch.sheet_id, actorId, merge.templateId)

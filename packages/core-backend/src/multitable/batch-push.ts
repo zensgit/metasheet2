@@ -157,7 +157,7 @@ class AlreadyBound extends Error {}
 export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, request: BatchRequest | undefined, deps: {
   automationOwned?: boolean
   authorize: (query: BatchQuery, records: BatchGroup['records'], request: BatchRequest) => Promise<void>
-  validateCreated?: (query: BatchQuery, instanceId: string, request: BatchRequest) => Promise<void>
+  validateCreated?: (query: BatchQuery, created: { instanceId: string; orgId: string }, request: BatchRequest) => Promise<void>
   createApproval: (request: BatchRequest, binding: ApprovalCreateTransactionBinding) => Promise<unknown>
 }): Promise<BatchGroup> {
   // True when this call saved the request. False when an earlier attempt had already saved the same one.
@@ -193,7 +193,7 @@ export async function submitBatchGroup(query: BatchQuery, group: BatchGroup, req
         await deps.authorize(q, locked.records, capturedRequest)
       },
       async bind(q, created) {
-        await deps.validateCreated?.(q, created.instanceId, capturedRequest)
+        await deps.validateCreated?.(q, created, capturedRequest)
         const configured = (await q('SELECT result_fields,handler_results FROM multitable_batch_push_groups WHERE id=$1', [group.id])).rows[0] as BatchResultSnapshot
         if (configured && allBatchResultFields(configured).length) {
           const runtime = (await q(`SELECT d.runtime_graph FROM approval_instances i JOIN approval_published_definitions d ON d.id=i.published_definition_id WHERE i.id=$1`, [created.instanceId])).rows[0] as { runtime_graph?: { nodes?: Array<{ type: string }> } } | undefined

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { query as poolQuery, transaction } from '../db/pg'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { actingForSheet, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
+import { actingForSheet, fenceOrgOf, isSheetInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { lockRecordLinkMultiTargetCreatePathOnQuery } from '../services/approval-record-link-txn-auth'
 import { ApprovalProductService } from '../services/ApprovalProductService'
 import { loadReadableRecordFieldIdsForAccess } from '../routes/univer-meta'
@@ -307,7 +307,10 @@ export async function sendBatchPushGroup(
   return submitBatchGroup(query, group, effective, {
     automationOwned: !!automation,
     createApproval: (body, binding) => product.createApproval(body, requester, binding),
-    async validateCreated(q, instanceId, pinned) {
+    async validateCreated(q, { instanceId, orgId }, pinned) {
+      // The approval went to the organization its requester is a member of now. The access is that of the sheet.
+      const sheetOrg = fenceOrgOf(access)
+      if (sheetOrg !== undefined && orgId !== sheetOrg) throw new BatchPushError(403, 'FORBIDDEN', '发起人已不在数据表所属的组织')
       if (loaded.plan.workflow_config.templateLink) await assertFrozenWorkflowPosts(q, group.id, instanceId)
       const created = (await q('SELECT published_definition_id FROM approval_instances WHERE id=$1', [instanceId])).rows[0] as { published_definition_id: string }
       if (created.published_definition_id !== pinned.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
