@@ -52,13 +52,17 @@ async function readEvidence(db: Kysely<unknown>): Promise<void> {
   await sql.raw(EVIDENCE).execute(db)
 }
 
-/** Run again after dispositions: evidence is read anew, and rows that were assigned before are corrected. */
+/**
+ * Run again after dispositions: evidence is read anew, and rows that were assigned before are corrected. A source that
+ * is given back to the tenant it had before has nothing replaced any more, so `tenant_before` is empty again.
+ */
 export async function applyRootTableVerdicts(db: Kysely<unknown>): Promise<void> {
   if (!db.isTransaction) return db.transaction().execute(applyRootTableVerdicts)
   await readEvidence(db)
   await sql`UPDATE data_sources r SET tenant_id = v.org_id,
       tenant_backfilled = r.tenant_backfilled OR NULLIF(btrim(r.tenant_id), '') IS NULL,
-      tenant_before = CASE WHEN r.tenant_backfilled OR r.tenant_before IS NOT NULL THEN r.tenant_before ELSE r.tenant_id END
+      tenant_before = CASE WHEN r.tenant_before = v.org_id THEN NULL
+        WHEN r.tenant_backfilled OR r.tenant_before IS NOT NULL THEN r.tenant_before ELSE r.tenant_id END
     FROM org_backfill_verdict v
     WHERE v.table_name = 'data_sources' AND v.row_id = r.id AND v.verdict = 'assigned'
       AND r.tenant_id IS DISTINCT FROM v.org_id`.execute(db)
@@ -89,8 +93,10 @@ BEGIN
       IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL THEN
         NEW.tenant_backfilled := false;
         NEW.tenant_before := NULL;
-      ELSIF OLD.tenant_backfilled AND NEW.tenant_id IS NULL OR NEW.tenant_id = OLD.tenant_before THEN
-        -- Compatibility mode saves the source with the tenant it goes on reading.
+      ELSIF NEW.tenant_before IS NOT DISTINCT FROM OLD.tenant_before
+          AND (OLD.tenant_backfilled AND NEW.tenant_id IS NULL OR NEW.tenant_id = OLD.tenant_before) THEN
+        -- Compatibility mode saves the source with the tenant it goes on reading. It knows nothing of tenant_before:
+        -- whoever changes that as well gives the source back to the tenant it had.
         NEW.tenant_id := OLD.tenant_id;
       END IF;
     END IF;
