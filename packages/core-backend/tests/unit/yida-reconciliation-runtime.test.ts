@@ -162,6 +162,20 @@ describe('YiDa ⑦.5 reconciliation host runtime', () => {
     expect(await code(unfrozen.runtime.step(actor, input()))).toBe('YIDA_RECONCILE_UNAVAILABLE')
   })
 
+  it('withholds totals only for a matching legacy count stop', async () => {
+    const receipt = view({ status: 'failed', lastErrorCode: 'ABORTED', tokenIssued: false,
+      counts: null, totalCountFirst: null, totalCountLast: null })
+    const f = fixture({ step: async () => receipt, abandon: async () => receipt })
+    await f.runtime.createPluginCapability().activate(f.binding)
+    expect(await f.runtime.abandon(actor, {})).toEqual(receipt)
+    expect(await code(f.runtime.step(actor, input()))).toBe('YIDA_RECONCILE_UNAVAILABLE')
+    for (const patch of [{ mode: 'register' }, { commandId: runId }, { lastErrorCode: 'RETRY' }, { totalCountLast: 42 }]) {
+      const bad = fixture({ abandon: async () => Object.freeze({ ...receipt, ...patch }) })
+      await bad.runtime.createPluginCapability().activate(bad.binding)
+      expect(await code(bad.runtime.abandon(actor, {}))).toBe('YIDA_RECONCILE_UNAVAILABLE')
+    }
+  })
+
   it('plugin port codes pass through only from the closed vocabulary', async () => {
     const portError = (value: string) => Object.assign(new Error('synthetic'), { code: value })
     for (const [thrown, expected] of [['YIDA_RECONCILE_CONFLICT', 'YIDA_RECONCILE_CONFLICT'], ['YIDA_RECONCILE_NOT_FOUND', 'YIDA_RECONCILE_NOT_FOUND'],

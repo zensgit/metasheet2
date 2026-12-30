@@ -158,6 +158,105 @@ test('RC7: count mode writes no ledger row and a second count after register see
   assert.equal(counting.memory.rows(AUDIT).length, 0)
 })
 
+test('RC7: a failed cursor update rolls back count keys and observations with the page', async () => {
+  const { memory, commit, store, run } = await harness('count', 1)
+  const pages = 'integration_yida_reconciliation_pages'
+  const observations = 'integration_yida_reconciliation_observations'
+  const first = comparable('FINST-A', 'A')
+  const failCursor = table => table === 'integration_yida_reconciliation_runs'
+  memory.state.failUpdate = failCursor
+  await assert.rejects(commit(1, [first], 2), { code: 'YIDA_RECONCILE_STORE_UNAVAILABLE' })
+  assert.equal(memory.rows(pages).length, 0)
+  memory.state.failUpdate = null
+  const started = await commit(1, [first], 2)
+  assert.equal(started.run.counts.would_register, 1)
+  const instance = digest(run.id + first.observedInstanceId)
+  assert.equal(memory.rows(pages)[0].count_key_digests, first.businessKeyDigest + instance)
+  assert.equal(JSON.stringify(started).includes(first.businessKeyDigest), false)
+  assert.equal(JSON.stringify(started).includes(instance), false)
+  const second = comparable('FINST-B', 'A')
+  memory.state.failUpdate = failCursor
+  await assert.rejects(commit(2, [second], 2), { code: 'YIDA_RECONCILE_STORE_UNAVAILABLE' })
+  assert.equal(memory.rows(pages).length, 1)
+  assert.equal(memory.rows(observations).length, 0)
+  assert.deepEqual(await store.inspect({ runId: run.id }), started.run)
+  memory.state.failUpdate = null
+  const last = await commit(2, [second], 2)
+  assert.deepEqual([last.run.counts.would_register, last.page.duplicate_remote], [1, 1])
+  assert.equal(memory.rows(pages)[1].count_key_digests, '')
+  assert.equal(memory.rows(observations).length, 1)
+  assert.equal(memory.rows(LEDGER).length, 0)
+  assert.equal(memory.rows(AUDIT).length, 0)
+})
+
+for (const mode of ['count', 'register']) {
+  test(`RC7: ${mode} leaves a changed key free for the next instance on the same page`, async () => {
+    const { memory, commit } = await harness(mode)
+    memory.seed(LEDGER, { tenant_id: CONTEXT.tenantId, workspace_id: null, target_ref: TARGET, intent: 'create',
+      business_key_digest: digest('X'), observed_instance_id: 'FINST-A', status: 'reconciled_existing' })
+    const { page } = await commit(1, [comparable('FINST-A', 'K'), comparable('FINST-B', 'K')], 2)
+    assert.deepEqual([page.would_register, page.registered, page.duplicate_remote], mode === 'count' ? [1, 0, 1] : [0, 1, 1])
+    assert.deepEqual(memory.rows(LEDGER).map(row => row.observed_instance_id),
+      mode === 'count' ? ['FINST-A'] : ['FINST-A', 'FINST-B'])
+  })
+}
+
+test('RC7: a rejected instance leaves its new key free on later pages and a live holder takes precedence', async () => {
+  const { memory, commit } = await harness('count', 2)
+  const holder = { tenant_id: CONTEXT.tenantId, workspace_id: null, target_ref: TARGET, intent: 'create' }
+  memory.seed(LEDGER, { ...holder, business_key_digest: digest('other'), observed_instance_id: 'FINST-A', status: 'reconciled_existing' })
+  await commit(1, [comparable('FINST-A', 'A'), comparable('FINST-B', 'B')])
+  memory.seed(LEDGER, { ...holder, business_key_digest: digest('B'), status: 'outcome_unknown' })
+  const { run: { counts } } = await commit(2, [comparable('FINST-C', 'A'), comparable('FINST-D', 'B')])
+  assert.deepEqual([counts.would_register, counts.duplicate_remote, counts.observed_for_unknown], [2, 1, 1])
+  assert.equal(memory.rows(LEDGER).length, 2)
+  assert.equal(memory.rows(AUDIT).length, 0)
+})
+
+test('RC7: the next page remembers the predicted instance and leaves the rejected instance free', async () => {
+  const { memory, commit } = await harness('count', 2)
+  await commit(1, [comparable('FINST-A', 'X'), comparable('FINST-B', 'X')])
+  const { page } = await commit(2, [comparable('FINST-A', 'Y'), comparable('FINST-B', 'Y')])
+  assert.deepEqual([page.would_register, page.duplicate_remote], [1, 1])
+  assert.deepEqual(memory.rows('integration_yida_reconciliation_observations')
+    .map(row => [row.page_number, row.observed_instance_id]), [[1, 'FINST-B'], [2, 'FINST-A']])
+})
+
+test('RC7: a lost COMMIT reply reloads the durable page before the next count', async () => {
+  const { memory, commit, store, run } = await harness('count', 1)
+  const transaction = memory.db.transaction
+  memory.db.transaction = async callback => {
+    await transaction(callback)
+    throw new Error('SYNTHETIC_COMMIT_REPLY_LOST')
+  }
+  await assert.rejects(commit(1, [comparable('FINST-A', 'A')], 2), { code: 'YIDA_RECONCILE_STORE_UNAVAILABLE' })
+  memory.db.transaction = transaction
+  assert.equal((await store.inspect({ runId: run.id })).nextPageNumber, 2)
+  await assert.rejects(commit(1, [comparable('FINST-A', 'A')], 2), { code: 'YIDA_RECONCILE_STORE_STALE' })
+  const { run: { counts } } = await commit(2, [comparable('FINST-B', 'A')], 2)
+  assert.deepEqual([counts.scanned, counts.would_register, counts.duplicate_remote], [2, 1, 1])
+})
+
+test('RC7: a count page with no comparable records is distinct from missing history', async () => {
+  const { memory, commit } = await harness('count', 2)
+  await commit(1, [{ observedInstanceId: 'FINST-1', kind: 'project_mismatch' },
+    { observedInstanceId: 'FINST-2', kind: 'key_unmatchable' }])
+  assert.equal(memory.rows('integration_yida_reconciliation_pages')[0].count_key_digests, '')
+  const { run } = await commit(2, [comparable('FINST-A', 'A'), comparable('FINST-B', 'A')])
+  assert.deepEqual([run.counts.scanned, run.counts.would_register, run.counts.duplicate_remote], [4, 1, 1])
+})
+
+test('RC7: register classifies replays from the ledger and keeps a single reconcile audit', async () => {
+  const { memory, commit } = await harness('register', 1)
+  await commit(1, [comparable('FINST-1', 'A')], 3)
+  await commit(2, [comparable('FINST-2', 'A')], 3)
+  const { run: { counts } } = await commit(3, [comparable('FINST-1', 'A')], 3)
+  assert.deepEqual([counts.registered, counts.duplicate_remote, counts.already_reconciled], [1, 1, 1])
+  assert.equal(memory.rows(LEDGER).length, 1)
+  assert.equal(memory.rows(AUDIT).length, 1)
+  assert.ok(memory.rows('integration_yida_reconciliation_pages').every(page => page.count_key_digests == null))
+})
+
 test('RC7: total-count change at completion fails the run for good; a failed run resumes only when retryable', async () => {
   const { commit } = await harness()
   const result = await commit(1, [comparable('FINST-1', 'K1')], 3)

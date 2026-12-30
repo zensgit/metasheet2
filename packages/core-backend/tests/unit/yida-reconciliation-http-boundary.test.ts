@@ -29,6 +29,8 @@ const counts = () => Object.freeze(Object.fromEntries(['scanned', 'registered', 
 const view = (patch: Row = {}) => Object.freeze({ runId, commandId, targetRef: 'synthetic-target', mode: 'count', status: 'completed',
   nextPageNumber: 2, pagesDone: 1, totalCountFirst: 0, totalCountLast: 0, counts: counts(), lastErrorCode: null, tokenIssued: true,
   canSend: false, externalWriteAttempted: false, businessVerified: false, historyVerified: false, formOwnershipVerified: false, ...patch })
+const legacyStop = view({ status: 'failed', lastErrorCode: 'ABORTED', tokenIssued: false,
+  totalCountFirst: null, totalCountLast: null, counts: null })
 const ready = () => ({ commandId: initCommand, status: 'ready', draft: null, canSend: false, tokenIssued: false, externalWriteAttempted: false })
 const initPort: YidaInitializationHttpPort = { async status() { return ready() }, async initialize() {
   return { ...ready(), status: 'initialized', credentialGeneration: 1, draft: {
@@ -38,7 +40,7 @@ const initPort: YidaInitializationHttpPort = { async status() { return ready() }
 } }
 
 /** The actual host runtime over a synthetic live-ACL model (the same model as yida-reconciliation-runtime.test.ts). */
-async function host(enablement: unknown, multiTarget: unknown = 'false', anchorOwner: string = actor.actorId) {
+async function host(enablement: unknown, multiTarget: unknown = 'false', anchorOwner: string = actor.actorId, legacy = false) {
   let transactions = 0
   const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
     let rows: Row[] = []
@@ -65,12 +67,19 @@ async function host(enablement: unknown, multiTarget: unknown = 'false', anchorO
   const database: YidaInitializationDatabase = { async transaction<T>(work: (trx: Queryable) => Promise<T>) { transactions++; return work({ query }) } }
   const fetch = vi.fn(async () => new Response('{}')) as unknown as typeof globalThis.fetch
   const calls: Array<[string, unknown]> = []
+  function countView() {
+    if (legacy) throw Object.assign(new Error('synthetic'), { code: 'YIDA_RECONCILE_REFRESH_REQUIRED' })
+    return view()
+  }
   const binding: YidaReconciliationRuntimeBinding = {
     createReconciliationPort() {
       return Object.freeze({
-        step: async (value: unknown) => { calls.push(['step', value]); return view() },
-        inspect: async (value: unknown) => { calls.push(['inspect', value]); return view() },
-        abandon: async (value: unknown) => { calls.push(['abandon', value]); return view({ status: 'failed', lastErrorCode: 'ABORTED' }) },
+        step: async (value: unknown) => { calls.push(['step', value]); return countView() },
+        inspect: async (value: unknown) => { calls.push(['inspect', value]); return countView() },
+        abandon: async (value: unknown) => {
+          calls.push(['abandon', value])
+          return legacy ? legacyStop : view({ status: 'failed', lastErrorCode: 'ABORTED' })
+        },
       })
     },
   }
@@ -118,6 +127,18 @@ describe('YiDa ⑦.5 reconciliation HTTP boundary — actual router + actual hos
 
   it('no reconciliation port wired: the paths are the generic 404 even with the switch on', async () => {
     for (const [method, url, payload] of requests()) expect(await dispatch(method, url, payload)).toEqual(notFound)
+  })
+
+  it('a legacy count confirms an explicit stop but requires a fresh command on resume and inspection', async () => {
+    const h = await host('true', 'false', actor.actorId, true)
+    const refresh = { status: 409, result: { ok: false, error: {
+      code: 'YIDA_RECONCILE_REFRESH_REQUIRED', message: '请刷新页面。若旧任务仍在运行，请先停止，再用新命令号从第一页重算。',
+    } } }
+    expect(await dispatch('POST', '/reconciliations/abandon', {}, h.runtime))
+      .toEqual({ status: 200, result: { ok: true, data: legacyStop } })
+    expect(h.calls).toEqual([['abandon', { expectedRun }]])
+    expect(await dispatch('POST', '/reconciliations', body(), h.runtime)).toEqual(refresh)
+    expect(await dispatch('GET', `/reconciliations/${runId}`, undefined, h.runtime)).toEqual(refresh)
   })
 
   // F1: route -> runtime wiring. Exact 'true' reaches the actual runtime, which authorizes and calls the port.

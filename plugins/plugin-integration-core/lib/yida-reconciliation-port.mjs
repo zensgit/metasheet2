@@ -19,7 +19,7 @@ import {
 // It cannot write to YiDa: it imports no form transport, no delivery runner and no send port, and its only
 // remote calls are the fixed token endpoint and the fixed search endpoint. Transaction B locks the
 // target again after each response. No slot lock is held across the network.
-const CODES = new Set(['INPUT', 'DISABLED', 'CONFLICT', 'NOT_FOUND', 'CANCELLED', 'UNAVAILABLE'])
+const CODES = new Set(['INPUT', 'DISABLED', 'CONFLICT', 'NOT_FOUND', 'CANCELLED', 'UNAVAILABLE', 'REFRESH_REQUIRED'])
 const ownErrors = new WeakMap()
 const CONTEXT = ['tenantId', 'workspaceId', 'ownerId', 'actorId']
 const INPUT_KEYS = ['commandId', 'mode', 'projectNo', 'projectKeyTarget', 'expectedKeyTargets']
@@ -47,7 +47,7 @@ function suffix(error, prefix) {
 function closed(error) {
   if (ownErrors.has(error)) throw error
   const store = reconciliationStoreModule.yidaReconciliationStoreErrorKind(error)
-  if (store === 'CONFLICT' || store === 'NOT_FOUND' || store === 'INPUT') fail(store)
+  if (store === 'CONFLICT' || store === 'NOT_FOUND' || store === 'INPUT' || store === 'REFRESH_REQUIRED') fail(store)
   if (error instanceof YidaApprovedTargetError) {
     const kind = suffix(error, 'YIDA_APPROVED_TARGET_')
     fail(kind === 'NOT_FOUND' || kind === 'CONFLICT' || kind === 'INPUT' ? kind : 'UNAVAILABLE')
@@ -178,7 +178,7 @@ function build(options, internals = {}) {
         credentialGeneration: target.credential_generation,
         projectNo: request.projectNo, projectKeyTarget: request.projectKeyTarget, keyDefinitionDigest: target.key_definition_digest,
         mode: request.mode, pageSize: request.pageSize })
-      return { run: store.projectRun(run), locator: approved.envelope.locator, keyDefinition: approved.envelope.keyDefinition,
+      return { run, locator: approved.envelope.locator, keyDefinition: approved.envelope.keyDefinition,
         targetRef: target.target_ref, planRevision: target.plan_digest,
         binding: Object.freeze({ ...context, credentialRef: target.credential_ref, credentialGeneration: target.credential_generation }),
         execution: { systemToken: material.systemToken, userId: material.userId } }
@@ -195,7 +195,8 @@ function build(options, internals = {}) {
       cancellation(signal); enabled()
       const prepared = await prepare(request)
       // COMMITTED: no slot or material lock is held during remote calls.
-      let run = prepared.run
+      // Release a stopped legacy count's running slot before reporting that a fresh command is needed.
+      let run = store.projectRun(prepared.run)
       const failRun = (code) => store.failRun({ runId: run.runId, pageNumber: run.nextPageNumber, code,
         targetRef: prepared.targetRef, credentialGeneration: prepared.binding.credentialGeneration })
       if (run.status !== 'running') return view(run, false)
@@ -305,10 +306,12 @@ function build(options, internals = {}) {
       const run = await db.transaction(async trx => {
         await trx.setTransactionIsolationLevel('read committed')
         const approved = await readTarget(trx, targetRef)
-        return store.abandonRunningInTransaction(trx, { targetRef: approved.target.target_ref,
+        const stopped = await store.abandonRunningInTransaction(trx, { targetRef: approved.target.target_ref,
           credentialGeneration: approved.target.credential_generation, expectedRun })
+        // Confirm the stop even when the committed pages predate count tracking.
+        return store.projectRun(stopped, { abandoned: true })
       })
-      return view(store.projectRun(run), false)
+      return view(run, false)
     } catch (error) { closed(error) }
   }
   return Object.freeze({ step, inspect, abandon })

@@ -21,7 +21,7 @@ export type YidaReconciliationCounts = Readonly<Record<typeof COUNT_KEYS[number]
 export type YidaReconciliationView = Readonly<{
   runId: string; commandId: string; targetRef: string; mode: 'count' | 'register'
   status: 'running' | 'completed' | 'failed'; nextPageNumber: number; pagesDone: number
-  totalCountFirst: number | null; totalCountLast: number | null; counts: YidaReconciliationCounts
+  totalCountFirst: number | null; totalCountLast: number | null; counts: YidaReconciliationCounts | null
   lastErrorCode: string | null; tokenIssued: boolean; canSend: false; externalWriteAttempted: false
   businessVerified: false; historyVerified: false; formOwnershipVerified: false
 }>
@@ -42,10 +42,10 @@ export type YidaReconciliationRuntimeDependencies = {
   readMultiTargetEnablement?: () => unknown
   timeoutMs?: number
 }
-type Code = 'INPUT' | 'DISABLED' | 'DENIED' | 'CONFLICT' | 'NOT_FOUND' | 'CANCELLED' | 'INACTIVE' | 'UNAVAILABLE'
-const CODES = new Set<unknown>(['INPUT', 'DISABLED', 'DENIED', 'CONFLICT', 'NOT_FOUND', 'CANCELLED', 'INACTIVE', 'UNAVAILABLE'])
+type Code = 'INPUT' | 'DISABLED' | 'DENIED' | 'CONFLICT' | 'NOT_FOUND' | 'CANCELLED' | 'INACTIVE' | 'UNAVAILABLE' | 'REFRESH_REQUIRED'
+const CODES = new Set<unknown>(['INPUT', 'DISABLED', 'DENIED', 'CONFLICT', 'NOT_FOUND', 'CANCELLED', 'INACTIVE', 'UNAVAILABLE', 'REFRESH_REQUIRED'])
 // Plugin port codes that pass through unchanged; anything else is UNAVAILABLE.
-const PORT_CODES = new Set<unknown>(['INPUT', 'DISABLED', 'CONFLICT', 'NOT_FOUND', 'CANCELLED', 'UNAVAILABLE'])
+const PORT_CODES = new Set<unknown>(['INPUT', 'DISABLED', 'CONFLICT', 'NOT_FOUND', 'CANCELLED', 'UNAVAILABLE', 'REFRESH_REQUIRED'])
 const ownErrors = new WeakMap<object, Code>()
 export class YidaReconciliationError extends Error {
   readonly code: string
@@ -152,12 +152,19 @@ function nullableCount(value: unknown): number | null {
   if (value === null) return null
   return int(value, 0, 60000)
 }
+/** Only an explicit stop of a pre-checkpoint count can withhold its totals. */
+export function isYidaLegacyCountStop(row: Row): boolean {
+  return row.mode === 'count' && row.status === 'failed' && row.lastErrorCode === 'ABORTED' && row.tokenIssued === false
+    && typeof row.pagesDone === 'number' && row.pagesDone > 0 && row.nextPageNumber === row.pagesDone + 1
+    && row.counts === null && row.totalCountFirst === null && row.totalCountLast === null
+}
 /** Closed view check: any extra/missing key, a non-false safety bit or an unknown code is UNAVAILABLE. */
-function viewOf(value: unknown, expectedRunId?: string): YidaReconciliationView {
+function viewOf(value: unknown, expectedRunId?: string, observed?: ObservedRun): YidaReconciliationView {
   try {
     if (!Object.isFrozen(value)) fail('UNAVAILABLE')
     const row = record(value, VIEW_KEYS)
-    const counts = record(row.counts, COUNT_KEYS)
+    const counts = observed && row.commandId === observed.commandId && isYidaLegacyCountStop(row)
+      ? null : record(row.counts, COUNT_KEYS)
     for (const key of ['canSend', 'externalWriteAttempted', 'businessVerified', 'historyVerified', 'formOwnershipVerified']) {
       if (row[key] !== false) fail('UNAVAILABLE')
     }
@@ -169,7 +176,8 @@ function viewOf(value: unknown, expectedRunId?: string): YidaReconciliationView 
       status: row.status as YidaReconciliationView['status'], nextPageNumber: int(row.nextPageNumber, 1, 601),
       pagesDone: int(row.pagesDone, 0, 600), totalCountFirst: nullableCount(row.totalCountFirst),
       totalCountLast: nullableCount(row.totalCountLast),
-      counts: Object.freeze(Object.fromEntries(COUNT_KEYS.map(key => [key, int(counts[key], 0, 60000)]))) as YidaReconciliationCounts,
+      counts: counts === null ? null : Object.freeze(Object.fromEntries(
+        COUNT_KEYS.map(key => [key, int(counts[key], 0, 60000)]))) as YidaReconciliationCounts,
       lastErrorCode: row.lastErrorCode as string | null, tokenIssued: row.tokenIssued, canSend: false,
       externalWriteAttempted: false, businessVerified: false, historyVerified: false, formOwnershipVerified: false })
   } catch { fail('UNAVAILABLE') }
@@ -297,7 +305,7 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
           // A host stopped meanwhile answers CANCELLED; committed pages stay committed and the same
           // commandId reports (or resumes) the run as it stands.
           checkpoint()
-          return viewOf(value, expectedRunId?.(captured))
+          return viewOf(value, expectedRunId?.(captured), observed)
         } catch (error) {
           try { checkpoint() } catch (control) { closeError(control) }
           closeError(error)
