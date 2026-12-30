@@ -182,7 +182,7 @@ function createStore(opts: StoreOptions = {}) {
       const orgId = owner(sheetId)
       return { rows: orgId ? sheets.filter(sheet => ids.includes(String(sheet.id)) && owner(String(sheet.id)) === orgId) : [] }
     }
-    if (normalized.startsWith('SELECT id, sheet_id FROM meta_fields WHERE id = ANY($1::text[])')) {
+    if (/^SELECT id, sheet_id(, type, property)? FROM meta_fields WHERE id = ANY\(\$1::text\[\]\)$/.test(normalized)) {
       const [ids] = params as [string[]]
       return { rows: fields.filter(field => ids.includes(String(field.id))) }
     }
@@ -239,7 +239,7 @@ function createStore(opts: StoreOptions = {}) {
     if (normalized.startsWith('INSERT INTO meta_fields')) {
       const [id, sheetId, name, type, propertyJson, order] = params as [string, string, string, string, string, number]
       fields.push({ id, sheet_id: sheetId, name, type, property: JSON.parse(propertyJson), order })
-      return { rows: [], rowCount: 1 }
+      return { rows: normalized.endsWith('RETURNING id') ? [{ id }] : [], rowCount: 1 }
     }
     if (normalized.includes('FROM meta_views') && normalized.includes('sheet_id = ANY($1::text[])')) {
       const [sheetIds] = params as [string[]]
