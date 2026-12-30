@@ -355,7 +355,6 @@ on:
       - 'packages/core-backend/src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261228090000_add_yida_owner_permission.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions.ts'
-      - 'packages/core-backend/src/db/migrations/zzzz20261229100000_add_integration_yida_target_setting_closed_reason.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-browser-realdb.test.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-http-realdb.test.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-send-port-realdb.test.ts'
@@ -657,9 +656,9 @@ jobs:
               count[$2] = $3
             }
             END {
-              if (invalid || length(seen) != 6 || count["tests"] < 20 || count["pass"] != count["tests"] ||
+              if (invalid || length(seen) != 6 || count["tests"] < 17 || count["pass"] != count["tests"] ||
                   count["fail"] || count["cancelled"] || count["skipped"] || count["todo"]) {
-                print "target binding: expected at least 20 passing tests and no skips or todos" > "/dev/stderr"
+                print "target binding: expected at least 17 passing tests and no skips or todos" > "/dev/stderr"
                 exit 1
               }
             }

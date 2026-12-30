@@ -59,15 +59,15 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.resolve(HERE, '..', '..')
+const PLUGIN_LIB = path.join(REPO_ROOT, 'plugins', 'plugin-integration-core', 'lib')
+
 const require = createRequire(import.meta.url)
 
-const {
-  STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
-  STOCK_PREPARATION_PULL_BATCH_FIELD_IDS,
-} = require('../../plugins/plugin-integration-core/lib/stock-preparation-templates.cjs')
-const { CANONICAL_KEY_FIELD } = require('../../plugins/plugin-integration-core/lib/stock-preparation-target-provisioning.cjs')
-const { createCustomerPackCatalog } = require('../../plugins/plugin-integration-core/lib/stock-preparation-customer-pack-catalog.cjs')
-const { assertExtensionFieldIdValid } = require('../../plugins/plugin-integration-core/lib/stock-preparation-extension-namespace.cjs')
+const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require(path.join(PLUGIN_LIB, 'stock-preparation-templates.cjs'))
+const { CANONICAL_KEY_FIELD } = require(path.join(PLUGIN_LIB, 'stock-preparation-target-provisioning.cjs'))
+const { normalizeCustomerPack } = require(path.join(PLUGIN_LIB, 'stock-preparation-customer-pack.cjs'))
 
 export class DeriveTargetBindingError extends Error {
   constructor(code, message, details = {}) {
@@ -128,8 +128,8 @@ export function extensionFieldIdsFromPack(packFileContent, { packId, objectId } 
   let parsed
   try {
     parsed = JSON.parse(packFileContent)
-  } catch {
-    throw new DeriveTargetBindingError('PACK_FILE_INVALID', 'pack file is not valid JSON')
+  } catch (error) {
+    throw new DeriveTargetBindingError('PACK_FILE_INVALID', 'pack file is not valid JSON', { cause: error.message })
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new DeriveTargetBindingError('PACK_FILE_INVALID', 'pack file must be a JSON object', {})
@@ -140,24 +140,35 @@ export function extensionFieldIdsFromPack(packFileContent, { packId, objectId } 
     ? { [parsed.packId]: parsed }
     : parsed
 
-  const ids = Object.keys(candidates)
-  if (!ids.length) {
-    throw new DeriveTargetBindingError('PACK_FILE_INVALID', 'pack file declares no packs')
+  const entries = Object.entries(candidates)
+  if (entries.length === 0) {
+    throw new DeriveTargetBindingError('PACK_FILE_INVALID', 'pack file declares no packs', {})
   }
-  if (packId && !Object.hasOwn(candidates, packId)) {
-    throw new DeriveTargetBindingError('PACK_NOT_FOUND', 'pack file does not declare the requested pack')
-  }
-  if (!packId && ids.length > 1) {
-    throw new DeriveTargetBindingError('PACK_ID_REQUIRED', 'pack file declares several packs, name one with --pack-id')
+
+  let chosen
+  if (packId) {
+    if (!Object.prototype.hasOwnProperty.call(candidates, packId)) {
+      throw new DeriveTargetBindingError('PACK_NOT_FOUND', `pack file does not declare packId "${packId}"`, {
+        packId,
+        availablePackIds: entries.map(([key]) => key).sort(),
+      })
+    }
+    chosen = [packId, candidates[packId]]
+  } else if (entries.length === 1) {
+    chosen = entries[0]
+  } else {
+    throw new DeriveTargetBindingError('PACK_ID_REQUIRED', 'pack file declares several packs; name one with --pack-id', {
+      availablePackIds: entries.map(([key]) => key).sort(),
+    })
   }
 
   let normalized
   try {
-    normalized = createCustomerPackCatalog({ packs: candidates }).get(packId || ids[0])
+    normalized = normalizeCustomerPack(chosen[1])
   } catch (error) {
-    if (error.code !== 'CUSTOMER_PACK_CATALOG_INVALID') throw error
-    throw new DeriveTargetBindingError('PACK_INVALID', 'pack file does not carry a valid catalog', {
-      reason: error.details.reason || 'PACK_ID_MISMATCH',
+    throw new DeriveTargetBindingError('PACK_INVALID', 'pack file does not carry a valid customer pack', {
+      packId: chosen[0],
+      reason: error && error.reason ? error.reason : 'UNKNOWN',
     })
   }
 
@@ -193,19 +204,14 @@ export function deriveTargetBinding({ tenantId, objectId, projectId, extensionFi
 
   const templateFieldIds = STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field) => field.id)
 
-  if (!Array.isArray(extensionFieldIds) || new Set(extensionFieldIds).size !== extensionFieldIds.length) {
-    throw new DeriveTargetBindingError('INPUT_INVALID', 'extensionFieldIds must be an array of unique ids')
-  }
-  const reserved = templateFieldIds.concat(STOCK_PREPARATION_PULL_BATCH_FIELD_IDS)
-  for (const id of extensionFieldIds) {
-    try {
-      assertExtensionFieldIdValid(id, { templateFieldIds: reserved })
-    } catch (error) {
-      throw new DeriveTargetBindingError('INPUT_INVALID', 'invalid extension field id', { reason: error.reason })
-    }
+  const seen = new Set()
+  const logicalIds = []
+  for (const fieldId of templateFieldIds.concat(extensionFieldIds)) {
+    if (seen.has(fieldId)) continue
+    seen.add(fieldId)
+    logicalIds.push(fieldId)
   }
 
-  const logicalIds = templateFieldIds.concat(extensionFieldIds)
   const fieldIdMap = {}
   for (const fieldId of logicalIds) {
     fieldIdMap[fieldId] = getObjectFieldId(resolvedProjectId, resolvedObjectId, fieldId)
@@ -236,25 +242,20 @@ export function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (!arg.startsWith('--')) {
-      throw new DeriveTargetBindingError('INPUT_INVALID', 'unexpected positional argument')
+      throw new DeriveTargetBindingError('INPUT_INVALID', `unexpected argument: ${arg}`, {})
     }
     const key = arg.slice(2)
-    if (Object.hasOwn(out, key)) throw new DeriveTargetBindingError('INPUT_INVALID', 'duplicate argument')
     if (key === 'action-fragment' || key === 'compact' || key === 'help') {
       out[key] = true
       continue
     }
     const value = argv[index + 1]
-    if (!['tenant-id', 'project-id', 'object-id', 'pack', 'pack-id'].includes(key)) {
-      throw new DeriveTargetBindingError('INPUT_INVALID', 'unknown argument')
-    }
-    if (!value?.trim() || value.startsWith('--')) {
+    if (value === undefined || value.startsWith('--')) {
       throw new DeriveTargetBindingError('INPUT_INVALID', `--${key} needs a value`, { field: key })
     }
     out[key] = value
     index += 1
   }
-  if (out['pack-id'] && !out.pack) throw new DeriveTargetBindingError('INPUT_INVALID', '--pack-id needs --pack')
   return out
 }
 
@@ -277,14 +278,10 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   let extensionFieldIds = []
+  let packInfo = null
   if (args.pack) {
-    let content
-    try {
-      content = fs.readFileSync(args.pack, 'utf8')
-    } catch {
-      throw new DeriveTargetBindingError('PACK_FILE_UNREADABLE', 'cannot read pack file')
-    }
-    const packInfo = extensionFieldIdsFromPack(content, {
+    const content = fs.readFileSync(args.pack, 'utf8')
+    packInfo = extensionFieldIdsFromPack(content, {
       packId: args['pack-id'],
       objectId: args['object-id'],
     })
@@ -305,8 +302,14 @@ export function main(argv = process.argv.slice(2)) {
   process.stdout.write(JSON.stringify(payload, null, args.compact ? 0 : 2))
   process.stdout.write('\n')
 
-  const { templateFields, extensionFields, bound } = derived.counts
-  process.stderr.write(`[derive-target-binding] template=${templateFields} ext=${extensionFields} bound=${bound}\n`)
+  // Diagnostics go to stderr so stdout stays a clean JSON pipe.
+  process.stderr.write(
+    `[derive-target-binding] projectId=${derived.projectId} objectId=${derived.target.objectId}`
+    + ` sheetId=${derived.target.sheetId} template=${derived.counts.templateFields}`
+    + ` ext=${derived.counts.extensionFields} bound=${derived.counts.bound}`
+    + (packInfo ? ` pack=${packInfo.packId}@v${packInfo.packVersion}` : '')
+    + '\n',
+  )
   return 0
 }
 
@@ -318,7 +321,10 @@ if (invokedDirectly) {
     process.exit(main())
   } catch (error) {
     if (error instanceof DeriveTargetBindingError) {
-      process.stderr.write(`[derive-target-binding] ${error.code}\n`)
+      process.stderr.write(`[derive-target-binding] ${error.code}: ${error.message}\n`)
+      if (Object.keys(error.details).length) {
+        process.stderr.write(`${JSON.stringify(error.details, null, 2)}\n`)
+      }
       process.exit(2)
     }
     throw error
