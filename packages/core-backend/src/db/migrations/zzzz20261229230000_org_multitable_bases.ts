@@ -69,7 +69,7 @@ const MARKED_BY_BACKFILL = `b.id = 'base_legacy' AND b.org_id IS NOT NULL AND b.
  * it still carries it, stands in the way of another (the index, the guard and `ensureLegacyBase` read it the same way).
  */
 export async function applyBaseVerdicts(db: Kysely<unknown>): Promise<void> {
-  await sql`UPDATE meta_bases b SET org_id = v.org_id, is_org_default = false FROM org_backfill_verdict v
+  await sql`UPDATE meta_bases b SET org_id = v.org_id FROM org_backfill_verdict v
     WHERE v.table_name = 'meta_bases' AND v.row_id = b.id AND v.verdict = 'assigned'
       AND b.org_id IS DISTINCT FROM v.org_id`.execute(db)
   await sql`UPDATE meta_bases b SET is_org_default = true
