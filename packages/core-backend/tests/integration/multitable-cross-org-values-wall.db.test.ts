@@ -794,7 +794,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
         .toEqual([{ panels: refused ? panels : [keep] }])
     })
 
-    it.runIf(strict)('cleans up dashboards on other sheets only in the chart’s organization', async () => {
+    if (strict) it('cleans up dashboards on other sheets only in the chart’s organization', async () => {
       const id = randomUUID()
       const dash = randomUUID()
       const panels = [{ id: 'remove', chartId: id }]
