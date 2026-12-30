@@ -316,7 +316,9 @@ async function runStockPreparationGeneration(input = {}) {
   // Persist prep lines: upsert by key (create new / patch existing with the fresh grounded row).
   let linesCreated = 0
   let linesPatched = 0
-  for (const line of generated.lines) {
+  // Held rows only refresh existing records. The explicit clear below also
+  // removes the previous conversion factor and loss rate with the issue amounts.
+  for (const line of generated.lines.concat(generated.heldLines || [])) {
     const stockPrepLineId = optionalString(line[PREP_LINE_KEY_FIELD])
     if (!stockPrepLineId) continue
     const grounded = groundRow(PREP_LINE_FIELD_IDS, line)

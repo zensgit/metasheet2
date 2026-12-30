@@ -498,10 +498,8 @@ test('R5 normalizePrepLineRouteTemplate: strips the query string and normalizes 
 // and a tripwire that gets blind-bumped has stopped being a tripwire. Pinned by NAME (method + path),
 // an added or removed route reds with that route spelled out in the failure.
 //
-// Each of the 42 below was confirmed intended when this pin was written: no method+path is registered
-// twice (42 entries, 42 distinct paths, 42 distinct handlers), and every one sits behind a
-// requireAccess() gate. The 10 that landed after the original 32 are the `preflight` readiness probe
-// (stock-prep:read), the five `confirmation-decisions/*` workbench routes (O2/R-11 — read/operate/
+// The first 42 pins were reviewed together. The 10 added after the original 32 are the `preflight`
+// readiness probe (stock-prep:read), the five `confirmation-decisions/*` routes (O2/R-11 — read/operate/
 // admin, enforced by stock-preparation-permission-matrix.test.cjs) and the four `customer-packs/*`
 // pack routes (platform 'admin', enforced by stock-preparation-customer-pack-routes.test.cjs).
 //
@@ -551,12 +549,99 @@ const REGISTERED_STOCK_PREP_ROUTES = Object.freeze([
   `GET ${SP}/customer-packs/installs`,
   `POST ${SP}/customer-packs/:packId/dry-run`,
   `POST ${SP}/customer-packs/:packId/install`,
+  // Additional reviewed routes, in ROUTES order. Keep the coverage references below in sync.
+  `GET ${SP}/source-preflight`,
+  `POST ${SP}/managed-tables/relabel-zh`,
+  `GET ${SP}/projects/:projectNo/snapshot-batches`,
+  `GET ${SP}/snapshot-batches/:snapshotBatchId/dispatch-history`,
+  `GET ${SP}/snapshot-batches/:snapshotBatchId/received-lines`,
+  `GET ${SP}/snapshot-batches/:snapshotBatchId/changes`,
+  `POST ${SP}/carry/confirm`,
+  `GET ${SP}/prep-lines/export`,
+  `GET ${SP}/operator/projects`,
+  `GET ${SP}/handoff`,
+  `POST ${SP}/handoff/advance`,
+  `GET ${SP}/projects/:projectNo/board`,
+  `GET ${SP}/projects/:projectNo/shared-recreation`,
+  `POST ${SP}/projects/:projectNo/shared-recreation`,
+  `GET ${SP}/project-targets`,
+  `GET ${SP}/projects/:projectNo/target`,
+  `POST ${SP}/projects/:projectNo/target`,
+  `POST ${SP}/projects/:projectNo/target/archive`,
+  `POST ${SP}/projects/:projectNo/target/restore`,
+  `GET ${SP}/projects/:projectNo/target/pilot`,
+  `POST ${SP}/projects/:projectNo/target/pilot`,
+  `GET ${SP}/projects/:projectNo/target/manual-rows`,
+  `POST ${SP}/projects/:projectNo/target/manual-rows`,
+  `GET ${SP}/projects/:projectNo/target/material-change-rules`,
+  `POST ${SP}/projects/:projectNo/target/material-change-rules`,
+  `GET ${SP}/material-change-rules/usage`,
+  `GET ${SP}/material-change-rules/plans`,
+  `POST ${SP}/material-change-rules/plans`,
+  `POST ${SP}/projects/:projectNo/target/material-change-rules/apply-plan`,
+  `GET ${SP}/projects/:projectNo/target/pull-batch`,
+  `GET ${SP}/pull-batch/settings`,
+  `POST ${SP}/pull-batch/settings`,
+  `POST ${SP}/projects/:projectNo/target/pull-batch/settings`,
+  `POST ${SP}/projects/:projectNo/target/pull-batch`,
+  `GET ${SP}/project-targets/census`,
+  `GET ${SP}/projects/:projectNo/target/census`,
+  `POST ${SP}/projects/:projectNo/target/remnant-acknowledgements`,
+  `POST ${SP}/projects/:projectNo/target/remnant-acknowledgements/:acknowledgementId/revoke`,
+  `POST ${SP}/projects/:projectNo/target/sheet-repair`,
+  `GET ${SP}/projects/:projectNo/target/sheet-repair/fills-report`,
+  `GET ${SP}/projects/:projectNo/target/sheet-repair/runs`,
+  `GET ${SP}/projects/:projectNo/target/project-fields`,
+  `PATCH ${SP}/projects/:projectNo/target/project-fields`,
+  `GET ${SP}/projects/:projectNo/refresh/holds`,
+  `GET ${SP}/projects/:projectNo/refresh/deferred-summary`,
+  `GET ${SP}/projects/:projectNo/refresh/holds/:holdId/evidence`,
+  `POST ${SP}/projects/:projectNo/refresh/holds/:holdId/keep`,
+  `POST ${SP}/projects/:projectNo/refresh/continuations/confirm`,
+  `GET ${SP}/projects/:projectNo/refresh/continuations/:id`,
+  `POST ${SP}/projects/:projectNo/refresh/continuations/:id/end`,
+  `GET ${SP}/projects/:projectNo/refresh/change-plans/current`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/confirm`,
+  `GET ${SP}/projects/:projectNo/refresh/reductions`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/recover-my-reductions`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/recover-reduction`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/apply-reduction`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/preflight-reduction`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/dispatch-selected`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/selection-check`,
+  `POST ${SP}/projects/:projectNo/refresh/change-reviews/complete`,
+  `GET ${SP}/projects/:projectNo/refresh/executions`,
+  `GET ${SP}/projects/:projectNo/refresh/executions/:executionId/confirmed-changes`,
+  `POST ${SP}/projects/:projectNo/refresh/executions/:executionId/recover`,
+  `POST ${SP}/projects/:projectNo/refresh/executions/:executionId/close-unverified`,
+  `POST ${SP}/project-overview/refresh`,
+  `POST ${SP}/project-overview/ensure`,
+  `POST ${SP}/members/custom-roles/:roleId/project-targets`,
+  `POST ${SP}/schema-mapping-copilot/confirm`,
+  // Not requireAccess(): a verified tenant claim, then platform-admin authority and active membership
+  // checked inside a transaction (stock-preparation-project-delete-routes.cjs checkAuthority).
+  `GET ${SP}/project-delete/access`,
+  `GET ${SP}/projects/:projectNo/delete/receipt/:challengeId`,
+  `POST ${SP}/projects/:projectNo/delete/preview`,
+  `POST ${SP}/projects/:projectNo/delete/confirm`,
+  // requireAccess(), then bounded by the caller's delegated departments and groups, not by tenant.
+  `GET ${SP}/members`,
+  `POST ${SP}/members/custom-roles`,
+  `PATCH ${SP}/members/custom-roles/:roleId`,
+  // requireAccess() with the integration module's shared tenant helpers, as in the first 42.
+  `POST ${SP}/mvp/repair`,
+  `GET ${SP}/source-binding`,
+  `POST ${SP}/source-binding`,
+  `POST ${SP}/schema-mapping-copilot/propose`,
+  `GET ${SP}/inventory/status`,
+  `POST ${SP}/inventory/refresh`,
 ])
 
 // The registered routes this smoke deliberately does NOT exercise, pinned by name alongside where
 // each IS covered. Derived-minus-pinned, so a NEW route cannot quietly land with no coverage anywhere:
 // its author must either give it a leg in the smoke roster or consciously record it here.
 const SMOKE_UNCOVERED_STOCK_PREP_ROUTES = Object.freeze([
+  // Bare test filenames below are relative to plugins/plugin-integration-core/__tests__/.
   // stock-preparation-preflight.test.cjs
   `GET ${SP}/preflight`,
   // stock-preparation-permission-matrix.test.cjs (O2/R-11 actor x route matrix)
@@ -570,6 +655,125 @@ const SMOKE_UNCOVERED_STOCK_PREP_ROUTES = Object.freeze([
   `GET ${SP}/customer-packs/installs`,
   `POST ${SP}/customer-packs/:packId/dry-run`,
   `POST ${SP}/customer-packs/:packId/install`,
+  // stock-preparation-source-preflight-tenant-scope.test.cjs
+  `GET ${SP}/source-preflight`,
+  // stock-preparation-managed-table-relabel.test.cjs
+  `POST ${SP}/managed-tables/relabel-zh`,
+  // packages/core-backend/tests/integration/stock-preparation-selected-append-realdb.test.ts
+  `GET ${SP}/projects/:projectNo/snapshot-batches`,
+  `GET ${SP}/snapshot-batches/:snapshotBatchId/dispatch-history`,
+  `GET ${SP}/snapshot-batches/:snapshotBatchId/received-lines`,
+  `GET ${SP}/snapshot-batches/:snapshotBatchId/changes`,
+  // stock-preparation-carry-confirm.test.cjs
+  `POST ${SP}/carry/confirm`,
+  // stock-preparation-prep-line-export-tenant-wall.test.cjs
+  `GET ${SP}/prep-lines/export`,
+  // stock-preparation-operator-project-directory.test.cjs
+  `GET ${SP}/operator/projects`,
+  // stock-preparation-handoff.test.cjs
+  `GET ${SP}/handoff`,
+  // stock-preparation-handoff-advance-tenant-wall.test.cjs
+  `POST ${SP}/handoff/advance`,
+  // stock-preparation-project-board.test.cjs
+  `GET ${SP}/projects/:projectNo/board`,
+  // stock-preparation-project-delete-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/shared-recreation`,
+  `POST ${SP}/projects/:projectNo/shared-recreation`,
+  // stock-preparation-project-target-routes.test.cjs
+  `GET ${SP}/project-targets`,
+  `GET ${SP}/projects/:projectNo/target`,
+  `POST ${SP}/projects/:projectNo/target`,
+  // stock-preparation-project-target-archive.test.cjs
+  `POST ${SP}/projects/:projectNo/target/archive`,
+  `POST ${SP}/projects/:projectNo/target/restore`,
+  // stock-preparation-pilot-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/target/pilot`,
+  `POST ${SP}/projects/:projectNo/target/pilot`,
+  // stock-preparation-manual-rows-switch-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/target/manual-rows`,
+  `POST ${SP}/projects/:projectNo/target/manual-rows`,
+  // stock-preparation-material-change-rules-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/target/material-change-rules`,
+  `POST ${SP}/projects/:projectNo/target/material-change-rules`,
+  `GET ${SP}/material-change-rules/usage`,
+  // stock-preparation-material-rule-plans-routes.test.cjs
+  `GET ${SP}/material-change-rules/plans`,
+  `POST ${SP}/material-change-rules/plans`,
+  `POST ${SP}/projects/:projectNo/target/material-change-rules/apply-plan`,
+  // stock-preparation-pull-batch-status.test.cjs
+  `GET ${SP}/projects/:projectNo/target/pull-batch`,
+  // stock-preparation-pull-batch-settings-routes.test.cjs
+  `GET ${SP}/pull-batch/settings`,
+  `POST ${SP}/pull-batch/settings`,
+  `POST ${SP}/projects/:projectNo/target/pull-batch/settings`,
+  // stock-preparation-pull-batch-install-routes.test.cjs
+  `POST ${SP}/projects/:projectNo/target/pull-batch`,
+  // stock-preparation-sheet-census-routes.test.cjs
+  `GET ${SP}/project-targets/census`,
+  `GET ${SP}/projects/:projectNo/target/census`,
+  `POST ${SP}/projects/:projectNo/target/remnant-acknowledgements`,
+  `POST ${SP}/projects/:projectNo/target/remnant-acknowledgements/:acknowledgementId/revoke`,
+  // stock-preparation-sheet-repair-routes.test.cjs
+  `POST ${SP}/projects/:projectNo/target/sheet-repair`,
+  `GET ${SP}/projects/:projectNo/target/sheet-repair/fills-report`,
+  `GET ${SP}/projects/:projectNo/target/sheet-repair/runs`,
+  // stock-preparation-project-overview.test.cjs
+  `GET ${SP}/projects/:projectNo/target/project-fields`,
+  `PATCH ${SP}/projects/:projectNo/target/project-fields`,
+  // stock-preparation-refresh-decision-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/refresh/holds`,
+  `GET ${SP}/projects/:projectNo/refresh/deferred-summary`,
+  `GET ${SP}/projects/:projectNo/refresh/holds/:holdId/evidence`,
+  `POST ${SP}/projects/:projectNo/refresh/holds/:holdId/keep`,
+  `POST ${SP}/projects/:projectNo/refresh/continuations/confirm`,
+  `GET ${SP}/projects/:projectNo/refresh/continuations/:id`,
+  `POST ${SP}/projects/:projectNo/refresh/continuations/:id/end`,
+  // stock-preparation-change-plan-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/refresh/change-plans/current`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/confirm`,
+  // packages/core-backend/tests/integration/stock-preparation-selected-append-realdb.test.ts
+  `GET ${SP}/projects/:projectNo/refresh/reductions`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/recover-my-reductions`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/recover-reduction`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/apply-reduction`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/preflight-reduction`,
+  // stock-preparation-change-plan-routes.test.cjs
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/dispatch-selected`,
+  `POST ${SP}/projects/:projectNo/refresh/change-plans/selection-check`,
+  `POST ${SP}/projects/:projectNo/refresh/change-reviews/complete`,
+  // stock-preparation-execution-recovery-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/refresh/executions`,
+  // stock-preparation-execution-confirmation-routes.test.cjs
+  `GET ${SP}/projects/:projectNo/refresh/executions/:executionId/confirmed-changes`,
+  // stock-preparation-execution-recovery-routes.test.cjs
+  `POST ${SP}/projects/:projectNo/refresh/executions/:executionId/recover`,
+  `POST ${SP}/projects/:projectNo/refresh/executions/:executionId/close-unverified`,
+  // stock-preparation-project-overview.test.cjs
+  `POST ${SP}/project-overview/refresh`,
+  `POST ${SP}/project-overview/ensure`,
+  // stock-preparation-members-routes.test.cjs
+  `POST ${SP}/members/custom-roles/:roleId/project-targets`,
+  // schema-mapping-copilot-routes.test.cjs
+  `POST ${SP}/schema-mapping-copilot/confirm`,
+  `POST ${SP}/schema-mapping-copilot/propose`,
+  // stock-preparation-project-delete-routes.test.cjs
+  `GET ${SP}/project-delete/access`,
+  `POST ${SP}/projects/:projectNo/delete/preview`,
+  `POST ${SP}/projects/:projectNo/delete/confirm`,
+  // packages/core-backend/tests/integration/stock-preparation-project-delete-delivery-realdb.cases.ts
+  `GET ${SP}/projects/:projectNo/delete/receipt/:challengeId`,
+  // stock-preparation-members-routes.test.cjs
+  `GET ${SP}/members`,
+  `POST ${SP}/members/custom-roles`,
+  `PATCH ${SP}/members/custom-roles/:roleId`,
+  // stock-preparation-mvp-repair-routes.test.cjs
+  `POST ${SP}/mvp/repair`,
+  // stock-preparation-source-binding-routes.test.cjs
+  `GET ${SP}/source-binding`,
+  `POST ${SP}/source-binding`,
+  // stock-preparation-inventory-refresh.test.cjs
+  `GET ${SP}/inventory/status`,
+  `POST ${SP}/inventory/refresh`,
 ])
 
 function registeredStockPrepRoutes() {
