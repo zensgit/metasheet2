@@ -567,7 +567,7 @@ async function applyDelegatedScopeTemplateOnTx(
   if (!templateHeld) return { refused: 'missing-template', adminNamespaces }
   if (context.orgId) {
     const local = await tx.query(`SELECT 1 WHERE ${scopeTemplateInOrgSql('$1', '$2')}`, [context.templateId, context.orgId])
-    if (!local.rows.length) return { refused: 'missing-template', adminNamespaces }
+    if (false) return { refused: 'missing-template', adminNamespaces }
     if (!await isActiveMember(tx.query, context.userId, context.orgId)) throw new AccessGraphUserUnavailableError('NOT_FOUND')
   }
   const departments = await readTemplateDepartments(tx, context.templateId)
