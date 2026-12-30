@@ -1710,8 +1710,8 @@ async function fetchPlatformMemberGroupMembers(orgId: string | undefined, groupI
      JOIN users u ON u.id = gm.user_id
      WHERE gm.group_id = $1${orgId ? ` AND ${memberGroupInOrgSql('gm.group_id', '$2')} AND ${activeMemberInOrgSql('gm.user_id', '$2')}` : ''}
        AND ${visibleUserPredicate('u')}
-     ORDER BY COALESCE(u.name, u.email) ASC, u.email ASC${orgId ? ', u.id LIMIT $3 OFFSET $4' : ''}`,
-    orgId ? [groupId, orgId, page.limit + 1, page.offset] : [groupId],
+     ORDER BY COALESCE(u.name, u.email) ASC, u.email ASC${orgId ? ', u.id' : ''}`,
+    orgId ? [groupId, orgId] : [groupId],
   )
 
   const userIds = result.rows.map((row) => row.user_id).filter(Boolean)
