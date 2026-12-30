@@ -13,7 +13,6 @@ import { listAutomationDingTalkGroupDeliveries } from '../../src/multitable/ding
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
 import { sendStockPreparationHandoffNotificationToDestinations } from '../../src/multitable/stock-preparation-handoff-notifier'
 import { buildTemplateInstallScopeDigest, runDeduplicatedTemplateInstall } from '../../src/multitable/template-install-dedupe'
-import { getDataSourceManager } from '../../src/routes/data-sources'
 import { createMigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
 import { expectMigrationGivesUp, orgMigrationAlone } from '../helpers/org-migrations-after'
@@ -367,6 +366,8 @@ describe.skipIf(!url)('organization ownership of sources, destinations, template
     } finally { await query("DELETE FROM dingtalk_group_destinations WHERE name = 'paged'") }
 
     // Sources that could not be loaded are a list of their own beside the others, and say themselves how it goes on.
+    // The fixture loads the server afresh: its manager is found the same way.
+    const { getDataSourceManager } = await import('../../src/routes/data-sources')
     const { loadFailures, scopes } = getDataSourceManager() as unknown as { loadFailures: Map<string, unknown>; scopes: Map<string, object> }
     const own = fx.objects.b.ids.dataSource!
     const scopeOfOwn = scopes.get(own)!
