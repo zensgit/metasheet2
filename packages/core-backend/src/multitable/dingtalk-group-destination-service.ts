@@ -223,7 +223,7 @@ export class DingTalkGroupDestinationService {
     const rows = this.db.selectFrom('dingtalk_group_destinations')
     if (!isMultiOrgStrict()) return rows
     return rows.where(sql<boolean>`owner_org_id = ${actingOrgId || null}
-      AND (org_id IS NULL OR org_id = owner_org_id)
+      AND true
       AND (sheet_id IS NULL OR EXISTS (
         SELECT 1 FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
         WHERE s.id = dingtalk_group_destinations.sheet_id AND b.org_id = dingtalk_group_destinations.owner_org_id
