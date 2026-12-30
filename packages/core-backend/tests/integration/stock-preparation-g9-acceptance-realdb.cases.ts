@@ -1870,7 +1870,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         const before = await controls()
         expect(before).toHaveLength(2)
         const save = async ({ user, rules }: Edit, expectedVersion: number) => callRoute(st.routes, 'POST', route, {
-          user, params: { projectNo }, body: { expectedTargetId: targetId, expectedVersion, rules },
+          user, params: { projectNo },
+          body: { expectedTargetId: targetId, expectedVersion, rules, ...(expectedVersion > 0 ? { editorVersion: 2 } : {}) },
         })
         const check = async (commits: Edit[]) => {
           const version = commits.length

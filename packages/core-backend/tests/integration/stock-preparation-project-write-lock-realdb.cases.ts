@@ -3235,6 +3235,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
               multitable: options.routeMultitable ? options.routeMultitable(multitable) : multitable,
               database: pluginContext.api.database,
             },
+            services: { stockPreparationProjectWriterActivity: pluginContext.services?.stockPreparationProjectWriterActivity },
             storage: pluginContext.storage,
             config: {
               stockPreparationTableActions: [actionConfig],
