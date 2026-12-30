@@ -635,6 +635,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/integration/yida-owner-send/submissions',
   'POST /api/integration/yida-owner-send/submissions/retry',
   'POST /api/integration/yida-owner-send/target-settings/draft',
+  'POST /api/integration/yida-owner-send/target-settings/edit-drafts',
   'POST /api/integration/yida-owner-send/target-settings/history',
   'POST /api/integration/yida-owner-send/target-settings/list',
   'POST /api/integration/yida-owner-send/target-settings/review',
