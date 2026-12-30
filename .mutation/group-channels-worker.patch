@@ -1,0 +1,43 @@
+diff --git a/packages/core-backend/src/multitable/automation-batch-channels.ts b/packages/core-backend/src/multitable/automation-batch-channels.ts
+index 72e4133105..e0d340db6d 100644
+--- a/packages/core-backend/src/multitable/automation-batch-channels.ts
++++ b/packages/core-backend/src/multitable/automation-batch-channels.ts
+@@ -1,4 +1,3 @@
+-import { actingForSheet } from '../org/object-org'
+ import { classifyDingTalkPersonFailure, preflightDingTalkIntegrations } from '../services/automation-dingtalk'
+ import {
+   AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR,
+@@ -45,7 +44,6 @@ type BatchRecipients = { ok: true; recipients: BatchRecipient[] } | { ok: false;
+ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudience): Promise<BatchRecipients> {
+   const { sheetId, createdBy, config, rows } = input
+   const creator = await evaluateWebhookOwnerSheetAccess(query, createdBy, sheetId, {
+-    ...await actingForSheet(query, sheetId),
+     requireManageAutomation: true,
+     refuseHiddenSheet: true,
+   })
+diff --git a/packages/core-backend/src/multitable/automation-batch-worker.ts b/packages/core-backend/src/multitable/automation-batch-worker.ts
+index dcd0b3bcb3..bf6fcba7f4 100644
+--- a/packages/core-backend/src/multitable/automation-batch-worker.ts
++++ b/packages/core-backend/src/multitable/automation-batch-worker.ts
+@@ -1,6 +1,5 @@
+ import { randomUUID } from 'node:crypto'
+ import { Logger } from '../core/logger'
+-import { actingForSheet } from '../org/object-org'
+ import type { AutomationAction } from './automation-actions'
+ import { batchMessageTitle, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
+ import { insertBatchNotification, resolveBatchRecipients, sendBatchDingTalk } from './automation-batch-channels'
+@@ -164,13 +163,12 @@ export class AutomationBatchWorker {
+     const handled = new Set(deliveries.map(row => row.recipient_id))
+     const publish: Array<(bus: AutomationDeps['eventBus']) => void> = []
+     const inbox = type === 'send_notification'
+-    const acting = await actingForSheet(query, sheetId)
+     for (const recipient of targets.recipients) {
+       const { userId, binding } = recipient
+       if (handled.has(userId)) continue
+       handled.add(userId)
+       const allowed = recipient.skipReason ? [] : await loadReadableAutomationRows(query, {
+-        ...acting, userId, sheetId, viewId, recordIds: recipient.recordIds,
++        userId, sheetId, viewId, recordIds: recipient.recordIds,
+       })
+       const reason = recipient.skipReason ?? (!allowed?.length ? 'no_readable_rows' : null)
+       const deliveryId = randomUUID()

@@ -1,0 +1,13 @@
+diff --git a/packages/core-backend/src/multitable/batch-rows.ts b/packages/core-backend/src/multitable/batch-rows.ts
+index 03387013cf..c863e4a875 100644
+--- a/packages/core-backend/src/multitable/batch-rows.ts
++++ b/packages/core-backend/src/multitable/batch-rows.ts
+@@ -52,7 +52,7 @@ export interface AutomationBatchRows {
+ /** Use the same current authority when counting for a message and opening its exact view. */
+ async function readableAutomationRows(query: BatchQuery, input: AutomationReader, recordIds: readonly string[]) {
+   const { userId, sheetId, viewId } = input
+-  const access = await loadDatabaseFreshRecoveryAccess(query, userId, input)
++  const access = await loadDatabaseFreshRecoveryAccess(query, userId)
+   if (!access.userId || access.userId !== userId) return null
+   const authority = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
+   if (!authority.capabilities.canRead || authority.sheetLiveness !== 'live') return null
