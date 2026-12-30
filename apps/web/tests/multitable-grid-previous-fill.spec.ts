@@ -226,17 +226,28 @@ describe('stock preparation previous entries', () => {
     },
   ])('shows localized guidance for $code without exposing the server message', async ({ status, code, zh, en }) => {
     await mount()
-    history.mockResolvedValueOnce(Response.json({ ok: false, error: { code, message: 'fixture-detail' } }, { status }))
+    const refuse = async () => Response.json({ ok: false, error: { code, message: 'fixture-detail' } }, { status })
+    const reads = code === 'HISTORY_BUSY' ? 2 : 1 // Busy is asked once more before it is shown.
+    for (let i = 0; i < reads; i++) history.mockImplementationOnce(refuse)
     await open()
     const alertText = () => dialog()?.querySelector('[role="alert"]')?.textContent
-    await vi.waitFor(() => expect(alertText()).toBe(zh))
+    await vi.waitFor(() => expect(alertText()).toBe(zh), { timeout: 4000 })
     useLocale().setLocale('en')
     await nextTick()
     expect(alertText()).toBe(en)
     expect(dialog()?.textContent).not.toContain('fixture-detail')
     expect(cards()).toHaveLength(0)
-    expect(history).toHaveBeenCalledOnce()
+    expect(history).toHaveBeenCalledTimes(reads)
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('shows the entries when the second read finds the server free again', async () => {
+    await mount()
+    history.mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'HISTORY_BUSY', message: 'busy' } }, { status: 429 }))
+    await open()
+    await vi.waitFor(() => expect(cards().length).toBeGreaterThan(0), { timeout: 4000 })
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull()
+    expect(history).toHaveBeenCalledTimes(2)
   })
 
   it('does not reveal or fill a hidden note even if included in the response', async () => {

@@ -33,11 +33,12 @@ export async function runFillHistoryPreview<T>(
   }
 
   activeUsers.add(actor)
+  let held: Promise<unknown> | undefined
   try {
     // Bound checkout as well as the response. A late checkout immediately
     // unwinds via the pool's rollback/release path. Only PostgreSQL cancels
     // the in-flight SQL, and the transaction always waits for it to settle.
-    return await waitForRead(transaction(async ({ query }) => {
+    const running = transaction(async ({ query }) => {
       remaining()
       await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
       // Some shared loaders issue concurrent reads. Keep each SET paired with
@@ -66,7 +67,9 @@ export async function runFillHistoryPreview<T>(
         await pending
         remaining()
       }
-    }), deadline)
+    })
+    held = running
+    return await waitForRead(running, deadline)
   } catch (error) {
     if (expired || isTimeout(error) || performance.now() >= deadline) {
       expired = true
@@ -74,6 +77,10 @@ export async function runFillHistoryPreview<T>(
     }
     throw error
   } finally {
-    activeUsers.delete(actor)
+    // The caller may be answered before a stuck connection comes back. Keep the
+    // slot until it does, or retries could borrow past the limit.
+    const release = () => { activeUsers.delete(actor) }
+    if (expired && held) void held.then(release, release)
+    else release()
   }
 }

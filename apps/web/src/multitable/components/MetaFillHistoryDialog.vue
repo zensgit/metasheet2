@@ -118,6 +118,24 @@ function onKeydown(event: KeyboardEvent) {
   close()
 }
 
+// A preview closed a moment ago may still be finishing on the server.
+const busyRetryMs = 2000
+const isBusy = (cause: unknown) => {
+  const { code, status } = (cause ?? {}) as { code?: string; status?: number }
+  return status === 429 && code === 'HISTORY_BUSY'
+}
+
+async function readOnceMoreIfBusy() {
+  try {
+    return await session.read(controller.signal)
+  } catch (cause) {
+    if (!isBusy(cause)) throw cause
+    await new Promise(resolve => setTimeout(resolve, busyRetryMs))
+    if (!current()) throw cause
+    return session.read(controller.signal)
+  }
+}
+
 const scopeEvents = ['storage', 'focus', 'popstate']
 onMounted(async () => {
   for (const event of scopeEvents) window.addEventListener(event, current)
@@ -125,13 +143,13 @@ onMounted(async () => {
   panel.value?.focus()
   if (!current()) return
   try {
-    const rows = await session.read(controller.signal)
+    const rows = await readOnceMoreIfBusy()
     if (!current()) return
     preview.value = previewFillHistory(session, rows)
   } catch (cause) {
     if (!current()) return
     const { code, status } = (cause ?? {}) as { code?: string; status?: number }
-    if (status === 429 && code === 'HISTORY_BUSY') error.value = 'loadBusy'
+    if (isBusy(cause)) error.value = 'loadBusy'
     else if (status === 503 && code === 'HISTORY_TIMEOUT') error.value = 'loadTimeout'
     else error.value = 'loadFailed'
   }

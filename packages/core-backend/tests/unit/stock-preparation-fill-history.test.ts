@@ -178,6 +178,7 @@ describe('fill history preview limits', () => {
       'SET LOCAL statement_timeout = 7000', 'SELECT 1',
       'SET LOCAL statement_timeout = 3500', 'SELECT 2',
     ])
+    await vi.advanceTimersByTimeAsync(0) // the transaction hands its connection back
     await expect(runFillHistoryPreview('one', transaction, async () => 'retry')).resolves.toBe('retry')
   })
 
@@ -192,10 +193,12 @@ describe('fill history preview limits', () => {
     const failed = expect(pending).rejects.toMatchObject(timeout)
     vi.advanceTimersByTime(8000)
     await failed
-    await expect(runFillHistoryPreview('one', transaction, async () => 'retry')).resolves.toBe('retry')
+    // The slot stays taken until the late connection is back in the pool.
+    await expect(runFillHistoryPreview('one', transaction, async () => 'early')).rejects.toMatchObject(busy)
     release()
     await vi.advanceTimersByTimeAsync(0)
     expect(read).not.toHaveBeenCalled()
+    await expect(runFillHistoryPreview('one', transaction, async () => 'retry')).resolves.toBe('retry')
   })
 
   it('preserves a statement timeout through a fail-closed permission check and frees the slot on all errors', async () => {
