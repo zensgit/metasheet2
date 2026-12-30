@@ -12,7 +12,7 @@ import {
 } from './ensureFieldsOverwriteMode'
 import { assertRichLongTextToggleAllowed, mapFieldType, sanitizeFieldProperty } from './field-codecs'
 import { assertFormSharePrincipals } from './form-share-principals'
-import { assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
+import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
 import { fenceWriterEntry } from './canonical-sheet-fence'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions } from './authz-version-protocol'
 import { isSystemSheetKind, STOCK_PREP_OVERVIEW_SHEET_KIND } from './system-sheet-predicate'
@@ -736,12 +736,8 @@ export async function ensureFields(
       }
     }
 
-    // A conflicting id must not redirect an upsert to a field owned by a different sheet.
-    if (strict) {
-      conflictClause += ' RETURNING id'
-      await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), { pending: fields, previous })
-    }
-    const written = await input.query(
+    if (strict) await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), { pending: fields, previous })
+    await input.query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
        ${conflictClause}`,
@@ -754,7 +750,6 @@ export async function ensureFields(
         order,
       ],
     )
-    if (strict && written.rows.length === 0) throw new CrossOrgReferenceError()
   }
 
   const ids = fields.map((field) => field.id)
@@ -767,7 +762,7 @@ export async function ensureFields(
      ORDER BY "order" ASC, id ASC`,
     [input.sheetId, ids],
   )
-  if (isMultiOrgStrict()) {
+  if (strict) {
     // A conflicting id can leave an upsert with no row on this sheet, including in preserve mode.
     const present = new Set((result.rows as Array<{ id: string }>).map(row => row.id))
     const missing = ids.find(id => !present.has(id))
@@ -902,6 +897,7 @@ export async function ensureView(
   const config = JSON.stringify(normalizeJson(descriptor.config))
   const strict = isMultiOrgStrict()
   if (strict) await assertFormSharePrincipals(input.query, input.sheetId, JSON.parse(config), { viewId })
+  await assertConfigReferences(input.query, input.sheetId, descriptor)
   // The conflict target must still belong to the sheet whose sharing list was checked.
   const guard = strict ? ' WHERE meta_views.sheet_id = EXCLUDED.sheet_id RETURNING id' : ''
   const written = await input.query(
@@ -942,6 +938,7 @@ export async function createView(
   await fenceWriterEntry(input.query, input.sheetId)
   const config = JSON.stringify(normalizeJson(input.config))
   if (isMultiOrgStrict()) await assertFormSharePrincipals(input.query, input.sheetId, JSON.parse(config))
+  await assertConfigReferences(input.query, input.sheetId, input)
   const insert = await input.query(
     `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, now() + (COALESCE($10::int, 0) * interval '1 microsecond'))
@@ -1064,7 +1061,10 @@ export async function ensureMissingObjectFields(
     : []
   const present = new Set<string>()
   if (planned.length > 0) {
-    const found = await input.query('SELECT id FROM meta_fields WHERE id = ANY($1::text[])', [planned.map(field => field.id)])
+    const found = await input.query(
+      'SELECT id FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])',
+      [sheetId, planned.map(field => field.id)],
+    )
     for (const row of found.rows as Array<{ id: string }>) present.add(row.id)
   }
   const pending = planned.filter(field => !present.has(field.id))

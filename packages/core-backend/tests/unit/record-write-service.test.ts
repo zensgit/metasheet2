@@ -637,11 +637,13 @@ describe('RecordWriteService', () => {
     ])
     const service = new RecordWriteService(pool, eventBus as unknown as ConstructorParameters<typeof RecordWriteService>[1], helpers)
     try {
-      await expect(service.patchRecords(buildTestInput({ fieldById, changesByRecord })))
+      const access = { ...buildTestInput().access, authenticatedTenantId: 'org-a' }
+      await expect(service.patchRecords(buildTestInput({ fieldById, changesByRecord, access })))
         .rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE' })
-      const checks = tx.mock.calls.filter(([sql]) => sql.includes('WHERE s.id = ANY($1::text[]) AND b.org_id ='))
+      const checks = tx.mock.calls.filter(([sql]) => sql.startsWith('SELECT s.id FROM meta_sheets'))
       expect(checks.map(([, params]) => params)).toEqual(removed ? [] : [[['sheet2', 'sheet3'], 'sheet1']])
-      expect(tx.mock.calls.filter(([sql]) => sql.includes('SELECT id FROM meta_records WHERE sheet_id'))).toHaveLength(3)
+      const lookups = tx.mock.calls.filter(([sql]) => sql.startsWith('SELECT id FROM meta_records WHERE sheet_id'))
+      expect(lookups.map(([, params]) => params?.[2])).toEqual(['org-a', 'org-a', 'org-a'])
       expect(tx.mock.calls.some(([sql]) => sql.includes('UPDATE meta_records'))).toBe(false)
     } finally {
       strict.mockRestore()

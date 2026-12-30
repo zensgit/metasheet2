@@ -87,7 +87,8 @@ import {
   type ConditionGroup,
 } from './automation-conditions'
 import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, missingAutomationTargetMessage, normalizeNotificationRecipients, TARGET_RECORD_MISSING_SKIP_REASON, type AutomationRule as ExecutorRule, type AutomationExecution, type AutomationDeps, type ExecutionContext, type ActionJobLifecycle, type AutomationStepResult, type AutomationDispatchMode, type CrossBaseWriteTarget } from './automation-executor'
-import { assertSheetReferences } from '../org/reference-wall'
+import { assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
+import { referenceIds } from './relation-field-references'
 // F9c: the save-time recipient gate resolves the SAME roster as the execution path and the button
 // route (one resolver, zero drift) — see assertNotificationRecipientsAtSave.
 import { loadSheetMemberUserIdSet } from './permission-service'
@@ -983,6 +984,26 @@ function resultWritebackTargetId(
 // string. The save gate has already enforced the FULL triple when any is set, so runtime can read all three.)
 function isCrossBaseWriteback(writeback: Record<string, unknown>): boolean {
   return RESULT_WRITEBACK_TARGET_KEYS.some((key) => resultWritebackTargetId(writeback, key) !== null)
+}
+
+// Check the stored pair and every flattened action before any target-specific refusal.
+async function assertRuleTargetReferences(
+  query: AutomationQueryFn, sheetId: string, actionConfig: Record<string, unknown>, actions: AutomationAction[],
+): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const sheets: unknown[] = []
+  const bases: unknown[] = []
+  for (const config of [actionConfig, ...actions.map(action => action.config)]) {
+    if (!isRecord(config)) continue
+    sheets.push(config.sheetId, config.targetSheetId)
+    bases.push(config.targetBaseId)
+    if (isRecord(config.resultWriteback)) {
+      sheets.push(config.resultWriteback.targetSheetId)
+      bases.push(config.resultWriteback.targetBaseId)
+    }
+  }
+  await assertSheetReferences(query, { sheetId }, referenceIds(sheets))
+  await assertBaseReferences(query, { sheetId }, referenceIds(bases))
 }
 
 /** S3 fix round 2 (F2): the rule-save refusal sentence (values-free: a fixed code + sentence, no id). */
@@ -2065,6 +2086,7 @@ export class AutomationService {
       actions = callConnectionSave.actions
       this.assertMayRunUnattended(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
     }
+    await assertRuleTargetReferences(this.queryFn, sheetId, actionConfig, actionsForValidation)
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
       this.queryFn as StockPreparationOverviewQueryFn,
@@ -2473,6 +2495,7 @@ export class AutomationService {
       nextActionShapeForConditions = { actionType: nextActionType, actionConfig: persistedNextActionConfig, actions: persistedNextActions, allActions: actionsForValidation }
       if (stampedUpdate?.stampedTopLevel) stampedConfigRewrite = persistedNextActionConfig
       if (stampedUpdate?.stampedActions) stampedActionsRewrite = persistedNextActions
+      await assertRuleTargetReferences(this.queryFn, sheetId, persistedNextActionConfig, actionsForValidation)
       // S3 fix round 2 (F2): the same overview refusal as createRule, on every action-shaped edit.
       const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
         this.queryFn as StockPreparationOverviewQueryFn,
@@ -2654,6 +2677,10 @@ export class AutomationService {
         : existingForApproval.execution_mode ?? null
       const nextConditions = input.conditions !== undefined ? input.conditions : existingForApproval.conditions ?? null
       const approvalActions = collectNestedAutomationActions(nextActionType, nextActionConfig, nextActions, nextExecutionMode)
+      // An operator must still be able to turn off a rule whose saved target is no longer available.
+      if (!shouldValidateActions && !isSwitchOffOnlyUpdate(input)) {
+        await assertRuleTargetReferences(this.queryFn, sheetId, nextActionConfig, approvalActions)
+      }
       const previousActionConfig = (existingForApproval.action_config ?? {}) as Record<string, unknown>
       const previousActions = collectNestedAutomationActions(
         existingForApproval.action_type,

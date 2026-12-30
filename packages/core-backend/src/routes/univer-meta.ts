@@ -16,7 +16,7 @@ import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
 import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
-import { CrossOrgReferenceError, assertSheetReferences } from '../org/reference-wall'
+import { CrossOrgReferenceError, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
 import { PrincipalNotInOrgError } from '../org/principal-wall'
 import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
 import { assertFormSharePrincipals } from '../multitable/form-share-principals'
@@ -430,7 +430,7 @@ import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metad
 import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts, type AttendanceMirrorVerdict } from '../multitable/attendance-mirror-access'
 import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
-import { assertFieldReferences, assertIncomingFieldReferences } from '../multitable/field-reference-wall'
+import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from '../multitable/field-reference-wall'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
   MultitableTemplateConflictError,
@@ -2061,6 +2061,7 @@ async function validateLookupRollupConfig(
     [sheetId, config.linkFieldId],
   )
   if ((linkFieldRes as any).rows.length === 0) {
+    if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `Link 字段不存在：${config.linkFieldId}`
   }
   const linkRow = (linkFieldRes as any).rows[0]
@@ -2074,6 +2075,7 @@ async function validateLookupRollupConfig(
   }
 
   if (config.foreignSheetId && config.foreignSheetId !== linkCfg.foreignSheetId) {
+    await assertSheetReferences(query, { sheetId }, [linkCfg.foreignSheetId, config.foreignSheetId])
     return `外表不匹配：Link 字段指向 ${linkCfg.foreignSheetId}，配置为 ${config.foreignSheetId}`
   }
 
@@ -2083,6 +2085,7 @@ async function validateLookupRollupConfig(
     [linkCfg.foreignSheetId, config.targetFieldId],
   )
   if (targetRes.rows.length === 0) {
+    if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `外表字段不存在：${config.targetFieldId}（sheetId=${linkCfg.foreignSheetId}）`
   }
 
@@ -2107,6 +2110,7 @@ async function validateLookupRollupConfig(
     for (const cond of rollupConfig.filters) {
       const condFieldType = foreignFieldTypeById.get(cond.fieldId)
       if (!condFieldType) {
+        if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
         return `Rollup 过滤条件引用了不存在的外表字段：${cond.fieldId}（sheetId=${linkCfg.foreignSheetId}）`
       }
       // Per-TYPE operator check (not a flat allow-list): evaluateMetaFilterCondition's per-type catch-all
@@ -2199,6 +2203,7 @@ async function validateLinkFieldConfig(
   const actualForeignBaseId = foreignSheet.baseId ?? null
   const claimed = linkCfg.foreignBaseId ?? null
   if (claimed !== null && claimed !== actualForeignBaseId) {
+    await assertBaseReferences(query, { sheetId: sourceSheetId }, [claimed])
     return `链接字段 foreignBaseId 需与外表实际 base 一致：源表 base=${sourceBaseId ?? 'null'}，外表 ${linkCfg.foreignSheetId} 实际 base=${actualForeignBaseId ?? 'null'}，声明=${claimed ?? 'null'}`
   }
   if (baseIdsAreCrossBase(sourceBaseId, actualForeignBaseId)) {
@@ -2313,7 +2318,6 @@ async function validateSheetCreateNoRetroactiveCrossBaseLink(
       return `创建该 sheet 会使现有链接字段跨 base：字段 ${fieldId} 的源表 base=${sourceBaseId ?? 'null'}，新 sheet ${newSheetId} base=${newSheetBaseId ?? 'null'}`
     }
   }
-  await assertIncomingFieldReferences(query, newSheetId, newSheetBaseId)
   return null
 }
 
@@ -2326,8 +2330,8 @@ async function validateSheetCreateNoRetroactiveCrossBaseLink(
  * chain would silently compute against stale intermediate values. This closes the
  * raw-API path the frontend can't. lookup/rollup fields ARE permitted as formula
  * inputs (the frontend offers them — only `type !== 'formula'` is filtered), so only
- * `formula`-typed references and self-references are rejected. Unknown / missing
- * references stay tolerated (current behavior; a separate decision). Returns an
+ * `formula`-typed references and self-references are rejected. Strict mode checks
+ * unresolved field ids separately when resolving dependencies. Returns an
  * error message (matching `validateLookupRollupConfig`'s Chinese-with-field-id style)
  * or null when the expression is clean.
  */
@@ -8489,6 +8493,7 @@ async function createSeededSheet(args: { access: ResolvedRequestAccess; baseId?:
     const isGenuinelyNew = (existing.rows as unknown[]).length === 0
     if (isGenuinelyNew) {
       await acquireLinkTargetMaterializationLock(query as unknown as QueryFn, args.sheetId)
+      await assertIncomingFieldReferences(query, args.sheetId, baseId)
       const retroactiveCrossBase = await validateSheetCreateNoRetroactiveCrossBaseLink(query, args.sheetId, baseId, args.access)
       if (retroactiveCrossBase) {
         throw new CrossBaseLinkError(retroactiveCrossBase)
@@ -9793,6 +9798,7 @@ async function recreateViewFromConfig(query: TxnQuery, opts: {
 }): Promise<void> {
   const { sheetId, viewId, before, actorId } = opts
   await assertFormSharePrincipals((sql, params = []) => query(sql, params), sheetId, before.config)
+  await assertConfigReferences((sql, params = []) => query(sql, params), sheetId, before)
   try {
     await query(
       'INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)',
@@ -10670,7 +10676,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
    * 注意方向:这个回退只让**读**的结果更少,写入口(POST/DELETE)没有任何对应回退。
    */
   router.get('/templates', rbacGuard('multitable', 'read'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const builtin = listMultitableTemplates()
     try {
       const pool = poolManager.get()
@@ -10715,7 +10720,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
    * 不会退化成「不限」。
    */
   router.post('/templates', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const schema = z.object({
       baseId: z.string().min(1).max(50),
       name: z.string().min(1).max(255).optional(),
@@ -10772,11 +10776,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const capabilities = deriveCapabilities(access.permissions, access.isAdminRole)
       if (!capabilities.canManageFields) return sendForbidden(res, SAVE_AS_TEMPLATE_FORBIDDEN_MESSAGE)
 
-      if (!await isBaseInsideFence(pool.query.bind(pool), baseId, access)) {
-        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
-      }
-
       if (parsed.data.includeBatchWorkflow === true) {
+        if (!await isBaseInsideFence(pool.query.bind(pool), baseId, access)) {
+          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Base not found: ${baseId}` } })
+        }
         if (!capabilities.canManageAutomation) {
           return sendForbidden(res, 'Saving batch workflow settings with a template requires automation authority (workflow:write) as well as schema authority.')
         }
@@ -10962,7 +10965,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
    * 与创建同档鉴权;租户维度写在 SQL 里,别的租户即使猜到 id 也只会拿到 404。
    */
   router.delete('/templates/:templateId', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const templateId = typeof req.params.templateId === 'string' ? req.params.templateId.trim() : ''
     if (!templateId) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'templateId is required' } })
@@ -11006,7 +11008,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   })
 
   router.post('/templates/:templateId/install', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     const schema = z.object({
       baseName: z.string().min(1).max(255).optional(),
       workspaceId: z.string().min(1).max(100).optional(),
@@ -11207,7 +11208,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   // meaningless for read-only users. Conflict messages are English + a stable
   // kind; clients localize by kind (formula dry-run convention).
   router.post('/templates/:templateId/dry-run', rbacGuard('multitable', 'write'), async (req: Request, res: Response) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
     // Request body is install-shaped on purpose (workspaceId accepted for
     // parity; it does not influence id occupancy).
     const schema = z.object({
@@ -12465,6 +12465,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           conditionalReadRules: parseConditionalRules(((beforeResult as any).rows?.[0] as { rules?: unknown } | undefined)?.rules).rules,
         }
         const after = { conditionalReadRules: rules }
+        await assertConfigReferences(query, sheetId, after)
         await query('UPDATE meta_sheets SET conditional_read_rules = $1::jsonb WHERE id = $2', [JSON.stringify(rules), sheetId])
         const diff = configUpdateDiff(before, after, ['conditionalReadRules'])
         if (diff) {
@@ -12483,6 +12484,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
       return res.json({ ok: true, data: { rules } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -14198,7 +14200,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (rev.entity_type === 'field') invalidateFieldCache(sheetId)
       return res.json({ ok: true, data: { restored: { revisionId, entityType: rev.entity_type, entityId: rev.entity_id, changedKeys: rev.changed_keys } } })
     } catch (err: unknown) {
-      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       // W0-1 L4cov / D-H1: a fenced config-restore branch (uncreate / undelete / lossy retype-revert /
       // generic applyConfigRevert) observed a durable recovery writer-block → refuse with the same
       // 409 RECOVERY_IN_PROGRESS shape as reset/revert.
@@ -16987,11 +16988,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // a `foreignBaseId` to falsely claim cross-base) and means the wall's claim==truth check, once
         // passed at create, can never be retroactively desynced.
         if (foreignBaseIdInPayload(parsed.data.property)) {
-          if (!linkForeignKeyInPayload(parsed.data.property)) {
-            throw new ValidationError('foreignBaseId PATCH 必须同时携带 foreignSheetId')
-          }
           const storedForeignBaseId = extractForeignBaseId(row.property)
           const payloadForeignBaseId = extractForeignBaseId(parsed.data.property)
+          const hasSheet = linkForeignKeyInPayload(parsed.data.property)
+          if (payloadForeignBaseId && (!hasSheet || payloadForeignBaseId !== storedForeignBaseId)) {
+            await assertBaseReferences(query, { sheetId }, [payloadForeignBaseId])
+          }
+          if (!hasSheet) {
+            throw new ValidationError('foreignBaseId PATCH 必须同时携带 foreignSheetId')
+          }
           if (payloadForeignBaseId !== storedForeignBaseId) {
             throw new ValidationError(
               `foreignBaseId 建后不可变：当前=${storedForeignBaseId ?? 'null'}，请求=${payloadForeignBaseId ?? 'null'}`,
@@ -17535,7 +17540,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   const FIELD_RETYPE_RETRYABLE_SQLSTATES: ReadonlySet<string> = new Set(['40P01', '55P03', '40001'])
 
   const sendFieldRetypeConvertError = (res: Response, err: unknown, label: string): Response => {
-    if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
     const writerFenceResponse = sendWriterFenceConflict(res, err)
     if (writerFenceResponse) return writerFenceResponse
     if (err instanceof TombstoneCaptureCapExceededError) {
@@ -17969,6 +17973,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
         await assertFormSharePrincipals(query, sheetId, incomingConfig)
+        await assertConfigReferences(query, sheetId, view)
         await query(
           `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
            VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)`,
@@ -17999,7 +18004,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, (await resolveRequestAccess(req)).userId, capabilities)
       return res.status(201).json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -18120,6 +18125,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           config: nextConfig ?? {},
         }
         await assertFormSharePrincipals(query, sheetId, nextConfig, { config: beforeView.config })
+        await assertConfigReferences(query, sheetId, view)
         await query(
           `UPDATE meta_views
            SET name = $2, type = $3, filter_info = $4::jsonb, sort_info = $5::jsonb, group_info = $6::jsonb, hidden_field_ids = $7::jsonb, config = $8::jsonb
@@ -18156,7 +18162,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       invalidateViewConfigCache(viewId)
       return res.json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
@@ -18417,6 +18423,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // D-H1: form-share writes view.config. Fence-before-check, then UPDATE. Flag-off ⇒ no-op.
         await fenceWriterEntry(query, sheetId)
         await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
+        await assertConfigReferences(query, sheetId, view)
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18518,6 +18525,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Flag-off ⇒ no-op / byte-identical.
         await fenceWriterEntry(query, sheetId)
         await assertFormSharePrincipals(query, sheetId, nextConfig, { viewId })
+        await assertConfigReferences(query, sheetId, view)
         await query(
           `UPDATE meta_views
            SET config = $2::jsonb
@@ -18784,9 +18792,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           error: { code: 'VALIDATION_ERROR', message: `Filter nesting exceeds the maximum depth of ${MAX_FILTER_DEPTH}` },
         })
       }
-      const record = await upsertPersonalViewConfig(pool.query.bind(pool), viewId, access.userId, overlay)
+      const save = async (query: QueryFn) => {
+        await assertConfigReferences(query, view.sheetId, overlay)
+        return upsertPersonalViewConfig(query, viewId, access.userId, overlay)
+      }
+      const record = isMultiOrgStrict()
+        ? await pool.transaction(({ query }) => save(query))
+        : await save(pool.query.bind(pool))
       return res.json({ ok: true, data: { viewId, config: record.config, updatedAt: record.updatedAt } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
       console.error('[univer-meta] upsert personal view config failed:', err)
@@ -19166,6 +19181,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // retroactively make an EXISTING link field cross-base (a link previously pointed at this
         // not-yet-existent sheet id from a source sheet in a different base). Mirrors the §2a.2 wall.
         await acquireLinkTargetMaterializationLock(query as unknown as QueryFn, sheetId)
+        await assertIncomingFieldReferences(query, sheetId, baseId)
         const retroactiveCrossBase = await validateSheetCreateNoRetroactiveCrossBaseLink(
           query as unknown as QueryFn,
           sheetId,
@@ -24944,7 +24960,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       const writerFenceResponse = sendWriterFenceConflict(res, err)
       if (writerFenceResponse) return writerFenceResponse
-      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof MirrorLinkTargetUnavailableError) {
         // The ONE uniform fail-closed body (Lock C). Do not add fields, vary the message, or branch here.
         return res.status(403).json({ ok: false, error: { code: 'MIRROR_LINK_TARGET_UNAVAILABLE', message: 'Link target is not available' } })
@@ -25278,6 +25293,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof AutomationRuleValidationError) {
         // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
         return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
@@ -25359,6 +25375,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { rule: serializeAutomationRule(updated) } })
     } catch (err) {
+      if (err instanceof CrossOrgReferenceError) return sendCrossOrgReferenceError(res, err)
       if (err instanceof AutomationRuleValidationError) {
         const forbidden = err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code)
         const status = err.code === 'AUTOMATION_RULE_CHANGED' ? 409 : forbidden ? 403 : 400

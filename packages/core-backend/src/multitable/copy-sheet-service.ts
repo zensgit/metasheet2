@@ -51,7 +51,7 @@ import { normalizeJson, normalizeJsonArray } from './field-codecs'
 import { extractFormulaRefs, insertResolvedFormulaDependencies } from './formula-references'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertPersonCells } from './person-cell-wall'
-import { assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
+import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
 import { assertPermissionSubjects } from './permission-principals'
 import { parseConditionalRules, type ConditionalRule } from './permission-rule-evaluator'
 import {
@@ -758,10 +758,10 @@ async function assertLinkTargetsLive(query: QueryFn, plan: CopySheetPlan): Promi
   )
   const live = new Map((res.rows as Array<{ id: string; base_id: string | null }>).map((r) => [String(r.id), r.base_id]))
   for (const [foreign, p] of targets) {
-    if (!live.has(foreign)) throw new CopySheetError(422, COPY_SHEET_ERROR_CODES.linkTargetNotLive, { fieldId: p.sourceFieldId })
     const foreignBase = live.get(foreign)
     const declared = typeof p.property.foreignBaseId === 'string' ? p.property.foreignBaseId : ''
-    if (foreignBase !== plan.source.baseId && declared !== foreignBase) {
+    if (!live.has(foreign) || (foreignBase !== plan.source.baseId && declared !== foreignBase)) {
+      await assertConfigReferences(query, plan.source.id, { foreignSheetId: foreign, foreignBaseId: declared })
       throw new CopySheetError(422, COPY_SHEET_ERROR_CODES.linkTargetNotLive, { fieldId: p.sourceFieldId })
     }
   }
@@ -907,6 +907,7 @@ async function copyInsideTransaction(
   // 视图（序数 created_at 保序；publicForm 已剥离；逐条 view create 修订）。
   for (let i = 0; i < plan.viewPlans.length; i += 1) {
     const v = plan.viewPlans[i]!
+    await assertConfigReferences(query, plan.newSheetId, v)
     await query(
       `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config, created_at)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::timestamptz + ($11::int * interval '1 microsecond'))`,

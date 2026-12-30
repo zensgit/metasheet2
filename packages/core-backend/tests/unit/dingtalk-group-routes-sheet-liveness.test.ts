@@ -54,8 +54,8 @@ async function buildApp(options: {
   // Both lookups are ID-AWARE: the configured answer belongs to SHEET_ID only. Any other sheet id is
   // unauthorized (capability) and reads as LIVE (liveness — the dangerous default), so a route that
   // checks a different sheet than the one it was asked about cannot pass the refusal cases below.
-  const resolveSheetCapabilitiesForUser = vi.fn(async (_query: unknown, sheetId: string, _userId: string) => {
-    if (sheetId !== SHEET_ID) {
+  const resolveSheetCapabilitiesForUser = vi.fn(async (_query: unknown, sheetId: string, _userId: string, sessionOrgId?: string) => {
+    if (sheetId !== SHEET_ID || (options.strict && sessionOrgId !== 'owner')) {
       return { capabilities: { canManageAutomation: false }, isAdminRole: false, permissions: [] }
     }
     if (options.capabilityError) throw options.capabilityError
@@ -113,7 +113,7 @@ type Service = Awaited<ReturnType<typeof buildApp>>['service']
 interface RouteCase {
   name: string
   kind: 'send' | 'write' | 'read'
-  call: () => request.Test
+  call: (sheetId?: string) => request.Test
   serviceMethod: keyof Service
 }
 
@@ -123,42 +123,42 @@ const ROUTES: RouteCase[] = [
   {
     name: 'GET /dingtalk-groups (list)',
     kind: 'read',
-    call: () => base().get('/api/multitable/dingtalk-groups').query({ sheetId: SHEET_ID }),
+    call: (sheetId = SHEET_ID) => base().get('/api/multitable/dingtalk-groups').query({ sheetId }),
     serviceMethod: 'listDestinations',
   },
   {
     name: 'POST /dingtalk-groups (create)',
     kind: 'write',
-    call: () => base().post('/api/multitable/dingtalk-groups').send({
+    call: (sheetId = SHEET_ID) => base().post('/api/multitable/dingtalk-groups').send({
       name: 'Ops',
       webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=redacted',
       scope: 'sheet',
-      sheetId: SHEET_ID,
+      sheetId,
     }),
     serviceMethod: 'createDestination',
   },
   {
     name: 'PATCH /dingtalk-groups/:id (update)',
     kind: 'write',
-    call: () => base().patch(`/api/multitable/dingtalk-groups/${DESTINATION_ID}`).query({ sheetId: SHEET_ID }).send({ name: 'Renamed' }),
+    call: (sheetId = SHEET_ID) => base().patch(`/api/multitable/dingtalk-groups/${DESTINATION_ID}`).query({ sheetId }).send({ name: 'Renamed' }),
     serviceMethod: 'updateDestination',
   },
   {
     name: 'DELETE /dingtalk-groups/:id (delete)',
     kind: 'write',
-    call: () => base().delete(`/api/multitable/dingtalk-groups/${DESTINATION_ID}`).query({ sheetId: SHEET_ID }),
+    call: (sheetId = SHEET_ID) => base().delete(`/api/multitable/dingtalk-groups/${DESTINATION_ID}`).query({ sheetId }),
     serviceMethod: 'deleteDestination',
   },
   {
     name: 'GET /dingtalk-groups/:id/deliveries',
     kind: 'read',
-    call: () => base().get(`/api/multitable/dingtalk-groups/${DESTINATION_ID}/deliveries`).query({ sheetId: SHEET_ID }),
+    call: (sheetId = SHEET_ID) => base().get(`/api/multitable/dingtalk-groups/${DESTINATION_ID}/deliveries`).query({ sheetId }),
     serviceMethod: 'getDestinationById',
   },
   {
     name: 'POST /dingtalk-groups/:id/test-send',
     kind: 'send',
-    call: () => base().post(`/api/multitable/dingtalk-groups/${DESTINATION_ID}/test-send`).query({ sheetId: SHEET_ID }).send({ subject: 'T', content: 'B' }),
+    call: (sheetId = SHEET_ID) => base().post(`/api/multitable/dingtalk-groups/${DESTINATION_ID}/test-send`).query({ sheetId }).send({ subject: 'T', content: 'B' }),
     serviceMethod: 'testSend',
   },
 ]
@@ -201,11 +201,22 @@ describe('DingTalk group sheet-scoped routes refuse non-live sheets (capability 
 
   describe.each(ROUTES)('$name', (route) => {
     it('strict mode treats a sheet outside the session organization as absent', async () => {
-      const { service } = await buildApp({ liveness: 'live', strict: true, sessionOrgId: 'other' })
+      const { service, resolveSheetCapabilitiesForUser, livenessCalls } = await buildApp({ liveness: 'live', strict: true, sessionOrgId: 'other' })
+      const missing = await route.call('missing')
       const res = await route.call()
-      expect(res.status).toBe(404)
-      expect(res.body.error.code).toBe('NOT_FOUND')
+      expect([res.status, res.text]).toEqual([missing.status, missing.text])
+      expect(res.status).toBe(403)
+      expect(res.body.error.code).toBe('FORBIDDEN')
+      expect(resolveSheetCapabilitiesForUser).toHaveBeenCalledWith(expect.any(Function), SHEET_ID, 'user_1', 'other')
+      expect(livenessCalls).toEqual([])
       expectNoServiceCall(service)
+    })
+
+    it('strict mode reaches the service for a live sheet of the session organization', async () => {
+      const { service } = await buildApp({ liveness: 'live', strict: true, sessionOrgId: 'owner' })
+      const res = await route.call()
+      expect(res.status, res.text).toBeLessThan(300)
+      expect(service[route.serviceMethod]).toHaveBeenCalledTimes(1)
     })
 
     it('deleted sheet -> 404 SHEET_DELETED, service/sender never called', async () => {

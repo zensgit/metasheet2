@@ -183,13 +183,13 @@ suite('Multitable bases in strict mode', () => {
     expect((await query("SELECT foreign_record_id FROM meta_links WHERE field_id = 'local-link'")).rows).toEqual([{ foreign_record_id: 'linked-record' }])
   })
 
-  it('ignores another organization’s dangling links when creating a sheet', async () => {
+  it('refuses to make another organization’s dangling link resolve when creating a sheet', async () => {
     await fx.db.query(`INSERT INTO meta_fields (id, name, type, sheet_id, property) VALUES
       ('old-dangling-link', 'Forward', 'link', $1, '{"foreignSheetId":"future-target"}')`, [sheet])
     try {
       const created = await call('bAdmin', 'POST', '/sheets', { id: 'future-target', name: 'Target', baseId: fx.objects.b.ids.base })
-      expect(created.status, created.text).toBe(200)
-      expect(created.data.data.sheet.id).toBe('future-target')
+      expect([created.status, created.code]).toEqual([422, 'CROSS_ORG_REFERENCE'])
+      expect((await fx.db.query("SELECT id FROM meta_sheets WHERE id = 'future-target'")).rows).toEqual([])
     } finally {
       await fx.db.query("DELETE FROM meta_fields WHERE id = 'old-dangling-link'")
     }

@@ -60,6 +60,8 @@ export async function assertLinkValueReferences(
       'SELECT id, sheet_id FROM meta_records WHERE id = ANY($1::text[])',
       [[...recordIds]],
     )
+    // Only undelete retains historical ids without rebuilding edges to missing records.
+    if (selfRecordId === undefined && records.rows.length !== recordIds.size) throw new CrossOrgReferenceError()
     for (const row of records.rows as Array<{ id: string; sheet_id: string }>) {
       live.add(row.id)
       targets.add(row.sheet_id)

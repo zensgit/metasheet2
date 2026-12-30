@@ -14,7 +14,7 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { CrossOrgReferenceError } from '../org/reference-wall'
 import { assertFormSharePrincipals } from './form-share-principals'
 import { lockViewOnSheet } from './permission-principals'
-import { assertFieldReferences } from './field-reference-wall'
+import { assertConfigReferences, assertFieldReferences } from './field-reference-wall'
 
 import { carryHumanWriteLock, humanWriteLockKindOfProperty } from './human-write-lock'
 import { carryManualRowPolicy, manualRowsPolicyValueOf } from './stock-preparation-manual-rows'
@@ -439,6 +439,10 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   if (isMultiOrgStrict() && rev.entity_type === 'view' && rev.changed_keys.includes('config')) {
     await lockViewOnSheet((sql, args = []) => query(sql, args), rev.sheet_id, rev.entity_id)
     await assertFormSharePrincipals((sql, args = []) => query(sql, args), rev.sheet_id, before.config)
+  }
+  if (isMultiOrgStrict() && (rev.entity_type === 'view' || rev.entity_type === 'sheet_config')) {
+    const changes = Object.fromEntries(rev.changed_keys.map(key => [key, before[key]]))
+    await assertConfigReferences((sql, args = []) => query(sql, args), rev.sheet_id, changes)
   }
   params.push(rev.entity_id)
   const update = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`

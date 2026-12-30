@@ -90,7 +90,7 @@ describe('②a §2a.2 cross-base link wall — durable structural guard', () => 
       sites[file] = writes.length
       for (const write of writes) {
         const prefix = code.slice(0, write.index).split('\n').slice(-30).join('\n')
-        expect(/await (assertIncomingFieldReferences|validateSheetCreateNoRetroactiveCrossBaseLink)\(/.test(prefix), file).toBe(true)
+        expect(prefix, file).toContain('await assertIncomingFieldReferences(')
       }
     }
     expect(sites).toEqual({
@@ -101,8 +101,6 @@ describe('②a §2a.2 cross-base link wall — durable structural guard', () => 
       'services/elearning-assignment-results-snapshot.ts': 1,
       'services/elearning-stats-multitable-projection.ts': 1,
     })
-    const start = UNIVER_META.indexOf('function validateSheetCreateNoRetroactiveCrossBaseLink(')
-    expect(UNIVER_META.slice(start, UNIVER_META.indexOf('\n}', start)).includes('await assertIncomingFieldReferences(')).toBe(true)
   })
 
   test('every field property writer checks references or writes a fixed reference-free shape', () => {

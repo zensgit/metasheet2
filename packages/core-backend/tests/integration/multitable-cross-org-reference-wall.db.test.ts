@@ -41,6 +41,27 @@ suite('stored multitable references as a platform administrator', () => {
     'SELECT depends_on_field_id AS field, depends_on_sheet_id AS sheet FROM formula_dependencies WHERE field_id = $1', [id],
   )).rows
 
+  it.each(['link', 'patch', 'lookup', 'rollup'])('checks references before a %s configuration error', async kind => {
+    const source = fx.objects.a.ids
+    const target = fx.objects.b.ids
+    const local = { foreignSheetId: source.sheet, foreignBaseId: source.base }
+    const linkId = await seedField(source.sheet, 'link', local)
+    const id = kind === 'patch' ? linkId : fieldId()
+    const before = await stored(id)
+    const submit = async (reference: string) => {
+      const property = kind === 'lookup' ? { relatedLinkFieldId: reference, lookUpTargetFieldId: source.field }
+        : kind === 'rollup' ? { linkedFieldId: linkId, targetFieldId: reference, aggregation: 'count' }
+          : { ...local, foreignBaseId: reference }
+      const reply = kind === 'patch' ? await send('PATCH', 'fields/' + id, { property })
+        : await send('POST', 'fields', { id, name: id, sheetId: source.sheet, type: kind, property })
+      expect(reply, reply.text).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+      expect(await stored(id)).toEqual(before)
+      return reply.text
+    }
+    const field = kind === 'lookup' || kind === 'rollup'
+    expect(await submit(field ? target.field! : target.base!)).toBe(await submit(field ? fieldId() : randomUUID()))
+  })
+
   describe.each([
     { strict: true, target: 'b', refused: true },
     { strict: true, target: 'mover', refused: false },
@@ -150,9 +171,9 @@ suite('stored multitable references as a platform administrator', () => {
       await create(type, { linkedFieldId: id, targetFieldId: dest().field, aggregation: 'count', datasheetId: dest().sheet })
     })
 
-    it('follows a formula relation even without a resolved target field', async () => {
+    it('refuses an unresolved relation argument only in strict mode', async () => {
       const id = await seedField(source().sheet, 'link', link())
-      await create('formula', { expression: `=RELVALUES("${id}","${fieldId()}","${fieldId()}","is",1)` })
+      await create('formula', { expression: `=RELVALUES("${id}","${fieldId()}","${fieldId()}","is",1)` }, strict)
     })
 
     it.each(['link', 'lookup', 'rollup'])('follows a braced %s field', async type => {
@@ -203,9 +224,9 @@ suite('stored multitable references as a platform administrator', () => {
       }])
     })
 
-    it('keeps unresolved formulas saveable without inventing a strict dependency', async () => {
+    it('refuses an unresolved field id in a formula only in strict mode', async () => {
       const missing = fieldId()
-      const id = await create('formula', { expression: `={${missing}}+1` }, false)
+      const id = await create('formula', { expression: `={${missing}}+1` }, strict)
       expect(await dependencies(id)).toEqual(strict ? [] : [{ field: missing, sheet: null }])
     })
 

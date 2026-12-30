@@ -76,7 +76,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
       query, sheetId: objects.a.ids.sheet, overwriteMode: 'overwrite',
       fields: [{ id, name: 'Link', type: 'link', property: { foreignSheetId: objects.a.ids.sheet } }],
     }))
-    await expect(write).rejects.toMatchObject(refusal)
+    await expect(write).rejects.toMatchObject({ code: 'FIELD_ID_TAKEN' })
     expect((await db.query('SELECT type, property FROM meta_fields WHERE id = $1', [id])).rows).toEqual([{ type: 'string', property: {} }])
   })
 
@@ -84,7 +84,7 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     const { ensureMissingObjectFields, getObjectFieldId, getObjectSheetId } = await import('../../src/multitable/provisioning')
     const fixture = get()
     const { db, objects } = fixture
-    const projectId = randomUUID()
+    const projectId = `${fixture.orgs.a}:${randomUUID()}`
     const objectId = 'tasks'
     const sheetId = getObjectSheetId(projectId, objectId)
     const target = getObjectFieldId(projectId, objectId, 'later')
@@ -103,6 +103,10 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
       },
     }))
     await expect(write).rejects.toMatchObject(refusal)
+    const retry = transaction(fixture, query => ensureMissingObjectFields({
+      query, projectId, objectId, fields: [{ id: 'later', type: 'string', name: 'Later' }],
+    }))
+    await expect(retry).rejects.toMatchObject(refusal)
     expect((await db.query('SELECT id FROM meta_fields WHERE sheet_id = $1', [sheetId])).rowCount).toBe(0)
   })
 
@@ -178,12 +182,26 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     [`fld_${randomUUID()}`, source, { expression: `RELCOUNTIF("${link}", "${field}", "=", "x")` }, link,
       { foreignSheetId: sheet, foreignBaseId: base }])
     setStrict(strict)
-    const reply = await call('aAdmin', 'POST', `/api/multitable/sheets/${source}/copy`, {
+    const copySheet = () => call('aAdmin', 'POST', `/api/multitable/sheets/${source}/copy`, {
       body: { withData: false, permissionMode: 'inherit' },
     })
+    const reply = await copySheet()
     if (refused) {
-      // Asked before any reference is: whoever copies must read all of the source, and nobody here reads its link.
+      // A formula with an unreadable dependency fails the full-read gate before the copy can check the link.
       expect(reply, reply.text).toMatchObject({ status: 403, code: 'COPY_SOURCE_NOT_FULLY_READABLE' })
+      await db.query("DELETE FROM meta_fields WHERE sheet_id = $1 AND type = 'formula'", [source])
+      const foreign = await copySheet()
+      expect(foreign, foreign.text).toMatchObject(httpRefusal)
+      for (const property of [
+        { foreignSheetId: randomUUID(), foreignBaseId: base },
+        { foreignSheetId: sheet },
+        { foreignSheetId: objects.mover.ids.sheet, foreignBaseId: base },
+        { foreignSheetId: objects.mover.ids.sheet, foreignBaseId: randomUUID() },
+      ]) {
+        await db.query('UPDATE meta_fields SET property = $2 WHERE id = $1', [link, property])
+        const refusedCopy = await copySheet()
+        expect.soft([refusedCopy.status, refusedCopy.text]).toEqual([foreign.status, foreign.text])
+      }
       expect((await db.query('SELECT id FROM meta_sheets WHERE copied_from_sheet_id = $1', [source])).rows).toHaveLength(0)
       return
     }
@@ -197,6 +215,31 @@ export function fieldWriterCases(get: () => MultiOrgFixture, setStrict: (strict:
     expect(dependencies.rows).toContainEqual({ depends_on_field_id: copiedLink, depends_on_sheet_id: strict ? copy : null })
     if (strict) expect(dependencies.rows).toContainEqual({ depends_on_field_id: field, depends_on_sheet_id: sheet })
     else expect(dependencies.rows).toHaveLength(1)
+  })
+
+  it.each(modes)('checks sheet references retained in copied views ($mode)', async ({ strict, target, refused }) => {
+    const { db, objects, call } = get()
+    const source = `sheet_${randomUUID()}`
+    const view = `view_${randomUUID()}`
+    await db.query('INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, $1, $2)', [source, objects.a.ids.base])
+    await db.query("INSERT INTO meta_views (id, name, sheet_id, type, config) VALUES ($1, $1, $2, 'grid', $3)",
+      [view, source, { foreignSheetId: objects[target].ids.sheet }])
+    setStrict(strict)
+    const copy = () => call('aAdmin', 'POST', `/api/multitable/sheets/${source}/copy`, {
+      body: { withData: false, permissionMode: 'inherit' },
+    })
+    const reply = await copy()
+    if (refused) {
+      expect(reply, reply.text).toMatchObject(httpRefusal)
+      await db.query('UPDATE meta_views SET config = $2 WHERE id = $1', [view, { foreignSheetId: randomUUID() }])
+      const missing = await copy()
+      expect([missing.status, missing.text]).toEqual([reply.status, reply.text])
+      expect((await db.query('SELECT id FROM meta_sheets WHERE copied_from_sheet_id = $1', [source])).rows).toHaveLength(0)
+    } else {
+      expect(reply.status, reply.text).toBe(201)
+      const { rows } = await db.query('SELECT config FROM meta_views WHERE sheet_id = $1', [reply.data.data.sheet.id])
+      expect(rows).toEqual([{ config: { foreignSheetId: objects[target].ids.sheet } }])
+    }
   })
 
   const conversionCases = ['convert', 'undo'].flatMap(action => modes.map(mode => ({ ...mode, action })))

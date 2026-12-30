@@ -3842,9 +3842,9 @@ export class AutomationExecutor {
           ensureRecordNotLocked(context.actorId ?? null, lockRow, () => new Error('Record is locked'))
         }
 
-        await assertMergeableWriteInTransaction(query, 'automation update_record')
         if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
         await assertAutomationPatchReferences(query, effectiveSheetId, effectiveRecordId, patch)
+        await assertMergeableWriteInTransaction(query, 'automation update_record')
         // RETURNING version, data: the FULL post-merge row becomes the revision snapshot (NOT the
         // patch — D-1c §4.2's merge trap: a naive `snapshot: patch` truncates every multi-field
         // record; `reconstructRecordsAtT` reads `snapshot` as the full record, record-reconstructor.ts:63).
@@ -5420,9 +5420,9 @@ export class AutomationExecutor {
 
       const seam: FwbUpdateSeam = {
         updateRecordWithRevision: async (t, sheetId, recordId, values) => {
-          await assertMergeableWriteInTransaction(t.query, 'automation update of the record bound to a form snapshot')
           if (sheetId !== context.sheetId) await assertSheetReferences(t.query, { sheetId: context.sheetId }, [sheetId])
           await assertAutomationPatchReferences(query, sheetId, recordId, values)
+          await assertMergeableWriteInTransaction(t.query, 'automation update of the record bound to a form snapshot')
           // xbase-write-gated: evaluateCrossBaseWriteGate accepted the server-pinned target above.
           // lock-guarded: recordExists holds FOR UPDATE and calls ensureRecordNotLocked in this transaction.
           // revision-emitted: recordRecordRevision runs below in this transaction before commit.
@@ -7269,8 +7269,8 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
-          await assertMergeableWriteInTransaction(query, 'automation lock_record')
           if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
+          await assertMergeableWriteInTransaction(query, 'automation lock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base lock rejected unless claim==truth + base-write.
           // lock-mgmt: LOCK action — sets the lock columns themselves (not a data edit of a locked row).
           // revision-exempt: lock/unlock metadata-only — no `data` column touched, not a user-content edit.
@@ -7299,8 +7299,8 @@ export class AutomationExecutor {
           // W0-1 L6-a: withTransaction already holds the canonical fence. Mint after the Class-A claim so a
           // duplicate remains a true no-op, then tag the marker and seal LAST in this same transaction.
           const op = await mintOperation(query, effectiveSheetId)
-          await assertMergeableWriteInTransaction(query, 'automation unlock_record')
           if (effectiveSheetId !== context.sheetId) await assertSheetReferences(query, { sheetId: context.sheetId }, [effectiveSheetId])
+          await assertMergeableWriteInTransaction(query, 'automation unlock_record')
           // xbase-write-gated: routes through evaluateCrossBaseWrite (gate above) — cross-base unlock rejected unless claim==truth + base-write.
           // lock-mgmt: UNLOCK action — clears the lock columns (decision f: automation may unlock).
           // revision-exempt: lock/unlock metadata-only — no `data` column touched, not a user-content edit.

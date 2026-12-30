@@ -39,11 +39,22 @@ export function mirrorWallCases(get: () => MultiOrgFixture, setStrict: (strict: 
         if (action === 'remove' && refused) {
           await db.query('INSERT INTO meta_links (field_id, record_id, foreign_record_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [forward, target.record, source.record])
         }
-        const reply = await call('aAdmin', 'POST', '/api/multitable/crossbase/mirror-link', {
-          body: { sheetId: source.sheet, fieldId: mirror, recordId: source.record, targetBaseId: target.base, foreignRecordId: target.record, action },
+        const send = (foreignRecordId: string) => call('aAdmin', 'POST', '/api/multitable/crossbase/mirror-link', {
+          body: { sheetId: source.sheet, fieldId: mirror, recordId: source.record, targetBaseId: target.base, foreignRecordId, action },
         })
-        if (refused) expect.soft(reply, action).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
-        else expect(reply.status, reply.text).toBe(200)
+        if (strict) {
+          const unknown = await send(randomUUID())
+          const foreign = await send(refused ? target.record : objects.b.ids.record!)
+          expect([foreign.status, foreign.text], action).toEqual([unknown.status, unknown.text])
+          expect(foreign).toMatchObject(refused
+            ? { status: 422, code: 'MIRROR_PAIRING_INVALID' }
+            : { status: 403, code: 'MIRROR_LINK_TARGET_UNAVAILABLE' })
+          expect((await db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [forward])).rowCount).toBe(Number(action === 'remove'))
+        }
+        if (!refused) {
+          const reply = await send(target.record)
+          expect(reply.status, reply.text).toBe(200)
+        }
         const edges = await db.query('SELECT * FROM meta_links WHERE field_id = $1', [forward])
         expect.soft(edges.rowCount, action).toBe(Number((action === 'add') !== refused))
       }
@@ -66,27 +77,31 @@ export function mirrorWallCases(get: () => MultiOrgFixture, setStrict: (strict: 
     const executor = new AutomationExecutor({
       eventBus: new EventBus(), queryFn: pool.query.bind(pool), transaction: handler => pool.transaction(handler),
     })
-    const targetIds = { targetSheetId: target.sheet, targetBaseId: target.base, targetRecordId: target.record }
-    for (const action of [
-      { type: 'create_record', config: { sheetId: target.sheet, targetBaseId: target.base } },
-      { type: 'update_record', config: { ...targetIds, fields: { value: 'new' } } },
-      { type: 'lock_record', config: { ...targetIds, locked: true } },
-      { type: 'lock_record', config: { ...targetIds, locked: false } },
-      { type: 'delete_record', config: targetIds },
-    ] as const) {
-      const execution = await executor.execute({
-        id: randomUUID(), name: action.type, enabled: true, sheetId: source.sheet, createdBy: users.aAdmin, createdAt: new Date().toISOString(),
-        trigger: { type: 'record.created', config: {} }, actions: [action],
-      }, { sheetId: source.sheet, recordId: source.record, actorId: users.aAdmin, data: {} })
-      const step = execution.steps[0]
-      if (refused) expect.soft(step, action.type).toMatchObject({
-        status: 'failed', error: `Cross-base write target sheet ${target.sheet} is missing or soft-deleted (no resolvable base)`,
-      })
-      else expect(step?.status, step?.error).toBe('success')
+    for (const sheetId of refused ? [target.sheet, randomUUID()] : [target.sheet]) {
+      const targetIds = { targetSheetId: sheetId, targetBaseId: target.base, targetRecordId: target.record }
+      for (const action of [
+        { type: 'create_record', config: { sheetId, targetBaseId: target.base } },
+        { type: 'update_record', config: { ...targetIds, fields: { value: 'new' } } },
+        { type: 'lock_record', config: { ...targetIds, locked: true } },
+        { type: 'lock_record', config: { ...targetIds, locked: false } },
+        { type: 'delete_record', config: targetIds },
+      ] as const) {
+        const execution = await executor.execute({
+          id: randomUUID(), name: action.type, enabled: true, sheetId: source.sheet, createdBy: users.aAdmin, createdAt: new Date().toISOString(),
+          trigger: { type: 'record.created', config: {} }, actions: [action],
+        }, { sheetId: source.sheet, recordId: source.record, actorId: users.aAdmin, data: {} })
+        const step = execution.steps[0]
+        if (refused) {
+          expect(step, action.type).toMatchObject({
+            status: 'failed', error: `Cross-base write target sheet ${sheetId} is missing or soft-deleted (no resolvable base)`,
+          })
+          const records = await db.query('SELECT id, version, data, locked FROM meta_records WHERE sheet_id = $1', [target.sheet])
+          expect(records.rows).toEqual([{ id: target.record, version: 1, data: {}, locked: false }])
+        } else expect(step?.status, step?.error).toBe('success')
+      }
     }
-    const records = await db.query('SELECT id, version FROM meta_records WHERE sheet_id = $1', [target.sheet])
-    if (refused) expect(records.rows).toEqual([{ id: target.record, version: 1 }])
-    else {
+    if (!refused) {
+      const records = await db.query('SELECT id FROM meta_records WHERE sheet_id = $1', [target.sheet])
       expect(records.rowCount).toBe(1)
       expect(records.rows[0].id).not.toBe(target.record)
     }

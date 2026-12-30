@@ -1,6 +1,6 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ObjectOrgQuery } from '../org/object-org'
-import { assertSheetReferences } from '../org/reference-wall'
+import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { mapFieldType } from './field-codecs'
 import { parseRelationAggregationCall } from './relation-aggregation'
 import { assertRelationFieldReferences, type PendingField } from './relation-field-references'
@@ -16,10 +16,7 @@ export function extractFormulaRefs(expression: string): string[] {
   return refs
 }
 
-/**
- * Field ids are globally unique. Resolve the link even if no target field exists.
- * Unknown ids stay in the expression and have no resolved dependency to store.
- */
+/** Resolve explicit field ids, including links and criteria used by relation formulas. */
 export async function resolveFormulaReferences(
   query: ObjectOrgQuery,
   sheetId: string,
@@ -42,6 +39,7 @@ export async function resolveFormulaReferences(
   for (const field of pending) {
     if (ids.has(field.id) && !inputs.has(field.id)) inputs.set(field.id, { ...field, sheet_id: sheetId })
   }
+  if (inputs.size !== ids.size) throw new CrossOrgReferenceError()
   const references = [...inputs.values()].map(row => ({ fieldId: row.id, sheetId: row.sheet_id }))
   await assertSheetReferences(query, { sheetId }, references.map(ref => ref.sheetId))
   for (const input of inputs.values()) {

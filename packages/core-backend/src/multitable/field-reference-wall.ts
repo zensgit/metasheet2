@@ -1,9 +1,10 @@
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { ObjectOrgQuery } from '../org/object-org'
 import { assertPrincipals } from '../org/principal-wall'
-import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
+import { assertBaseReferences, assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
-import { mapFieldType, normalizeJson } from './field-codecs'
+import { VIEW_CONFIG_FIELD_ID_KEYED_OBJECT_KEYS, VIEW_CONFIG_FIELD_ID_LIST_KEYS } from './copy-sheet-remap'
+import { isPlainObject, mapFieldType, normalizeJson } from './field-codecs'
 import { resolveFormulaReferences, type FormulaReference } from './formula-references'
 import { assertRelationFieldReferences, referencedSheetIds, referenceIds, type PendingField } from './relation-field-references'
 
@@ -45,6 +46,40 @@ export async function assertFieldReferences(
   if (kind === 'formula') {
     return config.expression ? resolveFormulaReferences(query, sheetId, String(config.expression), pending) : []
   }
+}
+
+/** Shared and personal views, and the fields named by conditional read rules. Filter values are literals; the people and
+ *  groups of a form's sharing list have their own check (assertFormSharePrincipals). */
+export async function assertConfigReferences(query: ObjectOrgQuery, sheetId: string, settings: unknown): Promise<void> {
+  if (!isMultiOrgStrict()) return
+  const fields: unknown[] = []
+  const sheets: unknown[] = []
+  const bases: unknown[] = []
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(visit)
+    if (!isPlainObject(node)) return
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'value' || key === 'publicForm') continue
+      if (key === 'fieldId' || key.endsWith('FieldId')) fields.push(value)
+      else if (key === 'fieldIds' || key.endsWith('FieldIds') || key === 'fieldOrder' || VIEW_CONFIG_FIELD_ID_LIST_KEYS.has(key)) {
+        if (Array.isArray(value)) for (const id of value) fields.push(id)
+      } else if (VIEW_CONFIG_FIELD_ID_KEYED_OBJECT_KEYS.has(key) && isPlainObject(value)) {
+        for (const id of Object.keys(value)) fields.push(id)
+      } else if (key === 'foreignSheetId' || key === 'foreignDatasheetId' || key === 'datasheetId') sheets.push(value)
+      else if (key === 'foreignBaseId') bases.push(value)
+      else visit(value)
+    }
+  }
+  const view = normalizeJson(settings)
+  visit({ ...view, config: normalizeJson(view.config) })
+  const ids = referenceIds(fields)
+  if (ids.length) {
+    const { rows } = await query('SELECT id, sheet_id FROM meta_fields WHERE id = ANY($1::text[])', [ids])
+    if (rows.length !== ids.length) throw new CrossOrgReferenceError()
+    for (const field of rows as Array<{ sheet_id: string }>) sheets.push(field.sheet_id)
+  }
+  await assertSheetReferences(query, { sheetId }, referenceIds(sheets))
+  await assertBaseReferences(query, { sheetId }, referenceIds(bases))
 }
 
 /** A sheet can materialize a previously unresolved target, including one with an explicit base claim. */
