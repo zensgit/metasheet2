@@ -568,7 +568,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       const reference = kind === 'missing chart' ? randomUUID() : kind === 'chart' ? ref.chart! : ref.field!
       const reject = refused || (strict && kind === 'missing chart')
       await checkResponse(key => fx.call('aAdmin', 'PATCH', `/api/multitable/sheets/${owner.sheet}/dashboards/${id}`, {
-        body: { panels: strict && !other ? panels(key) : JSON.stringify(panels(key)) },
+        body: { panels: panels(key) },
       }), reference, reject ? 422 : 200)
       expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [id])).rows)
         .toEqual([{ panels: reject ? [] : panels(reference) }])
@@ -592,12 +592,11 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       await fx.db.query('INSERT INTO multitable_dashboards (id, name, sheet_id, panels) VALUES ($1, $1, $2, $3)',
         [dash, owner.sheet, JSON.stringify(panels)])
       const reply = await fx.call('aAdmin', 'DELETE', `/api/multitable/sheets/${owner.sheet}/charts/${id}`)
-      // In compatibility mode the deletion commits before the panel rewrite fails.
-      expect(reply.status, reply.text).toBe(!strict ? 500 : refused ? 422 : 204)
+      expect(reply.status, reply.text).toBe(refused ? 422 : 204)
       if (refused) expect(reply.code).toBe('CROSS_ORG_REFERENCE')
       expect((await fx.db.query('SELECT id FROM multitable_charts WHERE id = $1', [id])).rows).toEqual(refused ? [{ id }] : [])
       expect((await fx.db.query('SELECT panels FROM multitable_dashboards WHERE id = $1', [dash])).rows)
-        .toEqual([{ panels: strict && !refused ? [keep] : panels }])
+        .toEqual([{ panels: refused ? panels : [keep] }])
     })
 
     it.runIf(strict)('cleans up dashboards on other sheets only in the chart’s organization', async () => {

@@ -112,7 +112,7 @@ export async function preflightPartialCellWrites(
       if (change.op === 'unset') delete checked[change.fieldId]
       else checked[change.fieldId] = data[change.fieldId] = change.value
     }
-    return restore ? { checked, data, stored: data } : { checked, data, previous }
+    return restore ? { checked, data } : { checked, data, previous }
   })
   const { fields } = await assertLinkValueReferences(query, sheetId, writes.map(write => write.checked), [], undefined,
     restore ? [...snapshots.values()] : [])

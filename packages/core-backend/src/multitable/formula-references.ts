@@ -64,6 +64,14 @@ export async function resolveFormulaReferences(
   return references
 }
 
+/** The dependencies of a field after it was written: those of its expression, none for a field that is no formula. */
+export async function replaceResolvedFormulaDependencies(
+  query: ObjectOrgQuery, sheetId: string, fieldId: string, references: readonly FormulaReference[] = [],
+): Promise<void> {
+  await query('DELETE FROM formula_dependencies WHERE sheet_id = $1 AND field_id = $2', [sheetId, fieldId])
+  await insertResolvedFormulaDependencies(query, sheetId, fieldId, references)
+}
+
 export async function insertResolvedFormulaDependencies(
   query: ObjectOrgQuery,
   sheetId: string,
