@@ -40,7 +40,10 @@ const ownBase = require(path.join(LIB, 'stock-preparation-own-base.cjs'))
 const { buildProjectTargetBinding } = require(path.join(LIB, 'stock-preparation-project-targets.cjs'))
 const { resolveTargetFieldIds } = require(path.join(LIB, 'stock-preparation-table-actions.cjs'))
 
-const { createMetaSheetMultitableTargetAdapter, createMetaSheetMultitableWriteSource, MULTITABLE_WRITE_PROFILE } = adapterLib
+const { OPERATOR_ID, sheetReadPort, withReadableTarget, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+const { MULTITABLE_WRITE_PROFILE } = adapterLib
+const createMetaSheetMultitableTargetAdapter = withReadableTarget(adapterLib.createMetaSheetMultitableTargetAdapter)
+const createMetaSheetMultitableWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])
@@ -164,7 +167,10 @@ function systemWith(objectKey, objectConfig, extra = {}) {
 const aliasSystem = () => systemWith('main', { fieldIdMap: { idempotencyKey: PHYS.idempotencyKey, material: PHYS.material, confirmDate: PHYS[MACHINE] }, fields: [{ name: 'idempotencyKey' }, { name: 'material' }, { name: 'confirmDate' }] })
 // Free key `main`, no projectId, no field list (every payload key passes): the machine column by its RAW physical id.
 const rawSystem = () => systemWith('main', { fieldIdMap: { idempotencyKey: PHYS.idempotencyKey, material: PHYS.material } })
-const contextOf = (records, provisioning = hostProvisioning()) => ({ api: { multitable: { records, provisioning } }, logger: QUIET })
+const contextOf = (records, provisioning = hostProvisioning()) => withSheetReadPort(
+  { api: { multitable: { records, provisioning } }, logger: QUIET },
+  sheetReadPort({ readableFieldIds: Object.values(PHYS) }),
+)
 
 async function upsertOne({ system, object = 'main', record, probe = probeOf(), provisioning = hostProvisioning(), rows = [seededRow()], between = null }) {
   const world = createRecords({ rows, between })
@@ -262,6 +268,7 @@ test('B-06 FAIL CLOSED: a registered sheet whose machine columns cannot be resol
   const world = createRecords({ rows: [seededRow()] })
   const feedback = createErpFeedbackWriter({ context: contextOf(world.records), clock: () => '2026-11-17T00:00:00.000Z', governedSheetProbe: probeOf(REGISTERED, { tenantId: TENANT, objectId: OTHER_OBJECT }) })
   const out = await feedback.writeBack({
+    operatorId: OPERATOR_ID,
     tenantId: TENANT, runId: 'run_d2r2', workspaceId: null,
     pipeline: { id: 'pipe_d2r2', projectId: PROJECT_ID, options: { erpFeedback: { objectId: REG_OBJECT, keyField: 'idempotencyKey', fieldMap: { status: 'material' } } } },
     cleanRecords: [{ sourceRecord: {}, targetRecord: { idempotencyKey: 'idem-1' } }],
@@ -420,7 +427,7 @@ test('K-03 ERP feedback CREATE on a stock-prep target (namespace object, and a r
   for (const answer of [NOT_REGISTERED, REGISTERED]) {
     const world = createRecords({ rows: [] })
     const writer = createMultitableFeedbackWriter({ context: contextOf(world.records), governedSheetProbe: probeOf(answer) })
-    const result = await writer.updateRecords({ tenantId: TENANT, projectId: PROJECT_ID, objectId: REG_OBJECT, keyField: 'idempotencyKey', updates: [{ key: 'idem-new', fields: { [MACHINE]: 'synced', material: 'M-FB' } }] })
+    const result = await writer.updateRecords({ operatorId: OPERATOR_ID, tenantId: TENANT, projectId: PROJECT_ID, objectId: REG_OBJECT, keyField: 'idempotencyKey', updates: [{ key: 'idem-new', fields: { [MACHINE]: 'synced', material: 'M-FB' } }] })
     assert.equal(result.created, 1)
     const [create] = callsNamed(world.calls, 'createRecord')
     assert.deepEqual(Object.keys(create.data).sort(), [PHYS.idempotencyKey, PHYS.material].sort(), `registry present ${answer.registry.present}`)
@@ -441,7 +448,7 @@ test('K-04 REGRESSION creates on a NON-stock-prep target are byte-identical: the
 // ── F2: ERP feedback bounded re-read + re-send ───────────────────────────────────────────────────
 
 const feedbackUpdate = { key: 'idem-1', fields: { [MACHINE]: 'synced', material: 'M-FB' } }
-const feedbackInput = (updates = [feedbackUpdate]) => ({ tenantId: TENANT, projectId: PROJECT_ID, objectId: REG_OBJECT, keyField: 'idempotencyKey', updates })
+const feedbackInput = (updates = [feedbackUpdate]) => ({ operatorId: OPERATOR_ID, tenantId: TENANT, projectId: PROJECT_ID, objectId: REG_OBJECT, keyField: 'idempotencyKey', updates })
 
 test('R-01 ERP feedback, one racing write-back: the row is re-read by key and the stripped patch re-sent with the FRESH version — written, the raced date stands', async () => {
   const world = createRecords({ rows: [seededRow(5)], between: (row, attempt) => { if (attempt === 1) raceWriteback(row) } })
@@ -459,6 +466,7 @@ test('R-02 ERP feedback, a write-back racing EVERY attempt: exactly three fenced
   const world = createRecords({ rows: [seededRow(5)], between: (row) => raceWriteback(row) })
   const feedback = createErpFeedbackWriter({ context: contextOf(world.records), clock: () => '2026-11-17T00:00:00.000Z', governedSheetProbe: probeOf() })
   const out = await feedback.writeBack({
+    operatorId: OPERATOR_ID,
     tenantId: TENANT, runId: 'run_d2r2', workspaceId: null,
     pipeline: { id: 'pipe_d2r2', projectId: PROJECT_ID, options: { erpFeedback: { objectId: REG_OBJECT, keyField: 'idempotencyKey', fieldMap: { status: 'material' } } } },
     cleanRecords: [{ sourceRecord: {}, targetRecord: { idempotencyKey: 'idem-1' } }],
@@ -536,6 +544,50 @@ test('D-01 C6 on a REGISTERED sheet with the machine column MAPPED as a writable
   assert.deepEqual({ written: applied2.counts.written, update: applied2.counts.update }, { written: 1, update: 1 })
   assert.equal(world.store[0].data[PHYS[MACHINE]], SEEDED_DATE)
   assert.equal(world.store[0].data[PHYS.material], 'M-NEW')
+})
+
+test('successive material updates on one row', async () => {
+  const rows = ['M-1', 'M-2'].map(material => ({ idempotencyKey: 'idem-1', material }))
+  for (const factory of [createMetaSheetMultitableTargetAdapter, createMetaSheetMultitableWriteSource]) {
+    const world = createRecords({ rows: [seededRow()] })
+    const writer = factory({ system: aliasSystem(), context: contextOf(world.records), governedSheetProbe: probeOf() })
+    if (writer.upsert) assert.equal((await writer.upsert({ object: 'main', records: rows })).written, 2)
+    else assert.equal((await writer.updateRows('mt', 'main', rows)).rowCount, 2)
+    assert.deepEqual(callsNamed(world.calls, 'patchRecord').map(call => call.expectedVersion), [3, 4])
+    assert.deepEqual(world.calls.map(([op]) => op), ['queryRecords', 'patchRecord', 'queryRecords', 'patchRecord'])
+    assert.equal(world.store[0].data[PHYS.material], 'M-2')
+  }
+})
+
+test('three material updates with a conflict on the second', async () => {
+  const world = createRecords({
+    rows: [seededRow()],
+    between(row, attempt) { if (attempt === 2) raceWriteback(row) },
+  })
+  const writer = createMetaSheetMultitableTargetAdapter({ system: aliasSystem(), context: contextOf(world.records), governedSheetProbe: probeOf() })
+  const records = ['M-1', 'M-2', 'M-3'].map(material => ({ idempotencyKey: 'idem-1', material }))
+  const result = await writer.upsert({ object: 'main', records })
+  assert.deepEqual([result.written, result.failed], [2, 1])
+  assert.deepEqual(result.errors.map(({ index, code }) => [index, code]), [[1, 'METASHEET_MULTITABLE_VERSION_CONFLICT']])
+  assert.deepEqual(callsNamed(world.calls, 'patchRecord').map(call => call.expectedVersion), [3, 4, 5])
+  assert.equal(world.store[0].data[PHYS.material], 'M-3')
+  assert.equal(world.store[0].data[PHYS[MACHINE]], RACED_DATE)
+})
+
+test('material update with a mapped confirmation date', async () => {
+  const world = createRecords({ rows: [seededRow()] })
+  const system = aliasSystem()
+  const input = c6Input({ system, records: world.records, sourceRows: [{ k: 'idem-1', m: 'M-NEW', d: '2026-12-31' }] })
+  const port = sheetReadPort({ readableFieldIds: [PHYS.idempotencyKey, PHYS.material], hiddenFieldIds: [PHYS[MACHINE]] })
+  input.dataSourceWrites = adapterLib.createMetaSheetMultitableWriteSource({
+    system, context: withSheetReadPort(contextOf(world.records), port), governedSheetProbe: probeOf(),
+    operatorId: OPERATOR_ID, targetObject: 'main', targetFields: ['idempotencyKey', 'material', 'confirmDate'],
+  })
+  const plan = await c6.dryRunExternalWrite(input)
+  assert.equal(plan.counts.update, 1)
+  const applied = await c6.applyExternalWrite({ ...input, dryRunToken: plan.dryRunToken, applyUser: input.dryRunUser })
+  assert.equal(applied.counts.written, 1)
+  assertShielded(world, 'confirmation date')
 })
 
 test('D-02 REGRESSION C6 on a NON-stock-prep target: a difference in the machine-named column still plans UPDATE (byte-identical planner)', async () => {
@@ -658,7 +710,8 @@ function c6RemarkInput({ records, sourceRows, tokenStore = memoryTokenStore(), p
     ],
   }
   input.targetSystem = { ...input.targetSystem, config: { ...input.targetSystem.config, keyFields, writableFields: [REMARK, MACHINE].filter((field) => !keyFields.includes(field)) } }
-  input.dataSourceWrites = createMetaSheetMultitableWriteSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
+  const createRemarkSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource, Object.values(MAIN_PHYS))
+  input.dataSourceWrites = createRemarkSource({ system, context: contextOf(records, provisioning), governedSheetProbe: probeOf() })
   return input
 }
 

@@ -324,9 +324,8 @@ describe('elearning pilot runtime (flag-gated production wiring)', () => {
     expect(runtimeSrc).toMatch(
       /opts\.publishElearningCourse\s*\?\?\s*publishElearningCourse/,
     )
-    expect(runtimeSrc).toMatch(
-      /opts\.listElearningLearnerCourses\s*\?\?\s*listElearningLearnerCourses/,
-    )
+    expect(runtimeSrc).toContain('listElearningLearnerCourses: opts.listElearningLearnerCourses,')
+    expect(readFileSync(ROUTE_SRC, 'utf8')).toContain('await listElearningLearnerCoursePage(deps.db, input, envOf(deps), offset)')
     expect(runtimeSrc).not.toMatch(/authorizeElearningMediaPlayback/)
     expect(runtimeSrc).not.toMatch(/getBootedElearningMediaRangeStore/)
     expect(runtimeSrc).not.toMatch(/pool\.query|db\.query/)
@@ -346,9 +345,7 @@ describe('elearning pilot runtime (flag-gated production wiring)', () => {
     expect(routeSrc).toMatch(/payload_too_large/)
     expect(routeSrc).toMatch(/\/api\/elearning\/courses\/publish/)
     expect(routeSrc).toMatch(/\/api\/elearning\/me\/courses/)
-    expect(routeSrc).toMatch(
-      /res\.status\(\s*200\s*\)\.json\(\s*\{\s*courses:\s*result\s*\}\s*\)/,
-    )
+    expect(routeSrc).toContain('res.status(200).json(rawOffset === undefined ? { courses: result.courses } : result)')
     expect(routeSrc).toMatch(/rbacGuard\('elearning',\s*'admin'\)|adminGuard/)
     expect(routeSrc).toMatch(
       /gate\(\s*deps\.adminGuard,\s*'exam',\s*parsePublishJson\s*\)/,

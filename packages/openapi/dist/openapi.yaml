@@ -10446,6 +10446,40 @@ components:
               updatedAt:
                 type: string
                 format: date-time
+    ElearningOnboardingDingTalk:
+      type: object
+      additionalProperties: false
+      description: >
+        Organization choices for new hire training. Assignment, reminder and
+
+        retake go to learners. Completion, overdue and exception go to the
+        owner.
+
+        Delivery requires learning notifications, server dispatch, an
+        organization
+
+        DingTalk app and a linked recipient. All six default to false on
+        install.
+      required:
+        - assignment
+        - reminder
+        - retake
+        - completion
+        - overdue
+        - exception
+      properties:
+        assignment:
+          type: boolean
+        reminder:
+          type: boolean
+        retake:
+          type: boolean
+        completion:
+          type: boolean
+        overdue:
+          type: boolean
+        exception:
+          type: boolean
     ElearningAppInstallation:
       type: object
       additionalProperties: false
@@ -10464,6 +10498,12 @@ components:
           type: boolean
         canManage:
           type: boolean
+        configurationVersion:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Opaque edit version for this installation.
+        onboardingDingTalk:
+          $ref: '#/components/schemas/ElearningOnboardingDingTalk'
     ElearningCapabilities:
       type: object
       additionalProperties: false
@@ -13335,6 +13375,13 @@ components:
           allOf:
             - $ref: '#/components/schemas/ElearningLearnerExamAttempt'
           nullable: true
+        attemptsRemaining:
+          type: integer
+          minimum: 0
+          description: >-
+            Number of new attempts available to this learner, including unlocked
+            retakes. Returned only when includeAttemptsRemaining is true. An
+            attempt in progress can still be resumed when this count is zero.
     ElearningLearnerAssessmentCourse:
       type: object
       additionalProperties: false
@@ -13488,6 +13535,9 @@ components:
       required:
         - courses
       properties:
+        hasMore:
+          type: boolean
+          description: Only present when offset is supplied. If true, advance by 100.
         courses:
           type: array
           maxItems: 100
@@ -31811,6 +31861,21 @@ paths:
         once
 
         the flag is exact 'true'.
+
+        Administrators may request onboardingDingTalk using the Prefer header.
+
+        On legacy installations without a stored selection, this field is
+        omitted
+
+        and only assignments inherit an already enabled learning notification
+        setting.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       responses:
@@ -31839,6 +31904,16 @@ paths:
         permissions,
 
         enable deployment flags, provision storage, or send notifications.
+
+        The Prefer header includes stored onboardingDingTalk choices in the
+        response.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       requestBody:
@@ -31881,6 +31956,24 @@ paths:
         learning data. New business admission stops; admitted work and necessary
 
         storage cleanup may drain. No production storage is provisioned.
+
+        Omitting onboardingDingTalk preserves saved choices. Supplying it
+        replaces
+
+        all six switches and requires expectedVersion from the most recent
+
+        administrator response (configurationVersion). Stale edits return 409.
+        The Prefer header also requests those
+
+        choices when omitted from the command. Activation times are
+        server-managed.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       requestBody:
@@ -31898,6 +31991,11 @@ paths:
                   type: boolean
                 notificationsEnabled:
                   type: boolean
+                expectedVersion:
+                  type: string
+                  pattern: ^[a-f0-9]{64}$
+                onboardingDingTalk:
+                  $ref: '#/components/schemas/ElearningOnboardingDingTalk'
       responses:
         '200':
           description: Updated state; canManage true.
@@ -31917,7 +32015,7 @@ paths:
             written.
           $ref: '#/components/responses/ElearningError'
         '409':
-          description: Application not installed.
+          description: Application not installed or configuration changed since read.
         '503':
           description: Installation authority unavailable.
   /api/elearning/capabilities:
@@ -34787,13 +34885,24 @@ paths:
     get:
       operationId: listMyElearningCourses
       summary: List the current learner's assigned and visible courses
-      description: |
+      description: >
         RBAC any of `elearning:read`, `elearning:write`, `elearning:admin`.
+
         Requires `ELEARNING_ENABLED` and `ELEARNING_CONTENT_ENABLED` to each
+
         equal the exact literal `true`. No JSON body. At most 100 course
-        versions. Actor and organization are server-derived. Assignment access
+
+        versions per page, assigned courses first. Omit offset to retain the
+
+        legacy first-page envelope. A Link header points to the next page
+
+        when one exists. Actor and organization are server-derived. Assignment
+        access
+
         wins when both bases match; visibility access is optional self-study
+
         and returns assignment null. Every course is exactly one closed shape:
+
         legacy video plus exam, or ordered article/external-link items.
       security:
         - bearerAuth: []
@@ -34807,6 +34916,25 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: includeAttemptsRemaining
+          in: query
+          required: false
+          description: >-
+            Include attemptsRemaining on each assessment course's exam when
+            available.
+          schema:
+            type: boolean
+            default: false
+        - name: offset
+          in: query
+          required: false
+          description: >-
+            Zero-based start within accessible course versions. Pass 0 to
+            request hasMore on the first page.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 99999999
       responses:
         '200':
           description: >-

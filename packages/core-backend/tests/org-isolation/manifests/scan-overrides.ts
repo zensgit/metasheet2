@@ -106,6 +106,9 @@ export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
   'audit_logs_archive.resource_id': object,
   'integration_stock_prep_audit.subject_id': object,
   'meta_config_revisions.entity_id': object,
+  // The default is a sheet record. The scanner resolves sheetless learning notices
+  // using the same variant as the recipient's organization (see table-classes).
+  'meta_record_subscription_notifications.record_id': table('meta_records'),
   'meta_recovery_archive_coverage_items.source_id': { kind: 'polymorphic', by: 'source_kind', cases: coverageSources },
   'task_notification_deliveries.source_id': { kind: 'polymorphic', by: 'source_type', cases: taskSources },
   'user_notification_endpoints.proof_id': { kind: 'polymorphic', by: 'proof_kind', cases: proofKinds },

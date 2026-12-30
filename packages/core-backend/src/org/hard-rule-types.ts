@@ -9,7 +9,9 @@
  *  against the schema (the key of the parent). */
 export type ScanTableOrg =
   | { via: 'column'; column: string; addedBy?: string; orgless?: ScanOrgless; through?: ScanOrgThrough }
-  | { via: 'parent'; parent: string; on: ReadonlyArray<readonly [child: string, parentColumn: string | null]> }
+  | { via: 'parent'; parent: string; on: ReadonlyArray<readonly [child: string, parentColumn: string | null]>
+      /** Sheetless notices with these messages identify a course version instead of an assignment. */
+      learningVersionMessages?: readonly string[] }
   | { via: 'none' }
 
 /** The rows of a table that have no organization by design, so that no slice will ever attribute them: `column` is one

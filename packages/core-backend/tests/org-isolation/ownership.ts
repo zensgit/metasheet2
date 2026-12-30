@@ -15,7 +15,15 @@ import { TABLE_CLASSES } from './manifests/table-classes'
 
 export interface OwnershipBasis { table: string; kind: 'parent' | 'variant' | 'org-column'; name?: string; target: string; id: string | null }
 
+function learningRecord(row: Record<string, unknown>): string | null {
+  const id = String(row.record_id ?? '')
+  return /\n\/(?:learn|admin\/elearning)$/.test(String(row.message ?? ''))
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : null
+}
+
 const resolvers: Record<string, (row: Record<string, unknown>) => string | null> = {
+  'learning-version-in-record': learningRecord,
+  'learning-assignment-in-record': learningRecord,
   // Reminders and receipts use the approval detail path. A pending assignment ends in batchPostPath.
   'approval-path-in-message': row => {
     const last = String(row.message ?? '').split('\n').pop() ?? ''

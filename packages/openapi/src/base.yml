@@ -7259,6 +7259,22 @@ components:
               version: { type: integer, minimum: 1 }
               createdAt: { type: string, format: date-time }
               updatedAt: { type: string, format: date-time }
+    ElearningOnboardingDingTalk:
+      type: object
+      additionalProperties: false
+      description: |
+        Organization choices for new hire training. Assignment, reminder and
+        retake go to learners. Completion, overdue and exception go to the owner.
+        Delivery requires learning notifications, server dispatch, an organization
+        DingTalk app and a linked recipient. All six default to false on install.
+      required: [assignment, reminder, retake, completion, overdue, exception]
+      properties:
+        assignment: { type: boolean }
+        reminder: { type: boolean }
+        retake: { type: boolean }
+        completion: { type: boolean }
+        overdue: { type: boolean }
+        exception: { type: boolean }
     ElearningAppInstallation:
       type: object
       additionalProperties: false
@@ -7267,6 +7283,9 @@ components:
         status: { type: string, enum: [not-installed, inactive, active] }
         notificationsEnabled: { type: boolean }
         canManage: { type: boolean }
+        configurationVersion: { type: string, pattern: '^[a-f0-9]{64}$', description: Opaque edit version for this installation. }
+        onboardingDingTalk:
+          $ref: '#/components/schemas/ElearningOnboardingDingTalk'
     ElearningCapabilities:
       type: object
       additionalProperties: false
@@ -9559,6 +9578,10 @@ components:
           allOf:
             - $ref: '#/components/schemas/ElearningLearnerExamAttempt'
           nullable: true
+        attemptsRemaining:
+          type: integer
+          minimum: 0
+          description: Number of new attempts available to this learner, including unlocked retakes. Returned only when includeAttemptsRemaining is true. An attempt in progress can still be resumed when this count is zero.
     ElearningLearnerAssessmentCourse:
       type: object
       additionalProperties: false
@@ -9675,6 +9698,9 @@ components:
       additionalProperties: false
       required: [courses]
       properties:
+        hasMore:
+          type: boolean
+          description: Only present when offset is supplied. If true, advance by 100.
         courses:
           type: array
           maxItems: 100
