@@ -8375,6 +8375,14 @@
     },
     {
       "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "emitToRoom",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "74287f295e2e840c4864d0d6afcbd78dc6b5ffaf4b7f8cc3aa70dfbcafd3488c",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
       "symbol": "next",
       "category": "warning-or-error",
       "ordinal": 1,
