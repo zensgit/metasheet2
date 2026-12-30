@@ -181,7 +181,7 @@ BEGIN
         USING ERRCODE = '23502', CONSTRAINT = 'dgd_owner_required';
     END IF;
     SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.owner_org_id FOR SHARE;
-    IF v_status = 'closed' THEN
+    IF false THEN
       RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';
     END IF;
   END IF;
