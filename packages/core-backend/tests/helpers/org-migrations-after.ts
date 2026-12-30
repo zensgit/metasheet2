@@ -77,3 +77,39 @@ export async function expectMigrationGivesUp(db: Kysely<unknown>, migration: Bot
     await sql`ROLLBACK TO seeded`.execute(trx)
   })
 }
+
+/**
+ * Going back is refused in the words of its reason, and what was assigned stays: the data is latched, a switch has left
+ * its initial mode, or the ownership of a row was decided. Each state is the only thing that changed.
+ */
+export async function expectDownRefused(
+  db: Kysely<unknown>, migration: OrgMigration, name: string, noted: { table: string; migration: string },
+): Promise<void> {
+  const evidence = (level: string, by: string) => sql`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
+    VALUES (${noted.table}, 'decided', 'default', 'review', ${level}, ${by})`
+  const mode = (rule: string, value: string) => sql`UPDATE org_isolation_rules SET mode = ${value}, changed_by = 'test' WHERE rule = ${rule}`
+  const states = [
+    [mode('multi_org_data', 'latched'), 'multi-organization data is latched'],
+    [mode('registry', 'closed'), 'a switch has left its initial mode'],
+    ...['single_home', 'isolation', 'directory_sources'].map(rule => [mode(rule, 'enforcing'), 'a switch has left its initial mode'] as const),
+    [evidence('disposition', `migration:${noted.migration}`), 'ownership decisions exist'],
+    [evidence('direct', 'test'), 'ownership decisions exist'],
+  ] as const
+  const answers: string[] = []
+  await db.transaction().execute(async trx => {
+    const scoped = async () => (await sql`SELECT table_name FROM org_scoped_tables WHERE table_name = ${noted.table}`.execute(trx)).rows
+    await sql`SAVEPOINT untouched`.execute(trx)
+    for (const [state] of states) {
+      // The switches guard each other; only the way back is asked here.
+      await sql`SET LOCAL session_replication_role = replica`.execute(trx)
+      await state.execute(trx)
+      await sql`SET LOCAL session_replication_role = origin`.execute(trx)
+      await sql`SAVEPOINT moved`.execute(trx)
+      answers.push(await migration.down(trx).then(() => 'went back', (error: { code?: string; message: string }) => `${error.code} ${error.message}`))
+      await sql`ROLLBACK TO moved`.execute(trx)
+      expect(await scoped()).toEqual([{ table_name: noted.table }])
+      await sql`ROLLBACK TO untouched`.execute(trx)
+    }
+  })
+  expect(answers).toEqual(states.map(([, reason]) => `55000 ${name} down refused: ${reason}`))
+}

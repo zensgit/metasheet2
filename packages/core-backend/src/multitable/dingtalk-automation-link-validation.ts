@@ -1,3 +1,5 @@
+import { parseMergeRows } from './automation-batch-config'
+
 export type AutomationLinkQueryFn = (
   sql: string,
   params?: unknown[],
@@ -150,6 +152,7 @@ function validateGroupMessageConfig(config: Record<string, unknown>): string | n
 }
 
 function validatePersonMessageConfig(config: Record<string, unknown>): string | null {
+  const merged = Object.hasOwn(config, 'mergeRows')
   const userIds = normalizeStringList(config.userIds)
   const memberGroupIds = normalizeStringList(config.memberGroupIds)
   const recipientFieldPaths = [
@@ -166,7 +169,14 @@ function validatePersonMessageConfig(config: Record<string, unknown>): string | 
     && recipientFieldPaths.length === 0
     && memberGroupRecipientFieldPaths.length === 0
   ) {
-    return 'At least one local userId, memberGroupId, record recipient field path, or member group record field path is required'
+    return merged
+      ? '请选择合并消息的接收人、成员组或对应的记录字段。'
+      : 'At least one local userId, memberGroupId, record recipient field path, or member group record field path is required'
+  }
+  // A merged message has a generated body and defaults to the rule name.
+  if (merged) {
+    const parsed = parseMergeRows(config)
+    return typeof parsed === 'string' ? parsed : null
   }
   if (!hasText(config.titleTemplate)) return 'DingTalk titleTemplate is required'
   if (!hasText(config.bodyTemplate)) return 'DingTalk bodyTemplate is required'

@@ -12,6 +12,7 @@
  * objects (org-entry-points-matrix.db.test.ts).
  */
 import { randomUUID } from 'node:crypto'
+import { expect, vi } from 'vitest'
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
 import { REALTIME_CASES } from '../manifests/matrix-expectations'
 import { entryRows } from './rows'
@@ -225,6 +226,29 @@ export function namedOnTheWire(url: string, init: Pick<RequestInit, 'headers' | 
       : Object.hasOwn(body, name) ? [body[name]] : [],
   }
   return NAMINGS.flatMap(([place, name]) => given[place](name).map((value): [string, unknown] => [`${place} ${name}`, value]))
+}
+
+/** Check the serialized request as well as its result. A dropped selector must not pass by accident. */
+export async function callWithOrg(
+  fx: MultiOrgFixture, actor: ActorKey, method: string, plain: Outgoing, naming?: Naming,
+): Promise<Reply> {
+  const sent = naming ? nameOrg(plain, fx.orgs.a, naming) : plain
+  const call = (): Promise<Reply> => fx.call(actor, method, sent.url, { headers: sent.headers, body: sent.body })
+  if (!naming) return call()
+  // A request that lost the name on its way out is refused just the same, so what reached `fetch` is read too.
+  const wire = vi.spyOn(globalThis, 'fetch')
+  try {
+    const pending = call()
+    // `fx.call` hands its request to `fetch` before it first yields: the first call seen is this one.
+    const sentCall = wire.mock.calls[0]
+    // Judged only once the request is over: a failure here must not leave it running into the next case.
+    const reply = await pending
+    const [url, init] = sentCall as [string, RequestInit]
+    expect(namedOnTheWire(url, init), `what was sent to ${url}`).toEqual([[naming.join(' '), fx.orgs.a]])
+    return reply
+  } finally {
+    wire.mockRestore()
+  }
 }
 
 export interface WriteProbe {

@@ -1,6 +1,7 @@
 'use strict'
 
 const assert = require('node:assert/strict')
+const { OPERATOR_ID, sheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 const path = require('node:path')
 const {
   createErpFeedbackWriter,
@@ -401,7 +402,13 @@ async function testMultitableWriter() {
     },
   }
   const writer = createMultitableFeedbackWriter({ context })
+  const input = { projectId: 'project_1', objectId: 'standard_materials', keyField: '_integration_idempotency_key', updates: [{ key: 'idem_existing', fields: { erpSyncStatus: 'synced' } }] }
+  await assert.rejects(writer.updateRecords(input), { status: 403 })
+  context.services = { multitableSheetReadAuthority: sheetReadPort({ readableFieldIds: ['fld__integration_idempotency_key'] }) }
+  await assert.rejects(writer.updateRecords(input), { status: 403 })
+  assert.deepEqual(patched, [])
   const result = await writer.updateRecords({
+    operatorId: OPERATOR_ID,
     projectId: 'project_1',
     objectId: 'standard_materials',
     keyField: '_integration_idempotency_key',

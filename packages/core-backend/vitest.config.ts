@@ -36,6 +36,7 @@ export default defineConfig({
       'tests/integration/multitable-batch-config-reuse.db.test.ts',
       'tests/integration/multitable-batch-config-locks.db.test.ts',
       'tests/integration/multitable-batch-workflow-links.db.test.ts',
+      'tests/integration/multitable-automation-batch.db.test.ts',
       'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',
@@ -545,6 +546,7 @@ export default defineConfig({
       'tests/integration/notification-verification-test-send.db.test.ts',
       'tests/integration/notification-verification-production.db.test.ts',
       'tests/integration/notification-capability-production.db.test.ts',
+      'tests/integration/approval-personal-notices.db.test.ts',
       // Approval routing multi-source rule against real PostgreSQL: the requester resolver's
       // policy-required refusal, its organisation boundary, its read-only probe and the leaf count
       // statement (db file), and the same rule through the HTTP surface of a real server (api file).
@@ -1973,6 +1975,9 @@ export default defineConfig({
       'tests/integration/multitable-webhook-floor-realdb.test.ts',
       'tests/integration/multitable-webhook-switch-on-realdb.test.ts',
       'tests/integration/multitable-webhook-scoping-realdb.test.ts',
+      // Integration plugin sheet reads: DATABASE_URL-gated with an EXPECT_DB sentinel; runs as a
+      // WHOLE FILE in the multitable real-DB integration step.
+      'tests/integration/plugin-sheet-read-authority-realdb.test.ts',
       // R1 (DT-HARDEN-08 follow-up) dingtalk_group_deliveries retention sweep: DATABASE_URL-gated
       // (describeIfDatabase). Excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run multitable real-DB integration` step in plugin-tests.yml where
@@ -2194,6 +2199,7 @@ export default defineConfig({
       'tests/integration/elearning-assignment-results-source.db.test.ts',
       'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
       'tests/integration/elearning-assignment-results-http.db.test.ts',
+      'tests/integration/elearning-onboarding-followup.db.test.ts',
       // E-learning L3.5 objective practice authority requires real PostgreSQL
       // for immutable sessions/answers, request replay, and wrong-book projection.
       // Excluded from no-DB collection and wired whole-file post-migrate.

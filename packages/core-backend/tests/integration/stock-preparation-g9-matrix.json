@@ -67,9 +67,7 @@
       { "route": "projectTarget.materialRulePlanApply", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the apply-plan body is closed ({ expectedTargetId, expectedVersion, planId, expectedPlanVersion, replaceExisting })" },
       { "route": "projectTarget.pullBatchSettingsSet", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the per-sheet pull-batch settings body is closed ({ confirmProjectNo, expectedVersion, <settings> })" },
       { "route": "projectTarget.pullBatchInstall", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the pull-batch install body is closed ({ confirmProjectNo, mode })" },
-      { "route": "pull.dry-run", "leg": "steer-body", "callers": ["tenantless"], "why": "the table-action body is closed; the tenantless admin passes the legacy access branch and stops at that parse (a tenant-holding caller is refused at the operator scope first)" },
-      { "route": "pull.apply", "leg": "steer-body", "callers": ["tenantless"], "why": "as pull.dry-run" },
-      { "route": "pull.reconcile", "leg": "steer-body", "callers": ["tenantless"], "why": "the table-action body is closed; the tenantless admin passes the legacy access branch and stops at that parse. Unlike pull.dry-run, reconcile never reads a carrier for its tenant (the principal's own tenant only), so the tenantless admin's query and params carriers are refused 400 TENANT_REQUIRED before any IO, not admitted into this tenant" }
+      { "route": "pull.dry-run", "leg": "steer-body", "callers": ["tenantless"], "why": "the table-action body is closed; the tenantless admin passes the legacy access branch and stops at that parse (a tenant-holding caller is refused at the operator scope first). pull.apply and pull.reconcile run under the host's writer coordination, which refuses the tenantless admin 400 TENANT_REQUIRED before the body is parsed; G9-U03 asserts both answers" }
     ]
   },
   "manual": [

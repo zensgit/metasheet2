@@ -189,11 +189,20 @@ export interface SendWebhookConfig {
   secret?: string
 }
 
-/** Config shape for send_notification */
-export interface SendNotificationConfig {
-  userIds: string[]
-  message: string
+/** Opt-in per action. Defaults apply when collecting, never when serializing a rule. */
+export interface MergeRowsConfig {
+  viewId: string
+  quietSeconds?: number
+  maxWaitSeconds?: number
 }
+
+/** Config shape for send_notification */
+export type SendNotificationConfig = {
+  userIds: string[]
+} & (
+  | { mergeRows?: never; message: string }
+  | { mergeRows: MergeRowsConfig; title?: string; message?: string }
+)
 
 /** Config shape for send_email */
 export interface SendEmailConfig {
@@ -215,18 +224,18 @@ export interface SendDingTalkGroupMessageConfig {
 }
 
 /** Config shape for send_dingtalk_person_message */
-export interface SendDingTalkPersonMessageConfig {
-  userIds: string[]
+export type SendDingTalkPersonMessageConfig = {
+  userIds?: string[]
   memberGroupIds?: string[]
   userIdFieldPath?: string
   userIdFieldPaths?: string[]
   memberGroupIdFieldPath?: string
   memberGroupIdFieldPaths?: string[]
-  titleTemplate: string
-  bodyTemplate: string
-  publicFormViewId?: string
   internalViewId?: string
-}
+} & (
+  | { mergeRows?: never; titleTemplate: string; bodyTemplate: string; publicFormViewId?: string }
+  | { mergeRows: MergeRowsConfig; titleTemplate?: string; bodyTemplate?: string; publicFormViewId?: never }
+)
 
 /** Config shape for lock_record */
 export interface LockRecordConfig {

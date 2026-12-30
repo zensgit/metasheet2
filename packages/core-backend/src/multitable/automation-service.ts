@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { AutomationBatchWorker } from './automation-batch-worker'
 import { sql, type Kysely } from 'kysely'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
@@ -91,6 +92,7 @@ import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, missingAutomationTa
 import { loadSheetMemberUserIdSet } from './permission-service'
 import { insertRecordSubscriptionNotifications } from './record-subscription-service'
 import { ALL_ACTION_TYPES, type AutomationAction } from './automation-actions'
+import { validateBatchRule } from './automation-batch-config'
 import type { AutomationTrigger } from './automation-triggers'
 import {
   AutomationScheduler,
@@ -1737,6 +1739,7 @@ export class AutomationService {
   private completionConsumersDetached = false
   private executor: AutomationExecutor
   private scheduler: AutomationScheduler
+  private readonly batchWorker: AutomationBatchWorker
   private logService: AutomationLogService
   private jobService: AutomationJobService
   private suspensionService: AutomationSuspensionService
@@ -1831,6 +1834,7 @@ export class AutomationService {
       }),
     }
     this.executor = new AutomationExecutor(deps)
+    this.batchWorker = new AutomationBatchWorker(deps)
     this.logService = new AutomationLogService()
     this.jobService = new AutomationJobService()
     this.suspensionService = new AutomationSuspensionService(this.jobService)
@@ -2026,6 +2030,10 @@ export class AutomationService {
       : input.actions ?? null
     const executionMode = normalizeExecutionMode(input.executionMode)
     const actionsForValidation = collectNestedAutomationActions(input.actionType, actionConfig, actions, executionMode)
+    const mergeError = await validateBatchRule(this.queryFn, sheetId, input.triggerType, {
+      actionType: input.actionType, actionConfig, actions,
+    })
+    if (mergeError) throw new AutomationRuleValidationError(mergeError)
     const actionConfigValidationError = validateDingTalkAutomationActionConfigs(input.actionType, actionConfig, actionsForValidation)
     if (actionConfigValidationError) throw new AutomationRuleValidationError(actionConfigValidationError)
     const sendEmailValidationError = validateSendEmailActionConfigs(input.actionType, actionConfig, actionsForValidation)
@@ -2860,6 +2868,15 @@ export class AutomationService {
       actionConfig: (boundRule.action_config ?? null) as Record<string, unknown> | null,
       actions: boundRule.actions ?? null,
     }
+    // Validate the final shape on *every* edit, including enable and trigger-only patches.
+    // A view deleted in the meantime must not prevent switching a rule off.
+    if (!isSwitchOffOnlyUpdate(input)) {
+      const pair = normalizeLegacyActionPair(resultingShape.actionType, resultingShape.actionConfig)
+      const mergeError = await validateBatchRule(this.queryFn, sheetId, input.triggerType ?? boundRule.trigger_type, {
+        ...pair, actions: resultingShape.actions,
+      })
+      if (mergeError) throw new AutomationRuleValidationError(mergeError)
+    }
     await this.assertRunIntegrationJobEditorAuthority({
       actorId: authoringActorId,
       enabledAfterWrite: input.enabled !== undefined ? input.enabled : boundRule.enabled !== false,
@@ -3016,6 +3033,7 @@ export class AutomationService {
       logger.info(`Registered ${rows.length} scheduled automation rule(s) on startup`)
     }
 
+    this.scheduler.startBatchWorker(() => this.batchWorker.scan())
     if (nonUtcCronAudit.length > 0) {
       logger.warn(
         `T2-5 timezone audit: ${nonUtcCronAudit.length} enabled non-UTC cron rule(s) now honor their persisted timezone (firing time shifts from UTC):`,
@@ -6237,7 +6255,9 @@ export class AutomationService {
         throw new AutomationTestRunRejectedError(
           409,
           eligibility.code,
-          'The rule cannot run in real-fire test mode under the current safety gates',
+          execRule.actions.some((action) => action.config && Object.hasOwn(action.config, 'mergeRows'))
+            ? '含合并消息的规则只能模拟运行，不能发送测试消息。'
+            : 'The rule cannot run in real-fire test mode under the current safety gates',
         )
       }
       if (!isReadableAutomationTestRunSampleRecord(options.sampleRecord)) {
@@ -6789,6 +6809,7 @@ export function parseCreateRuleInput(
   body: Record<string, unknown> | undefined,
   createdBy: string | null,
 ): CreateRuleInput {
+  if (body && Object.hasOwn(body, 'mergeRows')) throw new AutomationRuleValidationError('请将合并多行设置放在动作配置中。')
   const name = typeof body?.name === 'string' ? body.name : null
   const triggerType = typeof body?.triggerType === 'string' ? body.triggerType : ''
   const triggerConfig = body?.triggerConfig && typeof body.triggerConfig === 'object'
@@ -6848,6 +6869,7 @@ export function parseCreateRuleInput(
  * action types.
  */
 export function parseUpdateRuleInput(body: Record<string, unknown> | undefined): UpdateRuleInput | null {
+  if (body && Object.hasOwn(body, 'mergeRows')) throw new AutomationRuleValidationError('请将合并多行设置放在动作配置中。')
   const input: UpdateRuleInput = {}
   let touched = false
 

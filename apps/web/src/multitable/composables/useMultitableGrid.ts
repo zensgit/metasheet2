@@ -656,7 +656,7 @@ export function resolveCreateRecordContext(args: {
 export function useMultitableGrid(opts: {
   sheetId: Ref<string>
   viewId: Ref<string>
-  /** Show only this pushed batch's records (approval instance id, see useBatchRowsScope). Transient, never persisted. */
+  /** Show only this approval batch or automation delivery. Transient, never persisted. */
   batchRows?: Readonly<Ref<string | undefined>>
   sessionEpoch?: Ref<number>
   client?: MultitableApiClient
@@ -807,6 +807,7 @@ export function useMultitableGrid(opts: {
   const batchRows = computed(() => opts.batchRows?.value)
   // The batch size of the last read. null while unknown.
   const batchRowsTotal = ref<number | null>(null)
+  const batchRowsPartial = ref(false)
 
   // Pagination
   const page = ref<MetaPage>({ offset: 0, limit: initialPageSize, total: 0, hasMore: false })
@@ -825,6 +826,7 @@ export function useMultitableGrid(opts: {
   watch(batchRows, () => {
     loadError.value = null
     batchRowsTotal.value = null
+    batchRowsPartial.value = false
     clearRowScope()
   }, { flush: 'sync' })
 
@@ -1121,7 +1123,9 @@ export function useMultitableGrid(opts: {
       })
       if (!isCurrentRequest() || (reload && !current())) return
       // A server that does not know the parameter answers with the whole table. Never show that as the batch.
-      if (batch !== undefined && !data.meta?.batchRows) throw Object.assign(new Error(fallback('grid.errorLoadViewData')), { code: BATCH_ROWS_UNAVAILABLE })
+      if (batch !== undefined && (!data.meta?.batchRows || (batch.startsWith('a.') && data.view?.id !== vid))) {
+        throw Object.assign(new Error(fallback('grid.errorLoadViewData')), { code: BATCH_ROWS_UNAVAILABLE })
+      }
       if (!sameBinding(loadIdentity, readGridWriteIdentity())) {
         dropOtherAccountsEdits()
         discardPage(null)
@@ -1170,6 +1174,7 @@ export function useMultitableGrid(opts: {
       rowActionOverrides.value = data.meta?.permissions?.rowActionOverrides ?? {}
       if (serverPage) page.value = serverPage
       batchRowsTotal.value = data.meta?.batchRows?.total ?? null
+      batchRowsPartial.value = data.meta?.batchRows?.partial === true
       // No view ⇒ the server applied no sort/filter/hidden columns/grouping, so the grid must not claim any
       // (客户反馈 2026-09-24 #5). It stays "not known" too (no baseline, no viewStateLoadedFor): with no view to
       // compare against, nothing may be persisted.
@@ -1279,6 +1284,15 @@ export function useMultitableGrid(opts: {
       // A grouping change since (appendGeneration) drops it too: grouped page 1 is one page, not two.
       if (requestId !== latestLoadRequestId || appendToken !== appendGeneration || !isWriteIdentityCurrent(identity)
         || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value || batch !== batchRows.value) return
+      if (batch?.startsWith('a.')) {
+        // Removed or newly hidden rows can invalidate the previous pages as well as this offset.
+        const scope = data.meta?.batchRows
+        if (!scope || data.view?.id !== vid || scope.total !== batchRowsTotal.value || (scope.partial === true) !== batchRowsPartial.value) {
+          clearRowScope()
+          await readPage(0)
+          return
+        }
+      }
       const serverPage = data.page
       const serverRows = data.rows ?? []
 
@@ -1323,8 +1337,13 @@ export function useMultitableGrid(opts: {
           'further rows are not loaded — narrow the view with a filter or search to see beyond this point.',
         )
       }
-    } catch {
-      // Silent: an append failure leaves the already-held rows intact; the user can scroll to retry.
+    } catch (cause) {
+      if (batch?.startsWith('a.') && (cause as { code?: string } | null)?.code === BATCH_ROWS_UNAVAILABLE
+        && requestId === latestLoadRequestId && batch === batchRows.value && sid === opts.sheetId.value && vid === opts.viewId.value) {
+        discardPage(null)
+        loadError.value = { kind: 'failed', batchRows: true }
+      }
+      // Other append failures leave the already-held rows intact. The user can scroll to retry.
       // (loadViewData owns the user-facing error surface for the reset path.)
     } finally {
       // Only clear the flag if THIS request is still the latest — a superseding reset manages its own.
@@ -2188,7 +2207,7 @@ export function useMultitableGrid(opts: {
       const rowsStillBound = sameBinding(rowsIdentityAtCall, rowsIdentity)
       if (!rowsStillBound) return null
       const committedVersion = (result.updated ?? []).find((update) => update.recordId === recordId)?.version
-      if (typeof committedVersion === 'number' && committedVersion > expectedVersion) {
+      if (committedVersion === expectedVersion + 1) {
         turns.advanced.set(expectedVersion, { to: committedVersion, write })
         ownVersions.set(recordId, (ownVersions.get(recordId) ?? new Map<number, number>()).set(expectedVersion, committedVersion))
         if (replay) replay.edit.version = committedVersion
@@ -2214,7 +2233,10 @@ export function useMultitableGrid(opts: {
           between.push(next.write)
         }
         if (reached !== expectedVersion) live.version = liveVersion
-        else for (const earlier of between) live.data[earlier.fieldId] = earlier.value
+        else {
+          for (const earlier of between) live.data[earlier.fieldId] = earlier.value
+          live.version = partialRecordVersion(expectedVersion, committedVersion)
+        }
       }
       showWaiting()
       // A waiting write of this cell now rolls back to this write's value, which is stored (one made with the record
@@ -2716,11 +2738,17 @@ export function useMultitableGrid(opts: {
     }
   }
 
+  // A partial answer cannot account for changes in skipped versions. Keep the
+  // older version for comparisons until the whole row is read again.
+  function partialRecordVersion(current: number, version?: number) {
+    return typeof version === 'number' && version <= current + 1 ? version : current
+  }
+
   function applyPatchResult(result?: PatchResult) {
     if (!result) return
     for (const update of result.updated ?? []) {
       const row = rows.value.find((record) => record.id === update.recordId)
-      if (row) row.version = update.version
+      if (row) row.version = partialRecordVersion(row.version, update.version)
     }
     for (const record of result.records ?? []) {
       const row = rows.value.find((item) => item.id === record.recordId)
@@ -2902,7 +2930,7 @@ export function useMultitableGrid(opts: {
     const current = nextRows[index]
     nextRows[index] = {
       ...current,
-      version: typeof options.version === 'number' ? options.version : current.version,
+      version: partialRecordVersion(current.version, options.version),
       data: {
         ...current.data,
         ...options.patch,
@@ -3033,7 +3061,7 @@ export function useMultitableGrid(opts: {
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
     sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, filterInvalid, setFilterInvalid, appliedSortRules, appliedFilter,
-    viewerFilter, viewerFilterParam, manualRowsOnly, batchRows, batchRowsTotal,
+    viewerFilter, viewerFilterParam, manualRowsOnly, batchRows, batchRowsTotal, batchRowsPartial,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,
     searchQuery, rowsMatchQuery,

@@ -27,6 +27,7 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', 'lib')
 const { createErpFeedbackWriter, createMultitableFeedbackWriter } = require(path.join(LIB, 'erp-feedback.cjs'))
+const { OPERATOR_ID, sheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
 const probeLib = require(path.join(LIB, 'stock-preparation-governed-sheet-probe.cjs'))
 const storeModule = require(path.join(LIB, 'stock-preparation-continuation-store.cjs'))
 const registryModule = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
@@ -82,6 +83,7 @@ function createContext({ existingKeys = ['idem_1'], resolveNoSheet = false } = {
     calls,
     rows,
     context: {
+      services: { multitableSheetReadAuthority: sheetReadPort({ readableFieldIds: ['fld__integration_idempotency_key'] }) },
       api: {
         multitable: {
           provisioning: {
@@ -119,7 +121,7 @@ function pipelineFor(objectId, extra = {}) {
 }
 
 function writeBackInput(objectId, extra = {}) {
-  return { tenantId: TENANT, workspaceId: null, runId: 'run_efg', pipeline: pipelineFor(objectId, extra), cleanRecords, writeResult }
+  return { tenantId: TENANT, workspaceId: null, runId: 'run_efg', operatorId: OPERATOR_ID, pipeline: pipelineFor(objectId, extra), cleanRecords, writeResult }
 }
 
 const writes = (calls) => calls.filter(([name]) => name === 'createRecord' || name === 'patchRecord')

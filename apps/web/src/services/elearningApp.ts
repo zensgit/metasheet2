@@ -29,10 +29,26 @@ async function readFailureCode(response: Response): Promise<string> {
   return 'request_failed'
 }
 
+const DINGTALK_KEYS = ['assignment', 'reminder', 'retake', 'completion', 'overdue', 'exception'] as const
+export type OnboardingDingTalk = Record<typeof DINGTALK_KEYS[number], boolean>
+
+function isOnboardingDingTalk(value: unknown): value is OnboardingDingTalk {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const row = value as Record<string, unknown>
+  return Object.keys(row).length === DINGTALK_KEYS.length
+    && DINGTALK_KEYS.every(key => Object.hasOwn(row, key) && typeof row[key] === 'boolean')
+}
+
 export interface ElearningAppInstallation {
   status: 'not-installed' | 'inactive' | 'active'
   notificationsEnabled: boolean
   canManage: boolean
+  onboardingDingTalk?: OnboardingDingTalk
+  configurationVersion?: string
+}
+
+function isConfigurationVersion(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 export function parseElearningAppInstallation(value: unknown): ElearningAppInstallation {
@@ -40,14 +56,29 @@ export function parseElearningAppInstallation(value: unknown): ElearningAppInsta
     throw new Error('invalid_response')
   }
   const row = value as Record<string, unknown>
-  if (Object.keys(row).length !== 3
+  const hasSettings = Object.hasOwn(row, 'onboardingDingTalk')
+  const hasVersion = Object.hasOwn(row, 'configurationVersion')
+  if (Object.keys(row).length !== 3 + Number(hasSettings) + Number(hasVersion)
     || !Object.hasOwn(row, 'status') || !Object.hasOwn(row, 'notificationsEnabled')
     || !Object.hasOwn(row, 'canManage') || typeof row.canManage !== 'boolean'
     || !['not-installed', 'inactive', 'active'].includes(row.status as string)
     || typeof row.notificationsEnabled !== 'boolean') {
     throw new Error('invalid_response')
   }
-  return { status: row.status as ElearningAppInstallation['status'], notificationsEnabled: row.notificationsEnabled, canManage: row.canManage }
+  const state: ElearningAppInstallation = {
+    status: row.status as ElearningAppInstallation['status'], notificationsEnabled: row.notificationsEnabled, canManage: row.canManage,
+  }
+  if (hasSettings) {
+    if (!row.canManage || !isOnboardingDingTalk(row.onboardingDingTalk)) throw new Error('invalid_response')
+    state.onboardingDingTalk = row.onboardingDingTalk
+  }
+  if (hasVersion) {
+    if (!state.canManage || state.status === 'not-installed' || !isConfigurationVersion(row.configurationVersion)) {
+      throw new Error('invalid_response')
+    }
+    state.configurationVersion = row.configurationVersion
+  }
+  return state
 }
 
 async function request(
@@ -59,6 +90,8 @@ async function request(
   try {
     response = await send('/api/elearning-app/installation', {
       method,
+      cache: 'no-store',
+      headers: { Prefer: 'include="onboardingDingTalk"' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     })
   } catch {
@@ -80,9 +113,13 @@ export function updateElearningAppInstallation(
   enabled: boolean,
   notificationsEnabled: boolean,
   send: typeof apiFetch = apiFetch,
+  onboardingDingTalk?: OnboardingDingTalk,
+  expectedVersion?: string,
 ) {
-  if (typeof enabled !== 'boolean' || typeof notificationsEnabled !== 'boolean') {
+  if (typeof enabled !== 'boolean' || typeof notificationsEnabled !== 'boolean'
+    || (expectedVersion !== undefined && !isConfigurationVersion(expectedVersion))
+    || (onboardingDingTalk !== undefined && !isOnboardingDingTalk(onboardingDingTalk))) {
     throw new Error('invalid_input')
   }
-  return request('PUT', { enabled, notificationsEnabled }, send)
+  return request('PUT', { enabled, notificationsEnabled, onboardingDingTalk, expectedVersion }, send)
 }

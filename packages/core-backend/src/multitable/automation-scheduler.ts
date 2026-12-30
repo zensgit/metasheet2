@@ -372,6 +372,7 @@ export class AutomationScheduler {
   private readonly ttlMs: number
   private readonly renewIntervalMs: number
   private renewalTimer: NodeJS.Timeout | null = null
+  private batchTimer: NodeJS.Timeout | null = null
   private isLeader: boolean = false
   private destroyed = false
   private readonly inFlight = new Set<Promise<void>>()
@@ -520,6 +521,26 @@ export class AutomationScheduler {
   /** Test / diagnostics hook. */
   get leader(): boolean {
     return this.isLeader
+  }
+
+  /** PostgreSQL leases arbitrate individual batches across replicas, independently of cron leadership. */
+  startBatchWorker(scan: () => Promise<void>): void {
+    if (this.destroyed || this.batchTimer) return
+    let running = false
+    const tick = () => {
+      if (running || this.destroyed) return
+      running = true
+      const task = scan().catch(() => {
+        logger.warn('合并消息扫描失败，将在下次扫描时继续')
+      }).finally(() => {
+        this.inFlight.delete(task)
+        running = false
+      })
+      this.inFlight.add(task)
+    }
+    this.batchTimer = setInterval(tick, 2000)
+    this.batchTimer.unref?.()
+    tick()
   }
 
   private runScheduledRule(rule: AutomationRule, onRetry?: () => void): void {
@@ -825,6 +846,8 @@ export class AutomationScheduler {
 
   private async destroyOnce(): Promise<void> {
     this.destroyed = true
+    if (this.batchTimer) clearInterval(this.batchTimer)
+    this.batchTimer = null
     for (const [ruleId, timer] of this.timers.entries()) {
       this.clearTimer(timer)
       logger.info(`Destroyed schedule for rule ${ruleId}`)

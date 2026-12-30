@@ -10,6 +10,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { Pool, type PoolClient } from 'pg'
 import { Kysely, PostgresDialect, sql as kyselySql } from 'kysely'
 import { up as upDispatchFence, down as downDispatchFence } from '../../src/db/migrations/zzzz20260908160000_add_elearning_notification_dispatch_fence'
+import { up as upOnboardingChannel, down as downOnboardingChannel } from '../../src/db/migrations/zzzz20261228190000_elearning_onboarding_dingtalk'
 import { up as upNotificationEvents, down as downNotificationEvents } from '../../src/db/migrations/zzzz20260908170000_extend_elearning_notification_events'
 import { dispatchElearningNotification } from '../../src/services/elearning-notification-dispatch'
 import { collectElearningNotificationEvents, checkElearningEventNotificationEligibility } from '../../src/services/elearning-notification-events'
@@ -343,7 +344,10 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
     const rows = await pool.query('SELECT id,recipient_user_id,payload,kind FROM elearning_notification_deliveries WHERE org_id=$1', [orgId])
     expect(rows.rows).toHaveLength(2)
     const schema = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
-    await expect(schema.transaction().execute((tx) => downNotificationEvents(tx)))
+    await expect(schema.transaction().execute(async tx => {
+      await downOnboardingChannel(tx)
+      await downNotificationEvents(tx)
+    }))
       .rejects.toThrow('migration down refused: new event rows exist')
     for (const row of rows.rows) {
       expect(row.payload).toEqual({})
@@ -386,11 +390,15 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
 
   it('rejects event CHECK, FK, column, function and trigger drift with canonical restore', async () => {
     const schema = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
-    await upNotificationEvents(schema)
+    // Exercise the original catalog contract inside a transaction only after
+    // reverting the later extension, and restore the latest schema before commit.
     await schema.transaction().execute(async (tx) => {
+      await downOnboardingChannel(tx)
+      await upNotificationEvents(tx)
       await downNotificationEvents(tx)
       await upNotificationEvents(tx)
       await upNotificationEvents(tx)
+      await upOnboardingChannel(tx)
     })
     for (const tamper of [
       "ALTER TABLE elearning_notification_deliveries ALTER COLUMN enrollment_id SET DEFAULT gen_random_uuid()",
@@ -405,10 +413,15 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
        FOR EACH ROW WHEN (false) EXECUTE FUNCTION elearning_notification_deliveries_identity_guard()`,
     ]) {
       await expect(schema.transaction().execute(async (tx) => {
+        await downOnboardingChannel(tx)
         await kyselySql.raw(tamper).execute(tx)
         await upNotificationEvents(tx)
       })).rejects.toThrow('notification event migration drift')
-      await upNotificationEvents(schema)
+      await schema.transaction().execute(async tx => {
+        await downOnboardingChannel(tx)
+        await upNotificationEvents(tx)
+        await upOnboardingChannel(tx)
+      })
     }
   })
 
@@ -422,7 +435,7 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
     })
     await pool.query(`UPDATE elearning_notification_deliveries
       SET status='sending', claimed_at=now(), claim_expires_at=now()+interval '1 minute',
-          claim_worker_id='synthetic-worker' WHERE id=$1`, [delivery.deliveryId])
+          claim_worker_id='synthetic-worker', attempt_count=1 WHERE id=$1`, [delivery.deliveryId])
     let sends = 0
     let arrived = 0
     let release!: () => void
@@ -443,6 +456,7 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
       },
     }
     const input = { orgId, assignmentMemberId: member.memberId, recipientUserId: member.userId,
+      workerId: 'synthetic-worker', claimAttempt: 1,
       deliveryId: delivery.deliveryId, idempotencyKey: `delivery:${delivery.deliveryId}`,
       kind: 'assignment_reminder' as const, payload: {} }
     const outcomes = await Promise.all([
@@ -463,8 +477,9 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
       sourceKey: `${NS}:uncertain`, dueAt: '2026-08-27T00:00:00.000Z', payload: {},
     })
     await pool.query(`UPDATE elearning_notification_deliveries SET status='sending',
-      claimed_at=now(), claim_expires_at=now()-interval '1 second', claim_worker_id='lost-worker' WHERE id=$1`, [uncertain.deliveryId])
-    const uncertainInput = { ...input, deliveryId: uncertain.deliveryId, idempotencyKey: `delivery:${uncertain.deliveryId}` }
+      claimed_at=now(), claim_expires_at=now()+interval '1 minute', attempt_count=1,
+      claim_worker_id='lost-worker' WHERE id=$1`, [uncertain.deliveryId])
+    const uncertainInput = { ...input, workerId: 'lost-worker', deliveryId: uncertain.deliveryId, idempotencyKey: `delivery:${uncertain.deliveryId}` }
     expect(await dispatchElearningNotification(db, uncertainInput, { ...options,
       prepare: async () => ({ outcome: 'prepared' as const, send: async () => { throw new Error('synthetic transport failure') } }),
     })).toEqual({ outcome: 'outcome_unknown', code: 'NOTIFICATION_EFFECT_UNKNOWN' })
@@ -480,6 +495,35 @@ describe('e-learning notification delivery ledger (real PostgreSQL)', () => {
       `UPDATE elearning_notification_deliveries SET dispatch_state='idle' WHERE id=$1`,
       [delivery.deliveryId],
     ), 'P0001')
+  })
+
+  it('binds trainer notices to their organization and preserves the immutable delivery history on rollback', async () => {
+    const orgId = actor('channel')
+    const otherOrg = actor('other-channel')
+    committedOrgIds.push(orgId, otherOrg)
+    const version = await seedPublishedCourse(pool, orgId)
+    const foreign = await seedPublishedCourse(pool, otherOrg)
+    const enqueue = (courseVersion: string, role: string) => pool.query(`
+      INSERT INTO elearning_notification_deliveries(
+        org_id, onboarding_course_version_id, kind, source_key, request_hash, request_hash_version,
+        recipient_role, recipient_user_id, channel, due_at, next_attempt_at
+      ) VALUES ($1,$2,'onboarding_complete',$3,repeat('a',64),1,$4,$5,'platform',now(),now()) RETURNING id`,
+    [orgId, courseVersion, `onboarding_complete:${courseVersion}:${randomUUID()}:${randomUUID()}`, role, actor('owner')])
+    await expectPgError(() => enqueue(foreign, 'owner'), '23503', 'elearning_notification_onboarding_version_fk')
+    await expectPgError(() => enqueue(version, 'learner'), '23514', 'elearning_notification_deliveries_kind_basis_chk')
+    const notice = (await enqueue(version, 'owner')).rows[0]
+    const nextVersion = await seedPublishedCourse(pool, orgId)
+    for (const replacement of [null, nextVersion]) {
+      await expectPgError(() => pool.query(`UPDATE elearning_notification_deliveries
+        SET onboarding_course_version_id = $3 WHERE org_id=$1 AND id=$2`, [orgId, notice.id, replacement]),
+      '23514', 'elearning_notification_deliveries_kind_basis_chk')
+    }
+    await expectPgError(() => pool.query(`UPDATE elearning_notification_deliveries
+      SET onboarding_course_version_id=$3::uuid, source_key=replace(source_key,$4,$3::uuid::text)
+      WHERE org_id=$1 AND id=$2`, [orgId, notice.id, nextVersion, version]), 'P0001')
+    const schema = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
+    await expect(schema.transaction().execute(tx => downOnboardingChannel(tx)))
+      .rejects.toThrow('cannot discard onboarding DingTalk delivery or alert history')
   })
 
   it('is migration-backed, same-org constrained, indexed, and identity guarded', async () => {

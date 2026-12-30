@@ -4,7 +4,8 @@ import { Router, type ErrorRequestHandler, type Request, type RequestHandler, ty
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
 import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-service'
 import { observeYidaMembership, yidaOwnerRoleEnabled } from '../integration/yida-owner-identity'
-import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
+import { YIDA_FIELD_INDEX_HEADER, yidaInitializationErrorCode, yidaInitializationFieldIndex,
+  type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
 import { knownYidaFormReadCode, yidaConnectionTestErrorCode, yidaFormFieldOptions, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import type { YidaRotationInput } from '../integration/yida-credential-rotation-runtime'
@@ -26,7 +27,8 @@ export type YidaInitializationHttpPort = Readonly<{
   credentialRotationEnabled?(): boolean
   rotateCredentials?(actor: YidaOwnerActor, input: YidaRotationInput, options: { signal: AbortSignal }): Promise<unknown>
   status(actor: YidaOwnerActor, options: { signal: AbortSignal }, forTargets?: boolean): Promise<unknown>
-  initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
+  initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput,
+    options: { signal: AbortSignal; expectedDraftVersion?: number }): Promise<unknown>
   createConnectionFromInitialized?(actor: YidaOwnerActor,
     input: { commandId: string; name: string; confirm: true }, options: { signal: AbortSignal }): Promise<unknown>
   // Y2 (INTEGRATION_YIDA_MULTI_TARGET_ENABLED exact 'true' only): the anchor owner's targets.
@@ -74,7 +76,7 @@ const scopeHeaders = new Set(['tenant', 'tenantid', 'workspace', 'workspaceid', 
   'user', 'userid', 'actas', 'onbehalfof', 'impersonate', 'impersonation', 'projectid', 'projectno'])
 const statuses: Readonly<Record<string, number>> = Object.freeze({
   YIDA_OWNER_MEMBERSHIP_REQUIRED: 403,
-  UNAUTHORIZED: 401, YIDA_OWNER_HTTP_INPUT: 400, YIDA_OWNER_HTTP_DENIED: 403, YIDA_OWNER_HTTP_UNAVAILABLE: 503,
+  UNAUTHORIZED: 401, YIDA_OWNER_HTTP_INPUT: 400, YIDA_OWNER_HTTP_REFRESH_REQUIRED: 409, YIDA_OWNER_HTTP_DENIED: 403, YIDA_OWNER_HTTP_UNAVAILABLE: 503,
   YIDA_OWNER_RUNTIME_INPUT: 400, YIDA_OWNER_RUNTIME_DISABLED: 403, YIDA_OWNER_RUNTIME_INACTIVE: 503,
   YIDA_OWNER_RUNTIME_UNAVAILABLE: 503, YIDA_OWNER_RUNTIME_CANCELLED: 409,
   // Y9 sweep: the cursor was issued under another listed target set — restart the sweep without `after`.
@@ -107,10 +109,10 @@ const statuses: Readonly<Record<string, number>> = Object.freeze({
   YIDA_SAVED_CONNECTION_ENCRYPTION_NOT_READY: 503, YIDA_SAVED_CONNECTION_UNAVAILABLE: 503,
   // Issue #7066 setup drafts. CONFLICT = another window saved first, or the slot moved on / was saved and enabled.
   YIDA_SETUP_DRAFT_INPUT: 400, YIDA_SETUP_DRAFT_DISABLED: 403, YIDA_SETUP_DRAFT_DENIED: 403,
-  YIDA_SETUP_DRAFT_CONFLICT: 409, YIDA_SETUP_DRAFT_UNAVAILABLE: 503,
+  YIDA_SETUP_DRAFT_REFRESH_REQUIRED: 409, YIDA_SETUP_DRAFT_CONFLICT: 409, YIDA_SETUP_DRAFT_UNAVAILABLE: 503,
   // Y2 sheet/view source (multi-target switch ON only). Values-free fixed codes.
   YIDA_SHEET_SOURCE_INPUT: 400, YIDA_SHEET_SOURCE_DENIED: 403, YIDA_SHEET_SOURCE_NOT_FOUND: 404,
-  YIDA_SHEET_SOURCE_LIMIT: 422, YIDA_SHEET_SOURCE_UNSUPPORTED: 422, YIDA_SHEET_SOURCE_UNAVAILABLE: 503,
+  YIDA_SHEET_SOURCE_DATE_MAPPING: 422, YIDA_SHEET_SOURCE_LIMIT: 422, YIDA_SHEET_SOURCE_UNSUPPORTED: 422, YIDA_SHEET_SOURCE_UNAVAILABLE: 503,
   // R-71 ⑦.5 cut-over reconciliation (its own switch). Values-free fixed codes.
   YIDA_RECONCILE_INPUT: 400, YIDA_RECONCILE_DISABLED: 403, YIDA_RECONCILE_DENIED: 403, YIDA_RECONCILE_NOT_FOUND: 404,
   YIDA_RECONCILE_CONFLICT: 409, YIDA_RECONCILE_CANCELLED: 409, YIDA_RECONCILE_INACTIVE: 503, YIDA_RECONCILE_UNAVAILABLE: 503,
@@ -134,6 +136,10 @@ function record(value: unknown, keys: readonly string[], optional: readonly stri
     result[key] = property.value
   }
   return result
+}
+function requireDraftConfigVersion(config: unknown): void {
+  if (!config || typeof config !== 'object' || types.isProxy(config) || Array.isArray(config)) fail()
+  if (Object.getOwnPropertyDescriptor(config, 'version')?.value == null) fail('YIDA_OWNER_HTTP_REFRESH_REQUIRED')
 }
 function literalId(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
@@ -348,7 +354,8 @@ function initializationInput(value: unknown) {
 function initializationDraft(value: unknown) {
   const candidate = record(value, ['config', 'rowsText', 'allocation'])
   if (typeof candidate.rowsText !== 'string' || Buffer.byteLength(candidate.rowsText, 'utf8') > 128 * 1024) fail()
-  const config = record(candidate.config, ['version', 'kind', 'target', 'intent', 'businessKey', 'fieldMap', 'fieldCatalog', 'emptyKeyFields'], ['instanceIdField'])
+  const config = record(candidate.config, ['kind', 'target', 'intent', 'businessKey', 'fieldMap', 'fieldCatalog', 'emptyKeyFields'], ['version', 'instanceIdField'])
+  if (config.version == null) fail('YIDA_OWNER_HTTP_REFRESH_REQUIRED')
   if (config.version !== 2 || config.kind !== 'yida-form-protocol-static' || config.intent !== 'create') fail()
   record(config.target, ['appType', 'formUuid'])
   if (!Array.isArray(config.businessKey) || !Array.isArray(config.fieldMap) || !Array.isArray(config.fieldCatalog) || !Array.isArray(config.emptyKeyFields)) fail()
@@ -636,14 +643,25 @@ function sendError(res: Response, error: unknown) {
   // not a conflict with the slot's state.
   const initializationStatus: Readonly<Record<string, number>> = { INPUT: 400, DENIED: 403, CONFLICT: 409, CANCELLED: 409,
     INACTIVE: 503, UNAVAILABLE: 503, ENCRYPTION_NOT_READY: 503, DISABLED: 403, FORM_READ_REQUIRED: 409,
-    APP_MISMATCH: 409, CONNECTION_REVOKED: 409, IMPORT_CREDENTIALS_CHANGED: 409,
+    IDENTITY_ALTERED: 400, REQUIRED_FIELD: 409, APP_MISMATCH: 409, CONNECTION_REVOKED: 409, IMPORT_CREDENTIALS_CHANGED: 409,
     TARGET_UNAVAILABLE: 409, GENERATION_CHANGED: 409, EXECUTOR_MISMATCH: 409, CONNECTION_TEST_REQUIRED: 409,
     ORGANIZATION_MISMATCH: 409, SAME_CREDENTIALS: 409, SENDING_IN_PROGRESS: 409, OPEN_AUTHORIZATIONS: 409, COMMAND_CONFLICT: 409 }
   const initialSuffix = initializationCode?.replace(/^YIDA_INITIALIZATION_/u, '')
   const isInitialization = initialSuffix !== undefined && Object.hasOwn(initializationStatus, initialSuffix)
-  const safe = isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
+  const safe = initializationCode === 'YIDA_INITIALIZATION_DRAFT_CHANGED' ? 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED'
+    : code === 'YIDA_SEND_APPROVAL_REFRESH_REQUIRED' ? 'YIDA_OWNER_HTTP_REFRESH_REQUIRED'
+    : isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
   const settingReason = yidaSettingConflictReason(error)
+  const fieldIndex = safe === 'YIDA_INITIALIZATION_IDENTITY_ALTERED' ? yidaInitializationFieldIndex(error) : undefined
+  if (fieldIndex !== undefined && !res.headersSent && !res.destroyed) {
+    res.setHeader(YIDA_FIELD_INDEX_HEADER, String(fieldIndex))
+    res.append('Access-Control-Expose-Headers', YIDA_FIELD_INDEX_HEADER)
+  }
   if (settingReason && !res.headersSent && !res.destroyed) res.setHeader(YIDA_SETTING_REASON_HEADER, settingReason)
+  if (safe === 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED' || safe === 'YIDA_OWNER_HTTP_REFRESH_REQUIRED') {
+    if (!res.writableEnded && !res.destroyed) res.status(409).json({ ok: false, error: { code: safe, message: '请刷新页面后重试。' } })
+    return
+  }
   if (!res.writableEnded && !res.destroyed) res.status(isInitialization ? initializationStatus[initialSuffix!] : statuses[safe]).json({ ok: false, error: { code: safe } })
 }
 export const yidaOwnerNoStoreMiddleware: RequestHandler = (_req, res, next) => {
@@ -717,6 +735,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     if (!multi && !sheetSourceEnabled()) {
       const input = record(req.body, ['config', 'rowsText', 'allocation'])
       if (typeof input.rowsText !== 'string' || Buffer.byteLength(input.rowsText, 'utf8') > 128 * 1024) fail()
+      requireDraftConfigVersion(input.config)
       const result = await port.prepareDraft(operator, { config: input.config, rowsText: input.rowsText, allocation: input.allocation })
       return dto(() => draft(result))
     }
@@ -725,6 +744,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     const input = record(req.body, ['config', 'allocation'], multi ? ['rowsText', 'source', 'targetRef'] : ['rowsText', 'source'])
     if (Object.hasOwn(input, 'rowsText') === Object.hasOwn(input, 'source')) fail()
     const targetRef = Object.hasOwn(input, 'targetRef') ? id(input.targetRef) : undefined
+    requireDraftConfigVersion(input.config)
     let rowsText: string
     // Source binding (design baseline v2.3 §7.2): only the server-side sheet read can produce one; a pasted body
     // never carries it (the closed body above has no such key), so a pasted draft is always unbound.
@@ -742,7 +762,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
       if (!port.proveDraftOwner) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
       await port.proveDraftOwner(operator, targetRef === undefined ? {} : { targetRef })
       // The signed-in operator's own multitable read, never an elevated or plugin read.
-      const read = await readYidaSheetSourceRows(req, source, sheetSource)
+      const read = await readYidaSheetSourceRows(req, source, sheetSource, input.config)
       rowsText = read.rowsText
       sourceBinding = read.binding
     }
@@ -822,9 +842,18 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     }))
   }))
   router.post('/initialization', route(201, async (req, operator, signal) => {
-    const input = initializationBody(req.body, savedConnectionsEnabled())
+    let body: unknown = req.body
+    const options: { signal: AbortSignal; expectedDraftVersion?: number } = { signal }
+    if (setupDraftsEnabled()) {
+      const { expectedDraftVersion, ...candidate } = record(body, ['commandId', 'draft', 'attestation'],
+        ['material', 'connectionId', 'expectedDraftVersion'])
+      if (expectedDraftVersion == null) fail('YIDA_SETUP_DRAFT_REFRESH_REQUIRED')
+      options.expectedDraftVersion = integer(expectedDraftVersion, 0, 2147483647)
+      body = candidate
+    }
+    const input = initializationBody(body, savedConnectionsEnabled())
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
-    const result = await initializationPort.initialize(operator, input, { signal })
+    const result = await initializationPort.initialize(operator, input, options)
     return dto(() => {
       const view = initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
         savedConnectionsEnabled(), setupDraftsEnabled())
@@ -893,7 +922,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
         return perform({ kind, ...scope, recordIds, locateRetry: req.headers['x-metasheet-yida-history-version'] === '2' })
       }
       if (kind === 'draft') {
-        const body = record(req.body, ['sheetId', 'targetRef', 'version', 'recordId'])
+        const body = record(req.body, ['sheetId', 'targetRef', 'recordId'], ['version'])
+        if (body.version == null) fail('YIDA_OWNER_HTTP_REFRESH_REQUIRED')
         if (!sendEnabled()) fail('YIDA_OWNER_RUNTIME_DISABLED')
         return perform({ kind, sheetId: literalId(body.sheetId), targetRef: id(body.targetRef),
           version: integer(body.version, 1, 2147483647), recordId: literalId(body.recordId) })
@@ -1042,7 +1072,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     return dto(() => setupDraftView(result))
   })))
   router.post('/initialization/draft', whenSetupDrafts(route(200, async (req, operator) => {
-    const body = record(req.body, ['commandId', 'expectedVersion', 'content'])
+    const body = record(req.body, ['commandId', 'content'], ['expectedVersion'])
+    if (req.headers['x-metasheet-yida-setup-draft-version'] !== '2' || body.expectedVersion == null) fail('YIDA_SETUP_DRAFT_REFRESH_REQUIRED')
     const commandId = id(body.commandId)
     const result = await setupDraftPort!.write(operator, { commandId, expectedVersion: integer(body.expectedVersion, 0, 2147483647),
       content: body.content })
@@ -1053,8 +1084,10 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     })
   })))
   router.post('/initialization/draft/discard', whenSetupDrafts(route(200, async (req, operator) => {
-    const commandId = id(record(req.body, ['commandId']).commandId)
-    const result = await setupDraftPort!.discard(operator, { commandId })
+    const body = record(req.body, ['commandId'], ['expectedVersion'])
+    if (req.headers['x-metasheet-yida-setup-draft-version'] !== '2' || body.expectedVersion == null) fail('YIDA_SETUP_DRAFT_REFRESH_REQUIRED')
+    const commandId = id(body.commandId)
+    const result = await setupDraftPort!.discard(operator, { commandId, expectedVersion: integer(body.expectedVersion, 1, 2147483647) })
     return dto(() => {
       const row = record(result, ['commandId', 'discarded'])
       if (row.commandId !== commandId || row.discarded !== true) fail()

@@ -64,6 +64,8 @@ const SRC_ALLOWLIST: ReadonlyArray<ImportEdge> = [
   ['notifications/notification-precondition.ts', '../integrations/provider-capability-registry'],
   ['routes/me-notification-wiring.ts', '../integrations/integration-capability-resolve'],
   ['routes/me-notification-wiring.ts', '../integrations/provider-capability-registry'],
+  ['services/approval-personal-policy.ts', '../integrations/directory-integration-capabilities-flag'],
+  ['services/approval-personal-channels.ts', '../integrations/integration-capability-resolve-background'],
   // Ceremony derives one integration scope from the corp id and app key. No other registry name.
   ['auth/admin-grant-target-ceremony.ts', '../integrations/provider-capability-registry'],
 ]

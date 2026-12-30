@@ -10,14 +10,19 @@ import type { Database } from '../../src/db/types'
 import { DingTalkGroupDestinationService } from '../../src/multitable/dingtalk-group-destination-service'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { readDingTalkApprovalCardDeliveryOrg } from '../../src/integrations/dingtalk/approval-card-deliveries'
-import { __resetDingTalkAppAccessTokenCacheForTests } from '../../src/integrations/dingtalk/client'
-import { AutomationExecutor, type AutomationRule } from '../../src/multitable/automation-executor'
+import { __resetDingTalkAppAccessTokenCacheForTests, sendDingTalkWorkNotification } from '../../src/integrations/dingtalk/client'
+import { notificationTupleFingerprint } from '../../src/integrations/dingtalk/notification-fingerprint'
+import { AutomationBatchWorker } from '../../src/multitable/automation-batch-worker'
+import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
 import { readDingTalkPersonRecipientStatuses } from '../../src/multitable/dingtalk-person-recipient-status'
 import { createRecipientResolver } from '../../src/notifications/recipient-resolver'
+import { writeNotificationVerification } from '../../src/notifications/verification-evidence'
 import {
   AttendanceNotificationDeliveryWorker, DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME, DingTalkAttendanceDeliveryChannel,
   EMAIL_SMTP_CHANNEL_NAME, WECOM_WORK_NOTIFICATION_CHANNEL_NAME,
 } from '../../src/services/AttendanceNotificationDeliveryWorker'
+import { enqueueApprovalNotice } from '../../src/services/approval-personal-enqueue'
+import { startApprovalPersonalNoticeWorker } from '../../src/services/approval-personal-worker'
 import { DingTalkTodoMirrorWorker } from '../../src/services/dingtalk-todo-mirror-worker'
 import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notification-dingtalk'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
@@ -37,6 +42,7 @@ let db: Pool
 const query = (sql: string, params?: unknown[]) => db.query(sql, params)
 vi.mock('../../src/db/pg', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/db/pg')>(),
+  get pool() { return db },
   query: (sql: string, params?: unknown[]) => query(sql, params),
   transaction: async (work: (client: PoolClient) => Promise<unknown>) => {
     const client = await db.connect()
@@ -593,6 +599,120 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       await sending
     }
     expect(requests).toEqual(['token-b', 'notice-b'])
+  })
+
+  it.each([['b', ['token-b', 'notice-b'], 'sent', null], ['a', [], 'failed', 'creator_unauthorized']] as const)(
+    'sends the merged message of a rule on the sheet of %s only through the connection of its organization', async (sheet, expected, status, reason) => {
+      const [ruleId, viewId, recordId, sheetId] = [randomUUID(), randomUUID(), randomUUID(), 'sheet-' + sheet]
+      const deps: AutomationDeps = {
+        eventBus: new EventBus(), queryFn, fetchFn,
+        transaction: async work => {
+          const client = await db.connect()
+          try {
+            await client.query('BEGIN')
+            const result = await work({ query: (text, params) => client.query(text, params) })
+            await client.query('COMMIT')
+            return result
+          } catch (error) {
+            await client.query('ROLLBACK')
+            throw error
+          } finally {
+            client.release()
+          }
+        },
+      }
+      const config = { userIds: [user], mergeRows: { viewId, quietSeconds: 60, maxWaitSeconds: 300 } }
+      await query("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [viewId, sheetId])
+      await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [recordId, sheetId])
+      await query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled, created_by)
+        VALUES ($1, $2, 'merged', 'record.created', $3, $4, true, $5)`, [ruleId, sheetId, person, JSON.stringify(config), user])
+      const collected = await new AutomationExecutor(deps).execute({
+        id: ruleId, name: 'merged', enabled: true, sheetId, trigger: { type: 'record.created', config: {} },
+        actions: [{ type: person, config }], createdBy: user, createdAt: new Date().toISOString(),
+      }, { sheetId, recordId, data: {}, _eventId: ruleId })
+      expect(collected.steps[0], collected.error).toMatchObject({ status: 'success', output: { message: '已加入批次' } })
+      expect(requests).toEqual([])
+      await query("UPDATE meta_automation_batches SET due_at = statement_timestamp() - interval '1 second' WHERE rule_id = $1", [ruleId])
+      await new AutomationBatchWorker(deps).scan()
+      expect(requests).toEqual(expected)
+      const { rows } = await query('SELECT status, reason FROM meta_automation_batches WHERE rule_id = $1', [ruleId])
+      expect(rows).toEqual([{ status, reason }])
+    })
+
+  it('sends the notice of an approval through the connection of its organization, and none to somebody who left it', async () => {
+    for (const key of ['EXTERNAL_NOTIFICATION_DELIVERY_ENABLED', 'USER_NOTIFICATION_PREFERENCES_ENABLED',
+      'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED', 'APPROVAL_PERSONAL_DINGTALK_ENABLED']) vi.stubEnv(key, 'true')
+    vi.stubGlobal('fetch', fetchFn)
+    const { rows: before } = await query('SELECT id, config FROM directory_integrations')
+    const identity = (corpId: string, appKey: string) => ({ appKey, corpId, corpName: corpId, appName: 'Approvals' })
+    for (const app of [a, b]) {
+      const corpId = app.org.toUpperCase()
+      const config = {
+        ...identity(corpId, app.appKey), appSecret: app.appSecret, workNotificationAgentId: '1',
+        identityVerification: {
+          ...identity(corpId, app.appKey), source: 'admin_console', appCorpId: corpId, appCorpName: corpId,
+          checkedBy: user, checkedAt: new Date().toISOString(),
+        },
+      }
+      await query('UPDATE directory_integrations SET config = $2 WHERE id = $1', [app.id, JSON.stringify(config)])
+      await query(`INSERT INTO directory_integration_capabilities (integration_id, bound_provider, bound_org_id,
+          notification_enabled, notification_bound_tenant, notification_bound_app_scope, revision, created_by, updated_by)
+        VALUES ($1, 'dingtalk', $2, true, $3, $4, 1, $5, $5)`, [app.id, app.org, corpId, app.appKey, user])
+      const fingerprint = notificationTupleFingerprint({ appKey: app.appKey, appSecret: app.appSecret, agentId: '1' })
+      if (!fingerprint.ok) throw new Error('No fingerprint for the test application')
+      await writeNotificationVerification(db, {
+        connectionId: app.id, provider: 'dingtalk', verifiedBy: user, scope: { tenant: corpId, appScope: app.appKey },
+        tupleFingerprint: fingerprint.value, report: { requestedLevel: 'send', reachedLevel: 'send', failure: null },
+      })
+      await query(`INSERT INTO approval_instances (id, org_id, status, version, source_system, workflow_key, requester_snapshot)
+        VALUES ($1, $2, 'approved', 1, 'platform', 'native', $3)`, ['decided-' + app.account, app.org, JSON.stringify({ id: user })])
+    }
+    const enqueue = async (instanceId: string) => {
+      const { rows } = await query(`INSERT INTO approval_records (instance_id, action, actor_id, from_status, to_status, to_version)
+        VALUES ($1, 'approve', 'approver', 'pending', 'approved', 1) RETURNING id::text`, [instanceId])
+      await enqueueApprovalNotice(db, instanceId, rows[0].id)
+    }
+    const notices = async () => (await query('SELECT instance_id, status, reason FROM approval_personal_notices')).rows
+    try {
+      // Still linked in A, whose application would answer, but no longer a member there.
+      await enqueue('decided-a')
+      expect(await notices()).toEqual([])
+      await enqueue('decided-b')
+      const onError = vi.fn()
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      const stop = startApprovalPersonalNoticeWorker(onError)
+      try {
+        vi.advanceTimersByTime(15_000)
+        await vi.waitFor(async () => {
+          expect(await notices()).toEqual([{ instance_id: 'decided-b', status: 'sent', reason: null }])
+        }, { timeout: 10_000 })
+      } finally {
+        await stop?.()
+        vi.useRealTimers()
+      }
+      expect(onError).not.toHaveBeenCalled()
+      expect(requests).toEqual(['token-b', 'notice-b'])
+    } finally {
+      vi.stubGlobal('fetch', async () => { throw new Error('No request may leave this test') })
+      await query('DELETE FROM approval_personal_notices')
+      await query("DELETE FROM approval_records WHERE instance_id LIKE 'decided-%'")
+      await query("DELETE FROM approval_instances WHERE id LIKE 'decided-%'")
+      for (const row of before) await query('UPDATE directory_integrations SET config = $2 WHERE id = $1', [row.id, JSON.stringify(row.config)])
+    }
+  })
+
+  it('asks whoever looks once more before a message leaves only on a connection of the named organization', async () => {
+    const beforeWorkNotificationSend = vi.fn(async () => {})
+    const send = (orgId?: string) => sendDingTalkWorkNotification('issued', { userIds: ['b'], title: 'T', content: 'C' },
+      { appKey: b.appKey, appSecret: b.appSecret, agentId: '1', integrationId: b.id, orgId }, { fetchFn, beforeWorkNotificationSend })
+    for (const orgId of [undefined, orgA]) {
+      await expect(send(orgId)).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_SCOPE_REQUIRED' })
+    }
+    expect(beforeWorkNotificationSend).not.toHaveBeenCalled()
+    expect(requests).toEqual([])
+    await send(orgB)
+    expect(beforeWorkNotificationSend).toHaveBeenCalledTimes(1)
+    expect(requests).toEqual(['notice-b'])
   })
 
   it('still picks the newest linked account in compatibility mode', async () => {

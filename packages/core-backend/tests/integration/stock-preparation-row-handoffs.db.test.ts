@@ -12,6 +12,7 @@ import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notificatio
 import { usePinnedServer } from '../utils/pinned-server'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { poolManager } from '../../src/integration/db/connection-pool'
+import { RecordWriteService } from '../../src/multitable/record-write-service'
 import {
   ensureView, getObjectFieldId, getObjectViewId, type MultitableProvisioningViewDescriptor,
 } from '../../src/multitable/provisioning'
@@ -66,6 +67,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       operationId: randomUUID(),
       action,
       expectedVersion,
+      ...(action === 'withdraw' || action === 'void' ? {} : { recordVersion: 1 }),
       ...extra,
     })
   beforeAll(async () => {
@@ -755,6 +757,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     expect(
       (
         await mutate(batch.id, ids[0], c, row(forC, ids[0]).version, 'correct', {
+          recordVersion: row(forC, ids[0]).recordVersion,
           reason: '未办理',
           result: '越步',
         })
@@ -780,6 +783,52 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         })
       ).body.data.status,
     ).toBe('completed')
+  })
+  it('saves and corrects a single choice on a material handed from A to B', async () => {
+    const recordId = sheet + '-choice'
+    await q('INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)', [
+      recordId, sheet, JSON.stringify({ [fields.active]: true, [fields.idempotencyKey]: MANUAL_ROW_KEY_V1_PREFIX + recordId }), a,
+    ])
+    const patch = RecordWriteService.prototype.patchRecords
+    const fieldLocks: string[] = []
+    const probe = vi.spyOn(RecordWriteService.prototype, 'patchRecords').mockImplementation(function (this: RecordWriteService, input) {
+      return patch.call(this, {
+        ...input,
+        async preWriteGuard(tx) {
+          await input.preWriteGuard!(tx)
+          // A separate connection tries the field update lock after validation, before commit.
+          await expect(q('SELECT id FROM meta_fields WHERE id=$1 FOR NO KEY UPDATE NOWAIT', [fields.material]))
+            .rejects.toMatchObject({ code: '55P03' })
+          fieldLocks.push(fields.material)
+        },
+      })
+    })
+    try {
+      await q("UPDATE meta_fields SET type='select',property=$2::jsonb WHERE id=$1", [
+        fields.material, JSON.stringify({ options: [{ value: 'ready' }, { value: 'waiting' }] }),
+      ])
+      await q(`INSERT INTO spreadsheet_permissions(sheet_id,user_id,subject_type,subject_id,perm_code)
+        VALUES($1,$2,'user',$2,'spreadsheet:write-own')`, [sheet, b])
+      await q(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)
+        VALUES($1,$2,'user',$3,'write')`, [sheet, recordId, b])
+      const batch = (await post(path, a, { operationId: randomUUID(), recordIds: [recordId] }).expect(200)).body.data
+      const saved = await mutate(batch.id, recordId, b, 1, 'save', { data: { [fields.material]: 'ready' } }).expect(200)
+      expect(row(saved.body.data, recordId)).toMatchObject({ recordVersion: 2, version: 2 })
+      const corrected = await mutate(batch.id, recordId, b, 2, 'correct', {
+        targetStepKey: 'process', reason: '复核', recordVersion: 2, data: { [fields.material]: 'waiting' },
+      }).expect(200)
+      expect(row(corrected.body.data, recordId).audit.at(-1).changes).toMatchObject([
+        { fieldId: fields.material, before: 'ready', after: 'waiting' },
+      ])
+      expect((await q('SELECT version,data->>$2 AS value FROM meta_records WHERE id=$1', [recordId, fields.material])).rows)
+        .toEqual([{ version: 3, value: 'waiting' }])
+      expect(fieldLocks).toEqual([fields.material, fields.material])
+    } finally {
+      probe.mockRestore()
+      await q("UPDATE meta_fields SET type='string',property='{}' WHERE id=$1", [fields.material])
+      await q('DELETE FROM spreadsheet_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, b])
+      await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2', [sheet, recordId])
+    }
   })
   it('serializes save against withdrawal, preserves the winner and allows a fresh handoff after a withdrawal', async () => {
     const [first, second] = [records[1], records[3]]
@@ -811,10 +860,46 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         .rows[0],
     ).toEqual({ value: 'original' })
   })
+  it.each(['save', 'skip', 'legacy'])('rechecks quantities at completion after %s and accepts the corrected result', async scenario => {
+    const action = scenario === 'skip' ? 'skip' : 'save'
+    const recordId = sheet + '-quantity-' + scenario
+    await q('INSERT INTO meta_records(id,sheet_id,data,version) VALUES($1,$2,$3::jsonb,1)', [
+      recordId, sheet, JSON.stringify({ [fields.active]: true, [fields.idempotencyKey]: 'plm-' + recordId, [fields.plm]: '4' }),
+    ])
+    const batch = (await post(path, a, { operationId: randomUUID(), recordIds: [recordId] }).expect(200)).body.data
+    const saved = (await mutate(batch.id, recordId, b, 1, action, action === 'save' ? { result: '核对 4 件' } : {}).expect(200)).body.data
+    const finish = (expectedVersion: number) => post(path + '/' + batch.id + '/complete', b, { operationId: randomUUID(), expectedVersion })
+    if (scenario === 'legacy') {
+      await q("UPDATE stock_prep_row_handoff_items SET outcomes=outcomes #- '{process,recordVersion}' WHERE batch_id=$1", [batch.id])
+    } else {
+      await q('UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],$3::jsonb),version=version+1 WHERE id=$1',
+        [recordId, fields.plm, JSON.stringify('6')])
+    }
+    expect((await finish(saved.version).expect(409)).body.error.code).toBe('STOCK_PREP_HANDOFF_MATERIAL_CHANGED')
+    const latest = (await get(path + '/' + batch.id, b)).body.data
+    expect(latest.stepKey).toBe('process')
+    const corrected = await mutate(batch.id, recordId, b, row(latest, recordId).version, 'correct', {
+      recordVersion: row(latest, recordId).recordVersion, result: scenario === 'legacy' ? '核对 4 件' : '核对 6 件', reason: '重新核对',
+    }).expect(200)
+    expect((await finish(corrected.body.data.version).expect(200)).body.data.stepKey).toBe('planning')
+  })
+
   it('keeps stable PLM row identity after refresh, and protects an approval-submitted manual row before handoff', async () => {
     const plm = records[8],
       untouched = records[9]
     const h = (await post(path, a, { operationId: randomUUID(), recordIds: [plm] })).body.data
+    const opened = row(h, plm)
+    const legacy = await post(path + '/' + h.id + '/rows/' + plm, b, {
+      operationId: randomUUID(), action: 'save', expectedVersion: opened.version, result: '已核对',
+    }).expect(400)
+    expect(legacy.body.error.message).toContain('刷新')
+    await q('UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],$3::jsonb),version=version+1 WHERE id=$1',
+      [plm, fields.plm, JSON.stringify('updated')])
+    const stale = await mutate(h.id, plm, b, opened.version, 'save', {
+      recordVersion: opened.recordVersion, result: '已核对',
+    }).expect(409)
+    expect(stale.body.error.code).toBe('STOCK_PREP_HANDOFF_MATERIAL_CHANGED')
+    expect((await q('SELECT outcomes FROM stock_prep_row_handoff_items WHERE batch_id=$1', [h.id])).rows[0].outcomes).toEqual({})
     await q("UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],'false') WHERE id=$1", [
       plm,
       fields.active,
@@ -822,7 +907,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     const open = (await get(path + '/' + h.id, b)).body.data
     expect(open.rows).toHaveLength(1)
     expect(row(open, plm)).toMatchObject({ recordId: plm, missing: true, canHandle: false })
-    expect((await mutate(h.id, plm, b, 1, 'skip')).status).toBe(409)
+    expect((await mutate(h.id, plm, b, 1, 'skip', { recordVersion: row(open, plm).recordVersion })).status).toBe(409)
     await q(
       `INSERT INTO multitable_record_approval_submissions (id,sheet_id,record_id,template_id,status,submitted_by,record_version_at_submit)
       VALUES($1,$2,$3,'template','pending',$4,1)`,

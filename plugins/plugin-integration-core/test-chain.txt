@@ -51,6 +51,9 @@ node __tests__/connector-action-contracts.test.cjs
 node __tests__/connector-template-derive.test.cjs
 node __tests__/reference-mapping-templates.test.cjs
 node __tests__/stock-preparation-templates.test.cjs
+node __tests__/stock-preparation-w12-fixtures.test.cjs
+node __tests__/stock-preparation-shortage.test.cjs
+node __tests__/stock-preparation-inventory-snapshot.test.cjs
 node __tests__/stock-preparation-template-zh-labels.test.cjs
 node __tests__/material-reconciliation-templates.test.cjs
 node __tests__/material-reconciliation-row-digest.test.cjs

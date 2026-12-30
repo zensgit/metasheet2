@@ -7,8 +7,10 @@ import type { Database } from '../../src/db/types'
 import { eventBus } from '../../src/integration/events/event-bus'
 import { buildProductionFwbGateChecks, canUserWriteFwbTargetFields } from '../../src/multitable/approval-fwb-activation'
 import { RECORD_LINK_SUBMIT_AUTH_STEPS } from '../../src/multitable/approval-fwb-record-link'
-import { AutomationExecutor } from '../../src/multitable/automation-executor'
+import { AutomationBatchWorker } from '../../src/multitable/automation-batch-worker'
+import { AutomationExecutor, type AutomationDeps } from '../../src/multitable/automation-executor'
 import { AutomationService } from '../../src/multitable/automation-service'
+import { loadAutomationBatchRows } from '../../src/multitable/batch-rows'
 import type { QueryFn } from '../../src/multitable/permission-service'
 import { bindRecoveryArchiveScopeAuthorization, bindRecoveryArchiveWorkerAuthorization } from '../../src/multitable/recovery-archive-worker-authorization'
 import {
@@ -221,6 +223,48 @@ suite('organization of multitable work', () => {
         error: `Cross-base write target sheet ${id} is missing or soft-deleted (no resolvable base)`,
       })
     }
+  })
+
+  it('merges the messages of a rule for the organization of its sheet, and opens their link only in a session of it', async () => {
+    const [ruleId, viewId, recordId] = ['rule_merge', 'view_merge', 'record_merge'] as const
+    const deps: AutomationDeps = {
+      eventBus, queryFn: query,
+      transaction: async work => {
+        const client = await db.connect()
+        try {
+          await client.query('BEGIN')
+          const result = await work({ query: (sql, params) => client.query(sql, params) })
+          await client.query('COMMIT')
+          return result
+        } catch (error) {
+          await client.query('ROLLBACK')
+          throw error
+        } finally {
+          client.release()
+        }
+      },
+    }
+    const config = { userIds: [memberId], message: '备料', mergeRows: { viewId, quietSeconds: 60, maxWaitSeconds: 300 } }
+    await query("INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, $1, 'grid', '{}')", [viewId, sheetA])
+    await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [recordId, sheetA])
+    await query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled, created_by)
+      VALUES ($1, $2, $1, 'record.created', 'send_notification', $3, true, $4)`, [ruleId, sheetA, JSON.stringify(config), memberId])
+    const run = await new AutomationExecutor(deps).execute({
+      id: ruleId, name: ruleId, enabled: true, sheetId: sheetA, trigger: { type: 'record.created', config: {} },
+      actions: [{ type: 'send_notification', config }], createdBy: memberId, createdAt: '2026-12-01T00:00:00Z',
+    }, { sheetId: sheetA, recordId, data: {}, _eventId: 'merge' })
+    expect(run.steps[0]).toMatchObject({ status: 'success', output: { message: '已加入批次' } })
+    await query("UPDATE meta_automation_batches SET due_at = statement_timestamp() - interval '1 second' WHERE rule_id = $1", [ruleId])
+    await new AutomationBatchWorker(deps).scan()
+    const { rows } = await query(`SELECT d.id, d.recipient_id, d.status, d.reason, b.status AS batch FROM meta_automation_batch_deliveries d
+      JOIN meta_automation_batches b ON b.id = d.batch_id WHERE b.rule_id = $1`, [ruleId])
+    expect(rows).toEqual([{ id: expect.any(String), recipient_id: memberId, status: 'sent', reason: null, batch: 'sent' }])
+    const open = (authenticatedTenantId?: string) => loadAutomationBatchRows(query, {
+      deliveryId: (rows[0] as { id: string }).id, userId: memberId, sheetId: sheetA, viewId, authenticatedTenantId,
+    })
+    expect(await open(orgA)).toMatchObject({ ids: [recordId], partial: false })
+    expect(await open(orgB)).toBeNull()
+    expect(await open()).toBeNull()
   })
 
   it('loads batch push records only in the verified session organization, including for a platform administrator', async () => {

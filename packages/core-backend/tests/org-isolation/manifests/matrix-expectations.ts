@@ -576,6 +576,14 @@ export const REALTIME_CASES = {
 /** Cases that need a running worker, a transport or a dedicated fixture outside the HTTP matrix. */
 export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonly string[] }[] = [
   {
+    file: 'integration/dingtalk-outbound-org.db.test.ts',
+    test: 'sends the notice of an approval through the connection of its organization, and none to somebody who left it',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce startApprovalPersonalNoticeWorker((function))',
+      'timer src/services/approval-personal-worker.ts startApprovalPersonalNoticeWorker setInterval(tick)',
+    ],
+  },
+  {
     file: 'unit/dingtalk-outbound-workers-org.test.ts',
     test: 'cancels a scheduled robot notification without an organization-owned destination',
     rows: [

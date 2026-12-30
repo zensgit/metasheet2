@@ -291,6 +291,9 @@
       {{ handoffNoticeText }}
       <code v-if="handoffNoticeToken" class="stock-prep-confirm__token">{{ handoffNoticeToken }}</code>
     </p>
+    <p v-if="!embedded && loadedHandoff?.reopen && loadedHandoff.projectNo === projectNo.trim()" class="stock-prep-confirm__hint" role="status">
+      {{ bi('请重新打开项目，核对交接状态。', 'Reopen the project to check the handoff status.') }}
+    </p>
     <!-- 通知下一步 — A TURN SIGNAL, NOT A GUARD.
          Several people fill their own fields on this project's rows in order; this button moves
          whose-turn-it-is on one notch and tells the group chat who is up next (the last step also
@@ -753,6 +756,7 @@ import {
   canStockPrepCapability,
 } from '../../../services/integration/stockPreparation/workbenchAccess'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
+import { captureStockPrepSession } from '../../../services/integration/stockPreparation/privateRead'
 import {
   STOCK_PREP_ASK_PULLER_TO_SYNC,
   STOCK_PREP_DECISION_FINAL,
@@ -1229,19 +1233,20 @@ let directoryRead = 0
 async function loadDirectory(when: 'opened' | 'asked' | 'decided' = 'asked'): Promise<void> {
   if (!can('confirmationQueue.projectDirectory')) return
   const mine = ++directoryRead
+  const sameSession = queueSessionCurrent()
   directoryBusy.value = true
   try {
     if (when !== 'opened') invalidateStockPreparationOperatorHomeDirectory(props.scope)
     const loaded = await (props.embedded
       ? readStockPreparationOperatorDirectory(props.scope)
       : readStockPreparationOperatorHomeDirectory(props.scope))
-    if (mine !== directoryRead) return
+    if (mine !== directoryRead || !sameSession()) return
     directory.value = loaded
     directoryStale.value = false
     // Its own earlier failure, not one of a project.
     if (failure.value?.projectNo === null) failure.value = null
   } catch (error) {
-    if (mine !== directoryRead) return
+    if (mine !== directoryRead || !sameSession()) return
     // The decision itself was saved, so no error line; the old counts are wrong now and must not stay.
     if (when === 'decided') {
       directory.value = null
@@ -1315,6 +1320,7 @@ onMounted(() => {
 const HANDOFF_INERT: StockPreparationHandoffStatus = Object.freeze({
   configured: false,
   projectNo: '',
+  expectedTargetId: null,
   steps: [],
   stepCount: 0,
   stepIndex: null,
@@ -1329,7 +1335,12 @@ const HANDOFF_INERT: StockPreparationHandoffStatus = Object.freeze({
 })
 
 /** Whose turn it is, with the number it was read for: nobody may see or pass on one project's turn under another's number. */
-const loadedHandoff = ref<{ projectNo: string; status: StockPreparationHandoffStatus } | null>(null)
+const loadedHandoff = ref<{
+  projectNo: string
+  status: StockPreparationHandoffStatus
+  registration: string | null | undefined
+  reopen: boolean
+} | null>(null)
 const handoff = computed<StockPreparationHandoffStatus>(() => {
   const turn = loadedHandoff.value
   return turn && turn.projectNo === projectNo.value.trim() ? turn.status : HANDOFF_INERT
@@ -1381,7 +1392,7 @@ const handoffNoticeText = computed<string>(() => {
   const body = next ? `${lead} ${next}` : lead
   // A RESUME is not the same event as a first advance and must not be described as one: the turn
   // moved earlier, and what this click did was send the notice that hop had been owed since.
-  if (result.resumed === true) {
+  if (result.resumed === true && result.notifyOutcome === 'sent') {
     return `${bi('这一跳之前没发出去的通知,这次补发了。', 'The notice this step had been owed was sent now.')} ${body}`
   }
   return body
@@ -1453,30 +1464,32 @@ async function run(task: () => Promise<void>, isCurrent: () => boolean = () => t
 }
 
 /**
- * Whose turn it is, read FAIL-SOFT and deliberately OUTSIDE `run()`.
+ * Read the registration before the queue and display both answers together.
  *
- * Outside, because the turn signal is an addition to this page, not a precondition of it: a
+ * The turn signal is an addition to this page, not a precondition of it: a
  * deployment whose backend predates the handoff route, or one having a bad minute, must leave the
  * confirmation queue — the only page a floor operator has — working exactly as before. So this
  * swallows its own failure into INERT (feature absent) and never touches `errorCode` or `busy`.
  */
 let handoffRead = 0
-async function loadHandoff(): Promise<void> {
+async function loadHandoff(requested: string): Promise<typeof loadedHandoff.value | undefined> {
   const mine = ++handoffRead
-  const requested = projectNo.value.trim()
-  if (!requested || !can('handoff.read')) {
-    loadedHandoff.value = null
-    return
-  }
+  if (!requested || !can('handoff.read')) return null
+  const previous = loadedHandoff.value?.projectNo === requested ? loadedHandoff.value : null
+  if (previous?.reopen) return previous
   let status = HANDOFF_INERT
   try {
-    const answer = await readStockPreparationHandoff({ ...props.scope, projectNo: projectNo.value })
+    const answer = await readStockPreparationHandoff({ ...props.scope, projectNo: requested })
     if (answer && typeof answer === 'object') status = answer
   } catch {
     // Stays inert, see above.
   }
   // Kept with its number also when the box has moved on: back at this number, the turn from before would be wrong.
-  if (mine === handoffRead) loadedHandoff.value = { projectNo: requested, status }
+  if (mine !== handoffRead) return
+  const registration = status.configured ? status.expectedTargetId ?? null : previous?.registration
+  const reopen = status.configured && (status.projectNo !== requested
+    || (previous?.registration !== undefined && previous.registration !== registration))
+  return { projectNo: requested, status: reopen ? HANDOFF_INERT : status, registration, reopen }
 }
 
 /**
@@ -1511,32 +1524,40 @@ function isQueueShaped(result: unknown): result is StockPreparationDecisionQueue
 }
 
 let queueRead = 0
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+
+function queueSessionCurrent() {
+  const session = captureStockPrepSession()
+  const { tenantId, workspaceId } = props.scope
+  return () => !disposed && session.current() && tenantId === props.scope.tenantId && workspaceId === props.scope.workspaceId
+}
 
 async function loadQueue(): Promise<void> {
   const mine = ++queueRead
+  const sameSession = queueSessionCurrent()
+  const current = () => mine === queueRead && sameSession()
   const requestedProjectNo = projectNo.value.trim()
   const requestedStatus = statusFilter.value
   triedProjectNo.value = requestedProjectNo
   await run(async () => {
-    let result: unknown
-    try {
-      result = await listStockPreparationDecisions({
-        ...props.scope,
-        projectNo: projectNo.value,
-        status: requestedStatus === '' ? null : requestedStatus,
-      })
-    } catch (error) {
-      if (mine !== queueRead) return
-      throw error
-    }
+    const turn = await loadHandoff(requestedProjectNo)
+    if (!current() || turn === undefined) return
+    const turnRead = handoffRead
+    const result = await listStockPreparationDecisions({
+      ...props.scope,
+      projectNo: requestedProjectNo,
+      status: requestedStatus === '' ? null : requestedStatus,
+    })
     // An older answer never replaces a newer one.
-    if (mine !== queueRead) return
+    if (!current() || turnRead !== handoffRead) return
     if (!isQueueShaped(result)) {
       // Thrown, not assigned: `run` turns it into the page's error line, and a THROW is what leaves
       // `queue.value` exactly as it was — a previous good read stays on screen rather than being
       // replaced by a made-up empty one.
       throw new StockPreparationConfirmApiError(200, QUEUE_UNREADABLE_CODE, null)
     }
+    loadedHandoff.value = turn
     loadedStatus.value = requestedStatus
     const before = loadedList.value
     if (before?.projectNo !== requestedProjectNo) loadedEntry.value = null
@@ -1557,8 +1578,7 @@ async function loadQueue(): Promise<void> {
       selected.value = rows.find((row) => row.decisionId === open.decisionId && row.status === 'pending') ?? null
       if (!selected.value) keepUnsavedDraft(open, before?.projectNo ?? requestedProjectNo)
     }
-  })
-  await loadHandoff()
+  }, current)
 }
 
 async function loadReadiness(): Promise<void> {
@@ -1623,19 +1643,26 @@ async function advanceHandoff(): Promise<void> {
   // max past the owed hop, losing it for good. So the resend wins when both are possible — which is
   // also what the invitation on screen promises the click will do. The shared helper is the same one
   // 项目备料页 presses with.
-  const fromStepKey = stockPreparationHandoffFromStepKey(handoff.value)
+  const cursor = handoff.value
+  const fromStepKey = stockPreparationHandoffFromStepKey(cursor)
   if (!projectNo.value || !fromStepKey) return
   handoffAdvance.value = null
   const requested = projectNo.value.trim()
+  const sameSession = queueSessionCurrent()
   await run(async () => {
     const result = await advanceStockPreparationHandoff({
       ...props.scope,
-      projectNo: projectNo.value,
+      projectNo: requested,
       fromStepKey,
+      expectedTargetId: cursor.expectedTargetId,
     })
+    if (!sameSession()) return
     if (requested === projectNo.value.trim()) handoffAdvance.value = result
-    await loadHandoff()
-  })
+    if (loadedHandoff.value?.projectNo === requested) {
+      const turn = await loadHandoff(requested)
+      if (turn !== undefined && sameSession()) loadedHandoff.value = turn
+    }
+  }, sameSession)
 }
 
 /**
@@ -1776,6 +1803,7 @@ async function submitConfirm(): Promise<void> {
   if (!row || !row.decisionId || !row.inputFingerprint) return
   refusedDecisionId.value = null
   const requested = projectNo.value.trim()
+  const sameSession = queueSessionCurrent()
   let answer = ''
   await run(async () => {
     try {
@@ -1789,6 +1817,7 @@ async function submitConfirm(): Promise<void> {
       })
       answer = SAVED_BUT_NOT_RELOADED_CODE
     } catch (error) {
+      if (!sameSession()) return
       if (!(error instanceof StockPreparationConfirmApiError) || !ROW_CHANGED_CODES.includes(error.code)) throw error
       answer = error.code
       keepUnsavedDraft(row, requested)
@@ -1796,11 +1825,12 @@ async function submitConfirm(): Promise<void> {
       // A filter on 「等您确认」 would hide the very row whose result is to be shown.
       statusFilter.value = ''
     }
+    if (!sameSession()) return
     selected.value = null
     void loadDirectory('decided')
     if (requested === projectNo.value.trim()) await loadQueue()
-  })
-  if (!answer) return
+  }, sameSession)
+  if (!answer || !sameSession()) return
   const moved = requested !== projectNo.value.trim()
   const unread = failure.value?.projectNo === requested
   // Without a newer list, the one from before still offers a row that no longer waits.
