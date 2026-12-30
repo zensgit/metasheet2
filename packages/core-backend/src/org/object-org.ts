@@ -24,7 +24,7 @@ export interface OrgBoundAccess {
 /** The organization the access is confined to; null when it names none; undefined in compatibility mode (no fence). */
 export function fenceOrgOf(access: OrgBoundAccess): string | null | undefined {
   if (!isMultiOrgStrict()) return undefined
-  return access.authenticatedTenantId || access.actingOrgId || null
+  return access.authenticatedTenantId || access.actingOrgId || undefined
 }
 
 export const SHEETS_OF_ORG_SQL =
