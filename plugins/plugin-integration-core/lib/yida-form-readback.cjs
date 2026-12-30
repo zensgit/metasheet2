@@ -342,7 +342,7 @@ function parseBatchInstance(parsed, request) {
   let formData
   if (Object.hasOwn(item, 'instanceValue')) {
     if (typeof item.instanceValue !== 'string' || item.instanceValue.length > MAX_BYTES) fail('RESPONSE')
-    formData = parseLosslessJson(item.instanceValue)
+    formData = normalizeInstanceValue(parseLosslessJson(item.instanceValue))
   } else if (Object.hasOwn(item, 'formData')) {
     formData = item.formData
   } else {
@@ -350,6 +350,26 @@ function parseBatchInstance(parsed, request) {
   }
   if (!formData || typeof formData !== 'object' || Array.isArray(formData)) fail('RESPONSE')
   return Object.freeze({ instanceId: request.instanceId, formData })
+}
+
+// YiDa's advanced-query API has returned both a component map and the legacy
+// instanceValue array across tenants. The array entries carry fieldData.value.
+// Convert that read-only representation to the same component map used by the
+// send planner, rejecting duplicate field IDs instead of guessing which wins.
+function normalizeInstanceValue(value) {
+  if (!value || typeof value !== 'object' || isProxy(value)) fail('RESPONSE')
+  if (!Array.isArray(value)) return value
+  if (value.length > MAX_ITEMS) fail('RESPONSE')
+  const formData = Object.create(null)
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || isProxy(item) || Array.isArray(item)
+      || typeof item.fieldId !== 'string' || !boundedId(item.fieldId, 128)
+      || !item.fieldData || typeof item.fieldData !== 'object' || isProxy(item.fieldData)
+      || Array.isArray(item.fieldData) || !Object.hasOwn(item.fieldData, 'value')
+      || Object.hasOwn(formData, item.fieldId)) fail('RESPONSE')
+    formData[item.fieldId] = item.fieldData.value
+  }
+  return formData
 }
 
 function decode(chunks, byteLength) {
@@ -571,7 +591,7 @@ function searchRecords(parsed, request) {
       let formData
       if (Object.hasOwn(item, 'instanceValue')) {
         if (typeof item.instanceValue !== 'string' || item.instanceValue.length > SEARCH_MAX_BYTES) fail('RESPONSE')
-        formData = parseLosslessJson(item.instanceValue)
+        formData = normalizeInstanceValue(parseLosslessJson(item.instanceValue))
       } else {
         formData = item.formData
       }
