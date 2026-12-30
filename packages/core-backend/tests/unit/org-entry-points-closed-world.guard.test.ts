@@ -479,6 +479,21 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     }
   })
 
+  it('each dedicated case is in a file that runs: with a database in the job that refuses a skipped case', () => {
+    const tests = resolve(__dirname, '..')
+    const text = (file: string) => readFileSync(resolve(tests, file), 'utf8')
+    const workflow = readFileSync(resolve(tests, '../../../.github/workflows/plugin-tests.yml'), 'utf8')
+    const step = workflow.split('\n      - ').find(part => part.includes('vitest-zero-skip.mjs artifacts/approval-db/integration.json')) ?? ''
+    const listed = [...step.matchAll(/^ +tests\/(integration\/\S+\.test\.ts)/gm)].map(([, file]) => file!)
+    expect(listed.length).toBeGreaterThan(100)
+    for (const file of new Set(FOCUSED_CASES.map(entry => entry.file))) {
+      expect(text(file), file).not.toMatch(/\b(?:it|test|describe)\.(?:skip|only|todo|fails)(?:\(|\.each)/)
+      if (file.startsWith('unit/')) continue
+      const helper = `/${file.replace(/\.ts$/, '')}'`
+      expect(listed.some(ran => ran === file || text(ran).includes(helper)), file).toBe(true)
+    }
+  })
+
   /**
    * A new data row reds here until it has a case or a line in pending-object-cases.ts; the slice that seals a row writes
    * its case and deletes the line. MO-S3 needs the list empty together with every gap. Attendance rows are only
