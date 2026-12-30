@@ -871,7 +871,7 @@ async function copyInsideTransaction(
   const builtPlans = plan.fieldPlans.filter((p) => p.build)
   const pending = builtPlans.map(p => ({ id: p.newFieldId, type: p.type, property: p.property }))
   for (const p of builtPlans) {
-    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, pending)
+    const formulaReferences = await assertFieldReferences(query, plan.newSheetId, p.type, p.property, { pending, stored: p.property })
     await query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
       [p.newFieldId, plan.newSheetId, p.name, p.type, JSON.stringify(p.property), p.order],

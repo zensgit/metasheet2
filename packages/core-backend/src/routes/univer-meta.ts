@@ -16,7 +16,7 @@ import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
 import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
-import { CrossOrgReferenceError, assertSheetReferences } from '../org/reference-wall'
+import { CrossOrgReferenceError, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
 import { assertLinkValueReferences, preflightPartialLinkWrites } from '../multitable/link-value-references'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
@@ -489,6 +489,7 @@ import { createUploadMiddleware, loadMulter } from '../types/multer'
 import type { RequestWithFile } from '../types/multer'
 import { MultitableFormulaEngine } from '../multitable/formula-engine'
 import { insertResolvedFormulaDependencies, type FormulaReference } from '../multitable/formula-references'
+import { relationReferences } from '../multitable/relation-field-references'
 import {
   expressionHasRelationAggregationButNotSole,
   parseRelationAggregationCall,
@@ -2034,12 +2035,17 @@ export function resolveEffectiveFieldType(field: { type: string; property?: unkn
   return rollupResultType(cfg?.aggregation ?? 'count') // 'number' | 'string' | 'boolean' — all valid field types
 }
 
+/**
+ * `stored` is the property before the edit. In strict mode an id it named and that is missing here is left to the
+ * check at the write (`assertFieldReferences`), which tells a deleted object from one of another organization.
+ */
 async function validateLookupRollupConfig(
   req: Request,
   query: QueryFn,
   sheetId: string,
   type: UniverMetaField['type'],
   property: unknown,
+  stored?: unknown,
 ): Promise<string | null> {
   if (type !== 'lookup' && type !== 'rollup') return null
 
@@ -2050,12 +2056,19 @@ async function validateLookupRollupConfig(
       ? 'Lookup 属性需要 relatedLinkFieldId 和 lookUpTargetFieldId'
       : 'Rollup 属性需要 linkedFieldId、targetFieldId 和 aggregation'
   }
+  const rollupFilters = type === 'rollup' ? (config as RollupFieldConfig).filters ?? [] : []
+  // Over another link the stored target and filter fields are new ones.
+  const before = relationReferences(isMultiOrgStrict() ? stored : undefined)
+  const kept = new Set(before.links.includes(config.linkFieldId) ? before.fields : [])
+  const allKept = [config.targetFieldId, ...rollupFilters.map((cond) => cond.fieldId)].every((id) => kept.has(id))
 
   const linkFieldRes = await query(
     'SELECT id, type, property FROM meta_fields WHERE sheet_id = $1 AND id = $2',
     [sheetId, config.linkFieldId],
   )
   if ((linkFieldRes as any).rows.length === 0) {
+    if (allKept) return null
+    if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `Link 字段不存在：${config.linkFieldId}`
   }
   const linkRow = (linkFieldRes as any).rows[0]
@@ -2069,23 +2082,27 @@ async function validateLookupRollupConfig(
   }
 
   if (config.foreignSheetId && config.foreignSheetId !== linkCfg.foreignSheetId) {
+    await assertSheetReferences(query, { sheetId }, [linkCfg.foreignSheetId, config.foreignSheetId])
     return `外表不匹配：Link 字段指向 ${linkCfg.foreignSheetId}，配置为 ${config.foreignSheetId}`
   }
 
-  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) throw new CrossOrgReferenceError()
+  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) {
+    if (allKept) return null
+    throw new CrossOrgReferenceError()
+  }
   const targetRes = await query(
     'SELECT id FROM meta_fields WHERE sheet_id = $1 AND id = $2',
     [linkCfg.foreignSheetId, config.targetFieldId],
   )
-  if (targetRes.rows.length === 0) {
+  if (targetRes.rows.length === 0 && !kept.has(config.targetFieldId)) {
+    if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
     return `外表字段不存在：${config.targetFieldId}（sheetId=${linkCfg.foreignSheetId}）`
   }
 
   // Slice 3 — rollup filter conditions must reference real foreign fields (a typo'd condition would
   // otherwise silently never-match at read time). Field-READABILITY is a per-actor read-time gate
   // (fail-closed in resolveLookupValues), not a save-time check, so it's deliberately not enforced here.
-  const rollupConfig = type === 'rollup' ? (config as RollupFieldConfig) : null
-  if (rollupConfig?.filters && rollupConfig.filters.length > 0) {
+  if (rollupFilters.length > 0) {
     const foreignFieldRes = await query(
       'SELECT id, type, property FROM meta_fields WHERE sheet_id = $1',
       [linkCfg.foreignSheetId],
@@ -2099,9 +2116,11 @@ async function validateLookupRollupConfig(
         resolveEffectiveFieldType({ type: mapFieldType(String(r.type ?? '')), property: r.property }),
       ]),
     )
-    for (const cond of rollupConfig.filters) {
+    for (const cond of rollupFilters) {
       const condFieldType = foreignFieldTypeById.get(cond.fieldId)
       if (!condFieldType) {
+        if (kept.has(cond.fieldId)) continue
+        if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
         return `Rollup 过滤条件引用了不存在的外表字段：${cond.fieldId}（sheetId=${linkCfg.foreignSheetId}）`
       }
       // Per-TYPE operator check (not a flat allow-list): evaluateMetaFilterCondition's per-type catch-all
@@ -2155,9 +2174,9 @@ function getLinkTargetSheetIdForMaterializationLock(type: UniverMetaField['type'
  *
  * Cross-base is detected by strict `===` on the two `base_id` values, so it INCLUDES null-vs-non-null
  * (a null/legacy base and a set base count as cross-base; null-vs-null is same-base and allowed).
- * In strict mode the target must first exist in the session organization. The foreign-sheet
- * READ-permission masking is §2a.3's job. Returns a Chinese-
- * with-id error string (matching `validateLookupRollupConfig`'s style) or null. The foreign value is
+ * In strict mode the target must first exist in the session organization; one that `stored` (the property before the
+ * edit) named already is left to the check at the write. The foreign-sheet READ-permission masking is §2a.3's job.
+ * Returns a Chinese-with-id error string (matching `validateLookupRollupConfig`'s style) or null. The foreign value is
  * extracted via `parseLinkFieldConfig` so all aliases (foreignSheetId / foreignDatasheetId /
  * datasheetId) are covered.
  *
@@ -2172,6 +2191,7 @@ async function validateLinkFieldConfig(
   sourceSheetId: string,
   type: UniverMetaField['type'],
   property: unknown,
+  stored?: unknown,
 ): Promise<string | null> {
   if (type !== 'link') return null
 
@@ -2182,11 +2202,14 @@ async function validateLinkFieldConfig(
   if (isAssignmentResultsStorageId(linkCfg.foreignSheetId) || isAssignmentResultsStorageId(linkCfg.foreignBaseId)) {
     return '链接字段目标不可用'
   }
-  if (isMultiOrgStrict() && !await requestIncludesSheet(req, query, linkCfg.foreignSheetId)) throw new CrossOrgReferenceError()
+  const available = !isMultiOrgStrict() || await requestIncludesSheet(req, query, linkCfg.foreignSheetId)
 
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
-  const foreignSheet = await loadSheetRowShared(query, linkCfg.foreignSheetId)
-  if (!foreignSheet) return null
+  const foreignSheet = available ? await loadSheetRowShared(query, linkCfg.foreignSheetId) : null
+  if (!foreignSheet) {
+    if (isMultiOrgStrict() && parseLinkFieldConfig(stored)?.foreignSheetId !== linkCfg.foreignSheetId) throw new CrossOrgReferenceError()
+    return null
+  }
 
   const sourceBaseId = sourceSheet?.baseId ?? null
   // ②b §2: disambiguated names. `actualForeignBaseId` = the foreign sheet's real base; `claimed` =
@@ -2194,6 +2217,7 @@ async function validateLinkFieldConfig(
   const actualForeignBaseId = foreignSheet.baseId ?? null
   const claimed = linkCfg.foreignBaseId ?? null
   if (claimed !== null && claimed !== actualForeignBaseId) {
+    await assertBaseReferences(query, { sheetId: sourceSheetId }, [claimed])
     return `链接字段 foreignBaseId 需与外表实际 base 一致：源表 base=${sourceBaseId ?? 'null'}，外表 ${linkCfg.foreignSheetId} 实际 base=${actualForeignBaseId ?? 'null'}，声明=${claimed ?? 'null'}`
   }
   if (baseIdsAreCrossBase(sourceBaseId, actualForeignBaseId)) {
@@ -2321,8 +2345,8 @@ async function validateSheetCreateNoRetroactiveCrossBaseLink(
  * chain would silently compute against stale intermediate values. This closes the
  * raw-API path the frontend can't. lookup/rollup fields ARE permitted as formula
  * inputs (the frontend offers them — only `type !== 'formula'` is filtered), so only
- * `formula`-typed references and self-references are rejected. Unknown / missing
- * references stay tolerated (current behavior; a separate decision). Returns an
+ * `formula`-typed references and self-references are rejected. Strict mode checks
+ * unresolved field ids separately when resolving dependencies. Returns an
  * error message (matching `validateLookupRollupConfig`'s Chinese-with-field-id style)
  * or null when the expression is clean.
  */
@@ -9631,7 +9655,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
-  await assertFieldReferences((sql, params = []) => query(sql, params), sheetId, type, property)
+  await assertFieldReferences((sql, params = []) => query(sql, params), sheetId, type, property, { stored: property })
   try {
     await query('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [fieldId, sheetId, name, type, JSON.stringify(property), order])
   } catch (e) {
@@ -17022,7 +17046,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           makeError: (message) => new ValidationError(message),
         })
 
-        const configError = await validateLookupRollupConfig(req, query, sheetId, nextType, nextProperty)
+        const configError = await validateLookupRollupConfig(req, query, sheetId, nextType, nextProperty, row.property)
         if (configError) {
           throw new ValidationError(configError)
         }
@@ -17034,11 +17058,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // a `foreignBaseId` to falsely claim cross-base) and means the wall's claim==truth check, once
         // passed at create, can never be retroactively desynced.
         if (foreignBaseIdInPayload(parsed.data.property)) {
-          if (!linkForeignKeyInPayload(parsed.data.property)) {
-            throw new ValidationError('foreignBaseId PATCH 必须同时携带 foreignSheetId')
-          }
           const storedForeignBaseId = extractForeignBaseId(row.property)
           const payloadForeignBaseId = extractForeignBaseId(parsed.data.property)
+          const hasSheet = linkForeignKeyInPayload(parsed.data.property)
+          if (payloadForeignBaseId && (!hasSheet || payloadForeignBaseId !== storedForeignBaseId)) {
+            await assertBaseReferences(query, { sheetId }, [payloadForeignBaseId])
+          }
+          if (!hasSheet) {
+            throw new ValidationError('foreignBaseId PATCH 必须同时携带 foreignSheetId')
+          }
           if (payloadForeignBaseId !== storedForeignBaseId) {
             throw new ValidationError(
               `foreignBaseId 建后不可变：当前=${storedForeignBaseId ?? 'null'}，请求=${payloadForeignBaseId ?? 'null'}`,
@@ -17063,7 +17091,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (lockTargetSheetId) {
             await acquireLinkTargetMaterializationLock(query as unknown as QueryFn, lockTargetSheetId)
           }
-          const linkBaseError = await validateLinkFieldConfig(req, query, sheetId, nextType, nextProperty)
+          const linkBaseError = await validateLinkFieldConfig(req, query, sheetId, nextType, nextProperty, row.property)
           if (linkBaseError) {
             throw new ValidationError(linkBaseError)
           }
@@ -17231,7 +17259,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // keeps the row's CURRENT order instead of writing back the one it read.
         const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
-        const formulaReferences = await assertFieldReferences(query, sheetId, nextType, writeProperty)
+        const formulaReferences = await assertFieldReferences(query, sheetId, nextType, writeProperty, { stored: locked.property })
         const update = await query(
           `UPDATE meta_fields
            SET name = $2, type = $3, property = $4::jsonb, "order" = $5, updated_at = now()

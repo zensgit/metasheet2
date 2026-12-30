@@ -689,12 +689,14 @@ export async function ensureFields(
          property = EXCLUDED.property,
          "order" = EXCLUDED."order"${strict ? ' WHERE meta_fields.sheet_id = EXCLUDED.sheet_id' : ''}`
 
-    if (overwriteMode !== 'overwrite') {
+    let previous: { property: unknown } | undefined
+    if (overwriteMode !== 'overwrite' || strict) {
       const existing = await input.query(
-        `SELECT name, type, property, "order" FROM meta_fields WHERE id = $1 AND sheet_id = $2`,
+        `SELECT name, type, property, "order" FROM meta_fields WHERE id = $1 AND sheet_id = $2${strict ? ' FOR NO KEY UPDATE' : ''}`,
         [field.id, input.sheetId],
       )
       const row = (existing.rows as any[])[0]
+      previous = row
       const stored = row
         ? { name: String(row.name), type: String(row.type), property: row.property, order: Number(row.order) }
         : null
@@ -705,7 +707,7 @@ export async function ensureFields(
         order,
       }
       const diffKinds = diffFieldOverwriteKinds(stored, incoming)
-      if (diffKinds.length > 0) {
+      if (overwriteMode !== 'overwrite' && diffKinds.length > 0) {
         // values-free: field id + sheet id + diff KINDS only, never names/values.
         ensureFieldsLogger.warn(
           `ensureFields destructive-reconcile: field ${field.id} on sheet ${input.sheetId} would be overwritten in [${diffKinds.join(', ')}] (mode=${overwriteMode})`,
@@ -738,7 +740,7 @@ export async function ensureFields(
     let formulaReferences: readonly FormulaReference[] | undefined
     if (strict) {
       conflictClause += ' RETURNING id'
-      formulaReferences = await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), fields)
+      formulaReferences = await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), { pending: fields, stored: previous?.property })
     }
     const written = await input.query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
@@ -835,7 +837,7 @@ export async function patchObjectFieldProperty(
   })
   const serialized = JSON.stringify(property)
   const formulaReferences = isMultiOrgStrict()
-    ? await assertFieldReferences(input.query, sheetId, fieldType, JSON.parse(serialized))
+    ? await assertFieldReferences(input.query, sheetId, fieldType, JSON.parse(serialized), { stored: row.property })
     : undefined
   const updated = await input.query(
     `UPDATE meta_fields
@@ -1072,7 +1074,7 @@ export async function ensureMissingObjectFields(
     const order = typeof field.order === 'number' ? field.order : index
     const property = JSON.stringify(buildFieldProperty(field))
     const formulaReferences = isMultiOrgStrict()
-      ? await assertFieldReferences(input.query, sheetId, field.type, JSON.parse(property), pending)
+      ? await assertFieldReferences(input.query, sheetId, field.type, JSON.parse(property), { pending })
       : undefined
     const res = await input.query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")

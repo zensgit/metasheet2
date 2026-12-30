@@ -24,49 +24,65 @@ export function referencedSheetIds(config: Record<string, unknown>): string[] {
   return referenceIds(sheetKeys.map(key => config[key]))
 }
 
-/** Check every stored spelling, even if another alias takes precedence when the field is read. */
+/** Every stored spelling, even if another alias takes precedence when the field is read. */
+export function relationReferences(property: unknown) {
+  const config = normalizeJson(property)
+  const links = referenceIds(linkKeys.map(key => config[key]))
+  return {
+    sheets: referencedSheetIds(config),
+    bases: referenceIds([config.foreignBaseId]),
+    links,
+    fields: referenceIds([
+      ...links,
+      ...targetKeys.map(key => config[key]),
+      ...['filters', 'conditions', 'filterConditions', 'visibilityRule', 'requiredWhen']
+        .flatMap(key => config[key]).map(condition => normalizeJson(condition).fieldId),
+      ...[config.aiShortcut].flat().flatMap(shortcut => normalizeJson(shortcut).sourceFieldIds),
+    ]),
+    viewId: config.assistantAuthoringViewId,
+  }
+}
+
+/** `stored` is the property this field had before: what it named may be gone, but not of another organization. */
 export async function assertRelationFieldReferences(
-  query: ObjectOrgQuery, sheetId: string, type: string, property: unknown, pending: readonly PendingField[] = [],
+  query: ObjectOrgQuery, sheetId: string, type: string, property: unknown, pending: readonly PendingField[] = [], stored?: unknown,
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
-  const config = normalizeJson(property)
-  const sheets = referencedSheetIds(config)
-  const bases = referenceIds([config.foreignBaseId])
-  const links = referenceIds(linkKeys.map(key => config[key]))
-  const fields = new Set([
-    ...links, ...referenceIds(targetKeys.map(key => config[key])),
-    ...referenceIds(['filters', 'conditions', 'filterConditions', 'visibilityRule', 'requiredWhen']
-      .flatMap(key => config[key]).map(condition => normalizeJson(condition).fieldId)),
-    ...referenceIds([config.aiShortcut].flat().flatMap(shortcut => normalizeJson(shortcut).sourceFieldIds)),
-  ])
-  if (fields.size) {
-    const result = await query('SELECT id, sheet_id, type, property FROM meta_fields WHERE id = ANY($1::text[])', [[...fields]])
+  const { sheets, bases, links, fields, viewId } = relationReferences(property)
+  const before = relationReferences(stored)
+  if (fields.length) {
+    const result = await query('SELECT id, sheet_id, type, property FROM meta_fields WHERE id = ANY($1::text[])', [fields])
     const rows = result.rows as Array<PendingField & { sheet_id: string }>
     const byId = new Map(rows.map(row => [row.id, row]))
     const computed = type === 'lookup' || type === 'rollup'
     for (const id of fields) {
+      const kept = before.fields.includes(id)
       // A single transaction can create a lookup before its link, or a rule before its controlling field.
-      const stored = byId.get(id)
-      const field = stored ?? pending.find(row => row.id === id)
-      if (!field) throw new CrossOrgReferenceError()
-      const owner = stored ? stored.sheet_id : sheetId
-      sheets.push(owner)
-      if (computed && links.includes(id)) {
-        if (owner !== sheetId || mapFieldType(field.type) !== 'link') throw new CrossOrgReferenceError()
-        const link = normalizeJson(field.property)
-        const targets = referencedSheetIds(link)
-        if (!targets.length) throw new CrossOrgReferenceError()
-        sheets.push(...targets)
-        bases.push(...referenceIds([link.foreignBaseId]))
+      const row = byId.get(id)
+      const field = row ?? pending.find(candidate => candidate.id === id)
+      if (!field) {
+        if (kept) continue
+        throw new CrossOrgReferenceError()
       }
+      const owner = row ? row.sheet_id : sheetId
+      sheets.push(owner)
+      if (!computed || !links.includes(id)) continue
+      const link = relationReferences(field.property)
+      if (owner === sheetId && mapFieldType(field.type) === 'link' && link.sheets.length) {
+        // The target is what the link names, not what is added here.
+        sheets.push(...link.sheets)
+        before.sheets.push(...link.sheets)
+        bases.push(...link.bases)
+        before.bases.push(...link.bases)
+      } else if (!kept) throw new CrossOrgReferenceError()
     }
   }
-  if (typeof config.assistantAuthoringViewId === 'string' && config.assistantAuthoringViewId) {
-    const { rows } = await query('SELECT sheet_id FROM meta_views WHERE id = $1', [config.assistantAuthoringViewId])
+  if (typeof viewId === 'string' && viewId) {
+    const { rows } = await query('SELECT sheet_id FROM meta_views WHERE id = $1', [viewId])
     const view = rows[0] as { sheet_id: string } | undefined
-    if (!view) throw new CrossOrgReferenceError()
-    sheets.push(view.sheet_id)
+    if (view) sheets.push(view.sheet_id)
+    else if (before.viewId !== viewId) throw new CrossOrgReferenceError()
   }
-  await assertSheetReferences(query, { sheetId }, sheets)
-  await assertBaseReferences(query, { sheetId }, bases)
+  await assertSheetReferences(query, { sheetId }, sheets, before.sheets)
+  await assertBaseReferences(query, { sheetId }, bases, before.bases)
 }

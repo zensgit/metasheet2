@@ -431,7 +431,8 @@ export async function applyConfigRevert(query: QueryFn, rev: ConfigRevisionRow):
   if (sets.length === 0) return
   if (field) {
     const type = rev.changed_keys.includes('type') ? String(before.type) : field.type
-    await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, revertsFieldProperty ? targetProperty : field.property)
+    const property = revertsFieldProperty ? targetProperty : field.property
+    await assertFieldReferences((sql, args = []) => query(sql, args), field.sheet_id, type, property, { stored: property })
   }
   params.push(rev.entity_id)
   const update = `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $${params.length}`

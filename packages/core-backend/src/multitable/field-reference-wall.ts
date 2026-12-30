@@ -7,14 +7,19 @@ import { mapFieldType, normalizeJson } from './field-codecs'
 import { resolveFormulaReferences, type FormulaReference } from './formula-references'
 import { assertRelationFieldReferences, referencedSheetIds, referenceIds, type PendingField } from './relation-field-references'
 
-/** Validate the property that will be stored. Formula writers reuse the resolved edges in the same transaction. */
+/**
+ * Validate the property that will be stored. Formula writers reuse the resolved edges in the same transaction.
+ * `stored` is the property whose ids may be gone: that of the field before this write, or of the field that is copied or
+ * comes back.
+ */
 export async function assertFieldReferences(
-  query: ObjectOrgQuery, sheetId: string, type: string, property: unknown, pending?: readonly PendingField[],
+  query: ObjectOrgQuery, sheetId: string, type: string, property: unknown,
+  { pending, stored }: { pending?: readonly PendingField[]; stored?: unknown } = {},
 ): Promise<readonly FormulaReference[] | undefined> {
   if (!isMultiOrgStrict()) return
   const kind = mapFieldType(type)
   const config = normalizeJson(property)
-  await assertRelationFieldReferences(query, sheetId, kind, config, pending)
+  await assertRelationFieldReferences(query, sheetId, kind, config, pending, stored)
   const users = referenceIds([config.actionConfig].flat().flatMap(action => normalizeJson(action).userIds))
   const groups = referenceIds([config.restrictToMemberGroupIds].flat())
   if (users.length || groups.length) {
@@ -31,9 +36,11 @@ export async function assertFieldReferences(
       if (rows.length !== groups.length) throw new CrossOrgReferenceError()
     }
   }
-  if (kind === 'formula') {
-    return config.expression ? resolveFormulaReferences(query, sheetId, String(config.expression), pending) : []
-  }
+  // A field of another type can keep its expression and become a formula again.
+  const references = config.expression
+    ? await resolveFormulaReferences(query, sheetId, String(config.expression), pending, String(normalizeJson(stored).expression ?? ''))
+    : []
+  if (kind === 'formula') return references
 }
 
 /** Old settings are decoded here, not in the database: this many at a time, in the order of their primary key. */
