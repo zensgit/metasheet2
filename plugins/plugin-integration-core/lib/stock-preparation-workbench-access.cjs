@@ -422,6 +422,20 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-material-rule-plan-apply',
   }),
   Object.freeze({
+    capability: 'defaultWarehouse.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-panel',
+  }),
+  Object.freeze({
+    capability: 'defaultWarehouse.set',
+    code: STOCK_PREP_ADMIN,
+    method: 'PUT',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-save',
+  }),
+  Object.freeze({
     // 批次标识 BI-1b (design §8.7; register R-65): the pull-batch STATUS read of one project sheet — whether its two batch
     // columns are present / locked / visible, its ledger state and its values-free row classes. ADMIN (the install it
     // reports on is an owner-gated production write). `control: null` is deliberate: no web control renders this read yet

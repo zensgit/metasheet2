@@ -635,6 +635,8 @@ const REGISTERED_STOCK_PREP_ROUTES = Object.freeze([
   `POST ${SP}/schema-mapping-copilot/propose`,
   `GET ${SP}/inventory/status`,
   `POST ${SP}/inventory/refresh`,
+  `GET ${SP}/default-warehouse`,
+  `PUT ${SP}/default-warehouse`,
 ])
 
 // The registered routes this smoke deliberately does NOT exercise, pinned by name alongside where
@@ -774,6 +776,9 @@ const SMOKE_UNCOVERED_STOCK_PREP_ROUTES = Object.freeze([
   // stock-preparation-inventory-refresh.test.cjs
   `GET ${SP}/inventory/status`,
   `POST ${SP}/inventory/refresh`,
+  // stock-preparation-default-warehouse-routes.test.cjs
+  `GET ${SP}/default-warehouse`,
+  `PUT ${SP}/default-warehouse`,
 ])
 
 function registeredStockPrepRoutes() {

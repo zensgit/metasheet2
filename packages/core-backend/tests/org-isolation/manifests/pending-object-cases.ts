@@ -922,6 +922,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   // MX-40
   'DELETE /api/integration/external-systems/:id',
   'DELETE /api/integration/external-systems/:id/share',
+  'GET /api/integration/stock-preparation/default-warehouse',
   'GET /api/integration/stock-preparation/inventory/status',
   'GET /api/integration/stock-preparation/material-change-rules/plans',
   'POST /api/integration/stock-preparation/inventory/refresh',
@@ -1021,6 +1022,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'OVERRIDE DELETE /api/integration/templates/:id',
   'PATCH /api/integration/stock-preparation/members/custom-roles/:roleId',
   'PATCH /api/integration/stock-preparation/projects/:projectNo/target/project-fields',
+  'PUT /api/integration/stock-preparation/default-warehouse',
   'plugin-api integration-core.createPipelineRun',
   'plugin-api integration-core.getDeadLetter',
   'plugin-api integration-core.getExternalSystem',

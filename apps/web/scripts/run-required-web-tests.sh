@@ -2379,6 +2379,7 @@ exec npx vitest run \
   StockPreparationYidaSetupEntry \
   StockPreparationYidaTargets \
   StockPreparationYidaTargetSettings \
+  StockPreparationDefaultWarehousePanel \
   stockPrepDecisionSession.spec.ts \
   StockPrepExecutionCheck.spec.ts \
   stockPrepFollowup.spec.ts \
