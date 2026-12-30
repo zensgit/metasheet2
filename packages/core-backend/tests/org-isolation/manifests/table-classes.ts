@@ -314,6 +314,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "integration_stock_prep_continuation_member": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_stock_prep_default_warehouse": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"one default K3 warehouse code per tenant; independent of pull-batch settings"},
   "integration_stock_prep_handoff": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
+  "integration_stock_prep_inventory_snapshot": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Inventory snapshots belong to the tenant that read the ledger."},
   "integration_stock_prep_pack_installs": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_stock_prep_project_delete_challenges": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_stock_prep_project_target": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
