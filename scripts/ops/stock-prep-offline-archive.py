@@ -1,7 +1,9 @@
 """Check the docker save manifest and each layer, including files hidden by whiteouts."""
 import json
+import shutil
 import sys
 import tarfile
+import tempfile
 from pathlib import PurePosixPath
 
 
@@ -24,11 +26,14 @@ def verify(path, expected):
                 raise ValueError('missing layers')
             layers.update(entry['Layers'])
         for name in layers:
-            with archive.extractfile(name) as blob, tarfile.open(fileobj=blob, mode='r|*') as layer:
-                for member in layer:
-                    leaf = PurePosixPath(member.name).name
-                    if leaf == '.env' or (leaf.startswith('.env.') and not leaf.endswith('.example')):
-                        sys.exit('stock-prep images: environment-file-in-layer')
+            with archive.extractfile(name) as blob, tempfile.TemporaryFile() as layer_file:
+                shutil.copyfileobj(blob, layer_file)
+                layer_file.seek(0)
+                with tarfile.open(fileobj=layer_file, mode='r:*') as layer:
+                    for member in layer:
+                        leaf = PurePosixPath(member.name).name
+                        if leaf == '.env' or (leaf.startswith('.env.') and not leaf.endswith('.example')):
+                            sys.exit('stock-prep images: environment-file-in-layer')
 
 
 if __name__ == '__main__':
