@@ -178,7 +178,7 @@ export class DingTalkGroupDestinationService {
     if (scope === 'private' && (sheetId || orgId)) throw new Error('private DingTalk group destinations cannot include sheetId or orgId')
 
     if (isMultiOrgStrict()) {
-      if (!sessionOrgId || (orgId && orgId !== sessionOrgId)) throw new Error('Destination not found')
+      if (!sessionOrgId) throw new Error('Destination not found')
       if (sheetId && !await isSheetInsideFence(
         (text, params) => this.db.executeQuery(CompiledQuery.raw(text, params ?? [])),
         sheetId,
