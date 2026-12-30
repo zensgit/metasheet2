@@ -1,22 +1,32 @@
 import { sql, type Kysely } from 'kysely'
+import { applyMigrationTimeouts, readMigrationTimeouts, restoreMigrationTimeouts } from '../migration-timeouts'
 
 // Which organization a role belongs to that the stock preparation made; no row while nobody can tell. Every other role
 // is the deployment's and has none. The table stands beside `roles`, and without a foreign key to it: what hangs on that
 // table is part of the catalog the authorization operations verify before they run.
 
-// The home its holders share; when they share none, the home of the maker the audit log names. Holders without a home
-// say nothing.
+// The only organization there is; else the home its holders share; else the home of the maker the audit log names. A home
+// says nothing about somebody who was in another organization too. The audit log may be the largest table of the
+// deployment, and a statement that runs into its limit takes every pending migration with it: the log is asked for one
+// role at a time, through its index and from the oldest entry on, and only for a role that is not told before.
 const DERIVED = `
-  SELECT r.id AS role_id, COALESCE(held.org_id, made.org_id) AS org_id
-    FROM roles r
-    LEFT JOIN (SELECT ur.role_id, min(h.org_id) AS org_id
-                 FROM user_roles ur JOIN user_home_org h ON h.user_id = ur.user_id
-                GROUP BY ur.role_id HAVING count(DISTINCT h.org_id) = 1) held ON held.role_id = r.id
-    LEFT JOIN (SELECT DISTINCT ON (a.resource_id) a.resource_id AS role_id, h.org_id
-                 FROM audit_logs a JOIN user_home_org h ON h.user_id = a.action_details ->> 'adminUserId'
-                WHERE a.resource_type = 'role' AND a.action = 'create'
-                ORDER BY a.resource_id, a.created_at DESC) made ON made.role_id = r.id
-   WHERE r.id ~ '^stock-prep_c_[0-9a-f]{8}$' AND COALESCE(held.org_id, made.org_id) IS NOT NULL`
+  WITH home AS NOT MATERIALIZED (
+    SELECT h.user_id, h.org_id FROM user_home_org h
+     WHERE NOT EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = h.user_id AND m.org_id <> h.org_id)
+  ), told AS MATERIALIZED (
+    SELECT r.id, COALESCE(
+             (SELECT min(o.org_id) FROM orgs o HAVING count(*) = 1),
+             (SELECT min(h.org_id) FROM user_roles ur JOIN home h ON h.user_id = ur.user_id
+               WHERE ur.role_id = r.id HAVING count(DISTINCT h.org_id) = 1)) AS org_id
+      FROM roles r WHERE r.id ~ '^stock-prep_c_[0-9a-f]{8}$'
+  )
+  SELECT t.id AS role_id, COALESCE(t.org_id, maker.org_id) AS org_id
+    FROM told t
+    LEFT JOIN LATERAL (
+      SELECT h.org_id FROM audit_logs a JOIN home h ON h.user_id = a.action_details ->> 'adminUserId'
+       WHERE t.org_id IS NULL AND a.resource_type = 'role' AND a.resource_id = t.id AND a.action = 'create'
+       ORDER BY a.created_at LIMIT 1) maker ON true
+   WHERE COALESCE(t.org_id, maker.org_id) IS NOT NULL`
 
 const UP: readonly string[] = [
   `SELECT mo.mo_rule_mode('isolation')`,
@@ -52,10 +62,17 @@ const DOWN: readonly string[] = [
   `DROP TABLE role_home_org`,
 ]
 
-export async function up(db: Kysely<unknown>): Promise<void> {
-  for (const statement of UP) await sql.raw(statement).execute(db)
+async function run(db: Kysely<unknown>, statements: readonly string[]): Promise<void> {
+  const saved = await readMigrationTimeouts(db)
+  await applyMigrationTimeouts(db)
+  for (const statement of statements) await sql.raw(statement).execute(db)
+  await restoreMigrationTimeouts(db, saved)
 }
 
-export async function down(db: Kysely<unknown>): Promise<void> {
-  for (const statement of DOWN) await sql.raw(statement).execute(db)
+export function up(db: Kysely<unknown>): Promise<void> {
+  return run(db, UP)
+}
+
+export function down(db: Kysely<unknown>): Promise<void> {
+  return run(db, DOWN)
 }

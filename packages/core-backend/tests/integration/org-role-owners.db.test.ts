@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { Kysely, PostgresDialect, sql } from 'kysely'
+import { Kysely, PostgresDialect, sql, type CompiledQuery } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261229236000_role_home_org'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
@@ -391,17 +391,27 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   })
 
   describe('the migration', () => {
-    /** Every made role of the scratch database is replaced; nothing is kept. */
-    const attempt = async (work: (trx: any) => Promise<void>): Promise<void> => {
-      const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: fx.db }) })
+    /** Every made role of the scratch database is replaced; nothing is kept. `ran` is what has been run. */
+    const attempt = async (work: (trx: any, ran: CompiledQuery[]) => Promise<void>): Promise<void> => {
+      const ran: CompiledQuery[] = []
+      const db = new Kysely<any>({ dialect: new PostgresDialect({ pool: fx.db }), log: (event) => { ran.push(event.query) } })
       const undone = new Error('undone')
       await expect(db.transaction().execute(async (trx) => {
         await sql`DELETE FROM role_home_org`.execute(trx)
         await sql`DELETE FROM roles WHERE id LIKE 'stock-prep\\_c\\_%'`.execute(trx)
-        await work(trx)
+        await work(trx, ran)
         throw undone
       })).rejects.toBe(undone)
     }
+    const asReplica = async (trx: any, work: () => Promise<unknown>): Promise<void> => {
+      await sql`SET LOCAL session_replication_role = replica`.execute(trx)
+      await work()
+      await sql`SET LOCAL session_replication_role = origin`.execute(trx)
+    }
+    /** The organization stored for each made role, by the last digit of its id. */
+    const filled = async (trx: any): Promise<Record<string, string>> => Object.fromEntries(
+      (await sql<{ role_id: string; org_id: string }>`SELECT role_id, org_id FROM role_home_org`.execute(trx)).rows
+        .map((row) => [row.role_id.replace('stock-prep_c_0000000', ''), row.org_id]))
     const role = async (trx: any, id: string, holders: string[], maker?: string): Promise<void> => {
       await sql`INSERT INTO roles (id, name) VALUES (${id}, ${id})`.execute(trx)
       for (const holder of holders) await sql`INSERT INTO user_roles (user_id, role_id) VALUES (${holder}, ${id})`.execute(trx)
@@ -418,13 +428,60 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
       await role(trx, 'stock-prep_c_00000004', [], aAdmin)
       await role(trx, 'stock-prep_c_00000005', [])
       await role(trx, `stock-prep_${suffix}`, [aMember], aAdmin)
-      const filled = async () => (await sql<{ role_id: string; org_id: string }>`SELECT role_id, org_id FROM role_home_org ORDER BY role_id`.execute(trx)).rows
-      const expected = [['1', fx.orgs.a], ['2', fx.orgs.b], ['4', fx.orgs.a]].map(([id, org]) => ({ role_id: `stock-prep_c_0000000${id}`, org_id: org }))
+      const expected = { 1: fx.orgs.a, 2: fx.orgs.b, 4: fx.orgs.a }
       await migration.up(trx)
-      expect(await filled()).toEqual(expected)
+      expect(await filled(trx)).toEqual(expected)
       await migration.down(trx)
       await migration.up(trx)
-      expect(await filled()).toEqual(expected)
+      expect(await filled(trx)).toEqual(expected)
+    }))
+
+    it('takes nothing from the home of somebody who was in another organization too', () => attempt(async (trx) => {
+      await migration.down(trx)
+      const { aMember, aAdmin, bMember, bAdmin } = fx.users
+      for (const user of [aMember, aAdmin]) {
+        await sql`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES (${user}, ${fx.orgs.b}, FALSE)`.execute(trx)
+      }
+      await role(trx, 'stock-prep_c_00000001', [aMember], bAdmin)
+      await role(trx, 'stock-prep_c_00000002', [aMember, bMember])
+      await role(trx, 'stock-prep_c_00000003', [aMember], aAdmin)
+      await migration.up(trx)
+      expect(await filled(trx)).toEqual({ 1: fx.orgs.b, 2: fx.orgs.b })
+    }))
+
+    it('takes the only organization there is, also for a role nobody holds', () => attempt(async (trx) => {
+      await migration.down(trx)
+      await role(trx, 'stock-prep_c_00000001', [])
+      await asReplica(trx, () => sql`DELETE FROM orgs WHERE org_id <> ${fx.orgs.a}`.execute(trx))
+      await migration.up(trx)
+      expect(await filled(trx)).toEqual({ 1: fx.orgs.a })
+    }))
+
+    // The audit log may be the largest table of a deployment, and every pending migration waits for this one.
+    it('asks the audit log about a role only when its holders do not settle it', () => attempt(async (trx) => {
+      await migration.down(trx)
+      const reads = async (): Promise<number> => Number((await sql<{ n: string }>`
+        SELECT sum(s.seq_scan + COALESCE(s.idx_scan, 0)) AS n FROM pg_stat_xact_user_tables s
+          JOIN pg_inherits i ON i.inhrelid = s.relid WHERE i.inhparent = 'audit_logs'::regclass`.execute(trx)).rows[0].n)
+      const readsOf = async (step: (trx: any) => Promise<void>): Promise<number> => {
+        const before = await reads()
+        await step(trx)
+        return await reads() - before
+      }
+      await role(trx, 'stock-prep_c_00000001', [fx.users.aMember], fx.users.bAdmin)
+      expect([await readsOf(migration.up), await readsOf(migration.down)]).toEqual([0, 0])
+      await role(trx, 'stock-prep_c_00000002', [], fx.users.aAdmin)
+      expect(await readsOf(migration.up)).toBeGreaterThan(0)
+    }))
+
+    it('runs within the bounds of a migration and puts back the ones it found', () => attempt(async (trx, ran) => {
+      await sql`SELECT set_config('lock_timeout', '3s', true), set_config('statement_timeout', '42s', true)`.execute(trx)
+      for (const step of [migration.down, migration.up]) {
+        ran.length = 0
+        await step(trx)
+        const set = ran.flatMap((query, at) => query.sql.includes('set_config') ? [[at, ...query.parameters]] : [])
+        expect(set).toEqual([[1, '5s', '5min'], [ran.length - 1, '3s', '42s']])
+      }
     }))
 
     it.each([
@@ -432,11 +489,8 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
         await role(trx, 'stock-prep_c_00000006', [])
         await sql`INSERT INTO role_home_org (role_id, org_id) VALUES ('stock-prep_c_00000006', ${fx.orgs.b})`.execute(trx)
       }],
-      ['isolation is in force', async (trx: any) => {
-        await sql`SET LOCAL session_replication_role = replica`.execute(trx)
-        await sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'isolation'`.execute(trx)
-        await sql`SET LOCAL session_replication_role = origin`.execute(trx)
-      }],
+      ['isolation is in force', (trx: any) => asReplica(trx,
+        () => sql`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'isolation'`.execute(trx))],
     ])('is not taken back when %s', (_when, arrange) => attempt(async (trx) => {
       await arrange(trx)
       await sql`SAVEPOINT before`.execute(trx)
