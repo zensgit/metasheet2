@@ -1,8 +1,12 @@
 /**
- * Names the organization of the recorded DingTalk personal deliveries that name none: that of the base their rule is on,
- * else that of the base their record is on, else the only organization there is. A delivery with none of these stays empty
- * and is counted. One that names an organization keeps it, whatever its rule says today: it went out for that one. Where
- * the two disagree it is counted as conflicting, for somebody to look at.
+ * Names the organization of the recorded DingTalk personal deliveries that name none: that of the bases their rule and
+ * their record are on, or of the one that is left, else the only organization there is.
+ *   - unresolved: neither is left. The delivery stays empty.
+ *   - disputed: the rule is in one organization and the record in another, and nothing says which of them moved. The
+ *     delivery stays empty until somebody decides it (UPDATE … SET org_id, before isolation is enforced).
+ *   - conflicting: it names an organization that neither its rule nor its record is in today. It keeps the one it went
+ *     out for, for somebody to look at.
+ * Strict mode shows a delivery without an organization to nobody.
  *
  * From packages/core-backend:
  *   tsx scripts/backfill-dingtalk-person-delivery-orgs.ts [--apply]
@@ -19,7 +23,7 @@ const APPLY = `, changed AS (
     RETURNING d.id
   )`
 
-interface BackfillTotals { eligible: number; updated: number; conflicting: number; unresolved: number }
+interface BackfillTotals { eligible: number; updated: number; conflicting: number; disputed: number; unresolved: number }
 
 export async function backfillDingTalkPersonDeliveryOrgs(
   pool: Pool,
@@ -28,9 +32,9 @@ export async function backfillDingTalkPersonDeliveryOrgs(
   const statement = `WITH batch AS (
     SELECT id, org_id, automation_rule_id, record_id FROM dingtalk_person_deliveries
      WHERE ($1::text IS NULL OR id > $1) ORDER BY id LIMIT $2
-  ), resolved AS (
-    SELECT d.id, d.org_id, COALESCE(rule_base.org_id, record_base.org_id,
-        (SELECT min(org_id) FROM orgs HAVING count(*) = 1)) AS target
+  ), named AS (
+    SELECT d.id, d.org_id, rule_base.org_id AS by_rule, record_base.org_id AS by_record,
+           COALESCE(rule_base.org_id <> record_base.org_id, false) AS disputed
       FROM batch d
       LEFT JOIN automation_rules rule ON rule.id = d.automation_rule_id
       LEFT JOIN meta_sheets rule_sheet ON rule_sheet.id = rule.sheet_id
@@ -38,14 +42,19 @@ export async function backfillDingTalkPersonDeliveryOrgs(
       LEFT JOIN meta_records record ON record.id = d.record_id
       LEFT JOIN meta_sheets record_sheet ON record_sheet.id = record.sheet_id
       LEFT JOIN meta_bases record_base ON record_base.id = record_sheet.base_id
+  ), resolved AS (
+    SELECT n.*, CASE WHEN NOT n.disputed THEN COALESCE(n.by_rule, n.by_record,
+        (SELECT min(org_id) FROM orgs HAVING count(*) = 1)) END AS target
+      FROM named n
   )${apply ? APPLY : ''}
   SELECT (SELECT max(id) FROM batch) AS cursor,
          count(*) FILTER (WHERE target IS NOT NULL AND org_id IS NULL)::int AS eligible,
-         count(*) FILTER (WHERE org_id <> target)::int AS conflicting,
-         count(*) FILTER (WHERE target IS NULL AND org_id IS NULL)::int AS unresolved,
+         count(*) FILTER (WHERE org_id <> target OR (disputed AND org_id NOT IN (by_rule, by_record)))::int AS conflicting,
+         count(*) FILTER (WHERE disputed AND org_id IS NULL)::int AS disputed,
+         count(*) FILTER (WHERE target IS NULL AND NOT disputed AND org_id IS NULL)::int AS unresolved,
          ${apply ? '(SELECT count(*)::int FROM changed)' : '0'} AS updated
     FROM resolved`
-  const totals: BackfillTotals = { eligible: 0, updated: 0, conflicting: 0, unresolved: 0 }
+  const totals: BackfillTotals = { eligible: 0, updated: 0, conflicting: 0, disputed: 0, unresolved: 0 }
   let cursor: string | null = null
   for (;;) {
     const { rows } = await pool.query<BackfillTotals & { cursor: string | null }>(
@@ -57,6 +66,7 @@ export async function backfillDingTalkPersonDeliveryOrgs(
     totals.eligible += row.eligible
     totals.updated += row.updated
     totals.conflicting += row.conflicting
+    totals.disputed += row.disputed
     totals.unresolved += row.unresolved
   }
 }

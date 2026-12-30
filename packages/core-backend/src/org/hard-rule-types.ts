@@ -77,8 +77,9 @@ export type ScanCheck =
   /** The row's own organization column names a registered organization. `optional`: the column is a reference the row
    *  may simply not have, so an empty one is no gap. */
   | { id: string; kind: 'org'; table: string; column: string; owner: string; optional?: true }
-  /** The referenced object is of the row's organization. */
-  | { id: string; kind: 'x'; table: string; column: string; owner: string; target: ScanTarget }
+  /** The referenced object is of the row's organization. `history`: the row records what was done then, and nothing is
+   *  done or shown by this reference now, so whatever became of the object is listed and holds nothing up. */
+  | { id: string; kind: 'x'; table: string; column: string; owner: string; target: ScanTarget; history?: true }
   /** The person holding a live capability is a member of the row's organization. */
   | { id: string; kind: 'p-live'; table: string; column: string; owner: string; person: ScanPerson; when?: { column: string; value: string }; group?: { value: string }
     /** Any one of these retires the row. */

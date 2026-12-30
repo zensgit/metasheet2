@@ -192,6 +192,14 @@ export const SCAN_OPTIONAL_ORG_COLUMNS: Readonly<Record<string, string>> = {
   'dingtalk_person_deliveries.org_id': 'history: a message sent before the column, with neither its rule nor its record left, says nobody; strict mode shows it to nobody, and enforcement refuses a new one without',
 }
 
+const sentThen = 'a record of what was sent then. Who sees the row follows from its own organization, and nothing is sent from it; the rule or record may be deleted, or be in another organization by now'
+
+/** References by which a record of the past names an object: listed by the scan, whatever became of the object (key -> why). */
+export const SCAN_HISTORY: Readonly<Record<string, string>> = {
+  'dingtalk_person_deliveries.automation_rule_id': sentThen,
+  'dingtalk_person_deliveries.record_id': sentThen,
+}
+
 const ownKey = 'the column is the key of the row itself'
 
 /** Scan items of the manifest that cannot find anything by construction (scan id -> why). */
