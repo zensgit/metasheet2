@@ -106,6 +106,10 @@ describeDb('deprovision effect provider witness (real DB, isolated schema)', () 
         PRIMARY KEY (user_id, org_id)
       )
     `.execute(db)
+    // A departure asks whether the person is still a member of another organization.
+    await sql`CREATE TABLE orgs (org_id text PRIMARY KEY, status text NOT NULL)`.execute(db)
+    await sql`CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text NOT NULL)`.execute(db)
+    await sql`CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text NOT NULL)`.execute(db)
     await sql`
       CREATE TABLE user_external_auth_grants (
         provider text NOT NULL,
