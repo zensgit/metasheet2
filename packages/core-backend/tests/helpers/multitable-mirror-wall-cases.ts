@@ -47,7 +47,7 @@ export function mirrorWallCases(get: () => MultiOrgFixture, setStrict: (strict: 
           const foreign = await send(refused ? target.record : objects.b.ids.record!)
           expect([foreign.status, foreign.text], action).toEqual([unknown.status, unknown.text])
           expect(foreign).toMatchObject(refused
-            ? { status: 422, code: 'MIRROR_PAIRING_INVALID' }
+            ? { status: 422, code: 'CROSS_ORG_REFERENCE' }
             : { status: 403, code: 'MIRROR_LINK_TARGET_UNAVAILABLE' })
           expect((await db.query('SELECT 1 FROM meta_links WHERE field_id = $1', [forward])).rowCount).toBe(Number(action === 'remove'))
         }

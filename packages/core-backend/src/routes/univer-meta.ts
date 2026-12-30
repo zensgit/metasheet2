@@ -17,7 +17,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
 import { CrossOrgReferenceError, assertBaseReferences, assertSheetReferences } from '../org/reference-wall'
-import { PrincipalNotInOrgError } from '../org/principal-wall'
+import { keepPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
 import { assertPermissionSubjects, lockViewOnSheet, missingPermissionSubject } from '../multitable/permission-principals'
 import { assertFormSharePrincipals } from '../multitable/form-share-principals'
 import { assertPersonCells, PersonFieldRestrictionError } from '../multitable/person-cell-wall'
@@ -1149,14 +1149,18 @@ function canManageFormShareForSheet(
 async function loadPublicFormAllowedSubjectSummaries(
   query: QueryFn,
   config: PublicFormConfig | null | undefined,
+  sheetId: string,
 ): Promise<{
   allowedUserIds: string[]
   allowedUsers: PublicFormAllowedSubjectSummary[]
   allowedMemberGroupIds: string[]
   allowedMemberGroups: PublicFormAllowedSubjectSummary[]
 }> {
-  const allowedUserIds = normalizePublicFormAllowlistIds(config?.allowedUserIds)
-  const allowedMemberGroupIds = normalizePublicFormAllowlistIds(config?.allowedMemberGroupIds)
+  // A stored list may still name somebody of another organization: strict mode does not say who.
+  const { userIds: allowedUserIds, groupIds: allowedMemberGroupIds } = await keepPrincipals(query, { sheetId }, {
+    userIds: normalizePublicFormAllowlistIds(config?.allowedUserIds),
+    groupIds: normalizePublicFormAllowlistIds(config?.allowedMemberGroupIds),
+  })
 
   const [userResult, groupResult] = await Promise.all([
     allowedUserIds.length > 0
@@ -1252,7 +1256,7 @@ async function serializePublicFormShareConfig(
   const expiryMs = parsePublicFormExpiryMs(publicForm?.expiresAt ?? publicForm?.expiresOn)
   const expiresAt = expiryMs === null ? null : new Date(expiryMs).toISOString()
   const status = !enabled || !publicToken ? 'disabled' : expiryMs !== null && Date.now() >= expiryMs ? 'expired' : 'active'
-  const allowlists = await loadPublicFormAllowedSubjectSummaries(query, publicForm)
+  const allowlists = await loadPublicFormAllowedSubjectSummaries(query, publicForm, view?.sheetId ?? '')
   return {
     enabled,
     publicToken,
