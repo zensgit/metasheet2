@@ -124,6 +124,7 @@ describe('MO-A2b fenced startup', () => {
     try {
       vi.stubEnv('MULTI_ORG_ENABLED', 'true')
       vi.stubEnv('EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'true')
+      vi.stubEnv('DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', 'true')
       for (const [strict, stream] of [[false, 'true'], [true, 'TRUE'], [true, 'true']] as const) {
         vi.stubEnv('ENABLE_METRICS_STREAM', stream)
         const server = new MetaSheetServer({

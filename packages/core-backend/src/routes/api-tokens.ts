@@ -56,6 +56,12 @@ const dingTalkGroupPaths = [
   '/api/multitable/dingtalk-groups/:id/test-send',
 ]
 
+/** Webhooks and group destinations belong to an organization: strict mode asks the session for one before any route. */
+function requireStrictActingOrg(req: Request, res: Response, next: NextFunction): void {
+  if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
+  next()
+}
+
 const CreateTokenSchema = z.object({
   name: z.string().min(1).max(100),
   scopes: z.array(z.enum(ALL_API_TOKEN_SCOPES as [string, ...string[]])).min(1),
@@ -495,10 +501,7 @@ export function apiTokensRouter(): Router {
     authenticate,
   )
 
-  router.use([...webhookPaths, ...dingTalkGroupPaths], (req, res, next) => {
-    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
-    next()
-  })
+  router.use([...webhookPaths, ...dingTalkGroupPaths], requireStrictActingOrg)
 
   router.get(tokenListPaths, async (req: Request, res: Response) => {
     const userId = getUserId(req)
