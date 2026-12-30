@@ -156,7 +156,7 @@
     "new": "  if (!scoped) return true\n",
     "lane": "db",
     "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
-    "filter": "rejects an unattributed token",
+    "filter": "gives foreign and unknown sheets the same answer",
     "check": "严格模式未限定范围的令牌仍限制在自己的组织"
   },
   {
@@ -216,7 +216,7 @@
     "new": "      const groupIds = allowedMemberGroupIds\n",
     "lane": "db",
     "testFile": "tests/integration/sessionless-entry-org.db.test.ts",
-    "filter": "refuses foreign people and groups",
+    "filter": "requires a local member on a protected form",
     "check": "受保护表单的成员组先滤到表单组织"
   },
   {
