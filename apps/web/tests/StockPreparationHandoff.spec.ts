@@ -637,7 +637,8 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     })
     expect(String(readCall![0])).toContain('/api/integration/stock-preparation/handoff?')
     expect(String(readCall![0])).toContain(`projectNo=${PROJECT_NO}`)
-    expect(readCall![1]).toBeUndefined()
+    const readOptions = readCall![1] as RequestInit | undefined
+    expect([readOptions?.method, readOptions?.body]).toEqual([undefined, undefined])
   })
 
   /**
