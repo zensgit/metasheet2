@@ -391,6 +391,19 @@ suite('first admission of people from a directory (real tables, strict mode)', (
       expect(await people.written()).toBe(before)
     })
 
+    it('by a run that finds the link they had here', async () => {
+      const [org, other] = [await people.org(), await people.org()]
+      const [source, who, moved] = [await people.connection(org), await people.person([org]), member('moved')]
+      const account = (await people.account(source, moved)).id
+      await people.link(account, who.id)
+      await people.q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [who.id])
+      await people.q('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [who.id, other])
+      const [link, before] = [await people.linkOf(account), await people.written({ links: false })]
+      expect(await pull(source, moved)).toMatchObject({ linkedCount: 1 })
+      expect(await people.linkOf(account)).toEqual(link)
+      expect(await people.written({ links: false })).toBe(before)
+    })
+
     it('a local account for them is answered like one for somebody who does not exist; an account without an organization gets its first', async () => {
       const [org, other] = [await people.org(), await people.org()]
       const ask = async (localUserId: string) => {
