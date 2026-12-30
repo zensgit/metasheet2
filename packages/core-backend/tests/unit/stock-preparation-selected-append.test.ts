@@ -148,6 +148,23 @@ describe('host-private selected stock preparation append', () => {
     expect(original).toEqual(before)
   })
 
+  it.each([true, false])('writes the verified unit only when the physical column exists (installed=%s)', async installed => {
+    const { run, fieldIdMap, fields, input, data, state } = fixture()
+    const unit = id('designUnit')
+    fieldIdMap.designUnit = unit
+    data[unit] = input.designUnit
+    if (installed) fields.push({ ...fields[0], id: unit, type: 'string' })
+    await run()
+    const created = vi.mocked(createRecord).mock.calls[0][0].data
+    expect(Object.hasOwn(created, unit)).toBe(installed)
+    if (installed) expect(created[unit]).toBe(input.designUnit)
+    expect(state.receipt?.design_unit).toBe(input.designUnit)
+    delete fieldIdMap.designUnit
+    delete data[unit]
+    await expect(run()).resolves.toMatchObject({ replayed: true })
+    expect(createRecord).toHaveBeenCalledTimes(1)
+  })
+
   it('rechecks authority before replay, ignoring renewed lease and planning clock but binding actor, unit and payload', async () => {
     const { input, run, records, data, state } = fixture()
     const first = await run()
@@ -218,6 +235,19 @@ describe('host-private selected stock preparation append', () => {
     ['a duplicate reference', 'INVALID', f => { f.input.checks = [f.check, f.check] }],
     ['unapproved columns', 'INVALID', f => { f.data[id('notes')] = 'no' }],
     ['a mapped manual column', 'INVALID', f => { f.fieldIdMap.notes = id('notes'); f.data[id('notes')] = 'no' }],
+    ['a unit different from the receipt', 'INVALID', f => {
+      f.fieldIdMap.designUnit = id('designUnit')
+      f.data[id('designUnit')] = 'other'
+    }],
+    ['a unit mapped to another column', 'SCHEMA_CHANGED', f => {
+      f.fieldIdMap.designUnit = id('notes')
+      f.data[id('notes')] = f.input.designUnit
+    }],
+    ['a retyped unit column', 'SCHEMA_CHANGED', f => {
+      f.fieldIdMap.designUnit = id('designUnit')
+      f.data[id('designUnit')] = f.input.designUnit
+      f.fields.push({ ...f.fields[0], id: id('designUnit'), type: 'number' })
+    }],
     ['physical aliasing', 'SCHEMA_CHANGED', f => {
       f.fieldIdMap.componentSpec = id('notes')
       f.data[id('notes')] = 'M2'
