@@ -66,6 +66,7 @@ print(json.dumps([dict(RepoTags=[ref], Layers=["lower.tgz", "upper.tar"]) for re
     if [[ "$FAULT" == wrong-ref ]]; then sed -i s/redis/other/ manifest.json; fi
     if [[ "$FAULT" == bad-layer ]]; then echo broken > upper.tar; fi
     tar -cf "$archive" manifest.json lower.tgz upper.tar
+    if [[ "$FAULT" == truncated ]]; then truncate -s -512 "$archive"; fi
     touch "$SAVED"
     [[ "$FAULT" != save ]]
     ;;
@@ -128,7 +129,7 @@ test('rejects latest and short revisions before touching Docker', (t) => {
   assert.equal(existsSync(out), false)
 })
 
-for (const fault of ['missing', 'revision', 'arch', 'save', 'raced', 'hidden-env', 'wrong-ref', 'bad-layer']) {
+for (const fault of ['missing', 'revision', 'arch', 'save', 'raced', 'hidden-env', 'wrong-ref', 'bad-layer', 'truncated']) {
   test(`fail closed on ${fault} without publishing a partial package`, (t) => {
     const { dir, out, run } = fixture(t)
     const result = run([build, sha, out], fault)
