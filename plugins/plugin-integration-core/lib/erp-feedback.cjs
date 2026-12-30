@@ -353,6 +353,21 @@ async function resolveObjectSheetId(provisioning, projectId, objectId) {
   return typeof sheet?.id === 'string' && sheet.id.trim() ? sheet.id : null
 }
 
+function isTemporarySheetLookupError(error) {
+  const code = error?.code || error?.cause?.code
+  if (code) {
+    return /^08[A-Z0-9]{3}$/.test(code) || [
+      '53300', '57014', '57P01', '57P02', '57P03',
+      'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
+      'ETIMEDOUT', 'ETIMEOUT', 'TIMEOUT', 'DB_TIMEOUT', 'DB_UNAVAILABLE', 'DATABASE_UNAVAILABLE',
+    ].includes(code)
+  }
+  const status = error?.status ?? error?.statusCode
+  if (status) return [408, 429, 502, 503, 504].includes(status)
+  return error?.name === 'TimeoutError' || /timeout|timed out|connection (terminated|refused|reset)/i.test(error?.message) ||
+    /\b(database|db) (is )?(unavailable|unreachable|not reachable|down)\b/i.test(error?.message)
+}
+
 async function resolveFields(provisioning, projectId, objectId, fieldIds, keyField) {
   if (typeof provisioning.resolveExistingObjectFieldIds === 'function') {
     // The schema lookup is scoped to registered objects. Other sheets use the authority's column list.
@@ -385,17 +400,11 @@ function toPhysicalData(logicalData, fieldIdMap) {
   return physical
 }
 
-function feedbackAccessCheck({ context, operatorId, sheetId, requiredFieldIds, report }) {
+function feedbackAccessCheck({ context, operatorId, sheetId, requiredFieldIds }) {
   const check = createTargetLookupCheck({ context, operatorId, sheetId })
   return async () => {
-    let columns
-    try {
-      columns = await check()
-      if (requiredFieldIds.some(id => columns.hidden.has(id))) throw sheetReadRefusal()
-    } catch (error) {
-      if (report) report.readFailed = true
-      throw error
-    }
+    const columns = await check()
+    if (requiredFieldIds.some(id => columns.hidden.has(id))) throw sheetReadRefusal()
     // The host lists every column as either readable or hidden.
     if (requiredFieldIds.some(id => !columns.readable.has(id))) throw new ErpFeedbackError('反馈列不存在。')
   }
@@ -478,8 +487,7 @@ function resendSupersededBy(row, physicalField, sentValue) {
   return Number.isFinite(rowAt) && Number.isFinite(sentAt) && rowAt > sentAt
 }
 
-// T-77: one conflicted row's update as the runner registers it — the key and the LOGICAL feedback fields as they were
-// handed to updateRecords (never a physical id; a re-send goes through the same machine-column strip).
+// T-77 stores the logical fields so a re-send goes through the same column checks.
 function pendingUpdateOf(update, key) {
   return {
     key,
@@ -572,7 +580,6 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
         })
       }
 
-      const report = isPlainObject(input.rowReport) ? input.rowReport : null
       const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId)
       if (!sheetId) throw new ErpFeedbackError('未找到反馈表。')
       // PR-6: a governed stock-prep sheet is refused before the field resolve and before any records IO.
@@ -624,13 +631,14 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
       const lookup = {
         sheetId, physicalKeyField,
         check: feedbackAccessCheck({
-          context, operatorId: input.operatorId, sheetId, report,
+          context, operatorId: input.operatorId, sheetId,
           requiredFieldIds: guardField ? [physicalKeyField, guardField] : [physicalKeyField],
         }),
       }
       // T-77: `input.rowReport` (a plain object the caller owns) is filled row by row AS the rows are written, so the
       // caller knows which rows landed and which were left conflicted even when a later row throws. The result object
       // itself is unchanged for every caller (E-03), except in re-send mode.
+      const report = isPlainObject(input.rowReport) ? input.rowReport : null
       const noteRow = (bucket, value) => {
         if (report) {
           if (!Array.isArray(report[bucket])) report[bucket] = []
@@ -709,9 +717,13 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
           writtenKeys.push(key)
           noteRow('writtenKeys', key)
         } catch (error) {
-          // A row-level failure that is not a version conflict stops a FIRST send as before (the rows before it are
-          // already in the report). A RE-SEND isolates it: that registration stays open, the others go on.
-          if (!resend) throw error
+          if (!resend) {
+            // Earlier rows already have their own outcomes. Access loss leaves the rest pending.
+            if (report && (error?.code === 'FORBIDDEN' || [401, 403].includes(error?.status ?? error?.statusCode))) {
+              for (const pending of normalizePendingUpdates(updates.slice(updates.indexOf(update)))) noteRow('pendingUpdates', pending)
+            }
+            throw error
+          }
           failedKeys.push(key)
         }
       }
@@ -753,8 +765,9 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
     const keyField = resolveKeyField(pipeline, options)
     if (!projectId || !objectId || !keyField) return
     const provisioning = context.api.multitable.provisioning
-    const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId).catch(() => {
-      throw new ErpFeedbackError('反馈表查询失败，请重试。')
+    const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId).catch((error) => {
+      if (isTemporarySheetLookupError(error)) throw new ErpFeedbackError('反馈表查询失败，请重试。')
+      return null
     })
     if (!sheetId) return
     if (typeof operatorId !== 'string' || !operatorId.trim()) {
@@ -897,18 +910,6 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         result,
       }
     } catch (error) {
-      const report = input.rowReport
-      if (report?.readFailed) {
-        const reported = new Set([...(report.writtenKeys || []), ...(report.unreadableKeys || []),
-          ...(report.pendingUpdates || []).map(update => update.key)])
-        report.pendingUpdates ||= []
-        for (const item of items) {
-          if (reported.has(item.key)) continue
-          const update = pendingUpdateOf(item, item.key)
-          if (item.status === 'synced' && item.sourceRecord) update.targetWriteKey = item.targetRecord._integration_idempotency_key
-          report.pendingUpdates.push(update)
-        }
-      }
       if (logger && typeof logger.warn === 'function') {
         logger.warn(`[plugin-integration-core] ERP feedback writeback failed: ${error && error.message ? error.message : error}`)
       }
@@ -1024,7 +1025,6 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
         objectId,
         keyField,
         updates,
-        rowReport: input.rowReport,
         resend: { syncedAtField: fieldMap.syncedAt },
       })
       const keysOf = (value) => (result && Array.isArray(value) ? value.map(String) : [])

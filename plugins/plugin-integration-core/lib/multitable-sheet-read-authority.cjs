@@ -2,8 +2,8 @@
 
 const { AdapterValidationError } = require('./contracts.cjs')
 
-function sheetReadRefusal() {
-  const error = new AdapterValidationError('Sheet unavailable. Refresh and try again.')
+function sheetReadRefusal(message = 'Sheet unavailable. Refresh and try again.') {
+  const error = new AdapterValidationError(message)
   error.status = 403
   error.code = 'FORBIDDEN'
   return error

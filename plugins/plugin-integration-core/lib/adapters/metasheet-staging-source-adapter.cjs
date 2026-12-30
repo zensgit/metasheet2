@@ -297,9 +297,7 @@ async function checkStoredStagingRow({ config, context, operatorId, pipeline, re
   if (!metadata.some(field => Object.hasOwn(record, field) || (transformed && Object.hasOwn(transformed, field)))) return
   const sheetId = record._metaSheetId
   if (!optionalString(sheetId) || sheetId.trim() !== sheetId || SANITIZATION_MARKER_PATTERN.test(sheetId)) {
-    const error = sheetReadRefusal()
-    error.message = '无法确认来源表，不能重放。'
-    throw error
+    throw sheetReadRefusal('无法确认来源表，不能重放。')
   }
   // Only a mapping for the stored sheet can explain the row's logical aliases.
   const object = pipeline.sourceObject
