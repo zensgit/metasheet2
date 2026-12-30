@@ -552,14 +552,18 @@ export function dataSourcesRouter(): Router {
       // consumer that treats an `items` entry as a usable source can receive one. Same visibility
       // as `items` (stored owner, or platform admin). Omitted when empty: for every caller with
       // nothing to see, the body stays byte-identical to what it was before this field existed.
-      const loadFailed = manager.listLoadFailedDataSources({ actor }).slice(0, isMultiOrgStrict() ? page.limit : undefined)
+      // Strict mode: the same page of both lists, and each says on its own whether more of it follows.
+      const failures = manager.listLoadFailedDataSources({ actor })
+      const { rows: loadFailed, hasMore: loadFailedHasMore } = isMultiOrgStrict()
+        ? pageOf(failures.slice(page.offset), page) : { rows: failures, hasMore: undefined }
       return res.json({
         ok: true,
         data: {
           items,
           total: visible.length,
           ...(hasMore === undefined ? {} : { hasMore }),
-          ...(loadFailed.length > 0 ? { loadFailed } : {})
+          ...(loadFailed.length > 0 ? { loadFailed } : {}),
+          ...(loadFailedHasMore === undefined || failures.length === 0 ? {} : { loadFailedTotal: failures.length, loadFailedHasMore })
         }
       })
     } catch (error) {
