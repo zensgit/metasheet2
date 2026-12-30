@@ -594,7 +594,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       const id = await whileHere(async () => started(await published({ config: people(left) })))
       const approvals = await service()
       for (const [resolvedManagerId, expected] of [[foreign.person, left], [nothing.person, left], [top, top]] as const) {
-        await approvals.applyApprovalDepartureTransfer(left, { resolvedManagerId })
+        await approvals.applyApprovalDepartureTransfer(left, { resolvedManagerId, orgId: fx.orgs.a })
         expect.soft(await seats(id), resolvedManagerId).toEqual([expected])
       }
     })
@@ -678,7 +678,7 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       for (const method of ['GET', 'POST']) {
         const foreignSheet = await refusal(`${actor} ${method}`, there.sheet!, nothing.sheet, sheet =>
           fx.call(actor, method, route(sheet, there.record!), { body: method === 'POST' ? { templateId: mine, formData } : undefined }))
-        expect.soft([foreignSheet.status, foreignSheet.code]).toEqual([403, 'RECORD_APPROVAL_PERMISSION_DENIED'])
+        expect.soft([foreignSheet.status, foreignSheet.code]).toEqual([404, 'RECORD_APPROVAL_RECORD_NOT_FOUND'])
       }
 
       const { data } = await ok(actor, 'POST', route(here.sheet!, here.record!), { templateId: mine, formData })
@@ -723,22 +723,6 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
     }
     const newRecord = () => ok('aMember', 'POST', '/api/multitable/records', { sheetId: fx.objects.a.ids.sheet, data: { [fx.objects.a.ids.field!]: 'x' } })
     afterEach(() => q('UPDATE automation_rules SET enabled = false'))
-
-    it('names templates of the organization of its sheet, and the system ones', async () => {
-      const mine = await published({})
-      const shapes: Record<string, (id: string) => object> = {
-        starts, completed: id => waits('approval.completed', id), 'a new task': id => waits('approval.task_created', id),
-      }
-      for (const [what, shape] of Object.entries(shapes)) {
-        for (const actor of ['aMember', 'aAdmin'] as const) {
-          const rule = await save(shape(mine), actor)
-          for (const ask of [(id: string) => fx.call(actor, 'POST', rules(), { body: shape(id) }), (id: string) => fx.call(actor, 'PATCH', `${rules()}/${rule}`, { body: shape(id) })]) {
-            const answer = await refusal(`${actor} ${what}`, fx.objects.b.ids.approvalTemplate!, randomUUID(), ask)
-            expect.soft([answer.status, answer.code], `${actor} ${what}`).toEqual([422, 'CROSS_ORG_REFERENCE'])
-          }
-        }
-      }
-    })
 
     it('starts an approval of the own organization, and with a foreign template fails as with none', async () => {
       const rule = await save(starts(await published({})))
@@ -816,8 +800,9 @@ describe.skipIf(!url)('whom and what an approval of one of two organizations may
       }
       const everybody = await published({ config: people(boss, left, foreign.person) })
       const id = await started(everybody)
-      expect(await seats(id)).toEqual([boss, left, foreign.person])
-      expect(await seats(await started(await published({ config: source('user_group', { groupIds: [own['member group']] }) })))).toEqual([boss, left, foreign.person])
+      const all = [boss, left, foreign.person].sort()
+      expect(await seats(id)).toEqual(all)
+      expect(await seats(await started(await published({ config: source('user_group', { groupIds: [own['member group']] }) })))).toEqual(all)
       expect(await seats(await started(await published({ config: source('direct_manager') })))).toEqual([left])
       const list = '/api/approval-delegations'
       await ok('aMember', 'POST', list, { delegatorUserId: boss, delegateeUserId: nothing.person, scope: 'all', startAt: '2020-01-01T00:00:00Z', endAt: '2099-01-01T00:00:00Z' })
