@@ -433,7 +433,7 @@ function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'work
     // malformed scope metadata as the narrowest legacy posture.
     // Compatibility mode goes on with the tenant that the backfill replaced.
     tenantId: normalizeTenantId(
-      !isMultiOrgStrict() && (record.tenant_backfilled || typeof record.tenant_before === 'string') ? record.tenant_before : record.tenant_id,
+      record.tenant_id,
     ),
     scopeKind: isDataSourceScopeKind(record.scope_kind) ? record.scope_kind : 'legacy_private',
   }
