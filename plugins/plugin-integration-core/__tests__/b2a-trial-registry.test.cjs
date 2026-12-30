@@ -655,6 +655,7 @@ async function unknownEntryPointsDefaultRefuse() {
     B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
     B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
     B2A_PURPOSE_STOCK_PREPARATION_LARGE_BOM,
+    'stock-preparation.inventory-refresh',
     B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
     B2A_PURPOSE_PIPELINE_RUNNER_READ,
     B2A_PURPOSE_SEALED_SNAPSHOT_SQLSERVER,
@@ -1643,7 +1644,4 @@ async function main() {
   process.stdout.write('b2a-trial-registry.test.cjs OK\n')
 }
 
-main().catch((error) => {
-  process.exitCode = 1
-  throw error
-})
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('b2a-trial-registry.test.cjs', main)

@@ -1,32 +1,59 @@
 'use strict'
 
 const { isDeepStrictEqual } = require('node:util')
-const { readStockPreparationInventory, inventorySnapshotAt } = require('./stock-preparation-inventory-snapshot.cjs')
+const { readStockPreparationInventory, inventorySnapshotAt, isInventorySnapshotFresh } = require('./stock-preparation-inventory-snapshot.cjs')
 
 const TABLE = 'integration_stock_prep_inventory_snapshot'
 
 // db is the plugin's scoped db.cjs helper. Only a completed channel read can reach the insert.
 // The snapshot and its groups are one append-only row. No preceding snapshot is ever updated.
 function createStockPreparationInventoryStore({ db, now = () => new Date(), ttlMs }) {
-  async function capture(input) {
+  async function capture(input, publish) {
     const snapshot = await readStockPreparationInventory({ ...input, now, ttlMs })
     if (!snapshot.complete) return snapshot
+    // A4's source column identifies only the adapter kind. The managed id binds a capture to
+    // its source and sorts by the ledger lease's monotone int4 epoch, even across clock skew.
+    const id = publish
+      ? `i1:${String(publish.epoch).padStart(10, '0')}:${publish.sourceKey}:${snapshot.inventorySnapshot}`
+      : snapshot.inventorySnapshot
     const row = {
-      tenant_id: snapshot.tenant, ledger: snapshot.ledger, id: snapshot.inventorySnapshot,
+      tenant_id: snapshot.tenant, ledger: snapshot.ledger, id,
       source: snapshot.source, data_as_of: new Date(snapshot.dataAsOf),
       started_at: new Date(snapshot.startedAt), finished_at: new Date(snapshot.finishedAt), complete: true,
       inventory: snapshot.inventory.map(({ tenant, ledger, inventorySnapshot, fresh, ...group }) => group),
     }
+    if (publish) await publish.recheck()
     try {
-      await db.transaction(async trx => {
+      const saved = await db.transaction(async trx => {
+        if (publish && !await publish.within(trx)) return false
         const result = await trx.insertOne(TABLE, row)
-        const saved = Array.isArray(result) ? result : result?.rows
-        if (!isDeepStrictEqual(saved, [row])) throw new Error('inventory_insert_unconfirmed')
+        const rows = Array.isArray(result) ? result : result?.rows
+        if (!isDeepStrictEqual(rows, [row])) throw new Error('inventory_insert_unconfirmed')
+        if (publish) await trx.pruneInventorySnapshots(snapshot.tenant, snapshot.ledger)
+        return true
       })
+      if (publish && saved === false) return { complete: false, reason: 'source_changed' }
     } catch {
       throw new Error('inventory_snapshot_write_failed')
     }
+    if (publish) return metadata(row, row.inventory.length)
     return inventorySnapshotAt(snapshot, { now: now() ?? null, ttlMs })
+  }
+
+  async function current({ tenant, ledger, sourceKey }, reader = db) {
+    // Check the newest publication, never search backwards for a matching old source.
+    const row = await reader.inventorySnapshotHead(tenant, ledger)
+    if (!row || row.tenant_id !== tenant || row.ledger !== ledger || row.complete !== true
+      || !sourceKey || row.id.split(':')[2] !== sourceKey) return null
+    return metadata(row, row.row_count)
+  }
+
+  function metadata(row, count) {
+    const snapshot = {
+      inventorySnapshot: row.id, complete: true, count, dataAsOf: row.data_as_of,
+      startedAt: row.started_at, finishedAt: row.finished_at,
+    }
+    return { ...snapshot, fresh: isInventorySnapshotFresh(snapshot, { now: now() ?? null, ttlMs }) }
   }
 
   async function load({ tenant, ledger, inventorySnapshot }) {
@@ -44,7 +71,7 @@ function createStockPreparationInventoryStore({ db, now = () => new Date(), ttlM
     }
   }
 
-  return { capture, load }
+  return { capture, load, current }
 }
 
 module.exports = { createStockPreparationInventoryStore }

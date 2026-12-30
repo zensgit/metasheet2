@@ -89,9 +89,10 @@ async function main() {
     // insertOneIfAbsent: the same sanctioned extension form as upsertOne (INSERT … ON CONFLICT (cols)
     // DO NOTHING), for append-only evidence keyed by a natural id (yida-issue-confirm-writeback.cjs).
     'insertOneIfAbsent',
+    'inventorySnapshotHead',
     'listKeptOpenHoldIds',
     'listReviewAfterDeferralIds',
-    'select', 'selectKeptHoldSubjects', 'selectOne',
+    'select', 'selectInventorySources', 'selectKeptHoldSubjects', 'selectOne',
     // selectOneForKeyShare: the writer's half of the external-system delete lock protocol
     // (external-system-pointer-lock.cjs). Same whitelist, same parameterization as
     // selectOneForUpdate; only the locking clause differs.
@@ -108,6 +109,45 @@ async function main() {
     'upsertOne',
   ]
   assert.deepEqual(publicKeys, expected, 'no rawQuery / execute / any raw SQL hook')
+
+  // Source discovery, current snapshot metadata and retention have fixed projections and scopes.
+  const tenant = "tenant'--"
+  const ledger = "ledger'--"
+  const sources = [{ id: 's1', tenantId: tenant }, { id: 's2', tenantId: tenant }]
+  const head = { id: 'i1:1', tenant_id: tenant, ledger, row_count: 3 }
+  const inventoryDb = mockDatabase({ nextRows: [sources, { rows: [head] }, [], { rows: sources }] })
+  const inventory = createDb({ database: inventoryDb })
+  assert.deepEqual(await inventory.selectInventorySources(tenant), sources)
+  assert.deepEqual(await inventory.inventorySnapshotHead(tenant, ledger), head)
+  assert.equal(await inventory.inventorySnapshotHead(tenant, ledger), null)
+  await inventory.transaction(async trx => {
+    assert.deepEqual(await trx.selectInventorySources(tenant, { forShare: true }), sources)
+    assert.equal(await trx.pruneInventorySnapshots(tenant, ledger), undefined)
+    for (const bad of [null, undefined, ' ', 7, {}]) {
+      await assert.rejects(inventory.selectInventorySources(bad), ScopeViolationError)
+      for (const args of [[bad, ledger], [tenant, bad]]) {
+        await assert.rejects(inventory.inventorySnapshotHead(...args), ScopeViolationError)
+        await assert.rejects(trx.pruneInventorySnapshots(...args), ScopeViolationError)
+      }
+    }
+  })
+  assert.equal(inventoryDb.calls.length, 5)
+  const [sourceQuery, headQuery, , recheck, prune] = inventoryDb.calls
+  assert.deepEqual(recheck, { ...sourceQuery, tx: true, sql: sourceQuery.sql + ' FOR SHARE' })
+  assert.deepEqual(sourceQuery.params, [tenant])
+  assert.match(sourceQuery.sql, /FROM integration_external_systems\s+WHERE tenant_id = \$1 AND status = 'active' AND role = 'source'/)
+  assert.match(sourceQuery.sql, /kind = 'erp:k3-wise-sqlserver'\s+AND config #> '\{objects,inventory\}' <> 'null'::jsonb\s+LIMIT 2/)
+  assert.doesNotMatch(sourceQuery.sql, /credentials|\*|->>|#>>|workspace_id =/)
+  for (const query of [headQuery, prune]) {
+    assert.deepEqual(query.params, [tenant, ledger])
+    assert.match(query.sql, /WHERE tenant_id = \$1 AND ledger = \$2 AND id LIKE 'i1:%'\s+ORDER BY id COLLATE "C" DESC/)
+    assert.doesNotMatch(query.sql, /RETURNING|\*/)
+  }
+  assert.match(headQuery.sql, /jsonb_array_length\(inventory\) AS row_count/)
+  assert.match(headQuery.sql, /LIMIT 1$/)
+  assert.equal(prune.tx, true)
+  assert.match(prune.sql, /OFFSET 3\s*\)[\s\S]+FOR UPDATE SKIP LOCKED[\s\S]+DELETE FROM integration_stock_prep_inventory_snapshot\s+WHERE tenant_id = \$1 AND ledger = \$2/)
+  for (const { sql } of inventoryDb.calls) assert.doesNotMatch(sql, /'--/)
 
   // --- 5. select builds parameterized SQL ------------------------------
   const mockDb5 = mockDatabase()
@@ -637,8 +677,8 @@ async function main() {
         // advisoryXactLock: HANDLE-ONLY (asserted absent from the root surface in 7c.), the
         // per-tenant "count then insert under a cap" mutex (stock-preparation-project-target-store.cjs).
         'advisoryXactLock',
-        'commit', 'countRows', 'deleteRows', 'insertMany', 'insertOne', 'readAppliedSnapshotSpecEvidence', 'readProtectedSnapshotSpecEvidence',
-        'readSelectedDeferralEvidence', 'readStandaloneDeferralEvidence', 'rollback', 'select', 'selectOne', 'selectOneForKeyShare', 'selectOneForUpdate',
+        'commit', 'countRows', 'deleteRows', 'insertMany', 'insertOne', 'inventorySnapshotHead', 'pruneInventorySnapshots', 'readAppliedSnapshotSpecEvidence', 'readProtectedSnapshotSpecEvidence',
+        'readSelectedDeferralEvidence', 'readStandaloneDeferralEvidence', 'rollback', 'select', 'selectInventorySources', 'selectOne', 'selectOneForKeyShare', 'selectOneForUpdate',
         // setLocalLockTimeout: HANDLE-ONLY (asserted absent from the root surface in 7e.), the stock-prep
         // sheet write lock's bound on how long its takeover / abandoned-lease clear / release may wait for
         // a row a stalled fenced write holds FOR SHARE (stock-preparation-project-write-lock.cjs, PR #6501 S1).
@@ -915,8 +955,4 @@ async function main() {
   console.log('✓ db.cjs: all CRUD + boundary + injection tests passed')
 }
 
-main().catch((err) => {
-  console.error('✗ db.cjs FAILED')
-  console.error(err)
-  process.exit(1)
-})
+require('./support/fail-closed-suite-runner.cjs').runFailClosedMain('db.test.cjs', main)

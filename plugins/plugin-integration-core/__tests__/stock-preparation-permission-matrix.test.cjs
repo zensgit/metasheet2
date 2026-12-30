@@ -22,7 +22,7 @@ const { consumableMap } = require('./support/consumable-storage.cjs')
 //   M-01 the three changed routes are gated on the NEW codes, and the four actor tiers land on the
 //        exact expected status per route (the matrix golden itself)
 //   M-02 NO PRIVILEGE REGRESSION: today's platform admin still passes every route in the manifest,
-//        including the two that stayed platform-admin
+//        including the platform-admin routes
 //   M-03 NO PRIVILEGE GAIN: a bare logged-in user, an integration:read holder and an
 //        integration:write holder gain NOTHING — R-11's zero-automatic mapping, asserted rather
 //        than assumed. Anonymous is refused everywhere with 401.
@@ -343,6 +343,8 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
       resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS,
     },
   }),
+  'inventory.status': () => ({ query: {}, authenticatedTenantId: TENANT_ID }),
+  'inventory.refresh': () => ({ body: {}, authenticatedTenantId: TENANT_ID }),
   'confirmationQueue.ensure': () => ({ body: {} }),
   'confirmationQueue.reconcile': () => ({ params: { actionId: 'plm-stock-preparation' }, body: {} }),
   // The shared mount()'s provisioning/records fakes only know the confirmation-decision LEDGER object
@@ -576,6 +578,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -651,6 +655,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -726,6 +732,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -801,6 +809,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -876,6 +886,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -951,6 +963,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -1026,6 +1040,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'pass',
     'members.customRoleUpdate': 'pass',
     'members.customRoleProjectTargets': 'pass',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -1101,6 +1117,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'pass',
     'members.customRoleUpdate': 'pass',
     'members.customRoleProjectTargets': 'pass',
+    'inventory.status': 'pass',
+    'inventory.refresh': 'pass',
     'confirmationQueue.ensure': 'pass',
     'confirmationQueue.reconcile': 'pass',
   }),
@@ -1180,6 +1198,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -1255,6 +1275,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -1795,8 +1817,8 @@ async function reconcileAndEnsureDidNotMove() {
   const ownerLevel = STOCK_PREP_WORKBENCH_CAPABILITIES.filter((capability) => capability.code === PLATFORM_ADMIN_GATE)
   assert.deepEqual(
     ownerLevel.map((capability) => capability.capability).sort(),
-    ['confirmationQueue.ensure', 'confirmationQueue.reconcile'],
-    'M-06: reconcile and ensure keep the PLATFORM_ADMIN_GATE code in this manifest',
+    ['confirmationQueue.ensure', 'confirmationQueue.reconcile', 'inventory.refresh', 'inventory.status'],
+    'M-06: ensure, reconcile and inventory require platform admin',
   )
   // WHAT THE MANIFEST CODE MEANS FOR RECONCILE, now that the route is also in the operator pull
   // split: this manifest governs the CONFIRMATION-QUEUE control set, and its reconcile control
@@ -2298,8 +2320,7 @@ async function projectSyncRefusesTheTiersItAlwaysRefused() {
 //
 // NUMBERING: M-09 and M-10 are taken above, so this is M-11.
 //
-// THE CONDITION EVERY OTHER ASSERTION IN THIS FILE RUNS UNDER. `call()` sets no
-// `authenticatedTenantId`, i.e. every actor in this suite models a token with NO tenant claim, whose
+// M-11 clears `authenticatedTenantId` even for inventory, modelling a token with NO tenant claim, whose
 // `user.tenantId` the host's auth middleware filled from the `x-tenant-id` REQUEST HEADER. That is
 // the real 222 deployment, and it is the hole W4 closes: on such a deployment the tenant a route acts
 // under is a value the caller wrote.
@@ -2315,9 +2336,7 @@ async function projectSyncRefusesTheTiersItAlwaysRefused() {
 //   * The capabilities already on `resolveOperatorValueScope` are UNCHANGED by the flag, because the
 //     scope already answers the question the door asks — it prefers the verified claim, refuses a
 //     contradicting carrier, refuses a tenantless principal, and makes the host vouch for the
-//     pairing. A claimless principal with a tenant of its own and a vouching host is admitted there
-//     BY DESIGN, and the flag must not quietly change that: if it did, the door would be shadowing
-//     the scope instead of backing it.
+//     pairing. Inventory also requires the verified claim whether the flag is on or off.
 //
 // The membership of those two sets is written out, not derived, so moving a route from one to the
 // other is a visible edit here. That is also what makes this block the F3 witness: before this PR
@@ -2349,6 +2368,8 @@ const TENANT_CLAIM_DOOR_CLOSES = Object.freeze([
 
 /** The capabilities the host-vouched operator scope already decides — the door adds nothing. */
 const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
+  'inventory.status',
+  'inventory.refresh',
   'confirmationQueue.valueEntry',
   // F3, this PR. It was in the list ABOVE until now.
   'confirmationQueue.confirm',
@@ -2459,19 +2480,20 @@ async function theTenantClaimDoorClosesTheHelperPlaneAndOnlyThat() {
   // THE ACTOR: a platform admin whose tenant was CARRIED, not proven — which is every admin on a
   // claimless deployment, including the 222 ops runner before it learned `--tenant-id`.
   const HEADER_FILLED_ADMIN = PLATFORM_ADMIN
+  const carriedOnly = { authenticatedTenantId: undefined }
 
   const disarmed = new Map()
   const armed = new Map()
   for (const capability of STOCK_PREP_WORKBENCH_CAPABILITIES) {
     await withTenantClaimFlag(null, async () => {
       const { routes } = mount()
-      disarmed.set(capability.capability, outcomeOf(await callCapability(routes, capability, HEADER_FILLED_ADMIN)))
+      disarmed.set(capability.capability, outcomeOf(await callCapability(routes, capability, HEADER_FILLED_ADMIN, carriedOnly)))
     })
     await withTenantClaimFlag('true', async () => {
       // A fresh mount per call: confirm mutates the seeded row, and the audit assertion below must
       // be about THIS request only.
       const harness = mount()
-      const res = await callCapability(harness.routes, capability, HEADER_FILLED_ADMIN)
+      const res = await callCapability(harness.routes, capability, HEADER_FILLED_ADMIN, carriedOnly)
       armed.set(capability.capability, outcomeOf(res))
       if (TENANT_CLAIM_DOOR_CLOSES.includes(capability.capability)) {
         assert.equal(
@@ -2511,6 +2533,9 @@ async function theTenantClaimDoorClosesTheHelperPlaneAndOnlyThat() {
       armed.get(id),
       `M-11: ${id} already proves its tenant through the host-vouched scope, so the door must not change it`,
     )
+  }
+  for (const id of ['inventory.status', 'inventory.refresh']) {
+    assert.equal(disarmed.get(id), '403:OPERATOR_SCOPE_TENANT_REQUIRED', `M-11: ${id} requires a verified claim even with the flag off`)
   }
   // …and the four it closes really were OPEN before, or "the door closed them" would be a claim about
   // a door that was never in front of anything.
