@@ -278,15 +278,19 @@ async function requireWebhookSheetAccess(req: Request, res: Response, userId: st
   return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true })
 }
 
+/** Strict mode: nothing of another organization is there, whoever asks. So this comes before any question about roles. */
+function refuseForeignOrg(res: Response, orgId: string): boolean {
+  if (!isMultiOrgStrict() || !orgId || orgId === actingOrgOf(res.req)) return false
+  res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Destination not found' } })
+  return true
+}
+
 async function requireOrgMemberAccess(res: Response, userId: string, orgId: string): Promise<boolean> {
   if (!orgId) {
     res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'orgId is required' } })
     return false
   }
-  if (isMultiOrgStrict() && orgId !== actingOrgOf(res.req)) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
-    return false
-  }
+  if (refuseForeignOrg(res, orgId)) return false
   // W4-PRE-1b item E (owner CHANGES_REQUESTED on the W4 re-ratify PR #4522, 2026-07-21): same
   // shape/same finding as attendance-admin.ts's `canReadAttendanceDirectoryReadiness` — a
   // deactivated platform account (`users.is_active=false`) must not keep DingTalk-group-
@@ -310,6 +314,7 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
 // Managing an organization's groups needs the administrator role AND an active membership of that
 // organization, platform administrators included (the rule of attendance-admin.ts resolveAttendanceAdminUserScope).
 async function requireOrgAdminAccess(req: Request, res: Response, userId: string, orgId: string): Promise<boolean> {
+  if (refuseForeignOrg(res, orgId)) return false
   if (!isAdminRequest(req)) {
     res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Admin role required' } })
     return false
