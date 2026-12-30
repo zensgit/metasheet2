@@ -1,5 +1,7 @@
 'use strict'
 
+const { requireMaterialRulesAccess } = require('./stock-preparation-project-target-store.cjs')
+
 const DEFAULT_WAREHOUSE_TABLE = 'integration_stock_prep_default_warehouse'
 const DEFAULT_WAREHOUSE_AUDIT = Object.freeze({
   action: 'project_fields_update',
@@ -114,7 +116,7 @@ function createStockPreparationDefaultWarehouseStore({ db, now } = {}) {
         if (typeof recheckAccess !== 'function') {
           throw new StockPreparationDefaultWarehouseError(500, STORE_FAILED_CODE, 'the default warehouse store needs an access check')
         }
-        await recheckAccess()
+        await requireMaterialRulesAccess(recheckAccess)
         const before = settingOfRow(current)
         if (before.version !== expectedVersion) throw versionConflict()
         if (before.warehouseCode === nextCode) return Object.freeze({ setting: before, written: false })
