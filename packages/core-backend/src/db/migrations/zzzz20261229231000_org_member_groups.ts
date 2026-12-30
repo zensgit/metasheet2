@@ -23,7 +23,7 @@ const READ_EVIDENCE = [
    SELECT 'platform_member_groups', id::text, 'default', 'single_org', 'migration:member-groups'
      FROM platform_member_groups WHERE (SELECT count(*) FROM orgs) = 1`,
   `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
-   SELECT DISTINCT 'platform_member_groups', m.group_id::text, h.org_id, 'member_home', 'child', 'migration:member-groups'
+   SELECT DISTINCT 'platform_member_groups', m.group_id::text, h.org_id, 'member_home', 'note', 'migration:member-groups'
      FROM platform_member_group_members m JOIN user_home_org h ON h.user_id = m.user_id`,
 ].join(';\n')
 
