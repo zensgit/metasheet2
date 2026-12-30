@@ -144,6 +144,13 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
     }
   }
 
+  const NOT_FOUND = [404, 'APPROVAL_NOT_FOUND'] as const
+  /** The attachment routes answer with a bare code. */
+  const refusalOf = ({ status, code, data }: Reply): readonly [number, string | undefined] => [status, code ?? data?.error]
+  const metricsOf = (id: string) => fx.call('bMember', 'GET', `/api/approvals/metrics/instances/${id}`)
+  const markRead = (id: string) => fx.call('bMember', 'POST', `/api/approvals/${id}/mark-read`, { body: {} })
+  const attachmentsOf = (id: string) => fx.call('bMember', 'POST', '/api/approval/attachments/refs', { body: { instanceId: id, ids: [attachmentOf(id)] } })
+
   const all = 'sourceSystem=all&pageSize=200'
   /** [what, route, the ties it shows to a member, the ties it shows to an administrator] */
   const LISTS: ReadonlyArray<readonly [string, string, readonly Arm[], readonly Arm[]]> = [
@@ -239,22 +246,25 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
     })
 
     const card = (id: string): string => createHmac('sha256', SECRET).update(id).digest('hex').slice(0, 32)
-    /** [what, how it is asked for one instance] */
-    const SINGLE: ReadonlyArray<readonly [string, (id: string) => Promise<Reply>]> = [
-      ['the detail', id => fx.call('bMember', 'GET', `/api/approvals/${id}`)],
-      ['the history', id => fx.call('bMember', 'GET', `/api/approvals/${id}/history`)],
-      ['the comments', id => fx.call('bMember', 'GET', `/api/approvals/${id}/comments`)],
-      ['the people to mention', id => fx.call('bMember', 'GET', `/api/approvals/${id}/comments/mention-candidates?q=s2a`)],
-      ['the metrics', id => fx.call('bMember', 'GET', `/api/approvals/metrics/instances/${id}`)],
-      ['the attachment list', id => fx.call('bMember', 'POST', '/api/approval/attachments/refs', { body: { instanceId: id, ids: [attachmentOf(id)] } })],
-      ['an attachment', id => fx.call('bMember', 'GET', `/api/approval/attachments/${attachmentOf(id)}/download`)],
-      ['the card', id => fx.call('bMember', 'GET', `/api/approval-card-deliveries/${deliveryOf(id)}?t=${card(deliveryOf(id))}`)],
-      ['marking as read', id => fx.call('bMember', 'POST', `/api/approvals/${id}/mark-read`, { body: {} })],
+    /** [what, how it is asked for one instance, how an unknown one is refused] */
+    const SINGLE: ReadonlyArray<readonly [string, (id: string) => Promise<Reply>, readonly [number, string]]> = [
+      ['the detail', id => fx.call('bMember', 'GET', `/api/approvals/${id}`), NOT_FOUND],
+      ['the history', id => fx.call('bMember', 'GET', `/api/approvals/${id}/history`), NOT_FOUND],
+      ['the comments', id => fx.call('bMember', 'GET', `/api/approvals/${id}/comments`), NOT_FOUND],
+      ['the people to mention', id => fx.call('bMember', 'GET', `/api/approvals/${id}/comments/mention-candidates?q=s2a`), NOT_FOUND],
+      ['the metrics', metricsOf, NOT_FOUND],
+      ['the attachment list', attachmentsOf, [404, 'not_found']],
+      ['an attachment', id => fx.call('bMember', 'GET', `/api/approval/attachments/${attachmentOf(id)}/download`), [404, 'not_found']],
+      ['the card', id => fx.call('bMember', 'GET', `/api/approval-card-deliveries/${deliveryOf(id)}?t=${card(deliveryOf(id))}`),
+        [404, 'APPROVAL_CARD_DELIVERY_NOT_FOUND']],
+      ['marking as read', markRead, NOT_FOUND],
     ]
     const answer = ({ status, text }: Reply, id: string): readonly [number, string] => [status, text.replaceAll(id, '<id>')]
 
-    it.each(SINGLE)('%s of a foreign instance answers like an unknown id', async (_name, ask) => {
-      const unknown = answer(await ask(UNKNOWN), UNKNOWN)
+    it.each(SINGLE)('%s of a foreign instance answers like an unknown id', async (_name, ask, refused) => {
+      const refusal = await ask(UNKNOWN)
+      expect(refusalOf(refusal)).toEqual(refused)
+      const unknown = answer(refusal, UNKNOWN)
       for (const arm of READABLE_ARMS) {
         const own = await ask(idOf('b', arm))
         expect.soft(own.status, `${arm} ${own.text.slice(0, 200)}`).toBe(200)
@@ -265,6 +275,10 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       }
       const { rows } = await fx.db.query('DELETE FROM approval_reads WHERE user_id = $1 RETURNING instance_id', [fx.users.bMember])
       expect(rows.map(row => row.instance_id).filter(id => !id.startsWith(`read-${suffix}-b-`))).toEqual([])
+    })
+
+    it('still says 403 for the metrics of an own instance the person may not read', async () => {
+      expect(refusalOf(await metricsOf(idOf('b', 'queue')))).toEqual([403, 'FORBIDDEN'])
     })
 
     it('refuses an administrator the instances of another organization', async () => {
@@ -564,6 +578,12 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
         }
         expect((await compatible(() => fx.call('bMember', 'GET', `/api/approvals/${id}`), 'true')).status).toBe(owner === 'b' ? 200 : 404)
       }
+    })
+
+    it('answers for an unknown instance as before', async () => {
+      expect(refusalOf(await compatible(() => metricsOf(UNKNOWN)))).toEqual([403, 'FORBIDDEN'])
+      const marked = await compatible(() => markRead(UNKNOWN))
+      expect([marked.status, marked.data]).toEqual([200, { ok: true, skipped: true, reason: 'instance_not_materialized' }])
     })
 
     it('leaves the section out of the readiness report', async () => {

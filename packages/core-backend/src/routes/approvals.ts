@@ -3698,6 +3698,12 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         params,
       )
       if (markReadResult.rows.length === 0) {
+        // Strict organization mode has no external source to wait for: the approval is not there for this session.
+        if (isMultiOrgStrict()) {
+          return res.status(404).json(
+            approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'),
+          )
+        }
         // Unsynced PLM / external reference — no-op so the detail view's
         // fire-and-forget call never toasts an error.
         return res.json({ ok: true, skipped: true, reason: 'instance_not_materialized' })
