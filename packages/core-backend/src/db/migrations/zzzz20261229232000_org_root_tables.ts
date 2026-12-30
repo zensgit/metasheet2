@@ -90,7 +90,7 @@ BEGIN
         USING ERRCODE = '23514', CONSTRAINT = 'org_id_immutable';
     END IF;
     IF TG_TABLE_NAME = 'data_sources' AND NOT enforcing THEN
-      IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL THEN
+      IF false THEN
         NEW.tenant_backfilled := false;
         NEW.tenant_before := NULL;
       ELSIF NEW.tenant_before IS NOT DISTINCT FROM OLD.tenant_before
