@@ -171,7 +171,7 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   EXEMPT('multitable/recovery-archive-restore-jobs.ts :: runRecoveryArchiveRestoreChunkTestOnly :: <no in-tree call>', '29', 'test-only export of the chunk seam; same writes as executeChunk.'),
   EXEMPT('multitable/recovery-archive-restore-jobs.ts :: runRecoveryArchiveRestoreL8ChunkTestOnly :: <no in-tree call>', '29', 'test-only export of the chunk seam; same writes as executeChunk.'),
   EXEMPT('multitable/approval-record-projection-service.ts :: ApprovalRecordProjectionService.reconcile :: fenceWriterEntry', '19', 'approval projection: hard-coded values into a system_kind sheet; convert refuses 422 (system_managed_sheet / approval_projection_sheet).'),
-  EXEMPT('routes/univer-meta.ts :: ensurePeopleSheetPreset :: fenceWriterEntry', '19', 'People preset: system_kind sheet, convert refuses 422.'),
+  VIA(EXEMPT('routes/univer-meta.ts :: ensurePeopleSheetPreset :: fenceWriterEntry', '19', 'People preset: system_kind sheet, convert refuses 422.'), ['syncOrganizationPeople']),
   EXEMPT('services/elearning-stats-multitable-projection.ts :: projectElearningStatsToMultitable :: fenceWriterEntry', '19', 'learning-stats projection: system_kind sheet, convert refuses 422.'),
   ENTRY_VIA(EXEMPT('routes/elearning-assignment-results.ts :: createElearningAssignmentResultsRouter :: saveResultSnapshot', 'new', 'Assignment roster projection: verifyObjects locks and validates the fixed system sheet schema after the fence before writeRows.'), ['saveResultSnapshot>writeRows']),
   EXEMPT('routes/univer-meta.ts :: run :: fenceWriterEntry', '20', 'createSeededSheet: every written key is a field id minted in the same transaction.'),
