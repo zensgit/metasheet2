@@ -72,17 +72,23 @@ const OUTSIDE_ALLOWLIST: ReadonlyArray<ImportEdge> = [
   ['routes/me-notification-wiring.ts', 'notifications/recipient-resolver'],
   ['routes/me-notification-wiring.ts', 'notifications/test-send-service'],
   ['routes/me-notification-wiring.ts', 'notifications/verification-evidence'],
+  ['services/approval-personal-channels.ts', 'notifications/adapters/dingtalk-work-notification-adapter'],
+  ['services/approval-personal-channels.ts', 'notifications/recipient-resolver'],
+  ['services/approval-personal-channels.ts', 'notifications/verification-evidence'],
+  ['services/approval-personal-policy.ts', 'notifications/notification-flags'],
   ['services/notification-adapter-bootstrap.ts', 'notifications/adapters'],
   ['services/notification-adapter-bootstrap.ts', 'notifications/adapters/notification-adapter'],
 ]
 
 describe('importers of the notification modules', () => {
-  it('are exactly the notification routes, production wiring, fingerprint helper and capability precondition', () => {
+  it('are exactly the notification routes, production wiring, approval notices, fingerprint helper and capability precondition', () => {
     expect(importEdgeViolations(importersFromOutside(), OUTSIDE_ALLOWLIST)).toEqual([])
   })
 
   it('uses exactly the same existing background-entry imports as the capability boundary', () => {
-    const notificationBackgroundEdges: ReadonlyArray<ImportEdge> = []
+    const notificationBackgroundEdges: ReadonlyArray<ImportEdge> = [
+      ['services/approval-personal-channels.ts', '../integrations/integration-capability-resolve-background'],
+    ]
     expect(notificationBackgroundEdges).toEqual(BACKGROUND_IMPORT_EDGES)
     expect(importEdgeViolations(collectCapabilityImportEdges(SRC).filter(([, specifier]) => BACKGROUND_MODULE.test(specifier)), notificationBackgroundEdges)).toEqual([])
   })
@@ -127,6 +133,7 @@ describe('importers of the notification modules', () => {
       ['notifications/verification-service.ts', './recipient-resolver'],
       ['routes/me-notification-endpoints.ts', '../notifications/provider-notification-registry'],
       ['routes/me-notification-wiring.ts', '../notifications/recipient-resolver'],
+      ['services/approval-personal-channels.ts', '../notifications/recipient-resolver'],
     ])).toEqual([])
   })
 
@@ -143,6 +150,7 @@ describe('importers of the notification modules', () => {
       ['notifications/verification-service.ts', '../integrations/dingtalk/notification-fingerprint'],
       ['routes/me-notification-wiring.ts', '../integrations/dingtalk/notification-fingerprint'],
       ['routes/me-notification-test-send.ts', '../services/notification-adapter-bootstrap'],
+      ['services/approval-personal-channels.ts', '../integrations/dingtalk/notification-fingerprint'],
     ])).toEqual([])
   })
 })

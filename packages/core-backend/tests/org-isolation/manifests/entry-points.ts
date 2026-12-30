@@ -540,6 +540,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'DELETE /api/tasks/:id/followers/:userId',
     ['OVERRIDE DELETE /api/tasks/:id/followers/:userId', { aliasOf: 'DELETE /api/tasks/:id/followers/:userId' }],
     'POST /api/tasks/:id/leave',
+    'POST /api/tasks/:id/nudge',
     'PATCH /api/tasks/:id/parent',
     'GET /api/tasks/:id/parent-candidates',
     'GET /api/tasks/:id/people',
@@ -1180,6 +1181,14 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/elearning/me/practice-sets/:practiceSetId/wrong-questions',
     'POST /api/elearning/media',
     ['GET /api/elearning/media/playback', { status: 'gap', owner: 'MO-H15', auth: 'signed-ticket', org: 'ticket' }],
+    'GET /api/elearning/onboarding',
+    'POST /api/elearning/onboarding',
+    'GET /api/elearning/onboarding/:version/records',
+    'POST /api/elearning/onboarding/:version/run',
+    'POST /api/elearning/onboarding/:version/state',
+    'GET /api/elearning/onboarding/:version/summary',
+    'POST /api/elearning/onboarding/preview',
+    'POST /api/elearning/onboarding/work-type',
     'GET /api/elearning/portal',
     'GET /api/elearning/profile',
     'PUT /api/elearning/training-plan-assignments/:planAssignmentId/revocation',
@@ -1201,6 +1210,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['start src/index.ts MetaSheetServer.startOnce startElearningMediaWorkers()', { auth: 'server', org: 'object' }],
     ['timer plugins/plugin-elearning/lib/jobs.cjs startJobsWorker setInterval((function))', { auth: 'server', org: 'object' }],
     ['timer plugins/plugin-elearning/lib/notification-runtime.cjs startNotificationRuntime setInterval((function))', { auth: 'server', org: 'object' }],
+    ['timer plugins/plugin-elearning/lib/onboarding-runtime.cjs startOnboardingRuntime setInterval((function))', { auth: 'server', org: 'object' }],
     ['timer plugins/plugin-elearning/lib/stats-daily-producer-runtime.cjs startStatsDailyProducerRuntime setInterval((function))', { auth: 'server', org: 'object' }],
   ],
   // MX-29 旧视图与看板
@@ -2278,6 +2288,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   // MX-63 钉钉个人消息与卡片发送
   'MX-63': [
     'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
+    'start src/index.ts MetaSheetServer.startOnce startApprovalPersonalNoticeWorker((function))',
+    'timer src/services/approval-personal-worker.ts startApprovalPersonalNoticeWorker setInterval(tick)',
   ],
   // MX-65 任务提醒、待办镜像、考勤通知投递
   'MX-65': [
@@ -2449,6 +2461,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'host-service elearningNotificationDispatch',
     'host-service elearningNotificationEligibility',
     'host-service elearningNotificationSource',
+    'host-service elearningOnboarding',
     'host-service elearningReminderProducer',
     'host-service elearningStatsDailyProjection',
     ['host-service getAttendanceApprovalInboxAccess', { owner: 'AOI' }],
@@ -2560,6 +2573,7 @@ export const MIDDLEWARE_LAYERS: Readonly<Record<string, number>> = {
   '/api/elearning-app/installation invalidJson src/routes/elearning-app-installation.ts': 1,
   '/api/elearning-app/installation jwtAuthMiddleware src/routes/elearning-app-installation.ts': 1,
   '/api/elearning/media jwtAuthMiddleware src/services/elearning-media-runtime.ts': 1,
+  '/api/elearning/onboarding <anonymous> src/routes/elearning-onboarding.ts': 1,
   '/api/employee-directory <anonymous> src/routes/employee-directory.ts': 2,
   '/api/employee-directory jwtAuthMiddleware src/routes/employee-directory.ts': 1,
   '/api/events <anonymous> src/routes/events.ts': 1,

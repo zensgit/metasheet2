@@ -3,6 +3,7 @@ import { attachBatchPostSummaries, hasFixedBatchPosts } from '../multitable/batc
 import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
 import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
+import { enqueueApprovalNotice } from './approval-personal-enqueue'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
 import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
@@ -15785,6 +15786,10 @@ export class ApprovalProductService {
     // guard covers ONLY unit mocks whose fake query returns an empty `rows` for this INSERT — those
     // paths never insert revision rows (no field writes), so the empty id is never consumed.
     const insertedId = result?.rows?.[0]?.id
+    if (record.fromStatus !== record.toStatus && record.action !== 'sign'
+      && APPROVAL_TERMINAL_STATUSES.some(status => status === record.toStatus)) {
+      await enqueueApprovalNotice(client, instanceId, insertedId)
+    }
     return insertedId != null ? String(insertedId) : ''
   }
 }

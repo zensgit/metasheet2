@@ -657,7 +657,10 @@ export interface MultitableProvisioningAPI {
     objectId: string
     fieldId: string
     propertyPatch: Record<string, unknown>
+    /** For select initialization, compare under the field lock and keep a concurrently saved list. */
+    expectedSelectProperty?: Record<string, unknown>
   }): Promise<{
+    propertyPatchSkipped?: true
     id: string
     sheetId: string
     name: string
@@ -1785,6 +1788,10 @@ export interface PluginServices {
       import('../services/elearning-exam').SettleExpiredElearningExamAttemptResult
     >
   }
+  /** Only plugin-elearning can ask core to scan for due onboarding assignments. */
+  elearningOnboarding?: {
+    runDue(): Promise<void>
+  }
   /**
    * E-learning L5 daily analytics materialization. Only plugin-elearning
    * receives this port. The plugin supplies the persisted job identity; core
@@ -1838,15 +1845,7 @@ export interface PluginServices {
    * No unsafe adapter to the generic notification service is inferred.
    */
   elearningNotificationDispatch?: {
-    dispatch(input: {
-      assignmentMemberId: string | null
-      deliveryId: string
-      idempotencyKey: string
-      kind: 'assignment_reminder' | 'training_available' | 'result_published'
-      orgId: string
-      payload: Record<string, unknown>
-      recipientUserId: string
-    }): Promise<
+    dispatch(input: import('../services/elearning-notification-dispatch').ElearningNotificationDispatchInput): Promise<
       | { outcome: 'sent' }
       | { outcome: 'retryable'; code: string }
       | { outcome: 'failed'; code: string }

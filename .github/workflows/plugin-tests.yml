@@ -380,7 +380,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          MIN_CONTRACT_TESTS=62
+          MIN_CONTRACT_TESTS=67
           if ! contract_out="$(node --test scripts/ops/integration-guard-required-wiring-contract.test.mjs 2>&1)"; then
             printf '%s\n' "$contract_out"
             echo "integration-guard contract: node --test exited non-zero (output above)" >&2
@@ -1298,6 +1298,7 @@ jobs:
             tests/unit/elearning-media-s3.test.ts \
             tests/unit/elearning-media-storage.test.ts \
             tests/unit/elearning-media-validation.test.ts \
+            tests/unit/elearning-onboarding-inbox.test.ts \
             tests/unit/elearning-pilot-routes.test.ts \
             tests/unit/elearning-pilot-runtime.test.ts \
             tests/unit/elearning-app-installation.test.ts \
@@ -1772,9 +1773,10 @@ jobs:
             tests/integration/elearning-assignment-results-source.db.test.ts \
             tests/integration/elearning-assignment-results-snapshot.db.test.ts \
             tests/integration/elearning-assignment-results-http.db.test.ts \
+            tests/integration/elearning-onboarding-followup.db.test.ts \
             --reporter=dot --reporter=json \
             --outputFile.json="$PWD/artifacts/elearning-assignment-results/vitest.json"
-          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3
+          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 4
 
       # E-learning V0.1 M1 media quota reservation against real Postgres.
       # DATABASE_URL is required (bash :? and the suite throws).
@@ -2928,6 +2930,7 @@ jobs:
             tests/integration/notification-verification-test-send.db.test.ts \
             tests/integration/notification-verification-production.db.test.ts \
             tests/integration/notification-capability-production.db.test.ts \
+            tests/integration/approval-personal-notices.db.test.ts \
             tests/integration/direct-permission-writers.db.test.ts \
             tests/integration/platform-role-assign-transaction.db.test.ts \
             tests/integration/attendance-role-writers-transaction.db.test.ts \
@@ -3034,7 +3037,7 @@ jobs:
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
             tests/integration/dingtalk-openid-review.db.test.ts \
             --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 189
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 190
           node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results

@@ -17,6 +17,7 @@
 //          the batch closed; a no-create apply answers no_creates and opens nothing; a later pull's new part is 本次 =
 //          首次 = 第2批 while the batch-1 row keeps 第1批 (E10: never re-stamped)
 //   LN-05b Two allocations a millisecond apart across process-local midnight use consecutive calendar days.
+//   LN-05c A successful repeat with no creates explains no_link at info in both lanes.
 //   LN-06  ON, installing ⇒ the preview answers the reason; apply / large approve / large chunk refuse 409 with nothing
 //          written and the job untouched
 //   LN-07  ON, _sheet absent or pending ⇒ history_pending, unstamped, no ledger write
@@ -334,10 +335,8 @@ function addSecondPart(h) {
 
 test('LN-05 ON, ready: the create leg stamps both physical cells; finished by value; no_creates opens nothing; a later new part is 第2批 / 第2批 and the batch-1 row keeps 第1批', async () => {
   const observations = []
-  const h = mount({ logger: { info() {}, warn() {}, error() {}, logWithoutRequestContext(level, message, fields) {
-    assert.equal(level, 'info')
-    assert.equal(message, '[plugin-integration-core] stock-preparation pull counts')
-    observations.push(fields)
+  const h = mount({ logger: { info() {}, warn() {}, error() {}, logWithoutRequestContext(...args) {
+    observations.push(args)
   } } })
   try {
     await withSwitch('true', async () => {
@@ -376,7 +375,9 @@ test('LN-05 ON, ready: the create leg stamps both physical cells; finished by va
         expected.push({ operation: 'apply', status: 'succeeded', ...plan, created: added, skipped, updated: 0, inactive: 0, failed: 0, held: 0,
           ...(batchNo === null ? { stamped: false, batchReason: 'no_creates' } : { stamped: true, batchNo, stampedRowCount: added }) })
       }
-      assert.deepEqual(observations, expected)
+      // Assert outside the best-effort logger, which deliberately catches callback failures.
+      const counts = '[plugin-integration-core] stock-preparation pull counts'
+      assert.deepEqual(observations.filter(([, message]) => message === counts), expected.map((fields) => ['info', counts, fields]))
     })
   } finally { h.restore() }
 })
@@ -397,6 +398,28 @@ test('LN-05b batch labels and ledger days roll over at process-local midnight', 
       assert.equal(second.applied.statusCode, 200, JSON.stringify(second.applied.body))
       assert.equal(second.applied.body.data.pullBatch.label, '第2批（2026-11-09）')
       assert.deepEqual(h.ledgerDb.rows(pbKit.T.batch).map((row) => row.display_day), ['2026-11-08', '2026-11-09'])
+    })
+  } finally { h.restore() }
+})
+
+test('LN-05c repeated small and large pulls with no creates explain no_link at info without a warning', async () => {
+  const entries = []
+  const h = mount({ logger: {
+    info() {},
+    error() {},
+    warn(...args) { entries.push(['contextual warn', ...args]) },
+    logWithoutRequestContext(...args) { entries.push(args) },
+  } })
+  try {
+    await withSwitch('true', async () => {
+      assert.equal((await pull(h)).applied.body.data.pullBatch.stamped, true)
+      const repeat = await pull(h)
+      const large = await largeFlow(h)
+      const expected = ['info', 'stock-preparation pull-batch finish: no new materials', { outcome: 'no_link', reason: 'no_creates' }]
+      assert.deepEqual(repeat.applied.body.data.pullBatch, { stamped: false, reason: 'no_creates' })
+      assert.deepEqual(large.chunks.at(-1).body.data.pullBatch, { stamped: false, reason: 'no_creates' })
+      assert.deepEqual(entries.filter(([, message]) => message.includes('pull-batch finish')), [expected, expected])
+      assert.equal(h.ledgerDb.rows(pbKit.T.execution).length, 1)
     })
   } finally { h.restore() }
 })
@@ -925,6 +948,7 @@ test('LN-21 S6 C-6 (MF-1): a takeover right before the allocation ⇒ 409 LEASE_
 
 test('LN-22 (MF-1) the finish runs INSIDE the guard host-write bracket (open, finish, close — as AW-8 pins for the allocation) and hands the store the lane holder assert; the catch-path finish too', async () => {
   const order = []
+  const entries = []
   const holderWithin = async () => {}
   const store = {
     async readSheetState() {
@@ -947,6 +971,10 @@ test('LN-22 (MF-1) the finish runs INSIDE the guard host-write bracket (open, fi
     runId: 'table-action-apply:syn-ln22',
     canonicalRows: (rows) => rows,
     writeFence,
+    logger: {
+      warn(...args) { entries.push(['contextual warn', ...args]) },
+      logWithoutRequestContext(...args) { entries.push(args) },
+    },
   })
   assert.equal(run.evaluation.ready, true, 'calibration: a ready run')
   await run.finish({ status: 'succeeded', pullBatch: { allocated: true, stampedRowCount: 1 } })
@@ -954,6 +982,30 @@ test('LN-22 (MF-1) the finish runs INSIDE the guard host-write bracket (open, fi
   order.length = 0
   await run.finishFailed()
   assert.deepEqual(order, ['bracket:open', 'finish', 'holder', 'bracket:close'], 'the catch-path finish is bracketed too')
+
+  const empty = { status: 'succeeded', pullBatch: { allocated: false, stampedRowCount: 0 } }
+  // A matching older batch that could not be closed also returns no_link. Keep that warning.
+  store.finish = async () => ({ outcome: 'no_link' })
+  await run.finish(empty)
+  store.finish = async () => ({ outcome: 'no_link', reason: 'no_creates' })
+  await run.finish({ status: 'succeeded', pullBatch: { allocated: true, stampedRowCount: 1 } })
+  await run.finish({ status: 'succeeded', pullBatch: { allocated: true, stampedRowCount: 0 } })
+  await run.finish({ ...empty, status: 'partial' })
+  await run.finishFailed()
+  for (const outcome of ['holder_refused', 'already_finished']) {
+    store.finish = async () => ({ outcome })
+    await run.finish(empty)
+  }
+  for (const code of [PULL_BATCH_ERROR_CODES.STORE_FAILED, 'STOCK_PREP_PULL_BATCH_SYNTHETIC_UNLISTED']) {
+    store.finish = async () => { throw Object.assign(new Error('synthetic host detail'), { code }) }
+    assert.equal(await run.finish(empty), null)
+  }
+  assert.deepEqual(entries, [
+    ...['no_link', 'no_link', 'no_link', 'no_link', 'no_link', 'holder_refused', 'already_finished'].map((outcome) =>
+      ['warn', 'stock-preparation pull-batch finish was a no-op', { outcome }]),
+    ['warn', 'stock-preparation pull-batch finish failed', { code: PULL_BATCH_ERROR_CODES.STORE_FAILED }],
+    ['warn', 'stock-preparation pull-batch finish failed', { code: 'unknown' }],
+  ])
 })
 
 test('LN-23 (MF-2) the §6.4 chunk-gate rows: no plan on a resolved sheet / band no longer proven / unresolved sheet ⇒ 409 REPLAN, job untouched; switch OFF after an ON plan ⇒ the chunk runs UNSTAMPED with zero ledger IO (the kill switch)', async () => {

@@ -191,7 +191,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/elearning-assignment-results.ts': {
     sites: { rowLock: 1, declaration: 1 },
     state: 'declares',
-    note: 'The results reader and exporter declare the actor shared before locking the account, membership and session.',
+    note: 'Results and onboarding declare the actor shared before locking the account, membership and session. Onboarding includes the profile subject or the planned batch owner and learners in that declaration.',
   },
   'packages/core-backend/src/routes/org-profile.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'The profile update reads the acting user with FOR SHARE before updating the organization profile.' },
   'packages/core-backend/src/routes/roles.ts': { sites: { factWrite: 8, factHelper: 1, declaration: 3 }, state: 'declares', note: 'Declared, each as the first lock of its transaction: create and update (the operator, shared), delete (every member of the role, exclusive, and the operator, shared; the members are read before the transaction, held against the capacity limit together with the operator, and read again under the role row lock).' },
@@ -207,6 +207,22 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/services/elearning-certificate-surface.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-credit-adjustment-postgres.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-direct-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/services/elearning-onboarding-certificates.ts': {
+    sites: { declaration: 1 }, state: 'declares',
+    note: 'Certificate issuance declares all plan owners and prospective graduates shared before owner checks and the locking graduate query.',
+  },
+  'packages/core-backend/src/services/elearning-onboarding-followup.ts': {
+    sites: { declaration: 1 }, state: 'declares',
+    note: 'Follow-ups declare the rule owner and planned learners shared before verifying the owner and rechecking the recipients with row locks.',
+  },
+  'packages/core-backend/src/services/elearning-onboarding-inbox.ts': {
+    sites: { rowLock: 1 }, state: 'reader-unverified',
+    note: 'The inbox helper locks active recipient accounts on the supplied assignment transaction. It does not declare users itself.',
+  },
+  'packages/core-backend/src/services/elearning-onboarding.ts': {
+    sites: { declaration: 1 }, state: 'declares',
+    note: 'The timer declares the owner and planned learners shared before running a batch. Manual runs and work type changes use the shared declaration in the results session reader.',
+  },
   'packages/core-backend/src/services/elearning-question-practice-postgres.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/elearning-training-plan-assignment.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/services/stock-prep-model-settings.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'Model configuration changes verify the active administrator account, role grant and organization membership with FOR SHARE.' },

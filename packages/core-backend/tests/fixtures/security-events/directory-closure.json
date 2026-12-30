@@ -1731,30 +1731,6 @@
     ],
     [
       "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "<non-literal>",
-      "require",
-      "false",
-      "{ CANONICAL_KEY_FIELD }",
-      "28714a678cfbc4da3ce83c55a2485c8e48e80f7988be8dc99effc874b8a7b010"
-    ],
-    [
-      "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "<non-literal>",
-      "require",
-      "false",
-      "{ STOCK_PREPARATION_MAIN_TABLE_TEMPLATE }",
-      "d2079b37b438607be90574425cde42a91ffcce3aa01e1ef9a8a8ac6d3319d8df"
-    ],
-    [
-      "scripts/ops/stock-preparation-derive-target-binding.mjs",
-      "<non-literal>",
-      "require",
-      "false",
-      "{ normalizeCustomerPack }",
-      "ced69ad80018dc0ffb95ef79ef6fbd47a04ff9836a97c55185f9869534a00113"
-    ],
-    [
-      "scripts/ops/stock-preparation-derive-target-binding.mjs",
       "createRequire",
       "loader-reference",
       "<module>",
@@ -9881,6 +9857,14 @@
       "symbol": "canReadApprovalInstance",
       "category": "warning-or-error",
       "ordinal": 1,
+      "sha256": "3f96185ab5462af29749f51e8134000aa515b07d24ef72cbf76e2aa5c142dcc0",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/approval-instance-readability.ts",
+      "symbol": "canReadApprovalInstance",
+      "category": "warning-or-error",
+      "ordinal": 2,
       "sha256": "0f7857c818ad7e498e855fd87d8c806f4b0540dc11e8cb52c2fecf1d42c67aef",
       "coverage": "pending_other_source"
     },
@@ -10058,6 +10042,14 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "489081c368c19f20fcef4efa29a05dc7f3a3f3fcb28ccfb0f154255f2a4421fc",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-onboarding.ts",
+      "symbol": "runDueElearningOnboarding",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "abc03b44b4d02cbb6e11b8fd38cff0b9aaff6a50bdf003d2b16c22544af375d3",
       "coverage": "pending_other_source"
     },
     {

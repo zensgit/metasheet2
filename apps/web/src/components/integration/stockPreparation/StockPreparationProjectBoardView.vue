@@ -158,7 +158,7 @@
     <!-- P0-3 「下一步」条 — the workspace's ONE filled primary button (G1). §4.2's seven rules,
          evaluated by the pure `operatorNextStep` — this bar never invents its own priority order. -->
     <section
-      v-if="nextStep"
+      v-if="nextStep && (nextStep.key !== 'clear' || handoffRefresh === 'idle')"
       class="sp-board__next-step"
       data-testid="stock-prep-project-board-next-step"
       :data-next-step="nextStep.key"
@@ -176,6 +176,7 @@
         class="sp-board__next-step-button"
         data-testid="stock-prep-project-board-next-step-action"
         data-primary-cta="stock-prep-project-board-next-step"
+        :disabled="nextStep.action === 'notify-next' && busy"
         @click="onNextStepAction"
       >
         {{ bi(nextStep.actionZh, nextStep.actionEn) }}
@@ -213,8 +214,14 @@
         </button>
       </div>
 
-      <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
+      <p v-if="handoffNotice || handoffRefresh === 'failed'" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
         {{ handoffNotice }}
+        <template v-if="handoffRefresh === 'failed'">
+          {{ bi('最新交接状态暂时读不到。', 'The latest handoff status is temporarily unavailable.') }}
+          <button type="button" class="sp-board__quiet" data-testid="stock-prep-project-board-handoff-retry" @click="refreshHandoff">
+            {{ bi('重新读取交接状态', 'Reload handoff status') }}
+          </button>
+        </template>
       </p>
       <p v-if="exportEmptyNotice" class="sp-board__notice" data-testid="stock-prep-project-board-export-empty">
         {{ bi(
@@ -656,10 +663,10 @@
           type="button"
           class="sp-board__link"
           data-testid="stock-prep-project-fields-save"
-          :disabled="fieldsBusy || !fieldsChanged"
+          :disabled="fieldsBusy || !fieldsEditable || !fieldsChanged"
           @click="saveProjectFields"
         >
-          {{ fieldsBusy
+          {{ fieldsBusy && !fieldsConflict
             ? bi(fieldsPlain('fields_saving').zh, fieldsPlain('fields_saving').en)
             : bi(fieldsPlain('fields_save_action').zh, fieldsPlain('fields_save_action').en) }}
         </button>
@@ -671,6 +678,12 @@
           {{ bi(fieldsPlain('fields_archived_readonly').zh, fieldsPlain('fields_archived_readonly').en) }}
         </p>
         <p v-else class="sp-board__hint">{{ bi(fieldsPlain('fields_hint').zh, fieldsPlain('fields_hint').en) }}</p>
+        <p v-if="fieldsUnverified" class="sp-board__hint" role="status">
+          {{ bi('已保留草稿。核对项目登记后才能保存。', 'Draft kept. Verify the project registration before saving.') }}
+          <button type="button" class="sp-board__link" data-testid="stock-prep-project-fields-verify" :disabled="fieldsBusy" @click="retryFieldsVerification">
+            {{ bi('重新核对', 'Check again') }}
+          </button>
+        </p>
         <p
           v-if="fieldsNotice"
           class="sp-board__hint"
@@ -683,6 +696,28 @@
           <span v-if="fieldsNoticeText.zhNext">{{ bi(fieldsNoticeText.zhNext, fieldsNoticeText.enNext ?? '') }}</span>
           <code v-if="fieldsNotice.kind === 'refused' && fieldsNotice.code" class="sp-board__token">{{ fieldsNotice.code }}</code>
         </p>
+        <div v-if="fieldsConflict" class="sp-board__fields-conflict" data-testid="stock-prep-project-fields-conflict">
+          <span v-if="fieldsBusy">{{ bi('正在读取最新值…', 'Loading the latest values…') }}</span>
+          <template v-else-if="!conflictingFields.length">
+            {{ bi('未能读取最新值。', 'Could not load the latest values.') }}
+            <button type="button" class="sp-board__link" data-testid="stock-prep-project-fields-retry" @click="readProjectFieldsConflict">
+              {{ bi('重新读取', 'Try again') }}
+            </button>
+          </template>
+          <div v-for="key in conflictingFields" :key="key" class="sp-board__fields-choice">
+            <span>
+              {{ bi(fieldsPlain(`field_${key}`).zh, fieldsPlain(`field_${key}`).en) }}
+              {{ bi('最新值', 'Latest value') }}
+              <strong>{{ projectFields.fields?.[key] ?? bi('（空）', '(empty)') }}</strong>
+            </span>
+            <button type="button" class="sp-board__link" :data-testid="`stock-prep-project-fields-use-latest-${key}`" @click="resolveProjectField(key, 'latest')">
+              {{ bi('采用最新值', 'Use latest value') }}
+            </button>
+            <button type="button" class="sp-board__link" :data-testid="`stock-prep-project-fields-keep-draft-${key}`" @click="resolveProjectField(key, 'draft')">
+              {{ bi('保留我的草稿', 'Keep my draft') }}
+            </button>
+          </div>
+        </div>
       </div>
       <StockPreparationProjectRules
         v-if="rulesVisible"
@@ -994,7 +1029,9 @@ import {
   stockPrepProjectFieldsDraft,
   stockPrepProjectNumbersMatch,
   stockPrepProjectTargetFillTarget,
+  STOCK_PREP_PROJECT_FIELD_KEYS,
   STOCK_PREP_PROJECT_FIELD_TEXT_LIMITS,
+  type StockPrepProjectFieldKey,
   type StockPrepProjectFieldsDraft,
   type StockPrepProjectFieldsSaveOutcome,
   type StockPrepProjectFieldsState,
@@ -1145,9 +1182,12 @@ const errorShape = ref<'read' | 'write'>('read')
  * no error and nothing on screen to suggest the numbers belonged to another job.
  */
 let loadGeneration = 0
+// A background refresh belongs to the current opening. Leaving and reopening the same number starts another.
+const projectOpening = ref(0)
 const board = ref<StockPreparationProjectBoard | null>(null)
-const handoff = ref<StockPreparationHandoffCursor | null>(null)
+const handoff = ref<StockPreparationHandoffCursor | null | undefined>(null)
 const handoffNotice = ref<string>('')
+const handoffRefresh = ref<'idle' | 'reading' | 'failed' | 'reopen'>('idle')
 const exportEmptyNotice = ref(false)
 const projectNoInputEl = ref<HTMLInputElement | null>(null)
 const switchProjectEl = ref<HTMLButtonElement | null>(null)
@@ -1202,9 +1242,11 @@ watch([openedProjectNo, () => props.projectNo, () => props.scope.tenantId, () =>
 function boardSessionSignature(): string {
   try {
     const session = readAuthSessionSignature()
-    if (session === 'invalid') return 'invalid'
+    const browserScope = readStockPrepBrowserScope()
+    if (session === 'invalid' || browserScope === null) return 'invalid'
     return JSON.stringify([
       session,
+      browserScope,
       localStorage.getItem('user_permissions'),
       localStorage.getItem('user_roles'),
     ])
@@ -1709,7 +1751,9 @@ const archiveText = computed<StockPrepPlainEntry>(() => {
  * reading it as "finished" told the last handler 「已经走完最后一步」 about the step still in front of them.
  */
 const turnText = computed<string>(() => {
+  if (handoffRefresh.value === 'reopen') return bi('请重新打开项目，核对交接状态。', 'Reopen the project to check the handoff status.')
   const cursor = handoff.value
+  if (cursor === undefined) return bi('暂时读不到交接状态。', 'Handoff status is temporarily unavailable.')
   if (!cursor) return bi('这台系统没有设置流转顺序', 'No handoff order is set up on this system')
   if (cursor.completed) return bi('已经走完最后一步', 'The last step is done')
   const step = cursor.currentStepKey ?? ''
@@ -1781,7 +1825,7 @@ const rowsTooltip: StockPrepPlainText = {
 
 const notifyTitle = computed<string>(() => {
   const cursor = handoff.value
-  if (!cursor) return ''
+  if (!cursor || handoffRefresh.value !== 'idle') return ''
   // An owed notice is this caller's to send even when the turn is somebody else's — the queue's own
   // invitation sentence, so the two surfaces say the same thing about the same state.
   if (stockPreparationHandoffResendableStepKey(cursor)) {
@@ -1805,7 +1849,7 @@ const notifyTitle = computed<string>(() => {
  * that hop and which stays theirs to send after the turn, or the whole chain, has moved on.
  * The server re-checks the handler on the POST whatever this says; the page only stops hiding it.
  */
-const notifyPressable = computed<boolean>(() => stockPreparationHandoffMayPress(handoff.value))
+const notifyPressable = computed<boolean>(() => handoffRefresh.value === 'idle' && stockPreparationHandoffMayPress(handoff.value))
 
 /**
  * WHAT A PRESS WOULD SEND, once, for everything that names it: an owed resend (the press sends THAT
@@ -2068,6 +2112,7 @@ watch(posture, (value) => {
 })
 
 async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read', isCurrent: () => boolean = () => true): Promise<void> {
+  const opening = projectOpening.value
   busy.value = true
   errorCode.value = null
   errorReason.value = null
@@ -2075,7 +2120,7 @@ async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read', 
   try {
     await work()
   } catch (error) {
-    if (!isCurrent()) return
+    if (opening !== projectOpening.value || !isCurrent()) return
     const code = (error as { code?: unknown })?.code
     // PR-7: the clamped reason token (StockPreparationConfirmApiError.reason) — already lower_snake or null.
     const reason = (error as { reason?: unknown })?.reason
@@ -2086,7 +2131,7 @@ async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read', 
       ? code
       : (shape === 'write' ? 'STOCK_PREPARATION_CONFIRM_REQUEST_FAILED' : 'STOCK_PREPARATION_PROJECT_BOARD_READ_FAILED')
   } finally {
-    busy.value = false
+    if (opening === projectOpening.value) busy.value = false
   }
 }
 
@@ -2145,7 +2190,7 @@ async function loadDirectory(): Promise<void> {
       if (home && next.deletedRecentProjectNos?.length) recentProjects.value = readStockPrepRecentProjects(props.scope)
     }
   } catch (error) {
-    if (mine === directoryGeneration) {
+    if (mine === directoryGeneration && !checkBoardSession()) {
       directory.value = null
       directoryErrorCode.value = error instanceof StockPreparationConfirmApiError ? error.code : null
     }
@@ -2201,7 +2246,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   const target = projectNo.trim()
   const stale = () => mine !== loadGeneration || openedProjectNo.value !== target || checkBoardSession()
   const changesProject = openedProjectNo.value !== target
-  const refresh = mode === 'refresh' && board.value !== null && !changesProject
+  const refresh = mode === 'refresh' && !changesProject
   // Read the remembered conclusion BEFORE this mount's own `watch(posture)` overwrites it — that
   // watch fires as soon as the board lands, so anything read afterwards would be this mount's own
   // echo rather than what the previous mount left behind. A refresh must not re-read it: by then the
@@ -2214,10 +2259,13 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   if (target) projectDeleteSucceeded.value = false
   if (!refresh) {
     // A refresh that is still waiting for an answer belongs to the project just left, and will not end this itself.
+    projectOpening.value++
+    busy.value = false
     refreshing.value = false
     board.value = null
     handoff.value = null
     handoffNotice.value = ''
+    handoffRefresh.value = 'idle'
     exportEmptyNotice.value = false
     projectTarget.value = null
     progressReadFor = ''
@@ -2227,14 +2275,15 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
   // a 404 DISABLED and means "no line", not an error the operator should see).
   const sheetRead = loadProjectTarget(target)
-  if (refresh) {
+  if (refresh && board.value !== null) {
     refreshing.value = true
     errorCode.value = null
     errorShape.value = 'read'
     try {
-      const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
-      if (stale()) return
+      const previousHandoff = handoff.value
       const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
+      if (stale()) return
+      const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
       // The badge reads both answers: a new board beside the earlier sheet state could call an unfinished project ready.
       await sheetRead
       // STALE RESPONSES ARE DROPPED, not rendered. If a newer load started while this one was in
@@ -2242,7 +2291,11 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       // looking at any more, and writing it would silently show them the wrong board.
       if (stale()) return
       board.value = next
-      handoff.value = nextHandoff
+      // A read started before an advance must not restore the old handler while the sheet loads.
+      if (handoff.value === previousHandoff && handoffRefresh.value !== 'reading'
+        && (nextHandoff || handoffRefresh.value === 'idle')) {
+        applyHandoffRefresh(previousHandoff, nextHandoff)
+      }
     } catch {
       // A BACKGROUND re-read that fails says nothing. The operator did not ask for it, the numbers
       // on screen are still the ones that were correct a moment ago, and an error banner about a
@@ -2253,15 +2306,14 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     return
   }
   await run(async () => {
-    const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
-    if (stale()) return
-    // The handoff route may not exist on this deployment. `null` means "render no button", and only
-    // an absent/unconfigured route produces it — a real failure still surfaces as an error code.
+    // A timed-out or absent handoff leaves the board available without a turn.
     const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
+    if (stale()) return
+    const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
     if (stale()) return
     board.value = next
     handoff.value = nextHandoff
-  })
+  }, 'read', () => !stale())
   if (!stale()) boardAnsweredFor.value = target
 }
 
@@ -2322,6 +2374,8 @@ function resetHomeContext(): void {
   quickOpenTrigger = null
   resetProjectDirectory()
   loadGeneration++
+  projectOpening.value++
+  busy.value = false
   projectTargetGeneration++
   refreshing.value = false
   homeGeneration.value++
@@ -2549,10 +2603,47 @@ function onNextStepAction(): void {
 /** Somebody else moved this step first; the server's compare-and-set refused the press (409). */
 const HANDOFF_STEP_MISMATCH_CODE = 'STOCK_PREPARATION_HANDOFF_STEP_MISMATCH'
 
+function applyHandoffRefresh(previous: typeof handoff.value, next: typeof handoff.value): void {
+  if (handoffRefresh.value === 'reopen') return
+  // A timeout says nothing about the turn. Keep the known target to compare with the next answer.
+  if (previous && next === undefined) {
+    handoffRefresh.value = 'failed'
+    return
+  }
+  if (previous && next && (previous.projectNo !== next.projectNo
+    || (previous.expectedTargetId ?? null) !== (next.expectedTargetId ?? null))) {
+    handoffRefresh.value = 'reopen'
+    return
+  }
+  handoff.value = next
+  handoffRefresh.value = 'idle'
+}
+
+async function refreshHandoff(): Promise<void> {
+  const cursor = handoff.value
+  const projectNo = board.value?.projectNo
+  if (!cursor || !projectNo || handoffRefresh.value === 'reading' || handoffRefresh.value === 'reopen' || checkBoardSession()) return
+  const opening = projectOpening.value
+  const current = () => cursor === handoff.value && opening === projectOpening.value && !checkBoardSession()
+  handoffRefresh.value = 'reading'
+  try {
+    const next = await readStockPreparationHandoff({ ...props.scope, projectNo })
+    if (!current()) return
+    // An optional route can be absent at first load. After a receipt that is an unavailable read.
+    if (!next || next.projectNo !== projectNo) {
+      handoffRefresh.value = 'failed'
+      return
+    }
+    applyHandoffRefresh(cursor, next)
+  } catch {
+    if (current()) handoffRefresh.value = 'failed'
+  }
+}
+
 async function notifyNext(): Promise<void> {
   const current = board.value
   const cursor = handoff.value
-  if (!current || !current.projectNo || !cursor || !notifyPressable.value) return
+  if (busy.value || !current || !current.projectNo || !cursor || !notifyPressable.value) return
   // THE STEP THIS PRESS COMPLETES, derived exactly as the confirmation queue derives it: the owed
   // resend first, then the current step. The route refuses a press without it (400
   // STOCK_PREPARATION_HANDOFF_REQUEST_INVALID) — which is what every press on this page got while it
@@ -2560,27 +2651,38 @@ async function notifyNext(): Promise<void> {
   const fromStepKey = stockPreparationHandoffFromStepKey(cursor)
   if (!fromStepKey) return
   const projectNo = current.projectNo
+  const opening = projectOpening.value
+  const stillOpen = () => projectNo === openedProjectNo.value && opening === projectOpening.value && !checkBoardSession()
   handoffNotice.value = ''
   // A WRITE: 「这一步没有保存成功」 is the right sentence when this one fails.
   await run(async () => {
     let result: StockPreparationHandoffAdvanceResult
     try {
-      result = await advanceStockPreparationHandoff({ ...props.scope, projectNo, fromStepKey })
+      result = await advanceStockPreparationHandoff({ ...props.scope, projectNo, fromStepKey, expectedTargetId: cursor.expectedTargetId })
     } catch (error) {
       // 409 STEP_MISMATCH: the cursor on screen is stale — somebody else already handed this step on.
       // Re-read it so 轮到谁 and the button show where the chain really is, then let the refusal reach
       // the error line with its own sentence (the same entry the queue shows), never the generic
       // 「过一会儿再点一次」: pressing again against a stale step can only be refused again.
-      if ((error as { code?: unknown })?.code === HANDOFF_STEP_MISMATCH_CODE) {
+      if ((error as { code?: unknown })?.code === HANDOFF_STEP_MISMATCH_CODE && stillOpen()) {
         try {
-          handoff.value = await readStockPreparationHandoff({ ...props.scope, projectNo })
+          const next = await readStockPreparationHandoff({ ...props.scope, projectNo })
+          if (stillOpen()) applyHandoffRefresh(cursor, next)
         } catch {
           // The refusal is what the operator needs to read; a failed re-read must not replace it.
         }
       }
       throw error
     }
-    handoff.value = await readStockPreparationHandoff({ ...props.scope, projectNo })
+    if (!stillOpen()) return
+    // The POST confirms the new step. Only a subsequent GET can grant handler or resend rights.
+    const { currentStepKey, stepIndex, stepCount } = result
+    handoff.value = {
+      configured: true, projectNo, expectedTargetId: cursor.expectedTargetId, currentStepKey, stepIndex, stepCount,
+      completed: currentStepKey === null,
+      terminal: stepIndex !== null && stepIndex === stepCount - 1,
+      isCurrentHandler: false,
+    }
     // WHAT HAPPENED TO THE MESSAGE decides the sentence — not whether the turn moved. This used to key
     // off `changed`, which told an operator whose message had just FAILED either 「这台系统没有配通知
     // 渠道」 (a fresh advance) or 「没有重复交」 (an owed resend). The at-most-once claim is spent by
@@ -2608,7 +2710,8 @@ async function notifyNext(): Promise<void> {
         'Handed to the next step. This system has no notification channel configured, so no alert was sent — tell them yourself.',
       )
     }
-  }, 'write')
+    void refreshHandoff()
+  }, 'write', stillOpen)
 }
 
 async function exportMaterials(): Promise<void> {
@@ -3197,7 +3300,14 @@ const canEnsureOverview = computed<boolean>(() => holdsWorkbenchCapability('proj
 const projectFields = ref<StockPrepProjectFieldsState | null>(null)
 const fieldsDraft = ref<StockPrepProjectFieldsDraft>(stockPrepProjectFieldsDraft(null))
 const fieldsBusy = ref(false)
+const fieldsUnverified = ref(false)
 const fieldsNotice = ref<StockPrepProjectFieldsSaveOutcome | null>(null)
+const fieldsConflict = computed(() => fieldsNotice.value?.kind === 'refused'
+  && fieldsNotice.value.status === 409 && fieldsNotice.value.code === 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+const fieldsReloadRequired = computed(() => fieldsNotice.value?.kind === 'refused'
+  && (fieldsNotice.value.code === 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED'
+    || fieldsNotice.value.code === 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED'))
+const conflictingFields = ref<StockPrepProjectFieldKey[]>([])
 let projectFieldsGeneration = 0
 
 function fieldsPlain(id: string): StockPrepPlainEntry {
@@ -3205,8 +3315,27 @@ function fieldsPlain(id: string): StockPrepPlainEntry {
 }
 
 function setProjectFields(state: StockPrepProjectFieldsState | null): void {
+  fieldsUnverified.value = false
+  conflictingFields.value = []
+  if (fieldsConflict.value || fieldsReloadRequired.value) fieldsNotice.value = null
   projectFields.value = state
   fieldsDraft.value = stockPrepProjectFieldsDraft(state?.fields ?? null)
+}
+
+function verifyFieldsRegistration(original: StockPrepProjectFieldsState, latest: StockPrepProjectFieldsState): boolean {
+  if (latest.registrationVersion && latest.registrationVersion === original.registrationVersion) return true
+  fieldsNotice.value = {
+    kind: 'refused', status: 409, field: null,
+    code: latest.registrationVersion ? 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED' : 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED',
+  }
+  return false
+}
+
+function retryFieldsVerification(): void {
+  const projectNo = openedProjectNo.value
+  if (!projectNo || fieldsBusy.value || !fieldsUnverified.value || checkBoardSession()) return
+  if (projectTarget.value) void loadProjectFields(projectNo)
+  else void loadProjectTarget(projectNo)
 }
 
 /**
@@ -3220,20 +3349,38 @@ async function loadProjectFields(projectNo: string): Promise<void> {
   if (typeof api.getProjectFields !== 'function') return
   try {
     const state = await api.getProjectFields(projectNo)
-    if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo) return
+    if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo || !projectTarget.value || checkBoardSession()) return
+    const original = projectFields.value
+    if (fieldsUnverified.value && original && state.status === 'active') {
+      // Keep the comparison values and any unresolved choices until the user accepts new values.
+      fieldsUnverified.value = false
+      if (verifyFieldsRegistration(original, state)) projectFields.value = { ...original, may: state.may }
+      return
+    }
     setProjectFields(state.status === 'absent' ? null : state)
   } catch {
-    if (mine === projectFieldsGeneration) setProjectFields(null)
+    if (mine === projectFieldsGeneration && !fieldsUnverified.value) setProjectFields(null)
   }
 }
+
+watch(projectOpening, () => {
+  projectFieldsGeneration += 1
+  fieldsNotice.value = null
+  setProjectFields(null)
+}, { flush: 'sync' })
 
 /** Re-read on a change of PROJECT or of the sheet's STATUS (archive / restore) — not on every re-read of the same state. */
 watch(
   // Multi-source on purpose: Vue compares each source on its own, so replacing `projectTarget` with
   // an equal-status state (every board re-read does) does not re-read the fields.
-  [openedProjectNo, () => projectTarget.value?.status ?? null, targetRecheckRevision],
-  ([projectNo, status], previous) => {
-    if (!previous || previous[0] !== projectNo) fieldsNotice.value = null
+  [openedProjectNo, () => projectTargetHomeGeneration.value === homeGeneration.value
+    ? projectTarget.value?.status ?? null : null, targetRecheckRevision],
+  ([projectNo, status]) => {
+    if (projectNo && status === null && progressUnknown.value && projectFields.value
+      && (fieldsChanged.value || fieldsConflict.value) && holdsWorkbenchCapability('projectFields.read')) {
+      fieldsUnverified.value = true
+      return
+    }
     if (!projectNo || (status !== 'active' && status !== 'archived') || !holdsWorkbenchCapability('projectFields.read')) {
       projectFieldsGeneration += 1
       setProjectFields(null)
@@ -3250,24 +3397,62 @@ const canSaveProjectFields = computed<boolean>(() => {
     && state && state.status === 'active' && state.may.update && holdsWorkbenchCapability('projectFields.update'))
 })
 
-const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value)
+const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value && !fieldsConflict.value && !fieldsReloadRequired.value
+  && !fieldsUnverified.value && projectTarget.value?.status === 'active')
 
 const fieldsChanged = computed<boolean>(() =>
   Object.keys(stockPrepProjectFieldsChangedPatch(projectFields.value?.fields ?? null, fieldsDraft.value)).length > 0)
 
+/** The refusal carries no values. Keep edits against the new GET baseline so a retry also detects later changes. */
+async function readProjectFieldsConflict(): Promise<void> {
+  const projectNo = openedProjectNo.value
+  const state = projectFields.value
+  if (!projectNo || !state || fieldsBusy.value || !fieldsConflict.value || checkBoardSession() || !holdsWorkbenchCapability('projectFields.read')) return
+  const mine = ++projectFieldsGeneration
+  fieldsBusy.value = true
+  try {
+    const latest = await projectTargetClient().getProjectFields?.(projectNo)
+    if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo || checkBoardSession() || !latest?.fields) return
+    if (!verifyFieldsRegistration(state, latest)) return
+    const edits = stockPrepProjectFieldsChangedPatch(state.fields, fieldsDraft.value)
+    const merged = stockPrepProjectFieldsDraft(latest.fields)
+    const conflicts: StockPrepProjectFieldKey[] = []
+    for (const key of STOCK_PREP_PROJECT_FIELD_KEYS) {
+      if (edits[key] === undefined) continue
+      merged[key] = fieldsDraft.value[key]
+      if ((state.fields?.[key] ?? null) !== latest.fields[key]) conflicts.push(key)
+    }
+    projectFields.value = latest
+    fieldsDraft.value = merged
+    conflictingFields.value = conflicts
+    if (!conflicts.length) fieldsNotice.value = null
+  } catch {
+    // Keep the original baseline and draft. Retry only the read, never the PATCH.
+  } finally {
+    fieldsBusy.value = false
+  }
+}
+
+function resolveProjectField(key: StockPrepProjectFieldKey, choice: 'latest' | 'draft'): void {
+  if (choice === 'latest') fieldsDraft.value[key] = projectFields.value?.fields?.[key] ?? ''
+  conflictingFields.value = conflictingFields.value.filter((field) => field !== key)
+  if (!conflictingFields.value.length) fieldsNotice.value = null
+}
+
 async function saveProjectFields(): Promise<void> {
   const projectNo = openedProjectNo.value
   const state = projectFields.value
-  if (!projectNo || !state || fieldsBusy.value || !canSaveProjectFields.value) return
+  if (!projectNo || !state || fieldsBusy.value || !fieldsEditable.value || checkBoardSession()) return
+  const mine = projectFieldsGeneration
   fieldsBusy.value = true
   fieldsNotice.value = null
   try {
-    const outcome = await saveStockPreparationProjectFields(projectTargetClient(), projectNo, state.fields, fieldsDraft.value)
-    if (openedProjectNo.value !== projectNo) return
+    const outcome = await saveStockPreparationProjectFields(projectTargetClient(), projectNo, state, fieldsDraft.value)
+    if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo || checkBoardSession()) return
     fieldsNotice.value = outcome
     if (outcome.kind === 'saved') {
       projectFieldsGeneration += 1
-      setProjectFields({ status: outcome.saved.status, fields: outcome.saved.fields, updatedAt: outcome.saved.updatedAt, may: state.may })
+      setProjectFields({ ...state, status: outcome.saved.status, fields: outcome.saved.fields, updatedAt: outcome.saved.updatedAt })
     } else if (outcome.kind === 'refused' && outcome.code === 'STOCK_PREPARATION_PROJECT_ARCHIVED') {
       // A colleague archived it meanwhile: re-read the sheet's state; the form follows it.
       void loadProjectTarget(projectNo)
@@ -3275,6 +3460,7 @@ async function saveProjectFields(): Promise<void> {
   } finally {
     fieldsBusy.value = false
   }
+  if (fieldsConflict.value) await readProjectFieldsConflict()
 }
 
 /** The one result line: 已保存, or the refusal's plain sentence — naming the FIELD for a 422, never its value. */
@@ -3624,6 +3810,18 @@ onMounted(async () => {
   margin: 0;
   font-size: 12px;
   color: var(--ms-text-2);
+}
+
+.sp-board__fields-conflict {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.sp-board__fields-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2) var(--ms-space-3);
+  align-items: baseline;
 }
 
 .sp-board__fields-field {

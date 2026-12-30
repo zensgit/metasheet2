@@ -18,7 +18,7 @@ function normalizeStringArray(value: unknown): string[] {
     .filter(Boolean)
 }
 
-function hasPermissionCode(permissionCodes: string[], permissionCode: string): boolean {
+export function hasPermissionCode(permissionCodes: string[], permissionCode: string): boolean {
   if (permissionCodes.includes(permissionCode) || permissionCodes.includes('*:*')) return true
   const resource = permissionCode.split(':')[0]
   return resource ? permissionCodes.includes(`${resource}:*`) : false

@@ -15,6 +15,8 @@ import { ELEARNING_V01_IMMUTABILITY_TRIGGERS } from '../../src/db/migrations/zzz
 import { ELEARNING_V01_WATCH_IMMUTABILITY_TRIGGERS } from '../../src/db/migrations/zzzz20260825120000_create_elearning_v01_watch_progress'
 import { ELEARNING_V01_LEDGER_CLEANUP_TRIGGERS } from '../../src/db/migrations/zzzz20260826120000_harden_elearning_v01_ledger'
 import { ELEARNING_NOTIFICATION_DELIVERIES_TABLE } from '../../src/db/migrations/zzzz20260826210000_create_elearning_notification_deliveries'
+import { dispatchElearningNotification } from '../../src/services/elearning-notification-dispatch'
+import { prepareElearningDingTalkNotification } from '../../src/services/elearning-notification-dingtalk'
 
 const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) {
@@ -23,8 +25,7 @@ if (!DATABASE_URL) {
   )
 }
 
-const require = createRequire(import.meta.url)
-const worker = require('../../../../plugins/plugin-elearning/lib/notification-worker.cjs') as {
+const worker = createRequire(__filename)('../../../../plugins/plugin-elearning/lib/notification-worker.cjs') as {
   CLAIM_SQL: string
   FINALIZE_SENT_SQL: string
   FINALIZE_OUTCOME_UNKNOWN_SQL: string
@@ -171,6 +172,7 @@ async function seedPublishedCourse(target: PgTarget, org: string): Promise<strin
 }
 
 async function seedAssignmentMember(org: string): Promise<{ memberId: string; userId: string }> {
+  await pool.query("INSERT INTO orgs(org_id, origin, created_by) VALUES ($1,'auto','synthetic-worker')", [org])
   await pool.query(`INSERT INTO platform_app_instances
     (tenant_id, workspace_id, app_id, plugin_id, project_id, status, config_json)
     VALUES ($1,$1,'elearning','plugin-elearning',$1,'active','{"notificationsEnabled":true}')
@@ -208,6 +210,7 @@ async function insertDelivery(input: {
   memberId: string
   userId: string
   sourceKey: string
+  kind?: 'assignment_reminder' | 'training_available'
   status?: string
   attemptCount?: number
   lastError?: string | null
@@ -226,7 +229,7 @@ async function insertDelivery(input: {
        payload, due_at, status, attempt_count, next_attempt_at, last_error,
        delivered_at, claimed_at, claim_expires_at, claim_worker_id
      ) VALUES (
-       $1, $2, 'assignment_reminder', $3, $4, 1, 'learner', $5, 'platform',
+       $1, $2, $15, $3, $4, 1, 'learner', $5, 'platform',
        '{}'::jsonb, $6::timestamptz, $7, $8, $9::timestamptz, $10,
        $11::timestamptz, $12::timestamptz, $13::timestamptz, $14
      )
@@ -246,6 +249,7 @@ async function insertDelivery(input: {
       input.claimedAt ? input.claimedAt.toISOString() : null,
       input.claimExpiresAt ? input.claimExpiresAt.toISOString() : null,
       input.claimWorkerId === undefined ? null : input.claimWorkerId,
+      input.kind ?? 'assignment_reminder',
     ],
   )
   return result.rows[0]
@@ -253,7 +257,7 @@ async function insertDelivery(input: {
 
 async function readDelivery(id: string) {
   const result = await pool.query(
-    `SELECT id, status, attempt_count, last_error, claim_worker_id,
+    `SELECT id, status, dispatch_state, attempt_count, last_error, claim_worker_id,
             claimed_at, claim_expires_at, delivered_at, next_attempt_at
        FROM elearning_notification_deliveries
       WHERE id = $1::uuid`,
@@ -262,6 +266,7 @@ async function readDelivery(id: string) {
   return result.rows[0] as {
     id: string
     status: string
+    dispatch_state: string
     attempt_count: number
     last_error: string | null
     claim_worker_id: string | null
@@ -501,6 +506,133 @@ describe('e-learning notification claim-lease worker (real PostgreSQL)', () => {
     expect(done.status).toBe('sent')
     expect(done.claim_worker_id).toBeNull()
     expect(done.delivered_at).not.toBeNull()
+  })
+
+  it.each(['preflight', 'eligibility', 'response', 'expiry'])(
+    'blocks stale dispatch after lease loss during %s', async phase => {
+      const org = orgId(`stale-${phase}`)
+      committedOrgIds.push(org)
+      const member = await seedAssignmentMember(org)
+      const { id } = await insertDelivery({ org, ...member, kind: 'training_available', sourceKey: randomUUID() })
+      const database = { ...pluginDb(pool), transaction: async () => { throw new Error('unexpected transaction') } }
+      const workerId = 'worker-original'
+      const [first] = await worker.claimDueNotificationDeliveries(database, { workerId })
+      expect(first.id).toBe(id)
+      let recovered = 0
+      let sends = 0
+      const takeover = async () => {
+        await expireLease(id)
+        if (phase === 'expiry') return
+        if (phase === 'preflight') {
+          // Reusing the worker id must not let attempt 1 claim attempt 2's effect.
+          await worker.claimDueNotificationDeliveries(database, { workerId })
+          return
+        }
+        const recovery = await worker.runNotificationDeliveryBatch({
+          database, isEnabled: true, workerId: 'worker-recovered',
+          checkEligibility: () => false, dispatch: () => { sends += 1 },
+        })
+        recovered += recovery.outcomeUnknown
+      }
+      let checks = 0
+      const outcome = await dispatchElearningNotification(database, {
+        orgId: org, assignmentMemberId: member.memberId, recipientUserId: member.userId,
+        workerId, claimAttempt: Number(first.attempt_count), deliveryId: id, idempotencyKey: `delivery:${id}`,
+        kind: 'training_available', payload: {},
+      }, {
+        env: { ELEARNING_ENABLED: 'true', ELEARNING_CONTENT_ENABLED: 'true', ELEARNING_ASSIGNMENT_ENABLED: 'true',
+          ELEARNING_NOTIFICATIONS_ENABLED: 'true', ELEARNING_NOTIFICATIONS_SINCE: '2000-01-01T00:00:00.000Z' },
+        eligible: async () => {
+          checks += 1
+          if ((checks === 2 && phase === 'preflight') || (checks === 3 && ['eligibility', 'expiry'].includes(phase))) {
+            await takeover()
+          }
+          return true
+        },
+        prepare: (_query, input, guards) => prepareElearningDingTalkNotification(async () => ({
+          rows: [{ integration_id: 'synthetic', dingtalk_user_id: 'synthetic',
+            integration_config: { appKey: 'fixture', appSecret: 'fixture', workNotificationAgentId: '123' } }],
+          rowCount: 1,
+        }), input, {
+          ...guards,
+          fetchAccessToken: async () => 'synthetic',
+          sendWorkNotification: async () => {
+            sends += 1
+            if (phase === 'response') await takeover()
+            return { taskId: 'synthetic', raw: {} }
+          },
+        }),
+      })
+      expect(outcome).toEqual({ outcome: 'outcome_unknown', code: 'NOTIFICATION_EFFECT_UNKNOWN' })
+      expect(sends).toBe(phase === 'response' ? 1 : 0)
+      const row = await readDelivery(id)
+      if (phase === 'preflight') {
+        expect(row).toMatchObject({ status: 'sending', dispatch_state: 'idle', attempt_count: 2, claim_worker_id: workerId })
+      } else if (phase === 'expiry') {
+        expect(await worker.finalizeNotificationSent(database, { deliveryId: id, workerId, claimAttempt: 1 }))
+          .toEqual({ ok: false, lostLease: true })
+        expect(row).toMatchObject({ status: 'sending', dispatch_state: 'claimed', attempt_count: 1 })
+      } else {
+        expect(recovered).toBe(1)
+        expect(row).toMatchObject({ status: 'outcome_unknown', dispatch_state: 'claimed', attempt_count: 2, delivered_at: null })
+      }
+    },
+  )
+
+  it('settles persisted effects on lease recovery even after the learner becomes ineligible', async () => {
+    const org = orgId('reconcile')
+    committedOrgIds.push(org)
+    const member = await seedAssignmentMember(org)
+    const cases = [
+      { state: 'claimed', status: 'outcome_unknown', error: 'NOTIFICATION_EFFECT_UNKNOWN' },
+      { state: 'sent', status: 'sent', error: null },
+      { state: 'failed', status: 'failed', error: 'NOTIFICATION_EFFECT_REJECTED' },
+      { state: 'idle', status: 'failed', error: worker.NOT_ELIGIBLE },
+    ]
+    const deliveries = []
+    for (const entry of cases) {
+      const { id } = await insertDelivery({ org, ...member, sourceKey: `reconcile:${randomUUID()}` })
+      deliveries.push({ ...entry, id })
+    }
+    const database = pluginDb(pool)
+    const claimed = await worker.claimDueNotificationDeliveries(database, { workerId: 'worker-original' })
+    expect(claimed).toHaveLength(deliveries.length)
+    for (const { id, state } of deliveries) {
+      // Simulate worker death at each legal point of the durable effect fence.
+      if (state !== 'idle') {
+        await pool.query("UPDATE elearning_notification_deliveries SET dispatch_state='claimed' WHERE id=$1", [id])
+      }
+      if (state === 'sent' || state === 'failed') {
+        await pool.query('UPDATE elearning_notification_deliveries SET dispatch_state=$2 WHERE id=$1', [id, state])
+      }
+      await expireLease(id)
+    }
+
+    const checked: string[] = []
+    const dispatched: string[] = []
+    const result = await worker.runNotificationDeliveryBatch({
+      isEnabled: true, database, workerId: 'worker-recovery',
+      checkEligibility: row => {
+        checked.push(String(row.id))
+        return false
+      },
+      dispatch: row => {
+        dispatched.push(String(row.id))
+        return { outcome: 'sent' }
+      },
+    })
+    expect(result).toEqual({ claimed: 4, sent: 1, failed: 2, outcomeUnknown: 1, retrying: 0, released: 0, lostLease: 0 })
+    expect(checked).toEqual(deliveries.filter(row => row.state === 'idle').map(row => row.id))
+    expect(dispatched).toEqual([])
+    for (const { id, state, status, error } of deliveries) {
+      const recovered = await readDelivery(id)
+      expect(recovered).toMatchObject({
+        dispatch_state: state, status, last_error: error, attempt_count: 2,
+        claim_worker_id: null, claimed_at: null, claim_expires_at: null,
+      })
+      expect(recovered.delivered_at !== null).toBe(status === 'sent')
+    }
+    expect(await worker.claimDueNotificationDeliveries(database, { workerId: 'worker-next' })).toEqual([])
   })
 
   it('treats thrown dispatch as outcome_unknown and never reclaims that terminal row', async () => {

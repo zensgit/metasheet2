@@ -467,7 +467,12 @@ async function readOperatorProjectBoard({
     refresh: await readRefreshStanza({ readRefreshState, projectNo: wanted, boundTarget }),
   }
   // 批次标识 BI-1b (G10): fail-soft — the board never fails for the stanza.
-  if (typeof readPullBatchStanza === 'function') board.pullBatch = await readPullBatchStanzaSoftly(readPullBatchStanza, { projectNo: wanted, boundTarget })
+  if (typeof readPullBatchStanza === 'function') {
+    board.pullBatch = await readPullBatchStanzaSoftly(readPullBatchStanza, {
+      projectNo: wanted,
+      boundTarget: ownSheet ? boundTarget : null,
+    })
+  }
 
   return {
     board,

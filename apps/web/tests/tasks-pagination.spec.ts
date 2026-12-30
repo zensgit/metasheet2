@@ -756,6 +756,43 @@ describe('cursor task pagination', () => {
     expect(query('tasks-list-load-more')).toBeNull()
   })
 
+  it('offers a manual restart when the last delegated page is empty and a task is missing', async () => {
+    await mount()
+    mocks.listTasks.mockClear().mockResolvedValueOnce(page(rows(100), 'after-100', 101))
+      .mockResolvedValueOnce(page([], null, 101))
+      .mockResolvedValueOnce(page([row('moved')], 'fresh', 101))
+    await click('tasks-view-switch-delegated')
+    expect(query('tasks-list-reload')).toBeNull()
+    expect(control('tasks-list-load-more').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true }))).toBe(false)
+    await click('tasks-list-load-more')
+    expect(titles()).toHaveLength(100)
+    expect(query('tasks-list-load-more')).toBeNull()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(2)
+    expect(control('tasks-list-changed').textContent).toBe('浏览期间列表有变化，可能有任务没显示')
+    const reload = control<HTMLButtonElement>('tasks-list-reload')
+    expect(reload.textContent).toBe('从第一页重新加载')
+    expect(reload.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true }))).toBe(false)
+    isZh.value = false
+    await flush()
+    expect(control('tasks-list-changed').textContent).toBe(TASKS_EN.listChanged)
+    expect(reload.textContent).toBe(TASKS_EN.listReloadFirstPage)
+    await click('tasks-list-reload')
+    expect(mocks.listTasks).toHaveBeenCalledTimes(3)
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('delegated', undefined, 'open')
+    expect(titles()).toEqual(['Task moved'])
+    expect(query('tasks-list-reload')).toBeNull()
+  })
+
+  it.each([1, 3])('compares distinct rows with the last total of %i in either direction', async (total) => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'next', 2))
+      .mockResolvedValueOnce(page([row('a'), row('b')], null, total))
+    await mount()
+    await click('tasks-list-load-more')
+    expect(titles()).toHaveLength(2)
+    expect(control('tasks-list-changed').textContent).toBe(TASKS_ZH.listChanged)
+    expect(mocks.listTasks).toHaveBeenCalledTimes(2)
+  })
+
   it('uses each cursor, deduplicates rows, and stops at null regardless of total', async () => {
     mocks.listTasks.mockResolvedValueOnce({ ...ok([row('a')], 1), nextCursor: 'after-a' })
       .mockResolvedValueOnce({ ...ok([row('a', 'Updated'), row('b')], 2), nextCursor: 'after-b' })
