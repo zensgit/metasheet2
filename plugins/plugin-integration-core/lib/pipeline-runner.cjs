@@ -6,7 +6,7 @@ const { transformRecord } = require('./transform-engine.cjs')
 const { validateRecord } = require('./validator.cjs')
 const { computeRecordIdempotencyKey } = require('./idempotency.cjs')
 const { deriveNextWatermark, normalizeWatermarkConfig } = require('./watermark.cjs')
-const { assertPipelineSheetsOfTenant } = require('./multitable-sheet-org.cjs')
+const { assertPipelineSheetsOfTenant, requiresOrganization } = require('./multitable-sheet-org.cjs')
 const { sanitizeIntegrationPayload, SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 // W-1(c) LAYER 2 of TWO. Independent of the adapter's own gate: a caller that reaches this runner
 // with a generic-http target is refused at TARGET RESOLUTION — before credentials are reloaded,
@@ -1726,6 +1726,8 @@ function createPipelineRunner(deps = {}) {
     }
     const deadLetter = await deadLetterStore.getDeadLetter(input)
     if (!deadLetter) {
+      // Access by id: where the host requires an organization, a letter that is not the tenant's answers as not found.
+      if (requiresOrganization(deps.sheetAuthority)) throw Object.assign(new Error('dead letter not found'), { name: 'DeadLetterNotFoundError' })
       throw new PipelineRunnerError('dead letter not found', { id: input.id })
     }
     // Only 'open' letters can be replayed. 'replayed' or 'discarded' letters must not

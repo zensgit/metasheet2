@@ -14,6 +14,7 @@
 // S1 validator rejects it). An identical save is a NO-OP returning the existing version; a changed
 // save mints the next version in its family (scope + systemId + object + mode).
 
+const { crossOrgReference, requiresOrganization } = require('./multitable-sheet-org.cjs')
 const crypto = require('node:crypto')
 const { validateReadSourceConfig } = require('./read-source-config.cjs')
 const { sanitizeIntegrationPayload } = require('./payload-redaction.cjs')
@@ -176,7 +177,7 @@ function isFirstPartyReadSourceConfigStore(store) {
   return firstPartyReadSourceConfigStores.has(store)
 }
 
-function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID } = {}) {
+function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID, sheetAuthority } = {}) {
   if (
     !db ||
     typeof db.selectOne !== 'function' ||
@@ -276,6 +277,7 @@ function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID } = {
             id: normalized.systemId,
           })
           if (!system) {
+            if (requiresOrganization(sheetAuthority)) throw crossOrgReference()
             throw new ReadSourceConfigValidationError('read-source config is invalid', {
               errors: [{ code: SYSTEM_NOT_FOUND_CODE, field: 'systemId', reason: 'not_found' }],
             })
@@ -440,6 +442,10 @@ function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID } = {
     const tenantId = requiredString(input.tenantId, 'tenantId')
     const workspaceId = normalizeWorkspaceId(input.workspaceId)
     const configId = requiredString(input.configId, 'configId')
+    // The history of a version is reached by its id: where the host requires an organization, one that is not the tenant's is not found.
+    if (requiresOrganization(sheetAuthority) && !(await db.selectOne(CONFIG_TABLE, { ...scopeWhere({ tenantId, workspaceId }), id: configId }))) {
+      throw new ReadSourceConfigNotFoundError('read-source config not found')
+    }
     const rows = await db.select(AUDIT_TABLE, {
       where: { ...scopeWhere({ tenantId, workspaceId }), config_id: configId },
       orderBy: ['created_at', 'DESC'],

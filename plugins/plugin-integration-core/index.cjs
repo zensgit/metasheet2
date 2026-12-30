@@ -403,7 +403,7 @@ module.exports = {
       sheetAuthority,
     })
     // S2-c (#1709): content-keyed read-source config versions + values-free audit.
-    readSourceConfigStore = createReadSourceConfigStore({ db })
+    readSourceConfigStore = createReadSourceConfigStore({ db, sheetAuthority })
     // W5b (#3751/#3890): values-free audit trail for the stock-preparation write surface.
     stockPreparationAuditStore = createStockPreparationAuditStore({ db })
     // 工作台里选源 (migration 079): the persisted per-(tenant,workspace,action) source pointer that
@@ -473,7 +473,7 @@ module.exports = {
     b2aOperationClaim = createB2aOperationClaim({ db })
     // C-R4-1 (#1709): the composition config store validates each step's read config is approved at
     // save time via readSourceConfigStore.getForRuntime, and the run route re-loads them at runtime.
-    readSourceCompositionConfigStore = createReadSourceCompositionConfigStore({ db, readSourceConfigStore })
+    readSourceCompositionConfigStore = createReadSourceCompositionConfigStore({ db, readSourceConfigStore, sheetAuthority })
     // BA-APPLY-2a: content-keyed checklist versions + values-free audit + approval gate. Persists
     // ONLY — no credential/system dependency, and NOTHING here ever contacts the Bridge Agent.
     bridgeAgentChecklistStore = createBridgeAgentChecklistStore({ db })
