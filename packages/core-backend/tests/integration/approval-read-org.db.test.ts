@@ -6,7 +6,7 @@
  * each organization and on one without an organization, so what separates them can only be the organization.
  */
 import { createHmac, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Client } from 'pg'
@@ -150,6 +150,12 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
   const metricsOf = (id: string) => fx.call('bMember', 'GET', `/api/approvals/metrics/instances/${id}`)
   const markRead = (id: string) => fx.call('bMember', 'POST', `/api/approvals/${id}/mark-read`, { body: {} })
   const attachmentsOf = (id: string) => fx.call('bMember', 'POST', '/api/approval/attachments/refs', { body: { instanceId: id, ids: [attachmentOf(id)] } })
+  const upload = (id: string) => {
+    const body = new FormData()
+    body.set('stagedInstanceId', id)
+    body.set('file', new Blob(['text'], { type: 'text/plain' }), 'note.txt')
+    return fx.call('bMember', 'POST', '/api/approval/attachments/process', { body })
+  }
 
   const all = 'sourceSystem=all&pageSize=200'
   /** [what, route, the ties it shows to a member, the ties it shows to an administrator] */
@@ -253,7 +259,7 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       ['the comments', id => fx.call('bMember', 'GET', `/api/approvals/${id}/comments`), NOT_FOUND],
       ['the people to mention', id => fx.call('bMember', 'GET', `/api/approvals/${id}/comments/mention-candidates?q=s2a`), NOT_FOUND],
       ['the metrics', metricsOf, NOT_FOUND],
-      ['the attachment list', attachmentsOf, [404, 'not_found']],
+      ['the attachment list', attachmentsOf, [422, 'CROSS_ORG_REFERENCE']],
       ['an attachment', id => fx.call('bMember', 'GET', `/api/approval/attachments/${attachmentOf(id)}/download`), [404, 'not_found']],
       ['the card', id => fx.call('bMember', 'GET', `/api/approval-card-deliveries/${deliveryOf(id)}?t=${card(deliveryOf(id))}`),
         [404, 'APPROVAL_CARD_DELIVERY_NOT_FOUND']],
@@ -277,8 +283,10 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       expect(rows.map(row => row.instance_id).filter(id => !id.startsWith(`read-${suffix}-b-`))).toEqual([])
     })
 
-    it('still says 403 for the metrics of an own instance the person may not read', async () => {
+    it('refuses an own instance the person has no part in as before', async () => {
       expect(refusalOf(await metricsOf(idOf('b', 'queue')))).toEqual([403, 'FORBIDDEN'])
+      expect(refusalOf(await attachmentsOf(idOf('b', 'queue')))).toEqual([404, 'not_found'])
+      expect(refusalOf(await upload(idOf('b', 'own')))).toEqual([403, 'forbidden'])
     })
 
     it('refuses an administrator the instances of another organization', async () => {
@@ -416,17 +424,14 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
     })
 
     it('uploads nothing to a foreign instance', async () => {
-      const upload = async (id: string) => {
-        const body = new FormData()
-        body.set('stagedInstanceId', id)
-        body.set('file', new Blob(['text'], { type: 'text/plain' }), 'note.txt')
-        return fx.call('bMember', 'POST', '/api/approval/attachments/process', { body })
+      const stored = () => readdirSync(files, { recursive: true }).length
+      const before = stored()
+      for (const id of [UNKNOWN, idOf('a', 'seat'), idOf('none', 'seat')]) {
+        const reply = await upload(id)
+        expect.soft([reply.status, reply.text], id).toEqual([422, '{"error":"CROSS_ORG_REFERENCE"}'])
       }
-      const unknown = await upload(UNKNOWN)
-      for (const owner of ['a', 'none'] as const) {
-        const reply = await upload(idOf(owner, 'seat'))
-        expect([reply.status, reply.text]).toEqual([unknown.status, unknown.text])
-      }
+      expect(stored()).toBe(before)
+      expect((await fx.db.query('SELECT id FROM approval_attachments WHERE staged_instance_id IS NOT NULL')).rows).toEqual([])
       const own = await upload(idOf('b', 'seat'))
       expect(own.status).toBe(201)
       const { rows } = await fx.db.query('SELECT org_id FROM approval_attachments WHERE id = $1', [own.data.id])
@@ -584,6 +589,8 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       expect(refusalOf(await compatible(() => metricsOf(UNKNOWN)))).toEqual([403, 'FORBIDDEN'])
       const marked = await compatible(() => markRead(UNKNOWN))
       expect([marked.status, marked.data]).toEqual([200, { ok: true, skipped: true, reason: 'instance_not_materialized' }])
+      expect(refusalOf(await compatible(() => attachmentsOf(UNKNOWN)))).toEqual([404, 'not_found'])
+      expect(refusalOf(await compatible(() => upload(UNKNOWN)))).toEqual([403, 'forbidden'])
     })
 
     it('leaves the section out of the readiness report', async () => {

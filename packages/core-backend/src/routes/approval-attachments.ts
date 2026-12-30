@@ -18,6 +18,7 @@ import { json, Router, type NextFunction, type Request, type Response } from 'ex
 import multer from 'multer'
 
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { assertApprovalInstanceReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import {
   runApprovalAttachmentScan,
   type ApprovalAttachmentScanHook,
@@ -168,10 +169,16 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
   const asyncHandler =
     (fn: (req: Request, res: Response) => Promise<unknown>) =>
     (req: Request, res: Response): void => {
-      void fn(req, res).catch(() => {
-        if (!res.headersSent) res.status(500).json({ error: 'internal_error' })
+      void fn(req, res).catch((error: unknown) => {
+        if (res.headersSent) return
+        if (error instanceof CrossOrgReferenceError) res.status(error.statusCode).json({ error: error.code })
+        else res.status(500).json({ error: 'internal_error' })
       })
     }
+
+  /** Strict organization mode: refuses an approval named in a body unless it is one of the organization. */
+  const assertInstanceOfOrg = (orgId: string, instanceId: string): Promise<void> =>
+    assertApprovalInstanceReferences((sql, params) => deps.db.query(sql, params), { authenticatedTenantId: orgId }, [instanceId])
 
   /**
    * Identity + approvals:write BEFORE Multer. A principal without write (or unauthenticated / no org)
@@ -319,6 +326,7 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
           ? req.body.stagedInstanceId
           : null
       if (!stagedInstanceId) return res.status(400).json({ error: 'staged_instance_id_required' })
+      await assertInstanceOfOrg(orgId, stagedInstanceId)
       // §5.2: fail-fast-only seat check (NOT the authority — see ApprovalProductService's
       // actorHasActiveSeatAtInstance docblock). Absent dep ⇒ deny, fail-closed.
       const canAct = await (deps.actorHasActiveSeat?.(req, stagedInstanceId) ?? Promise.resolve(false))
@@ -528,6 +536,8 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
     // Bound metadata is an approval read surface. Draft stale-checks above remain uploader-scoped
     // because an initiator may legitimately upload before they have instance-read permission.
     if (!deps.hasApprovalsRead(req)) return res.status(404).json({ error: 'not_found' })
+
+    await assertInstanceOfOrg(orgId, instanceId)
 
     // Bound metadata: gate 1 — participant (same predicate as §4.2 download; OD-S1-16). `orgId`
     // also scopes the metadata SELECT below to the caller's org.
