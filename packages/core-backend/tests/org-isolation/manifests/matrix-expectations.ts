@@ -772,6 +772,13 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
   },
   {
     file: 'integration/approval-action-org.db.test.ts',
+    test: 'decides on a card for the organization of the integration it came through',
+    rows: [
+      'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
+    ],
+  },
+  {
+    file: 'integration/approval-action-org.db.test.ts',
     test: 'decides from the inbox in the own organization only',
     rows: ['POST /api/approvals/:id/inbox-decision'],
   },
