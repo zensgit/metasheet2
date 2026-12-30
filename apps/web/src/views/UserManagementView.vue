@@ -3280,7 +3280,7 @@ function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'er
 
 let inviteReadSerial = 0
 let sessionReadSerial = 0
-let dingTalkReadSerial = 0
+let dingTalkRead: AbortController | null = null
 let admissionReadSerial = 0
 
 function releaseOwnedLoading(
@@ -3297,11 +3297,10 @@ function releaseOwnedLoading(
 function resetMemberLoadingFlags(): void {
   inviteReadSerial += 1
   sessionReadSerial += 1
-  dingTalkReadSerial += 1
+  cancelDingTalkRead()
   admissionReadSerial += 1
   loadingInvites.value = false
   loadingSessions.value = false
-  loadingDingTalk.value = false
   loadingAdmission.value = false
 }
 
@@ -3630,6 +3629,7 @@ function closeUserDetail(): void {
   const token = currentMemberToken()
   detailTrigger = null
   detailOpen.value = false
+  cancelDingTalkRead()
   rowMenuUserId.value = ''
   void nextTick(() => {
     if (!trigger?.isConnected || detailOpen.value || !memberTokenCurrent(token)) return
@@ -3646,7 +3646,12 @@ async function openUserDetail(userId: string, event: MouseEvent): Promise<void> 
   detailOpen.value = true
   rowMenuUserId.value = ''
   surface.value = 'members'
-  if (selectedUserId.value === userId && access.value?.user.id === userId) return
+  if (selectedUserId.value === userId && access.value?.user.id === userId) {
+    if (!loadingDingTalk.value && !dingtalkAccess.value && !dingtalkAccessLoadFailure.value) {
+      await loadDingTalkAccess(userId)
+    }
+    return
+  }
   await selectUser(userId)
 }
 
@@ -4539,20 +4544,31 @@ async function handleUserNavigationChange(): Promise<void> {
   await selectUser(requestedUser.id)
 }
 
+function cancelDingTalkRead(): void {
+  if (!dingTalkRead) return
+  dingTalkRead.abort()
+  dingTalkRead = null
+  loadingDingTalk.value = false
+  dingtalkAccess.value = null
+  dingtalkAccessLoadFailure.value = null
+}
+
 async function loadDingTalkAccess(userId?: string): Promise<void> {
-  if (!userId) {
+  if (!userId || !detailOpen.value || inviteDisposed) {
     dingtalkAccess.value = null
     dingtalkAccessLoadFailure.value = null
     return
   }
   const token: MemberToken = { userId, generation: userAccessReadGeneration.value }
-  const ownedSerial = ++dingTalkReadSerial
+  dingTalkRead?.abort()
+  const controller = new AbortController()
+  dingTalkRead = controller
 
   loadingDingTalk.value = true
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/dingtalk-access`)
+    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/dingtalk-access`, { signal: controller.signal })
     const payload = await readJson(response)
-    if (!memberTokenCurrent(token)) return
+    if (controller.signal.aborted || !memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
       dingtalkAccess.value = null
       dingtalkAccessLoadFailure.value = readSidePanelLoadFailure(payload)
@@ -4563,11 +4579,14 @@ async function loadDingTalkAccess(userId?: string): Promise<void> {
     dingtalkAccess.value = payload.data as DingTalkAccess
     dingtalkAccessLoadFailure.value = null
   } catch {
-    if (!memberTokenCurrent(token)) return
+    if (controller.signal.aborted || !memberTokenCurrent(token)) return
     dingtalkAccess.value = null
     dingtalkAccessLoadFailure.value = { correlationId: null }
   } finally {
-    releaseOwnedLoading(loadingDingTalk, ownedSerial, dingTalkReadSerial, token)
+    if (dingTalkRead === controller) {
+      dingTalkRead = null
+      loadingDingTalk.value = false
+    }
   }
 }
 
@@ -7217,6 +7236,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   inviteDisposed = true
+  cancelDingTalkRead()
   activeCreate.value?.readbacks.abort()
   stopInviteSession()
   window.removeEventListener('keydown', onUserAdminKeydown)
