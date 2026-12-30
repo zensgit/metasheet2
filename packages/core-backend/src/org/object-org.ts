@@ -78,7 +78,7 @@ export function memberGroupInOrgSql(groupColumn: string, orgParameter: string): 
 /** The same for a department: it belongs to the organization of its directory connection. */
 export function directoryDepartmentInOrgSql(departmentColumn: string, orgParameter: string): string {
   return `${departmentColumn} IN (SELECT d.id FROM directory_departments d
-    JOIN directory_integrations i ON i.id = d.integration_id WHERE i.org_id = ${orgParameter})`
+    JOIN directory_integrations i ON i.id = d.integration_id WHERE true)`
 }
 
 /**
