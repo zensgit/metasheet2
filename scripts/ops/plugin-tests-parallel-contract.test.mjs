@@ -438,6 +438,12 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'contracts' && step.id === 'integration-guard-contract') {
+        // Normalize only the reviewed floor change for comparison with the frozen serial step.
+        const reviewed = '\nMIN_CONTRACT_TESTS=67\n'
+        assert.equal(step.run.split(reviewed).length - 1, 1, 'Require the reviewed Integration Guard floor exactly once')
+        step.run = step.run.replace(reviewed, '\nMIN_CONTRACT_TESTS=62\n')
+      }
       if (suite === 'unit' && step.name === 'Run elearning V0.1 unit canaries') {
         const addition = '  tests/unit/elearning-gradebook-routes.test.ts \\\n'
         const predecessor = '  tests/unit/elearning-manual-grading-migration-contract.test.ts \\\n'
@@ -791,6 +797,21 @@ test('all 129 original steps retain their commands, conditions and required-gate
     }
   }
   assertParallelWorkflow(parseYamlDocument(workflow))
+})
+
+test('Integration Guard floor rejects the old count, duplicate declarations and changes to the command', () => {
+  const doc = parseYamlDocument(workflow)
+  assert.doesNotThrow(() => assertParallelWorkflow(doc))
+  for (const replacement of [
+    'MIN_CONTRACT_TESTS=62',
+    'MIN_CONTRACT_TESTS=67\nMIN_CONTRACT_TESTS=67',
+    'MIN_CONTRACT_TESTS=67\nexit 0',
+  ]) {
+    const candidate = structuredClone(doc)
+    const step = candidate.jobs.contracts.steps.find(step => step.id === 'integration-guard-contract')
+    step.run = step.run.replace('MIN_CONTRACT_TESTS=67', replacement)
+    assert.throws(() => assertParallelWorkflow(candidate))
+  }
 })
 
 test('multitable mocked API additive step rejects missing, duplicate, changed, incomplete and misplaced wiring', () => {
