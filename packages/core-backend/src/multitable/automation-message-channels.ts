@@ -1,12 +1,23 @@
 /** Delivery primitives shared between individual rule steps and merged messages. */
 import { Logger } from '../core/logger'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { actingForSheet } from '../org/object-org'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import type { DingTalkDestinationRow } from '../services/automation-dingtalk'
 import type { AutomationDeps } from './automation-executor'
-import type { SendDingTalkPersonMessageConfig } from './automation-actions'
+import type { SendDingTalkGroupMessageConfig, SendDingTalkPersonMessageConfig } from './automation-actions'
 import { loadSheetMemberUserIdSet, type QueryFn } from './permission-service'
 import { insertRecordSubscriptionNotifications } from './record-subscription-service'
 
 // The same transport and response checks serve ordinary and merged rule actions.
-export { resolveDingTalkCredentials, sendDingTalkPersonBatch } from '../services/automation-dingtalk'
+export {
+  DINGTALK_GROUP_TIMEOUT_MS,
+  resolveDingTalkCredentials,
+  resolveDingTalkGroupWebhook,
+  sendDingTalkGroupMarkdown,
+  sendDingTalkPersonBatch,
+  type DingTalkDestinationRow,
+} from '../services/automation-dingtalk'
 
 const logger = new Logger('AutomationExecutor')
 
@@ -306,4 +317,62 @@ export async function loadDingTalkGroupRecipients(query: QueryFn, memberGroupIds
     }
   }
   return { missingGroupIds, memberGroupUserIds: [...memberGroupUserIds], usersByGroup }
+}
+
+export function resolveDingTalkGroupSources(
+  config: SendDingTalkGroupMessageConfig | Record<string, unknown>,
+  recordData: Record<string, unknown>,
+) {
+  const staticDestinationIds = Array.from(new Set([
+    ...(Array.isArray(config.destinationIds)
+      ? config.destinationIds
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim())
+        .filter(Boolean)
+      : []),
+    ...(typeof config.destinationId === 'string' && config.destinationId.trim()
+      ? [config.destinationId.trim()]
+      : []),
+  ]))
+  const destinationFieldPaths = normalizeRecipientFieldPaths(config.destinationIdFieldPath, config.destinationIdFieldPaths)
+  const recordDestinationIds = resolveGroupDestinationIdsFromRecord(recordData, destinationFieldPaths)
+  const destinationIds = Array.from(new Set([...staticDestinationIds, ...recordDestinationIds]))
+  return { staticDestinationIds, destinationFieldPaths, recordDestinationIds, destinationIds }
+}
+
+/** Authorize using the rule creator. Org destinations require both an active membership
+ * at home and an active platform user (#4526). Both senders also require enabled=true.
+ * Strict mode finds the destinations of the organization of the sheet only. */
+export async function loadDingTalkDestinations(
+  query: QueryFn, destinationIds: string[], sheetId: string, createdBy: string,
+) {
+  const strict = isMultiOrgStrict()
+  const { actingOrgId } = await actingForSheet(query, sheetId)
+  const owner = strict ? ' AND dg.owner_org_id = $4 AND (dg.org_id IS NULL OR dg.org_id = $4)' : ''
+  const destinationResult = await query(
+    `SELECT id, name, webhook_url, secret, enabled
+       FROM dingtalk_group_destinations dg
+      WHERE id = ANY($1)${owner}
+        AND (
+          sheet_id = $2
+          OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3)
+          OR (
+            sheet_id IS NULL
+            AND org_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM user_orgs uo
+              JOIN users u ON u.id = uo.user_id
+              WHERE uo.user_id = $3
+                AND uo.org_id = dg.org_id
+                AND uo.is_active = true
+                AND u.is_active = true
+                AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
+            )
+          )
+        )`,
+    [destinationIds, sheetId, createdBy, ...(strict ? [actingOrgId ?? null] : [])],
+  )
+  const destinations = destinationResult.rows as DingTalkDestinationRow[]
+  return new Map(destinations.map((destination) => [destination.id, destination]))
 }

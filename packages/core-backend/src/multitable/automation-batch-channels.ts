@@ -4,17 +4,24 @@ import {
   AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR,
   buildAppLink,
   checkNotificationRecipients,
+  DINGTALK_GROUP_TIMEOUT_MS,
   DINGTALK_MESSAGE_BODY_MAX_LENGTH,
   DINGTALK_MESSAGE_TITLE_MAX_LENGTH,
+  loadDingTalkDestinations,
   loadDingTalkGroupRecipients,
   normalizeNotificationRecipients,
   persistAutomationNotification,
   resolveAutomationAppBaseUrl,
   resolveDingTalkCredentials,
+  resolveDingTalkGroupSources,
+  resolveDingTalkGroupWebhook,
   resolveDingTalkSources,
+  sendDingTalkGroupMarkdown,
   sendDingTalkPersonBatch,
   truncateDingTalkMessageText,
+  type DingTalkDestinationRow,
 } from './automation-message-channels'
+import { classifyFetchError, classifyOutboundResult } from './automation-outbound-intent'
 import {
   DINGTALK_PERSON_RECIPIENT_STATUS_SQL,
   resolveDingTalkPersonRecipientRows,
@@ -24,9 +31,12 @@ import type { QueryFn } from './permission-service'
 import { evaluateWebhookOwnerSheetAccess } from './webhook-delivery-authority'
 
 export interface BatchRecipient {
+  /** For group deliveries this key identifies a destination, never a session user. */
   userId: string
   recordIds: string[]
   binding?: DingTalkPersonReachableRecipient
+  group?: DingTalkDestinationRow
+  failureReason?: 'dingtalk_refused'
   skipReason?: string
 }
 
@@ -41,7 +51,8 @@ interface BatchAudience {
 
 type BatchRecipients = { ok: true; recipients: BatchRecipient[] } | { ok: false; reason: string }
 
-/** The worker still intersects each recipient's assigned records with their current read rights. */
+/** Personal links are narrowed before sending. A group has no single reader, so its
+ * membership is narrowed on every open using that session's current authority. */
 export async function resolveBatchRecipients(query: QueryFn, input: BatchAudience): Promise<BatchRecipients> {
   const { sheetId, createdBy, config, rows } = input
   const creator = await evaluateWebhookOwnerSheetAccess(query, createdBy, sheetId, {
@@ -61,6 +72,27 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
       return { ok: false, reason }
     }
     return { ok: true, recipients: users.map((userId) => ({ userId, recordIds: rows.map((row) => row.id) })) }
+  }
+
+  if (input.type === 'send_dingtalk_group_message') {
+    const assignments = new Map<string, Set<string>>()
+    for (const { id, data } of rows) {
+      for (const destinationId of resolveDingTalkGroupSources(config, data).destinationIds) {
+        const ids = assignments.get(destinationId) ?? new Set<string>()
+        ids.add(id)
+        assignments.set(destinationId, ids)
+      }
+    }
+    if (!assignments.size) return { ok: false, reason: 'no_recipients' }
+    const destinations = await loadDingTalkDestinations(query, [...assignments.keys()], sheetId, createdBy)
+    const recipients: BatchRecipient[] = []
+    for (const [userId, ids] of assignments) {
+      const group = destinations.get(userId)
+      recipients.push(group?.enabled === true
+        ? { userId, recordIds: [...ids], group }
+        : { userId, recordIds: [], failureReason: 'dingtalk_refused' })
+    }
+    return { ok: true, recipients }
   }
 
   if (input.type !== 'send_dingtalk_person_message') return { ok: false, reason: 'action_changed' }
@@ -121,6 +153,55 @@ export async function insertBatchNotification(
 
 type SendOutcome = { status: 'sent' | 'failed' | 'unknown'; reason: string | null }
 
+function batchMarkdown(text: string, path: string, group = false) {
+  const baseUrl = resolveAutomationAppBaseUrl()
+  if (!baseUrl) return null
+  const url = buildAppLink(baseUrl, path).replaceAll('(', '%28').replaceAll(')', '%29')
+  const link = `[查看待处理行](${url})`
+  // Both clients prepend "### <title>\n\n". Preserve the complete link and suffix.
+  const budget = DINGTALK_MESSAGE_BODY_MAX_LENGTH - '### \n\n'.length - link.length
+  const suffix = group ? '：有一批记录待处理' : text.match(/：有 \d+ 行待处理$/)?.[0] ?? ''
+  if (budget < suffix.length || !text.endsWith(suffix)) return null
+  const title = truncateDingTalkMessageText(
+    text.slice(0, text.length - suffix.length), Math.min(DINGTALK_MESSAGE_TITLE_MAX_LENGTH, budget) - suffix.length,
+  ).replace(/\p{Cs}/gu, '') + suffix
+  const content = !group && title !== text && title.length + 2 + text.length <= budget ? `${text}\n\n${link}` : link
+  return { title, content }
+}
+
+/** The worker has committed this destination's attempt. Only a proven failure
+ * before dispatch may be retried. Never store a robot response or webhook. */
+export async function sendBatchDingTalkGroup(
+  group: DingTalkDestinationRow,
+  text: string,
+  path: string,
+  fetchFn?: typeof fetch,
+): Promise<SendOutcome> {
+  if (group.enabled !== true) return { status: 'failed', reason: 'dingtalk_refused' }
+  let webhook: ReturnType<typeof resolveDingTalkGroupWebhook>
+  try {
+    webhook = resolveDingTalkGroupWebhook(group)
+  } catch {
+    return { status: 'failed', reason: 'dingtalk_refused' }
+  }
+  let sending = false
+  try {
+    const message = batchMarkdown(text, path, true)
+    if (!message) return { status: 'failed', reason: 'dingtalk_unavailable' }
+    const result = await sendDingTalkGroupMarkdown(
+      webhook, message.title, message.content, AbortSignal.timeout(DINGTALK_GROUP_TIMEOUT_MS),
+      () => { sending = true }, fetchFn,
+    )
+    if (result.errorMessage === null) return { status: 'sent', reason: null }
+    if (result.refused) return { status: 'failed', reason: 'dingtalk_refused' }
+  } catch (error) {
+    if (!sending || classifyOutboundResult(classifyFetchError(error)) === 'failed') {
+      return { status: 'failed', reason: 'dingtalk_unavailable' }
+    }
+  }
+  return { status: 'unknown', reason: 'dingtalk_unknown' }
+}
+
 /** Called only after the worker has committed "attempted". Never retry a send here. */
 export async function sendBatchDingTalk(
   binding: DingTalkPersonReachableRecipient,
@@ -130,18 +211,9 @@ export async function sendBatchDingTalk(
 ): Promise<SendOutcome> {
   let sending = false
   try {
-    const baseUrl = resolveAutomationAppBaseUrl()
-    if (!baseUrl) return { status: 'failed', reason: 'dingtalk_unavailable' }
-    const url = buildAppLink(baseUrl, path).replaceAll('(', '%28').replaceAll(')', '%29')
-    const link = `[查看待处理行](${url})`
-    // The client prepends "### <title>\n\n". Reserve the link and count before clipping.
-    const budget = DINGTALK_MESSAGE_BODY_MAX_LENGTH - '### \n\n'.length - link.length
-    const suffix = text.match(/：有 \d+ 行待处理$/)?.[0] ?? ''
-    if (budget < suffix.length) return { status: 'failed', reason: 'dingtalk_unavailable' }
-    const title = truncateDingTalkMessageText(
-      text.slice(0, text.length - suffix.length), Math.min(DINGTALK_MESSAGE_TITLE_MAX_LENGTH, budget) - suffix.length,
-    ).replace(/\p{Cs}/gu, '') + suffix
-    const content = title !== text && title.length + 2 + text.length <= budget ? `${text}\n\n${link}` : link
+    const message = batchMarkdown(text, path)
+    if (!message) return { status: 'failed', reason: 'dingtalk_unavailable' }
+    const { title, content } = message
     const credentials = await resolveDingTalkCredentials(binding.integrationId, fetchFn)
     sending = true
     const result = await sendDingTalkPersonBatch(credentials, [binding], title, content, fetchFn)

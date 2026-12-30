@@ -386,6 +386,26 @@ export type AutomationLabelKey =
   | 'parallelBranch.addField'
   | 'parallelBranch.addAction'
   | 'parallelBranch.addBranch'
+  | 'mergeRows.label'
+  | 'mergeRows.hint'
+  | 'mergeRows.title'
+  | 'mergeRows.titlePlaceholder'
+  | 'mergeRows.defaultTitle'
+  | 'mergeRows.titleTemplateError'
+  | 'mergeRows.titleLengthError'
+  | 'mergeRows.view'
+  | 'mergeRows.missingView'
+  | 'mergeRows.needView'
+  | 'mergeRows.needMessage'
+  | 'mergeRows.quiet'
+  | 'mergeRows.maxWait'
+  | 'mergeRows.quietError'
+  | 'mergeRows.maxWaitError'
+  | 'mergeRows.triggerError'
+  | 'mergeRows.stepError'
+  | 'mergeRows.configError'
+  | 'mergeRows.preview'
+  | 'mergeRows.simulated'
   | 'testRun.warning'
   | 'testRun.confirmSuffix'
   | 'testRun.confirmTitle'
@@ -1008,6 +1028,26 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'parallelBranch.addField',
   'parallelBranch.addAction',
   'parallelBranch.addBranch',
+  'mergeRows.label',
+  'mergeRows.hint',
+  'mergeRows.title',
+  'mergeRows.titlePlaceholder',
+  'mergeRows.defaultTitle',
+  'mergeRows.titleTemplateError',
+  'mergeRows.titleLengthError',
+  'mergeRows.view',
+  'mergeRows.missingView',
+  'mergeRows.needView',
+  'mergeRows.needMessage',
+  'mergeRows.quiet',
+  'mergeRows.maxWait',
+  'mergeRows.quietError',
+  'mergeRows.maxWaitError',
+  'mergeRows.triggerError',
+  'mergeRows.stepError',
+  'mergeRows.configError',
+  'mergeRows.preview',
+  'mergeRows.simulated',
   'testRun.warning',
   'testRun.confirmSuffix',
   'testRun.confirmTitle',
@@ -1776,6 +1816,47 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'parallelBranch.addField': { en: '+ Field', zh: '+ 字段' },
   'parallelBranch.addAction': { en: '+ Action', zh: '+ 动作' },
   'parallelBranch.addBranch': { en: '+ Branch', zh: '+ 分支' },
+  'mergeRows.label': { en: 'Merge rows', zh: '合并多行' },
+  'mergeRows.hint': {
+    en: 'Rows triggered close together share one message. Opening it shows only that batch. Conditions are still checked for each row.',
+    zh: '短时间内触发的多行合成一条消息，点开只看这一批。条件仍逐行判断。',
+  },
+  'mergeRows.title': { en: 'Message title', zh: '消息标题' },
+  'mergeRows.titlePlaceholder': { en: 'Leave blank to use the rule name', zh: '留空使用规则名称' },
+  'mergeRows.defaultTitle': { en: 'Automation notification', zh: '自动化通知' },
+  'mergeRows.titleTemplateError': {
+    en: 'Use fixed text for the merged title. Remove {{...}} references.',
+    zh: '合并消息的标题只能使用固定文字，请删除 {{...}} 变量。',
+  },
+  'mergeRows.titleLengthError': { en: 'Use at most 200 characters for the title.', zh: '合并消息的标题不能超过 200 个字符。' },
+  'mergeRows.view': { en: 'View to open', zh: '打开的视图' },
+  'mergeRows.missingView': { en: 'The original view is unavailable. Choose another view.', zh: '原视图不可用，请重新选择' },
+  'mergeRows.needView': { en: 'Select a grid view on this sheet.', zh: '请选择本表的网格视图。' },
+  'mergeRows.needMessage': { en: 'Enter a notification message to send for each row.', zh: '取消合并后，请填写逐行发送的通知内容。' },
+  'mergeRows.quiet': { en: 'Wait after the last row (seconds)', zh: '最后一行后等待（秒）' },
+  'mergeRows.maxWait': { en: 'Maximum wait (seconds)', zh: '最长等待（秒）' },
+  'mergeRows.quietError': { en: 'Enter a whole number from 2 to 60 seconds.', zh: '等待时间须为 2 到 60 秒之间的整数。' },
+  'mergeRows.maxWaitError': {
+    en: 'Enter whole seconds, at least the wait after the last row and at most 300.',
+    zh: '最长等待时间须为整数，不能短于最后一行后的等待时间，也不能超过 300 秒。',
+  },
+  'mergeRows.triggerError': {
+    en: 'This trigger cannot merge rows. Choose a record creation, record update, field change, form submission or date field trigger, or turn off Merge rows.',
+    zh: '当前触发器不支持合并多行。请选择新增记录、更新记录、字段值变更、提交表单或日期字段触发，或取消勾选「合并多行」。',
+  },
+  'mergeRows.stepError': {
+    en: 'Remove step output references and any step key on the merged message, or turn off Merge rows.',
+    zh: '请移除步骤结果引用和合并消息的步骤标识，或取消勾选「合并多行」。',
+  },
+  'mergeRows.configError': {
+    en: 'This merge configuration is unsupported. Turn Merge rows off and on to set it up again.',
+    zh: '合并设置不受支持，请取消勾选「合并多行」后重新设置。',
+  },
+  'mergeRows.preview': { en: '{title}: 20 rows need attention', zh: '{title}：有 20 行待处理' },
+  'mergeRows.simulated': {
+    en: 'Test Run only simulates merged messages. No rows are batched and no message is sent.',
+    zh: '测试运行只模拟合并消息，不会将行加入批次，也不会发送消息。',
+  },
   // 客户反馈 2026-10-21 item 1 follow-up: the UI test run is always a simulation (client.testAutomationRule
   // posts no mode, so the route runs `simulate`); the copy says so instead of warning about real sends.
   'testRun.warning': {
@@ -3250,6 +3331,73 @@ function nonNegativeCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
 }
 
+// The log service can override a status and reason while retrying. Translate its
+// display text so a pending retry never reads as a terminal failure.
+const BATCH_TEXT_EN = new Map<string, string>([
+  ['等待合并', 'Waiting to merge'],
+  ['等待发送', 'Waiting to send'],
+  ['正在发送', 'Sending'],
+  ['已发送', 'Sent'],
+  ['部分发送', 'Partially sent'],
+  ['发送失败', 'Send failed'],
+  ['已取消', 'Cancelled'],
+  ['发送结果待核实', 'Delivery unconfirmed'],
+  ['等待重试', 'Waiting to retry'],
+  ['数据表已删除', 'Sheet deleted'],
+  ['规则已删除', 'Rule deleted'],
+  ['规则已停用', 'Rule disabled'],
+  ['消息动作已删除', 'Message action removed'],
+  ['消息动作已更改', 'Message action changed'],
+  ['已关闭合并多行', 'Row merging disabled'],
+  ['视图不可用', 'View unavailable'],
+  ['记录已删除', 'Records deleted'],
+  ['没有可以查看的行', 'No visible rows'],
+  ['规则创建人已无权限', 'Rule creator no longer has access'],
+  ['没有接收人', 'No recipients'],
+  ['成员组不存在', 'Member group missing'],
+  ['无法读取成员名单', 'Could not load members'],
+  ['接收人不在可选人员范围内', 'Recipient is outside the allowed group'],
+  ['未绑定可用的钉钉账号', 'No active DingTalk account linked'],
+  ['钉钉暂不可用', 'DingTalk temporarily unavailable'],
+  ['钉钉拒绝发送', 'DingTalk rejected the message'],
+  ['无法确认钉钉是否收到消息，未自动重发', 'DingTalk receipt unconfirmed. No automatic resend.'],
+  ['系统出错', 'System error'],
+  ['系统出错，多次重试仍未成功', 'System error after multiple retries'],
+])
+
+export function isSimulatedMerge(output: unknown): boolean {
+  if (!output || typeof output !== 'object' || !('plan' in output)) return false
+  const plan = output.plan
+  return plan !== null && typeof plan === 'object' && 'wouldMerge' in plan && plan.wouldMerge === true
+}
+
+/** A successful step only collected the row. The live delivery result may be absent. */
+export function automationBatchStepText(output: unknown, isZh: boolean): string | null {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return null
+  if (isSimulatedMerge(output)) return automationLabel('mergeRows.simulated', isZh)
+  const { message, batchResult } = output as Record<string, unknown>
+  if (message !== '已加入批次' && !batchResult) return null
+  const joined = isZh ? '已加入批次' : 'Added to batch'
+  if (!batchResult || typeof batchResult !== 'object' || Array.isArray(batchResult)) return joined
+  const headline = [joined]
+  const batch = batchResult as Record<string, unknown>
+  for (const text of [batch.label, batch.reasonText]) {
+    if (typeof text === 'string' && text.trim()) headline.push(isZh ? text : BATCH_TEXT_EN.get(text) ?? text)
+  }
+  const counts: string[] = []
+  const rows = nonNegativeCount(batch.rows)
+  if (rows !== null) counts.push(isZh ? `${rows} 行` : `${rows} ${rows === 1 ? 'row' : 'rows'}`)
+  // Delivery counts are per recipient, independently of the number of rows.
+  for (const [key, zh, en] of [
+    ['sent', '已发送', 'sent'], ['failed', '失败', 'failed'],
+    ['skipped', '已跳过', 'skipped'], ['unknown', '待核实', 'unconfirmed'],
+  ] as const) {
+    const count = nonNegativeCount(batch[key])
+    if (count !== null) counts.push(isZh ? `${zh} ${count} 人` : `${count} ${en}`)
+  }
+  return [headline.join(' · '), counts.join(' · ')].filter(Boolean).join('\n')
+}
+
 /**
  * 客户反馈 2026-10-21 (a): reads a send_dingtalk_person_message step output that skipped at least one
  * recipient. Counts only — the ids in `skippedUserIds` are never read here.
@@ -3302,11 +3450,13 @@ const LEGACY_DINGTALK_NOT_LINKED_ERROR = /^\s*DingTalk account not linked for us
  * - A legacy DingTalk person-message error (it listed the raw user ids) becomes a values-free sentence, any locale.
  * - zh: a step whose output carries the values-free unreachable reason code already reads as the Chinese
  *   count sentence (automationStepOutputView), so the English error line is not shown.
- * - Anything else: the error as stored (callers still pass it through summarizeStepError).
+ * - en: translate the two fixed batch collector errors. Other errors stay as stored.
  */
 export function automationStepErrorText(error: unknown, output: unknown, isZh: boolean): string {
   if (error === null || error === undefined || error === '') return ''
   const text = String(error)
+  if (!isZh && text === '加入批次失败') return 'Failed to add the row to the batch.'
+  if (!isZh && text === '当前步骤不能合并多行') return 'This step cannot merge rows.'
   if (LEGACY_DINGTALK_NOT_LINKED_ERROR.test(text)) return automationLabel('log.reason.dingtalkLegacyNotLinked', isZh)
   if (
     isZh

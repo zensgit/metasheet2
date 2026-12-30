@@ -31,7 +31,7 @@ test('ready MVP lines use the final converted quantity including loss and roundi
   const material = { erpMaterialInternalId: 'M1', erpMaterialCode: 'A' }
   const generated = generateStockPreparationMvp({
     projectId: 'project', snapshotBatchId: 'batch',
-    bomSnapshotLines: [{ snapshotLineId: 'part', childDrawingNo: 'D', designQty: 2, designUnit: 'pcs' }],
+    bomSnapshotLines: [{ snapshotLineId: 'part', childDrawingNo: 'D', designQty: 2, totalQuantity: 6, designUnit: 'pcs' }],
     materialMappings: [{ ...material, plmDrawingNo: 'D', matchStatus: 'matched' }],
     erpMaterials: [{ ...material, issueUnit: 'kg' }],
     unitConversionRules: [{
@@ -39,14 +39,15 @@ test('ready MVP lines use the final converted quantity including loss and roundi
     }],
   })
   assert.equal(generated.status, 'ready')
-  assert.equal(generated.lines[0].issueQtyFinal, 4)
+  assert.equal(generated.lines[0].designQty, 2)
+  assert.equal(generated.lines[0].issueQtyFinal, 10)
   const lines = generated.lines.map(row => ({ ...row, projectInstance: 'P1', warehouse: 'W1' }))
   const inventory = [{ ...stock, issueUnit: 'kg', netAvailable: '0.75' }]
   assert.deepEqual(calculate({ ...base, upstream: generated.status, lines, inventory }), {
     status: 'ready', lineCount: 1,
     groups: [{
       erpMaterialInternalId: 'M1', warehouse: 'W1', issueUnit: 'kg',
-      demand: '4', netAvailable: '0.75', shortage: '3.25', inTransit: '0',
+      demand: '10', netAvailable: '0.75', shortage: '9.25', inTransit: '0',
     }],
   })
 })

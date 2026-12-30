@@ -163,9 +163,11 @@ function selectConfirmedRule(plmUnit, issueUnit, material, mapping, rules, looku
     return { rule: null, conflict: true }
   }
   const convert = unitConverter(rule)
-  // Older previews may only supply unit metadata. Check every quantity that
-  // is present, including later occurrences of the same drawing and unit.
-  if (!ruleIsConfirmed(rule) || !convert || lines.some(line => !blankCell(line.designQty) && !convert(line.designQty))) {
+  // Older previews may supply just a sample or unit metadata. Generation checks BOM depth.
+  if (!ruleIsConfirmed(rule) || !convert || lines.some(line => {
+    const sample = blankCell(line.totalQuantity) ? line.designQty : line.totalQuantity
+    return !blankCell(sample) && !convert(sample)
+  })) {
     return { rule: null, conflict: false, pending: true }
   }
   return { rule, conflict: false }

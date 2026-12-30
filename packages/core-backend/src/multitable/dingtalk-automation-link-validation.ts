@@ -144,7 +144,13 @@ function validateGroupMessageConfig(config: Record<string, unknown>): string | n
     ...normalizeFieldPaths(config.destinationIdFieldPaths),
   ]
   if (destinationIds.length === 0 && destinationFieldPaths.length === 0) {
-    return 'At least one DingTalk destination or record destination field path is required'
+    return Object.hasOwn(config, 'mergeRows')
+      ? '请选择钉钉群或对应的记录字段。'
+      : 'At least one DingTalk destination or record destination field path is required'
+  }
+  if (Object.hasOwn(config, 'mergeRows')) {
+    const parsed = parseMergeRows(config)
+    return typeof parsed === 'string' ? parsed : null
   }
   if (!hasText(config.titleTemplate)) return 'DingTalk titleTemplate is required'
   if (!hasText(config.bodyTemplate)) return 'DingTalk bodyTemplate is required'

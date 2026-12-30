@@ -405,6 +405,79 @@ async function expandLog(container: HTMLElement, id: string): Promise<HTMLElemen
   return item
 }
 
+describe('MetaAutomationLogViewer — merged messages', () => {
+  const joined = { message: '已加入批次', batchId: 'private-batch-id' }
+
+  it('separates a successful collection from the live batch result and localizes all counts', async () => {
+    useLocale().setLocale('zh-CN')
+    const batchResult = {
+      status: 'unknown', label: '发送结果待核实',
+      reason: 'dingtalk_unknown', reasonText: '无法确认钉钉是否收到消息，未自动重发',
+      rows: 20, sent: 2, failed: 0, skipped: 3, unknown: 1, extra: 'private-extra',
+    }
+    const client = makeMockClient({ logs: [{
+      ...PASS_EXECUTION,
+      steps: [{
+        actionType: 'send_dingtalk_person_message', status: 'success', output: { ...joined, batchResult },
+      }],
+    }] })
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client })
+    await flushPromises()
+    const summary = mounted.container.querySelector<HTMLButtonElement>('button.meta-log-viewer__log-summary')!
+    expect(summary.getAttribute('aria-expanded')).toBe('false')
+    summary.click()
+    await nextTick()
+    expect(summary.getAttribute('aria-expanded')).toBe('true')
+    const step = mounted.container.querySelector('.meta-log-viewer__step')!
+    expect(step.querySelector('[data-field="step-reason"]')?.textContent).toBe(
+      '已加入批次 · 发送结果待核实 · 无法确认钉钉是否收到消息，未自动重发\n20 行 · 已发送 2 人 · 失败 0 人 · 已跳过 3 人 · 待核实 1 人',
+    )
+    expect(step.querySelector('[data-field="step-output"]')).toBeNull()
+    expect(step.textContent).not.toMatch(/private-|dingtalk_unknown|batchResult/)
+
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(step.textContent).toContain('Added to batch · Delivery unconfirmed · DingTalk receipt unconfirmed')
+    expect(step.textContent).toContain('20 rows · 2 sent · 0 failed · 3 skipped · 1 unconfirmed')
+  })
+
+  it('keeps the retry label and avoids inventing a result when the batch is unavailable', async () => {
+    useLocale().setLocale('en')
+    const batchResult = { status: 'sealed', label: '等待重试', reason: 'internal_error', reasonText: '系统出错' }
+    const client = makeMockClient({ logs: [{
+      ...PASS_EXECUTION,
+      steps: [
+        { actionType: 'send_notification', status: 'success', output: { ...joined, batchResult } },
+        { actionType: 'send_notification', status: 'success', output: joined },
+      ],
+    }] })
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client })
+    await flushPromises()
+    const item = await expandLog(mounted.container, PASS_EXECUTION.id)
+    expect([...item.querySelectorAll('[data-field="step-reason"]')].map((node) => node.textContent))
+      .toEqual(['Added to batch · Waiting to retry · System error', 'Added to batch'])
+    expect(item.querySelector('[data-field="step-output"]')).toBeNull()
+    expect(item.textContent).not.toContain(joined.batchId)
+  })
+
+  it('describes a simulation without implying the row joined a batch or exposing the plan', async () => {
+    useLocale().setLocale('zh-CN')
+    const client = makeMockClient({ logs: [{
+      ...PASS_EXECUTION, triggeredBy: 'manual_test',
+      steps: [{
+        actionType: 'send_notification', status: 'success', simulated: true,
+        output: { dryRun: true, dispatched: false, plan: { wouldMerge: true, mergeRows: { viewId: 'private-view' } } },
+      }],
+    }] })
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client })
+    await flushPromises()
+    const item = await expandLog(mounted.container, PASS_EXECUTION.id)
+    expect(item.querySelector('[data-field="step-reason"]')?.textContent).toContain('模拟')
+    expect(item.textContent).not.toMatch(/已加入批次|wouldMerge|private-view/)
+    expect(item.querySelector('[data-field="step-output"]')).toBeNull()
+  })
+})
+
 describe('MetaAutomationLogViewer — a run skipped because its trigger record is gone (F1)', () => {
   it('zh: the stats bar counts 已跳过, the run is badged 已跳过, and the step reads as a sentence, not the code', async () => {
     useLocale().setLocale('zh-CN')

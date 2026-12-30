@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
+import { ownSheet } from '../org-isolation/entry-points/multitable-writes'
 
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
   const mode = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
@@ -278,4 +279,70 @@ describe.skipIf(!url)('multitable organization fence over HTTP', () => {
     expect.soft((await query('SELECT name FROM meta_views WHERE id = $1', [viewId])).rows[0].name).toBe('original')
     expect((await query('SELECT name FROM meta_fields WHERE id = $1', [fieldId])).rows[0].name).not.toBe('replacement')
   })
+
+  it('starts one approval for merged rows in the organization of their sheet, and none for a rule whose creator left it', async () => {
+    const { eventBus } = await import('../../src/integration/events/event-bus')
+    const { poolManager } = await import('../../src/integration/db/connection-pool')
+    const { AutomationBatchWorker } = await import('../../src/multitable/automation-batch-worker')
+    const { readBatchApprovalChoice } = await import('../../src/multitable/automation-batch-approval')
+    const query = fx.db.query.bind(fx.db)
+    const { sheet, record } = await ownSheet(fx, 'a')
+    const creator = fx.users.aMember
+    const made = await request('aMember', 'POST', '/api/approval-templates', {
+      key: 'merged-' + randomUUID(), name: 'merged', formSchema: { fields: [] },
+      approvalGraph: {
+        nodes: [
+          { key: 'start', type: 'start', config: {} },
+          { key: 'approve', type: 'approval', config: { assigneeType: 'user', assigneeIds: [fx.users.aAdmin] } },
+          { key: 'end', type: 'end', config: {} },
+        ],
+        edges: [{ key: 'e1', source: 'start', target: 'approve' }, { key: 'e2', source: 'approve', target: 'end' }],
+      },
+    })
+    expect(made.status, made.text).toBeLessThan(300)
+    const templateId = made.data.id as string
+    const published = await request('aMember', 'POST', `/api/approval-templates/${templateId}/publish`, { policy: { allowRevoke: true } })
+    expect(published.status, published.text).toBe(200)
+    await query(`INSERT INTO multitable_batch_result_configs (sheet_id, updated_by, workflow) VALUES ($1, $2, $3)`,
+      [sheet, creator, JSON.stringify({ templateId })])
+    const { pin } = await readBatchApprovalChoice(query, sheet!, creator, templateId)
+    const config = JSON.stringify({ mergeRows: { templateId, quietSeconds: 60 }, batchApprovalPin: pin })
+    const ruleId = 'merged-' + randomUUID()
+    await query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled, created_by, execution_mode)
+      VALUES ($1, $2, 'merged', 'record.created', 'start_approval', $3, true, $4, 'workflow_job_v1')`, [ruleId, sheet, config, creator])
+    const worker = new AutomationBatchWorker({
+      eventBus, queryFn: query, transaction: work => poolManager.get().transaction(({ query: tx }) => work({ query: tx })),
+    })
+    const deliver = async (recordId: string) => {
+      const id = randomUUID()
+      await query(`INSERT INTO meta_automation_batches (id, sheet_id, rule_id, action_key, action_type, status, due_at, row_count, approval_plan_id, approval_revision)
+        SELECT $1, sheet_id, id, '0', 'start_approval', 'open', now() + interval '1 hour', 1, gen_random_uuid(), date_trunc('milliseconds', updated_at)
+          FROM automation_rules WHERE id = $2`, [id, ruleId])
+      await query('INSERT INTO meta_automation_batch_rows (batch_id, record_id, live_record_id, root_hash) VALUES ($1, $2, $2, $3)', [id, recordId, id])
+      await query("UPDATE meta_automation_batches SET status = 'sealed', due_at = now() WHERE id = $1", [id])
+      return vi.waitFor(async () => {
+        await worker.scan()
+        const { rows } = await query('SELECT status, reason, approval_instance_id AS approval FROM meta_automation_batches WHERE id = $1 AND finished_at IS NOT NULL', [id])
+        expect(rows).toHaveLength(1)
+        return rows[0]
+      }, { timeout: 20_000, interval: 200 })
+    }
+    const approvals = async () => (await query(
+      `SELECT id, org_id, requester_snapshot ->> 'id' AS requester FROM approval_instances WHERE template_id = $1`, [templateId])).rows
+
+    const sent = await deliver(record!)
+    expect(sent).toEqual({ status: 'sent', reason: null, approval: expect.any(String) })
+    const started = [{ id: sent.approval, org_id: fx.orgs.a, requester: creator }]
+    expect(await approvals()).toEqual(started)
+
+    const another = randomUUID()
+    await query("INSERT INTO meta_records (id, sheet_id, version, data) VALUES ($1, $2, 1, '{}')", [another, sheet])
+    await query('UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+    try {
+      expect(await deliver(another)).toMatchObject({ status: 'failed', approval: null })
+      expect(await approvals()).toEqual(started)
+    } finally {
+      await query('UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2', [creator, fx.orgs.a])
+    }
+  }, 60_000)
 })
