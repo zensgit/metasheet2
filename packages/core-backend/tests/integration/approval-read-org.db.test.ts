@@ -498,6 +498,20 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       expect(rows).toEqual([{ org_id: fx.orgs.b }])
     })
 
+    it('uploads nothing for a template of another organization', async () => {
+      const stored = () => readdirSync(files, { recursive: true }).length
+      const before = stored()
+      for (const templateId of [randomUUID(), fx.objects.a.ids.approvalTemplate!]) {
+        const body = new FormData()
+        body.set('templateId', templateId)
+        body.set('fieldId', 'file')
+        body.set('file', new Blob(['text'], { type: 'text/plain' }), 'note.txt')
+        const reply = await fx.call('bMember', 'POST', '/api/approval/attachments', { body })
+        expect.soft([reply.status, reply.text], templateId).toEqual([422, '{"error":"CROSS_ORG_REFERENCE"}'])
+      }
+      expect(stored()).toBe(before)
+    })
+
     it('keeps an uploaded file in the organization of the session until it is sent', async () => {
       const template = await fx.call('bMember', 'POST', '/api/approval-templates', { body: {
         key: `read-${suffix}`, name: `read-${suffix}`,

@@ -18,6 +18,7 @@ import { json, Router, type NextFunction, type Request, type Response } from 'ex
 import multer from 'multer'
 
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { assertApprovalInstanceReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import {
   runApprovalAttachmentScan,
@@ -230,7 +231,11 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
       // predicate the create path enforces). Fail-closed to a values-free 404 (no template-existence oracle),
       // and BEFORE the field-type resolve so an outsider cannot probe a hidden template's schema.
       const visible = await deps.templateVisible(req, templateId).catch(() => false)
-      if (!visible) return res.status(404).json({ error: 'not_found' })
+      if (!visible) {
+        // Strict organization mode: the form names the template, so one that is not there is a wrong reference.
+        if (isMultiOrgStrict()) throw new CrossOrgReferenceError()
+        return res.status(404).json({ error: 'not_found' })
+      }
       // G2: the target field MUST be an attachment-typed field in the template's form schema — else 400.
       if (!(await deps.resolveAttachmentField(templateId, fieldId))) {
         return res.status(400).json({ error: 'not_an_attachment_field' })
