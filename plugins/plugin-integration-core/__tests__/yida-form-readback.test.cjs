@@ -651,17 +651,12 @@ test('RC6: response shape is closed and checked against the request', async () =
   await assert.rejects(run(page(), { status: 500 }), code('RESPONSE'))
 })
 
-test('RC6: normalizes YiDa zero-based empty first-page response', async () => {
-  const result = await searcher(async () => response({ pageNumber: 0, totalCount: 0, data: [] }))
+test('RC6: normalizes YiDa zero-based first-page response', async () => {
+  const result = await searcher(async () => response({ pageNumber: 0, totalCount: 1, data: [record('FINST-1')] }))
     .search(searchInput(), { signal: signal() })
   assert.equal(result.pageNumber, 1)
-  assert.equal(result.totalCount, 0)
-  assert.deepEqual(result.records, [])
-})
-
-test('RC6: keeps non-empty zero-based page mismatch rejected', async () => {
-  await assert.rejects(searcher(async () => response({ pageNumber: 0, totalCount: 1, data: [record('FINST-1')] }))
-    .search(searchInput(), { signal: signal() }), code('RESPONSE'))
+  assert.equal(result.totalCount, 1)
+  assert.equal(result.records[0].formInstanceId, 'FINST-1')
 })
 
 test('RC6: throttling (429 or a documented code in the body) is THROTTLED, never RESPONSE', async () => {

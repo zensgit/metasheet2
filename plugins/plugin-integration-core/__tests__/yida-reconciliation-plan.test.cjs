@@ -120,7 +120,7 @@ test('RC3: the local project filter is exact equality (no trim, no case folding)
   assert.equal(buildYidaReconcileSearchCondition({ projectKeyTarget: 'project', projectNo: 'DEMO-P1' }),
     '[{"key":"project","value":"DEMO-P1","type":"TEXT","operator":"eq","componentName":"TextField"}]')
   assert.equal(buildYidaReconcileSearchCondition({ projectKeyTarget: 'selectField_project', projectNo: 'DEMO-P1' }),
-    '[{"key":"selectField_project","value":"DEMO-P1","type":"TEXT","operator":"eq","componentName":"SelectField"}]')
+    '[{"key":"selectField_project","value":"DEMO-P1","type":"ARRAY","operator":"eq","componentName":"SelectField"}]')
 })
 
 test('RC3: the run layout must be exactly the sealed seven keys with a required string project key', async () => {

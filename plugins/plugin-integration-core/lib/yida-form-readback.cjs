@@ -549,10 +549,12 @@ function searchRecords(parsed, request) {
   // YiDa's first-page empty-filter response can use a zero-based cursor even though
   // the request contract starts at page 1. Treat only the unambiguous empty first
   // page as that same page. A non-empty or later-page mismatch remains an error.
+  // The official advances/query response uses a zero-based cursor for its first
+  // page. Older tenants have returned 1 for the same request, so accept either
+  // value while keeping every later-page mismatch closed.
   const pageNumber = parsed?.pageNumber === request.pageNumber
     ? request.pageNumber
-    : request.pageNumber === 1 && parsed?.pageNumber === 0 && parsed?.totalCount === 0
-      && Array.isArray(parsed?.data) && parsed.data.length === 0
+    : request.pageNumber === 1 && parsed?.pageNumber === 0
       ? request.pageNumber
       : null
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)

@@ -149,7 +149,8 @@ export function yidaReconcileProjectMatches({ formData, projectKeyTarget, projec
 export function buildYidaReconcileSearchCondition({ projectKeyTarget, projectNo }) {
   if (typeof projectKeyTarget !== 'string' || !projectKeyTarget || typeof projectNo !== 'string' || !projectNo) fail('INPUT')
   const componentName = projectKeyTarget.startsWith('selectField_') ? 'SelectField' : 'TextField'
-  return JSON.stringify([{ key: projectKeyTarget, value: projectNo, type: 'TEXT', operator: 'eq', componentName }])
+  const type = componentName === 'SelectField' ? 'ARRAY' : 'TEXT'
+  return JSON.stringify([{ key: projectKeyTarget, value: projectNo, type, operator: 'eq', componentName }])
 }
 
 /**
