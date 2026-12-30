@@ -2,7 +2,7 @@ import { Router } from 'express'
 import type { Request, Response } from 'express'
 import { query } from '../db/pg'
 import { authenticate } from '../middleware/auth'
-import { orgPeopleCondition } from '../org/org-directory-search'
+import { orgRosterCondition } from '../org/org-directory-search'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
 import { ensurePlatformAdmin } from './admin-users'
 
@@ -125,7 +125,7 @@ export function adminRoleMembersRouter(): Router {
 
       const { page, pageSize, offset } = boundedPagination(req.query as Record<string, unknown>)
       const params: unknown[] = [roleId, pageSize, offset]
-      const sql = roleMembersSql(orgPeopleCondition(req, 'ur.user_id', params))
+      const sql = roleMembersSql(orgRosterCondition(req, 'ur.user_id', params))
       const result = await query<MemberQueryRow>(sql, params)
       const row = result.rows[0]
       if (!row) {

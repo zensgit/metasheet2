@@ -92,7 +92,7 @@ import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attenda
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { isRequestStrict } from '../org/multi-org-mode'
-import { orgPeopleCondition } from '../org/org-directory-search'
+import { orgRosterCondition } from '../org/org-directory-search'
 import { parseUserActivationStatus } from '../auth/user-activation'
 import { isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { auditLog } from '../audit/audit'
@@ -2458,7 +2458,7 @@ authRouter.get('/users', async (req: Request, res: Response) => {
       ? `WHERE ${visible} AND (COALESCE(email, '') ILIKE $1 ESCAPE E'\\\\' OR COALESCE(name, '') ILIKE $1 ESCAPE E'\\\\' OR id ILIKE $1 ESCAPE E'\\\\')`
       : `WHERE ${visible}`
     const params: unknown[] = q ? [term] : []
-    const where = filter + orgPeopleCondition({ authenticatedTenantId: user.tenantId }, 'users.id', params)
+    const where = filter + orgRosterCondition({ authenticatedTenantId: user.tenantId }, 'users.id', params)
     const countSql = `SELECT COUNT(*)::int AS total FROM users ${where}`
     const listSql = `
       SELECT id, email, name, role, is_active, is_admin, last_login_at, created_at, updated_at

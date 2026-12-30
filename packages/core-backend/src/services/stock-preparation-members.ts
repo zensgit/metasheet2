@@ -138,7 +138,7 @@ import { filterEnabledDelegationNamespaces } from '../admin/delegated-scope-acti
 import type { AuditLogOptions } from '../audit/audit'
 import { classifyRecoveryConflict, RECOVERY_CONFLICT_HTTP_CODE, RECOVERY_CONFLICT_HTTP_MESSAGE } from '../db/recovery-conflict'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { orgPeopleCondition } from '../org/org-directory-search'
+import { orgRosterCondition } from '../org/org-directory-search'
 import { deriveDelegatedAdminNamespace, lockNamespaceAdmissionReads, roleIdMatchesNamespace } from '../rbac/namespace-admission'
 
 // ── vocabulary ─────────────────────────────────────────────────────────────────────────────────
@@ -1022,7 +1022,7 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
              JOIN users u ON u.id = ur.user_id
              LEFT JOIN user_namespace_admissions una
                ON una.user_id = ur.user_id AND una.namespace = $1
-            WHERE ur.role_id = ANY($2::text[])${orgPeopleCondition({ authenticatedTenantId }, 'u.id', memberParams)}
+            WHERE ur.role_id = ANY($2::text[])${orgRosterCondition({ authenticatedTenantId }, 'u.id', memberParams)}
             ORDER BY ur.role_id ASC, u.name ASC NULLS LAST, u.id ASC`,
           memberParams,
         )

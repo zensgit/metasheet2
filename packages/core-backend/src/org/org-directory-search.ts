@@ -15,12 +15,24 @@ import { ACTIVE_ORG_MEMBERS } from './org-membership'
  * names no organization is offered nobody.
  */
 export function orgPeopleCondition(access: OrgBoundAccess, userIdColumn: string, params: unknown[]): string {
+  return memberCondition(access, userIdColumn, params, ACTIVE_ORG_MEMBERS)
+}
+
+/**
+ * The same for the pages that administer accounts and roles. Whoever holds a membership is on them, also while the account
+ * is switched off: this is where it is switched on again and where its roles are taken away. Never a list to pick from.
+ */
+export function orgRosterCondition(access: OrgBoundAccess, userIdColumn: string, params: unknown[]): string {
+  return memberCondition(access, userIdColumn, params, 'FROM user_orgs uo WHERE uo.is_active = true')
+}
+
+function memberCondition(access: OrgBoundAccess, userIdColumn: string, params: unknown[], members: string): string {
   const orgId = fenceOrgOf(access)
   if (orgId === undefined) return ''
   if (orgId === null) return ' AND FALSE'
   params.push(orgId)
   // The column stands outside the subselect, so its table may have any alias.
-  return ` AND ${userIdColumn} IN (SELECT uo.user_id ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $${params.length})`
+  return ` AND ${userIdColumn} IN (SELECT uo.user_id ${members} AND uo.org_id = $${params.length})`
 }
 
 /** The same for a member group, by the column that holds its organization. */

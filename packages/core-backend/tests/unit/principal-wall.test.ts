@@ -6,7 +6,7 @@ vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
   isMultiOrgStrict: () => strict.on,
 }))
 
-import { orgGroupCondition, orgPeopleCondition } from '../../src/org/org-directory-search'
+import { orgGroupCondition, orgPeopleCondition, orgRosterCondition } from '../../src/org/org-directory-search'
 import { assertPrincipals, keepPrincipals, PrincipalNotInOrgError } from '../../src/org/principal-wall'
 
 const asked: Array<{ sql: string; params?: unknown[] }> = []
@@ -69,6 +69,7 @@ describe('the people and groups a list may offer', () => {
   it('compatibility mode leaves the statement and its values alone', () => {
     const params: unknown[] = ['%a%']
     expect(orgPeopleCondition({ authenticatedTenantId: 'org-1' }, 'u.id', params)).toBe('')
+    expect(orgRosterCondition({ authenticatedTenantId: 'org-1' }, 'u.id', params)).toBe('')
     expect(orgGroupCondition({}, 'g.org_id', params)).toBe('')
     expect(params).toEqual(['%a%'])
   })
@@ -83,10 +84,19 @@ describe('the people and groups a list may offer', () => {
     expect(params).toEqual(['%a%', 'org-1', 'org-2'])
   })
 
+  it('a page that administers accounts asks for the membership, not for the state of the account', () => {
+    strict.on = true
+    const params: unknown[] = ['%a%']
+    expect(orgRosterCondition({ actingOrgId: 'org-1' }, 'u.id', params))
+      .toBe(' AND u.id IN (SELECT uo.user_id FROM user_orgs uo WHERE uo.is_active = true AND uo.org_id = $2)')
+    expect(params).toEqual(['%a%', 'org-1'])
+  })
+
   it('an access without an organization is offered nobody', () => {
     strict.on = true
     const params: unknown[] = []
     expect(orgPeopleCondition({}, 'u.id', params)).toBe(' AND FALSE')
+    expect(orgRosterCondition({}, 'u.id', params)).toBe(' AND FALSE')
     expect(orgGroupCondition({}, 'g.org_id', params)).toBe(' AND FALSE')
     expect(params).toEqual([])
   })

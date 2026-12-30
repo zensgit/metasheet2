@@ -240,6 +240,52 @@ suite('People and member groups offered to the session organization', () => {
     },
   )
 
+  it('keeps a colleague whose account is switched off on the administration pages, not in the lists to pick from', async () => {
+    const id = fx.targets.users.localAccount
+    const admin = async (actor: ActorKey, path: string) => (await get(actor, '/api/admin' + path)).data.data
+    const toggle = async (isActive: boolean) => {
+      const reply = await fx.call('bAdmin', 'PATCH', `/api/admin/users/${id}/status`, { body: { isActive } })
+      expect(reply.status, reply.text).toBe(200)
+    }
+    const membersPage = process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED
+    process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED = 'true'
+    await fx.db.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 's2a_member'), ($1, 'stock-prep_admin')", [id])
+    try {
+      await toggle(false)
+      for (const path of ['/api/admin/users?listFilter=account-disabled', '/api/admin/users?accountStatus=inactive', `/api/auth/users?q=${id}`,
+        `/api/admin/role-delegation/users?q=${id}`]) {
+        expect.soft((await get('bAdmin', path)).data.data, path).toMatchObject({ items: [{ id, is_active: false }], total: 1 })
+        expect.soft((await get('aAdmin', path)).data.data, path).toMatchObject({ items: [], total: 0 })
+      }
+      const listed = await admin('bAdmin', `/users?meta=1&q=${id}&page=2&userId=${id}`)
+      expect.soft(listed).toMatchObject({ items: [{ id }], total: 1, summary: { total: 1, accountEnabled: 0 }, roleOptions: ['user'], pinUserIncluded: true })
+      const members = await admin('bAdmin', '/roles/s2a_member/members?pageSize=100')
+      expect.soft(members.items).toContainEqual(expect.objectContaining({ id }))
+      const catalog = await admin('bAdmin', '/roles')
+      expect.soft(catalog.items.find((role: { id: string }) => role.id === 's2a_member').memberCount).toBe(members.total)
+      const { builtInRoles } = (await get('bAdmin', '/api/integration/stock-preparation/members')).data.data
+      expect.soft(builtInRoles.find((role: { id: string }) => role.id === 'stock-prep_admin').members)
+        .toContainEqual(expect.objectContaining({ userId: id }))
+      for (const path of [`users/${id}/access`, `users/${id}/member-admission`, `role-delegation/users/${id}/access`, `role-delegation/users/${id}/scopes`]) {
+        expect.soft((await fx.call('bAdmin', 'GET', '/api/admin/' + path)).status, path).toBe(200)
+        expect.soft((await fx.call('aAdmin', 'GET', '/api/admin/' + path)).status, path).toBe(404)
+      }
+
+      const { sheet } = fx.objects.b.ids
+      expect((await get('bAdmin', `/api/approvals/directory/users?q=${id}`)).data.users).toEqual([])
+      expect((await get('bAdmin', `/api/multitable/sheets/${sheet}/permission-candidates?q=${id}`)).data.data.items).toEqual([])
+      const assign = await fx.call('bAdmin', 'POST', `/api/admin/role-delegation/users/${id}/member-groups/assign`, { body: { groupId: groupB } })
+      expect(assign).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+      await toggle(true)
+      expect(await admin('bAdmin', `/users?q=${id}`)).toMatchObject({ items: [{ id, is_active: true }], total: 1 })
+    } finally {
+      await fx.db.query('UPDATE users SET is_active = true WHERE id = $1', [id])
+      await fx.db.query('DELETE FROM user_roles WHERE user_id = $1', [id])
+      if (membersPage === undefined) delete process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED
+      else process.env.STOCK_PREP_MEMBERS_PAGE_ENABLED = membersPage
+    }
+  })
+
   it('uses the same roster for an off-page pinned profile, summary and role options', async () => {
     const id = fx.users.aMember
     const list = async () => (await get('bAdmin', `/api/admin/users?meta=1&q=${id}&page=2&userId=${id}`)).data.data

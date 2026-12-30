@@ -1,6 +1,6 @@
 import { actingOrgOf, requireActingOrg } from '../org/acting-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { orgPeopleCondition } from '../org/org-directory-search'
+import { orgPeopleCondition, orgRosterCondition } from '../org/org-directory-search'
 import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
@@ -713,11 +713,13 @@ export async function ensurePlatformAdmin(req: Request, res: Response): Promise<
 }
 
 async function fetchUserProfile(userId: string, orgId?: string): Promise<AdminUserProfile | null> {
+  const params: unknown[] = [userId]
+  const roster = orgId ? orgRosterCondition({ authenticatedTenantId: orgId }, 'users.id', params) : ''
   const result = await query<AdminUserProfile>(
     `SELECT ${ADMIN_USER_PROFILE_SELECT}
      FROM users
-     WHERE id = $1 AND ${visibleUserPredicate()}${orgId ? ` AND ${activeMemberInOrgSql('users.id', '$2')}` : ''}`,
-    orgId ? [userId, orgId] : [userId],
+     WHERE id = $1 AND ${visibleUserPredicate()}${roster}`,
+    params,
   )
   return result.rows[0] ?? null
 }
@@ -835,7 +837,7 @@ async function fetchRoleCatalog(req: Request) {
         COUNT(DISTINCT ur.user_id)::int AS member_count
      FROM roles r
      LEFT JOIN role_permissions rp ON rp.role_id = r.id
-     LEFT JOIN user_roles ur ON ur.role_id = r.id${orgPeopleCondition(req, 'ur.user_id', params)}
+     LEFT JOIN user_roles ur ON ur.role_id = r.id${orgRosterCondition(req, 'ur.user_id', params)}
      GROUP BY r.id, r.name, r.updated_at
      ORDER BY r.id ASC`,
     params.length ? params : undefined,
@@ -1258,7 +1260,7 @@ async function fetchAdminUserListMeta(req: Request, q: string): Promise<{
     query<{ role: string }>(
       `SELECT role
        FROM users
-       ${roleWhere}${orgPeopleCondition(req, 'users.id', roleParams)}
+       ${roleWhere}${orgRosterCondition(req, 'users.id', roleParams)}
          AND role IS NOT NULL
          AND btrim(role) <> ''
        GROUP BY role
@@ -1305,7 +1307,7 @@ async function fetchAdminUserListMeta(req: Request, q: string): Promise<{
          ORDER BY i.updated_at DESC
          LIMIT 1
        ) ident ON TRUE
-       ${where}${orgPeopleCondition(req, 'u.id', params)}`,
+       ${where}${orgRosterCondition(req, 'u.id', params)}`,
       params.length ? params : undefined,
     ),
   ])
@@ -4101,7 +4103,7 @@ export function adminUsersRouter(): Router {
               ? 'WHERE deleted_at IS NULL AND (COALESCE(email, \'\') ILIKE $1 OR COALESCE(username, \'\') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, \'\') ILIKE $1 OR COALESCE(employee_no, \'\') ILIKE $1 OR COALESCE(department, \'\') ILIKE $1 OR id ILIKE $1)'
               : 'WHERE deleted_at IS NULL'
             const params: unknown[] = q ? [term] : []
-            const where = filter + orgPeopleCondition(req, 'users.id', params)
+            const where = filter + orgRosterCondition(req, 'users.id', params)
             const countSql = `SELECT COUNT(*)::int AS c FROM users ${where}`
             const listSql = `
               SELECT ${ADMIN_USER_PROFILE_SELECT}
@@ -4601,7 +4603,7 @@ export function adminUsersRouter(): Router {
         params.push(admissionNamespace)
         clauses.push(admissionPredicate(params.length))
       }
-      const where = `WHERE ${clauses.join(' AND ')}${orgPeopleCondition(req, 'users.id', params)}`
+      const where = `WHERE ${clauses.join(' AND ')}${orgRosterCondition(req, 'users.id', params)}`
       const countSql = `SELECT COUNT(*)::int AS c FROM users ${where}`
       const limitIndex = params.length + 1
       const offsetIndex = params.length + 2
@@ -4626,7 +4628,7 @@ export function adminUsersRouter(): Router {
         const pinned = await query<AdminUserProfile & { roleIds?: string[] | null }>(
           `SELECT ${ADMIN_USER_LIST_SELECT}
            FROM users
-           WHERE id = $1 AND deleted_at IS NULL${admissionStatus ? ` AND ${admissionPredicate(2)}` : ''}${orgPeopleCondition(req, 'users.id', pinnedParams)}`,
+           WHERE id = $1 AND deleted_at IS NULL${admissionStatus ? ` AND ${admissionPredicate(2)}` : ''}${orgRosterCondition(req, 'users.id', pinnedParams)}`,
           pinnedParams,
         )
         if (pinned.rows[0]) {
