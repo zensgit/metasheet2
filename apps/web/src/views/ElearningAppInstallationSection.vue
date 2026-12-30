@@ -21,11 +21,12 @@
       :model-value="sessionOrgSelectedId"
       :loading="sessionOrgLoading"
       :switching="sessionOrgSwitching"
-      :disabled="pending"
+      :disabled="pending || sessionOrgStale"
       :error-message="sessionOrgError"
       :has-usable-claim="Boolean(sessionOrgCurrentId)"
-      @change="changeSessionOrg"
+      @change="switchOrganization"
     />
+    <p v-if="conflict" role="alert">{{ elearningLabel('installation.conflict', isZh) }}</p>
     <p v-if="error" role="alert">{{ errorText }}</p>
     <p v-if="pending" role="status">{{ elearningLabel('installation.working', isZh) }}</p>
     <template v-if="installation">
@@ -34,32 +35,49 @@
       </p>
       <p data-testid="elearning-installation-notifications">{{ notificationsText }}</p>
       <template v-if="installation.canManage">
-      <button v-if="installation.status === 'not-installed'" type="button" :disabled="pending" @click="run('install')">
-        {{ elearningLabel('installation.install', isZh) }}
-      </button>
-      <template v-else>
-        <!-- F12: the opt-in only exists where the deployment can deliver notifications. -->
-        <label v-if="notificationsAvailable">
-          <input v-model="notificationsEnabled" type="checkbox" :disabled="pending">
-          {{ elearningLabel('installation.notificationsOptIn', isZh) }}
-        </label>
-        <div class="elearning-installation__actions">
-          <button type="button" :disabled="pending" @click="run('toggle')">
-            {{ elearningLabel(installation.status === 'active' ? 'installation.disable' : 'installation.enable', isZh) }}
-          </button>
-          <button
-            v-if="notificationsAvailable"
-            type="button"
-            :disabled="pending || notificationsEnabled === installation.notificationsEnabled"
-            @click="run('save')"
-          >
-            {{ elearningLabel('installation.saveNotifications', isZh) }}
-          </button>
-        </div>
-      </template>
+        <button v-if="installation.status === 'not-installed'" type="button" :disabled="locked" @click="run('install')">
+          {{ elearningLabel('installation.install', isZh) }}
+        </button>
+        <template v-else>
+          <p v-if="versionUnavailable" role="alert">{{ elearningLabel('installation.versionUnavailable', isZh) }}</p>
+          <template v-if="notificationsAvailable">
+            <label>
+              <input v-model="notificationsEnabled" type="checkbox" :disabled="locked">
+              {{ elearningLabel('installation.notificationsOptIn', isZh) }}
+            </label>
+            <p>{{ elearningLabel('installation.notificationsScope', isZh) }}</p>
+            <fieldset class="elearning-installation__dingtalk" :disabled="locked || !notificationsEnabled">
+              <legend>{{ elearningLabel('installation.dingTalk', isZh) }}</legend>
+              <p>{{ elearningLabel('installation.dingTalkHelp', isZh) }}</p>
+              <p v-if="!installation.onboardingDingTalk && installation.notificationsEnabled">
+                {{ elearningLabel('installation.dingTalkLegacy', isZh) }}
+              </p>
+              <fieldset v-for="group in dingTalkGroups" :key="group.label">
+                <legend>{{ elearningLabel(group.label, isZh) }}</legend>
+                <label v-for="kind in group.kinds" :key="kind">
+                  <input v-model="dingTalk[kind]" type="checkbox" :name="kind">
+                  {{ elearningLabel(`installation.dingTalk.${kind}`, isZh) }}
+                </label>
+              </fieldset>
+            </fieldset>
+          </template>
+          <div class="elearning-installation__actions">
+            <button type="button" :disabled="locked" @click="run('toggle')">
+              {{ elearningLabel(installation.status === 'active' ? 'installation.disable' : 'installation.enable', isZh) }}
+            </button>
+            <button
+              v-if="notificationsAvailable && installation.status === 'active'"
+              type="button"
+              :disabled="locked || (notificationsEnabled === installation.notificationsEnabled && !dingTalkChanged)"
+              @click="run('save')"
+            >
+              {{ elearningLabel('installation.saveNotifications', isZh) }}
+            </button>
+          </div>
+        </template>
       </template>
     </template>
-    <button v-else-if="!pending" type="button" @click="run('load')">
+    <button v-else-if="!pending" type="button" :disabled="locked" @click="run('load')">
       {{ elearningLabel('installation.retry', isZh) }}
     </button>
   </section>
@@ -67,15 +85,14 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { getAuthPrincipalKey, onAuthPrincipalChange, readStoredToken } from '../composables/authPrincipal'
+import { onAuthPrincipalChange } from '../composables/authPrincipal'
 import { useLocale } from '../composables/useLocale'
 import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
-import { createElearningDraft } from '../composables/useElearningDraft'
 import { useElearningSessionOrg } from '../composables/useElearningSessionOrg'
 import ElearningSessionOrgStaleBanner from './ElearningSessionOrgStaleBanner.vue'
 import {
   getElearningAppInstallation, installElearningApp, updateElearningAppInstallation,
-  type ElearningAppInstallation,
+  type ElearningAppInstallation, type OnboardingDingTalk,
 } from '../services/elearningApp'
 import {
   elearningErrorMessage,
@@ -86,27 +103,39 @@ import {
 
 const INSTALLATION_REQUEST_FAILED = 'elearning_installation_request_failed'
 
-// F12: whether the deployment can deliver learning notifications. Neither
-// GET /api/elearning-app/installation (exactly status/notificationsEnabled/canManage) nor
-// GET /api/elearning/capabilities (no notifications key) exposes the server's
-// ELEARNING_NOTIFICATIONS_ENABLED flag today, and no caller passes this prop, so the opt-in
-// stays hidden. Enable/Disable still sends the stored notificationsEnabled value back
-// unchanged (the server itself persists `enabled && notificationsEnabled`, so a Disable
-// stores false; that is pre-existing server behaviour).
-const props = withDefaults(defineProps<{ notificationsAvailable?: boolean }>(), {
+// The app shell offers organization preferences. Only the server decides whether delivery can run.
+const props = withDefaults(defineProps<{
+  notificationsAvailable?: boolean
+  isShellSessionCurrent?: () => boolean
+}>(), {
   notificationsAvailable: false,
 })
 const notificationsAvailable = computed(() => props.notificationsAvailable === true)
 const emit = defineEmits<{ changed: [] }>()
 const installation = ref<ElearningAppInstallation | null>(null)
 const notificationsEnabled = ref(false)
+const dingTalkGroups = [
+  { label: 'installation.dingTalkLearners', kinds: ['assignment', 'reminder', 'retake'] },
+  { label: 'installation.dingTalkOwner', kinds: ['completion', 'overdue', 'exception'] },
+] as const
+function storedDingTalk(state: ElearningAppInstallation | null): OnboardingDingTalk {
+  return state?.onboardingDingTalk ?? {
+    assignment: state?.status === 'active' && state.notificationsEnabled,
+    reminder: false, retake: false, completion: false, overdue: false, exception: false,
+  }
+}
+const dingTalk = ref(storedDingTalk(null))
+const dingTalkChanged = computed(() => {
+  const saved = storedDingTalk(installation.value)
+  return dingTalkGroups.some(group => group.kinds.some(kind => dingTalk.value[kind] !== saved[kind]))
+})
 const pending = ref(false)
 const error = ref('')
+const conflict = ref(false)
 let generation = 0
-let installationIdentity: string | null = null
-let installationDraft: ReturnType<typeof createElearningDraft> | null = null
 const { isZh } = useLocale()
 const {
+  draft,
   visible: sessionOrgVisible,
   orgs: sessionOrgIds,
   selectedOrgId: sessionOrgSelectedId,
@@ -118,7 +147,18 @@ const {
   changeSessionOrg,
   reloadPage: reloadSessionOrgPage,
   explainOrgContext,
-} = useElearningSessionOrg({ reloadsOnExternalSwitch: true })
+} = useElearningSessionOrg()
+if (props.isShellSessionCurrent && !props.isShellSessionCurrent()) draft.invalidate()
+
+const versionUnavailable = computed(() => {
+  const state = installation.value
+  return state?.canManage && state.status !== 'not-installed' && !state.configurationVersion?.trim()
+})
+const locked = computed(() => pending.value || sessionOrgStale.value || sessionOrgSwitching.value || versionUnavailable.value)
+
+function switchOrganization(orgId: string): void {
+  if (!pending.value && draft.isCurrent()) void changeSessionOrg(orgId)
+}
 
 function sessionOrgText(en: string, zh: string): string {
   return isZh.value ? zh : en
@@ -154,89 +194,72 @@ function failureText(failure: unknown): string {
   return INSTALLATION_REQUEST_FAILED
 }
 
-function currentIdentity(): string {
-  return JSON.stringify([getAuthPrincipalKey(), readStoredToken()])
-}
-
-function clear(): void {
-  generation++
-  installationDraft?.invalidate()
-  installationDraft = null
-  installation.value = null
-  installationIdentity = null
-  notificationsEnabled.value = false
-  pending.value = false
-  error.value = ''
-}
-
-function reload(): void {
-  clear()
-  void run('load')
-}
-
 async function run(action: 'load' | 'install' | 'toggle' | 'save'): Promise<void> {
-  if (pending.value) return
+  // Recheck synchronously too: a click or response may beat the storage event.
+  if (locked.value || !draft.isCurrent()) return
+  const state = installation.value
+  if (action !== 'load' && !state?.canManage) return
   const current = ++generation
   pending.value = true
   error.value = ''
-  let identity: string | null = null
   try {
-    identity = currentIdentity()
-    const draft = action === 'load' ? createElearningDraft() : installationDraft
-    if (action === 'load') installationDraft = draft
-    if (!draft || !draft.isCurrent() || (action !== 'load' && installationIdentity !== identity)) {
-      if (action === 'load') throw new Error(INSTALLATION_REQUEST_FAILED)
-      reload()
-      return
+    let next: ElearningAppInstallation
+    if (action === 'load') {
+      next = await getElearningAppInstallation(draft.fetch)
+    } else if (action === 'install') {
+      if (state?.status !== 'not-installed') return
+      next = await installElearningApp(draft.fetch)
+    } else {
+      // Legacy clients may omit a version. This form never sends an unconditional PUT.
+      if (!state?.configurationVersion || state.status === 'not-installed') return
+      const active = state.status === 'active'
+      next = await updateElearningAppInstallation(
+        action === 'toggle' ? !active : active,
+        notificationsEnabled.value,
+        draft.fetch,
+        dingTalkChanged.value && (action === 'save' || !active) ? { ...dingTalk.value } : undefined,
+        state.configurationVersion,
+      )
     }
-    if (action !== 'load' && !installation.value?.canManage) return
-    const next = action === 'load'
-      ? await getElearningAppInstallation(draft.fetch)
-      : action === 'install'
-        ? await installElearningApp(draft.fetch)
-        : await updateElearningAppInstallation(
-          action === 'toggle' ? installation.value?.status !== 'active' : installation.value?.status === 'active',
-          notificationsEnabled.value,
-          draft.fetch,
-        )
-    if (current !== generation) return
-    if (identity !== currentIdentity() || !draft.isCurrent()) { reload(); return }
+    if (current !== generation || !draft.isCurrent()) return
     installation.value = next
-    installationIdentity = identity
     notificationsEnabled.value = next.notificationsEnabled
-    if (action !== 'load') emit('changed')
+    dingTalk.value = { ...storedDingTalk(next) }
+    if (action !== 'load') {
+      conflict.value = false
+      emit('changed')
+    }
   } catch (failure) {
-    if (current !== generation) return
-    try {
-      if (identity !== null && identity !== currentIdentity()) { reload(); return }
-    } catch { /* Invalid session context remains closed. */ }
-    installationDraft?.invalidate()
-    installationDraft = null
+    if (current !== generation || !draft.isCurrent()) return
     installation.value = null
-    installationIdentity = null
-    notificationsEnabled.value = false
-    error.value = failureText(failure)
+    if (action !== 'load' && (failure as { status?: unknown } | null)?.status === 409) {
+      // Replace the draft with the latest snapshot. Only a new user action can write again.
+      conflict.value = true
+      pending.value = false
+      await run('load')
+    } else {
+      error.value = failureText(failure)
+    }
   } finally {
     if (current === generation) pending.value = false
   }
 }
 
-const unsubscribe = onAuthPrincipalChange(reload)
-function onStorage(): void {
-  try {
-    if (installationIdentity === currentIdentity()) return
-  } catch { /* Reload fails closed for invalid session context. */ }
-  reload()
-}
-onMounted(() => {
-  window.addEventListener('storage', onStorage)
-  void run('load')
+// A same-session reset can change management rights. Wait until the auth
+// setter has finished writing storage, and never rebind this page to another session.
+const unsubscribe = onAuthPrincipalChange(() => {
+  const current = ++generation
+  pending.value = false
+  void Promise.resolve().then(() => {
+    if (current !== generation || !draft.isCurrent()) return
+    installation.value = null
+    void run('load')
+  })
 })
+onMounted(() => { void run('load') })
 onBeforeUnmount(() => {
   generation++
-  installationDraft?.invalidate()
   unsubscribe()
-  window.removeEventListener('storage', onStorage)
 })
 </script>
 
@@ -250,7 +273,26 @@ onBeforeUnmount(() => {
   border-radius: 18px;
   background: #fff;
 }
-.elearning-installation__actions { display: flex; gap: 12px; }
+.elearning-installation__actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.elearning-installation__dingtalk {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #dbe2ea;
+  border-radius: 12px;
+}
+.elearning-installation__dingtalk p { margin: 0 0 8px; color: #475569; line-height: 1.5; }
+.elearning-installation__dingtalk fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  min-inline-size: 0;
+  margin: 10px 0 0;
+  padding: 6px 0;
+  border: 0;
+}
+.elearning-installation__dingtalk legend { font-weight: 600; }
+.elearning-installation__dingtalk:disabled label { color: #64748b; }
 .elearning-installation button {
   align-self: flex-start;
   border: 1px solid #dbe2ea;

@@ -362,6 +362,7 @@ describe('ForcePasswordChangeView', () => {
     expect(mocks.clearStoredAuthState).toHaveBeenCalled()
     expect(mocks.routerReplace).toHaveBeenCalledWith('/login')
     expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBeNull()
+    expect(window.sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
   })
 
   it('clears the session before the server answers', async () => {

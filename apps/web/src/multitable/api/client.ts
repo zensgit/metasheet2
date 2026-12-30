@@ -4326,6 +4326,12 @@ export class MultitableApiClient implements CommentsApiClient {
     })
   }
 
+  async getStockPrepHandoffMaterial(recordId: string, params: { sheetId: string }): Promise<MetaRecordContext> {
+    const context = await this.requestStockPrepHandoff<MetaRecordContext>(`/api/multitable/records/${encodeURIComponent(recordId)}${qs(params)}`)
+    setBusinessTimezone(context?.businessTimezone)
+    return context
+  }
+
   async listStockPrepHandoffs(sheetId: string): Promise<HandoffList> {
     return this.requestStockPrepHandoff(handoffPath(sheetId))
   }

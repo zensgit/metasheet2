@@ -18,7 +18,7 @@
 // true_false.
 
 import type { ElearningLearnerLatestAttempt, ElearningLearnerVideoStatus } from '../services/elearning'
-import type { ElearningAppInstallation } from '../services/elearningApp'
+import type { ElearningAppInstallation, OnboardingDingTalk } from '../services/elearningApp'
 
 export type ElearningLabelKey =
   // --- Learner chrome ---
@@ -229,6 +229,15 @@ export type ElearningLabelKey =
   | 'installation.notificationsDisabled'
   | 'installation.notificationsNotOffered'
   | 'installation.notificationsOptIn'
+  | 'installation.notificationsScope'
+  | 'installation.versionUnavailable'
+  | 'installation.conflict'
+  | 'installation.dingTalk'
+  | 'installation.dingTalkHelp'
+  | 'installation.dingTalkLegacy'
+  | 'installation.dingTalkLearners'
+  | 'installation.dingTalkOwner'
+  | `installation.dingTalk.${keyof OnboardingDingTalk}`
   | 'installation.saveNotifications'
   | 'installation.install'
   | 'installation.enable'
@@ -603,6 +612,35 @@ const ELEARNING_LABELS: Record<ElearningLabelKey, { en: string; zh: string }> = 
     zh: '学习通知设置：本界面不提供（由运维按部署开关决定）',
   },
   'installation.notificationsOptIn': { en: 'Opt in to learning notifications', zh: '开启学习通知' },
+  'installation.notificationsScope': {
+    en: 'This switch also controls notifications for regular assignments, enrollments and published results. The six options below apply only to new hire training in DingTalk.',
+    zh: '学习通知总开关也控制普通任务指派、报名和成绩发布通知。下方六项开关仅控制新人培训的钉钉通知。',
+  },
+  'installation.versionUnavailable': {
+    en: 'The server did not return a settings version. Settings are read-only. Refresh the page or contact your administrator.',
+    zh: '未能获取设置版本，当前仅可查看。请刷新页面或联系管理员。',
+  },
+  'installation.conflict': {
+    en: 'These settings have changed. Review the latest settings and make any changes again before saving.',
+    zh: '设置已变更，请核对最新设置，重新修改后再保存。',
+  },
+  'installation.dingTalk': { en: 'DingTalk for new hire training', zh: '新人培训钉钉通知' },
+  'installation.dingTalkHelp': {
+    en: 'Enable learning notifications and select events for this organization. Delivery also requires server dispatch, a configured DingTalk app for this organization and a linked account for each recipient.',
+    zh: '开启学习通知后，勾选本组织要推送的消息。实际发送还需服务端开启推送、本组织配置钉钉应用、收件人绑定个人账号。',
+  },
+  'installation.dingTalkLegacy': {
+    en: 'This organization keeps its pre-upgrade settings. Only assignment alerts were enabled for new hire training.',
+    zh: '本组织沿用升级前的设置，新人培训原来仅开启了任务指派通知。',
+  },
+  'installation.dingTalkLearners': { en: 'Notify learners', zh: '通知学员' },
+  'installation.dingTalkOwner': { en: 'Notify the training owner', zh: '通知培训负责人' },
+  'installation.dingTalk.assignment': { en: 'New assignments', zh: '任务指派' },
+  'installation.dingTalk.reminder': { en: 'Reminders for unfinished and overdue tasks', zh: '学习催办（含逾期提醒）' },
+  'installation.dingTalk.retake': { en: 'Exam retakes available', zh: '可参加补考' },
+  'installation.dingTalk.completion': { en: 'Training completed', zh: '培训完成' },
+  'installation.dingTalk.overdue': { en: 'Training overdue', zh: '培训逾期' },
+  'installation.dingTalk.exception': { en: 'Exceptions requiring follow-up', zh: '异常待跟进' },
   'installation.saveNotifications': { en: 'Save notifications', zh: '保存通知设置' },
   'installation.install': { en: 'Install', zh: '安装' },
   'installation.enable': { en: 'Enable', zh: '启用' },

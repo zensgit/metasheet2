@@ -35,6 +35,7 @@ const batchReasons: Record<string, string> = {
   approval_template_changed: '批量下推流程或发布版本已变化或不可用，请重新选择流程',
   approval_rule_changed: '合并审批规则已更改', approval_rows_changed: '本批记录已变化，请重新核对',
   approval_failed: '审批未发起，请检查流程设置和发起权限',
+  approval_pending: '上一个审批还没结束，已跳过',
   internal_error: '系统出错，多次重试仍未成功',
 }
 

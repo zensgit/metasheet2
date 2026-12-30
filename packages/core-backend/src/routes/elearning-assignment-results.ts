@@ -30,7 +30,7 @@ const CURSOR = /^[0-9a-f]{64}$/
 const jsonParser = json({ limit: '2kb' })
 type Actor = Omit<ElearningAssignmentResultContext, 'assignmentId'>
 
-class ExportRequestError extends Error {
+export class ExportRequestError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code) }
 }
 
@@ -55,7 +55,10 @@ function parseJson(req: Request, res: Response, next: NextFunction): void {
   })
 }
 
-async function readActor(tx: AssignmentResultTransaction, req: Request, env: NodeJS.ProcessEnv): Promise<Actor> {
+export async function readElearningResultActor(
+  tx: AssignmentResultTransaction, req: Request, env: NodeJS.ProcessEnv,
+  planUsers?: (orgId: string) => Promise<string[]>,
+): Promise<Actor> {
   const actorId = req.user?.id
   const orgId = req.authenticatedTenantId
   const header = req.headers.authorization
@@ -69,7 +72,8 @@ async function readActor(tx: AssignmentResultTransaction, req: Request, env: Nod
   }
 
   // Coordinate with access-graph writers before taking any session or membership row lock.
-  await declareUserAccess(tx, { shared: [actorId] })
+  const additional = planUsers ? await planUsers(orgId) : []
+  await declareUserAccess(tx, { shared: [actorId, ...additional] })
   const query = tx.query.bind(tx)
   const session = await query(
     `SELECT account.role FROM user_sessions session
@@ -123,7 +127,7 @@ export function createElearningAssignmentResultsRouter(
     try {
       const result = await db.transaction(async tx => {
         await tx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-        return operation(tx, await readActor(tx, req, env), req)
+        return operation(tx, await readElearningResultActor(tx, req, env), req)
       })
       res.status(200).json(result)
     } catch (error) {

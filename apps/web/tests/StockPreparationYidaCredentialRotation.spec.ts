@@ -208,6 +208,7 @@ describe('YiDa credential change from the shared form settings (synthetic HTTP)'
       expect(steps.textContent).toContain('POST /api/integration/yida-owner-send/reconciliations')
       expect(steps.textContent).toMatch(/count.*register/)
       expect(steps.textContent).toMatch(terminal)
+      expect(steps.textContent).toContain('BUDGET（未读完）')
     }
   })
 

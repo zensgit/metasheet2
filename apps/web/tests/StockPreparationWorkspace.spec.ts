@@ -2340,8 +2340,10 @@ describe('StockPreparationWorkspace shell', () => {
     const query = { tab: 'confirmation-queue', projectNo: 'SYN-OLD-1' }
     const { root, router } = await mountRouted(query, { tab: 'help' })
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-confirmation-queue-refresh"]')!.click()
-    ;(await waitForSelector(root, '[data-testid="stock-prep-confirmation-select"]:enabled') as HTMLButtonElement).click()
     await nextTick()
+    await waitForSelector(root, '[data-testid="stock-prep-confirmation-queue-refresh"]:enabled')
+    ;(await waitForSelector(root, '[data-testid="stock-prep-confirmation-select"]:enabled') as HTMLButtonElement).click()
+    await waitForSelector(root, '[data-testid="stock-prep-confirmation-notes-input"]')
     const field = (name: string) => root.querySelector<HTMLInputElement>(`[data-testid="stock-prep-confirmation-${name}-input"]`)!
     const edit = (name: string, value: string) => {
       field(name).value = value

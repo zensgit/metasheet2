@@ -1,4 +1,4 @@
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useLocale } from './useLocale'
 import { useSessionOrg } from './useSessionOrg'
 import { provideElearningDraft } from './useElearningDraft'
@@ -30,19 +30,14 @@ export const elearningSessionOrgPage = {
   },
 }
 
-export function useElearningSessionOrg({ reloadsOnExternalSwitch = false } = {}) {
+export function useElearningSessionOrg() {
   const { isZh } = useLocale()
   const sessionOrg = useSessionOrg()
   const visible = computed(() => sessionOrg.hasMultipleOrgs.value)
   const draft = provideElearningDraft()
-  // Installation replaces its editable settings after each external switch.
-  // Other pages retain their drafts until the user explicitly discards them.
-  const switchedHere = ref(false)
-  const stale = reloadsOnExternalSwitch ? switchedHere : draft.stale
 
   async function changeSessionOrg(orgId: string): Promise<void> {
     if (await sessionOrg.switchSessionOrg(orgId)) {
-      switchedHere.value = true
       draft.invalidate()
     }
   }
@@ -75,7 +70,7 @@ export function useElearningSessionOrg({ reloadsOnExternalSwitch = false } = {})
   return {
     draft,
     visible,
-    stale,
+    stale: draft.stale,
     orgs: sessionOrg.orgs,
     selectedOrgId: sessionOrg.selectedOrgId,
     currentOrgId: sessionOrg.currentOrgId,

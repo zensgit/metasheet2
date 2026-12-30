@@ -724,6 +724,17 @@
           <p class="meta-automation__templates-hint">{{ l('manager.templatesHint') }}</p>
           <div class="meta-automation__recipe-grid">
             <button
+              v-if="hasLearning"
+              type="button"
+              class="meta-automation__recipe-card"
+              data-automation-template="new-hire-training"
+              :aria-expanded="showTraining"
+              @click="showTraining = !showTraining"
+            >
+              <span class="meta-automation__recipe-card-title">{{ l('manager.trainingTitle') }}</span>
+              <span class="meta-automation__recipe-card-desc">{{ l('manager.trainingDescription') }}</span>
+            </button>
+            <button
               v-for="offer in templateOffers"
               :key="offer.template.key"
               type="button"
@@ -742,6 +753,7 @@
               <span v-if="!offer.open" class="meta-automation__template-reason" data-template-locked-reason="true">{{ automationTemplateLockedReason(offer, isZh) }}</span>
             </button>
           </div>
+          <component :is="trainingTemplate" v-if="hasLearning && showTraining" :key="sheetId" />
         </section>
 
         <!-- Rule list -->
@@ -950,7 +962,8 @@
 <script setup lang="ts">
 import MetaBatchResultConfig from './MetaBatchResultConfig.vue'
 import { copyText } from '../../utils/clipboard'
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, inject, watch, onBeforeUnmount } from 'vue'
+import { trainingTemplateKey } from '../trainingTemplate'
 import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect, ElTag } from 'element-plus'
 import {
   forEachWithConcurrency,
@@ -1997,6 +2010,13 @@ function closeRuleEditor() {
 // saves through the editor's normal save gate. Open only while every feature that template names is on.
 const featureFlags = useFeatureFlags()
 const showTemplates = ref(false)
+// An organization-wide learning rule never becomes a sheet rule or inherits sheet permissions.
+const trainingTemplate = inject(trainingTemplateKey, null)
+const hasLearning = computed(() => trainingTemplate !== null && featureFlags.hasFeature('elearning'))
+const showTraining = ref(false)
+watch([showTemplates, showRuleEditor, showForm, hasLearning, () => props.visible, () => props.sheetId], () => {
+  showTraining.value = false
+})
 const ruleEditorSeed = ref<AutomationRuleTemplateSeed | null>(null)
 const templateOffers = computed<AutomationRuleTemplateOffer[]>(() => automationRuleTemplateOffers(
   (feature) => featureFlags.hasFeature(feature),

@@ -1230,6 +1230,139 @@ suite('自动化合并多行 · PostgreSQL', () => {
       }
     })
 
+    describe('上一个审批还没结束', () => {
+      const again = async (...rows: number[]) => {
+        const saved = toExecutorRule((await service.getRule(ruleId))!)
+        for (const n of rows) {
+          const run = await service.executeRule(saved, { ...trigger(n), actorId: bob })
+          expect(run.steps).toMatchObject([{ status: 'success', output: { message: '已加入批次' } }])
+        }
+        await due()
+      }
+      const end = () => q("UPDATE approval_instances SET status='approved' WHERE template_id=$1", [templateId])
+      const sentRecords = async () => (await q(`SELECT g.records FROM multitable_batch_push_groups g
+        JOIN approval_instances i ON i.id=g.instance_id WHERE i.template_id=$1 ORDER BY i.created_at`, [templateId])).rows
+        .map((group: { records: Array<{ id: string }> }) => group.records.map(record => record.id))
+
+      it('leaves waiting rows out, starts nothing when all wait, and starts again after the approval ended', async () => {
+        await collect(2)
+        await worker().scan()
+        await again(1, 2, 3)
+        await worker().scan()
+        expect(await sentRecords()).toEqual([[row(1), row(2)], [row(3)]])
+        await again(1)
+        await worker().scan()
+        expect(await instances()).toHaveLength(2)
+        expect(await batches()).toMatchObject([
+          { status: 'sent', skipped_count: 0 },
+          { status: 'sent', row_count: 3, skipped_count: 2 },
+          { status: 'cancelled', reason: 'approval_pending', skipped_count: 1, approval_instance_id: null, next_attempt_at: null },
+        ])
+        expect(await plans()).toHaveLength(2)
+        const outputs = (await logs.getByRule(ruleId, 20)).map(run => run.steps[0].output)
+        expect(outputs).toContainEqual(expect.objectContaining({ batchResult: expect.objectContaining({
+          status: 'cancelled', reasonText: '上一个审批还没结束，已跳过', skipped: 1,
+        }) }))
+        await end()
+        await again(1)
+        await worker().scan()
+        expect(await sentRecords()).toEqual([[row(1), row(2)], [row(3)], [row(1)]])
+      }, 30000)
+
+      it('refuses at binding when another batch commits first, then settles without a second approval', async () => {
+        await collect()
+        // Seal the first batch, so the same row opens a second one.
+        await worker().closeDue()
+        await again(1)
+        const create = product.createApproval.bind(product)
+        vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+          await worker().scan()
+          return create(...args)
+        })
+        await worker().scan()
+        expect(await instances()).toHaveLength(1)
+        expect((await batches()).map(batch => [batch.status, batch.reason]).sort())
+          .toEqual([['cancelled', 'approval_pending'], ['sent', null]])
+        expect(await plans()).toHaveLength(1)
+      }, 30000)
+
+      it('sends the other rows even if the overlap appears at the last attempt', async () => {
+        await collect(2)
+        await worker().closeDue()
+        await q('UPDATE meta_automation_batches SET attempt_count=5 WHERE sheet_id=$1', [sheetId])
+        await again(1)
+        const create = product.createApproval.bind(product)
+        vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+          await worker().scan()
+          return create(...args)
+        })
+        await worker().scan()
+        expect((await batches())[0]).toMatchObject({ status: 'sealed', reason: 'approval_pending', attempt_count: 5, skipped_count: 1 })
+        await retryDue()
+        await worker().scan()
+        expect(await sentRecords()).toEqual([[row(1)], [row(2)]])
+        expect((await batches())[0]).toMatchObject({ status: 'sent', reason: null, attempt_count: 6, skipped_count: 1 })
+      }, 30000)
+
+      it.each(['one by hand', 'one by a rule'])('also waits for an approval of the single row, sent %s', async source => {
+        await collect()
+        await worker().scan()
+        const [first] = await instances()
+        const id = randomUUID()
+        try {
+          // The batch that sent it no longer names the row. Only the single link does.
+          await q('UPDATE multitable_batch_push_groups SET records=$2::jsonb WHERE instance_id=$1',
+            [first.id, JSON.stringify([{ id: row(9), version: 1 }])])
+          if (source === 'one by hand') {
+            await q(`INSERT INTO multitable_record_approval_submissions
+              (id,sheet_id,record_id,template_id,approval_instance_id,status,submitted_by,record_version_at_submit)
+              VALUES($1,$2,$3,$4,$5,'pending',$6,1)`, [id, sheetId, row(1), templateId, first.id, creator])
+          } else {
+            await q(`INSERT INTO multitable_automation_approval_bridges
+              (id,execution_id,root_execution_id,rule_id,sheet_id,record_id,step_index,approval_instance_id,
+                approval_template_id,idempotency_key,status,action_fingerprint)
+              VALUES($1,$1,$1,$2,$3,$4,0,$5,$6,$1,'pending','{}')`, [id, ruleId, sheetId, row(1), first.id, templateId])
+          }
+          await again(1, 2)
+          await worker().scan()
+          expect((await batches())[1]).toMatchObject({ status: 'sent', skipped_count: 1 })
+          expect((await sentRecords())[1]).toEqual([row(2)])
+        } finally {
+          await q('DELETE FROM multitable_record_approval_submissions WHERE id=$1', [id])
+          await q('DELETE FROM multitable_automation_approval_bridges WHERE id=$1', [id])
+        }
+      }, 30000)
+
+      it('does not bring a skipped row back into a saved plan on retry', async () => {
+        await collect()
+        await worker().scan()
+        await again(1, 2)
+        vi.spyOn(ApprovalProductService.prototype, 'createApproval')
+          .mockRejectedValueOnce(Object.assign(new Error('interrupted'), { code: '40001' }))
+        await worker().scan()
+        await end()
+        await retryDue()
+        await worker().scan()
+        expect(await sentRecords()).toEqual([[row(1)], [row(2)]])
+        expect((await batches())[1]).toMatchObject({ status: 'sent', skipped_count: 1, attempt_count: 2 })
+      }, 30000)
+
+      it('is not held up by an open approval of another workflow', async () => {
+        await collect()
+        await worker().scan()
+        const [first] = await instances()
+        await q('UPDATE approval_instances SET template_id=NULL WHERE id=$1', [first.id])
+        try {
+          await again(1)
+          await worker().scan()
+          expect(await instances()).toHaveLength(1)
+          expect((await batches())[1]).toMatchObject({ status: 'sent', skipped_count: 0 })
+        } finally {
+          await q('UPDATE approval_instances SET template_id=$2 WHERE id=$1', [first.id, templateId])
+        }
+      }, 30000)
+    })
+
     it('leaves a manual draft with the reserved operation ID untouched on failure', async () => {
       const planId = await collect()
       await api().post(`${root}/sheets/${sheetId}/batch-pushes/preview`).set('x-test-user', creator)

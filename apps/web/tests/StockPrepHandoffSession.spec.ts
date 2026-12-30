@@ -3,6 +3,7 @@ import { onMultitableBeforeSend } from '../src/multitable/api/beforeSend'
 import { MultitableApiClient } from '../src/multitable/api/client'
 
 const requests = {
+  material: (client: MultitableApiClient) => client.getStockPrepHandoffMaterial('row', { sheetId: 'sheet' }),
   list: (client: MultitableApiClient) => client.listStockPrepHandoffs('sheet'),
   detail: (client: MultitableApiClient) => client.getStockPrepHandoff('sheet', 'batch'),
   create: (client: MultitableApiClient) => client.createStockPrepHandoff('sheet', 'op', ['row']),

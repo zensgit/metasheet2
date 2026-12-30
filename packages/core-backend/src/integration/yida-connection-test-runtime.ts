@@ -336,7 +336,7 @@ const writableComponents = new Map<string, string>([
   ['SelectField', 'select'], ['RadioField', 'radio'], ['MultiSelectField', 'multiSelect'], ['CheckboxField', 'checkbox'],
 ])
 type VerifiedFormRead = {
-  at: number; requiredIds: readonly string[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string>
+  at: number; requiredFields: readonly { id: string; index: number }[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string>
   optionsByFieldId: ReadonlyMap<string, readonly string[]>
   settingsOnly: boolean; connectionId?: string; connectionVersion?: number
 }
@@ -593,7 +593,8 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               state.verifiedFormRead = {
                 settingsOnly: adding,
                 ...(input.mode === 'saved' ? { connectionId: input.connectionId, connectionVersion: authorized.version } : {}),
-                requiredIds: formRead.fields.filter(f => f.required && f.parentId === null).map(f => f.fieldId),
+                requiredFields: formRead.fields.flatMap((field, index) =>
+                  field.required === true && field.parentId === null ? [{ id: field.fieldId, index }] : []),
                 at: Date.now(), fingerprint: formReadFingerprint(operator, { commandId, material: credentials }, formTarget),
                 controlsByFieldId, optionsByFieldId,
               }
@@ -660,14 +661,14 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
     // browser claims that its fields were read, and sealing performs no additional probe.
     hasVerifiedFormRead(operator: YidaConnectionTestActor, input: YidaInitializationInput & {
       connectionId?: string; connectionVersion?: number
-    }, forSettings = false): boolean {
+    }, forSettings = false, onMissingRequired?: (index: number) => void): boolean {
       const verified = active?.verifiedFormRead
       if (!verified || terminal || active?.closed || (verified.settingsOnly && !forSettings)) return false
       try {
         const material = record(input.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
-          fieldMap?: Array<{ target?: unknown; type?: unknown }>
+          fieldMap?: Array<{ target?: unknown; type?: unknown; required?: unknown }>
           fieldCatalog?: Array<{ id?: unknown; control?: unknown; required?: unknown; options?: unknown; selection?: { mode?: unknown } }>
         } }).config
         if (forSettings) {
@@ -681,9 +682,6 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           const age = Date.now() - verified.at
           if (readEnablement() !== 'true' || !formFieldsEnabled() || !savedEnabled() || age < 0
             || age > YIDA_CONNECTION_TEST_SAVE_WINDOW_MS || !Array.isArray(config?.fieldCatalog)) return false
-          for (const id of verified.requiredIds) {
-            if (!config.fieldCatalog.some(field => field?.id === id && field.required === true)) return false
-          }
           // Raw values do not depend on the option list. The control must still match below.
           for (const field of config.fieldCatalog) {
             if (field.selection?.mode === 'raw') continue
@@ -698,14 +696,22 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
           form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },
         })
-        return candidate.mode === 'candidate' && candidate.form !== undefined && verified.fingerprint === formReadFingerprint(operator, candidate, candidate.form)
-          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => {
-            if (typeof field?.target !== 'string') return false
-            const control = verified.controlsByFieldId.get(field.target)
-            return control !== undefined && field.type === (control === 'number' ? 'number' : 'string')
-          })
-          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field =>
-            typeof field?.id === 'string' && typeof field.control === 'string' && verified.controlsByFieldId.get(field.id) === field.control)
+        if (candidate.mode !== 'candidate' || !candidate.form || verified.fingerprint !== formReadFingerprint(operator, candidate, candidate.form)
+          || !Array.isArray(config?.fieldMap) || !Array.isArray(config.fieldCatalog)) return false
+        // Settings already check the field map against the catalogue. Check both here for slot 1.
+        for (const { id, index } of verified.requiredFields) {
+          if (!config.fieldCatalog.some(field => field?.id === id && field.required === true)
+            || (!forSettings && !config.fieldMap.some(field => field?.target === id && field.required === true))) {
+            onMissingRequired?.(index)
+            return false
+          }
+        }
+        return config.fieldMap.every(field => {
+          if (typeof field?.target !== 'string') return false
+          const control = verified.controlsByFieldId.get(field.target)
+          return control !== undefined && field.type === (control === 'number' ? 'number' : 'string')
+        }) && config.fieldCatalog.every(field =>
+          typeof field?.id === 'string' && typeof field.control === 'string' && verified.controlsByFieldId.get(field.id) === field.control)
       } catch { return false }
     },
     // Issue #7066, host only: did this owner's latest successful candidate test (pair + form read), within the

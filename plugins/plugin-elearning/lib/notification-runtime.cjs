@@ -15,6 +15,11 @@ const { resolveDatabasePort } = require('./jobs.cjs')
 const { runNotificationDeliveryBatch } = require('./notification-worker.cjs')
 
 const RUNTIME_INTERVAL_MS = 30_000
+const ONBOARDING_LEARNER_KINDS = new Set(['onboarding_due', 'onboarding_overdue', 'onboarding_retake'])
+const ONBOARDING_OWNER_KINDS = new Set([
+  'onboarding_complete', 'onboarding_late', 'onboarding_exception',
+  'onboarding_rule_error', 'onboarding_delivery_error',
+])
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const CANONICAL_UTC_TIMESTAMP_RE =
@@ -112,11 +117,18 @@ function runtimeInputFromDelivery(row) {
   }
   const deliveryId = readUuid(row.id)
   const orgId = readText(row.org_id, 256)
+  const workerId = readText(row.claim_worker_id)
+  const claimAttempt = row.attempt_count
   const assignmentMemberId = row.assignment_member_id == null ? null : readUuid(row.assignment_member_id)
   const recipientUserId = readText(row.recipient_user_id, 256)
+  const owner = ONBOARDING_OWNER_KINDS.has(row.kind)
+  const reminder = ONBOARDING_LEARNER_KINDS.has(row.kind)
   if (
-    !['assignment_reminder', 'training_available', 'result_published'].includes(row.kind)
-    || row.recipient_role !== 'learner'
+    row.status !== 'sending' || !Number.isSafeInteger(claimAttempt) || claimAttempt < 1
+    || (!owner && !reminder && !['assignment_reminder', 'training_available', 'result_published'].includes(row.kind))
+    || row.recipient_role !== (owner ? 'owner' : 'learner')
+    || (owner && row.assignment_member_id !== null)
+    || (reminder && assignmentMemberId === null)
     || row.channel !== 'platform'
   ) {
     throw new Error('NOTIFICATION_ROW_INVALID')
@@ -134,6 +146,8 @@ function runtimeInputFromDelivery(row) {
     dispatch: {
       assignmentMemberId,
       deliveryId,
+      workerId,
+      claimAttempt,
       idempotencyKey: `delivery:${deliveryId}`,
       kind: row.kind,
       orgId,

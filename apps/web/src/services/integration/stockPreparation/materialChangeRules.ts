@@ -264,6 +264,7 @@ export function createMaterialRulesApi(scope: IntegrationScope, ownerCurrent?: (
       const expectedWritten = !sameRules(current.rules, expected)
       const receipt = await postPrivateDecision(path(projectNo), {
         expectedTargetId: targetId, expectedVersion: version, rules: expected,
+        ...(current.rules.saved.length ? { editorVersion: 2 } : {}),
       }, parseStockPreparationConfirmResponse<unknown>, scopeCurrent, 'Material rules session changed')
       if (!record(receipt) || receipt.written !== expectedWritten) return invalid()
       const updated = parseMaterialRulesState(receipt, projectNo)

@@ -3,6 +3,7 @@
 const crypto = require('node:crypto')
 
 const { transformRecord } = require('./transform-engine.cjs')
+const { checkStoredStagingRow } = require('./adapters/metasheet-staging-source-adapter.cjs')
 const { validateRecord } = require('./validator.cjs')
 const { computeRecordIdempotencyKey } = require('./idempotency.cjs')
 const { deriveNextWatermark, normalizeWatermarkConfig } = require('./watermark.cjs')
@@ -58,6 +59,16 @@ class PipelineRunnerError extends Error {
     super(message)
     this.name = 'PipelineRunnerError'
     this.details = details
+  }
+}
+
+const SOURCE_INCREMENTAL_UNSUPPORTED = 'SOURCE_INCREMENTAL_UNSUPPORTED'
+
+class SourceIncrementalUnsupportedError extends Error {
+  constructor() {
+    super(`${SOURCE_INCREMENTAL_UNSUPPORTED}: the legacy read-only bridge does not support incremental reads. Set the pipeline mode to full.`)
+    this.name = 'SourceIncrementalUnsupportedError'
+    this.code = SOURCE_INCREMENTAL_UNSUPPORTED
   }
 }
 
@@ -465,6 +476,7 @@ function createPipelineRunner(deps = {}) {
     // service, so in-process callers cannot self-promote into the tenantless
     // legacy owner path.
     const connectionRunAs = input.runAs === 'user' ? 'user' : 'service'
+    const operatorId = connectionRunAs === 'user' ? input.operatorId : undefined
     const sourceSystem = await loadExternalSystemForAdapter({
       tenantId,
       workspaceId,
@@ -554,6 +566,7 @@ function createPipelineRunner(deps = {}) {
       pipeline,
       sourceSystem,
       targetSystem,
+      operatorId,
       // C2a: thread the pipeline owner (createdBy) as the SOURCE read principal. Source adapters that
       // read a per-owner-scoped backend (the data-source:sql-readonly bridge) authorize reads with it;
       // adapters that don't need it (staging/k3/http) ignore the extra dep. A null createdBy stays
@@ -578,11 +591,16 @@ function createPipelineRunner(deps = {}) {
         role: 'source',
         principal: pipeline.createdBy,
         ...(b2aAuthorization ? { b2aAuthorization } : {}),
+        ...(operatorId ? { operatorId } : {}),
       }),
       // C6: write-gated data-source targets use the same owner-scoped boundary. Existing targets
       // ignore this dep; the C6 target requires it and fails closed instead of inventing a service
       // identity for legacy/null createdBy pipelines.
-      targetAdapter: adapterRegistry.createAdapter(targetSystem, { role: 'target', principal: pipeline.createdBy }),
+      targetAdapter: adapterRegistry.createAdapter(targetSystem, {
+        role: 'target',
+        principal: pipeline.createdBy,
+        ...(targetSystem.kind === 'metasheet:multitable' && operatorId ? { operatorId } : {}),
+      }),
     }
   }
 
@@ -786,6 +804,7 @@ function createPipelineRunner(deps = {}) {
     const rows = { target: null, writtenKeys: [], pendingUpdates: [], unreadableKeys: [] }
     try {
       const feedback = await erpFeedbackWriter.writeBack({
+        operatorId: context.operatorId,
         tenantId: context.tenantId,
         workspaceId: context.workspaceId,
         runId: run.id,
@@ -961,7 +980,7 @@ function createPipelineRunner(deps = {}) {
       if (update.fieldsHex !== undefined && !isPlainObject(update.fieldsHex)) return null
       return {
         target,
-        update: { key, fields: update.fields, ...(update.fieldsHex ? { fieldsHex: update.fieldsHex } : {}) },
+        update: { key, fields: update.fields, ...(update.fieldsHex ? { fieldsHex: update.fieldsHex } : {}), ...(update.mayCreate === true ? { mayCreate: true } : {}) },
       }
     }
 
@@ -1038,6 +1057,7 @@ function createPipelineRunner(deps = {}) {
         try {
           wrote = true
           result = await erpFeedbackWriter.writePending({
+            operatorId: context.operatorId,
             tenantId: context.tenantId,
             workspaceId: context.workspaceId,
             runId: getRun().id,
@@ -1116,11 +1136,11 @@ function createPipelineRunner(deps = {}) {
               projectId: target.projectId,
               objectId: target.objectId,
               keyField: target.keyField,
-              update: { keyHex: encodeRowKey(update.key), ...encodeFields(update.fields) },
+              update: { keyHex: encodeRowKey(update.key), ...encodeFields(update.fields), ...(update.mayCreate === true ? { mayCreate: true } : {}) },
             },
             transformedPayload: null,
             errorCode: ERP_FEEDBACK_PENDING_ERROR_CODE,
-            errorMessage: 'ERP feedback for this row was not written: its version kept changing during the bounded fenced re-read. The target write succeeded and is not repeated; the next run of this pipeline re-sends the feedback only.',
+            errorMessage: 'ERP 反馈待补写，下次运行时重试。',
           })
           stats.registered += 1
         } catch {
@@ -1296,12 +1316,12 @@ function createPipelineRunner(deps = {}) {
   // (http-routes.cjs `runGovernedPipeline`). Neither given => `governedEntry` is null and every
   // checkpoint below is a no-op: the run is the one it was before 1b-i. Every caller that existed
   // before 1b-i passes one argument.
-  async function runPipeline(input, governedEntryOptions) {
+  async function runPipeline(input, governedEntryOptions, checkReplay) {
     const governedEntry = normalizeGovernedEntryOptions(governedEntryOptions)
     // The stage a failure is attributed to (own `failureStage` on the thrown error; see the catch).
     let failureStage = 'authorize'
     try {
-      return await runPipelineStages(input, governedEntry, (stage) => { failureStage = stage })
+      return await runPipelineStages(input, governedEntry, (stage) => { failureStage = stage }, checkReplay)
     } catch (error) {
       // Own, non-enumerable, never in `details`: the HTTP envelope serializes `details` only, so no
       // response changes. An error that already carries a stage (the governed abort) keeps its own.
@@ -1309,7 +1329,7 @@ function createPipelineRunner(deps = {}) {
     }
   }
 
-  async function runPipelineStages(input, governedEntry, enterStage) {
+  async function runPipelineStages(input, governedEntry, enterStage, checkReplay) {
     // R-wave (finding 4): the C6 write-lifecycle fence, FIRST — before the read fence, so a write
     // that will be refused for want of the lifecycle context never spends the registration's one
     // operation, and before any platform read of any kind.
@@ -1326,6 +1346,7 @@ function createPipelineRunner(deps = {}) {
       await assertB2aPipelineSourceReadAuthorized(input)
     enterStage('load')
     const context = await loadPipelineContext(input, b2aAuthorization, sourceConfigSnapshot)
+    if (checkReplay) await checkReplay(context)
     enterStage('read')
     const mode = input.mode || context.pipeline.mode || 'manual'
     const triggeredBy = input.triggeredBy || 'manual'
@@ -1410,8 +1431,12 @@ function createPipelineRunner(deps = {}) {
     // T-77: pending ERP feedback — re-sent (feedback only) before the first page, registered after each send. Declared
     // outside the try so a failed run still reports what its ledger did.
     const pendingErpFeedback = dryRun ? null : createPendingErpFeedbackLedger({ context, getRun: () => run })
+    const isLegacyBridge = context.sourceSystem.kind === 'bridge:legacy-sql-readonly'
 
     try {
+      if (isLegacyBridge && mode === 'incremental' && !dryRun && !Array.isArray(input.sourceRecords)) {
+        throw new SourceIncrementalUnsupportedError()
+      }
       const watermarkConfig = resolveWatermarkConfig(context.pipeline, {
         requireTiebreaker: shouldRequireWatermarkTiebreaker(context, mode),
       })
@@ -1497,6 +1522,7 @@ function createPipelineRunner(deps = {}) {
 
         if (!dryRun && cleanRecords.length > 0) {
           enterStage('write')
+          await erpFeedbackWriter?.preflight?.({ pipeline: context.pipeline, operatorId: context.operatorId, tenantId: context.tenantId })
           const writeResult = normalizeTargetWriteResult(await context.targetAdapter.upsert({
             object: context.pipeline.targetObject,
             records: cleanRecords.map((item) => item.targetRecord),
@@ -1527,7 +1553,7 @@ function createPipelineRunner(deps = {}) {
               runId: run.id,
               pipelineId: context.pipeline.id,
               idempotencyKey: rowKey,
-              sourcePayload: sanitizeIntegrationPayload(error.sourcePayload || matched?.sourceRecord || buildUnmatchedTargetErrorPayload(error)),
+              sourcePayload: sanitizeIntegrationPayload(matched?.sourceRecord || error.sourcePayload || buildUnmatchedTargetErrorPayload(error)),
               transformedPayload: sanitizeIntegrationPayload(error.record || matched?.targetRecord || null),
               errorCode: failureErrorCode,
               errorMessage: failureErrorMessage,
@@ -1608,7 +1634,7 @@ function createPipelineRunner(deps = {}) {
         seenCursors.add(String(cursor).trim())
       }
       const maxPagesReached = !exitedNormally && page >= maxPages
-      const watermarkMayAdvance = !dryRun && metrics.rowsFailed === 0 && !maxPagesReached
+      const watermarkMayAdvance = !isLegacyBridge && !dryRun && metrics.rowsFailed === 0 && !maxPagesReached
 
       if (watermarkMayAdvance && lastSuccessfulWatermark) {
         enterStage('write')
@@ -1667,7 +1693,11 @@ function createPipelineRunner(deps = {}) {
         run = await runLogger.finishRun(run, metrics, 'failed', {
           provenanceEvents,
           errorSummary: error.message || String(error),
-          details: { ...buildProvenanceDetails(), ...(pendingErpFeedback ? pendingErpFeedback.details() : {}) },
+          details: {
+            ...buildProvenanceDetails(),
+            ...(pendingErpFeedback ? pendingErpFeedback.details() : {}),
+            ...(isLegacyBridge ? { watermarkAdvanced: false } : {}),
+          },
         })
         // R-69 1c: one summary for this failed run, after finishRun returned; the class only, never the message.
         notifyFinishedRun(run, context, 'failed', metrics, triggeredBy, governedErrorClassOf(error))
@@ -1795,6 +1825,7 @@ function createPipelineRunner(deps = {}) {
       mode: 'replay',
       triggeredBy: input.triggeredBy || 'replay',
       runAs: input.runAs === 'user' ? 'user' : 'service',
+      ...(input.runAs === 'user' && input.operatorId ? { operatorId: input.operatorId } : {}),
       allowInactive: input.allowInactive,
       sourceRecords: [deadLetter.sourcePayload],
       // Carry the route's already-asserted run marker through, so an HTTP-initiated replay CONTINUES
@@ -1808,7 +1839,10 @@ function createPipelineRunner(deps = {}) {
       // check above must not then fail it one layer down. Forwarded only when genuinely present, so
       // a dormant replay hands the runner exactly the object it handed it before.
       ...(hasOwnServerMarker(input, C6_WRITE_LIFECYCLE_CONTEXT) ? { [C6_WRITE_LIFECYCLE_CONTEXT]: true } : {}),
-    })
+    }, undefined, ({ pipeline, operatorId, sourceSystem }) => checkStoredStagingRow({
+      context: deps.context, pipeline, operatorId, config: sourceSystem.config,
+      record: deadLetter.sourcePayload, transformed: deadLetter.transformedPayload,
+    }))
     if (result.metrics.rowsFailed > 0) return { deadLetter, replay: result }
     // Best-effort bookkeeping: the ERP write already succeeded, so even if
     // markReplayed fails (DB down at cleanup time) we must NOT throw — the
