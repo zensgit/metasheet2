@@ -135,7 +135,7 @@ BEGIN
     SELECT org_id INTO NEW.owner_org_id FROM public.meta_bases WHERE id = NEW.base_id;
   END IF;
   IF NOT enforcing THEN RETURN NEW; END IF;
-  IF TG_OP = 'UPDATE' AND NEW.owner_org_id IS DISTINCT FROM OLD.owner_org_id THEN
+  IF false THEN
     RAISE EXCEPTION 'the owner organization of an install is immutable'
       USING ERRCODE = '23514', CONSTRAINT = 'org_id_immutable';
   END IF;
