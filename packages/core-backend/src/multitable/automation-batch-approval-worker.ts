@@ -73,15 +73,22 @@ async function liveIds(query: BatchQuery, id: string) {
   return result.rows.map(row => (row as { id: string }).id)
 }
 
-/** Rows of this batch that already wait in an open approval of the same workflow, sent by a rule or by hand. */
+/** Rows of this batch that already wait in an open approval of the same workflow, one by one or as a batch,
+ * by a rule or by hand. */
 async function pendingIds(query: BatchQuery, batch: ApprovalClaim, templateId: string) {
   const result = await query(`SELECT DISTINCT r.live_record_id AS id
-    FROM multitable_batch_pushes p
-    JOIN multitable_batch_push_groups g ON g.push_id=p.id
-    JOIN approval_instances i ON i.id=g.instance_id AND i.status='pending' AND i.template_id::text=$3
-    CROSS JOIN LATERAL jsonb_array_elements(g.records) item
-    JOIN meta_automation_batch_rows r ON r.batch_id=$1 AND r.live_record_id=item->>'id'
-    WHERE p.sheet_id=$2 AND p.id<>(SELECT approval_plan_id FROM meta_automation_batches WHERE id=$1)`,
+    FROM (
+      SELECT g.instance_id,item->>'id' AS record_id
+        FROM multitable_batch_pushes p JOIN multitable_batch_push_groups g ON g.push_id=p.id
+        CROSS JOIN LATERAL jsonb_array_elements(g.records) item
+        WHERE p.sheet_id=$2 AND p.id<>(SELECT approval_plan_id FROM meta_automation_batches WHERE id=$1)
+      UNION ALL SELECT approval_instance_id,record_id FROM multitable_record_approval_submissions
+        WHERE sheet_id=$2 AND status='pending'
+      UNION ALL SELECT approval_instance_id,record_id FROM multitable_automation_approval_bridges
+        WHERE sheet_id=$2 AND status='pending'
+    ) sent
+    JOIN approval_instances i ON i.id=sent.instance_id AND i.status='pending' AND i.template_id::text=$3
+    JOIN meta_automation_batch_rows r ON r.batch_id=$1 AND r.live_record_id=sent.record_id`,
   [batch.id, batch.sheet_id, templateId])
   return result.rows.map(row => (row as { id: string }).id)
 }
@@ -147,8 +154,6 @@ export function approvalFailure(error: unknown, rowsDeleted: boolean): Stop {
   if (status === 403 || code.startsWith('START_APPROVAL_REQUESTER_')) {
     return { status: 'failed', reason: 'creator_unauthorized' }
   }
-  // Another approval was committed after this batch was prepared. The next attempt leaves its rows out.
-  if (code === 'APPROVAL_PENDING') return { status: 'failed', reason: 'approval_pending', retry: true }
   if (rowsDeleted && ['BATCH_RECORD_DELETED', 'NOT_FOUND', 'BATCH_SOURCE_CHANGED'].includes(code)) {
     return { status: 'failed', reason: 'approval_rows_changed', retry: true }
   }
@@ -159,7 +164,7 @@ export function approvalFailure(error: unknown, rowsDeleted: boolean): Stop {
     return { status: 'failed', reason: 'approval_template_changed' }
   }
   // Only retry a transient DB/lock failure after ruling out a committed binding.
-  if (['40001', '40P01', '55P03', '53300', '57P03', 'BATCH_BUSY', 'ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED'].includes(code)) {
+  if (['40001', '40P01', '55P03', '57014', '53300', '57P03', 'BATCH_BUSY', 'ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED'].includes(code)) {
     return { status: 'failed', reason: 'internal_error', retry: true }
   }
   return { status: 'failed', reason: 'approval_failed' }
@@ -223,6 +228,12 @@ export async function deliverBatchApproval(
     const remaining = await liveIds(query, batch.id)
     if (templateId) await skipPending(query, batch, templateId)
     if (!(await liveIds(query, batch.id)).length) return stopEmpty(query, batch.id)
+    if ((failure as { code?: string } | undefined)?.code === 'APPROVAL_PENDING') {
+      // Another approval was committed after this batch was prepared. Send the other rows at once.
+      // This is no fault, so it must not use up the last attempt.
+      await query('UPDATE meta_automation_batches SET attempt_count=greatest(attempt_count-1,0) WHERE id=$1', [batch.id])
+      return stop(query, batch.id, { status: 'failed', reason: 'approval_pending', retry: true }, 1)
+    }
     await stop(query, batch.id, approvalFailure(failure, remaining.length < selected), delay)
   })
 }

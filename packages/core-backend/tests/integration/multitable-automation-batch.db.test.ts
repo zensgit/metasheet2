@@ -1286,6 +1286,53 @@ suite('自动化合并多行 · PostgreSQL', () => {
         expect(await plans()).toHaveLength(1)
       }, 30000)
 
+      it('sends the other rows even if the overlap appears at the last attempt', async () => {
+        await collect(2)
+        await worker().closeDue()
+        await q('UPDATE meta_automation_batches SET attempt_count=5 WHERE sheet_id=$1', [sheetId])
+        await again(1)
+        const create = product.createApproval.bind(product)
+        vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async (...args) => {
+          await worker().scan()
+          return create(...args)
+        })
+        await worker().scan()
+        expect((await batches())[0]).toMatchObject({ status: 'sealed', reason: 'approval_pending', attempt_count: 5, skipped_count: 1 })
+        await retryDue()
+        await worker().scan()
+        expect(await sentRecords()).toEqual([[row(1)], [row(2)]])
+        expect((await batches())[0]).toMatchObject({ status: 'sent', reason: null, attempt_count: 6, skipped_count: 1 })
+      }, 30000)
+
+      it.each(['one by hand', 'one by a rule'])('also waits for an approval of the single row, sent %s', async source => {
+        await collect()
+        await worker().scan()
+        const [first] = await instances()
+        const id = randomUUID()
+        try {
+          // The batch that sent it no longer names the row. Only the single link does.
+          await q('UPDATE multitable_batch_push_groups SET records=$2::jsonb WHERE instance_id=$1',
+            [first.id, JSON.stringify([{ id: row(9), version: 1 }])])
+          if (source === 'one by hand') {
+            await q(`INSERT INTO multitable_record_approval_submissions
+              (id,sheet_id,record_id,template_id,approval_instance_id,status,submitted_by,record_version_at_submit)
+              VALUES($1,$2,$3,$4,$5,'pending',$6,1)`, [id, sheetId, row(1), templateId, first.id, creator])
+          } else {
+            await q(`INSERT INTO multitable_automation_approval_bridges
+              (id,execution_id,root_execution_id,rule_id,sheet_id,record_id,step_index,approval_instance_id,
+                approval_template_id,idempotency_key,status,action_fingerprint)
+              VALUES($1,$1,$1,$2,$3,$4,0,$5,$6,$1,'pending','{}')`, [id, ruleId, sheetId, row(1), first.id, templateId])
+          }
+          await again(1, 2)
+          await worker().scan()
+          expect((await batches())[1]).toMatchObject({ status: 'sent', skipped_count: 1 })
+          expect((await sentRecords())[1]).toEqual([row(2)])
+        } finally {
+          await q('DELETE FROM multitable_record_approval_submissions WHERE id=$1', [id])
+          await q('DELETE FROM multitable_automation_approval_bridges WHERE id=$1', [id])
+        }
+      }, 30000)
+
       it('does not bring a skipped row back into a saved plan on retry', async () => {
         await collect()
         await worker().scan()
