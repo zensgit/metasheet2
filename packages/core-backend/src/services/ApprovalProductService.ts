@@ -6375,6 +6375,13 @@ export function cancelRoundSeatArmsWithinFence(assignments: ReadonlyArray<{ assi
   )
 }
 
+/** What a template or a form links to and may not be used: in strict mode a wrong reference, whatever the reason; else `before`. */
+function referenceRefusal(before: ServiceError): ServiceError {
+  if (!isMultiOrgStrict()) return before
+  const { message, statusCode, code } = new CrossOrgReferenceError()
+  return new ServiceError(message, statusCode, code)
+}
+
 export class ApprovalProductService {
   /** Source-result writes share the runtime's seats, frozen graph and round resolver. */
   async batchResultHandler(query: BatchQuery, instanceId: string, userId: string, lock = false, access: OrgBoundAccess = {}) {
@@ -7952,12 +7959,12 @@ export class ApprovalProductService {
           sheetId: target.sheetId,
         })
         if (!auth.ok) {
-          throw new ServiceError(unavailable, 400, 'VALIDATION_ERROR')
+          throw referenceRefusal(new ServiceError(unavailable, 400, 'VALIDATION_ERROR'))
         }
       }
     } catch (err) {
       if (err instanceof ServiceError) throw err
-      throw new ServiceError(unavailable, 400, 'VALIDATION_ERROR')
+      throw referenceRefusal(new ServiceError(unavailable, 400, 'VALIDATION_ERROR'))
     }
   }
 
@@ -8570,12 +8577,9 @@ export class ApprovalProductService {
       actingOrgId: actor.actingOrgId,
     })
     if (!bundle) {
+      const missing = new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
       // The author's dry-run has the template in its path; everything else names it in what is asked or stored.
-      if (isMultiOrgStrict() && !previewFromDraft) {
-        const refusal = new CrossOrgReferenceError()
-        throw new ServiceError(refusal.message, refusal.statusCode, refusal.code)
-      }
-      throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
+      throw previewFromDraft ? missing : referenceRefusal(missing)
     }
     // The published gate applies to the real create + B3-05 (which route on the frozen published
     // runtime graph). A draft dry-run (B3-06) legitimately previews an un-published version, so it
@@ -8640,12 +8644,12 @@ export class ApprovalProductService {
       { org: actor },
     )
     if (recordLinkAuthzError) {
-      throw new ServiceError(
+      throw referenceRefusal(new ServiceError(
         'Approval form data is invalid',
         400,
         'VALIDATION_ERROR',
         { errors: [recordLinkAuthzError] },
-      )
+      ))
     }
 
     // Server-side amount total-check (design-lock #3161): if the template declares an
@@ -9263,12 +9267,12 @@ export class ApprovalProductService {
         },
       )
       if (finalRecordLinkAuthzError) {
-        throw new ServiceError(
+        throw referenceRefusal(new ServiceError(
           'Approval form data is invalid',
           400,
           'VALIDATION_ERROR',
           { errors: [finalRecordLinkAuthzError] },
-        )
+        ))
       }
 
       const templateVisibleAtWrite = await this.templateVisibleAtCreateBoundary(
