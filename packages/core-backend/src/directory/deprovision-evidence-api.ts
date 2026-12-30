@@ -4,7 +4,6 @@
 
 import { HomeOrgElsewhereError, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
-import { isOrgActive } from '../org/org-membership'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
