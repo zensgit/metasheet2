@@ -212,13 +212,24 @@ function createDb({ database, logger } = {}) {
     throw new Error('createDb: context.api.database is required')
   }
 
-  async function select(table, { where, range, orderBy, limit = 1000, offset = 0 } = {}) {
+  async function select(table, { where, range, orderBy, limit = 1000, offset = 0, sinceLastProjectDelete } = {}) {
     const tableIdent = quoteIdent(assertTable(table))
     const whereClause = buildWhereClause(where, 1)
     const rangeClause = buildRangeClause(range, whereClause.nextIndex)
     const filters = []
     if (whereClause.sql) filters.push(whereClause.sql.slice(' WHERE '.length))
     if (rangeClause.sql) filters.push(rangeClause.sql)
+    if (sinceLastProjectDelete === true) {
+      if (table !== 'integration_stock_prep_audit') {
+        throw new ScopeViolationError('plugin-integration-core: project deletion history requires the stock-prep audit table', {})
+      }
+      // A later committed delete excludes this row even on shared sheets without a registration.
+      // Compare database timestamps before paging. JS Date loses microseconds, and ties are ambiguous.
+      filters.push(`NOT EXISTS (SELECT 1 FROM ${tableIdent} d
+        WHERE d.tenant_id = ${tableIdent}.tenant_id AND d.project_id = ${tableIdent}.project_id
+          AND d.action = 'project_delete' AND d.mode = 'confirmed'
+          AND d.created_at > ${tableIdent}.created_at)`)
+    }
     const filterSql = filters.length > 0 ? ` WHERE ${filters.join(' AND ')}` : ''
     let orderSql = ''
     if (orderBy) {

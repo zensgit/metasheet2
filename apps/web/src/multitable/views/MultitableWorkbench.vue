@@ -436,6 +436,7 @@
             :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
             :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
             :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh" :fill-page="stockPrepFillPage"
+            :displayed-records="gridTableRef?.displayedRecords ?? []"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
           />
         </template>
@@ -2364,7 +2365,8 @@ type PendingExternalContext = {
   openRouteRecord?: (applied: WorkbenchContext) => void
 }
 const pendingExternalContext = ref<PendingExternalContext | null>(null)
-let externalContextApplyGeneration = 0
+let contextMoveGeneration = 0
+let activeMove: Promise<boolean> | null = null
 let replayingExternalContext: {
   request: PendingExternalContext
   result: Promise<boolean>
@@ -4082,7 +4084,7 @@ async function onAddRecord() {
     let opened = false
     const stop = watch(selectedRecordId, (id) => { if (id === newRecordId) opened = true }, { flush: 'sync' })
     try {
-      await resolveDeepLink(newRecordId, { isCurrentOpen })
+      await openSavedRow(newRecordId, { isCurrentOpen })
     } finally {
       stop()
     }
@@ -4164,7 +4166,7 @@ async function onDuplicateRecord(recordId?: string | null) {
     const before = operation.sheetId === (workbench.activeSheetId.value || undefined) ? '' : fmtRowsPastedElsewhere(sheetName, isZh.value)
     if (newRecordId) {
       showSuccess(before + wb('toast.recordDuplicated', isZh.value))
-      await resolveDeepLink(newRecordId, {
+      await openSavedRow(newRecordId, {
         isCurrentOpen: () => navigation === rowsNavigation && operation.isCurrent() && selectedRecordId.value === selectedAtCopy
           && notificationNavigation === navigationAtCopy,
       })
@@ -4368,7 +4370,7 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
   else showSuccess(before + fmtRowsPasted(done, isZh.value))
   if (done || unknown) await refreshAfterPaste(operation.isCurrent)
   if (report || !isSameUser()) return
-  if (created.length === 1 && isCurrentOpen()) await resolveDeepLink(created[0], { isCurrentOpen })
+  if (created.length === 1 && isCurrentOpen()) await openSavedRow(created[0], { isCurrentOpen })
 }
 
 /** Also after leaving and coming back: the page shown may have been read before the rows were added. */
@@ -4538,6 +4540,10 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     }
   }
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
+  const selectionAtSave = selectedRecordId.value
+  const navigationAtSave = notificationNavigation
+  const selectionUnchanged = () => selectedRecordId.value === selectionAtSave
+    && notificationNavigation === navigationAtSave
   let record: MetaRecord
   try {
     const result = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
@@ -4556,29 +4562,15 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?
     return
   }
   if (!isActive()) return
-  const selectionAtSave = selectedRecordId.value
-  const navigationAtSave = notificationNavigation
-  const selectionUnchanged = () => selectedRecordId.value === selectionAtSave
-    && notificationNavigation === navigationAtSave
   showSuccess(manualRowLabel('toast.created', isZh.value))
   resetManualRowDialog()
   // Refresh even if navigation fails and the user stays here. The grid drops a late page for a different view.
   await grid.loadViewData(grid.page.value.offset)
   if (!record?.id) return
-  if (!preview) {
-    if (sheetId === workbench.activeSheetId.value) await resolveDeepLink(record.id, { isCurrentOpen: selectionUnchanged })
-    return
-  }
-  if (pendingExternalContext.value) return
-  const replay = replayingExternalContext
-  const generation = replay?.generation ?? externalContextApplyGeneration
-  // Only a confirmed failed replay can leave the new record to open on the source sheet.
-  if (replay && (await replay.result.catch(() => undefined)) !== false) return
-  const isCurrentOpen = () => preview.isCurrent()
-    && externalContextApplyGeneration === generation
-    && !pendingExternalContext.value && !replayingExternalContext
-    && !manualRowDialog.value.visible && selectionUnchanged()
-  if (isCurrentOpen()) await resolveDeepLink(record.id, { isCurrentOpen })
+  await openSavedRow(record.id, {
+    isCurrentOpen: () => sheetId === workbench.activeSheetId.value && (!preview || preview.isCurrent())
+      && !manualRowDialog.value.visible && selectionUnchanged(),
+  })
 }
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
@@ -4607,7 +4599,7 @@ async function onManualCopyRecord(recordId?: string | null, copied?: CopiedParen
     if (!operation.isCurrent()) return
     showSuccess(manualRowLabel('toast.copied', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
-    if (record?.id) await resolveDeepLink(record.id, {
+    if (record?.id) await openSavedRow(record.id, {
       isCurrentOpen: () => operation.isCurrent() && selectedRecordId.value === selectedAtCopy
         && notificationNavigation === navigationAtCopy,
     })
@@ -6705,11 +6697,25 @@ async function sheetOperation<T>(operation: () => Promise<T>): Promise<T> {
     sheetOperations.value--
   }
 }
-async function moveContext<T>(move: () => Promise<T>): Promise<T> {
+async function openSavedRow(recordId: string, options: { isCurrentOpen: () => boolean }) {
+  if (pendingExternalContext.value || !options.isCurrentOpen()) return
+  const generation = contextMoveGeneration
+  const move = replayingExternalContext?.generation === generation ? replayingExternalContext.result : activeMove
+  // Only a failed switch leaves the saved row to open on the source sheet.
+  if (move && (await move.catch(() => undefined)) !== false) return
+  const isCurrentOpen = () => generation === contextMoveGeneration && !activeMove
+    && !pendingExternalContext.value && !replayingExternalContext && options.isCurrentOpen()
+  if (isCurrentOpen()) await resolveDeepLink(recordId, { isCurrentOpen })
+}
+
+async function moveContext(move: () => Promise<boolean>): Promise<boolean> {
+  const generation = ++contextMoveGeneration
   contextMove.value = true
   try {
-    return await move()
+    activeMove = move()
+    return await activeMove
   } finally {
+    if (generation === contextMoveGeneration) activeMove = null
     if (!workbench.loading.value) contextMove.value = false
   }
 }
@@ -6854,7 +6860,6 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
 async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
   const isCurrent = captureBaseSession()
   if (!isCurrent()) return false
-  externalContextApplyGeneration += 1
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
@@ -6887,7 +6892,7 @@ async function replayPendingExternalContextIfReady() {
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
   const result = applyExternalContext(replay.context)
-  const application = { request: replay, result, generation: externalContextApplyGeneration }
+  const application = { request: replay, result, generation: contextMoveGeneration }
   replayingExternalContext = application
   let ok: boolean
   try {

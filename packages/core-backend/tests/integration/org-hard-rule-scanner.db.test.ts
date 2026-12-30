@@ -249,6 +249,18 @@ suite('MO-H0 hard-rule scan', () => {
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
 
   describe('the schema as shipped', () => {
+    it('runs the sheetless inbox checks but reports incomplete sheet attribution before MO-H1', async () => {
+      const catalog = await readScanCatalog(query)
+      for (const id of ['p-live:meta_record_subscription_notifications.user_id', 'x:meta_record_subscription_notifications.record_id']) {
+        const check = HARD_RULE_SPEC.checks.find(c => c.id === id)!
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)).toMatchObject({ state: 'ran', partial: true })
+      }
+      for (const column of ['sheet_id', 'comment_id', 'revision_id']) {
+        const check = HARD_RULE_SPEC.checks.find(c => c.id === `x:meta_record_subscription_notifications.${column}`)!
+        expect(await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)).toMatchObject({ state: 'pending', slice: 'MO-H1' })
+      }
+    })
+
     it('runs every check or names the organization column a later slice adds, without a database error', async () => {
       const report = await readHardRuleScan(query)
       expect(report.ran + Object.values(report.pending).reduce((sum, n) => sum + n, 0)).toBe(report.checks)
@@ -687,6 +699,17 @@ suite('MO-H0 hard-rule scan', () => {
       expect(bad.violations).toBe(1)
       const good = await planted(check, async () => { await seeder.insert(check.table, { [check.column]: A }) })
       expect(good).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it.each([
+      ['elearning_onboarding_batches', 'assignment_id', 'elearning_assignments'],
+      ['elearning_onboarding_followups', 'assignment_id', 'elearning_assignments'],
+      ['elearning_onboarding_rules', 'course_version_id', 'elearning_course_versions'],
+    ] as const)('checks a registered organization against the onboarding parent of %s', async (table, column, parent) => {
+      // The scratch schema allows an inconsistent import that the composite FK normally rejects.
+      await proves(checkOf(`org:${table}.org_id`), async org => {
+        await seeder.insert(table, { org_id: A, [column]: await object(parent, org) })
+      })
     })
 
     const referenceChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'x' }> => c.kind === 'x')
@@ -1265,6 +1288,72 @@ suite('MO-H0 hard-rule scan', () => {
       })
       expect(await notice(A)).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
       expect(await notice(B)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    it.each([
+      ['elearning_assignments', '学习任务\n/learn'],
+      ['elearning_assignments', '已有学员完成培训，请查看培训记录。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning'],
+      ['elearning_course_versions', '新人培训钉钉通知发送失败或结果待确认，请检查通知配置和培训记录。\n/admin/elearning'],
+    ] as const)('checks the recipient and record of a sheetless %s notice: %s', async (table, message) => {
+      const other = table === 'elearning_assignments' ? 'elearning_course_versions' : 'elearning_assignments'
+      const notice = async (org: string) => {
+        const id = await object(table, org)
+        // Same identifier, different kind and organization: the other row must not decide ownership.
+        await seeder.row(other, org === A ? B : A, { id })
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: id, event_type: 'notification.sent', message, user_id: await seeder.person([A]),
+        })
+      }
+      await proves(checkOf('p-live:meta_record_subscription_notifications.user_id'), notice)
+      const record = checkOf('x:meta_record_subscription_notifications.record_id')
+      expect(await planted(record, () => notice(A))).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+      expect(await planted(record, async () => {
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: await object(other, A), event_type: 'notification.sent', message,
+        })
+      })).toMatchObject({ dangling: 1 })
+    })
+
+    it('checks a sheetless crossing even with a pre-MO-H1 catalog and leaves ordinary notices pending', async () => {
+      const beforeH1 = new Map(catalog)
+      const bases = new Map(catalog.get('meta_bases')!)
+      bases.delete('org_id')
+      beforeH1.set('meta_bases', bases)
+      await client.query('BEGIN')
+      try {
+        const recipient = await seeder.person([A])
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: await object('elearning_assignments', B), event_type: 'notification.sent',
+          message: '任务\n/learn', user_id: recipient,
+        })
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: 'other-sheet', record_id: 'other-record', event_type: 'notification.sent', user_id: recipient,
+        })
+        const check = (id: string) => runHardRuleCheck(query, HARD_RULE_SPEC, beforeH1, checkOf(id))
+        expect(await check('p-live:meta_record_subscription_notifications.user_id')).toMatchObject({
+          state: 'ran', partial: true, counts: { violations: 1, unresolved: 0 },
+        })
+        expect(await check('x:meta_record_subscription_notifications.record_id')).toMatchObject({
+          state: 'ran', partial: true, counts: { dangling: 0, unresolved: 0 },
+        })
+      } finally {
+        await client.query('ROLLBACK')
+      }
+    })
+
+    it('does not resolve an invalid learning route or malformed UUID to an organization', async () => {
+      const malformed = async () => {
+        const user = await seeder.person([A])
+        for (const [id, message] of [[await object('elearning_assignments', A), 'task\n/learn-other'], ['not-a-uuid', 'task\n/learn']]) {
+          await seeder.insert('meta_record_subscription_notifications', {
+            sheet_id: '', record_id: id, event_type: 'notification.sent', message, user_id: user,
+          })
+        }
+      }
+      expect(await planted(checkOf('p-live:meta_record_subscription_notifications.user_id'), malformed)).toMatchObject({ unresolved: 2 })
+      expect(await planted(checkOf('x:meta_record_subscription_notifications.record_id'), malformed)).toMatchObject({ dangling: 2 })
     })
 
     // The detail route carries its id as `encodeURIComponent` wrote it.

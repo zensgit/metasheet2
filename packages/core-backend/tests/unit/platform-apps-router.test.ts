@@ -772,6 +772,26 @@ describe('platform apps router: the elearning card while the master switch is of
     }
   }
 
+  it('keeps organization DingTalk choices and cutoffs out of both catalog responses', async () => {
+    setMaster('true')
+    const config = {
+      notificationsEnabled: true,
+      onboardingDingTalk: { assignment: true, reminder: false, retake: false, completion: false, overdue: false, exception: false },
+      onboardingDingTalkSince: { assignment: '2026-12-01T00:00:00.000Z' },
+    }
+    queryForTenantMock.mockResolvedValue({ rows: [{ ...activeElearningRow(), config_json: config }], rowCount: 1 })
+    for (const user of [learner, globalAdmin]) {
+      const list = await call(router(), '/', user)
+      expect(listed(list)).toContain('elearning')
+      expect(JSON.stringify(list.body)).not.toContain('onboardingDingTalk')
+      const detail = await call(router(), '/:appId', user, 'elearning')
+      expect((detail.body as { instance: { config: unknown } }).instance.config).toEqual({ notificationsEnabled: true })
+    }
+    queryForTenantMock.mockResolvedValue({ rows: [{ ...activeElearningRow(), tenant_id: 'other' }], rowCount: 1 })
+    expect((await call(router(), '/:appId', globalAdmin, 'elearning')).body).toMatchObject({ instance: null })
+    expect((await call(router(), '/:appId', learner, 'elearning')).statusCode).toBe(404)
+  })
+
   it.each(OFF_SPELLINGS)('master %s: a global admin WITH a tenant claim gets no elearning card and a 404 detail', async (_label, value) => {
     setMaster(value)
     queryForTenantMock.mockResolvedValue({ rows: [], rowCount: 0 })

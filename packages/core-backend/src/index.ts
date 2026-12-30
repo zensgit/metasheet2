@@ -406,6 +406,8 @@ import {
   isElearningWatchSurfaceEnabled,
   resolveElearningCatalogFeature,
 } from './elearning/feature-flags'
+import { isElearningOnboardingEnabled } from './elearning/onboarding-flag'
+import { runDueElearningOnboarding } from './services/elearning-onboarding'
 import { createElearningMediaPlaybackRouter } from './routes/elearning-media-playback'
 import { isElearningCreditSurfaceEnabled } from './services/elearning-credit-ledger'
 import { getBootedElearningMediaRangeStore } from './services/elearning-media-runtime'
@@ -467,6 +469,7 @@ import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
+import { userAccessTransaction } from './auth/user-access-transaction'
 import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
 import { assertUnleasedPluginProjectWritable, stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
@@ -483,7 +486,7 @@ import plmEmbedDiscussionWriteRouter from './routes/plm-embed-discussion'
 import plmEmbedDiscussionReadRouter from './routes/plm-embed-discussion-read'
 import { createHostPluginStorage } from './plugins/plugin-durable-storage'
 import { univerMockRouter } from './routes/univer-mock'
-import { invalidateSheetDisplayNameCaches, univerMetaRouter } from './routes/univer-meta'
+import { invalidateSheetDisplayNameCaches, stockPreparationExportDates, univerMetaRouter } from './routes/univer-meta'
 import {
   createRecoveryArchiveApplication,
   type RecoveryArchiveApplication,
@@ -772,7 +775,7 @@ export class MetaSheetServer {
     database: { transaction: yidaOwnerTransaction },
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
-    hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    hasVerifiedFormRead: (actor, input, missing) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, false, missing),
     readRotationEnablement: () => process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED,
     hasVerifiedRotationForm: (actor, command, form, saved) =>
       this.yidaConnectionTestRuntime.hasVerifiedRotationForm(actor, command, form, saved),
@@ -1297,7 +1300,7 @@ export class MetaSheetServer {
               })
             })
           },
-          patchObjectFieldProperty: async ({ projectId, objectId, fieldId, propertyPatch }) => {
+          patchObjectFieldProperty: async ({ projectId, objectId, fieldId, propertyPatch, expectedSelectProperty }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableProvisioningQueryFn = async (sql, params) => {
                 const result = await query(sql, params)
@@ -1316,6 +1319,7 @@ export class MetaSheetServer {
                 objectId,
                 fieldId,
                 propertyPatch,
+                expectedSelectProperty,
               })
             })
           },
@@ -3260,6 +3264,17 @@ export class MetaSheetServer {
                 },
               }
             : undefined,
+        // Tenants and candidates are resolved by core, never by plugin input.
+        elearningOnboarding:
+          manifest.name === 'plugin-elearning' && isElearningOnboardingEnabled()
+            ? {
+                runDue: async () => {
+                  if (!isElearningOnboardingEnabled()) return
+                  const db = poolManager.get()
+                  await runDueElearningOnboarding({ query: db.query.bind(db), transaction: userAccessTransaction })
+                },
+              }
+            : undefined,
         // L5 analytics jobs are materialization requests only. Core repeats
         // the exact flag gate and owns the current-directory projection.
         elearningStatsDailyProjection:
@@ -3322,7 +3337,7 @@ export class MetaSheetServer {
                 ) => {
                   if ('deliveryId' in input) {
                     if (!isElearningNotificationDispatchEnabled()) return false
-                    return checkElearningEventNotificationEligibility(poolManager.get(), input)
+                    return checkElearningEventNotificationEligibility(poolManager.get(), input, { signalSuspension: true })
                   }
                   if (!isElearningAssignmentSurfaceEnabled()) {
                     throw new ElearningAssignmentReminderError('unavailable')
@@ -3950,7 +3965,7 @@ export class MetaSheetServer {
         // new prep-lines/export route calls `stockPreparationXlsxExport.buildWorkbookBuffer(...)`;
         // absent for every other plugin.
         stockPreparationXlsxExport: manifest.name === 'plugin-integration-core'
-          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer }
+          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer, datesFor: stockPreparationExportDates }
           : undefined,
         stockPreparationProjectWriterActivity: manifest.name === 'plugin-integration-core'
           ? createStockPreparationProjectWriterActivity(() => poolManager.getStockPreparationActivityPool().getInternalPool())

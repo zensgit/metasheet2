@@ -15,6 +15,7 @@
 import http from 'node:http'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
+import { ONBOARDING_HTTP_CASES, ONBOARDING_TIMER } from '../org-isolation/entry-points/onboarding'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg, namedOnTheWire, type Outgoing } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
@@ -404,6 +405,20 @@ describe('the auth column is what the server does without credentials', () => {
 describe('object-level cases: what is proven, and what is still owed', () => {
   const byKey = new Map(entryRows().map(row => [row.key, row]))
   const cases = { ...READ_CASES, ...OPEN_WRITE_CASES, ...SEALED_WRITE_CASES }
+  const onboarding = [...Object.keys(ONBOARDING_HTTP_CASES), ONBOARDING_TIMER]
+
+  it('the onboarding matrix covers all eight session routes and the server timer in MX-28', () => {
+    expect(onboarding).toHaveLength(9)
+    for (const key of onboarding) {
+      const timer = key === ONBOARDING_TIMER
+      expect(byKey.get(key), key).toMatchObject({
+        family: 'MX-28', status: 'sealed', kind: timer ? 'non-http' : 'route',
+        auth: timer ? 'server' : 'session', org: timer ? 'object' : 'session',
+      })
+      expect(key in cases).toBe(false)
+      expect(PENDING_OBJECT_CASES).not.toContain(key)
+    }
+  })
 
   it('every case names a row, and agrees with its status', () => {
     expect(Object.keys(cases).filter(key => !byKey.has(key))).toEqual([])
@@ -432,7 +447,7 @@ describe('object-level cases: what is proven, and what is still owed', () => {
    * registered here (their cases come with the AOI slices).
    */
   it('the data rows without an object case are exactly the listed ones', () => {
-    const proven = new Set([...Object.keys(cases), ...CROSSINGS.map(crossing => crossing.row)])
+    const proven = new Set([...Object.keys(cases), ...onboarding, ...CROSSINGS.map(crossing => crossing.row)])
     const owed = entryRows()
       .filter(row => (row.status === 'gap' || row.status === 'sealed') && row.owner !== 'AOI' && !proven.has(row.key))
       .map(row => row.key)

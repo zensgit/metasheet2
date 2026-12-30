@@ -132,6 +132,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'start src/index.ts MetaSheetServer.startOnce startElearningMediaWorkers()': 'object',
   'timer plugins/plugin-elearning/lib/jobs.cjs startJobsWorker setInterval((function))': 'object',
   'timer plugins/plugin-elearning/lib/notification-runtime.cjs startNotificationRuntime setInterval((function))': 'object',
+  'timer plugins/plugin-elearning/lib/onboarding-runtime.cjs startOnboardingRuntime setInterval((function))': 'object',
   'timer plugins/plugin-elearning/lib/stats-daily-producer-runtime.cjs startStatsDailyProducerRuntime setInterval((function))': 'object',
   // MX-32
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)': 'object',

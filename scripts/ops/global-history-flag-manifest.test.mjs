@@ -41,6 +41,19 @@ test('watch-challenge manifest provenance names the canonical exported flag', ()
   )
 })
 
+test('onboarding requires the assignment and exam flags and explicit opt-in', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.ELEARNING_ONBOARDING_ENABLED
+  assert.equal(spec.source, 'packages/core-backend/src/elearning/onboarding-flag.ts#isElearningOnboardingEnabled')
+  assert.equal(spec.activationValue, 'true')
+  assert.deepEqual(spec.dependsOn, [
+    'ELEARNING_ENABLED',
+    'ELEARNING_CONTENT_ENABLED',
+    'ELEARNING_ASSIGNMENT_ENABLED',
+    'ELEARNING_ASSESSMENT_ENABLED',
+    'ELEARNING_MEDIA_ENABLED',
+  ])
+})
+
 test('online-enrollment manifest provenance names the canonical exported flag', () => {
   const key = 'ELEARNING_ENROLLMENT_ENABLED'
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
@@ -520,6 +533,9 @@ const NON_GH_EXACT = new Set([
   // read moves into core-backend, when it keeps the completeness check from demanding a
   // Global-History entry this flag does not belong in.
   'MULTITABLE_STOCK_PREP_BATCH_KEY_LOOKUP',
+  // Existing switch of plugin-integration-core (automatic PLM archive), older than this registry. The sign-in
+  // middleware reads it only to name the archive route in its log line; it is not a Global-History flag.
+  'MULTITABLE_STOCK_PREP_PLM_AUTOPERSIST_ENABLED',
   'MULTITABLE_FIELD_INPUT_TYPES', // field-input-type registry
   'MULTITABLE_FIELD_TYPES', // field-type registry
   'MULTITABLE_FIELDS', // e-learning projection field registry suffix, not a flag

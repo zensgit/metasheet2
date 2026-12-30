@@ -4,8 +4,14 @@ import Section from '../src/views/ElearningAppInstallationSection.vue'
 import { getAuthPrincipalKey, notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
 import { elearningSessionOrgPage } from '../src/composables/useElearningSessionOrg'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), install: vi.fn(), update: vi.fn(), changed: vi.fn() }))
+const OFF = { assignment: false, reminder: false, retake: false, completion: false, overdue: false, exception: false }
+const VERSION = 'a'.repeat(64)
+const NEXT_VERSION = 'b'.repeat(64)
+const INACTIVE = { status: 'inactive', notificationsEnabled: false, canManage: true, configurationVersion: VERSION }
+const ACTIVE = { ...INACTIVE, status: 'active', notificationsEnabled: true }
 vi.mock('../src/services/elearningApp', () => ({
   getElearningAppInstallation: mocks.get,
   installElearningApp: mocks.install,
@@ -45,6 +51,10 @@ let app: App
 let root: HTMLDivElement
 async function flush() { for (let i = 0; i < 6; i++) { await Promise.resolve(); await nextTick() } }
 function button(text: string) { return Array.from(root.querySelectorAll('button')).find((node) => node.textContent?.trim() === text)! }
+function choice(key: keyof typeof OFF) { return root.querySelector<HTMLInputElement>(`input[name="${key}"]`)! }
+function choices() {
+  return Object.fromEntries(Array.from(root.querySelectorAll<HTMLInputElement>('input[name]'), box => [box.name, box.checked]))
+}
 async function mount(props: { notificationsAvailable?: boolean } = {}) {
   root = document.createElement('div')
   document.body.appendChild(root)
@@ -86,42 +96,74 @@ describe('installation section', () => {
     expect(mocks.update).not.toHaveBeenCalled()
   })
 
-  it.each(['Install', 'Enable', 'Save notifications'])('reloads instead of replaying stale %s intent across same-sub token switches', async (action) => {
+  it.each(['Install', 'Enable', 'Save notifications'])('freezes stale %s intent across same-sub token switches before the storage event', async (action) => {
     localStorage.setItem('auth_token', token('org-a'))
     const principal = getAuthPrincipalKey()
-    mocks.get.mockResolvedValueOnce({ status: action === 'Install' ? 'not-installed' : 'inactive', notificationsEnabled: false, canManage: true })
+    const status = action === 'Install' ? 'not-installed' : action === 'Enable' ? 'inactive' : 'active'
+    mocks.get.mockResolvedValueOnce(status === 'not-installed'
+      ? { status, notificationsEnabled: false, canManage: true }
+      : { ...INACTIVE, status })
     await mount({ notificationsAvailable: true })
-    if (action === 'Save notifications') { root.querySelector('input')!.click(); await flush() }
+    if (action === 'Save notifications') {
+      root.querySelector('input')!.click(); await flush()
+      choice('overdue').click(); await flush()
+    }
     localStorage.setItem('auth_token', token('org-b'))
     expect(getAuthPrincipalKey()).toBe(principal)
-    mocks.get.mockResolvedValueOnce({ status: 'inactive', notificationsEnabled: false, canManage: false })
     // The storage event may not yet have arrived: the write itself must recheck.
+    expect(button(action).disabled).toBe(false)
     button(action).click(); await flush()
     expect(mocks.install).not.toHaveBeenCalled()
     expect(mocks.update).not.toHaveBeenCalled()
-    expect(mocks.get).toHaveBeenCalledTimes(2)
-    expect(root.querySelectorAll('button, input')).toHaveLength(0)
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(button(action).disabled).toBe(true)
+    expect(root.querySelector('[data-testid="elearning-session-org-stale"]')).not.toBeNull()
+    expect(root.querySelector('.elearning-installation')?.hasAttribute('inert')).toBe(true)
+    if (action === 'Save notifications') expect(choice('overdue').checked).toBe(true)
   })
 
-  it('clears cached controls on a cross-tab storage event', async () => {
+  it('never silently loads a new organization behind the old project on a cross-tab storage event', async () => {
     localStorage.setItem('auth_token', token('org-a'))
-    mocks.get.mockResolvedValueOnce({ status: 'active', notificationsEnabled: true, canManage: true })
-    await mount()
-    mocks.get.mockResolvedValueOnce({ status: 'inactive', notificationsEnabled: false, canManage: false })
+    mocks.get.mockResolvedValueOnce(ACTIVE).mockResolvedValueOnce(INACTIVE)
+    await mount({ notificationsAvailable: true })
     localStorage.setItem('auth_token', token('org-b'))
     window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    notifyAuthPrincipalChange()
     await flush()
-    expect(root.querySelectorAll('button, input')).toHaveLength(0)
-    expect(notificationsText()).toBe(NOT_OFFERED_EN)
-    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(root.querySelector('[data-testid="elearning-session-org-stale"]')).not.toBeNull()
+    expect(root.querySelector('.elearning-installation')?.hasAttribute('inert')).toBe(true)
+    expect(root.querySelector('fieldset')?.disabled).toBe(true)
+    expect(button('Disable').disabled).toBe(true)
+    button('Disable').dispatchEvent(new Event('click')); await flush()
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(mocks.update).not.toHaveBeenCalled()
   })
 
-  it.each(['load', 'write', 'error'])('discards stale async %s results and reloads after same-sub token changes', async (operation) => {
+  it('freezes on an explicit switch epoch change even when the token text is unchanged', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600
+    const claims = { sub: 'same-user', tenantId: 'org-a', exp }
+    const same = `header.${btoa(JSON.stringify(claims))}.signature`
+    const marker = { state: 'ready', token: same, actor: claims.sub, tenantId: claims.tenantId, exp }
+    localStorage.setItem('auth_token', same)
+    localStorage.setItem('jwt', same)
+    localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ ...marker, epoch: 'first' }))
+    mocks.get.mockResolvedValue(INACTIVE)
+    await mount()
+    expect(button('Enable').disabled).toBe(false)
+    localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ ...marker, epoch: 'returned' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+    await flush()
+    expect(button('Enable').disabled).toBe(true)
+    expect(root.querySelector('[data-testid="elearning-session-org-stale"]')).not.toBeNull()
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['load', 'write', 'error'])('discards stale async %s results without rebinding after same-sub token changes', async (operation) => {
     localStorage.setItem('auth_token', token('org-a'))
     let resolve!: (value: unknown) => void
     let reject!: (reason: unknown) => void
     const deferred = new Promise((done, fail) => { resolve = done; reject = fail })
-    mocks.get.mockResolvedValueOnce({ status: 'inactive', notificationsEnabled: false, canManage: true })
+    mocks.get.mockResolvedValueOnce(INACTIVE)
     if (operation === 'load') mocks.get.mockReset().mockReturnValueOnce(deferred)
     await mount()
     if (operation !== 'load') {
@@ -129,41 +171,109 @@ describe('installation section', () => {
       button('Enable').click(); await flush()
     }
     localStorage.setItem('auth_token', token('org-b'))
-    mocks.get.mockResolvedValueOnce({ status: 'inactive', notificationsEnabled: false, canManage: false })
-    if (operation === 'error') reject(new Error('sensitive'))
-    else resolve({ status: 'active', notificationsEnabled: true, canManage: true })
+    if (operation === 'error') reject(Object.assign(new Error('sensitive'), { status: 409 }))
+    else resolve(ACTIVE)
     await flush()
     expect(mocks.changed).not.toHaveBeenCalled()
-    expect(root.querySelectorAll('button, input')).toHaveLength(0)
-    expect(statusText()).toBe('Installed, not enabled')
-    expect(root.querySelector('[role="alert"]')).toBeNull()
-    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(statusText()).toBe(operation === 'load' ? undefined : 'Installed, not enabled')
+    expect(root.querySelector('[data-testid="elearning-session-org-stale"]')).not.toBeNull()
+    expect(root.querySelector('.elearning-installation [role="alert"]')).toBeNull()
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(mocks.update).toHaveBeenCalledTimes(operation === 'load' ? 0 : 1)
   })
   it('loads without writes, installs inactive, enables with notifications off, opts in and disables', async () => {
     mocks.get.mockResolvedValue({ status: 'not-installed', notificationsEnabled: false, canManage: true })
-    mocks.install.mockResolvedValue({ status: 'inactive', notificationsEnabled: false, canManage: true })
+    mocks.install.mockResolvedValue(INACTIVE)
     await mount({ notificationsAvailable: true })
     expect(mocks.install).not.toHaveBeenCalled()
     expect(mocks.update).not.toHaveBeenCalled()
     button('Install').click(); await flush()
     expect(statusText()).toBe('Installed, not enabled')
     expect(root.querySelector('input')?.checked).toBe(false)
-    mocks.update.mockResolvedValueOnce({ status: 'active', notificationsEnabled: false, canManage: true })
+    mocks.update.mockResolvedValueOnce({ ...ACTIVE, notificationsEnabled: false, configurationVersion: NEXT_VERSION })
     button('Enable').click(); await flush()
-    expect(mocks.update).toHaveBeenLastCalledWith(true, false, expect.any(Function))
+    expect(mocks.update).toHaveBeenLastCalledWith(true, false, expect.any(Function), undefined, VERSION)
     root.querySelector('input')!.click(); await flush()
     expect(mocks.update).toHaveBeenCalledTimes(1)
-    mocks.update.mockResolvedValueOnce({ status: 'active', notificationsEnabled: true, canManage: true })
+    mocks.update.mockResolvedValueOnce({ ...ACTIVE, configurationVersion: 'c'.repeat(64) })
     button('Save notifications').click(); await flush()
-    expect(mocks.update).toHaveBeenLastCalledWith(true, true, expect.any(Function))
-    mocks.update.mockResolvedValueOnce({ status: 'inactive', notificationsEnabled: true, canManage: true })
+    expect(mocks.update).toHaveBeenLastCalledWith(true, true, expect.any(Function), undefined, NEXT_VERSION)
+    mocks.update.mockResolvedValueOnce({ ...INACTIVE, notificationsEnabled: true })
     button('Disable').click(); await flush()
-    expect(mocks.update).toHaveBeenLastCalledWith(false, true, expect.any(Function))
+    expect(mocks.update).toHaveBeenLastCalledWith(false, true, expect.any(Function), undefined, 'c'.repeat(64))
     expect(mocks.changed).toHaveBeenCalledTimes(4)
     expect(mocks.get).toHaveBeenCalledTimes(1)
   })
+  it.each(['inactive', 'active'])('keeps a %s installation read-only when a manager receives no version', async (status) => {
+    mocks.get.mockResolvedValue({ status, notificationsEnabled: true, canManage: true, onboardingDingTalk: OFF })
+    await mount({ notificationsAvailable: true })
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Settings are read-only')
+    expect(root.querySelector('input')?.disabled).toBe(true)
+    expect(root.querySelector('fieldset')?.disabled).toBe(true)
+    const toggle = button(status === 'active' ? 'Disable' : 'Enable')
+    expect(toggle.disabled).toBe(true)
+    toggle.dispatchEvent(new Event('click'))
+    if (status === 'active') {
+      expect(button('Save notifications').disabled).toBe(true)
+      button('Save notifications').dispatchEvent(new Event('click'))
+    }
+    useLocale().setLocale('zh-CN'); await flush()
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('未能获取设置版本，当前仅可查看')
+    expect(mocks.update).not.toHaveBeenCalled()
+  })
+  it('blocks further writes if a successful update omits the next version', async () => {
+    mocks.get.mockResolvedValue(INACTIVE)
+    mocks.update.mockResolvedValueOnce({ status: 'active', notificationsEnabled: false, canManage: true })
+    await mount()
+    button('Enable').click(); await flush()
+    expect(button('Disable').disabled).toBe(true)
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Settings are read-only')
+    expect(mocks.update).toHaveBeenCalledTimes(1)
+  })
+  it('reloads a conflict once and waits for reviewed changes before saving with the new version', async () => {
+    const latest = { ...OFF, completion: true }
+    const refreshed = { ...ACTIVE, configurationVersion: NEXT_VERSION, onboardingDingTalk: latest }
+    mocks.get.mockResolvedValueOnce({ ...ACTIVE, onboardingDingTalk: OFF }).mockResolvedValueOnce(refreshed)
+    mocks.update.mockRejectedValueOnce(Object.assign(new Error('sensitive'), { status: 409 }))
+    await mount({ notificationsAvailable: true })
+    choice('overdue').click(); await flush()
+    button('Save notifications').click(); await flush()
+    expect(mocks.update).toHaveBeenCalledTimes(1)
+    expect(mocks.update).toHaveBeenCalledWith(true, true, expect.any(Function), { ...OFF, overdue: true }, VERSION)
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(mocks.changed).not.toHaveBeenCalled()
+    expect(choices()).toEqual(latest)
+    expect(button('Save notifications').disabled).toBe(true)
+    expect(root.textContent).not.toContain('sensitive')
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Review the latest settings')
+    useLocale().setLocale('zh-CN'); await flush()
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('设置已变更，请核对最新设置')
+    const reviewed = { ...latest, reminder: true }
+    mocks.update.mockResolvedValueOnce({ ...refreshed, onboardingDingTalk: reviewed })
+    choice('reminder').click(); await flush()
+    button('保存通知设置').click(); await flush()
+    expect(mocks.update).toHaveBeenCalledTimes(2)
+    expect(mocks.update).toHaveBeenLastCalledWith(true, true, expect.any(Function), reviewed, NEXT_VERSION)
+    expect(mocks.changed).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[role="alert"]')).toBeNull()
+  })
+  it('offers a read-only retry after a failed conflict reload and never replays the toggle', async () => {
+    const failure = Object.assign(new Error('sensitive'), { status: 409 })
+    mocks.get.mockResolvedValueOnce(INACTIVE).mockRejectedValueOnce(failure).mockResolvedValueOnce(ACTIVE)
+    mocks.update.mockRejectedValueOnce(failure)
+    await mount()
+    button('Enable').click(); await flush()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(root.textContent).not.toContain('sensitive')
+    expect(statusText()).toBeUndefined()
+    button('Retry').click(); await flush()
+    expect(statusText()).toBe('Enabled')
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Review the latest settings')
+    expect(mocks.get).toHaveBeenCalledTimes(3)
+    expect(mocks.update).toHaveBeenCalledTimes(1)
+  })
   it('fails closed on write errors and supports explicit retry', async () => {
-    mocks.get.mockResolvedValue({ status: 'inactive', notificationsEnabled: false, canManage: true })
+    mocks.get.mockResolvedValue(INACTIVE)
     await mount()
     mocks.update.mockRejectedValue(new Error('sensitive endpoint'))
     button('Enable').click(); await flush()
@@ -174,7 +284,7 @@ describe('installation section', () => {
     expect(button('Enable')).toBeTruthy()
   })
   it.each(['inactive', 'active'] as const)('hides the notification opt-in on a %s installation when the deployment has notifications off', async (status) => {
-    mocks.get.mockResolvedValue({ status, notificationsEnabled: true, canManage: true })
+    mocks.get.mockResolvedValue({ ...ACTIVE, status })
     await mount()
     expect(root.querySelector('input[type="checkbox"]')).toBeNull()
     expect(root.textContent).not.toContain('Opt in to learning notifications')
@@ -182,10 +292,10 @@ describe('installation section', () => {
     expect(notificationsText()).toBe(NOT_OFFERED_EN)
     // The client sends the stored opt-in back unchanged (the server then persists
     // `enabled && notificationsEnabled`; that server rule is pre-existing and not under test here).
-    mocks.update.mockResolvedValueOnce({ status: status === 'active' ? 'inactive' : 'active', notificationsEnabled: true, canManage: true })
+    mocks.update.mockResolvedValueOnce({ ...ACTIVE, status: status === 'active' ? 'inactive' : 'active' })
     button(status === 'active' ? 'Disable' : 'Enable').click(); await flush()
     expect(mocks.update).toHaveBeenCalledTimes(1)
-    expect(mocks.update).toHaveBeenLastCalledWith(status !== 'active', true, expect.any(Function))
+    expect(mocks.update).toHaveBeenLastCalledWith(status !== 'active', true, expect.any(Function), undefined, VERSION)
     expect(root.querySelector('input[type="checkbox"]')).toBeNull()
   })
   it.each(['not-installed', 'inactive', 'active'] as const)('renders the %s panel in Chinese with no English text or raw status token', async (status) => {
@@ -203,16 +313,68 @@ describe('installation section', () => {
   })
   it('renders the opt-in in Chinese where the deployment can deliver notifications', async () => {
     useLocale().setLocale('zh-CN')
-    mocks.get.mockResolvedValue({ status: 'active', notificationsEnabled: false, canManage: true })
+    mocks.get.mockResolvedValue({ ...ACTIVE, notificationsEnabled: false })
     await mount({ notificationsAvailable: true })
     expect(root.querySelector('label')?.textContent?.trim()).toBe('开启学习通知')
     expect(notificationsText()).toBe('学习通知：未开启')
     expect(button('保存通知设置').disabled).toBe(true)
     root.querySelector('input')!.click(); await flush()
-    mocks.update.mockResolvedValueOnce({ status: 'active', notificationsEnabled: true, canManage: true })
+    mocks.update.mockResolvedValueOnce(ACTIVE)
     button('保存通知设置').click(); await flush()
-    expect(mocks.update).toHaveBeenLastCalledWith(true, true, expect.any(Function))
+    expect(mocks.update).toHaveBeenLastCalledWith(true, true, expect.any(Function), undefined, VERSION)
     expect(notificationsText()).toBe('学习通知：已开启')
+  })
+  it('offers six explicit choices with organization prerequisites and applies only saved changes', async () => {
+    useLocale().setLocale('zh-CN')
+    const original = { ...ACTIVE, notificationsEnabled: false, onboardingDingTalk: OFF }
+    mocks.get.mockResolvedValue(original)
+    await mount({ notificationsAvailable: true })
+    expect(choices()).toEqual(OFF)
+    expect(root.querySelector('fieldset')?.disabled).toBe(true)
+    for (const text of ['学习通知总开关也控制普通任务指派、报名和成绩发布通知', '下方六项开关仅控制新人培训的钉钉通知',
+      '新人培训钉钉通知', '本组织配置钉钉应用', '收件人绑定个人账号', '通知学员', '任务指派',
+      '学习催办', '可参加补考', '通知培训负责人', '培训完成', '培训逾期', '异常待跟进']) {
+      expect(root.textContent).toContain(text)
+    }
+    root.querySelector('input')!.click(); await flush()
+    expect(root.querySelector('fieldset')?.disabled).toBe(false)
+    expect(choices()).toEqual(OFF)
+    choice('retake').click(); choice('overdue').click(); await flush()
+    const selected = { ...OFF, retake: true, overdue: true }
+    expect(choices()).toEqual(selected)
+    expect(original.onboardingDingTalk.retake).toBe(false)
+    expect(mocks.update).not.toHaveBeenCalled()
+    mocks.update.mockResolvedValueOnce({ ...original, notificationsEnabled: true, onboardingDingTalk: selected })
+    button('保存通知设置').click(); await flush()
+    expect(mocks.update).toHaveBeenLastCalledWith(true, true, expect.any(Function), selected, VERSION)
+    expect(choices()).toEqual(selected)
+    expect(button('保存通知设置').disabled).toBe(true)
+    choice('exception').click(); await flush()
+    expect(button('保存通知设置').disabled).toBe(false)
+    choice('exception').click(); await flush()
+    expect(button('保存通知设置').disabled).toBe(true)
+    root.querySelector('input')!.click(); await flush()
+    expect(root.querySelector('fieldset')?.disabled).toBe(true)
+    expect(choices()).toEqual(selected)
+  })
+  it('shows the legacy assignment option only for organizations already opted in', async () => {
+    useLocale().setLocale('zh-CN')
+    mocks.get.mockResolvedValue(ACTIVE)
+    await mount({ notificationsAvailable: true })
+    expect(root.textContent).toContain('沿用升级前的设置')
+    expect(choices()).toEqual({ ...OFF, assignment: true })
+    expect(button('保存通知设置').disabled).toBe(true)
+    choice('assignment').click(); await flush()
+    mocks.update.mockResolvedValueOnce({ ...ACTIVE, onboardingDingTalk: OFF })
+    button('保存通知设置').click(); await flush()
+    expect(mocks.update).toHaveBeenLastCalledWith(true, true, expect.any(Function), OFF, VERSION)
+    expect(choices()).toEqual(OFF)
+    expect(root.textContent).not.toContain('沿用升级前的设置')
+  })
+  it('does not render organization preferences for a learner even in the settings shell', async () => {
+    mocks.get.mockResolvedValue({ status: 'active', notificationsEnabled: true, canManage: false })
+    await mount({ notificationsAvailable: true })
+    expect(root.querySelectorAll('input, fieldset, button')).toHaveLength(0)
   })
   it('locks pending actions and ignores stale results after a session change', async () => {
     let resolve!: (value: unknown) => void
@@ -224,7 +386,7 @@ describe('installation section', () => {
     button('Install').click()
     expect(mocks.install).toHaveBeenCalledTimes(1)
     notifyAuthPrincipalChange()
-    resolve({ status: 'active', notificationsEnabled: true, canManage: true }); await flush()
+    resolve(ACTIVE); await flush()
     expect(root.querySelector('input')).toBeNull()
     expect(mocks.changed).not.toHaveBeenCalled()
   })
