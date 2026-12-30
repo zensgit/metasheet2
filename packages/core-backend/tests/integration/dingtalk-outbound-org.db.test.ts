@@ -203,7 +203,10 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       await query("INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type) VALUES ('rule-b', 'sheet-b', 'rule', 'record.created', 'notify')")
       await query("INSERT INTO meta_records (id, sheet_id, data) VALUES ('record-a', 'sheet-a', '{}'), ('record-b', 'sheet-b', '{}')")
     })
-    beforeEach(() => query('DELETE FROM dingtalk_person_deliveries'))
+    beforeEach(async () => {
+      await query('DELETE FROM dingtalk_person_deliveries')
+      await query("DELETE FROM org_backfill_evidence WHERE table_name = 'dingtalk_person_deliveries'")
+    })
 
     it('is filled from the rule and the record, or the one that is left, stays empty where they disagree or are gone, and is never changed', async () => {
       await record('1-rule', 'rule-b')
@@ -242,15 +245,50 @@ describe.skipIf(!baseUrl)('DingTalk delivery for the object organization', () =>
       expect(counts.map(run => 'counts' in run && run.counts.listed > 0).filter(Boolean)).toHaveLength(2)
     })
 
+    const goesBack = async () => {
+      const rollback = new Error('rollback')
+      return new Kysely<unknown>({ dialect: new PostgresDialect({ pool: db }) }).transaction().execute(async trx => {
+        await deliveryOrg.down(trx)
+        await deliveryOrg.up(trx)
+        throw rollback
+      }).catch((error: Error & { code?: string }) => (error === rollback ? 'back and again' : `${error.code} ${error.message}`))
+    }
+
+    it.each([['the record', 'meta_records', 'record-gone'], ['the rule', 'automation_rules', 'rule-gone']])(
+      'stays disputed once it was found so, also after %s is deleted, until somebody decides', async (_side, table, gone) => {
+        const fill = (apply = true) => backfillDingTalkPersonDeliveryOrgs(db, { batchSize: 2, apply })
+        const noted = async () => (await query(`SELECT row_id, source, org_id FROM org_backfill_evidence
+          WHERE table_name = 'dingtalk_person_deliveries' ORDER BY row_id, source`)).rows
+        await query("INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type) VALUES ('rule-gone', 'sheet-b', 'rule', 'record.created', 'notify') ON CONFLICT DO NOTHING")
+        await query("INSERT INTO meta_records (id, sheet_id, data) VALUES ('record-gone', 'sheet-a', '{}') ON CONFLICT DO NOTHING")
+        const ids = ['1-open', '2-ruled', '3-by-hand']
+        for (const id of ids) await record(id, 'rule-gone', 'record-gone')
+        const disputed = { eligible: 0, updated: 0, conflicting: 0, disputed: 3, unresolved: 0 }
+        expect(await fill(false)).toEqual(disputed)
+        expect(await noted()).toEqual([])
+        expect(await fill()).toEqual(disputed)
+        const both = ids.flatMap(id => [{ row_id: id, source: 'record', org_id: orgA }, { row_id: id, source: 'rule', org_id: orgB }])
+        expect(await noted()).toEqual(both)
+
+        await query(`DELETE FROM ${table} WHERE id = $1`, [gone])
+        expect(await fill()).toEqual(disputed)
+        expect(await recorded()).toEqual(ids.map(id => [id, null]))
+        expect(await noted()).toEqual(both)
+        // Neither does taking the column off and putting it back forget the dispute.
+        expect(await goesBack()).toBe('back and again')
+
+        await query(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, level, noted_by)
+          VALUES ('dingtalk_person_deliveries', '2-ruled', $1, 'owner', 'disposition', 'test')`, [orgB])
+        await query("UPDATE dingtalk_person_deliveries SET org_id = $1 WHERE id = '3-by-hand'", [orgA])
+        expect(await fill()).toEqual({ ...disputed, eligible: 1, updated: 1, disputed: 1 })
+        expect(await recorded()).toEqual([['1-open', null], ['2-ruled', orgB], ['3-by-hand', orgA]])
+        // The fill could say the ruling again, but not what was written by hand.
+        expect(await goesBack()).toMatch(/^55000 .*cannot be derived again$/)
+        await query("DELETE FROM dingtalk_person_deliveries WHERE id = '3-by-hand'")
+        expect(await goesBack()).toBe('back and again')
+      })
+
     it('goes back only while the fill could say the same again', async () => {
-      const goesBack = async () => {
-        const rollback = new Error('rollback')
-        return new Kysely<unknown>({ dialect: new PostgresDialect({ pool: db }) }).transaction().execute(async trx => {
-          await deliveryOrg.down(trx)
-          await deliveryOrg.up(trx)
-          throw rollback
-        }).catch((error: Error & { code?: string }) => (error === rollback ? 'back and again' : `${error.code} ${error.message}`))
-      }
       await record('1-rule', 'rule-b', null, orgB)
       await record('2-record', 'deleted', 'record-a', orgA)
       await record('3-nobodys', 'deleted', 'deleted')

@@ -37,6 +37,7 @@ vi.mock('../../src/db/db', () => {
   for (const m of ['selectFrom', 'insertInto', 'updateTable', 'deleteFrom']) {
     rootChain[m] = vi.fn(() => makeChain())
   }
+  rootChain.transaction = () => ({ execute: (run: (tx: unknown) => Promise<unknown>) => run(rootChain) })
   return { db: rootChain }
 })
 

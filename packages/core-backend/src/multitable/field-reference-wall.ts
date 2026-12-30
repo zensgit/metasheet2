@@ -104,25 +104,35 @@ export async function assertConfigReferences(
   await assertBaseReferences(query, { sheetId }, bases, before.bases)
 }
 
+/** Old settings are decoded here, not in the database: this many at a time, in the order of their primary key. */
+const CANDIDATES_PER_READ = 500
+
 /** A sheet can materialize a previously unresolved target, including one with an explicit base claim. */
 export async function assertIncomingFieldReferences(
   query: ObjectOrgQuery, sheetId: string, baseId: string | null,
 ): Promise<void> {
   if (!isMultiOrgStrict()) return
-  const { rows } = await query(
-    `SELECT sheet_id, property FROM meta_fields
-      WHERE NOT EXISTS (SELECT 1 FROM meta_sheets WHERE id = $1)
+  const sources = new Set<string>()
+  for (let after = ''; ;) {
+    const { rows } = await query(
+      `SELECT id, sheet_id, property FROM meta_fields
+      WHERE id > $3 AND NOT EXISTS (SELECT 1 FROM meta_sheets WHERE id = $1)
         AND (jsonb_typeof(property) IN ('string', 'array')
              OR $1 IN (property ->> 'foreignSheetId', property ->> 'foreignDatasheetId', property ->> 'datasheetId',
                        btrim(property ->> 'foreignSheetId', $2), btrim(property ->> 'foreignDatasheetId', $2),
-                       btrim(property ->> 'datasheetId', $2)))`,
-    [sheetId, JS_TRIM_WHITESPACE],
-  )
-  // Legacy rows can hold a JSON string. Decode them just as the reader does, including invalid JSON.
-  const sources = (rows as { sheet_id: string; property: unknown }[])
-    .filter(row => [row.property].flat().some(value => referencedSheetIds(normalizeJson(value)).includes(sheetId)))
-    .map(row => row.sheet_id)
-  if (!sources.length) return
+                       btrim(property ->> 'datasheetId', $2)))
+      ORDER BY id LIMIT ${CANDIDATES_PER_READ}`,
+      [sheetId, JS_TRIM_WHITESPACE, after],
+    )
+    const candidates = rows as { id: string; sheet_id: string; property: unknown }[]
+    // Legacy rows can hold a JSON string. Decode them just as the reader does, including invalid JSON.
+    for (const row of candidates) {
+      if ([row.property].flat().some(value => referencedSheetIds(normalizeJson(value)).includes(sheetId))) sources.add(row.sheet_id)
+    }
+    if (candidates.length < CANDIDATES_PER_READ) break
+    after = candidates[candidates.length - 1]!.id
+  }
+  if (!sources.size) return
   if (!baseId) throw new CrossOrgReferenceError()
-  await assertSheetReferences(query, { baseId }, sources)
+  await assertSheetReferences(query, { baseId }, [...sources])
 }

@@ -13,6 +13,7 @@ import {
 import { assertRichLongTextToggleAllowed, mapFieldType, sanitizeFieldProperty } from './field-codecs'
 import { assertFormSharePrincipals } from './form-share-principals'
 import { assertConfigReferences, assertFieldReferences, assertIncomingFieldReferences } from './field-reference-wall'
+import { insertResolvedFormulaDependencies, replaceResolvedFormulaDependencies, type FormulaReference } from './formula-references'
 import { fenceWriterEntry } from './canonical-sheet-fence'
 import { bumpSheetPermissionVersionBehindSheetRow, bumpSheetPermissionVersions } from './authz-version-protocol'
 import { isSystemSheetKind, STOCK_PREP_OVERVIEW_SHEET_KIND } from './system-sheet-predicate'
@@ -736,7 +737,8 @@ export async function ensureFields(
       }
     }
 
-    if (strict) await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), { pending: fields, previous })
+    let formulaReferences: readonly FormulaReference[] | undefined
+    if (strict) formulaReferences = await assertFieldReferences(input.query, input.sheetId, field.type, JSON.parse(nextProperty), { pending: fields, previous })
     await input.query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
@@ -750,6 +752,7 @@ export async function ensureFields(
         order,
       ],
     )
+    if (strict) await replaceResolvedFormulaDependencies(input.query, input.sheetId, field.id, formulaReferences)
   }
 
   const ids = fields.map((field) => field.id)
@@ -827,9 +830,9 @@ export async function patchObjectFieldProperty(
     makeError: (message) => new Error(message),
   })
   const serialized = JSON.stringify(property)
-  if (isMultiOrgStrict()) await assertFieldReferences(input.query, sheetId, fieldType, JSON.parse(serialized), {
-    previous: row, requested: input.propertyPatch,
-  })
+  const formulaReferences = isMultiOrgStrict()
+    ? await assertFieldReferences(input.query, sheetId, fieldType, JSON.parse(serialized), { previous: row, requested: input.propertyPatch })
+    : undefined
   const updated = await input.query(
     `UPDATE meta_fields
      SET property = $3::jsonb
@@ -841,6 +844,7 @@ export async function patchObjectFieldProperty(
   if (!updatedRow) {
     throw new Error(`Failed to patch provisioned field: ${input.objectId}.${input.fieldId}`)
   }
+  if (formulaReferences) await replaceResolvedFormulaDependencies(input.query, sheetId, physicalFieldId, formulaReferences)
   return {
     id: String(updatedRow.id),
     sheetId: String(updatedRow.sheet_id),
@@ -1076,7 +1080,9 @@ export async function ensureMissingObjectFields(
     }
     const order = typeof field.order === 'number' ? field.order : index
     const property = JSON.stringify(buildFieldProperty(field))
-    if (isMultiOrgStrict()) await assertFieldReferences(input.query, sheetId, field.type, JSON.parse(property), { pending })
+    const formulaReferences = isMultiOrgStrict()
+      ? await assertFieldReferences(input.query, sheetId, field.type, JSON.parse(property), { pending })
+      : undefined
     const res = await input.query(
       `INSERT INTO meta_fields (id, sheet_id, name, type, property, "order")
        VALUES ($1, $2, $3, $4, $5::jsonb, $6)
@@ -1092,6 +1098,7 @@ export async function ensureMissingObjectFields(
     )
     if ((res.rowCount ?? 0) > 0) {
       addedFieldIds.push(physicalId)
+      if (formulaReferences) await insertResolvedFormulaDependencies(input.query, sheetId, physicalId, formulaReferences)
     } else {
       // A previous field in this batch may already reference the id as a local field.
       if (planned.length) {
