@@ -8,14 +8,16 @@ import { canMatchFrom } from './path-expression'
  * Whole mounts, also where only some of their routes need it. `/api/changes` and `/api/schemas` are platform operations
  * the plan would keep, except deploy and rollback; asking for a change, approving it, taking a schema snapshot and
  * comparing two read and write the old view and snapshot tables all the same, which know no organization. They stay
- * closed until somebody gives them one.
+ * closed until somebody gives them one. `/api/events` publishes to one bus for the whole deployment, sends what is on it
+ * to any address and lists what was stored, and an event does not say whose it is: an administrator of one organization
+ * would read and fire those of all.
  */
 export const CLOSED_SURFACE_MOUNTS: readonly string[] = Object.freeze([
   '/api/views', '/api/kanban', '/api/spreadsheets',
   '/api/snapshots', '/api/snapstats', '/api/admin/snapshots',
   '/api/workflow', '/api/workflow-designer',
   '/api/plm', '/api/plm-workbench', '/api/plm-embed', '/api/federation',
-  '/api/changes', '/api/schemas',
+  '/api/changes', '/api/schemas', '/api/events',
   '/api/gantt', '/api/v2/audit',
 ])
 
