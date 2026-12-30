@@ -175,6 +175,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'approval_instances | plugins/plugin-attendance/index.cjs | upsertAttendanceApprovalInstance | f7496fae': 'column:org_id',
   'approval_metrics | packages/core-backend/src/services/ApprovalMetricsService.ts | ApprovalMetricsService.recordInstanceStart | 3ebc7248': 'column:tenant_id',
   'approval_published_definitions | packages/core-backend/src/services/ApprovalProductService.ts | ApprovalProductService.publishTemplate | bd33c82f': 'parent:template_id',
+  'approval_personal_notices | packages/core-backend/src/services/approval-personal-enqueue.ts | enqueue | 1fb3f82c': 'column:org_id',
   'approval_reads | packages/core-backend/src/routes/approvals.ts | approvalsRouter | a2c4d854': 'parent:instance_id',
   'approval_reads | packages/core-backend/src/routes/approvals.ts | approvalsRouter | f6daeb4f': 'parent:instance_id',
   'approval_record_projection | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.reconcile | 933d9ab8': 'parent:instance_id',

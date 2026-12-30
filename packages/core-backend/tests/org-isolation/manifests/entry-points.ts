@@ -540,6 +540,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'DELETE /api/tasks/:id/followers/:userId',
     ['OVERRIDE DELETE /api/tasks/:id/followers/:userId', { aliasOf: 'DELETE /api/tasks/:id/followers/:userId' }],
     'POST /api/tasks/:id/leave',
+    'POST /api/tasks/:id/nudge',
     'PATCH /api/tasks/:id/parent',
     'GET /api/tasks/:id/parent-candidates',
     'GET /api/tasks/:id/people',
@@ -2275,6 +2276,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   // MX-63 钉钉个人消息与卡片发送
   'MX-63': [
     'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
+    'start src/index.ts MetaSheetServer.startOnce startApprovalPersonalNoticeWorker((function))',
+    'timer src/services/approval-personal-worker.ts startApprovalPersonalNoticeWorker setInterval(tick)',
   ],
   // MX-65 任务提醒、待办镜像、考勤通知投递
   'MX-65': [
