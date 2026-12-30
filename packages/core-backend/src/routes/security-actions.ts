@@ -4,6 +4,9 @@
  * route gives is no-store, including the answer to a body that could not be parsed; the route gives
  * no answer of its own to a request without a session context. The password is never echoed,
  * logged or audited, and the organization comes only from the authenticated session.
+ *
+ * GET /api/auth/security-actions/target, mounted with it and under the same contract: which
+ * directory account the person is asked to verify for, before they do.
  */
 import type { ErrorRequestHandler, Request, Response } from 'express'
 import { Router } from 'express'
@@ -15,8 +18,14 @@ import {
   readAuthenticatedSessionContext,
   SecurityActionProofError,
 } from '../auth/security-action-proof'
+import { readSecurityActionTargetView } from '../auth/security-action-target-view'
+import { createRateLimiter } from '../middleware/rate-limiter'
 
 const logger = new Logger('security-actions')
+
+/** Reads of a target per person and window, whatever they are answered, so that nobody reads the directory with them. */
+const TARGET_READ_LIMIT = 10
+const TARGET_READ_WINDOW_MS = 15 * 60_000
 
 /** Body-parser failure types that mean the request body did not satisfy the contract. */
 const BODY_INPUT_FAILURE_TYPES: ReadonlySet<string> = new Set([
@@ -60,6 +69,18 @@ async function verify(req: Request, res: Response): Promise<void> {
     logger.error('security action verification unavailable (code=SECURITY_ACTION_UNAVAILABLE)')
     refuse(res, 503, 'SECURITY_ACTION_UNAVAILABLE')
   }
+}
+
+async function showTarget(req: Request, res: Response): Promise<void> {
+  noStore(res)
+  const session = readAuthenticatedSessionContext(req)
+  if (!session) {
+    refuse(res, 401, 'SECURITY_ACTION_SESSION_REQUIRED')
+    return
+  }
+  const read = await readSecurityActionTargetView(session, req.query)
+  if (read.ok === true) res.status(200).json({ ok: true, data: read.view })
+  else refuse(res, read.status, read.code, read.details)
 }
 
 function bodyFailureType(error: unknown): string | null {
@@ -116,6 +137,23 @@ export function securityActionsRouter(): Router | null {
       // Every path inside verify answers for itself; this is the last resort for a failure before it
       // did. The headers were set by verify's first statement.
       if (res.headersSent) return
+      refuse(res, 503, 'SECURITY_ACTION_UNAVAILABLE')
+    })
+  })
+  const targetReadLimit = createRateLimiter({
+    windowMs: TARGET_READ_WINDOW_MS,
+    maxRequests: TARGET_READ_LIMIT,
+    keyPrefix: 'security-action-target',
+    keyFn: (req) => (typeof req.user?.id === 'string' ? req.user.id : undefined),
+    onLimited: (_req, res, retryAfter) => {
+      noStore(res)
+      refuse(res, 429, 'SECURITY_ACTION_RATE_LIMITED', { retryAfter })
+    },
+  })
+  router.get('/target', targetReadLimit, (req, res) => {
+    showTarget(req, res).catch(() => {
+      if (res.headersSent) return
+      logger.error('security action target unavailable (code=SECURITY_ACTION_UNAVAILABLE)')
       refuse(res, 503, 'SECURITY_ACTION_UNAVAILABLE')
     })
   })

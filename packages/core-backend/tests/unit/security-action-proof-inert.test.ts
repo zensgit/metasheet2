@@ -223,6 +223,9 @@ describe('production binding (outside strict multi-organization mode)', () => {
       expect(response.status).toBe(403)
       expect(response.body).toEqual({ ok: false, error: { code: 'SECURITY_ACTION_PURPOSE_UNAVAILABLE', message: 'Security action refused' } })
       expect(response.headers['cache-control']).toBe('no-store')
+      const shown = await via(app).get('/api/auth/security-actions/target').set('Authorization', `Bearer ${token}`)
+        .query({ purpose, connectionId: CONNECTION, directoryAccountId: CONNECTION })
+      expect([shown.status, shown.body]).toEqual([403, response.body])
     }
     expectNothingHappened()
   })
@@ -396,7 +399,10 @@ describe('module boundaries', () => {
       '../multitable/pg-transaction-guard', '../org/multi-org-mode', './AuthService', './external-login-assurance', './external-login-assurance', './security-action-attempt-admission',
       './security-action-directory-target', './security-action-privilege', './security-action-proof-flag', './user-activation', 'express', 'node:crypto',
     ])
-    expect(importEdges(ROUTE).sort()).toEqual(['../auth/security-action-proof', '../auth/security-action-proof-flag', '../core/logger', 'express', 'express'])
+    expect(importEdges(ROUTE).sort()).toEqual([
+      '../auth/security-action-proof', '../auth/security-action-proof-flag', '../auth/security-action-target-view', '../core/logger',
+      '../middleware/rate-limiter', 'express', 'express',
+    ])
     for (const file of [SERVICE, ROUTE]) {
       const source = readFileSync(file, 'utf8')
       for (const forbidden of ['isUserSessionActive', 'resolveSessionTenantId', 'getUserById', 'verifyToken', 'listUserPermissions', 'req.user.tenantId', 'process.env', 'rbac/service']) {
@@ -547,5 +553,9 @@ describe('wiring', () => {
     expect(schema.required).toEqual(['purpose', 'connectionId', 'method', 'password'])
     expect(Object.keys(properties).sort()).toEqual(['clientBindingDigest', 'connectionId', 'directoryAccountId', 'expectedBindingRevision', 'method', 'password', 'purpose', 'targetIdentityId'])
     expect(Object.keys(operation?.responses as object).sort()).toEqual(['200', '401', '403', '409', '422', '429', '503'])
+    const shown = doc.paths['/api/auth/security-actions/target']?.get as Record<string, unknown> | undefined
+    expect(shown?.security).toEqual([{ bearerAuth: [] }])
+    expect((shown?.parameters as Array<{ name: string }>).map(({ name }) => name)).toEqual(['purpose', 'connectionId', 'directoryAccountId'])
+    expect(Object.keys(shown?.responses as object).sort()).toEqual(['200', '401', '403', '409', '422', '429', '503'])
   })
 })

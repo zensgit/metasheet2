@@ -11,8 +11,11 @@ The proof service uses the following components.
   action.
 - `packages/core-backend/src/auth/security-action-proof.ts` — issuance and consumption of a one-time
   proof, the session context the bindings come from, and the request schema of the route.
-- `packages/core-backend/src/routes/security-actions.ts` — `POST /api/auth/security-actions/verify`,
-  mounted only when `SECURITY_ACTION_PROOF_ENABLED` is exactly `'true'`.
+- `packages/core-backend/src/routes/security-actions.ts` — `POST /api/auth/security-actions/verify` and
+  `GET /api/auth/security-actions/target`, mounted only when `SECURITY_ACTION_PROOF_ENABLED` is exactly
+  `'true'`.
+- `packages/core-backend/src/auth/security-action-target-view.ts` reads the directory account for
+  the confirmation page.
 
 Two purposes are available, in strict multi-organization mode only: `external_identity_bind` and
 `login_grant_enable`. With them the person concerned confirms that an administrator gives their account a
@@ -143,6 +146,21 @@ Every response carries `Cache-Control: no-store`. Success: `200` with `proof`, `
 `429 SECURITY_ACTION_RATE_LIMITED` (`retryAfter`, `nextStep`, and a `Retry-After` header);
 `503 SECURITY_ACTION_UNAVAILABLE` / `SECURITY_ACTION_PROOF_UNAVAILABLE`. `details` holds closed-set
 values only. The route is documented in `packages/openapi/src/paths/auth.yml`.
+
+`GET /api/auth/security-actions/target` uses the same session and feature gates. It takes
+`purpose`, `connectionId` and `directoryAccountId` as query parameters. A successful response contains
+the account's `name`, `departments` and `enterprise`. The route reads membership, source eligibility
+and display fields in one read-only snapshot. Only active departments on the same connection appear.
+
+An absent, inactive, foreign or already claimed account returns
+`403 SECURITY_ACTION_CONNECTION_NOT_PERMITTED`. This also applies when the connection is inactive,
+or when a request for `login_grant_enable` names an account not linked to the caller.
+The other errors are `401 SECURITY_ACTION_SESSION_REQUIRED`, `403 SECURITY_ACTION_PURPOSE_UNAVAILABLE`,
+`409 SECURITY_ACTION_ORG_CONTEXT_REQUIRED`, `422 SECURITY_ACTION_INVALID_REQUEST` (`fields`),
+`429 SECURITY_ACTION_RATE_LIMITED` (`retryAfter` and a `Retry-After` header) and
+`503 SECURITY_ACTION_UNAVAILABLE`. Each server process counts up to ten reads per person per fifteen
+minutes in memory, including refused reads. These reads neither write to the database nor use up
+password verification attempts. Only `verify` can issue a proof.
 
 ### Administrator switches
 

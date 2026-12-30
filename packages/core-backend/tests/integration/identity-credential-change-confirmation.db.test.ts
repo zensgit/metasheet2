@@ -704,6 +704,143 @@ suite('a new way to sign in is confirmed by the owner of the account (real table
     })
   })
 
+  /** The read behind the page on which the owner confirms: which directory account they are asked about. */
+  describe('what the owner sees before they confirm', () => {
+    const look = (token: string, named: object) =>
+      request(server.url()).get('/api/auth/security-actions/target').query(named).set('authorization', `Bearer ${token}`)
+    const enterpriseOf = async (at: SeededDirectorySource): Promise<unknown> =>
+      (await people.q('SELECT name FROM directory_integrations WHERE id = $1', [at.integrationId]))[0].name
+    async function joins(account: DirectoryAccount, at: SeededDirectorySource, departments: Array<{ name: string; path: string | null }>): Promise<void> {
+      for (const { name, path } of departments) {
+        const [row] = await people.q(
+          `INSERT INTO directory_departments (integration_id, external_department_id, name, full_path) VALUES ($1, $2, $3, $4) RETURNING id`,
+          [at.integrationId, uid(), name, path])
+        await people.q('INSERT INTO directory_account_departments (directory_account_id, directory_department_id) VALUES ($1, $2)', [account.id, row.id])
+      }
+    }
+
+    it('is the name, the departments and the enterprise of the directory account, and nothing more', async () => {
+      const named = await people.connection(org, { config: { appKey: 'key', appSecret: 'seeded-secret', corpName: ' Example Works ' } })
+      const account = await people.account(named)
+      await joins(account, named, [{ name: 'Stores', path: null }, { name: 'Assembly', path: 'Works/Assembly' }])
+      const answer = await look((await owner()).token, asks(account, 'external_identity_bind', named))
+      expect([answer.status, answer.body]).toEqual([200, {
+        ok: true, data: { name: account.name, departments: ['Stores', 'Works/Assembly'], enterprise: 'Example Works' },
+      }])
+      expect([answer.headers['cache-control'], answer.headers.pragma]).toEqual(['no-store', 'no-cache'])
+
+      // The permission is about the directory account linked to them. An enterprise without a name of its own has the connection's.
+      const at = await switchedOff()
+      const own = await look(at.who.token, asks(at.account, 'login_grant_enable'))
+      expect([own.status, own.body]).toEqual([200, { ok: true, data: { name: at.account.name, departments: [], enterprise: await enterpriseOf(source) } }])
+      expect((await look(at.who.token, asks(at.account))).body).toEqual(own.body)
+    })
+
+    it('shows only current departments on the confirmed connection, even with old or inconsistent memberships', async () => {
+      const account = await people.account(source)
+      await joins(account, source, [{ name: 'Former', path: null }, { name: 'Current', path: null }])
+      await people.q(`UPDATE directory_departments SET is_active = false WHERE integration_id = $1 AND name = 'Former'`, [source.integrationId])
+      await joins(account, await people.connection(org), [{ name: 'Other directory', path: null }])
+      await joins(account, await people.connection(other), [{ name: 'Other organization', path: null }])
+
+      const answer = await look((await owner()).token, asks(account))
+      expect([answer.status, answer.body.data?.departments]).toEqual([200, ['Current']])
+    })
+
+    it('is one and the same answer for every directory account they are not asked about', async () => {
+      const [foreign, suspended] = [await people.connection(other), await people.org()]
+      const left = await people.account(source)
+      await people.q('UPDATE directory_accounts SET is_active = false WHERE id = $1', [left.id])
+      const paused = await people.connection(org, { status: 'inactive' })
+      const claimed = `corp-${uid()}`
+      await people.connection(other, {}, claimed)
+      const second = await people.connection(org, {}, claimed)
+      const lost = await people.connection(suspended)
+      await people.q(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [suspended])
+      const [theirs, free] = [await switchedOff(), await people.account(source)]
+      const cases: Array<[string, object]> = [
+        ['nobody', asks({ ...free, id: randomUUID() })],
+        ['another organization', asks(await people.account(foreign), 'external_identity_bind', foreign)],
+        ['another connection than named', asks(await people.account(await people.connection(org)))],
+        ['no longer in the directory', asks(left)],
+        ['a connection that is not active', asks(await people.account(paused), 'external_identity_bind', paused)],
+        ['an enterprise another organization holds', asks(await people.account(second), 'external_identity_bind', second)],
+        ['an organization that is suspended', asks(await people.account(lost), 'external_identity_bind', lost)],
+        ['linked to somebody else', asks(theirs.account)],
+        ['the permission of somebody else', asks(theirs.account, 'login_grant_enable')],
+        ['the permission, and linked to nobody', asks(free, 'login_grant_enable')],
+      ]
+      for (const [what, named] of cases) {
+        const answer = await look((await owner()).token, named)
+        expect([what, answer.status, answer.text, answer.headers['cache-control']]).toEqual([
+          what, 403, '{"ok":false,"error":{"code":"SECURITY_ACTION_CONNECTION_NOT_PERMITTED","message":"Security action refused"}}', 'no-store',
+        ])
+      }
+      // A suggestion that names somebody is no link.
+      await people.link(free.id, theirs.who.id, 'pending')
+      expect((await look((await owner()).token, asks(free))).status).toBe(200)
+    })
+
+    it('is only for a member, in the organization of the session', async () => {
+      const [account, visitor, left] = [await people.account(source), await owner([org, other]), await owner()]
+      expect((await look(visitor.token, asks(account))).status).toBe(200)
+      const abroad = await look(await session(visitor.id, other), asks(account))
+      expect([abroad.status, abroad.body.error.code]).toEqual([403, 'SECURITY_ACTION_CONNECTION_NOT_PERMITTED'])
+      await people.q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [left.id])
+      const gone = await look(left.token, asks(account))
+      expect([gone.status, gone.body.error.code]).toEqual([409, 'SECURITY_ACTION_ORG_CONTEXT_REQUIRED'])
+    })
+
+    it('writes nothing and makes no confirmation, and leaves it to the confirmation whether they can', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      await people.q('UPDATE users SET is_admin = true WHERE id = $1', [who.id])
+      const state = async () => [await people.written(), await confirmations(), await people.q('SELECT count(*)::int AS n FROM audit_logs')]
+      const before = await state()
+      expect((await look(who.token, asks(account))).status).toBe(200)
+      expect((await look(who.token, asks({ ...account, id: randomUUID() }))).status).toBe(403)
+      expect(await state()).toEqual(before)
+      expect((await verify(who.token, asks(account))).body.error.code).toBe('SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED')
+    })
+
+    it('is limited per person, whatever they ask for, and the confirmation is not', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      const nobody = { ...account, id: randomUUID() }
+      for (let asked = 0; asked < 10; asked += 1) {
+        expect((await look(who.token, asks(asked % 2 ? nobody : account))).status).toBe(asked % 2 ? 403 : 200)
+      }
+      for (const named of [account, nobody]) {
+        const answer = await look(who.token, asks(named))
+        const after = Number(answer.headers['retry-after'])
+        expect([answer.status, answer.body, answer.headers['cache-control']]).toEqual([429, {
+          ok: false, error: { code: 'SECURITY_ACTION_RATE_LIMITED', message: 'Security action refused', details: { retryAfter: after } },
+        }, 'no-store'])
+        expect(after > 0 && after <= 900).toBe(true)
+      }
+      expect((await look((await owner()).token, asks(account))).status).toBe(200)
+      await confirms(who, account)
+    })
+
+    it('names a purpose and the two ids, and only the purposes about a directory account', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      const fields = async (named: object) => {
+        const answer = await look(who.token, named)
+        return [answer.status, answer.body.error?.code, answer.body.error?.details?.fields]
+      }
+      expect(await fields({})).toEqual([422, 'SECURITY_ACTION_INVALID_REQUEST', ['connectionId', 'directoryAccountId', 'purpose']])
+      expect(await fields({ ...asks(account), directoryAccountId: `${account.id}x` })).toEqual([422, 'SECURITY_ACTION_INVALID_REQUEST', ['directoryAccountId']])
+      expect(await fields({ ...asks(account), purpose: ['login_grant_enable', 'external_identity_bind'] })).toEqual([422, 'SECURITY_ACTION_INVALID_REQUEST', ['purpose']])
+      for (const purpose of ['external_identity_unbind', 'login_grant_disable'] as const) {
+        expect(await fields(asks(account, purpose))).toEqual([403, 'SECURITY_ACTION_PURPOSE_UNAVAILABLE', undefined])
+      }
+      mode.strict = false
+      try {
+        expect(await fields(asks(account))).toEqual([403, 'SECURITY_ACTION_PURPOSE_UNAVAILABLE', undefined])
+      } finally {
+        mode.strict = true
+      }
+    })
+  })
+
   /** What an unlink leaves behind, and who can store an identity after it. */
   describe('after an administrator unlinked somebody', () => {
     async function signsIn(): Promise<{ who: Owner; account: DirectoryAccount }> {

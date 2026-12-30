@@ -203,7 +203,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   beforeAll(async () => {
     const { env: switches, archive } = multitable = await openMultitable()
     // The embed routes read their key per request; the fixture leaves these alone.
-    const env = { ...switches, ...EMBED_ENV }
+    const env = { ...switches, ...EMBED_ENV, SECURITY_ACTION_PROOF_ENABLED: 'true' }
     for (const key of [...Object.keys(env), 'PLM_EMBED_DATA_SOURCE_ID']) envBefore[key] = process.env[key]
     Object.assign(process.env, env)
     delete process.env.PLM_EMBED_DATA_SOURCE_ID

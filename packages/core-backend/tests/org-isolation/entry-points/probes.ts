@@ -145,6 +145,11 @@ export function probeUrl(path: string, objects: OrgObjects): ProbeUrl | null {
     query.set('targetType', 'meta_record')
   }
   if (/\/point-in-time$/.test(path)) query.set('asOf', new Date().toISOString())
+  if (/\/security-actions\/target$/.test(path)) {
+    query.set('purpose', 'external_identity_bind')
+    add('connectionId', 'integration')
+    add('directoryAccountId', 'directoryAccount')
+  }
   const only = CLOSED_QUERY.find(([pattern]) => pattern.test(path))?.[1]
   if (only) for (const name of [...query.keys()]) if (!only.includes(name)) query.delete(name)
   const text = query.toString()

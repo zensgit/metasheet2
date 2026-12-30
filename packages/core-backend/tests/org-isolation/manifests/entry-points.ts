@@ -135,6 +135,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   ],
   // MX-02 安全动作证明
   'MX-02': [
+    'GET /api/auth/security-actions/target',
     'POST /api/auth/security-actions/verify',
   ],
   // MX-03 目录管理主面

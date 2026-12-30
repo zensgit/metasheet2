@@ -43,6 +43,7 @@ export const READ_CASES: Readonly<Record<string, Expectation>> = {
   'GET /api/approvals/form-drafts/:templateId': ['b injected admin moved', 'b injected admin moved'],
   'GET /api/approvals/metrics/instances/:instanceId': ['b injected admin moved', 'admin moved'],
   'GET /api/approvals/pending': ['b injected admin moved', 'admin moved'],
+  'GET /api/auth/security-actions/target': ['b injected admin moved', ''],
   'GET /api/comments': ['b injected admin moved', ''],
   'TOKEN GET /api/comments': ['token', ''],
   'GET /api/comments/inbox': ['b injected admin', ''],

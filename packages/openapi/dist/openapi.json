@@ -42620,6 +42620,172 @@
         }
       }
     },
+    "/api/auth/security-actions/target": {
+      "get": {
+        "summary": "Show the signed-in user the directory account they are asked to confirm",
+        "description": "Uses the same sign-in and feature gates as /api/auth/security-actions/verify. Shows the directory account name, its active departments on the requested connection and its enterprise. The user can review a proposed link (external_identity_bind) or a new sign-in permission (login_grant_enable). Unavailable accounts all return the same refusal. This read issues no proof. Responses must not be cached.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "purpose",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "external_identity_bind",
+                "login_grant_enable"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "connectionId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "directoryAccountId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Directory account presented for confirmation",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "departments",
+                        "enterprise"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "departments": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "enterprise": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityActionError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused (purpose unavailable, or a directory account the person is not asked about)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityActionError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No organization to answer for",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityActionError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "details.fields lists missing or malformed parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityActionError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Read limit reached. Retry-After reports the same number of seconds as details.retryAfter",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityActionError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Read unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityActionError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/security-actions/verify": {
       "post": {
         "summary": "Re-verify the signed-in user for one security action",

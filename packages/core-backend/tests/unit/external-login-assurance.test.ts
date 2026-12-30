@@ -36,6 +36,8 @@ const POLICY_IMPORTER_ALLOWLIST: ReadonlyArray<ImportEdge> = [
   ['auth/security-action-privilege.ts', './external-login-assurance'],
   ['auth/security-action-proof.ts', './external-login-assurance'],
   ['auth/security-action-proof.ts', './external-login-assurance'],
+  // The view of the account to confirm asks which purposes exist and which can be confirmed; it decides nothing.
+  ['auth/security-action-target-view.ts', './external-login-assurance'],
   // Strict entry reads only SECURITY_ACTION_POLICY_REVISION. A second specifier from this file is a new edge.
   ['auth/strict-dingtalk-entry.ts', './external-login-assurance'],
 ]
@@ -375,7 +377,7 @@ describe('security action purpose registry', () => {
     expect(source).not.toMatch(/\brequire\s*\(/)
   })
 
-  it('is imported by exactly the allowlisted files: the classifier, the action proof service, and strict entry', () => {
+  it('is imported by exactly the allowlisted files: the classifier, the action proof service, the view of its target, and strict entry', () => {
     const edges = posixImportEdges(collectImportEdges(SRC, /external-login-assurance/, (file) => readFileSync(file, 'utf8')))
     expect(importEdgeViolations(edges, POLICY_IMPORTER_ALLOWLIST)).toEqual([])
     for (const file of listSourceFiles(SRC)) {
