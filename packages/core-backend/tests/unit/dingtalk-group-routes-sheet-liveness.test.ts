@@ -67,6 +67,11 @@ async function buildApp(options: {
   })
   const livenessCalls: string[] = []
   const query = vi.fn(async (sql: string, params: unknown[]) => {
+    // Which of the sheets are of the organization: SHEET_ID is the owner's, any other id is nobody's.
+    if (/JOIN meta_bases/.test(sql) && Array.isArray(params[0])) {
+      const rows = params[0].includes(SHEET_ID) && params[1] === 'owner' ? [{ id: SHEET_ID }] : []
+      return { rows, rowCount: rows.length }
+    }
     if (/FROM meta_sheets/.test(sql)) {
       livenessCalls.push(String(params[0]))
       if (params[0] !== SHEET_ID) return { rows: [{ deleted_at: null }], rowCount: 1 }
@@ -205,8 +210,8 @@ describe('DingTalk group sheet-scoped routes refuse non-live sheets (capability 
       const missing = await route.call('missing')
       const res = await route.call()
       expect([res.status, res.text]).toEqual([missing.status, missing.text])
-      expect(res.status).toBe(403)
-      expect(res.body.error.code).toBe('FORBIDDEN')
+      expect(res.status).toBe(404)
+      expect(res.body.error.code).toBe('NOT_FOUND')
       expect(resolveSheetCapabilitiesForUser).toHaveBeenCalledWith(expect.any(Function), SHEET_ID, 'user_1', 'other')
       expect(livenessCalls).toEqual([])
       expectNoServiceCall(service)
