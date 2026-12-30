@@ -152,7 +152,7 @@ BEGIN
 END $$`
 
 const OWN_EVIDENCE_GONE =
-  `DELETE FROM org_backfill_evidence WHERE table_name IN ('meta_bases', 'meta_sheets') AND noted_by = '${NOTED_BY}'`
+  `DELETE FROM org_backfill_evidence WHERE table_name IN ('meta_bases', 'meta_sheets')`
 
 /**
  * Down drops the two columns, so what they say has to be what up would write again: from the evidence others keep and
