@@ -201,18 +201,17 @@ suite('organization of multitable work', () => {
 
   it('rejects foreign and unknown sheet and base references before saving a rule or its branch actions', async () => {
     const service = new AutomationService(eventBus, new Kysely<Database>({ dialect: new PostgresDialect({ pool: db }) }), query)
-    const saver = { organizationId: orgA }
     const create = (sheetId: string, targetBaseId: string) => service.createRule(sheetA, {
       triggerType: 'record.created', actionType: 'create_record', actionConfig: { sheetId, targetBaseId, fields: {} },
       createdBy: adminId, enabled: false,
-    }, saver)
+    })
     const saved = await create(sheetA, baseA)
     const update = (targetSheetId: string, targetBaseId: string) => service.updateRule(saved.id, sheetA, {
       executionMode: 'workflow_job_v1',
       actions: [{ type: 'parallel_branch', config: { joinMode: 'all', branches: [{
         key: 'branch', actions: [{ type: 'update_record', config: { targetSheetId, targetBaseId, targetRecordId: 'record' } }],
       }] } }],
-    }, adminId, saver)
+    }, adminId)
     const refusal = { code: 'CROSS_ORG_REFERENCE', statusCode: 422 }
     for (const [sheet, base] of [[sheetB, baseA], ['missing', baseA], [sheetA, baseB], [sheetA, 'missing']]) {
       await expect(create(sheet, base)).rejects.toMatchObject(refusal)
@@ -225,7 +224,6 @@ suite('organization of multitable work', () => {
 
   it.each(['trigger', 'patch', 'group'] as const)('checks the rule’s %s references on create and edit', async kind => {
     const service = new AutomationService(eventBus, new Kysely<Database>({ dialect: new PostgresDialect({ pool: db }) }), query)
-    const saver = { organizationId: orgA }
     const ids: string[] = []
     for (const [sheet, org] of [[sheetA, orgA], [sheetB, orgB]]) {
       const result = kind === 'group'
@@ -238,13 +236,13 @@ suite('organization of multitable work', () => {
       : { actionType: 'update_record', triggerConfig: kind === 'trigger' ? { fieldId: id } : {}, actionConfig: { fields: { [kind === 'patch' ? id : ids[0]]: 'value' } } }
     const create = (id: string) => service.createRule(sheetA, {
       triggerType: 'record.updated', ...config(id), createdBy: adminId, enabled: false,
-    }, saver)
+    })
     const saved = await create(ids[0])
     const before = await query('SELECT id, trigger_config, action_config FROM automation_rules WHERE sheet_id = $1 ORDER BY id', [sheetA])
     for (const id of [ids[1], 'missing']) {
       const refusal = { code: kind === 'group' ? 'PRINCIPAL_NOT_IN_ORG' : 'CROSS_ORG_REFERENCE', statusCode: 422 }
       await expect(create(id)).rejects.toMatchObject(refusal)
-      await expect(service.updateRule(saved.id, sheetA, config(id), adminId, saver)).rejects.toMatchObject(refusal)
+      await expect(service.updateRule(saved.id, sheetA, config(id), adminId)).rejects.toMatchObject(refusal)
     }
     expect((await query('SELECT id, trigger_config, action_config FROM automation_rules WHERE sheet_id = $1 ORDER BY id', [sheetA])).rows).toEqual(before.rows)
   })

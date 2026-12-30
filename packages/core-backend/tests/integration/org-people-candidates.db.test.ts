@@ -45,6 +45,8 @@ suite('People and member groups offered to the session organization', () => {
   beforeAll(async () => {
     fx = await createMultiOrgFixture(url!)
     const { aMember, bMember } = fx.users
+    // A name that a search finds in both organizations.
+    await fx.db.query("UPDATE users SET name = 'member_' || id WHERE id = ANY($1::text[])", [[aMember, bMember]])
     await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, false)', [aMember, fx.orgs.b])
     await fx.db.query(`INSERT INTO platform_member_groups (id, name, org_id)
       VALUES ($1, $2, $3), ($4, $5, $6)`, [groupA, fx.objects.a.marker, fx.orgs.a, groupB, fx.objects.b.marker, fx.orgs.b])
@@ -107,7 +109,7 @@ suite('People and member groups offered to the session organization', () => {
       const reply = await get('bMember', `/api/multitable/records/${record}?sheetId=${sheet}`)
       expect(reply.data.data.personSummaries[person]).toEqual([{ id: fx.users.aMember, display: 'Former colleague' }])
     } finally {
-      await fx.db.query('UPDATE users SET name = id WHERE id = $1', [fx.users.aMember])
+      await fx.db.query("UPDATE users SET name = 'member_' || id WHERE id = $1", [fx.users.aMember])
     }
   })
 
@@ -164,7 +166,7 @@ suite('People and member groups offered to the session organization', () => {
     await fx.db.query('UPDATE meta_comments SET mentions = $1::jsonb WHERE id = $2', [JSON.stringify([fx.users.aMember]), comment])
     const reply = await get('bMember', `/api/comments?spreadsheetId=${sheet}`)
     expect(reply.data.data.items).toContainEqual(expect.objectContaining({
-      id: comment, mentionLabels: { [fx.users.aMember]: fx.users.aMember },
+      id: comment, mentionLabels: { [fx.users.aMember]: `member_${fx.users.aMember}` },
     }))
   })
 
@@ -349,7 +351,7 @@ suite('People and member groups offered to the session organization', () => {
   it('counts only the role members visible on the roster, including on an empty page', async () => {
     const roster = async (page: number) => (await get('bAdmin', `/api/admin/roles/s2a_member/members?pageSize=2&page=${page}`)).data.data
     const catalog = async () => (await get('bAdmin', '/api/admin/roles')).data.data.items
-    expect(await roster(1)).toMatchObject({ total: 2, items: [{ id: fx.users.bAdmin }, { id: fx.users.bMember }] })
+    expect(await roster(1)).toMatchObject({ total: 2, items: [{ id: fx.users.bMember }, { id: fx.users.bAdmin }] })
     expect(await roster(2)).toMatchObject({ total: 2, items: [] })
     expect(await catalog()).toContainEqual(expect.objectContaining({ id: 's2a_member', memberCount: 2 }))
     await compatibility(async () => {
@@ -437,7 +439,7 @@ suite('People and member groups offered to the session organization', () => {
       expect(await search(local)).toMatchObject({ total: 1, items: [{ id: local }] })
       expect(await search(foreign)).toMatchObject({ total: 0, items: [] })
       expect(await fx.call('delegate', 'GET', `${path}/${foreign}/access`)).toMatchObject({
-        status: 403, code: 'ROLE_DELEGATION_USER_OUT_OF_SCOPE',
+        status: 404, code: 'NOT_FOUND',
       })
       expect(await memberships()).toEqual([])
       await compatibility(async () => {

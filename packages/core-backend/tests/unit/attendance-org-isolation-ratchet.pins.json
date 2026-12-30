@@ -236,6 +236,9 @@
     }
   },
   "core": {
+    "admin/attendance-role-target-read.ts": {
+      "authenticatedTenantId": 1
+    },
     "attendance/attendance-multitable-cleaning-authority.ts": {
       "authenticatedTenantId": 2
     },
@@ -254,7 +257,7 @@
     "routes/admin-directory-routing-policy.ts": {},
     "routes/admin-users.ts": {
       "x-org-id": 1,
-      "authenticatedTenantId": 1,
+      "authenticatedTenantId": 6,
       "'default'": 1,
       "resolveAttendanceOnboardingOrgId": 2,
       "DEFAULT_ATTENDANCE_ORG_ID": 2,
@@ -291,7 +294,7 @@
       "'default'": 3
     },
     "services/stock-preparation-members.ts": {
-      "authenticatedTenantId": 11
+      "authenticatedTenantId": 36
     },
     "types/approval-product.ts": {},
     "types/plugin.ts": {
@@ -299,6 +302,7 @@
     }
   },
   "coreExtra": {
+    "admin/attendance-role-target-read.ts": {},
     "attendance/attendance-multitable-cleaning-authority.ts": {},
     "attendance/w4c0-identity.ts": {},
     "attendance/w4c0-operation-registry.ts": {},
@@ -321,6 +325,7 @@
     "types/plugin.ts": {}
   },
   "coreForms": {
+    "admin/attendance-role-target-read.ts": {},
     "attendance/attendance-multitable-cleaning-authority.ts": {},
     "attendance/w4c0-identity.ts": {
       "attendanceOrgId": 14
@@ -365,6 +370,7 @@
     "types/plugin.ts": {}
   },
   "discovery": [
+    "admin/attendance-role-target-read.ts",
     "attendance/attendance-multitable-cleaning-authority.ts",
     "attendance/w4c0-identity.ts",
     "attendance/w4c0-operation-registry.ts",
@@ -688,6 +694,65 @@
         "orgId ?? readAuthenticatedTenantId(req),"
       ],
       "reason": "MO-H14: in strict mode the list of people for a role delegation uses the acting organization that the route required before; compatibility mode keeps the verified request claim it already read. No new organization source is read."
+    },
+    {
+      "cell": "discovery|admin/attendance-role-target-read.ts",
+      "from": "absent",
+      "to": "present",
+      "lines": [
+        "AND ${visibleUserPredicate('u')}${orgPeopleCondition({ authenticatedTenantId: scope.orgId }, 'u.id', params)}"
+      ],
+      "reason": "MO-H4 looks somebody up for a role of attendance among the people of the verified organization its caller hands over; the file reads no request."
+    },
+    {
+      "cell": "core|admin/attendance-role-target-read.ts|authenticatedTenantId",
+      "from": 0,
+      "to": 1,
+      "lines": [
+        "AND ${visibleUserPredicate('u')}${orgPeopleCondition({ authenticatedTenantId: scope.orgId }, 'u.id', params)}"
+      ],
+      "reason": "MO-H4: the organization is the one of the scope the function is given, named as the condition on people expects it; no new organization source is read."
+    },
+    {
+      "cell": "core|routes/admin-users.ts|authenticatedTenantId",
+      "from": 1,
+      "to": 3,
+      "lines": [
+        "const roster = orgId ? orgRosterCondition({ authenticatedTenantId: orgId }, 'users.id', params) : ''",
+        "const directoryMember = orgPeopleCondition({ authenticatedTenantId: orgId }, 'u.id', params)"
+      ],
+      "reason": "MO-H4 limits the profile of an account and the people of a delegated scope to the acting organization that the route required before; no request is read here."
+    },
+    {
+      "cell": "core|services/stock-preparation-members.ts|authenticatedTenantId",
+      "from": 11,
+      "to": 12,
+      "lines": [
+        "WHERE ur.role_id = ANY($2::text[])${orgRosterCondition({ authenticatedTenantId }, 'u.id', memberParams)}"
+      ],
+      "reason": "MO-H4 lists the members of stock preparation among the people of the verified session organization, the parameter the service already takes; no request is read here."
+    },
+    {
+      "cell": "core|routes/admin-users.ts|authenticatedTenantId",
+      "from": 3,
+      "to": 6,
+      "lines": [
+        "const catalogs = await fetchDelegatedRoleCatalogs(scopedNamespaces, { authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin })",
+        "{ authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin },",
+        "const roleOfOrg = orgRoleCondition({ authenticatedTenantId: orgId, isAdminRole: delegation.isPlatformAdmin }, 'id', roleParams)"
+      ],
+      "reason": "MO-A3b shows and gives only the roles that the acting organization made or that belong to nobody; it is the organization the route required before, no request is read here."
+    },
+    {
+      "cell": "core|services/stock-preparation-members.ts|authenticatedTenantId",
+      "from": 12,
+      "to": 36,
+      "lines": [
+        "createCustomRole(input: { actorId: unknown; authenticatedTenantId?: string; name: unknown; permissionCodes: unknown }): Promise<Record<string, unknown>>",
+        "const stored = await storeRoleHomeOrg(query, candidate, authenticatedTenantId ?? null, lockedCaller.actorId)",
+        "const current = await loadWritableCustomRole(query, id, caller, authenticatedTenantId)"
+      ],
+      "reason": "MO-A3b keeps the custom roles of stock preparation inside the organization that made them; every step takes the verified session organization the service is called with, no request is read here."
     }
   ],
   "sealWaivers": []
