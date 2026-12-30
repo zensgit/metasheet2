@@ -3608,7 +3608,7 @@
       "symbol": "logSafetyOperation",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "bad1e93898cd5fc2e80956c3dca4842cd5850697209a5610e3cf9a231a5655e2",
+      "sha256": "2e67683b2199ca651509bd9d1307614ba51319ec833b6ae770abffe4dbbdb1f4",
       "coverage": "pending_other_source"
     },
     {
@@ -3632,7 +3632,7 @@
       "symbol": "attendanceAuditMiddleware",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "89bcaf86cc117decc641be008952d681b3b6b0f58f8c7e47b1a6a1b3ebc88610",
+      "sha256": "6b80701b64b1c3170fe0095cb47243f35d8726c2af8086243b317f032ca01bd3",
       "coverage": "pending_other_source"
     },
     {
@@ -3640,7 +3640,7 @@
       "symbol": "attendanceAuditMiddleware",
       "category": "audit-sql-or-wrapper",
       "ordinal": 2,
-      "sha256": "5164ff2c9d9f4b04a20970edd02162a30294dcd26c6f54359d38bd815a9e882f",
+      "sha256": "d97d8e39333a9bee91bb8efb4e242e6c8b0f1fbc41eeca2c2d77363dae9e48f9",
       "coverage": "pending_other_source"
     },
     {
@@ -7130,7 +7130,7 @@
       "symbol": "auditRefusal",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "8f6839439eea7584fcbeef7f938183725ea8ac508d81421af1cb1b6961b0c2ed",
+      "sha256": "c0b399c5ea2cbc164a7e7c80fb2e2435660317bacd7787ea4b2d6f1724c73608",
       "coverage": "pending_other_source"
     },
     {
@@ -7178,7 +7178,7 @@
       "symbol": "persistPlmCollaborativeAuditEvent",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "aa1c121406470744e8283ad8e3bf2de0bd90832836db09cc5953d04300da81a6",
+      "sha256": "5bac2b8dac613983009381bd867d4c980ae1cae0b966a21fe53337b5e89e2a24",
       "coverage": "pending_other_source"
     },
     {

@@ -5,7 +5,8 @@
  * The closed audit mode prints one trace line before that same result line.
  * The closed audit-fault mode may print one commit-gate line before that trace.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { runWithRequestContext } from '../../src/context/request-context'
 import type { Request } from 'express'
 import { Pool, type PoolClient } from 'pg'
 import { authService } from '../../src/auth/AuthService'
@@ -573,7 +574,13 @@ async function auditIssue(fault = false): Promise<void> {
     if (readCompareCount() !== 0) throw new Error('compare observer missing')
     let result: { event: 'result'; ok: boolean; ttlSeconds?: number; status: number; code?: string }
     try {
-      const issued = await service.issue(contextOf(userId, sid, org), body)
+      // AuditRepository reads the authenticated session organization through the
+      // request context populated by the HTTP middleware in production.
+      const session = contextOf(userId, sid, org)
+      const issued = await runWithRequestContext(
+        { correlationId: randomUUID(), userId: session.userId, authenticatedTenantId: session.orgId ?? undefined },
+        () => service.issue(session, body),
+      )
       result = { event: 'result', ok: true, ttlSeconds: issued.ttlSeconds, status: 200 }
     } catch (error) {
       const code = error instanceof SecurityActionProofError ? error.code : 'SECURITY_ACTION_UNAVAILABLE'
