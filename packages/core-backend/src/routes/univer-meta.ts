@@ -12,6 +12,7 @@ import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
 import { createStockPreparationExportDates, stockPreparationRowHandoffsRouter, type StockPreparationReadDependencies } from './stock-preparation-row-handoffs'
+import { fillHistoryContext } from '../services/stock-preparation-fill-history-reader'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import {
@@ -11612,7 +11613,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // (multitable/stock-preparation-bom-relations-context.ts). Every other sheet gets no key and issues no extra
       // query (the stanza pre-check is in memory). A thrown registry read fails closed to no block, values-free log.
       let bomRelationsBlock: BomRelationsContextBlock | null = null
+      let fillHistory: Awaited<ReturnType<typeof fillHistoryContext>> = null
       if (effectiveSheetId && capabilities.canRead === true && fieldsCarryExactStockPreparationStanza(activeFields)) {
+        if (capabilities.canEditRecord) {
+          fillHistory = await fillHistoryContext(pool.query.bind(pool), effectiveSheetId, access, activeFields,
+            allowedFieldIds, fieldPermissions, viewScopeMap).catch(() => null)
+        }
         try {
           bomRelationsBlock = await resolveBomRelationsContextBlock(pool.query.bind(pool), effectiveSheetId, activeFields, allowedFieldIds)
         } catch (err) {
@@ -11723,6 +11729,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             ...(manualRowsBlock ? { stockPreparationManualRows: manualRowsBlock } : {}),
             ...(manualRowsFilter ? { stockPreparationManualRowsFilter: true } : {}),
             ...(manualRowsFilter && stockPrepProjectSheetsEnabledForManualRows() ? { stockPreparationRowHandoffs: true } : {}),
+            ...(fillHistory ? { stockPreparationFillHistory: fillHistory } : {}),
             // 备料 「查看子件」 / 「查看所有使用位置」: sent ONLY on a stock-preparation main-template sheet (see
             // `bomRelationsBlock` above). Field ids only; the buttons narrow GET /view with `viewerFilter`, never a write.
             ...(bomRelationsBlock ? { stockPreparationBomRelations: bomRelationsBlock } : {}),

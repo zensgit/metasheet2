@@ -45,6 +45,8 @@ import { currentExecutionAccess, currentExecutionTarget, currentSignersAllowed, 
 import { readStockPreparationSelectedReductionReceipts } from '../multitable/stock-preparation-selected-reduction-receipts'
 import { readStockPreparationSelectedAppendReceipts } from '../multitable/stock-preparation-selected-append-receipts'
 import { projectLightFillProgress, type FillRole } from '../multitable/stock-preparation-light-fill'
+import { fillHistoryRequest } from '../services/stock-preparation-fill-history'
+import { readStockPreparationFillHistory } from '../services/stock-preparation-fill-history-reader'
 import { isManualSupplementRow } from '../multitable/stock-preparation-manual-rows'
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
 import {
@@ -1034,6 +1036,23 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
   }
   router.post('/sheets/:sheetId/stock-prep-execution-checks/read', authorize, executionRoute(false))
   router.post('/sheets/:sheetId/stock-prep-execution-checks', authorize, executionRoute(true))
+  router.post('/sheets/:sheetId/stock-prep-fill-history', authorize, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
+    const input = fillHistoryRequest.safeParse(req.body)
+    if (!input.success) return res.status(400).json({ ok: false, error: {
+      code: 'VALIDATION_ERROR', message: '请选择 1 至 200 行备料明细',
+    } })
+    try {
+      const data = await poolManager.get().transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        return readStockPreparationFillHistory(req, query, deps, input.data.recordIds, input.data.viewId)
+      })
+      return res.json({ ok: true, data })
+    } catch (err) {
+      if (err instanceof HandoffRefusal || err instanceof SheetNotLiveError) return failure(res, err)
+      return res.status(503).json({ ok: false, error: { code: 'HISTORY_UNAVAILABLE', message: '暂时无法读取历史填写' } })
+    }
+  })
   router.post('/sheets/:sheetId/stock-prep-fill-progress', authorize, async (req, res) => {
     res.set('Cache-Control', 'private, no-store')
     const input = fillSelection.safeParse(req.body)

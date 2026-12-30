@@ -109,3 +109,42 @@ export function bulkVersionConflict(message: string, isZh: boolean): string {
     ? `部分记录已在其他位置修改。请重新加载后重试。${detail}`
     : `Some records were modified elsewhere. Reload and retry.${detail}`
 }
+
+const FILL_HISTORY_LABELS = {
+  title: { en: 'Use previous entries', zh: '参考上次填写' },
+  limit: { en: 'Select up to 200 rows at a time.', zh: '每次最多选择 200 行' },
+  loading: { en: 'Looking up previous entries…', zh: '正在查找历史填写…' },
+  saving: { en: 'Filling…', zh: '正在填写…' },
+  loadFailed: { en: 'Could not load previous entries. Reload the table and try again.', zh: '读取历史填写失败，请重新读取表格后再试。' },
+  saveFailed: { en: 'Could not confirm the changes. Reload the table to check.', zh: '暂时无法确认填写结果，请重新读取表格核对。' },
+  changed: { en: 'A row or its permissions changed. Reload the table and preview again.', zh: '记录或权限已变化，请重新读取表格后再预览。' },
+  singleHint: { en: 'Choose an entry to fill empty cells only.', zh: '点击一条记录即可填写，只补空白，保留已有值。' },
+  bulkHint: { en: 'Use the most recently updated entry for each row. Existing values are kept.', zh: '每行取最近更新的一条记录，只补空白，保留已有值。' },
+  row: { en: 'Row', zh: '行' },
+  project: { en: 'Source project', zh: '来源项目号' },
+  updated: { en: 'Last updated', zh: '最近更新' },
+  preview: { en: 'Changes or reason for skipping', zh: '填写内容或跳过原因' },
+  sameProject: { en: 'This project', zh: '本项目' },
+  specDiffers: { en: 'Specification differs from this row', zh: '规格与本行不同' },
+  missingOption: { en: 'Skipped because the option is missing from this column', zh: '当前列没有该选项，已跳过' },
+  kept: { en: 'Skipped because this cell already has a value', zh: '本行已有值，跳过' },
+  unchanged: { en: 'No empty cells to fill', zh: '没有可补的空白格' },
+  missing_code: { en: 'A material code or drawing number is required to look up previous entries.', zh: '没有编码或图号，无法参考历史' },
+  inactive: { en: 'This row is inactive', zh: '该行已失效' },
+  readonly: { en: 'Row unavailable, read-only or locked', zh: '该行不可用、只读或已锁定' },
+  no_history: { en: 'No previous entries for this material', zh: '未找到同一物料的历史填写' },
+  apply: { en: 'Fill', zh: '填写' },
+  saved: { en: 'Filled empty cells. Use Undo to revert.', zh: '已补齐空白格，可点击「撤销」恢复。' },
+  replayFailed: { en: 'Could not confirm the undo or redo. Reload the table to check.', zh: '无法确认撤销或重做结果，请重新读取表格核对。' },
+}
+
+export type FillHistoryLabelKey = keyof typeof FILL_HISTORY_LABELS
+
+export function fillHistoryLabel(key: FillHistoryLabelKey, isZh: boolean): string {
+  return FILL_HISTORY_LABELS[key][isZh ? 'zh' : 'en']
+}
+
+export function fillHistorySummary(rows: number, cells: number, isZh: boolean): string {
+  return isZh ? `将填写 ${rows} 行、${cells} 格`
+    : `Fill ${cells} ${cells === 1 ? 'cell' : 'cells'} in ${rows} ${rows === 1 ? 'row' : 'rows'}`
+}

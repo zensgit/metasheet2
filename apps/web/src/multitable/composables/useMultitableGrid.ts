@@ -18,7 +18,9 @@ import type {
   PersonalViewConfigOverlay,
 } from '../types'
 import { MultitableApiClient, multitableClient } from '../api/client'
-import { isFieldAlwaysReadOnly, isPropertyHiddenField } from '../utils/field-permissions'
+import { isFieldAlwaysReadOnly, isFieldHumanWriteLocked, isPropertyHiddenField } from '../utils/field-permissions'
+import { isBulkFillEmpty } from '../utils/bulk-fill-plan'
+import { fillHistoryLabel } from '../utils/meta-bulk-edit-labels'
 import { cloneRangeValue, isRangeWritableFieldType, type RangeChange } from '../utils/grid-range-fill'
 import { writePersonalConfigMerged } from '../utils/personal-config-write'
 import { metaCoreLabel } from '../utils/meta-core-labels'
@@ -95,6 +97,10 @@ export interface CellEdit {
   /** 人工补充行 B3: the edit went through PATCH /records/:recordId/manual-fields (undo / redo must too). */
   route?: 'manual'
 }
+
+// A previous-entry fill is one atomic /patch and occupies one undo step, even for one cell.
+type GridEdit = CellEdit & { additionalCells?: CellEdit[] }
+type FillBatch = { mode: 'fill' | 'undo' | 'redo'; current: () => boolean }
 
 /**
  * 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.4, N12): a cell that writes through
@@ -705,6 +711,7 @@ export function useMultitableGrid(opts: {
   // redo do nothing, as during a cell patch (a step would replay an earlier, unrelated edit to the server), also
   // for an edit made since it began.
   holdsHistory?: () => boolean
+  canReplayFill?: (fieldId: string) => boolean
   // Told every undo or redo that was not applied, with the text to show: undo and redo return nothing, and a step
   // nobody hears about looks like a key that does not work. The workbench shows it as a toast.
   onHistoryReplayFailed?: (message: string) => void
@@ -1014,7 +1021,7 @@ export function useMultitableGrid(opts: {
   // ref — the active widths flow down from the workbench as a prop, so this seam is gone here.
 
   // Undo/redo
-  const editHistory = ref<CellEdit[]>([])
+  const editHistory = ref<GridEdit[]>([])
   const historyIndex = ref(-1)
   const canUndo = computed(() => historyIndex.value >= 0)
   const canRedo = computed(() => historyIndex.value < editHistory.value.length - 1)
@@ -2385,9 +2392,32 @@ export function useMultitableGrid(opts: {
   // The steps of a cell leave the history together: once one was not applied, the others no longer follow from what
   // the cell holds (the next would jump over a value).
   function dropCellSteps(recordId: string, fieldId: string) {
+    const matches = (cell: CellEdit) => cell.recordId === recordId && cell.fieldId === fieldId
     for (let index = editHistory.value.length - 1; index >= 0; index--) {
       const edit = editHistory.value[index]
-      if (edit.recordId === recordId && edit.fieldId === fieldId) dropHistoryEntry(index)
+      if (matches(edit) || edit.additionalCells?.some(matches)) dropHistoryEntry(index)
+    }
+  }
+
+  async function replayFill(edit: GridEdit, index: number, direction: 'undo' | 'redo') {
+    const epoch = opts.sessionEpoch?.value
+    const identity = readGridWriteIdentity()
+    const current = () => editHistory.value[index] === edit && opts.sessionEpoch?.value === epoch && isWriteIdentityCurrent(identity)
+    const cells = [edit, ...edit.additionalCells!]
+    const byId = new Map(rows.value.map(row => [row.id, row]))
+    if (cells.some(cell => opts.canReplayFill?.(cell.fieldId) === false
+      || (direction === 'undo' && byId.get(cell.recordId)?.data[cell.fieldId] !== cell.newValue))) {
+      return opts.onHistoryReplayFailed?.(fillHistoryLabel('changed', isZh.value))
+    }
+    const changes = cells.map(cell => ({
+      recordId: cell.recordId, fieldId: cell.fieldId, value: direction === 'undo' ? cell.oldValue : cell.newValue,
+      expectedVersion: ownTip(cell.recordId, cell.version),
+    }))
+    try {
+      await patchRange(changes, { mode: direction, current })
+      if (current()) historyIndex.value = direction === 'undo' ? index - 1 : index
+    } catch {
+      if (current()) opts.onHistoryReplayFailed?.(fillHistoryLabel('replayFailed', isZh.value))
     }
   }
 
@@ -2405,6 +2435,7 @@ export function useMultitableGrid(opts: {
     } catch (e: any) {
       return void opts.onHistoryReplayFailed?.(e.message)
     }
+    if (edit.additionalCells) return replayFill(edit, index, direction)
     if (resolveRowActions(edit.recordId)?.canEdit === false) {
       rejectRowEdit()
       return void opts.onHistoryReplayFailed?.(fallback('grid.errorEditRowBlocked'))
@@ -2558,7 +2589,7 @@ export function useMultitableGrid(opts: {
     } finally { activeGridWrites-- }
   }
 
-  async function patchRange(changes: RangeChange[]): Promise<PatchResult> {
+  async function patchRange(changes: RangeChange[], batch?: FillBatch): Promise<PatchResult> {
     const writeIdentity = readGridWriteIdentity()
     const checkSession = captureWriteGuard(writeIdentity)
     if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
@@ -2576,6 +2607,7 @@ export function useMultitableGrid(opts: {
       const fieldsById = new Map(fields.value.map((field) => [field.id, field]))
       const visibleIds = new Set(visibleFields.value.map((field) => field.id))
       const seen = new Set<string>()
+      const edits: CellEdit[] = []
       const capturedChanges = changes.map(({ recordId, fieldId, value, expectedVersion }) => {
         const row = rowsById.get(recordId)
         const field = fieldsById.get(fieldId)
@@ -2591,15 +2623,29 @@ export function useMultitableGrid(opts: {
           || !isRangeWritableFieldType(field.type)) {
           throw new Error('RANGE_READ_ONLY')
         }
+        if (batch) {
+          if (resolveRowActions(recordId)?.canEdit !== true || isFieldHumanWriteLocked(field)
+            || fieldPermissions.value[fieldId]?.readOnly !== false || !['string', 'number', 'select'].includes(field.type)) {
+            throw new Error('RANGE_READ_ONLY')
+          }
+          const before = row.data[fieldId]
+          if (batch.mode !== 'undo' && !isBulkFillEmpty(before)) throw new Error('RANGE_STALE')
+          // Like single-cell undo, explicitly clear absent cells and use the select codec's empty value.
+          if (batch.mode === 'fill') edits.push({
+            recordId, fieldId, oldValue: before ?? (field.type === 'select' ? '' : null), newValue: value, version: expectedVersion,
+          })
+        }
         return { recordId, fieldId, value: cloneRangeValue(value), expectedVersion }
       })
       checkSession()
-      const result = await client.patchRecords({
-        sheetId,
-        viewId,
-        partialSuccess: false,
-        changes: capturedChanges,
-      })
+      const assertCurrent = () => {
+        if (!batch?.current() || !isWriteIdentityCurrent(writeIdentity) || contextId !== rangeContextId
+          || latestLoadRequestId !== loadRequestId) throw new Error('RANGE_STALE')
+      }
+      const input = { sheetId, viewId, partialSuccess: false, changes: capturedChanges }
+      if (batch) assertCurrent()
+      const result = batch ? await client.patchRecords(input, assertCurrent) : await client.patchRecords(input)
+      if (batch) assertCurrent()
       const isMap = (value: unknown): value is Record<string, unknown> =>
         value !== null && typeof value === 'object' && !Array.isArray(value)
       const expectedVersions = new Map(capturedChanges.map(change => [change.recordId, change.expectedVersion]))
@@ -2664,6 +2710,24 @@ export function useMultitableGrid(opts: {
           ),
         })
         lastBatchId.value = result.batchId ?? null
+        if (batch) {
+          // Follow only a contiguous chain of this user's accepted revisions, as for single-cell edits.
+          for (const { recordId, version } of result.updated) {
+            const before = expectedVersions.get(recordId)!
+            if (version === before + 1) ownVersions.set(recordId, (ownVersions.get(recordId) ?? new Map<number, number>()).set(before, version))
+          }
+          if (batch.mode === 'fill') {
+            const versions = new Map(result.updated.map(update => [update.recordId, update.version]))
+            for (const edit of edits) {
+              edit.version = versions.get(edit.recordId)!
+              edit.newValue = committedData.get(edit.recordId)![edit.fieldId]
+            }
+            const [first, ...additionalCells] = edits
+            editHistory.value = [...editHistory.value.slice(0, historyIndex.value + 1), { ...first, additionalCells }]
+            historyIndex.value = editHistory.value.length - 1
+          }
+          return result
+        }
         clearEditHistory()
         // Extended types can be normalized server-side and people need directory-backed display names.
         // Read only affected records, with bounded concurrency; never reload or replace another view.
@@ -2938,7 +3002,8 @@ export function useMultitableGrid(opts: {
     replaceRecordAttachmentSummaries(recordId)
     delete rowActionOverrides.value[recordId]
     for (let i = editHistory.value.length - 1; i >= 0; i--) {
-      if (editHistory.value[i].recordId === recordId) dropHistoryEntry(i)
+      const edit = editHistory.value[i]
+      if (edit.recordId === recordId || edit.additionalCells?.some(cell => cell.recordId === recordId)) dropHistoryEntry(i)
     }
     if (conflict.value?.recordId === recordId) dismissConflict()
   }

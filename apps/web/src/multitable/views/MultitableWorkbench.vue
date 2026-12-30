@@ -622,6 +622,7 @@
           :manual-row-menu-applicability="manualRowMenuApplicability"
           :paste-row-count="pasteRowCount"
           :can-prefill-manual-row="manualRowPrefillAvailable"
+          :can-use-fill-history="fillHistoryFields.length > 0"
           :manual-row-filter-available="manualRowsFilterAvailable"
           :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
@@ -665,6 +666,7 @@
           @add-manual-child="onAddManualChild"
           @delete-rows="onDeleteMenuRows"
           @prefill-manual-row="onPrefillManualRow"
+          @use-fill-history="openFillHistory"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
           @set-aggregation="onSetAggregation"
@@ -785,6 +787,12 @@
       :result-message="bulkEditDialog.resultMessage"
       @apply="onBulkEditApply"
       @cancel="onBulkEditCancel"
+    />
+    <MetaFillHistoryDialog
+      v-if="fillHistorySession"
+      :session="fillHistorySession"
+      @close="fillHistorySession = null"
+      @saved="onFillHistorySaved"
     />
     <MetaBulkFillDialog
       :visible="bulkEditDialog.visible && bulkEditDialog.mode === 'set'"
@@ -1138,6 +1146,7 @@ import {
   bulkSuccess as fmtBulkSuccess,
   bulkVersionConflict as fmtBulkVersionConflict,
   bulkEditLabel,
+  fillHistoryLabel,
 } from '../utils/meta-bulk-edit-labels'
 import type {
   CellChange,
@@ -1284,6 +1293,8 @@ import MetaToast, { type ToastAction } from '../components/MetaToast.vue'
 import MetaImportModal from '../components/MetaImportModal.vue'
 import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaBulkFillDialog from '../components/MetaBulkFillDialog.vue'
+import MetaFillHistoryDialog from '../components/MetaFillHistoryDialog.vue'
+import type { FillHistorySession } from '../utils/fill-history-plan'
 import MetaBatchPush from '../components/MetaBatchPush.vue'
 import MetaWorkflowLinks from '../components/MetaWorkflowLinks.vue'
 import MetaMaterialChangeRules from '../components/MetaMaterialChangeRules.vue'
@@ -1322,7 +1333,7 @@ import {
   createFieldNameTooLong as fmtCreateFieldNameTooLong,
   importPersonValueTooBroad as fmtImportPersonValueTooBroad,
 } from '../utils/meta-import-labels'
-import { filterPropertyVisibleFields } from '../utils/field-permissions'
+import { filterPropertyVisibleFields, isFieldAlwaysReadOnly, isFieldBulkEditable } from '../utils/field-permissions'
 import { writableFormSubmission } from '../utils/form-submission'
 import { isLinkField, isNativePersonField, isPersonField } from '../utils/link-fields'
 import {
@@ -1565,6 +1576,7 @@ const grid = useMultitableGrid({
     resetRecordCopies()
   },
   holdsHistory: () => attachmentWrites > 0 || gridTableRef.value?.attachmentEditPending?.() === true,
+  canReplayFill: (fieldId): boolean => fillHistoryFields.value.some(field => field.id === fieldId),
 })
 
 // W2 exact-anchor recovery entry wiring. Both capability signals already encode canManageSheetAccess; the picker
@@ -7652,6 +7664,77 @@ const visiblePageFields = computed(() => filterPropertyVisibleFields(scopedGridF
 // A dashboard round trip remounts the handoff panel but can reuse the original grid.
 // Verify the grid's row owner as well as workspace hints that are independent of login.
 const fillWorkspace = readStockPrepBrowserScope()
+const fillHistorySession = shallowRef<FillHistorySession | null>(null)
+const fillHistoryFields = computed<MetaField[]>(() => {
+  const capabilities = workbench.capabilities.value
+  const history = capabilities?.stockPreparationFillHistory
+  const sheet = workbench.activeSheetId.value
+  const view = workbench.activeViewId.value
+  if (!history || !Array.isArray(history.fieldIds) || !history.fieldIds.length || !sheet || !view || workbench.capabilitiesSheetId?.value !== sheet
+    || capabilities?.canRead !== true || capabilities.canEditRecord !== true || activeViewType.value !== 'grid'
+    || history.readOnlyViewIds?.includes(view) || isSharedViewSettingsLocked(view)
+    || grid.viewPermission.value?.canAccess === false || workbench.viewPermissions.value[view]?.canAccess === false
+    || currentViewPermission.value?.canAccess !== true || showDashboardView.value || assistantFollowUpActive.value
+    || !grid.rowsMatchQuery.value || grid.error.value || workbench.loading.value || workbench.error.value
+    || fillWorkspace === null || readStockPrepBrowserScope() !== fillWorkspace) return []
+  if (grid.rowActions.value?.canEdit !== true && !Object.values(grid.rowActionOverrides.value).some(row => row.canEdit)) return []
+  return visiblePageFields.value.filter(field => history.fieldIds.includes(field.id) && ['select', 'string', 'number'].includes(field.type)
+    && grid.fieldPermissions.value[field.id]?.readOnly === false && !workbench.fieldPermissions.value[field.id]?.readOnly
+    && !isFieldAlwaysReadOnly(field) && isFieldBulkEditable({
+      field, canEdit: true, fieldPermission: effectiveFieldPermissions.value[field.id],
+    }))
+})
+// Invalidate synchronously, even for a switch away and back in the same tick.
+watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch, currentUserId,
+  () => JSON.stringify(fillHistoryFields.value), () => fillHistoryFields.value.length ? visiblePageFields.value : null,
+], () => { fillHistorySession.value = null }, { flush: 'sync' })
+watch(() => grid.rows.value, rows => {
+  if (!fillHistorySession.value) return
+  const present = new Set(rows.map(row => row.id))
+  if (fillHistorySession.value.targets.some(({ row }) => !present.has(row.id))) fillHistorySession.value = null
+}, { flush: 'sync' })
+
+function openFillHistory(recordIds: string[]) {
+  const fields = fillHistoryFields.value
+  if (fillHistorySession.value || !fields.length || !recordIds.length || new Set(recordIds).size !== recordIds.length) return
+  if (recordIds.length > 200) return showError(fillHistoryLabel('limit', isZh.value))
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  const identity = grid.captureWriteIdentity()
+  const sameSession = captureBaseSession()
+  const visible = new Set(visiblePageFields.value.map(field => field.id))
+  const codeId = manualRowDependentsCodeFieldId.value
+  const positions = new Map(gridTableRef.value?.displayedRecords?.map(({ id }, i) => [id, pageStartIndex.value + i + 1]))
+  const currentRows = new Map(grid.rows.value.map(row => [row.id, row]))
+  const targets: FillHistorySession['targets'] = []
+  for (const id of recordIds) {
+    const row = currentRows.get(id)
+    if (!row) return showError(fillHistoryLabel('changed', isZh.value))
+    const locked = row.locked || grid.resolveRowActions(id)?.canEdit !== true
+    const code = codeId && visible.has(codeId) ? row.data[codeId] : null
+    const label = [positions.get(id), typeof code === 'string' && code.trim()].filter(Boolean).join(' · ')
+    const data = Object.fromEntries(fields.map(field => [field.id, row.data[field.id]]))
+    targets.push({ label: label || `#${targets.length + 1}`, row: { id, version: row.version, data, locked } })
+  }
+  if (!targets.some(target => !target.row.locked)) return
+  const current = (): boolean => workbenchAlive && fillHistorySession.value === session && sameSession()
+    && fillWorkspace !== null && readStockPrepBrowserScope() === fillWorkspace && grid.isWriteIdentityCurrent(identity)
+  const session: FillHistorySession = {
+    fields, targets, current,
+    async read(signal) {
+      const { rows } = await workbench.client.readStockPrepFillHistory(sheetId, recordIds, viewId, signal)
+      return rows
+    },
+    commit: changes => grid.patchRange(changes, { current, mode: 'fill' }),
+  }
+  fillHistorySession.value = session
+}
+
+function onFillHistorySaved() {
+  fillHistorySession.value = null
+  showSuccess(fillHistoryLabel('saved', isZh.value), historyLinkAction(grid.lastBatchId.value))
+}
+
 const stockPrepFillPage = computed<StockPrepFillPage | null>(() => {
   if (!canReadRowHandoffs.value || !canShowRowHandoffs.value || activeViewType.value !== 'grid'
     || !grid.rowsMatchQuery?.value || grid.loading.value || grid.error.value || viewLoadError.value
