@@ -281,9 +281,10 @@ const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> 
 
 const delegated = (path: string): string => `/api/admin/role-delegation${path}`
 
-/** On a sheet of one's own, people of every organization are offered. */
+/** Also on a sheet of one's own nobody of another organization is offered. */
 const offersOutsiders = (path: string): Crossing => ({
   row: `GET ${path}`,
+  sealedStatus: 200,
   run: async (fx) => {
     const reply = await fx.call('bMember', 'GET', `${probeUrl(path, fx.objects.b)!.url}&q=${fx.users.aMember}`)
     return { reply, crossed: answered(reply) && JSON.stringify(reply.data?.data?.items).includes(fx.users.aMember) }
