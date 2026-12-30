@@ -264,7 +264,7 @@ describe('authorization fact writers and the registry of authorization input wri
         const transaction = source.slice(startsAt, at)
         const declaration = transaction.indexOf('await declareUsersForAccessGraphWrite(client, ' + users)
         const lock = transaction.indexOf('await lockUsersForAccessGraphWrite(client, ' + users + ')')
-        const identity = transaction.indexOf('await assertUsersCanEnableDingTalkGrant(client, ' + users + ')')
+        const identity = transaction.indexOf('await assertUsersCanEnableDingTalkGrant(client, ' + users)
         const guard = transaction.indexOf('await guardAdminLegacyGrantSwitch' + (users === 'userIds' ? 'Set' : '') + '(client,')
         expect(declaration, file).toBeGreaterThanOrEqual(0)
         expect(lock, file).toBeGreaterThan(declaration)

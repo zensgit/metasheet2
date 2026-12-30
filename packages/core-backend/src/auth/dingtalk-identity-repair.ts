@@ -10,6 +10,7 @@ import {
 } from '../directory/access-graph-mutex'
 import { declareUserAccess } from './user-access-lock'
 import { readDingTalkOauthConfig } from '../integrations/dingtalk/client'
+import { isFencedByLatch, isMultiOrgStrict, readMultiOrgLatch } from '../org/multi-org-mode'
 import { exchangeCodeForDingTalkProfile } from './dingtalk-oauth'
 import {
   decryptStoredSecretValue,
@@ -54,6 +55,18 @@ function requireRepair(
   code: RepairRefusalCode = 'DINGTALK_IDENTITY_REPAIR_REFUSED',
 ): asserts v {
   if (!v) throw new Error(code)
+}
+/**
+ * Strict multi-organization mode: a repair and its rollback give an account another DingTalk identity. There the owner
+ * confirms that in their own session, not by typing a password at the operator's machine. Releasing a repair stays: it
+ * changes no identity. The operator's environment need not have the switch of the server, so the latch in the database
+ * counts as well, and a latch that cannot be read refuses.
+ */
+async function refuseInStrictMode() {
+  requireRepair(!isMultiOrgStrict(), 'REPAIR_STRICT_MODE_REFUSED')
+  const latch = await readMultiOrgLatch(query)
+  requireRepair(!isFencedByLatch(latch, false), 'REPAIR_STRICT_MODE_REFUSED')
+  requireRepair(latch !== 'unreachable')
 }
 function scope() {
   const cfg = readDingTalkOauthConfig()
@@ -321,6 +334,7 @@ export async function verifyDingTalkRepair(
   actorPassword: string,
   reviewCode?: string,
 ) {
+  await refuseInStrictMode()
   const { cfg, hash } = scope()
   // The target never acts as its own operator (re-anchoring and the journal CHECKs hold the same rule).
   // Checked first, so a self-operated request spends neither a password check nor the authorization code.
@@ -524,6 +538,7 @@ export async function applyDingTalkRepair(
   approvedDigest: string,
   confirm: string,
 ) {
+  await refuseInStrictMode()
   const p = open(proof)
   requireRepair(
     confirm === 'apply' && approvedDigest === digest(p),
@@ -1308,6 +1323,7 @@ async function finish(
   confirm: string,
   action: 'rollback' | 'release',
 ) {
+  if (action === 'rollback') await refuseInStrictMode()
   requireRepair(confirm === action, 'REPAIR_APPROVAL_REQUIRED')
   scope()
   return transaction(async (c) => {

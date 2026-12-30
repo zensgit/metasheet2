@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { countListEntries, GLOBAL_HISTORY_FLAG_BY_KEY, isActivatedIn } from '../../../../scripts/ops/global-history-flag-manifest.mjs'
 import { shouldAutoLinkEmail, shouldAutoProvision } from '../../src/auth/dingtalk-account-admission-flags'
 import { isDingTalkContainerLoginEnabled } from '../../src/auth/dingtalk-container-login-flag'
+import { isSecurityActionProofEnabled } from '../../src/auth/security-action-proof-flag'
 import { isPlmEnabled } from '../../src/config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../../src/directory/deprovision-flag'
 import { readDingTalkAllowedCorpIds } from '../../src/integrations/dingtalk/runtime-policy'
@@ -20,7 +21,7 @@ const KEYS = [
   'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED', 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
   'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', 'DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'ENABLE_PLM',
   'RBAC_BYPASS', 'ENABLE_METRICS_STREAM', 'DIRECTORY_DEPROVISION_ENABLED', 'APPROVAL_S1_ORG_PIN_ENABLED',
-  'DINGTALK_CONTAINER_LOGIN_ENABLED',
+  'DINGTALK_CONTAINER_LOGIN_ENABLED', 'SECURITY_ACTION_PROOF_ENABLED',
 ]
 const ENV = [...KEYS, 'PRODUCT_MODE', 'DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS']
 const VALUES = [undefined, '', 'true', 'TRUE', ' true ', '1', 'yes', 'on', 'enabled', 'false', '0', 'no', 'off', 'disabled', 'maybe']
@@ -78,6 +79,7 @@ describe('MO-S1 readiness: switches', () => {
       DIRECTORY_DEPROVISION_ENABLED: 'report-only',
       APPROVAL_S1_ORG_PIN_ENABLED: 'report-only',
       DINGTALK_CONTAINER_LOGIN_ENABLED: 'report-only',
+      SECURITY_ACTION_PROOF_ENABLED: 'report-only',
     })
     expect(report.switches).toHaveLength(KEYS.length)
   })
@@ -116,6 +118,7 @@ describe('MO-S1 readiness: switches', () => {
     ['APPROVAL_S1_ORG_PIN_ENABLED', () => isOrgPinEnabled()],
     ['DINGTALK_CONTAINER_LOGIN_ENABLED', () => isDingTalkContainerLoginEnabled()],
     ['ENABLE_METRICS_STREAM', () => isMetricsStreamEnabled()],
+    ['SECURITY_ACTION_PROOF_ENABLED', () => isSecurityActionProofEnabled()],
   ]
   for (const [key, parser] of parsers) {
     it(`${key}: the report and the manifest answer what its own parser answers`, async () => {

@@ -187,7 +187,11 @@ export async function assertDirectoryConnectionOrgOpen(orgId: string, reader: Qu
  * enterprise is bound to it with claim 0. A database in shadow mode also admits an enterprise that another organization
  * holds, under a higher claim.
  */
-export async function isDirectoryAdmitting(reader: Queryable, orgId: string, connectionIds: readonly string[]): Promise<boolean> {
+export async function isDirectoryAdmitting(
+  reader: { query: (sql: string, params?: unknown[]) => Promise<{ rows: readonly unknown[] }> },
+  orgId: string,
+  connectionIds: readonly string[],
+): Promise<boolean> {
   const result = await reader.query(
     `SELECT 1 FROM directory_integrations i
        JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'

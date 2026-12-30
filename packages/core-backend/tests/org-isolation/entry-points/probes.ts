@@ -678,6 +678,16 @@ export const CROSSINGS: readonly Crossing[] = [
       },
     },
   ]),
+  // Somebody of `a` with an identity stored in `b`'s enterprise: `b`'s application signs in nobody but `b`'s own people.
+  ...(['POST /api/auth/dingtalk/callback', 'POST /api/auth/login/dingtalk/container'] as const).map((row): Crossing => ({
+    row,
+    sealedStatus: 403,
+    run: async (fx) => {
+      const { dingtalkSignIn } = await import('./credentials')
+      const { reply } = await dingtalkSignIn(fx, row, fx.users.aMember)
+      return { reply, crossed: answered(reply) }
+    },
+  })),
   {
     row: 'POST /api/admin/directory/accounts/:accountId/bind',
     sealedStatus: 422,

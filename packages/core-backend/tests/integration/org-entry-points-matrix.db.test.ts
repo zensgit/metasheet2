@@ -20,7 +20,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type OrgObjects, type Reply } from '../helpers/multi-org-fixture'
 import { CONNECTION_READS, CONNECTION_WRITES, disconnectSources } from '../org-isolation/entry-points/connection-cases'
-import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
+import { CREDENTIAL_CASES, EMBED_ENV } from '../org-isolation/entry-points/credentials'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { MULTITABLE_READS, openMultitable, type Multitable, type MultitableRead } from '../org-isolation/entry-points/multitable-objects'
 import { MULTITABLE_WRITES } from '../org-isolation/entry-points/multitable-writes'
@@ -365,21 +365,6 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
 
   // Before the writes: the genuine requests work on `b`'s objects while they are all still there.
   describe('tokens and tickets: a forged one is refused for that reason, a genuine one is taken', () => {
-    // The sign-ins read their application per request. Set for these cases only, and no other DingTalk setting.
-    const dingtalkBefore: Record<string, string | undefined> = {}
-    const DINGTALK_UNSET = ['DINGTALK_APP_KEY', 'DINGTALK_APP_SECRET', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS']
-    beforeAll(() => {
-      for (const key of [...Object.keys(DINGTALK_ENV), ...DINGTALK_UNSET]) dingtalkBefore[key] = process.env[key]
-      Object.assign(process.env, DINGTALK_ENV)
-      for (const key of DINGTALK_UNSET) delete process.env[key]
-    })
-    afterAll(() => {
-      for (const [key, value] of Object.entries(dingtalkBefore)) {
-        if (value === undefined) delete process.env[key]
-        else process.env[key] = value
-      }
-    })
-
     it('every row entered with a credential has its case', () => {
       const credential = rows.filter(row => ['api-token', 'public-form', 'signed-ticket'].includes(row.auth) && reachable(row))
       expect(Object.keys(CREDENTIAL_CASES).sort()).toEqual(credential.map(row => row.key).sort())

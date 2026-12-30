@@ -1,27 +1,42 @@
-import { supersedeDeprovisionEvidenceForAccessGraphWrite, type AccessGraphTransactionClient } from '../directory/access-graph-mutex'
+import {
+  supersedeDeprovisionEvidenceForAccessGraphWrite, type AccessGraphTransactionClient, type LockedAccessGraphUser,
+} from '../directory/access-graph-mutex'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { AccountLinkRefusedError } from './account-link-refusal'
+import { consumePermissionConfirmations, isProofSent } from './login-identity-confirmation'
 
 const DINGTALK_PROVIDER = 'dingtalk'
 const DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR =
   'User is missing DingTalk openId and cannot enable DingTalk login grant yet: with the account bound to its DingTalk member and activated, have them sign in with DingTalk once, then refresh and enable DingTalk login'
 
+/** Strict mode: the locked rows of the users, and the proof in which each of them confirmed the permission. */
+export type DingTalkGrantConfirmations = Readonly<{
+  owners: ReadonlyMap<string, LockedAccessGraphUser>
+  proofOf: (userId: string) => unknown
+}>
+
 export async function assertUsersCanEnableDingTalkGrant(
   client: AccessGraphTransactionClient,
   userIds: string[],
+  confirmations?: DingTalkGrantConfirmations,
 ): Promise<void> {
   if (userIds.length === 0) return
 
   if (isMultiOrgStrict()) {
     // Switching the permission on is the person's to confirm; one who waits for activation does so by activating.
-    const notConfirmed = await client.query(
-      `SELECT 1 FROM users u
+    const toConfirm = await client.query(
+      `SELECT u.id FROM users u
         WHERE u.id = ANY($2::text[]) AND u.activation_status IS DISTINCT FROM 'pending_activation'
-          AND NOT EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.provider = $1 AND g.local_user_id = u.id AND g.enabled)
-        LIMIT 1`,
+          AND NOT EXISTS (SELECT 1 FROM user_external_auth_grants g WHERE g.provider = $1 AND g.local_user_id = u.id AND g.enabled)`,
       [DINGTALK_PROVIDER, userIds],
     )
-    if (notConfirmed.rows.length > 0) throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+    const confirmed = [...confirmations?.owners.values() ?? []]
+      .map((owner) => ({ owner, proof: confirmations?.proofOf(owner.id) }))
+      .filter(({ proof }) => isProofSent(proof))
+    if (toConfirm.rows.some((row) => !confirmed.some(({ owner }) => owner.id === row.id))) {
+      throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
+    }
+    if (confirmed.length > 0) await consumePermissionConfirmations(client, confirmed)
   }
 
   const identityResult = await client.query(

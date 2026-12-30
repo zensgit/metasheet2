@@ -53,8 +53,9 @@ consumer of either module is the security action proof service, described in
    observable on any of them fails the pin until the fingerprint is re-pinned; whether the revision
    must be incremented is decided in review, and a predicate change outside the pinned fixtures is
    caught only by review.
-9. **Unavailable purposes.** Every purpose is unavailable: each prerequisite is a frozen `false`,
-   availability reads no environment variable, and the production entry point takes one argument.
+9. **Available purposes.** Exactly `external_identity_bind` and `login_grant_enable` are available:
+   the prerequisites are frozen constants, availability reads no environment variable, and the
+   production entry point takes one argument.
 10. **Callers.** In `src`, the classifier imports the policy types and the security action proof
    service imports both modules; nothing else imports either.
 
@@ -90,17 +91,33 @@ connection from the target. Otherwise `SECURITY_ACTION_ASSURANCE_INSUFFICIENT`.
 
 ## Purpose registry and prerequisites
 
-Purposes: `external_identity_bind` (`empty_slot`), `external_identity_unbind`, `login_grant_enable`,
-`login_grant_disable` (`identity_revision`).
+Purposes: `external_identity_bind`, `login_grant_enable` (`empty_slot`: the target is a directory
+account), `external_identity_unbind`, `login_grant_disable` (`identity_revision`).
 
-A purpose is available only when every prerequisite it depends on is delivered: the proof service;
+A purpose is available only when every prerequisite it depends on is delivered. The prerequisites:
+the proof service;
 the local credential provenance constraint (a local credential counts as the `local_password` method
 only when its provenance satisfies the assurance policy for verification methods); the authorization
 input serialization contract; binding of the proof and its intent to the browser that started them;
 a per-user total limit on verification attempts with at most one in flight per session, with the
 operating notes stating that whoever holds a session can temporarily keep its user from verifying; and the
-purpose's own target resolution. Every purpose depends on each of them. In this revision every
-prerequisite is false, so no purpose is available.
+purpose's own target resolution.
+
+`external_identity_unbind` and `login_grant_disable` depend on each of them.
+`external_identity_bind` and `login_grant_enable` depend on the proof service, the provenance
+constraint, the attempt limits and their target resolution, and not on the other two:
+
+- *Binding to a browser.* The proof of these two is handed to the administrator who carries the change
+  out. What takes the place of the browser is what the proof is fixed to: one person, one
+  organization, one connection and one directory account. Whoever holds it can only do what that
+  person confirmed, once, within its lifetime.
+- *Serialization of the authorization inputs.* The privilege class can only refuse these two, it never
+  permits more. A person who is given administrative rights at the same moment is in the state they
+  would be in had the rights been given right after the change, which nothing forbids.
+
+Delivered in this revision: the proof service, the provenance constraint (only a password that its
+owner set themselves counts, see `security-action-proof-service-20261106.md`), the attempt limits, and
+the target resolution of `external_identity_bind` and `login_grant_enable`.
 
 ## Tests and wiring
 

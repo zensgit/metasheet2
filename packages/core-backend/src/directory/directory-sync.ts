@@ -6,7 +6,7 @@ import { belongsElsewhereRowSql, isHomeOrgElsewhere, isSingleHomeEnforced, refus
 import { keepGrantTargets } from '../org/grant-target'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { orgPeopleCondition } from '../org/org-directory-search'
-import { activeMemberInOrgSql, filterActiveMembers } from '../org/org-membership'
+import { activeMemberInOrgSql, filterActiveMembers, isAtHomeInOrg } from '../org/org-membership'
 import { keepOrgRoles, orgRoleCondition } from '../org/role-home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
@@ -16,6 +16,7 @@ import { buildOnboardingPacket } from '../auth/access-presets'
 import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { recordInvite } from '../auth/invite-ledger'
 import { issueInviteToken } from '../auth/invite-tokens'
+import { consumeLinkConfirmation, isProofSent } from '../auth/login-identity-confirmation'
 import { LoginNameRuleError, assertLoginName } from '../auth/login-name-rule'
 import { validatePassword } from '../auth/password-policy'
 import { PasswordPolicyError } from '../auth/password-policy-error'
@@ -677,12 +678,15 @@ export type DirectoryAccountBindInput = {
   localUserRef: string
   adminUserId: string
   enableDingTalkGrant?: boolean
+  /** Strict mode: the proof in which the local user confirmed the link. */
+  proof?: unknown
 }
 
 export type DirectoryAccountBatchBindEntry = {
   accountId: string
   localUserRef: string
   enableDingTalkGrant?: boolean
+  proof?: unknown
 }
 
 export type DirectoryAccountBatchAdmissionInput = {
@@ -6368,6 +6372,7 @@ export async function batchBindDirectoryAccounts(
       accountId: normalizeText(entry.accountId),
       localUserRef: normalizeText(entry.localUserRef),
       enableDingTalkGrant: entry.enableDingTalkGrant !== false,
+      proof: entry.proof,
     }))
     .filter((entry) => entry.accountId.length > 0 && entry.localUserRef.length > 0)
 
@@ -6381,6 +6386,7 @@ export async function batchBindDirectoryAccounts(
         localUserRef: entry.localUserRef,
         adminUserId: input.adminUserId,
         enableDingTalkGrant: entry.enableDingTalkGrant,
+        proof: entry.proof,
       }))
     } catch (error) {
       outcome.failed.push(directoryBatchFailure(entry.accountId, error, 'Failed to bind directory account'))
@@ -6524,23 +6530,27 @@ function shownLocalUserCondition(): string {
 
 /**
  * Strict mode: an administrator may link an account that exists when it is at home in the organization, holds no
- * administrative rights, and the link gives it no new way to sign in: its stored identity is that of the directory
- * account already, and a permission to sign in that is asked for is on.
+ * administrative rights, and its owner confirmed the link. No confirmation is needed where the link gives no new way to
+ * sign in: the stored identity is that of the directory account already, and a permission to sign in that is asked for
+ * is on. Answers whether the link is a confirmed one.
  */
 async function assertExistingAccountLinkable(
   client: MembershipWriteClient,
-  link: { userId: string; orgId: string; account: DirectoryBindingTargetAccountRow; enablesGrant: boolean },
-): Promise<void> {
-  const { userId, orgId, account } = link
-  const atHome = await client.query(
-    `SELECT 1 FROM user_home_org h WHERE h.user_id = $1 AND h.org_id = $2 AND ${activeMemberInOrgSql('h.user_id', 'h.org_id')}`,
-    [userId, orgId],
-  )
-  if (atHome.rows.length === 0) throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+  link: { owner: LockedAccessGraphUser; orgId: string; account: DirectoryBindingTargetAccountRow; enablesGrant: boolean; proof: unknown },
+): Promise<boolean> {
+  const { owner, orgId, account, proof } = link
+  const userId = owner.id
+  if (!await isAtHomeInOrg((sql, params) => client.query(sql, params), userId, orgId)) {
+    throw new AccountLinkRefusedError('LINK_TARGET_NOT_IN_ORG')
+  }
   const { privilegeClass } = await assessSecurityActionPrivilege({
     query: async (sql, params) => ({ rowCount: null, ...await client.query(sql, params) }),
   }, userId)
   if (privilegeClass !== 'standard') throw new AccountLinkRefusedError('LINK_TARGET_PRIVILEGED')
+  if (isProofSent(proof)) {
+    await consumeLinkConfirmation(client, { owner, directoryAccountId: account.id, proof })
+    return true
+  }
   const stored = await client.query(
     `SELECT i.local_user_id, i.external_key, i.provider_union_id, i.provider_open_id, i.corp_id, g.enabled
        FROM user_external_identities i
@@ -6552,6 +6562,7 @@ async function assertExistingAccountLinkable(
   if (!identity || !doesExternalIdentityMatchAccount(identity, account) || (link.enablesGrant && identity.enabled !== true)) {
     throw new AccountLinkRefusedError('LOGIN_IDENTITY_CONFIRMATION_REQUIRED')
   }
+  return false
 }
 
 /**
@@ -6715,7 +6726,6 @@ async function applyDirectoryAccountBindInTransaction(
     normalizedAccountId: string
     normalizedAdminUserId: string
     enableDingTalkGrant: boolean
-    localUser: Pick<DirectoryBindingUserRow, 'id' | 'email' | 'username' | 'name'>
     expectedPriorLocalUserId: string | null
     supersedeTargetUser?: boolean
     /**
@@ -6723,9 +6733,12 @@ async function applyDirectoryAccountBindInTransaction(
      * Default false preserves W4-PRE-1b membership maintenance for normal bind/admit.
      */
     skipUserOrgMembership?: boolean
+  } & (
     /** The account was created in this transaction: the identity stored with it is its owner's first way in. */
-    targetIsNew?: boolean
-  },
+    | { targetIsNew: true; localUser: Pick<DirectoryBindingUserRow, 'id' | 'email' | 'username' | 'name'> }
+    /** The account exists. `proof`: the one in which its owner confirmed the link, if one was sent. */
+    | { targetIsNew?: false; localUser: LockedAccessGraphUser; proof?: unknown }
+  ),
 ): Promise<void> {
   const {
     normalizedAccountId,
@@ -6735,7 +6748,6 @@ async function applyDirectoryAccountBindInTransaction(
     expectedPriorLocalUserId,
     supersedeTargetUser = true,
     skipUserOrgMembership = false,
-    targetIsNew = false,
   } = options
   const account = await lockAuthoritativeDirectoryBindingAccount(client, normalizedAccountId)
   if (!account) throw new DirectoryNotFoundError('Directory account not found')
@@ -6762,13 +6774,11 @@ async function applyDirectoryAccountBindInTransaction(
   if (strict && !await isDirectoryAdmitting(client, orgId, [account.integration_id])) {
     throw new DirectoryConflictError(DIRECTORY_NOT_ADMITTING)
   }
-  const keepsIdentity = strict && !targetIsNew
-  if (keepsIdentity) {
-    await assertExistingAccountLinkable(client, {
-      userId: localUser.id, orgId, account,
-      enablesGrant: enableDingTalkGrant && await connectionAdmitsLegacyGrant(client, account.integration_id),
-    })
-  }
+  // An account that exists keeps the identity it has, unless its owner confirmed the link.
+  const keepsIdentity = strict && options.targetIsNew !== true && !await assertExistingAccountLinkable(client, {
+    owner: options.localUser, orgId, account, proof: options.proof,
+    enablesGrant: enableDingTalkGrant && await connectionAdmitsLegacyGrant(client, account.integration_id),
+  })
 
   // W4-PRE-1b item B (same-account rebind displacement): capture whoever THIS account is
   // CURRENTLY linked to, BEFORE the link upsert below overwrites it. `ON CONFLICT
@@ -7808,6 +7818,7 @@ export async function bindDirectoryAccount(
       normalizedAdminUserId,
       enableDingTalkGrant,
       localUser: lockedTargetUser,
+      proof: input.proof,
       expectedPriorLocalUserId,
     })
   }))

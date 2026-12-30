@@ -24,6 +24,7 @@ import {
   readDingTalkLoginContext,
   exchangeCodeForUser,
   exchangeEnterpriseAuthCodeForUser,
+  refuseUnlinkedDingTalkUser,
   getDingTalkRuntimeStatus,
   generateState,
   isDingTalkConfigured,
@@ -93,6 +94,7 @@ import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { isRequestStrict } from '../org/multi-org-mode'
 import { orgRosterCondition } from '../org/org-directory-search'
+import { isAtHomeInOrg } from '../org/org-membership'
 import { parseUserActivationStatus } from '../auth/user-activation'
 import { isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { auditLog } from '../audit/audit'
@@ -790,7 +792,7 @@ async function loadActivatedAuthUser(userId: string): Promise<User> {
   }
 }
 
-function mapDingTalkActivationFailure(error: unknown): DingTalkActivationIntentError {
+function mapDingTalkActivationFailure(error: unknown, strict: boolean): DingTalkActivationIntentError {
   if (error instanceof DingTalkActivationIntentError) return error
   // A wait for the account that ran out before the activation wrote anything: the sign-in is
   // started again. The authorization code of this attempt is spent either way.
@@ -800,6 +802,8 @@ function mapDingTalkActivationFailure(error: unknown): DingTalkActivationIntentE
   const code = error instanceof Error
     ? String((error as Error & { code?: unknown }).code || '')
     : ''
+  // Strict mode: somebody at home in another organization has no account here, and is told no more than that.
+  if (strict && code === 'ACTIVATE_HOME_ORG_ELSEWHERE') refuseUnlinkedDingTalkUser()
   if (code === 'ACTIVATE_STRICT_CONNECTION') {
     return new DingTalkActivationIntentError(
       403,
@@ -877,6 +881,14 @@ async function noteSuccessfulLogin(userId: string) {
   }
 }
 
+/** Strict mode: a sign-in is for the organization of its source, and who is not at home there has no account in it. */
+async function requireHomeOfSource(
+  client: NonNullable<Parameters<typeof authService.resolveSessionTenantId>[2]>, userId: string, orgId: string,
+): Promise<void> {
+  const carried = await authService.resolveSessionTenantId(userId, orgId, client, true)
+  if (carried !== orgId || !await isAtHomeInOrg((sql, params) => client.query(sql, params), userId, orgId)) refuseUnlinkedDingTalkUser()
+}
+
 async function issueAuthSessionToken(
   user: User,
   req: Request,
@@ -888,7 +900,8 @@ async function issueAuthSessionToken(
     requiresEmptyScope?: boolean
   },
 ): Promise<string> {
-  const tenantId = await resolveRequestSessionTenant(req, user.id)
+  const source = options.source
+  const tenantId = source?.boundOrgId ?? await resolveRequestSessionTenant(req, user.id)
   const tokenUser = tenantId ? { ...user, tenantId } : user
   let token: string
   if (options.origin?.kind === 'password') {
@@ -908,8 +921,8 @@ async function issueAuthSessionToken(
     if (!registered) throw sessionChanged()
     token = authService.createToken(tokenUser, { sid: sessionId, externalAuth: false, issuedAt })
   } else {
-    const source = options.source
     if (!source || (source.connectionId && options.origin && options.origin.connectionId !== source.connectionId)) refuseDingTalkSource()
+    if (isRequestStrict(req) && !source.boundOrgId) refuseDingTalkSource()
     const session = await transaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
       // The session is issued for an account this transaction only reads: its key is taken shared,
@@ -924,6 +937,7 @@ async function issueAuthSessionToken(
       const subject = await client.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [user.id])
       if (subject.rows.length !== 1) throw sessionChanged()
       await checkOrdinaryDingTalkSource(client, source)
+      if (source.boundOrgId) await requireHomeOfSource(client, user.id, source.boundOrgId)
       if (source.connectionId && (options.requiresEmptyScope || !options.origin)) await checkEmptyDingTalkScope(client)
       return registerDingTalkSession(client, user.id, req, options.expectedAccessGeneration)
     })
@@ -2066,7 +2080,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
 
       const loginSource = await resolveDingTalkLoginSource({
         connectionId: req.body?.connectionId, corpId: req.body?.corpId,
-      }, localStrict?.loginSourceEnv)
+      }, localStrict?.loginSourceEnv, ...strictMode(req))
       if (loginSource.strict) refuseDingTalkSource()
       const { config } = await readDingTalkLoginContext(loginSource)
       const profile = await exchangeCodeForDingTalkProfile(code, config)
@@ -2092,7 +2106,8 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
             unionId: profile.unionId,
           },
         }, async (client) => {
-          const tenantId = await resolveRequestSessionTenant(req, activateUserId, client)
+          if (loginSource.boundOrgId) await requireHomeOfSource(client, activateUserId, loginSource.boundOrgId)
+          const tenantId = loginSource.boundOrgId ?? await resolveRequestSessionTenant(req, activateUserId, client)
           const registered = await registerDingTalkSession(client, activateUserId, req)
           return { ...registered, tenantId }
         })
@@ -2104,7 +2119,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
         // fallback — rethrow it whole for the outer catch's uniform retryable 409.
         // Every ACTIVATE_* mapping below is unchanged.
         if (classifyRecoveryConflict(error) === 'recovery_conflict' || error instanceof DingTalkSourceError || error instanceof DingTalkLoginPolicyError) throw error
-        throw mapDingTalkActivationFailure(error)
+        throw mapDingTalkActivationFailure(error, Boolean(loginSource.boundOrgId))
       }
 
       if (!session) throw sessionChanged()
@@ -2146,7 +2161,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
 
     const resolved = await resolveDingTalkLoginSource({
       connectionId: req.body?.connectionId, corpId: req.body?.corpId,
-    }, selected ? { DINGTALK_CLIENT_ID: selected.config.clientId, DINGTALK_CORP_ID: selected.config.corpId } : localStrict?.loginSourceEnv)
+    }, selected ? { DINGTALK_CLIENT_ID: selected.config.clientId, DINGTALK_CORP_ID: selected.config.corpId } : localStrict?.loginSourceEnv, ...strictMode(req))
     if (selected && (resolved.connectionId !== selected.id || resolved.strict)) refuseDingTalkSource()
     const loginSource = selected ? { ...resolved, webLoginRevision: selected.revision } : resolved
 
@@ -2306,7 +2321,7 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
 
     const loginSource = await resolveDingTalkLoginSource({
       connectionId: req.body?.connectionId, corpId: req.body?.corpId,
-    }, localStrict?.loginSourceEnv)
+    }, localStrict?.loginSourceEnv, ...strictMode(req))
     if (loginSource.strict) refuseDingTalkSource()
     if (!containerLoginEnabled) {
       return res.status(404).json({

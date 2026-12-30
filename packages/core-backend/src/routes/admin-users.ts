@@ -7,6 +7,7 @@ import { activeMemberInOrgSql, isActiveMember } from '../org/org-membership'
 import { directoryDepartmentInOrgSql, memberGroupInOrgSql, scopeTemplateInOrgSql } from '../org/object-org'
 import { AccountLinkRefusedError } from '../auth/account-link-refusal'
 import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
+import { proofsByUser } from '../auth/login-identity-confirmation'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
 import {
@@ -5865,6 +5866,8 @@ export function adminUsersRouter(): Router {
   r.patch('/api/admin/users/:userId/dingtalk-grant', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const deadlineAt = requestWriteDeadlineAt()
@@ -5877,7 +5880,7 @@ export function adminUsersRouter(): Router {
         await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
         const locked = await lockUsersForAccessGraphWrite(client, [userId])
         if (!locked.has(userId)) return false
-        if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId])
+        if (enabled) await assertUsersCanEnableDingTalkGrant(client, [userId], { owners: locked, proofOf: () => req.body?.proof })
         await guardAdminLegacyGrantSwitch(client, { userId, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, [userId], enabled, adminUserId)
         return true
@@ -5898,10 +5901,16 @@ export function adminUsersRouter(): Router {
         },
       })
 
+      // Platform operators may switch a permission for a confirmed owner in another
+      // organization, or an account awaiting activation. Only a local roster member
+      // can be read back here. Elsewhere acknowledge just the requested change.
+      const visible = orgId === undefined || (await fetchUserProfile(userId, orgId)) !== null
       return jsonOk(res, {
         userId,
         actorId: adminUserId,
-        ...(await fetchDingTalkAccessSnapshot(userId, isMultiOrgStrict() ? actingOrgOf(req) ?? undefined : undefined)),
+        ...(visible ? await fetchDingTalkAccessSnapshot(userId, orgId) : {
+          provider: DINGTALK_PROVIDER, grant: { exists: true, enabled },
+        }),
       })
     } catch (error) {
       if (error instanceof StrictCredentialChainError && error.code === 'strict_connection') {
@@ -5925,6 +5934,8 @@ export function adminUsersRouter(): Router {
   r.post('/api/admin/users/dingtalk-grants/bulk', authenticate, async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
+    const orgId = isMultiOrgStrict() ? requireActingOrg(req, res) : undefined
+    if (orgId === null) return
 
     try {
       const deadlineAt = requestWriteDeadlineAt()
@@ -5938,7 +5949,11 @@ export function adminUsersRouter(): Router {
         const locked = await lockUsersForAccessGraphWrite(client, userIds)
         const missing = userIds.filter((userId) => !locked.has(userId))
         if (missing.length > 0) return missing
-        if (enabled) await assertUsersCanEnableDingTalkGrant(client, userIds)
+        if (enabled) {
+          await assertUsersCanEnableDingTalkGrant(client, userIds, orgId === undefined ? undefined : {
+            owners: locked, proofOf: proofsByUser(req.body?.proofs, userIds),
+          })
+        }
         await guardAdminLegacyGrantSwitchSet(client, { userIds, actorId: adminUserId, enabled })
         await upsertDingTalkGrants(client, userIds, enabled, adminUserId)
         return []

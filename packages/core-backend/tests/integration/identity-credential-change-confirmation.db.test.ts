@@ -1,0 +1,818 @@
+/**
+ * Strict mode, on real tables: what an administrator does that gives an account a new way to sign in (a link that stores an
+ * identity, a permission that is switched on) takes effect with a confirmation of the account's owner, once, and without a
+ * valid one it is refused in one and the same way and writes nothing.
+ *
+ * The owner confirms through the verify route behind the real session gate, with a password they set themselves; the changes
+ * go through the administration routes. DingTalk's client is replaced, so no request leaves the machine. The switch for
+ * confirmations is on in this process only. The last block asks in compatibility mode.
+ */
+import { randomBytes, randomUUID } from 'node:crypto'
+import bcrypt from 'bcryptjs'
+import express from 'express'
+import { Client, Pool } from 'pg'
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  createDirectoryPeople, member, uid, type DirectoryAccount, type DirectoryPeople, type Person,
+} from '../helpers/directory-people-fixture'
+import type { SeededDirectorySource } from '../helpers/directory-source-fixtures'
+import { usePinnedServer } from '../utils/pinned-server'
+
+const mode = vi.hoisted(() => ({ strict: true }))
+vi.mock('../../src/org/multi-org-mode', async (original) => ({
+  ...(await original<typeof import('../../src/org/multi-org-mode')>()),
+  isMultiOrgStrict: () => mode.strict,
+  isRequestStrict: () => mode.strict,
+}))
+vi.mock('../../src/middleware/auth', async (original) => ({
+  ...(await original<typeof import('../../src/middleware/auth')>()),
+  authenticate: (_req: unknown, _res: unknown, next: () => void) => next(),
+}))
+
+const baseUrl = process.env.DATABASE_URL
+if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('identity-credential-change-confirmation.db.test.ts requires DATABASE_URL')
+const suite = baseUrl ? describe : describe.skip
+
+const OWN_PASSWORD = 'Set-By-Owner-1'
+const GIVEN_PASSWORD = 'Set-By-Admin-1'
+const REFUSED = 'LOGIN_IDENTITY_CONFIRMATION_REQUIRED'
+type Purpose = 'external_identity_bind' | 'external_identity_unbind' | 'login_grant_enable' | 'login_grant_disable'
+type Answer = { status: number; body: { ok?: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } } }
+interface Owner extends Person { token: string }
+
+suite('a new way to sign in is confirmed by the owner of the account (real tables, strict mode)', () => {
+  const server = usePinnedServer()
+  let people: DirectoryPeople
+  let org: string
+  let other: string
+  let source: SeededDirectorySource
+  let createToken: (user: never, options: { sid: string }) => string
+  let hashSecret: (secret: string) => string
+
+  const send = (method: 'post' | 'patch', path: string, body?: object) =>
+    request(server.url())[method](`/api/admin${path}`).set('x-org', org).send(body)
+  const link = (account: DirectoryAccount, who: Person, extra: object = {}) =>
+    send('post', `/directory/accounts/${account.id}/bind`, { localUserRef: who.id, ...extra })
+  const linkMany = (bindings: object[]) => send('post', '/directory/accounts/batch-bind', { bindings })
+  const permit = (who: Person, enabled: boolean, extra: object = {}) => send('patch', `/users/${who.id}/dingtalk-grant`, { enabled, ...extra })
+  const permitMany = (who: Person[], enabled: boolean, extra: object = {}) =>
+    send('post', '/users/dingtalk-grants/bulk', { userIds: who.map((person) => person.id), enabled, ...extra })
+  const unlink = (account: DirectoryAccount) => send('post', `/directory/accounts/${account.id}/unbind`, { disableDingTalkGrant: true })
+
+  const identityOf = async (who: Person) =>
+    (await people.q(`SELECT * FROM user_external_identities WHERE provider = 'dingtalk' AND local_user_id = $1`, [who.id]))[0]
+  const permissionOf = async (who: Person): Promise<unknown> =>
+    (await people.q(`SELECT enabled FROM user_external_auth_grants WHERE provider = 'dingtalk' AND local_user_id = $1`, [who.id]))[0]?.enabled
+  const confirmations = () => people.q('SELECT id, status, consumed_action_ref FROM security_action_challenges ORDER BY id')
+  const stateOf = async (proof: string): Promise<unknown> =>
+    (await people.q('SELECT status FROM security_action_challenges WHERE id = $1', [proof.split('.')[1]]))[0]?.status
+
+  async function setsPassword(userId: string, password = OWN_PASSWORD): Promise<void> {
+    await people.q('UPDATE users SET password_hash = $2, local_password_set = true, must_change_password = false WHERE id = $1', [userId, bcrypt.hashSync(password, 4)])
+    await people.q(
+      `INSERT INTO user_local_credential_establishments (user_id, credential_version, kind, source_session_id)
+       SELECT id, local_credential_version, 'self_password_change', 'test' FROM users WHERE id = $1`, [userId])
+  }
+  async function session(userId: string, orgId: string): Promise<string> {
+    const sid = randomUUID()
+    await people.q(`INSERT INTO user_sessions (id, user_id, issued_at, expires_at, last_seen_at) VALUES ($1, $2, now(), now() + interval '1 hour', now())`, [sid, userId])
+    return createToken({ id: userId, email: null, role: 'user', tenantId: orgId } as never, { sid })
+  }
+  /** A member who set their password themselves and is signed in with it. */
+  async function owner(orgs: readonly string[] = [org]): Promise<Owner> {
+    const who = await people.person(orgs)
+    await setsPassword(who.id)
+    return { ...who, token: await session(who.id, orgs[0]) }
+  }
+
+  const verify = (token: string, body: object) => request(server.url()).post('/api/auth/security-actions/verify')
+    .set('authorization', `Bearer ${token}`).send({ method: 'local_password', password: OWN_PASSWORD, ...body })
+  const asks = (account: DirectoryAccount, purpose: Purpose = 'external_identity_bind', at = source) =>
+    ({ purpose, connectionId: at.integrationId, directoryAccountId: account.id })
+  async function confirms(who: Owner, account: DirectoryAccount, purpose: Purpose = 'external_identity_bind'): Promise<string> {
+    const answer = await verify(who.token, asks(account, purpose))
+    expect([answer.status, answer.body.error?.code]).toEqual([200, undefined])
+    return answer.body.data.proof as string
+  }
+  /** The stored confirmation made again with other contents and a secret of its own; the first one no longer counts. */
+  async function remade(proof: string, changes: Record<string, unknown>): Promise<string> {
+    const [row] = await people.q(
+      `UPDATE security_action_challenges SET status = 'superseded', superseded_at = clock_timestamp() WHERE id = $1 RETURNING *`, [proof.split('.')[1]])
+    const [id, secret] = [randomUUID(), randomBytes(32).toString('base64url')]
+    const made: Record<string, unknown> = { ...row, id, status: 'issued', superseded_at: null, proof_hash: hashSecret(secret), ...changes }
+    const columns = Object.keys(made)
+    await people.q(`INSERT INTO security_action_challenges (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(made))
+    return `sap1.${id}.${secret}`
+  }
+  /** The times of a confirmation made so many milliseconds ago; it holds for five minutes. */
+  const madeAgo = (ms: number) => {
+    const at = Date.now() - ms
+    return { created_at: new Date(at), expires_at: new Date(at + 300_000) }
+  }
+
+  /** Refused as ever: the status and the code, no word about the confirmation, nothing written, no confirmation used up. */
+  async function refused(run: () => PromiseLike<Answer>, status = 409, code = REFUSED): Promise<Answer['body']> {
+    const before = [await people.written(), await confirmations()]
+    const answer = await run()
+    expect([answer.status, answer.body.error?.code]).toEqual([status, code])
+    expect([await people.written(), await confirmations()]).toEqual(before)
+    return answer.body
+  }
+
+  beforeAll(async () => {
+    people = await createDirectoryPeople(baseUrl!, 'credentialconfirmation')
+    Object.assign(process.env, {
+      SECURITY_ACTION_PROOF_ENABLED: 'true', AUTH_LOGIN_MAX_ATTEMPTS: '1000',
+      DINGTALK_CLIENT_ID: 'confirmation-app', DINGTALK_CLIENT_SECRET: 'fixture-app-value', DINGTALK_REDIRECT_URI: 'https://app.test/login/dingtalk/callback',
+    })
+    ;[org, other] = [await people.org(), await people.org()]
+    source = await people.connection(org)
+    const [{ adminDirectoryRouter }, { adminUsersRouter }, { authRouter }, { securityActionsRouter }, { isWhitelisted, jwtAuthMiddleware }, { authService }, proofs] = [
+      await import('../../src/routes/admin-directory'), await import('../../src/routes/admin-users'), await import('../../src/routes/auth'),
+      await import('../../src/routes/security-actions'), await import('../../src/auth/jwt-middleware'), await import('../../src/auth/AuthService'),
+      await import('../../src/auth/security-action-proof'),
+    ]
+    createToken = (user, options) => authService.createToken(user, options)
+    hashSecret = proofs.hashProofSecret
+    const app = express()
+    app.use((req, res, next) => (req.path.startsWith('/api/auth/') && !isWhitelisted(req.path) ? jwtAuthMiddleware(req, res, next) : next()))
+    app.use('/api/auth/security-actions', express.json(), securityActionsRouter()!)
+    app.use('/api/auth', express.json(), authRouter)
+    app.use(people.app((use) => {
+      use('/api/admin/directory', adminDirectoryRouter())
+      use('/', adminUsersRouter())
+    }))
+    server.setApp(app)
+  }, 300_000)
+
+  afterAll(async () => {
+    for (const key of ['SECURITY_ACTION_PROOF_ENABLED', 'AUTH_LOGIN_MAX_ATTEMPTS', 'DINGTALK_CLIENT_ID', 'DINGTALK_CLIENT_SECRET', 'DINGTALK_REDIRECT_URI']) delete process.env[key]
+    await (await import('../../src/integration/db/connection-pool')).poolManager.close()
+    await people?.close()
+  }, 60_000)
+
+  /**
+   * The four requests that can give an account a way to sign in, each with a person who does not have it yet. A link asks
+   * for a first identity here; the permission is that of somebody whose identity is stored and linked, and it is off.
+   */
+  interface Change {
+    purpose: Purpose
+    ready: () => Promise<{ who: Owner; account: DirectoryAccount }>
+    run: (at: { who: Owner; account: DirectoryAccount }, proof?: unknown) => PromiseLike<Answer>
+  }
+  const newcomer = async () => ({ who: await owner(), account: await people.account(source) })
+  async function switchedOff(): Promise<{ who: Owner; account: DirectoryAccount }> {
+    const at = await newcomer()
+    await people.identity(at.who.id, at.account)
+    await people.link(at.account.id, at.who.id)
+    await people.grant(at.who.id, false)
+    return at
+  }
+  const given = (proof: unknown, name = 'proof') => proof === undefined ? {} : { [name]: proof }
+  const CHANGES: Record<string, Change> = {
+    'a link': { purpose: 'external_identity_bind', ready: newcomer, run: ({ who, account }, proof) => link(account, who, given(proof)) },
+    'a link in a batch': {
+      purpose: 'external_identity_bind', ready: newcomer,
+      run: ({ who, account }, proof) => linkMany([{ accountId: account.id, localUserRef: who.id, ...given(proof) }]),
+    },
+    'the permission': { purpose: 'login_grant_enable', ready: switchedOff, run: ({ who }, proof) => permit(who, true, given(proof)) },
+    'the permission of several': {
+      purpose: 'login_grant_enable', ready: switchedOff,
+      run: ({ who }, proof) => permitMany([who], true, given(proof === undefined ? undefined : { [who.id]: proof }, 'proofs')),
+    },
+  }
+
+  describe.each(Object.keys(CHANGES))('%s', (kind) => {
+    const { purpose, ready, run } = CHANGES[kind]
+
+    it('takes effect with the confirmation of the owner, and that confirmation once', async () => {
+      const at = await ready()
+      await refused(() => run(at))
+      const proof = await confirms(at.who, at.account, purpose)
+      const answer = await run(at, proof)
+      expect([answer.status, answer.body.error?.code]).toEqual([200, undefined])
+      expect(await identityOf(at.who)).toMatchObject({
+        corp_id: at.account.corpId, provider_union_id: at.account.unionId, provider_open_id: at.account.openId,
+        external_key: `${at.account.corpId}:${at.account.openId}`,
+      })
+      expect(await people.linkOf(at.account.id)).toMatchObject({ local_user_id: at.who.id, link_status: 'linked' })
+      expect([await permissionOf(at.who), await stateOf(proof)]).toEqual([true, 'consumed'])
+      expect(JSON.stringify(answer.body)).not.toContain(proof)
+
+      expect((await permit(at.who, false)).status).toBe(200)
+      await refused(() => run(at, proof))
+    })
+
+    /** What stands in the place of a confirmation; every one is answered like none at all. */
+    const NOT_VALID: Record<string, (at: { who: Owner; account: DirectoryAccount }) => Promise<unknown>> = {
+      'a value that is not a text': async () => ({ proof: true }),
+      'an empty text': async () => '',
+      'a text of another form': async () => 'confirmed',
+      'one that was never made': async () => `sap1.${randomUUID()}.${randomBytes(32).toString('base64url')}`,
+      'only its id': async ({ who, account }) => (await confirms(who, account, purpose)).split('.')[1],
+      'its id with another secret': async ({ who, account }) =>
+        `${(await confirms(who, account, purpose)).split('.').slice(0, 2).join('.')}.${randomBytes(32).toString('base64url')}`,
+      'that of another member for the same directory account': async ({ who, account }) => {
+        const proof = await confirms(who, account, purpose)
+        const [mine] = await people.q('SELECT target_kind, target_witness FROM security_action_challenges WHERE id = $1', [proof.split('.')[1]])
+        const [someone, theirs] = [await owner(), await people.account(source)]
+        await people.identity(someone.id, theirs)
+        await people.link(theirs.id, someone.id)
+        return remade(await confirms(someone, theirs, purpose), mine)
+      },
+      'one for another directory account': async ({ who }) => {
+        const elsewhere = await people.account(source)
+        const [row] = await people.q('SELECT count(*)::int AS n FROM user_external_identities WHERE local_user_id = $1', [who.id])
+        if (row.n === 0) return confirms(who, elsewhere, purpose)
+        // The permission is only confirmed for the account whose identity is stored: another one is made by hand.
+        const someone = await owner()
+        await people.identity(someone.id, elsewhere)
+        await people.link(elsewhere.id, someone.id)
+        return remade(await confirms(someone, elsewhere, purpose), { user_id: who.id })
+      },
+      'one for something else': async ({ who, account }) => remade(await confirms(who, account, purpose), {
+        purpose: purpose === 'external_identity_bind' ? 'login_grant_enable' : 'external_identity_bind',
+      }),
+      'one for another connection': async ({ who, account }) =>
+        remade(await confirms(who, account, purpose), { connection_id: (await people.connection(org)).integrationId }),
+      'one made in another organization': async ({ who, account }) => remade(await confirms(who, account, purpose), { org_id: other }),
+      'one that has expired': async ({ who, account }) => remade(await confirms(who, account, purpose), madeAgo(400_000)),
+      'one that is used up': async ({ who, account }) => {
+        const proof = await confirms(who, account, purpose)
+        await people.q(`UPDATE security_action_challenges SET status = 'consumed', consumed_at = clock_timestamp(), consumed_action_ref = 'test' WHERE id = $1`, [proof.split('.')[1]])
+        return proof
+      },
+      'one that a later one replaced': async ({ who, account }) => {
+        const proof = await confirms(who, account, purpose)
+        await confirms(who, account, purpose)
+        return proof
+      },
+      'one bound to the browser it was made in': async ({ who, account }) =>
+        (await verify(who.token, { ...asks(account, purpose), clientBindingDigest: 'a'.repeat(64) })).body.data.proof,
+      'one of a session that has ended': async ({ who, account }) => {
+        const proof = await confirms(who, account, purpose)
+        await people.q('UPDATE user_sessions SET revoked_at = clock_timestamp() WHERE user_id = $1', [who.id])
+        return proof
+      },
+      'one from before all sessions were ended': async ({ who, account }) => {
+        const proof = await remade(await confirms(who, account, purpose), madeAgo(60_000))
+        await people.q(`INSERT INTO user_session_revocations (user_id, revoked_after, updated_at) VALUES ($1, now() - interval '30 seconds', now())`, [who.id])
+        return proof
+      },
+      'one from before an administrator set another password': async ({ who, account }) => {
+        const proof = await confirms(who, account, purpose)
+        await people.q('UPDATE users SET password_hash = $2 WHERE id = $1', [who.id, bcrypt.hashSync(GIVEN_PASSWORD, 4)])
+        return proof
+      },
+      'one from before the access of the person changed': async ({ who, account }) => {
+        const proof = await confirms(who, account, purpose)
+        await people.q('UPDATE users SET access_generation = access_generation + 1 WHERE id = $1', [who.id])
+        return proof
+      },
+      'one from before the directory account became somebody else': async ({ who, account }) => {
+        const [proof, someone] = [await confirms(who, account, purpose), member('someone')]
+        await people.q('UPDATE directory_accounts SET union_id = $2, open_id = $3 WHERE id = $1', [account.id, someone.unionId, someone.openId])
+        // For the permission the stored identity follows, so that it is still that of the directory account.
+        await people.q(`UPDATE user_external_identities SET provider_union_id = $2, provider_open_id = $3, external_key = $4 WHERE local_user_id = $1`,
+          [who.id, someone.unionId, someone.openId, `${account.corpId}:${someone.openId}`])
+        return proof
+      },
+    }
+    it.each(Object.keys(NOT_VALID))('is refused with %s', async (what) => {
+      const at = await ready()
+      const without = await refused(() => run(at))
+      const value = await NOT_VALID[what](at)
+      expect(await refused(() => run(at, value))).toEqual(without)
+    })
+
+    it('is refused while confirmations are switched off, with a valid one too', async () => {
+      const at = await ready()
+      const proof = await confirms(at.who, at.account, purpose)
+      delete process.env.SECURITY_ACTION_PROOF_ENABLED
+      try {
+        await refused(() => run(at, proof))
+      } finally {
+        process.env.SECURITY_ACTION_PROOF_ENABLED = 'true'
+      }
+      expect((await run(at, proof)).status).toBe(200)
+    })
+
+    it('is done once when two requests bring the same confirmation at once', async () => {
+      const at = await ready()
+      const proof = await confirms(at.who, at.account, purpose)
+      const watch = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 })
+      const holder = await watch.connect()
+      const waiting = async (n: number) => {
+        for (const until = Date.now() + 4_000; Date.now() < until;) {
+          const { rows } = await watch.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+          if (rows[0].n >= n) return
+          await new Promise((done) => setTimeout(done, 20))
+        }
+        throw new Error('the requests did not wait for the account')
+      }
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [at.who.id])
+        const first = Promise.resolve(run(at, proof))
+        await waiting(1)
+        const second = Promise.resolve(run(at, proof))
+        await waiting(2)
+        await holder.query('COMMIT')
+        const answers = await Promise.all([first, second])
+        expect(answers.map((answer) => answer.status).sort()).toEqual([200, 409])
+        expect(answers.find((answer) => answer.status === 409)!.body.error?.code).toBe(REFUSED)
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined)
+        holder.release()
+        await watch.end()
+      }
+      expect([await permissionOf(at.who), await stateOf(proof)]).toEqual([true, 'consumed'])
+    }, 30_000)
+
+    it('locks the account, then what it writes, then the session, then the confirmation', async () => {
+      const at = await ready()
+      const proof = await confirms(at.who, at.account, purpose)
+      const queries = vi.spyOn(Client.prototype, 'query')
+      let statements: string[]
+      try {
+        expect((await run(at, proof)).status).toBe(200)
+        statements = (queries.mock.calls as unknown[][]).map(([sent]) => typeof sent === 'string' ? sent : String((sent as { text?: string }).text))
+      } finally {
+        queries.mockRestore()
+      }
+      // The first statement that locks rows of each table. One that names the rows it locks counts for the tables it names.
+      const order = ['users', 'directory_account_links', 'user_external_identities', 'user_external_auth_grants', 'user_sessions', 'security_action_challenges']
+        .map((table) => statements.findIndex((text) => new RegExp(`\\b${table}\\b[^;]*\\bFOR (?:UPDATE|SHARE|KEY SHARE OF l, a, e)\\s*$`).test(text)))
+      expect(order).not.toContain(-1)
+      expect(order).toEqual([...order].sort((a, b) => a - b))
+    })
+
+    it('fails without writing anything when the confirmation cannot be read, and that is no refusal', async () => {
+      const at = await ready()
+      const proof = await confirms(at.who, at.account, purpose)
+      const before = await people.written()
+      await people.q('ALTER TABLE security_action_challenges RENAME TO security_action_challenges_away')
+      let answer: Answer
+      try {
+        answer = await run(at, proof)
+      } finally {
+        await people.q('ALTER TABLE security_action_challenges_away RENAME TO security_action_challenges')
+      }
+      expect([answer.status, answer.body.error?.code === REFUSED]).toEqual([500, false])
+      expect([await people.written(), await stateOf(proof)]).toEqual([before, 'issued'])
+    })
+
+    it('leaves no trace of the confirmation in what is recorded', async () => {
+      const at = await ready()
+      const proof = await confirms(at.who, at.account, purpose)
+      const { Logger } = await import('../../src/core/logger')
+      const said: unknown[] = []
+      const spies = (['debug', 'info', 'warn', 'error', 'logWithoutRequestContext'] as const).map((level) =>
+        vi.spyOn(Logger.prototype, level).mockImplementation((...args: unknown[]) => {
+          said.push(args.map((arg) => arg instanceof Error ? [arg.message, arg.stack] : arg))
+        }))
+      try {
+        await refused(() => run(at, `${proof.slice(0, -4)}AAAA`))
+        expect((await run(at, proof)).status).toBe(200)
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+      const [{ n }] = await people.q('SELECT count(*)::int AS n FROM audit_logs')
+      expect(n).toBeGreaterThan(0)
+      const recorded = JSON.stringify([await people.q('SELECT * FROM audit_logs'), said])
+      const secret = proof.split('.')[2]
+      expect([recorded.includes('sap1.'), recorded.includes(secret), recorded.includes(secret.slice(0, 20))]).toEqual([false, false, false])
+    })
+  })
+
+  describe('a link', () => {
+    it('replaces the stored identity of another enterprise with the one that was confirmed', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      await people.identity(who.id, { ...member('former'), corpId: `corp-${uid()}` })
+      await people.grant(who.id, true)
+      await refused(() => link(account, who))
+      expect((await link(account, who, { proof: await confirms(who, account) })).status).toBe(200)
+      expect(await people.q('SELECT corp_id, provider_union_id FROM user_external_identities WHERE local_user_id = $1', [who.id]))
+        .toEqual([{ corp_id: account.corpId, provider_union_id: account.unionId }])
+    })
+
+    it('needs the confirmation for a first identity also when no permission is asked for, and then gives none', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      await refused(() => link(account, who, { enableDingTalkGrant: false }))
+      expect((await link(account, who, { enableDingTalkGrant: false, proof: await confirms(who, account) })).status).toBe(200)
+      expect([(await identityOf(who))?.provider_union_id, await permissionOf(who)]).toEqual([account.unionId, undefined])
+    })
+
+    it('switches the permission on again with a confirmation, and leaves the identity as it is', async () => {
+      for (const granted of [false, null]) {
+        const [who, account] = [await owner(), await people.account(source)]
+        await people.identity(who.id, account)
+        if (granted !== null) await people.grant(who.id, granted)
+        const stored = async () => {
+          const { external_key, corp_id, provider_union_id, provider_open_id } = await identityOf(who)
+          return { external_key, corp_id, provider_union_id, provider_open_id }
+        }
+        const before = await stored()
+        await refused(() => link(account, who))
+        expect((await link(account, who, { proof: await confirms(who, account) })).status).toBe(200)
+        expect([await stored(), await permissionOf(who)]).toEqual([before, true])
+      }
+    })
+
+    it('that is refused for another reason does not use the confirmation up', async () => {
+      const [who, first, second] = [await owner(), await people.account(source), await people.account(source)]
+      await people.link(first.id, who.id)
+      const proof = await confirms(who, second)
+      await refused(() => link(second, who, { proof }), 409, 'DIRECTORY_BIND_FAILED')
+      expect(await stateOf(proof)).toBe('issued')
+    })
+
+    it('does not take a confirmation of the permission for the same directory account', async () => {
+      const { who, account } = await switchedOff()
+      await refused(() => link(account, who, { }))
+      const proof = await confirms(who, account, 'login_grant_enable')
+      await refused(() => link(account, who, { proof }))
+      expect((await permit(who, true, { proof })).status).toBe(200)
+    })
+
+    it('in a batch is decided for each person by their own confirmation', async () => {
+      const at = await Promise.all([1, 2, 3, 4].map(newcomer))
+      const [confirmed, silent, borrowed, known] = at
+      await people.identity(known.who.id, known.account)
+      await people.grant(known.who.id, true)
+      const stranger = await people.person([other])
+      const foreign = await people.account(source)
+      const proof = await confirms(confirmed.who, confirmed.account)
+      const answer = await linkMany([
+        { accountId: silent.account.id, localUserRef: silent.who.id },
+        { accountId: borrowed.account.id, localUserRef: borrowed.who.id, proof },
+        { accountId: confirmed.account.id, localUserRef: confirmed.who.id, proof },
+        { accountId: known.account.id, localUserRef: known.who.id },
+        { accountId: foreign.id, localUserRef: stranger.id, proof },
+      ])
+      expect(answer.status).toBe(200)
+      expect(answer.body.data.items.map((item: { id: string }) => item.id)).toEqual([confirmed.account.id, known.account.id])
+      const required = { code: REFUSED, error: expect.any(String) }
+      expect(answer.body.data.failed).toEqual([
+        { accountId: silent.account.id, ...required }, { accountId: borrowed.account.id, ...required },
+        { accountId: foreign.id, code: 'LINK_TARGET_NOT_IN_ORG', error: expect.any(String) },
+      ])
+      expect([await identityOf(silent.who), await identityOf(borrowed.who)]).toEqual([undefined, undefined])
+    })
+  })
+
+  describe('the platform administrator switches a permission', () => {
+    it.each(['single', 'bulk'])('%s: requires a session organization, and uses the proof of the owner across organizations', async (kind) => {
+      const { who, account } = await switchedOff()
+      const proof = await confirms(who, account, 'login_grant_enable')
+      const enable = () => kind === 'single'
+        ? permit(who, true, { proof })
+        : permitMany([who], true, { proofs: { [who.id]: proof } })
+      const disable = () => kind === 'single' ? permit(who, false) : permitMany([who], false)
+      await refused(() => enable().unset('x-org'), 403, 'SESSION_ORG_REQUIRED')
+      const enabled = await enable().set('x-org', other)
+      expect([enabled.status, await permissionOf(who), await stateOf(proof)]).toEqual([200, true, 'consumed'])
+      if (kind === 'single') {
+        expect(enabled.body.data).toMatchObject({ userId: who.id, grant: { enabled: true } })
+        expect(enabled.body.data).not.toHaveProperty('identity')
+        expect(enabled.body.data).not.toHaveProperty('directory')
+      }
+      await refused(() => disable().unset('x-org'), 403, 'SESSION_ORG_REQUIRED')
+      const disabled = await disable().set('x-org', other)
+      expect([disabled.status, await permissionOf(who)]).toEqual([200, false])
+      if (kind === 'single') expect(disabled.body.data).not.toHaveProperty('identity')
+    })
+
+    it('checks every proof sent for a batch even when nobody in it needs one', async () => {
+      const waiting = await people.person([], { pending: true })
+      await people.identity(waiting.id, await people.account(source))
+      await refused(() => permit(waiting, true, { proof: 'incomplete' }))
+      for (const proofs of ['incomplete', ['incomplete'], { other: 'incomplete' }, { [waiting.id]: 'incomplete' }]) {
+        await refused(() => permitMany([waiting], true, { proofs }))
+      }
+      expect((await permitMany([waiting], true)).status).toBe(200)
+      await refused(() => permitMany([waiting], true, { proofs: ['incomplete'] }))
+      mode.strict = false
+      try {
+        expect((await permitMany([waiting], true, { proofs: ['incomplete'] }).unset('x-org')).status).toBe(200)
+      } finally {
+        mode.strict = true
+      }
+    })
+  })
+
+  describe('the permission of several', () => {
+    it('is given to all of them or to nobody', async () => {
+      const [one, two, on, waiting] = [await switchedOff(), await switchedOff(), await switchedOff(), await people.person([], { pending: true })]
+      await people.q('UPDATE user_external_auth_grants SET enabled = true WHERE local_user_id = $1', [on.who.id])
+      await people.identity(waiting.id, await people.account(source))
+      const everybody = [one.who, two.who, on.who, waiting]
+      const [first, second] = [await confirms(one.who, one.account, 'login_grant_enable'), await confirms(two.who, two.account, 'login_grant_enable')]
+      await refused(() => permitMany(everybody, true, { proofs: { [one.who.id]: first } }))
+      await refused(() => permitMany(everybody, true, { proofs: { [one.who.id]: first, [two.who.id]: first } }))
+      await refused(() => permitMany(everybody, true, { proofs: [first, second] }))
+      expect((await permitMany(everybody, true, { proofs: { [one.who.id]: first, [two.who.id]: second } })).status).toBe(200)
+      expect(await Promise.all(everybody.map(permissionOf))).toEqual([true, true, true, true])
+      expect([await stateOf(first), await stateOf(second)]).toEqual(['consumed', 'consumed'])
+    })
+  })
+
+  it.each(['a link', 'the permission', 'the permission of several'])('%s that needs no confirmation takes effect without one, and one that is sent has to hold', async (kind) => {
+    const { purpose, run } = CHANGES[kind]
+    const at = await newcomer()
+    await people.identity(at.who.id, at.account)
+    await people.link(at.account.id, at.who.id)
+    await people.grant(at.who.id, true)
+    expect((await run(at)).status).toBe(200)
+    await refused(() => run(at, 'confirmed'))
+    const proof = await confirms(at.who, at.account, purpose)
+    expect([(await run(at, proof)).status, await stateOf(proof)]).toEqual([200, 'consumed'])
+  })
+
+  describe('the operator script that repairs an identity', () => {
+    const scripted = () => import('../../src/auth/dingtalk-identity-repair')
+    const saidBy = (run: Promise<unknown>) => run.then(() => 'done', (error: Error) => error.message)
+    /** Past the rule that this one never goes back. */
+    async function latch(state: 'absent' | 'latched'): Promise<void> {
+      const client = new Client({ connectionString: process.env.DATABASE_URL })
+      await client.connect()
+      try {
+        await client.query('SET session_replication_role = replica')
+        await client.query(`UPDATE org_isolation_rules SET mode = $1 WHERE rule = 'multi_org_data'`, [state])
+      } finally {
+        await client.end()
+      }
+    }
+
+    it.each([
+      ['with the switch in its environment', true, 'absent'], ['without it, on a database that is latched', false, 'latched'],
+    ] as const)('gives nobody another identity %s, and still releases a repair that was made before', async (_where, strict, state) => {
+      const repair = await scripted()
+      mode.strict = strict
+      await latch(state)
+      try {
+        expect(await saidBy(repair.verifyDingTalkRepair('target', OWN_PASSWORD, 'code', 'operator', OWN_PASSWORD))).toBe('REPAIR_STRICT_MODE_REFUSED')
+        expect(await saidBy(repair.applyDingTalkRepair('proof', 'digest', 'apply'))).toBe('REPAIR_STRICT_MODE_REFUSED')
+        expect(await saidBy(repair.rollbackDingTalkRepair(randomUUID(), 'operator', OWN_PASSWORD, 'digest', 'rollback'))).toBe('REPAIR_STRICT_MODE_REFUSED')
+        expect(await saidBy(repair.releaseDingTalkRepair(randomUUID(), 'operator', OWN_PASSWORD, 'digest', 'other'))).toBe('REPAIR_APPROVAL_REQUIRED')
+      } finally {
+        await latch('absent')
+        mode.strict = true
+      }
+    })
+
+    it('works as before in compatibility mode', async () => {
+      const repair = await scripted()
+      mode.strict = false
+      try {
+        for (const said of [
+          await saidBy(repair.verifyDingTalkRepair('target', OWN_PASSWORD, 'code', 'operator', OWN_PASSWORD)),
+          await saidBy(repair.applyDingTalkRepair('proof', 'digest', 'apply')),
+          await saidBy(repair.rollbackDingTalkRepair(randomUUID(), 'operator', OWN_PASSWORD, 'digest', 'other')),
+        ]) expect(said).not.toMatch(/^(?:done|REPAIR_STRICT_MODE_REFUSED)$/)
+      } finally {
+        mode.strict = true
+      }
+    })
+  })
+
+  describe('whose confirmation it is', () => {
+    it('an account that waits for activation needs none, and needs one from the moment its owner activated it', async () => {
+      const waiting = await people.person([], { pending: true })
+      const account = await people.account(source)
+      await people.identity(waiting.id, account)
+      expect((await permit(waiting, true)).status).toBe(200)
+      expect((await permit(waiting, false)).status).toBe(200)
+      // Activated, and without a session ever since.
+      await people.q(`UPDATE users SET activation_status = 'activated', is_active = true WHERE id = $1`, [waiting.id])
+      await people.q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [waiting.id, org])
+      await refused(() => permit(waiting, true))
+    })
+
+    it('an account made in the same request keeps its first identity without one', async () => {
+      const account = await people.account(source)
+      process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
+      try {
+        expect((await send('post', `/directory/accounts/${account.id}/admit-user`, { name: account.name, email: account.email })).status).toBe(200)
+      } finally {
+        delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
+      }
+      const userId = String((await people.linkOf(account.id))?.local_user_id)
+      expect(await identityOf({ id: userId } as Person)).toMatchObject({ provider_union_id: account.unionId })
+      expect(await people.q('SELECT activation_status FROM users WHERE id = $1', [userId])).toEqual([{ activation_status: 'pending_activation' }])
+    })
+
+    it('is asked for with a password the person set themselves, and with no other', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      const wrong = await verify(who.token, { ...asks(account), password: GIVEN_PASSWORD })
+      expect([wrong.status, wrong.body.error.code]).toEqual([403, 'SECURITY_ACTION_CREDENTIAL_REJECTED'])
+      await people.q('UPDATE users SET password_hash = $2 WHERE id = $1', [who.id, bcrypt.hashSync(GIVEN_PASSWORD, 4)])
+      const given = await verify(who.token, { ...asks(account), password: GIVEN_PASSWORD })
+      expect([given.status, given.body.error.code, given.body.error.details]).toEqual([403, 'SECURITY_ACTION_METHOD_UNAVAILABLE', { nextStep: 'admin_assisted_local_credential' }])
+      expect(await people.q('SELECT 1 FROM security_action_challenges WHERE user_id = $1 AND status = $2', [who.id, 'issued'])).toEqual([])
+    })
+
+    it('is given by somebody after they replaced the password an administrator gave them, from sign-in to link', async () => {
+      const [who, account] = [await people.person([org]), await people.account(source)]
+      await people.q('UPDATE users SET password_hash = $2, local_password_set = true, must_change_password = true WHERE id = $1', [who.id, bcrypt.hashSync(GIVEN_PASSWORD, 4)])
+      const post = (path: string, body: object, token?: string) => {
+        const sent = request(server.url()).post(`/api/auth${path}`)
+        return (token ? sent.set('authorization', `Bearer ${token}`) : sent).send(body)
+      }
+      const signedIn = await post('/login', { identifier: who.email, password: GIVEN_PASSWORD })
+      expect([signedIn.status, signedIn.body.data?.passwordChangeRequired]).toEqual([200, true])
+      const changed = await post('/password/change', { password: OWN_PASSWORD }, signedIn.body.data.token)
+      expect(changed.status, JSON.stringify(changed.body.error)).toBe(200)
+      expect((await link(account, who, { proof: await confirms({ ...who, token: changed.body.data.token }, account) })).status).toBe(200)
+      expect(await identityOf(who)).toMatchObject({ provider_union_id: account.unionId })
+    })
+
+    it('is not given by somebody with administrative rights, and does not link them', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      const proof = await confirms(who, account)
+      await people.q('UPDATE users SET is_admin = true WHERE id = $1', [who.id])
+      await refused(() => link(account, who, { proof }), 409, 'LINK_TARGET_PRIVILEGED')
+      const answer = await verify(who.token, asks(account))
+      expect([answer.status, answer.body.error.code]).toEqual([403, 'SECURITY_ACTION_HIGH_PRIVILEGE_SELF_SERVICE_DENIED'])
+    })
+
+    it('is made only for a directory account of their own organization, whose enterprise is in force', async () => {
+      const who = await owner()
+      const [foreign, suspended] = [await people.connection(other), await people.org()]
+      const inactive = await people.account(source)
+      await people.q('UPDATE directory_accounts SET is_active = false WHERE id = $1', [inactive.id])
+      const claimed = `corp-${uid()}`
+      await people.connection(other, {}, claimed)
+      const second = await people.connection(org, {}, claimed)
+      const lost = await people.connection(suspended)
+      await people.q(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [suspended])
+      const nobody = { ...(await people.account(source)), id: randomUUID() }
+      const cases: Array<[string, object]> = [
+        ['nobody', asks(nobody)],
+        ['another organization', asks(await people.account(foreign), 'external_identity_bind', foreign)],
+        ['another connection than named', asks(await people.account(await people.connection(org)))],
+        ['no longer in the directory', asks(inactive)],
+        ['an enterprise another organization holds', asks(await people.account(second), 'external_identity_bind', second)],
+        ['an organization that is suspended', asks(await people.account(lost), 'external_identity_bind', lost)],
+      ]
+      for (const [what, body] of cases) {
+        const answer = await verify(who.token, body)
+        expect([what, answer.status, answer.body]).toEqual([what, 403, {
+          ok: false, error: { code: 'SECURITY_ACTION_CONNECTION_NOT_PERMITTED', message: 'Security action refused' },
+        }])
+      }
+      // A session in another organization confirms nothing for this one.
+      const visitor = await owner([org, other])
+      const abroad = await verify(await session(visitor.id, other), asks(await people.account(source)))
+      expect([abroad.status, abroad.body.error.code]).toEqual([403, 'SECURITY_ACTION_CONNECTION_NOT_PERMITTED'])
+    })
+
+    it('of the permission is made only for the linked directory account whose identity is stored', async () => {
+      const ask = async (who: Owner, account: DirectoryAccount) => {
+        const answer = await verify(who.token, asks(account, 'login_grant_enable'))
+        return [answer.status, answer.body.error?.code]
+      }
+      const conflict = [409, 'SECURITY_ACTION_TARGET_CONFLICT']
+      const bare = await newcomer()
+      expect(await ask(bare.who, bare.account)).toEqual(conflict)
+      await people.link(bare.account.id, bare.who.id)
+      expect(await ask(bare.who, bare.account)).toEqual(conflict)
+      await people.identity(bare.who.id, { ...bare.account, ...member('else') })
+      expect(await ask(bare.who, bare.account)).toEqual(conflict)
+      const unlinked = await newcomer()
+      await people.identity(unlinked.who.id, unlinked.account)
+      expect(await ask(unlinked.who, unlinked.account)).toEqual(conflict)
+    })
+
+    it('names the directory account, and nothing that belongs to the other purposes', async () => {
+      const [who, account] = [await owner(), await people.account(source)]
+      const { directoryAccountId: _left, ...without } = asks(account)
+      const fields = async (body: object) => {
+        const answer = await verify(who.token, body)
+        return [answer.status, answer.body.error?.code, answer.body.error?.details?.fields]
+      }
+      expect(await fields(without)).toEqual([422, 'SECURITY_ACTION_INVALID_REQUEST', ['directoryAccountId']])
+      expect(await fields({ ...asks(account), directoryAccountId: 'x' })).toEqual([422, 'SECURITY_ACTION_INVALID_REQUEST', ['directoryAccountId']])
+      expect(await fields({ ...asks(account), targetIdentityId: randomUUID(), expectedBindingRevision: 1 }))
+        .toEqual([422, 'SECURITY_ACTION_INVALID_REQUEST', ['targetIdentityId']])
+      for (const purpose of ['external_identity_unbind', 'login_grant_disable'] as const) {
+        const identity = { targetIdentityId: randomUUID(), expectedBindingRevision: 1 }
+        expect(await fields({ ...asks(account, purpose), ...identity })).toEqual([422, 'SECURITY_ACTION_INVALID_REQUEST', ['directoryAccountId']])
+        expect(await fields({ purpose, connectionId: source.integrationId, ...identity })).toEqual([403, 'SECURITY_ACTION_PURPOSE_UNAVAILABLE', undefined])
+      }
+    })
+  })
+
+  /** What an unlink leaves behind, and who can store an identity after it. */
+  describe('after an administrator unlinked somebody', () => {
+    async function signsIn(): Promise<{ who: Owner; account: DirectoryAccount }> {
+      const at = await newcomer()
+      expect((await link(at.account, at.who, { proof: await confirms(at.who, at.account) })).status).toBe(200)
+      return at
+    }
+
+    it('they are linked again with their confirmation while they are still a member', async () => {
+      const { who, account } = await signsIn()
+      // A second directory account keeps the membership: here one that is kept by hand.
+      const local = await people.connection(org, { provider: 'local' }, `local:${org}`)
+      const [row] = await people.q(
+        `INSERT INTO directory_accounts (integration_id, provider, external_user_id, external_key, name, is_active, last_seen_at)
+         VALUES ($1, 'local', $2, $3, 'Kept by hand', true, now()) RETURNING id`, [local.integrationId, who.id, `${org}:${who.id}`])
+      await people.link(String(row.id), who.id)
+      expect((await unlink(account)).status).toBe(200)
+      expect([await identityOf(who), await permissionOf(who), await people.orgsOf(who.id)]).toEqual([undefined, false, [org]])
+      await refused(() => link(account, who))
+      expect((await link(account, who, { proof: await confirms(who, account) })).status).toBe(200)
+      expect([(await identityOf(who))?.provider_union_id, await permissionOf(who)]).toEqual([account.unionId, true])
+    })
+
+    it('their membership ends with their last directory account, and then nobody stores an identity for them', async () => {
+      const { who, account } = await signsIn()
+      expect((await unlink(account)).status).toBe(200)
+      expect([await identityOf(who), await permissionOf(who), await people.orgsOf(who.id)]).toEqual([undefined, false, []])
+      // Their sessions are not ended by it.
+      expect(await people.q('SELECT count(*)::int AS live FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL', [who.id])).toEqual([{ live: 1 }])
+      await refused(() => link(account, who), 422, 'LINK_TARGET_NOT_IN_ORG')
+      expect((await verify(who.token, asks(account))).status).not.toBe(200)
+      const own = await request(server.url()).get('/api/auth/dingtalk/launch?intent=bind').set('authorization', `Bearer ${who.token}`)
+      expect([own.status, own.body.code]).toEqual([403, 'self_service_disabled'])
+    })
+  })
+
+  /** A departure leaves a row that refuses the stored identity; without a row that identity signs in again. */
+  describe('the refusal that a departure left on somebody who is back', () => {
+    async function returned() {
+      const at = await switchedOff()
+      await people.q(`UPDATE user_external_auth_grants SET granted_by = 'system:directory-deprovision' WHERE local_user_id = $1`, [at.who.id])
+      const [run] = await people.q(
+        `INSERT INTO directory_sync_runs (integration_id, status, triggered_by, trigger_source) VALUES ($1, 'success', 'test', 'manual') RETURNING id`, [source.integrationId])
+      const [event] = await people.q(
+        `INSERT INTO directory_deprovision_events
+           (org_id, integration_id, directory_account_id, local_user_id, run_id, triggered_by, event_origin, link_witness_account_id,
+            link_witness_local_user_id, policy, globally_clear, access_generation_at_apply, status)
+         SELECT $1, $2::uuid, $3::uuid, id, $4::uuid, 'test', 'sync', $3::uuid, id, 'mark_inactive', true, access_generation, 'superseded' FROM users WHERE id = $5
+         RETURNING id`, [org, source.integrationId, at.account.id, run.id, at.who.id])
+      await people.q(
+        `INSERT INTO directory_deprovision_effects
+           (event_id, local_user_id, effect_type, before_active, after_active, grant_row_created, access_generation_at_apply, status, provider)
+         SELECT $1::uuid, id, 'grant_changed', false, false, true, access_generation, 'superseded', 'dingtalk' FROM users WHERE id = $2`, [event.id, at.who.id])
+      const evidence = async () => (await people.q('SELECT status FROM directory_deprovision_effects WHERE event_id = $1', [event.id]))[0].status
+      const remove = () => send('post', `/directory/deprovision-events/${event.id}/compensate-orphan-deny`, { confirm: true, note: 'back since this week' })
+      return { ...at, evidence, remove }
+    }
+
+    it('is not removed by an administrator; its owner confirms the permission, which switches it on', async () => {
+      const { who, account, evidence, remove } = await returned()
+      await refused(remove)
+      expect([await permissionOf(who), await evidence()]).toEqual([false, 'superseded'])
+      expect((await permit(who, true, { proof: await confirms(who, account, 'login_grant_enable') })).status).toBe(200)
+      expect(await permissionOf(who)).toBe(true)
+    })
+
+    it('is removed as before in compatibility mode', async () => {
+      const { who, evidence, remove } = await returned()
+      mode.strict = false
+      try {
+        const answer = await remove()
+        expect([answer.status, answer.body.data?.grantRow]).toEqual([200, 'deleted'])
+      } finally {
+        mode.strict = true
+      }
+      expect([await permissionOf(who), await evidence()]).toEqual([undefined, 'compensated'])
+    })
+  })
+
+  it('there is nothing to ask while confirmations are switched off', async () => {
+    const { securityActionsRouter } = await import('../../src/routes/security-actions')
+    const { who, account } = await newcomer()
+    delete process.env.SECURITY_ACTION_PROOF_ENABLED
+    try {
+      expect(securityActionsRouter()).toBeNull()
+      const answer = await verify(who.token, asks(account))
+      expect([answer.status, answer.body.error.code]).toEqual([503, 'SECURITY_ACTION_PROOF_UNAVAILABLE'])
+    } finally {
+      process.env.SECURITY_ACTION_PROOF_ENABLED = 'true'
+    }
+  })
+
+  describe('compatibility mode is as before', () => {
+    it.each(Object.keys(CHANGES))('%s takes effect without a confirmation, and one that is sent is not looked at', async (kind) => {
+      const { purpose, ready, run } = CHANGES[kind]
+      const [without, wrong, right] = [await ready(), await ready(), await ready()]
+      const proof = await confirms(right.who, right.account, purpose)
+      mode.strict = false
+      try {
+        for (const [at, value] of [[without, undefined], [wrong, 'confirmed'], [right, proof]] as const) {
+          expect((await run(at, value)).status).toBe(200)
+          expect([(await identityOf(at.who))?.provider_union_id, await permissionOf(at.who)]).toEqual([at.account.unionId, true])
+        }
+        expect(await stateOf(proof)).toBe('issued')
+        const answer = await verify(right.who.token, asks(right.account, purpose))
+        expect([answer.status, answer.body.error.code]).toEqual([403, 'SECURITY_ACTION_PURPOSE_UNAVAILABLE'])
+      } finally {
+        mode.strict = true
+      }
+    })
+  })
+})

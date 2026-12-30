@@ -45,6 +45,7 @@ import {
 } from './dingtalk-login-source'
 import { parseDingTalkBooleanEnv, shouldAutoLinkEmail, shouldAutoProvision } from './dingtalk-account-admission-flags'
 import { StrictLoginGrantError } from './strict-login-grant-store'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { AccessGraphTransactionClient } from '../directory/access-graph-mutex'
 import {
   declareUsersForAccessGraphWrite,
@@ -232,6 +233,11 @@ function createPolicyError(
   options: { statusCode?: number; code?: string } = {},
 ): DingTalkLoginPolicyError {
   return new DingTalkLoginPolicyError(message, options)
+}
+
+/** Also what somebody is told who has an account, but none that signs in from this source. */
+export function refuseUnlinkedDingTalkUser(): never {
+  throw createPolicyError('DingTalk account is not linked to a local user', { statusCode: 403, code: 'unlinked_local_user' })
 }
 
 /**
@@ -800,6 +806,7 @@ export async function readDingTalkLoginContext(source?: DingTalkLoginSource, cur
   if (selected.strict || selected.appKey !== config.clientId || selected.configuredCorp !== config.corpId) {
     refuseDingTalkSource()
   }
+  if (isMultiOrgStrict() && !selected.boundOrgId) refuseDingTalkSource()
   return { config, source: selected }
 }
 
@@ -1025,6 +1032,7 @@ async function recheckUnscopedIdentity(
       code: 'identity_already_bound',
     })
   }
+  if (!current && context.source.boundOrgId) refuseUnlinkedDingTalkUser()
 }
 
 type ImplicitIdentityWriteOptions = {
@@ -1304,6 +1312,28 @@ async function findUserByEmail(email: string): Promise<LocalUserRow | null> {
   return result.rows[0] ?? null
 }
 
+/**
+ * Strict mode: the accounts whose stored identity is this person of the enterprise and whose owner is at home in the
+ * organization that holds it. An identity that names no enterprise, or whose owner belongs elsewhere, is no account here.
+ */
+const IDENTITY_USERS_AT_HOME_SQL = `SELECT u.id,
+              u.email,
+              COALESCE(u.name, '') AS name,
+              COALESCE(u.role, 'user') AS role,
+              COALESCE(u.is_active, TRUE) AS is_active,
+              u.activation_status,
+              (to_jsonb(u) ->> 'deleted_at') AS deleted_at,
+              (to_jsonb(u) ->> 'purged_at') AS purged_at,
+              identity.corp_id AS matched_corp_id
+       FROM user_external_identities identity
+       JOIN users u ON u.id = identity.local_user_id
+       WHERE identity.provider = $1 AND identity.corp_id = $2
+         AND (identity.external_key = $3 OR identity.provider_open_id = $4 OR identity.provider_union_id = $5)
+         AND EXISTS (SELECT 1 FROM user_home_org home
+                       JOIN user_orgs member ON member.user_id = home.user_id AND member.org_id = home.org_id AND member.is_active
+                      WHERE home.user_id = identity.local_user_id AND home.org_id = $6)
+       LIMIT 2`
+
 async function findIdentityUser(
   dtUser: DingTalkUserInfo,
   runner: AccessGraphTransactionClient,
@@ -1311,7 +1341,9 @@ async function findIdentityUser(
 ): Promise<LocalUserRow | null> {
   try {
     const { config, source } = context
-    const result = await runner.query(
+    const result = source.boundOrgId ? await runner.query(IDENTITY_USERS_AT_HOME_SQL, [
+      PROVIDER, source.corpId, buildExternalKey(dtUser, source.corpId), dtUser.openId || null, dtUser.unionId || null, source.boundOrgId,
+    ]) : await runner.query(
       `SELECT u.id,
               u.email,
               COALESCE(u.name, '') AS name,
@@ -1564,12 +1596,8 @@ async function resolveLocalUser(dtUser: DingTalkUserInfo, context: OAuthLoginCon
     }
   }
 
-  // Enabling a directory app authorizes no new identities.
-  if (context.source.webLoginRevision) {
-    throw createPolicyError('DingTalk account is not linked to a local user', {
-      statusCode: 403, code: 'unlinked_local_user',
-    })
-  }
+  // Enabling a directory app authorizes no new identities. In strict mode no sign-in does.
+  if (context.source.webLoginRevision || context.source.boundOrgId) refuseUnlinkedDingTalkUser()
   if (dtUser.email && shouldAutoLinkEmail()) {
     const emailUser = await findUserByEmail(dtUser.email)
     if (emailUser) {
@@ -1968,6 +1996,12 @@ export async function bindDingTalkIdentityToUser(input: {
   boundBy?: string
   enableGrant?: boolean
 }): Promise<void> {
+  if (isMultiOrgStrict()) {
+    throw createPolicyError('Self-service DingTalk identity changes are unavailable. Please contact an administrator.', {
+      statusCode: 403,
+      code: 'self_service_disabled',
+    })
+  }
   const { localUserId, dtUser, enableGrant } = input
   const boundBy = typeof input.boundBy === 'string' && input.boundBy.trim().length > 0
     ? input.boundBy.trim()

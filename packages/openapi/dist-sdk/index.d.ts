@@ -9483,7 +9483,7 @@ export interface paths {
         put?: never;
         /**
          * Re-verify the signed-in user for one security action
-         * @description Mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'. Returns a 300-second single-use proof bound to the session, the authenticated organization, the purpose and the target. A purpose whose prerequisites are not delivered is refused before any data is read. Before authentication the route gives no answer of its own. Responses are not cacheable.
+         * @description Mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'. Returns a 300-second single-use proof bound to the session, the authenticated organization, the purpose and the target. A purpose whose prerequisites are not delivered is refused before any data is read, and so is every purpose outside strict multi-organization mode. The proof of external_identity_bind or login_grant_enable is handed to the administrator, who sends it with the change it confirms. Before authentication the route gives no answer of its own. Responses are not cacheable.
          */
         post: {
             parameters: {
@@ -9501,7 +9501,12 @@ export interface paths {
                         connectionId: string;
                         /**
                          * Format: uuid
-                         * @description Required for every purpose except external_identity_bind, and refused for it.
+                         * @description The directory account the change is about. Required for external_identity_bind and login_grant_enable, and refused for the other purposes.
+                         */
+                        directoryAccountId?: string;
+                        /**
+                         * Format: uuid
+                         * @description Required for external_identity_unbind and login_grant_disable, and refused for the other purposes.
                          */
                         targetIdentityId?: string;
                         /** @description Present exactly when targetIdentityId is present. */

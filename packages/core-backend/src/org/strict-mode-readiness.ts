@@ -13,6 +13,7 @@ import { shouldAutoLinkEmail, shouldAutoProvision } from '../auth/dingtalk-accou
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { DirectoryWebLoginError, readDirectoryWebLogin } from '../auth/directory-web-login'
 import { DINGTALK_LOGIN_SOURCE_SQL, readDingTalkLoginAppEnv } from '../auth/dingtalk-login-source'
+import { isSecurityActionProofEnabled } from '../auth/security-action-proof-flag'
 import { isPlmEnabled } from '../config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../directory/deprovision-flag'
 import { isDingTalkIntegrationScopedCredentialsEnabled } from '../integrations/dingtalk/integration-scoped-credentials-flag'
@@ -107,6 +108,8 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: 'DIRECTORY_DEPROVISION_ENABLED', requirement: 'report-only', enabled: () => isDirectoryDeprovisionEnabled() },
   { key: 'APPROVAL_S1_ORG_PIN_ENABLED', requirement: 'report-only', enabled: () => isOrgPinEnabled() },
   { key: 'DINGTALK_CONTAINER_LOGIN_ENABLED', requirement: 'report-only', enabled: () => isDingTalkContainerLoginEnabled() },
+  // Off, nobody can confirm a new way to sign in to an account that exists, and every such change is refused.
+  { key: 'SECURITY_ACTION_PROOF_ENABLED', requirement: 'report-only', enabled: () => isSecurityActionProofEnabled() },
 ]
 
 function readSwitch(spec: SwitchSpec): SwitchReadiness {

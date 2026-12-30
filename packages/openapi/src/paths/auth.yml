@@ -202,7 +202,10 @@ paths:
       description: >-
         Mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'. Returns a 300-second
         single-use proof bound to the session, the authenticated organization, the purpose and the
-        target. A purpose whose prerequisites are not delivered is refused before any data is read.
+        target. A purpose whose prerequisites are not delivered is refused before any data is read,
+        and so is every purpose outside strict multi-organization mode. The proof of
+        external_identity_bind or login_grant_enable is handed to the administrator, who sends it
+        with the change it confirms.
         Before authentication the route gives no answer of its own. Responses are not cacheable.
       security: [ { bearerAuth: [] } ]
       requestBody:
@@ -218,10 +221,14 @@ paths:
                   type: string
                   enum: [external_identity_bind, external_identity_unbind, login_grant_enable, login_grant_disable]
                 connectionId: { type: string, format: uuid }
+                directoryAccountId:
+                  type: string
+                  format: uuid
+                  description: The directory account the change is about. Required for external_identity_bind and login_grant_enable, and refused for the other purposes.
                 targetIdentityId:
                   type: string
                   format: uuid
-                  description: Required for every purpose except external_identity_bind, and refused for it.
+                  description: Required for external_identity_unbind and login_grant_disable, and refused for the other purposes.
                 expectedBindingRevision:
                   type: integer
                   minimum: 0
