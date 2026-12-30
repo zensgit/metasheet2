@@ -101,8 +101,8 @@ export async function isSingleHomeEnforced(client: Client): Promise<boolean> {
 
 /**
  * True when the database would refuse an active membership of `orgId` for this user, in strict mode also while the
- * rule only watches: for the one writer that must skip the person and carry on (directory sync). Run in the writing
- * transaction.
+ * rule only watches: for the one writer that must skip the person and carry on (directory sync), and in strict mode for
+ * every writer that makes an existing account a member. Run in the writing transaction.
  */
 export async function isHomeOrgElsewhere(client: Client, membership: { userId: string; orgId: string }): Promise<boolean> {
   const result = await client.query(isMultiOrgStrict() ? STRICT_ELSEWHERE_SQL : ELSEWHERE_SQL, [membership.userId, membership.orgId])

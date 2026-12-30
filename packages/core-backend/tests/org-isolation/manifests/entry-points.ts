@@ -196,8 +196,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/admin/directory/department-bindings',
     'GET /api/admin/directory/department-bindings/suggestions',
     'POST /api/admin/directory/department-bindings/sweep',
-    // Refused once `single_home` enforces; MO-S3 cannot open isolation before that, so the row is its to close.
-    ['POST /api/admin/directory/local/accounts', { status: 'gap', owner: 'MO-S3' }],
+    ['POST /api/admin/directory/local/accounts', { status: 'sealed', owner: 'MO-H8b' }],
     'PATCH /api/admin/directory/local/accounts/:accountId',
     'POST /api/admin/directory/local/accounts/:accountId/archive',
     'POST /api/admin/directory/local/departments',

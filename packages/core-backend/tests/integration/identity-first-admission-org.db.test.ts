@@ -2,6 +2,7 @@
  * People a directory connection brings into their first organization, on real tables and in strict mode: the
  * organization is that of the connection, the enterprise has to be bound and in force there, a suggestion names members
  * of that organization only, and a run says which directory account it could not admit because an identity is in use.
+ * Somebody who has an organization is not brought into a second one.
  *
  * Every case goes through the administration routes or the sync itself, as a platform administrator. DingTalk's client is
  * replaced, so no request leaves the machine. The last block asks the same questions in compatibility mode.
@@ -91,7 +92,11 @@ suite('first admission of people from a directory (real tables, strict mode)', (
     sync = await import('../../src/directory/directory-sync')
     activation = await import('../../src/auth/user-activate')
     const { adminDirectoryRouter } = await import('../../src/routes/admin-directory')
-    server.setApp(people.app((use) => use('/api/admin/directory', adminDirectoryRouter())))
+    const { adminDirectoryLocalRouter } = await import('../../src/routes/admin-directory-local')
+    server.setApp(people.app((use) => {
+      use('/api/admin/directory/local', adminDirectoryLocalRouter())
+      use('/api/admin/directory', adminDirectoryRouter())
+    }))
   }, 300_000)
 
   afterAll(async () => {
@@ -345,9 +350,75 @@ suite('first admission of people from a directory (real tables, strict mode)', (
     })
   })
 
+  /** Ways into `org` for somebody at home in `other`. The attempt answers with the code of its refusal. */
+  const INTO: Record<string, (org: string, other: string) => Promise<{ who: Person; attempt: () => Promise<string | undefined> }>> = {
+    'a local account': async (org, other) => {
+      const who = await people.person([other])
+      return { who, attempt: async () => (await post(org, '/local/accounts', { localUserId: who.id })).body.error?.code }
+    },
+    'the undoing of a departure': async (org, other) => {
+      const source = await people.connection(org)
+      const [who, gone] = [await people.person([org]), member('gone')]
+      await people.link((await people.account(source, gone)).id, who.id)
+      process.env.DIRECTORY_DEPROVISION_ENABLED = 'true'
+      try {
+        await pull(source, member('stays'))
+      } finally {
+        delete process.env.DIRECTORY_DEPROVISION_ENABLED
+      }
+      const [event] = await people.q('SELECT id FROM directory_deprovision_events WHERE local_user_id = $1', [who.id])
+      await people.q('UPDATE user_home_org SET org_id = $2 WHERE user_id = $1', [who.id, other])
+      const undo = { confirm: true, note: 'back by hand' }
+      return { who, attempt: async () => (await post(org, `/deprovision-events/${event.id}/force-reactivate`, undo)).body.error?.code }
+    },
+    'an activation': async (org, other) => {
+      const who = await people.person([], { pending: true })
+      await people.link((await people.account(await people.connection(org))).id, who.id)
+      await people.q(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1, $2, 'test')`, [who.id, other])
+      return { who, attempt: () => activate(who.id).then(() => undefined, (error: { code?: string }) => error.code) }
+    },
+  }
+
+  describe('somebody at home in another organization is not brought in while the rule of one home only watches', () => {
+    it.each([
+      ['a local account', 'DIRECTORY_LOCAL_NOT_FOUND'],
+      ['the undoing of a departure', 'HOME_ORG_ELSEWHERE'],
+      ['an activation', 'ACTIVATE_HOME_ORG_ELSEWHERE'],
+    ])('by %s', async (way, code) => {
+      const { attempt } = await INTO[way](await people.org(), await people.org())
+      const before = await people.written()
+      expect(await attempt()).toBe(code)
+      expect(await people.written()).toBe(before)
+    })
+
+    it('a local account for them is answered like one for somebody who does not exist; an account without an organization gets its first', async () => {
+      const [org, other] = [await people.org(), await people.org()]
+      const ask = async (localUserId: string) => {
+        const answer = await post(org, '/local/accounts', { localUserId })
+        return [answer.status, answer.text]
+      }
+      const unknown = await ask(`nobody-${uid()}`)
+      expect(unknown[0]).toBe(404)
+      const [active, off, free] = [await people.person([other]), await people.person([other]), await people.person([])]
+      await people.q('UPDATE users SET is_active = false WHERE id = $1', [off.id])
+      expect([await ask(active.id), await ask(off.id)]).toEqual([unknown, unknown])
+      expect((await ask(free.id))[0]).toBe(200)
+      expect([await people.homeOf(free.id), await people.orgsOf(free.id)]).toEqual([org, [org]])
+    })
+  })
+
   describe('compatibility mode is as before', () => {
     beforeAll(() => { mode.strict = false })
     afterAll(() => { mode.strict = true })
+
+    it.each(Object.keys(INTO))('%s reaches somebody at home elsewhere', async (way) => {
+      const other = await people.org()
+      const { who, attempt } = await INTO[way](await people.org(), other)
+      const before = await people.orgsOf(who.id)
+      expect(await attempt()).toBeUndefined()
+      expect(await people.orgsOf(who.id)).toHaveLength(before.length + 1)
+      expect(await people.homeOf(who.id)).toBe(other)
+    })
 
     it.each(['another organization holds the enterprise', 'the organization is suspended'])('people are admitted while %s', async (state) => {
       const source = await NOT_IN_FORCE[state]()

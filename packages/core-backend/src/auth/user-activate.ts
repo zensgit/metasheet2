@@ -18,7 +18,7 @@
  *   Request body corp/provider hints are never consulted.
  */
 
-import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgRefusal } from '../org/home-org'
+import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgElsewhere, isHomeOrgRefusal } from '../org/home-org'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
@@ -295,6 +295,9 @@ export async function activatePendingUser(
 
     // Active membership for current org when provided.
     if (membershipOrgId) {
+      if (isMultiOrgStrict() && await isHomeOrgElsewhere(client, { userId, orgId: membershipOrgId })) {
+        throwCoded(HOME_ORG_ELSEWHERE_MESSAGE, 'ACTIVATE_HOME_ORG_ELSEWHERE')
+      }
       // `user_orgs` is (user_id, org_id, is_active, created_at) with PK (user_id, org_id) — there
       // is no `updated_at`. Writing one raised `42703` and aborted this transaction, which is why
       // the "schema variance" fallback underneath could never help: once a statement fails inside

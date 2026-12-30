@@ -2,7 +2,9 @@
  * D7 support — read models and restore execution for admin evidence UI.
  */
 
-import { refusingOutsideHome } from '../org/home-org'
+import { HomeOrgElsewhereError, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isOrgActive } from '../org/org-membership'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -748,6 +750,10 @@ export async function restoreDeprovisionEvent(options: {
         'EVENT_NOT_APPLIED',
         'Deprovision event is no longer applied',
       )
+    }
+    // Strict mode: nothing is given back here to somebody who belongs to another organization by now.
+    if (isMultiOrgStrict() && await isHomeOrgElsewhere(client, { userId: eventOwner, orgId: event.org_id })) {
+      throw new HomeOrgElsewhereError()
     }
 
     const effectsResult = await client.query(

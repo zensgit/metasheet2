@@ -42,7 +42,8 @@ import {
   upsertActiveUserOrgMembership,
   deactivateUserOrgMembershipIfNoOtherActiveBinding,
 } from './directory-sync'
-import { refusingOutsideHome } from '../org/home-org'
+import { isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
@@ -724,7 +725,9 @@ export async function createLocalAccount(input: CreateLocalAccountInput): Promis
     return await withLocalAnchorTransaction(input.orgId, async (client, integration) => {
       const lockedUsers = await lockUsersForAccessGraphWrite(client, [localUserId])
       const user = lockedUsers.get(localUserId)
-      if (!user) throw new LocalDirectoryNotFoundError('local user not found')
+      // Strict mode: somebody who belongs to another organization is answered like somebody who does not exist.
+      const elsewhere = isMultiOrgStrict() && await isHomeOrgElsewhere(client, { userId: localUserId, orgId: input.orgId })
+      if (!user || elsewhere) throw new LocalDirectoryNotFoundError('local user not found')
       if (!user.isActive) throw new LocalDirectoryConflictError('local user is inactive')
 
       const name = normalizeText(input.name) || normalizeText(user.name) || normalizeText(user.email) || localUserId
