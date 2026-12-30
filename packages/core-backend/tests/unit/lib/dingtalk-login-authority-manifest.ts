@@ -347,9 +347,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "module > load JWT library",
   ],
   "packages/core-backend/src/multitable/template-install-dedupe.ts": [
-    "runDeduplicatedIntent > dynamic delete from [TEMPLATE_INSTALL_LEDGER_TABLE, TEMPLATE_INSTALL_LEDGER_TABLE, strict ? ' AND tenant_id = $2' : '', TEMPLATE_INSTALL_SWEEP_LIMIT]",
+    "runDeduplicatedIntent > dynamic delete from [TEMPLATE_INSTALL_LEDGER_TABLE, TEMPLATE_INSTALL_LEDGER_TABLE, strict ? ' AND owner_org_id = $2' : '', TEMPLATE_INSTALL_SWEEP_LIMIT]",
     "runDeduplicatedIntent > dynamic delete from [TEMPLATE_INSTALL_LEDGER_TABLE]",
-    "runDeduplicatedIntent > dynamic insert into [TEMPLATE_INSTALL_LEDGER_TABLE]",
+    "runDeduplicatedIntent > dynamic insert into [TEMPLATE_INSTALL_LEDGER_TABLE, strict ? '\\n RETURNING owner_org_id' : '']",
   ],
   "packages/core-backend/src/rbac/authorization-input-writers.ts": [
     "module > applyRecyclePurge",
