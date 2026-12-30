@@ -1,0 +1,74 @@
+{
+  "id": "b08j1",
+  "items": [
+    {
+      "id": "h3-ev-own",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "WHERE table_name = 'multitable_api_tokens' AND noted_by = 'migration:api-tokens' AND level = 'direct'",
+      "new": "WHERE table_name = 'multitable_api_tokens' AND noted_by = 'migration:api-tokens'",
+      "how": "重跑时连人工裁定的证据一起删",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-ev-sheet",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "JOIN meta_bases b ON b.id = s.base_id\n   WHERE b.org_id IS NOT NULL",
+      "new": "JOIN meta_bases b ON b.id = s.base_id\n   WHERE true",
+      "how": "没有组织的表也给令牌投票",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-ev-single",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "WHERE (SELECT count(*) FROM orgs) = 1",
+      "new": "WHERE true",
+      "how": "不止一个组织时也按「唯一组织」给令牌投票",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-event-null",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CommentService.ts",
+      "old": "return actingOrgId ? [{ organizationId: actingOrgId }] : null",
+      "new": "return actingOrgId ? [{ organizationId: actingOrgId }] : []",
+      "how": "表不属于任何组织时仍当作可以广播",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

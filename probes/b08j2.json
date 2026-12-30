@@ -1,0 +1,89 @@
+{
+  "id": "b08j2",
+  "items": [
+    {
+      "id": "h3-event-source",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CommentService.ts",
+      "old": "if (!isMultiOrgStrict()) return []",
+      "new": "if (true) return []",
+      "how": "评论事件不再查表的组织",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-except-org",
+      "slice": "H3",
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "old": "if (except && isMultiOrgStrict() && !senderOrg) return",
+      "new": "if (false) return",
+      "how": "例外发送者没有组织也继续投递",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-index-contrib",
+      "slice": "H3",
+      "file": "packages/core-backend/src/index.ts",
+      "old": "const org = isMultiOrgStrict() ? { authenticatedTenantId: yjsWsAdapter.contributionOrganization(contributions) } : {}",
+      "new": "const org = {}",
+      "how": "刷写时不再用合并写入的组织去看表是否还在",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-index-fence",
+      "slice": "H3",
+      "file": "packages/core-backend/src/index.ts",
+      "old": "if (authenticatedTenantId && !await isSheetInsideFence(pool.query.bind(pool), sheetId, { authenticatedTenantId })) return null",
+      "new": "if (false) return null",
+      "how": "记录读取不再因为表不在本组织而当作不存在",
+      "unit": [
+        "tests/unit/collab-realtime-protection.test.ts",
+        "tests/unit/comment-push-source.guard.test.ts",
+        "tests/unit/yjs-production-wiring.test.ts",
+        "tests/unit/yjs-record-write-hold.test.ts",
+        "tests/unit/yjs-guarded-writes.test.ts",
+        "tests/unit/realtime-channel-closed-world.guard.test.ts"
+      ],
+      "db": [
+        "tests/integration/realtime-acting-org.db.test.ts",
+        "tests/integration/realtime-authority-read.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}

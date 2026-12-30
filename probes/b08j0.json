@@ -1,0 +1,69 @@
+{
+  "id": "b08j0",
+  "items": [
+    {
+      "id": "h3-down-shadow",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "IF mo.mo_rule_mode('isolation') <> 'shadow' OR mo.mo_multi_org_latched() THEN\n       RAISE EXCEPTION 'API token down refused: isolation has left shadow'",
+      "new": "IF false THEN\n       RAISE EXCEPTION 'API token down refused: isolation has left shadow'",
+      "how": "隔离已离开影子或已闩上，回滚仍继续",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-ev-assigned",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "WHERE v.table_name = 'multitable_api_tokens' AND v.row_id = t.id AND v.verdict = 'assigned'",
+      "new": "WHERE v.table_name = 'multitable_api_tokens' AND v.row_id = t.id",
+      "how": "不是 assigned 的裁定也写进令牌",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-ev-base",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "JOIN meta_bases b ON b.id = ANY(t.base_ids)\n   WHERE b.org_id IS NOT NULL",
+      "new": "JOIN meta_bases b ON b.id = ANY(t.base_ids)\n   WHERE true",
+      "how": "没有组织的 Base 也给令牌投票",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    },
+    {
+      "id": "h3-ev-home",
+      "slice": "H3",
+      "file": "packages/core-backend/src/db/migrations/zzzz20261229233000_org_api_tokens.ts",
+      "old": "WHERE NOT EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = h.user_id AND m.org_id <> h.org_id)",
+      "new": "WHERE true",
+      "how": "创建人去过别的组织，家组织仍给令牌投票",
+      "unit": [
+        "tests/unit/api-token-strict-session-routes.test.ts",
+        "tests/unit/api-token-table-writer-census.test.ts"
+      ],
+      "db": [
+        "tests/integration/multitable-api-token-org.db.test.ts"
+      ],
+      "web": []
+    }
+  ]
+}
