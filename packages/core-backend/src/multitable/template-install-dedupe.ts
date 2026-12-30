@@ -426,10 +426,10 @@ export async function runDeduplicatedIntent(
   input: RunDeduplicatedIntentInput,
 ): Promise<DeduplicatedTemplateInstall> {
   const { query, scope, install } = input
+  // `tenant_id` 是去重作用域的一部分(编进指纹),不是归属:归属在 `owner_org_id`,由库按 Base 填。所以按指纹读写的
+  // 语句两种方式下相同 —— 同一指纹必然是同一租户;Base 不在本组织的旧账由 priorActionIsStillLive 判为陈账,删掉重做。
   const strict = isMultiOrgStrict()
   if (strict && !scope.tenantId?.trim()) throw new Error('A template installation organization is required')
-  const tenantCondition = strict ? ' AND tenant_id = $2' : ''
-  const sameTenant = strict ? ` WHERE ${TEMPLATE_INSTALL_LEDGER_TABLE}.tenant_id = EXCLUDED.tenant_id` : ''
   const windowMs = input.windowMs ?? TEMPLATE_INSTALL_DEDUPE_WINDOW_MS
   const digest = buildIntentScopeDigest(scope)
 
@@ -450,8 +450,8 @@ export async function runDeduplicatedIntent(
     `SELECT base_id, sheet_ids, response, tenant_id, actor_id, template_id, workspace_id, intent_kind
        FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
       WHERE scope_digest = $1
-        AND installed_at > now() - ($2::bigint * interval '1 millisecond')${strict ? ' AND tenant_id = $3' : ''}`,
-    strict ? [digest, windowMs, scope.tenantId] : [digest, windowMs],
+        AND installed_at > now() - ($2::bigint * interval '1 millisecond')`,
+    [digest, windowMs],
   )
   const prior = (priorResult.rows?.[0] ?? null) as LedgerRow | null
   if (prior && rowMatchesScope(prior, scope)) {
@@ -470,8 +470,7 @@ export async function runDeduplicatedIntent(
       return { replayed: true, baseId: priorBaseId, body: prior.response, lockHeld }
     }
     // ③ 陈账:删掉,继续往下真做。
-    await ledgerQuery(query, `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE} WHERE scope_digest = $1${tenantCondition}`,
-      strict ? [digest, scope.tenantId] : [digest])
+    await ledgerQuery(query, `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE} WHERE scope_digest = $1`, [digest])
   }
 
   // ④ 真做 + 记账。`template_id` 列承载 intentKey(模板安装 = templateId;别的 kind = 自己的键),
@@ -494,7 +493,7 @@ export async function runDeduplicatedIntent(
        sheet_ids = EXCLUDED.sheet_ids,
        response = EXCLUDED.response,
        installed_at = EXCLUDED.installed_at,
-       intent_kind = EXCLUDED.intent_kind${sameTenant}`,
+       intent_kind = EXCLUDED.intent_kind`,
     [
       digest,
       scope.tenantId,
@@ -516,7 +515,7 @@ export async function runDeduplicatedIntent(
     `DELETE FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
       WHERE scope_digest IN (
         SELECT scope_digest FROM ${TEMPLATE_INSTALL_LEDGER_TABLE}
-         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')${tenantCondition}
+         WHERE installed_at < now() - ($1::bigint * interval '1 millisecond')${strict ? ' AND tenant_id = $2' : ''}
          ORDER BY installed_at
          LIMIT ${TEMPLATE_INSTALL_SWEEP_LIMIT}
          FOR UPDATE SKIP LOCKED

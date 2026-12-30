@@ -420,7 +420,7 @@ function normalizeTenantId(value: unknown): string | null {
  * them in `scopes`. Both the load-failure snapshot and the re-seal's stale check go through this
  * one function, so "the row changed since it failed to load" is a like-for-like comparison.
  */
-function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'workspace_id' | 'tenant_id' | 'tenant_backfilled' | 'scope_kind'>): {
+function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'workspace_id' | 'tenant_id' | 'tenant_backfilled' | 'tenant_before' | 'scope_kind'>): {
   ownerId: string | null
   workspaceId: string | null
   tenantId: string | null
@@ -431,7 +431,10 @@ function scopeSnapshotOfRecord(record: Pick<DataSourceRecord, 'owner_id' | 'work
     workspaceId: record.workspace_id ?? null,
     // Older databases do not have these columns. Treat absent or
     // malformed scope metadata as the narrowest legacy posture.
-    tenantId: !isMultiOrgStrict() && record.tenant_backfilled ? null : normalizeTenantId(record.tenant_id),
+    // Compatibility mode goes on with the tenant that the backfill replaced.
+    tenantId: normalizeTenantId(
+      !isMultiOrgStrict() && (record.tenant_backfilled || typeof record.tenant_before === 'string') ? record.tenant_before : record.tenant_id,
+    ),
     scopeKind: isDataSourceScopeKind(record.scope_kind) ? record.scope_kind : 'legacy_private',
   }
 }
@@ -453,6 +456,7 @@ interface DataSourceRecord {
   workspace_id: string | null
   tenant_id?: string | null
   tenant_backfilled?: boolean
+  tenant_before?: string | null
   scope_kind?: string | null
   is_active: boolean
   auto_connect: boolean
