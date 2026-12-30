@@ -189,6 +189,17 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     }
   })
 
+  it('is not made for an organization that closed after the request began', async () => {
+    const { createStockPrepMembersHostPort } = await import('../../src/services/stock-preparation-members-host')
+    const [closed, name] = [`closed-${suffix}`, `closed ${suffix}`]
+    await q("INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'auto', 'test')", [closed])
+    await q("UPDATE orgs SET status = 'closed', closed_at = now() WHERE org_id = $1", [closed])
+    await expect(createStockPrepMembersHostPort().createCustomRole({
+      actorId: fx.users.bAdmin, authenticatedTenantId: closed, name, permissionCodes: ['stock-prep:read'],
+    })).rejects.toMatchObject({ status: 403, code: 'SESSION_ORG_REQUIRED' })
+    expect(await q('SELECT id FROM roles WHERE name = $1', [name])).toEqual([])
+  })
+
   it.each(uses)('$actor gives it $name only when it belongs here, also while nobody holds it', async (use) => {
     const refusals = new Set<string>()
     for (const [kind, role] of Object.entries(roles)) {
@@ -219,6 +230,45 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     for (const role of [roles.theirs, roles.nobodys, roles.unknown]) expect(said(await attach('delegate', role))).toEqual(UNKNOWN_CUSTOM)
     // Its own role is found: the refusal is about the project.
     expect((await attach('delegate', roles.ours)).status).toBe(409)
+  })
+
+  it('answers another organization the same while people there hold it, and while they are changing it', async () => {
+    const send = async (role: string) => {
+      const reply = await change('delegate', role, { permissionCodes: ['stock-prep:read', 'stock-prep:pull'] })
+      return { ...said(reply), text: reply.text.replaceAll(role, 'the role') }
+    }
+    const unknown = await send(roles.unknown)
+    expect(unknown).toMatchObject(UNKNOWN_CUSTOM)
+    await reset(roles.theirs)
+    await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [fx.users.bMember, roles.theirs])
+    const before = await stored(roles.theirs)
+    expect(await send(roles.theirs)).toEqual(unknown)
+    await inTransaction(async (run) => {
+      await run('SELECT id FROM roles WHERE id = $1 FOR UPDATE', [roles.theirs])
+      expect(await send(roles.theirs)).toEqual(unknown)
+    })
+    expect(await stored(roles.theirs)).toEqual(before)
+    await reset(roles.theirs)
+  })
+
+  it('is taken on the delegation page only when it belongs here', async () => {
+    for (const actor of ['delegate', 'aAdmin'] as const) {
+      const take = async (role: string) => {
+        const reply = await fx.call(actor, 'POST', `/api/admin/role-delegation/users/${member}/roles/unassign`, { body: { roleId: role } })
+        return { ...said(reply), text: reply.text.replaceAll(role, 'the role') }
+      }
+      const held = [roles.ours, roles.theirs]
+      for (const role of held) {
+        await reset(role)
+        await q('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [member, role])
+      }
+      const unknown = await take(roles.unknown)
+      expect(unknown).toMatchObject(UNKNOWN_ROLE)
+      expect(await take(roles.theirs)).toEqual(unknown)
+      expect((await take(roles.ours)).status).toBe(200)
+      expect(await Promise.all(held.map(async role => (await stored(role)).holders))).toEqual([0, 1])
+      await reset(roles.theirs)
+    }
   })
 
   it('is listed only where it belongs', async () => {
@@ -252,6 +302,37 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     const others = await q("SELECT count(*)::int AS n FROM roles r LEFT JOIN role_home_org o ON o.role_id = r.id WHERE r.id LIKE 'stock-prep\\_c\\_%' AND o.org_id IS DISTINCT FROM $1", [fx.orgs.a])
     expect(before.data.data.total - page.data.data.total).toBe(others[0].n)
     for (const role of Object.values(roles)) await reset(role)
+  })
+
+  it('is named in the preview of an approval only where it belongs', async () => {
+    const used = [roles.ours, roles.theirs]
+    for (const role of used) await reset(role)
+    await q('UPDATE roles SET approval_usable = true WHERE id = ANY($1::text[])', [used])
+    const names: Record<string, string[]> = {}
+    for (const role of used) {
+      const template = await fx.call('aMember', 'POST', '/api/approval-templates', { body: {
+        key: `preview-${randomUUID()}`, name: 'Preview',
+        formSchema: { fields: [{ id: 'summary', type: 'text', label: 'Summary', required: true }] },
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', name: 'Start', config: {} },
+            { key: 'step', type: 'approval', name: 'Step', config: { mode: 'any', assigneeSources: [{ kind: 'static_role', roleIds: [roles.ours] }] } },
+            { key: 'end', type: 'end', name: 'End', config: {} },
+          ],
+          edges: [{ key: 'first', source: 'start', target: 'step' }, { key: 'last', source: 'step', target: 'end' }],
+        },
+      } })
+      expect(template.status, template.text).toBe(201)
+      // Which roles one may name when a template is saved is asked elsewhere; this one names it already.
+      await q('UPDATE approval_template_versions SET approval_graph = replace(approval_graph::text, $2, $3)::jsonb WHERE template_id = $1',
+        [template.data.id, roles.ours, role])
+      const preview = () => fx.call('aMember', 'POST', `/api/approval-templates/${template.data.id}/route-preview`, { body: { sampleFormData: { summary: 'x' } } })
+      const replies = [await preview(), await compatibility(preview)]
+      for (const reply of replies) expect(reply.status, reply.text).toBe(200)
+      names[role] = replies.map(reply => reply.data.route[0].assignees[0].name)
+    }
+    // Strict mode, then compatibility mode. Without a name the page shows the id that stands in the template.
+    expect(names).toEqual({ [roles.ours]: ['made', 'made'], [roles.theirs]: [roles.theirs, 'made'] })
   })
 
   it('leaves the changes of another organization out of the recent changes of the page', async () => {
