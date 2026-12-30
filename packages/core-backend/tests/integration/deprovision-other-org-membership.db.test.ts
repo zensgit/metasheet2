@@ -281,7 +281,8 @@ suite('departure from one of several organizations', () => {
       for (const staysElsewhere of [true, false]) {
         const userId = await newUser()
         await join(userId, former, false)
-        if (staysElsewhere) await join(userId, other)
+        // The first membership is the home; a restore gives none back away from it.
+        if (staysElsewhere) for (const orgId of [left, other]) await join(userId, orgId)
         const connection = await connect(left)
         const ext = await employ(connection, userId)
         await run(connection)
