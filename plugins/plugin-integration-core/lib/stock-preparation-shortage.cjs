@@ -1,13 +1,16 @@
 'use strict'
 
-const { toDecimal } = require('./stock-preparation-quantity.cjs')
+const { toDecimal, formatDecimal: format } = require('./stock-preparation-quantity.cjs')
 const { issueUnitOf } = require('./stock-preparation-unit-context.cjs')
 
 const SCOPE = ['tenant', 'ledger', 'inventorySnapshot']
 const LINE_ID = ['projectInstance', 'snapshotBatchId', 'stockPrepLineId']
 const DECIMAL = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/
+const TRANSIT_REASONS = ['in_transit_not_configured', 'in_transit_permission_denied', 'in_transit_read_failed']
 const REVIEW_PRIORITY = [
-  'missing_unit', 'stale_stock', 'invalid_quantity', 'conflicting_line',
+  'missing_unit', 'stale_stock',
+  'reserved_not_configured', 'reserved_permission_denied', 'reserved_read_failed',
+  ...TRANSIT_REASONS, 'negative_stock', 'invalid_quantity', 'conflicting_line',
   'conflicting_stock', 'unit_mismatch', 'missing_stock',
 ]
 
@@ -52,16 +55,6 @@ function validateInput(input) {
   return null
 }
 
-function format(units, places) {
-  if (places === 0) return String(units)
-  const digits = String(units).padStart(places + 1, '0')
-  const point = digits.length - places
-  let end = digits.length
-  while (end > point && digits[end - 1] === '0') end--
-  const whole = digits.slice(0, point)
-  return end === point ? whole : whole + '.' + digits.slice(point, end)
-}
-
 function quantity(value) {
   // Generated issueQtyFinal can be numeric. Decimal text never crosses a
   // Number boundary, and an already lossy integer cannot be recovered here.
@@ -101,6 +94,7 @@ function summarize({ group, amounts }, { netAvailable, inTransit }) {
     netAvailable: netAvailable.text,
     shortage: format(demand > available ? demand - available : 0n, places),
     inTransit: inTransit.text,
+    ...(inTransit.reason && { inTransitReason: inTransit.reason }),
   }
 }
 
@@ -138,20 +132,20 @@ function indexDemand(lines) {
 }
 
 function addStock(entry, row) {
-  if (own(row, 'fresh') !== true) {
-    markForReview(entry, 'stale_stock')
-    return
+  if (own(row, 'fresh') !== true) return markForReview(entry, 'stale_stock')
+  if (own(row, 'status') === 'review') {
+    return markForReview(entry, firstReason(own(row, 'reason')) || 'invalid_quantity')
   }
   const netAvailable = quantity(own(row, 'netAvailable'))
-  const inTransit = quantity(own(row, 'inTransit'))
+  const transit = own(row, 'inTransit')
+  const reason = own(row, 'inTransitReason')
+  const inTransit = transit === null && TRANSIT_REASONS.includes(reason) ? { text: null, reason } : quantity(transit)
   const reserved = Object.hasOwn(row, 'reservedAlreadyDeducted') ? quantity(row.reservedAlreadyDeducted) : undefined
-  if (!netAvailable || !inTransit || reserved === null) {
-    markForReview(entry, 'invalid_quantity')
-    return
-  }
+  if (!netAvailable || !inTransit || reserved === null) return markForReview(entry, 'invalid_quantity')
   const previous = entry.stock
   if (previous) {
     if (previous.netAvailable.text !== netAvailable.text || previous.inTransit.text !== inTransit.text
+      || previous.inTransit.reason !== inTransit.reason
       || (previous.reserved && reserved && previous.reserved.text !== reserved.text)) {
       markForReview(entry, 'conflicting_stock')
     }
@@ -203,4 +197,4 @@ function calculateStockPreparationShortage(input) {
   return { status: 'partial', lineCount, groups }
 }
 
-module.exports = { calculateStockPreparationShortage }
+module.exports = { calculateStockPreparationShortage, shortageReviewReason: firstReason }
