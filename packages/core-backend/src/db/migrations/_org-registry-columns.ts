@@ -129,4 +129,5 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'integration_yida_config_actions.tenant_id': 'zzzz20261228100000_create_integration_yida_config_actions.ts',
   'integration_yida_target_edit_drafts.tenant_id': 'zzzz20261230100000_create_integration_yida_target_edit_drafts.ts',
   'integration_yida_target_reanchors.tenant_id': 'zzzz20261227210000_create_integration_yida_target_reanchors.ts',
+  'approval_personal_notices.org_id': 'zzzz20261229130000_create_approval_personal_notices.ts',
 })

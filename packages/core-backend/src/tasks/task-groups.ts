@@ -281,6 +281,16 @@ export function parseTargetGroupId(body: unknown): ParseTargetGroupIdResult {
   return { ok: false, reason: 'invalid_group' }
 }
 
+export type ParseExpectedGroupIdResult = { ok: true; expected?: { groupId: string | null } } | { ok: false; reason: 'invalid_group' }
+
+/** The group the page showed the task in, when a placement says so: an optional `expectedGroupId`,
+ *  read like `groupId` (`null` is the default group). Without the key nothing is compared. */
+export function parseExpectedGroupId(body: unknown): ParseExpectedGroupIdResult {
+  if (body === null || typeof body !== 'object' || !Object.prototype.hasOwnProperty.call(body, 'expectedGroupId')) return { ok: true }
+  const parsed = parseTargetGroupId({ groupId: (body as Record<string, unknown>).expectedGroupId })
+  return parsed.ok === true ? { ok: true, expected: { groupId: parsed.groupId } } : parsed
+}
+
 export type PlanGroupItemOrderResult =
   | { ok: true; before: string[]; after: string[] }
   | { ok: false; reason: 'invalid_position' }

@@ -670,6 +670,12 @@ export async function transferTaskListOwner(input: {
 // List items (S7, design §3.4, §4.3, §4.4)
 // ---------------------------------------------------------------------------------------------
 
+export interface TaskListAssigneeJson {
+  userId: string
+  name: string | null
+  completedAt: string | null
+}
+
 /** The body of both item writes. */
 export interface TaskListItemJson {
   listId: string
@@ -718,11 +724,36 @@ async function writeTaskItemEvent(
   }
 }
 
+/** The assignees of one page of tasks, in one read. Someone who has left keeps their name here, as on
+ *  the task's own page: they are still assigned until somebody removes them. */
+async function loadListAssignees(db: Db, orgId: string, taskIds: string[]): Promise<Map<string, TaskListAssigneeJson[]>> {
+  const byTask = new Map<string, TaskListAssigneeJson[]>()
+  if (taskIds.length === 0) return byTask
+  const result = await db.query(
+    `SELECT ta.task_id, ta.user_id, ta.completed_at, u.name
+       FROM task_assignees ta
+       LEFT JOIN user_orgs uo ON uo.user_id = ta.user_id AND uo.org_id = $2
+       LEFT JOIN users u ON u.id = uo.user_id
+      WHERE ta.task_id = ANY($1::text[])
+      ORDER BY ta.task_id, ta.user_id COLLATE "C"`,
+    [taskIds, orgId],
+  )
+  for (const row of result.rows) {
+    const taskId = String(row.task_id)
+    const people = byTask.get(taskId) ?? []
+    people.push({ userId: String(row.user_id), name: displayNameOf(row.name), completedAt: isoOrNullOf(row.completed_at) })
+    byTask.set(taskId, people)
+  }
+  return byTask
+}
+
 /**
  * `GET /api/task-lists/:id/items`: the list's live tasks, with the item columns of `GET /api/tasks`.
  * ASSUMPTION(task-m4): [own-43] as the events and roster reads: the list is resolved for a member
  * first (404), then the page is parsed (422); no org claim is 404 at the route. The order is the
  * task page order (`TASK_PAGE_SORT_KEY`); `total` is the unpaged count under the same condition.
+ * Each row names its assignees: a member's list role grants `view` on every task of the list, the
+ * ability that opens `GET /api/tasks/:id/people` with the same names.
  */
 export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number; nextCursor: string | null }> {
   return readListPage('task-list.items', input, async (db, page) => {
@@ -733,7 +764,13 @@ export async function listTaskListItems(input: TaskListPageInput): Promise<{ ite
       paged.params,
     )
     const counted = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
-    return { ...taskCursorPage(rows.rows, page.limit), total: Number(counted.rows[0]?.n ?? 0) }
+    const { items, nextCursor } = taskCursorPage(rows.rows, page.limit)
+    const assignees = await loadListAssignees(db, input.orgId, items.map((row) => String(row.id)))
+    return {
+      items: items.map((row) => ({ ...row, assignees: assignees.get(String(row.id)) ?? [] })),
+      nextCursor,
+      total: Number(counted.rows[0]?.n ?? 0),
+    }
   })
 }
 

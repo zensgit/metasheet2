@@ -6859,7 +6859,8 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             const tenantRequired = Object.fromEntries(['holds', 'evidence', 'keep', 'confirm', 'detail', 'end'].map((route) => [route, '403:OPERATOR_SCOPE_TENANT_REQUIRED']))
             expect(observed).toEqual({
               operator: forbidden,
-              tenantless: tenantRequired,
+              // With the host's writer coordination the hold page resolves the caller's tenant before its handler runs.
+              tenantless: { ...tenantRequired, holds: '400:TENANT_REQUIRED' },
               refusalsWroteNoAudit: true,
               foreignEqualsUnknown: true,
               unknown: { holds: '200:ok', evidence: `404:${DC.HOLD_NOT_FOUND}`, keep: `404:${DC.HOLD_NOT_FOUND}`, confirm: `404:${DC.HOLD_NOT_FOUND}`, detail: `404:${DC.CONTINUATION_NOT_FOUND}`, end: `404:${DC.CONTINUATION_NOT_FOUND}` },
@@ -8381,7 +8382,8 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
             console.log(`[S8-08] ${JSON.stringify(observed)}`)
             expect(observed).toEqual({
               reader: ['403:FORBIDDEN:', '403:FORBIDDEN:', '403:FORBIDDEN:'],
-              platform: ['403:OPERATOR_SCOPE_TENANT_REQUIRED:', '403:OPERATOR_SCOPE_TENANT_REQUIRED:', '403:OPERATOR_SCOPE_TENANT_REQUIRED:'],
+              // The current plan is read under the host's writer coordination, which asks for the tenant first.
+              platform: ['400:TENANT_REQUIRED:', '403:OPERATOR_SCOPE_TENANT_REQUIRED:', '403:OPERATOR_SCOPE_TENANT_REQUIRED:'],
               auditsAfterRefusals: 0,
               foreign: `404:${DC.CHANGE_PLAN_NOT_FOUND}:`,
               sameBytes: true,

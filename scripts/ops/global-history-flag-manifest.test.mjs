@@ -22,6 +22,7 @@ import {
   GLOBAL_HISTORY_FLAG_MANIFEST,
   evaluateFlagRules,
   isActivated,
+  isActivatedIn,
   isMisconfiguredTruthy,
   renderFlagValueForOperator,
 } from './global-history-flag-manifest.mjs'
@@ -634,6 +635,7 @@ function globalHistoryFlagsInSource() {
   // Approval center read-state badges (test report 2026-10-08): default-OFF exact-'true' switches,
   // one family by name shape so a new badge switch joins the population as soon as source reads it.
   const approvalBadges = grepFlagTokens('APPROVAL_[A-Z_0-9]+_BADGE_ENABLED')
+  tokens.push(...grepFlagTokens('APPROVAL_PERSONAL_[A-Z_0-9]+_ENABLED'))
   // 一个项目一张备料表 (ADR adr-stock-prep-project-sheets-20261008 S1, R-35): the FIRST flags in this
   // registry that are read by plugin-integration-core rather than by core-backend (AGENTS.md: every
   // new env flag is registered here; the ADR §8 names this manifest explicitly). One family by name
@@ -2622,6 +2624,37 @@ test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: the registry entry and both envir
   }
 })
 
+
+test('personal approval channels require exact opt-in and never fall back from DingTalk to WeCom', () => {
+  const dingTalk = GLOBAL_HISTORY_FLAG_BY_KEY.APPROVAL_PERSONAL_DINGTALK_ENABLED
+  const weCom = GLOBAL_HISTORY_FLAG_BY_KEY.APPROVAL_PERSONAL_WECOM_ENABLED
+  const source = 'packages/core-backend/src/services/approval-personal-policy.ts'
+  const policy = readRepoSource(source)
+  assert.deepEqual(grepFlagTokens('APPROVAL_PERSONAL_[A-Z_0-9]+_ENABLED', { file: source }).sort(), [dingTalk.key, weCom.key])
+  for (const spec of [dingTalk, weCom]) {
+    assert.equal(spec.source, source + '#approvalNoticeChannel')
+    assert.ok(policy.includes(`env.${spec.key} === 'true'`))
+    assert.equal(spec.type, 'boolean')
+    assert.equal(spec.danger, 'high')
+    assert.deepEqual(spec.conflictsWith, [])
+    assert.equal(isActivated(spec, 'true'), true)
+    for (const raw of [undefined, '', 'false', '0', 'TRUE', 'True', ' true', 'true ', '1', 'yes', 'on']) {
+      assert.equal(isActivated(spec, raw), false, spec.key)
+    }
+  }
+  assert.deepEqual(dingTalk.dependsOn, ['EXTERNAL_NOTIFICATION_DELIVERY_ENABLED', 'USER_NOTIFICATION_PREFERENCES_ENABLED', 'DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED'])
+  assert.deepEqual(weCom.dependsOn, dingTalk.dependsOn)
+  const both = {
+    EXTERNAL_NOTIFICATION_DELIVERY_ENABLED: 'true',
+    USER_NOTIFICATION_PREFERENCES_ENABLED: 'true',
+    DIRECTORY_INTEGRATION_CAPABILITIES_ENABLED: 'true',
+    [dingTalk.key]: 'true',
+    [weCom.key]: 'true',
+  }
+  assert.equal(isActivatedIn(dingTalk, both), true)
+  assert.equal(isActivatedIn(weCom, both), false)
+  assert.equal(isActivatedIn(weCom, { ...both, [dingTalk.key]: 'TRUE' }), true)
+})
 
 test('external notification delivery: read-site registration is complete and non-vacuous', () => {
   const keys = grepFlagTokens('EXTERNAL_NOTIFICATION_[A-Z_0-9]+').filter((key) => key.endsWith('_ENABLED')).sort()
