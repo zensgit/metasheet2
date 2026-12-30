@@ -14,6 +14,10 @@ export function pauseOnboardingTimer() {
   runtime().stopOnboardingRuntime()
 }
 
+/** People have random ids, so their order says nothing. */
+const listed = <T extends { members: string[]; inbox: string[] }>(row: T): T =>
+  ({ ...row, members: [...row.members].sort(), inbox: [...row.inbox].sort() })
+
 /** ⑨ The timer has no caller. Each rule must choose its own roster and recheck membership before reminding it. */
 export async function checkOnboardingTimer(fx: MultiOrgFixture): Promise<void> {
   const { runDueElearningOnboarding } = await import('../../../src/services/elearning-onboarding')
@@ -81,10 +85,10 @@ export async function checkOnboardingTimer(fx: MultiOrgFixture): Promise<void> {
           ARRAY(SELECT user_id FROM meta_record_subscription_notifications WHERE record_id=a.id::text ORDER BY user_id) AS inbox,
           ARRAY(SELECT kind FROM elearning_onboarding_followups WHERE assignment_id=a.id ORDER BY kind) AS receipts
         FROM elearning_assignments a LEFT JOIN elearning_onboarding_batches b ON b.assignment_id=a.id
-        WHERE a.course_version_id=ANY($1::uuid[]) ORDER BY a.org_id, a.deadline`, [versions])).rows
+        WHERE a.course_version_id=ANY($1::uuid[]) ORDER BY a.org_id, a.deadline`, [versions])).rows.map(listed)
     }
-    const firstA = { ...a, members: [aMember], inbox: [aMember], receipts: [] }
-    const firstB = { ...b, members: [bMember, moved], inbox: [bMember, moved], receipts: [] }
+    const firstA = listed({ ...a, members: [aMember], inbox: [aMember], receipts: [] as string[] })
+    const firstB = listed({ ...b, members: [bMember, moved], inbox: [bMember, moved], receipts: [] as string[] })
     // Organization lifecycle is independent of app installation and membership.
     await changeOrganizationStatus(client, b.org, 'suspend')
     expect(await scan(1)).toEqual([firstA])
@@ -100,7 +104,7 @@ export async function checkOnboardingTimer(fx: MultiOrgFixture): Promise<void> {
       { ...firstA, inbox: [aAdmin, aMember, aMember], receipts: ['late', 'overdue'] },
       { ...a, members: [moved], inbox: [moved], receipts: [] },
       { ...firstB, inbox: [bAdmin, bMember, bMember, moved], receipts: ['late', 'overdue'] },
-    ]
+    ].map(listed)
     expect(await scan()).toEqual(expected)
     expect(await scan()).toEqual(expected)
   } finally {
