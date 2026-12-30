@@ -8771,6 +8771,17 @@ function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
   })
 }
 
+/**
+ * The subject of a grant stands in the path of these routes, so a role that is not of the organization, or does not exist,
+ * is not found. In a body the same role is a wrong reference (422).
+ */
+function sendGrantSubjectRefusal(res: Response, subjectType: string, err: unknown): Response | null {
+  if (subjectType === 'role' && err instanceof PrincipalNotInOrgError) {
+    return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Role not found' } })
+  }
+  return sendWriterFenceConflict(res, err)
+}
+
 function serializePatchFailure(recordId: string, err: unknown): PatchFailurePayload | null {
   if (err instanceof ConflictError) {
     return { recordId, code: 'CONFLICT', message: err.message }
@@ -12398,7 +12409,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError) return sendGrantSubjectRefusal(res, subjectType, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: the in-transaction liveness re-check (under the row lock) found the sheet gone. Same
       // values-free body the pre-transaction gate answers, so the window is not an existence oracle.
@@ -12804,7 +12815,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       return res.json({ ok: true, data: { viewId, subjectType, subjectId, permission: parsed.data.permission } })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError || err instanceof CrossOrgReferenceError) return sendGrantSubjectRefusal(res, subjectType, err)
       // #5938: in-transaction liveness re-check (under the owning sheet's row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       const hint = getDbNotReadyMessage(err)
@@ -13066,7 +13077,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         data: { sheetId, fieldId, subjectType, subjectId, visible: parsed.data.visible ?? true, readOnly: parsed.data.readOnly ?? false },
       })
     } catch (err) {
-      if (err instanceof PrincipalNotInOrgError) return sendWriterFenceConflict(res, err)
+      if (err instanceof PrincipalNotInOrgError) return sendGrantSubjectRefusal(res, subjectType, err)
       if (isRecoveryAuthorityBusyError(err)) return sendRecoveryAuthorityBusy(res)
       // #5938: in-transaction liveness re-check (under the sheet row lock) refused.
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)

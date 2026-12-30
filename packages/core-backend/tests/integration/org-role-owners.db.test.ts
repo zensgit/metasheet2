@@ -85,8 +85,10 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   interface Use { name: string; actor: ActorKey; send: (roleId: string) => Promise<Reply>; refusal: { status: number; code: string } }
   const change = (actor: ActorKey, roleId: string, body: Record<string, unknown>) => fx.call(actor, 'PATCH', `${MEMBERS}/custom-roles/${roleId}`, { body })
   const UNKNOWN_CUSTOM = { status: 404, code: 'STOCK_PREP_CUSTOM_ROLE_NOT_FOUND' }
-  /** The role is named in the body, or as the subject of a multitable permission. */
+  /** The role is named in the body. */
   const NOT_HERE = { status: 422, code: 'PRINCIPAL_NOT_IN_ORG' }
+  /** The role stands in the path, as the subject of a multitable permission. */
+  const NOT_FOUND = { status: 404, code: 'NOT_FOUND' }
 
   const managed = (actor: ActorKey): Use[] => [
     { name: 'a new name', actor, refusal: UNKNOWN_CUSTOM, send: role => change(actor, role, { name: `renamed ${randomUUID().slice(0, 8)}` }) },
@@ -112,9 +114,9 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
     const put = (path: string, body: Record<string, unknown>) => fx.call(actor, 'PUT', `/api/multitable/${path}`, { body })
     const ids = () => fx.objects.a.ids
     return [
-      { name: 'a sheet', actor, refusal: NOT_HERE, send: role => put(`sheets/${ids().sheet}/permissions/role/${role}`, { accessLevel: 'read' }) },
-      { name: 'a field', actor, refusal: NOT_HERE, send: role => put(`sheets/${ids().sheet}/field-permissions/${ids().field}/role/${role}`, { readOnly: true }) },
-      { name: 'a view', actor, refusal: NOT_HERE, send: role => put(`views/${ids().view}/permissions/role/${role}`, { permission: 'read' }) },
+      { name: 'a sheet', actor, refusal: NOT_FOUND, send: role => put(`sheets/${ids().sheet}/permissions/role/${role}`, { accessLevel: 'read' }) },
+      { name: 'a field', actor, refusal: NOT_FOUND, send: role => put(`sheets/${ids().sheet}/field-permissions/${ids().field}/role/${role}`, { readOnly: true }) },
+      { name: 'a view', actor, refusal: NOT_FOUND, send: role => put(`views/${ids().view}/permissions/role/${role}`, { permission: 'read' }) },
       { name: 'a record', actor, refusal: NOT_HERE,
         send: role => put(`sheets/${ids().sheet}/records/${ids().record}/permissions`, { subjectType: 'role', subjectId: role, accessLevel: 'read' }) },
     ]
