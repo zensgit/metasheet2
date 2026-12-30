@@ -196,11 +196,11 @@ describe.skipIf(!url)('strict mode HTTP surfaces', () => {
     }
     await fx.db.query(`INSERT INTO change_requests (id, snapshot_id, title, change_type, target_environment, status, requested_by)
       VALUES ($1, $2, 'change', 'config', 'staging', 'approved', $3)`, [change, after, fx.users.bMember])
-    const state = async () => (await fx.db.query(`SELECT (SELECT to_jsonb(v) FROM views v WHERE v.id = $1) AS view,
-        (SELECT to_jsonb(c) FROM change_requests c WHERE c.id = $2) AS change,
-        (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM snapshots s WHERE s.view_id = $1) AS snapshots,
-        (SELECT count(*)::int FROM snapshot_restore_log l WHERE l.snapshot_id = ANY($3)) AS restores,
-        (SELECT count(*)::int FROM change_history h WHERE h.entity_id = $2) AS history`, [view, change, [before, after]])).rows[0]
+    const state = async () => (await fx.db.query(`SELECT (SELECT to_jsonb(v) FROM views v WHERE v.id::text = $1::text) AS view,
+        (SELECT to_jsonb(c) FROM change_requests c WHERE c.id = $2::text) AS change,
+        (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM snapshots s WHERE s.view_id::text = $1::text) AS snapshots,
+        (SELECT count(*)::int FROM snapshot_restore_log l WHERE l.snapshot_id::text = ANY($3::text[])) AS restores,
+        (SELECT count(*)::int FROM change_history h WHERE h.entity_id = $2::text) AS history`, [view, change, [before, after]])).rows[0]
     const steps = [['deploy', {}, 'deployed'], ['rollback', { reason: 'wrong' }, 'rolled_back']] as const
     try {
       for (const [step, body, status] of steps) {
