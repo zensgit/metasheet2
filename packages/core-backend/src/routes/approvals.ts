@@ -4148,6 +4148,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
    * fewer rows than that answer implies, and a client that renders "this approver has nothing
    * pending" off an empty list is making a claim this endpoint does not support. Not reachable on
    * the shipped default.
+   *
+   * IN STRICT ORGANIZATION MODE `true` REACHES NO FURTHER THAN THE ACTING ORGANIZATION. Every list,
+   * read and action then stays inside the organization of the session, for an administrator too and
+   * whatever the pin says; approvals of other organizations are never part of what `true` promises.
    */
   r.get('/api/approvals/admin/capability', authenticate, async (req: Request, res: Response) => {
     try {

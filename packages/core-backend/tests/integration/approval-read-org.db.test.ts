@@ -14,6 +14,7 @@ import type { Socket } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getAccessPreset } from '../../src/auth/access-presets'
 import { LocalFsApprovalAttachmentStore } from '../../src/services/approval-attachment-storage'
+import { canReadApprovalInstance, readableApprovalInstances } from '../../src/services/approval-instance-readability'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Reply } from '../helpers/multi-org-fixture'
 import { collect, connectClient, once, settle, until } from '../helpers/realtime-protection-harness'
 
@@ -193,8 +194,6 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
 
   describe('the readability of many instances', () => {
     it('is what each of them answers alone', async () => {
-      // The module of the running server: it holds the mode that `compatible` changes.
-      const { canReadApprovalInstance, readableApprovalInstances } = await import('../../src/services/approval-instance-readability')
       const ids = [...OWNERS.flatMap(owner => ARMS.map(arm => idOf(owner, arm))), UNKNOWN, `plm:${UNKNOWN}`, '', idOf('b', 'own')]
       const sizes = new Set<number>()
       const compare = async (what: string, orgs: ReadonlyArray<string | undefined>) => {

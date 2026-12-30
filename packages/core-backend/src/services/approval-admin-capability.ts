@@ -47,6 +47,11 @@
  * Whoever flips `APPROVAL_S1_ORG_PIN_ENABLED` owns closing it, and the page's empty-state copy is
  * where it has to be closed.
  *
+ * STRICT ORGANIZATION MODE leaves the pin aside and confines every list, read and action to the
+ * organization of the session, for an administrator too. `true` then means an administrator of the
+ * approvals of the acting organization. The batch-transfer page stays right about that: it lists and
+ * transfers in the same organization, so an empty queue is one this session can transfer nothing from.
+ *
  * DELIBERATELY A SECOND SITE, NOT A REFACTOR OF ARM 5. `buildApprovalListScopeCondition` is
  * Lock-10 / OD-S1-8 governed and its own docblock frames its arm 5 and
  * `approval-instance-readability`'s arm 5 as two deliberate artifacts that agree by inspection. A
