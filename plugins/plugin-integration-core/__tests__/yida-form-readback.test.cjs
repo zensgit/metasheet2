@@ -72,6 +72,12 @@ test('fixed GET path/query/header uses exact credential strings and no body or o
   assert.equal(Object.isFrozen(readback), true)
 })
 
+test('single-instance GET accepts the official optional formUuid when it matches the configured form', async () => {
+  const readback = reader(async () => response(payload({}, { formUuid: 'synthetic-form' })), { formUuid: 'synthetic-form' })
+  const result = await readback.read(input(), { signal: signal() })
+  assert.deepEqual(result, { statusCode: 200, instanceId: 'synthetic-instance', formData: {} })
+})
+
 test('empty single-instance JSON uses the read-only batch-by-id compatibility endpoint', async () => {
   const controller = new AbortController()
   const calls = []
@@ -605,6 +611,15 @@ test('RC6: fixed POST search endpoint, closed body, access header only, no time 
   assert.equal(Object.isFrozen(result), true)
 })
 
+test('RC6: accepts the official instanceValue string and parses project number fields', async () => {
+  const result = await searcher(async () => response({ pageNumber: 1, totalCount: 1, data: [{
+    formInstanceId: 'FINST-1', formUuid: 'synthetic-form',
+    instanceValue: JSON.stringify({ project: 'R94-RAW-PROJECTNO-20261230', quantity: 1 }),
+  }] })).search(searchInput(), { signal: signal() })
+  assert.deepEqual(result.records, [{ formInstanceId: 'FINST-1',
+    formData: { project: 'R94-RAW-PROJECTNO-20261230', quantity: 1 } }])
+})
+
 test('RC6: closed input (extra key, bad page bounds) and non-literal switch make zero fetches', async () => {
   let calls = 0
   const fetch = async () => { calls += 1; return response(page()) }
@@ -629,6 +644,8 @@ test('RC6: response shape is closed and checked against the request', async () =
   await assert.rejects(run(page({ data: [{ ...record('FINST-1'), formUuid: 'other-form' }] })), code('RESPONSE'), 'other form')
   await assert.rejects(run(page({ data: [record('bad id!')] })), code('RESPONSE'), 'instance id')
   await assert.rejects(run(page({ data: [{ formInstanceId: 'FINST-1', formUuid: 'synthetic-form', formData: [] }] })), code('RESPONSE'))
+  await assert.rejects(run(page({ data: [{ formInstanceId: 'FINST-1', formUuid: 'synthetic-form',
+    instanceValue: '{bad-json}' }] })), code('RESPONSE'), 'invalid instanceValue JSON')
   await assert.rejects(run('{"pageNumber":1,"pageNumber":1,"totalCount":0,"data":[]}'), code('RESPONSE'), 'duplicate key')
   await assert.rejects(run('{"pageNumber":1,"totalCount":0.10000000000000001,"data":[]}'), code('RESPONSE'), 'lossy number')
   await assert.rejects(run(page(), { status: 500 }), code('RESPONSE'))

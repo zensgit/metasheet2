@@ -20,7 +20,7 @@ const DEFAULT_LIMITS = Object.freeze({ depth: MAX_DEPTH, nodes: MAX_NODES, items
 // eslint-disable-next-line no-control-regex -- Explicitly reject control characters in bounded public identifiers and the access header.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const INSTANCE_ID = /^[A-Za-z0-9_-]{1,128}$/
-const TOP_FIELDS = ['formInstId', 'formData', 'modifiedTimeGMT', 'originator']
+const TOP_FIELDS = ['formInstId', 'formUuid', 'formData', 'modifiedTimeGMT', 'originator']
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, 'status').get
 const responseRedirected = Object.getOwnPropertyDescriptor(Response.prototype, 'redirected').get
@@ -469,6 +469,7 @@ function createYidaFormReadback(options) {
         || !Object.hasOwn(parsed, 'formInstId') || parsed.formInstId !== request.instanceId
         || !Object.hasOwn(parsed, 'formData') || !parsed.formData || typeof parsed.formData !== 'object'
         || Array.isArray(parsed.formData)) fail('RESPONSE')
+      if (Object.hasOwn(parsed, 'formUuid') && (!formUuid || parsed.formUuid !== formUuid)) fail('RESPONSE')
       checkAbort(signal)
       complete = true
       // Request appType is NOT echoed by the official response. This observation
@@ -564,9 +565,17 @@ function searchRecords(parsed, request) {
     if (!item || typeof item !== 'object' || Array.isArray(item)
       || typeof item.formInstanceId !== 'string' || !INSTANCE_ID.test(item.formInstanceId)
       || item.formUuid !== request.formUuid
-      || !Object.hasOwn(item, 'formData') || !item.formData || typeof item.formData !== 'object'
-      || Array.isArray(item.formData) || Object.keys(item.formData).length > SEARCH_MAX_FORM_FIELDS) fail('RESPONSE')
-    return Object.freeze({ formInstanceId: item.formInstanceId, formData: item.formData })
+        || (Object.hasOwn(item, 'formData') === Object.hasOwn(item, 'instanceValue'))) fail('RESPONSE')
+      let formData
+      if (Object.hasOwn(item, 'instanceValue')) {
+        if (typeof item.instanceValue !== 'string' || item.instanceValue.length > SEARCH_MAX_BYTES) fail('RESPONSE')
+        formData = parseLosslessJson(item.instanceValue)
+      } else {
+        formData = item.formData
+      }
+      if (!formData || typeof formData !== 'object' || Array.isArray(formData)
+        || Object.keys(formData).length > SEARCH_MAX_FORM_FIELDS) fail('RESPONSE')
+      return Object.freeze({ formInstanceId: item.formInstanceId, formData })
   })
   return Object.freeze({ pageNumber, totalCount: parsed.totalCount, records: Object.freeze(records) })
 }
