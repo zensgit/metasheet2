@@ -131,6 +131,10 @@ export interface Database {
   meta_widgets: MetaWidgetsTable
   // Multitable automation & dashboard
   automation_rules: AutomationRulesTable
+  meta_automation_batches: AutomationBatchesTable
+  meta_automation_batch_rows: AutomationBatchRowsTable
+  meta_automation_batch_deliveries: AutomationBatchDeliveriesTable
+  meta_automation_batch_delivery_rows: AutomationBatchDeliveryRowsTable
   multitable_automation_jobs: MultitableAutomationJobsTable
   multitable_automation_suspensions: MultitableAutomationSuspensionsTable
   multitable_automation_approval_bridges: MultitableAutomationApprovalBridgesTable
@@ -1416,6 +1420,54 @@ export interface AttendancePayrollCyclesTable {
 // ============================================
 // Multitable Automation & Dashboard Tables
 // ============================================
+
+export interface AutomationBatchesTable {
+  id: string
+  sheet_id: string
+  rule_id: string
+  action_key: string
+  action_type: 'send_notification' | 'send_dingtalk_person_message'
+  status: Generated<'open' | 'sealed' | 'sending' | 'sent' | 'partly' | 'failed' | 'cancelled' | 'unknown'>
+  opened_at: CreatedAt
+  due_at: UpdatedAt
+  row_count: Generated<number>
+  attempt_count: Generated<number>
+  next_attempt_at: NullableTimestamp
+  lease_token: string | null
+  lease_until: NullableTimestamp
+  reason: string | null
+  sent_count: Generated<number>
+  failed_count: Generated<number>
+  skipped_count: Generated<number>
+  unknown_count: Generated<number>
+  finished_at: NullableTimestamp
+  purge_at: NullableTimestamp
+}
+
+interface AutomationBatchRowsTable {
+  batch_id: string
+  record_id: string
+  live_record_id: string | null
+  root_hash: string
+  event_hash: string | null
+}
+
+interface AutomationBatchDeliveriesTable {
+  id: string
+  batch_id: string
+  recipient_id: string
+  view_id: string
+  status: 'skipped' | 'attempted' | 'sent' | 'failed' | 'unknown'
+  reason: string | null
+  created_at: CreatedAt
+  expires_at: UpdatedAt
+}
+
+interface AutomationBatchDeliveryRowsTable {
+  delivery_id: string
+  record_id: string
+  live_record_id: string | null
+}
 
 export interface AutomationRulesTable {
   id: string

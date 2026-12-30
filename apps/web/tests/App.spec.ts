@@ -227,6 +227,57 @@ describe('App guest bootstrap', () => {
     expect(mocks.fetchPlugins).not.toHaveBeenCalled()
   })
 
+  it.each(['completed', 'rejected', 'stalled'])('hides the active route and bounds the logout wait (%s)', async outcome => {
+    const assign = vi.fn()
+    Object.defineProperty(window, 'location', {
+      value: { ...originalLocation, assign },
+      configurable: true,
+    })
+    useAuth().setToken('session-token')
+    const { container } = mountApprovalEditor()
+    await flushUi()
+    const signOut = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('退出登录'))!
+    expect(container.querySelector('main input')).not.toBeNull()
+
+    let finish!: () => void
+    const pending = new Promise<Response>((resolve, reject) => {
+      finish = () => outcome === 'rejected' ? reject(new TypeError('Load failed')) : resolve(new Response())
+    })
+    vi.mocked(globalThis.fetch).mockClear().mockReturnValueOnce(pending)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      signOut.click()
+      signOut.click()
+      await flushUi()
+      expect(assign).not.toHaveBeenCalled()
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(window.sessionStorage.getItem('metasheet_explicit_logout')).toBe('1')
+      expect(container.querySelector('main input, .app-nav')).toBeNull()
+      expect(container.querySelector('[role="status"]')?.textContent).toContain('正在退出登录')
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(globalThis.fetch).mock.calls[0][0]).toBe('https://api.example.com/api/auth/logout')
+      if (outcome === 'stalled') {
+        await vi.advanceTimersByTimeAsync(2999)
+        expect(assign).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+      } else {
+        finish()
+        await flushUi()
+      }
+      expect(assign).toHaveBeenCalledWith('/login')
+      expect(window.sessionStorage.getItem('metasheet_logout_unconfirmed')).toBe(outcome === 'completed' ? null : '1')
+      // A blocked navigation must allow a retry without remounting the old account.
+      expect(container.querySelector('main input, .app-nav')).toBeNull()
+      expect(container.querySelector('main a')?.getAttribute('href')).toBe('/login')
+      if (outcome === 'stalled') finish()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(assign).toHaveBeenCalledTimes(1)
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('clears local auth state and redirects after sign out', async () => {
     const assign = vi.fn()
     Object.defineProperty(window, 'location', {

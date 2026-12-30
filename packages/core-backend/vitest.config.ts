@@ -36,6 +36,7 @@ export default defineConfig({
       'tests/integration/multitable-batch-config-reuse.db.test.ts',
       'tests/integration/multitable-batch-config-locks.db.test.ts',
       'tests/integration/multitable-batch-workflow-links.db.test.ts',
+      'tests/integration/multitable-automation-batch.db.test.ts',
       'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',
@@ -1969,6 +1970,9 @@ export default defineConfig({
       'tests/integration/multitable-webhook-floor-realdb.test.ts',
       'tests/integration/multitable-webhook-switch-on-realdb.test.ts',
       'tests/integration/multitable-webhook-scoping-realdb.test.ts',
+      // Integration plugin sheet reads: DATABASE_URL-gated with an EXPECT_DB sentinel; runs as a
+      // WHOLE FILE in the multitable real-DB integration step.
+      'tests/integration/plugin-sheet-read-authority-realdb.test.ts',
       // R1 (DT-HARDEN-08 follow-up) dingtalk_group_deliveries retention sweep: DATABASE_URL-gated
       // (describeIfDatabase). Excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run multitable real-DB integration` step in plugin-tests.yml where
