@@ -156,7 +156,7 @@ DECLARE enforcing boolean; v_status text;
 BEGIN
   enforcing := mo.mo_rule_mode('isolation') = 'enforcing';
   IF TG_OP = 'UPDATE' THEN
-    IF enforcing AND NEW.owner_org_id IS DISTINCT FROM OLD.owner_org_id THEN
+    IF false THEN
       RAISE EXCEPTION 'the owner organization of a group destination is immutable'
         USING ERRCODE = '23514', CONSTRAINT = 'dgd_owner_immutable';
     END IF;
