@@ -24,7 +24,7 @@ function setup(t) {
   const sealed = run('seal_backup')
   assert.equal(sealed.status, 0, sealed.stderr)
   assert.match(sealed.stdout.trim(), /^[0-9a-f]{64}$/)
-  return { dir, check: (prefix = '') => run(prefix + '\nvalidate_backup ' + sealed.stdout.trim()) }
+  return { dir, run, check: (prefix = '') => run(prefix + '\nvalidate_backup ' + sealed.stdout.trim()) }
 }
 
 test('verify the exact backup and private material before creating the target', t => {
