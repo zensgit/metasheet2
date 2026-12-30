@@ -379,6 +379,15 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
       + '`assertManualRowsAllowed`, which refuses every sheet that is not a registered stock-preparation main table, so '
       + 'the People sheet never reaches it; row denials and unreadable columns are applied inside.',
   },
+  syncOrganizationPeople: {
+    module: 'multitable/people-sheet-sync.ts',
+    returns: 'Promise<YjsRecordIncarnation[]>',
+    binds: false,
+    reason:
+      'WRITES the People sheet of one organization from its members. It reads the rows of the members it is about to '
+      + 'mirror to tell which are missing or stale, and answers the ids and versions of the rows it rewrote, for the '
+      + 'purge of their realtime documents after the commit. No name and no other cell leaves it.',
+  },
   loadDeniedRecordIds: {
     module: 'multitable/permission-service.ts',
     returns: 'Promise<Set<string>>',
