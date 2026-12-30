@@ -295,7 +295,7 @@ const templateOfA = async ({ db, objects }: MultiOrgFixture): Promise<Template> 
  */
 function namingTemplate(
   row: string, state: StateQuery, request: (fx: MultiOrgFixture, sheet: string, template: Template) => Promise<{ path: string; body?: unknown }>,
-  sealedStatus = 403,
+  sealedStatus = 422,
 ): Crossing {
   return {
     row,
@@ -354,7 +354,7 @@ const TEMPLATE_CROSSINGS: readonly Crossing[] = [
   ruleOnTemplateOfA('/api/multitable'),
   ruleOnTemplateOfA('/api/univer-meta'),
   namingTemplate('GET /api/multitable/sheets/:sheetId/batch-workflow-template/:templateId', rowsOf('meta_sheets', 'id', 'sheet'),
-    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` })),
+    async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-workflow-template/${templateId}` }), 404),
   namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-result-config', rowsOf('multitable_batch_result_configs', 'sheet_id', 'sheet'),
     async (_fx, sheet, { templateId }) => ({ path: `${sheet}/batch-result-config`, body: { version: 0, fields: [], workflow: { templateId } } })),
   namingTemplate('PUT /api/multitable/sheets/:sheetId/batch-workflow-links', rowsOf('multitable_batch_workflow_links', 'sheet_id', 'sheet'),

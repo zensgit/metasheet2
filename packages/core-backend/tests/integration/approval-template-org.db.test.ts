@@ -428,6 +428,53 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     expect(await templates(q)).toEqual([{ key: 'used', org_id: 'default', org_attribution: 'org' }])
   }))
 
+  it('goes back only while each template can be derived from the approvals that keep their organization', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
+    const id = await template(q, 'used')
+    await approval(q, 'named', 'default', id)
+    await approval(q, 'filled', null, id)
+    await repeat(q)
+    // The approval that said it is gone; the one left has its organization from the template.
+    await q(`DELETE FROM approval_instances WHERE id = 'named'`)
+    const state = async () => [await templates(q), await orgOf(q, 'approval_instances', 'filled')]
+    const before = await state()
+    expect(before).toEqual([[{ key: 'used', org_id: 'default', org_attribution: 'org' }], 'default'])
+
+    await q('SAVEPOINT several')
+    await secondOrg(q)
+    await refused(q, () => approvals.down(trx), { code: '55000', message: expect.stringContaining('cannot be derived again') })
+    expect(await state()).toEqual(before)
+    await approval(q, 'later', 'default', id)
+    await approvals.down(trx)
+    expect(await orgOf(q, 'approval_instances', 'filled')).toBeNull()
+    await approvals.up(trx)
+    expect(await state()).toEqual(before)
+    await q('ROLLBACK TO SAVEPOINT several')
+
+    // While there is one organization, that is evidence enough.
+    await approvals.down(trx)
+    expect(await orgOf(q, 'approval_instances', 'filled')).toBeNull()
+    await approvals.up(trx)
+    expect(await state()).toEqual(before)
+  }))
+
+  it('goes back also while an approval is open whose requester only ever belonged to another organization', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
+    await secondOrg(q)
+    await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('left', 'other', false)`)
+    const id = await template(q, 'used')
+    await approval(q, 'named', 'default', id)
+    await approval(q, 'open', null, id)
+    await q(`UPDATE approval_instances SET requester_snapshot = '{"id": "left"}' WHERE id = 'open'`)
+    await repeat(q)
+    const state = async () => [await templates(q), await orgOf(q, 'approval_instances', 'open'), (await blockers(q)).approval_instances]
+    const before = await state()
+    expect(before).toEqual([[{ key: 'used', org_id: 'default', org_attribution: 'org' }], null, [true, 0, 1, 1]])
+    await approvals.down(trx)
+    await approvals.up(trx)
+    expect(await state()).toEqual(before)
+  }))
+
   it('keeps a key unique in the deployment, and below that in the organization', inTransaction(async q => {
     await secondOrg(q)
     const insert = (org: string | null, attribution: string) =>
@@ -626,6 +673,7 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     expect.soft(theirs, `${actor} ${method} ${route('<id>')}`).toEqual(unknown)
     return theirs.status
   }
+  const REFERENCE = expect.stringContaining('"CROSS_ORG_REFERENCE"')
   const inCompatibilityMode = async (run: () => Promise<void>) => {
     mode.strict = false
     try { await run() } finally { mode.strict = true }
@@ -774,7 +822,8 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     for (const actor of ['aMember', 'aAdmin'] as const) {
       for (const route of ['/api/approvals', '/api/approvals/preview']) {
         const body = (templateId: string) => ({ templateId, formData: { reason: 'x' } })
-        expect.soft(await asUnknown(actor, 'POST', theirs, () => route, body)).toBe(404)
+        expect.soft(await asUnknown(actor, 'POST', theirs, () => route, body)).toBe(422)
+        expect.soft((await fx.call(actor, 'POST', route, { body: body(theirs) })).text).toEqual(REFERENCE)
       }
     }
     expect(await Promise.all([stored(fx.orgs.a), stored(fx.orgs.b)])).toEqual(before)

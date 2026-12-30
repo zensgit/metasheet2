@@ -602,7 +602,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
       const choose = (user: string) => start(
         { assigneeSources: [{ kind: 'requester_choice', mode: 'single', scope: { type: 'role', roleIds: [role] } }], emptyAssigneePolicy: 'error' }, { step: [user] })
       const refused = await choose(people.foreign)
-      expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 422, code: 'APPROVAL_REQUESTER_CHOICE_OUT_OF_SCOPE' })
+      expect({ status: refused.status, code: refused.code }, refused.text).toEqual({ status: 422, code: 'PRINCIPAL_NOT_IN_ORG' })
       expect((await choose(people.unknown)).text).toBe(refused.text)
       expect((await choose(people.local)).status).toBe(201)
       expect((await compatibility(() => choose(people.foreign))).status).toBe(201)

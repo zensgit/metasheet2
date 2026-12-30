@@ -12,8 +12,8 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { fenceOrgOf, type ObjectOrgQuery, type OrgBoundAccess } from '../org/object-org'
 import { ACTIVE_ORG_MEMBERS, activeMemberInOrgSql, filterActiveMembers } from '../org/org-membership'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
-import { assertPrincipals, assertRolePrincipals, keepPrincipals, PrincipalNotInOrgError } from '../org/principal-wall'
-import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
+import { judgePrincipals, keepPrincipals, PRINCIPAL_NOT_IN_ORG, PrincipalNotInOrgError, refusedRoles } from '../org/principal-wall'
+import { CROSS_ORG_REFERENCE, refusedSheets } from '../org/reference-wall'
 import { MADE_ROLE_ID, roleOfOrgSql } from '../org/role-home-org'
 import type { ApprovalGraph, ApprovalNode, ApprovalTemplateVisibilityScope, FormField, FormSchema } from '../types/approval-product'
 import { resolveFormUserValues as idsIn } from './ApprovalAssigneeResolver'
@@ -77,38 +77,42 @@ function placesIn({ graph, form, visibility }: ApprovalTemplateParts): Place[] {
   return places
 }
 
-/** Refuses a department of another organization, and one that does not exist unless it is in `stored`. */
-async function assertDepartments(query: ObjectOrgQuery, orgId: string, ids: readonly string[], stored: readonly string[]): Promise<void> {
-  if (ids.length === 0) return
+/** The departments of another organization, and those that do not exist unless they are in `stored`. */
+async function refusedDepartments(query: ObjectOrgQuery, orgId: string, ids: readonly string[], stored: readonly string[]): Promise<string[]> {
+  if (ids.length === 0) return []
   const { rows } = await query(`SELECT d.id::text AS id, i.org_id IS NOT DISTINCT FROM $2::text AS own FROM directory_departments d
     JOIN directory_integrations i ON i.id = d.integration_id WHERE d.id::text = ANY($1::text[])`, [ids, orgId])
   const found = new Map((rows as Array<{ id: string; own: boolean }>).map(row => [row.id, row.own]))
-  if (ids.some(id => !(found.get(id) ?? stored.includes(id)))) throw new CrossOrgReferenceError()
+  return ids.filter(id => !(found.get(id) ?? stored.includes(id)))
 }
 
-async function assertPlace(query: ObjectOrgQuery, orgId: string, { says, at, names }: Place, stored: Names): Promise<void> {
+/** Refuses the first place that names what it may not. Each kind of name is asked about once, however many places there are. */
+async function assertPlaces(query: ObjectOrgQuery, orgId: string, places: readonly Place[], stored: Names): Promise<void> {
   const owner = { orgId }
+  const every = (kind: keyof Names, of = places): string[] => [...new Set(of.flatMap(({ names }) => names[kind]))]
+  const people = await judgePrincipals(query, owner, { userIds: every('userIds'), groupIds: every('groupIds') }, stored)
   // The roles somebody makes belong to an organization; all others are the deployment's.
-  const roleIds = names.roleIds.filter(id => MADE_ROLE_ID.test(id))
+  const roleIds = every('roleIds').filter(id => MADE_ROLE_ID.test(id))
   // The scope of departments also holds their names. One that is no department's id is a name.
-  const departments = at.visibilityScope ? names.departmentIds : stored.departmentIds
-  const checks: Record<string, () => Promise<unknown>> = {
-    person: () => assertPrincipals(query, owner, { userIds: names.userIds }, { userIds: stored.userIds }),
-    'member group': () => assertPrincipals(query, owner, { groupIds: names.groupIds }, { groupIds: stored.groupIds }),
-    role: async () => {
-      await assertRolePrincipals(query, owner, roleIds.filter(id => !stored.roleIds.includes(id)), false)
-      await assertRolePrincipals(query, owner, roleIds.filter(id => stored.roleIds.includes(id)), false, true)
-    },
-    department: () => assertDepartments(query, orgId, names.departmentIds, departments),
-    sheet: () => assertSheetReferences(query, owner, names.sheetIds, stored.sheetIds),
-  }
-  for (const [kind, check] of Object.entries(checks)) {
-    try {
-      await check()
-    } catch (error) {
-      if (!(error instanceof PrincipalNotInOrgError || error instanceof CrossOrgReferenceError)) throw error
-      throw new ServiceError(`${says} names a ${kind} that does not belong to this organization`, error.statusCode, error.code, { ...at, kind })
-    }
+  const [scopes, others] = [places.filter(({ at }) => at.visibilityScope), places.filter(({ at }) => !at.visibilityScope)]
+  const scoped = every('departmentIds', scopes)
+  const refused: ReadonlyArray<readonly [kind: string, of: keyof Names, ids: Iterable<string>, code: string]> = [
+    ['person', 'userIds', people.refused.userIds, PRINCIPAL_NOT_IN_ORG],
+    ['member group', 'groupIds', people.refused.groupIds, PRINCIPAL_NOT_IN_ORG],
+    ['role', 'roleIds', [
+      ...await refusedRoles(query, owner, roleIds.filter(id => !stored.roleIds.includes(id)), false),
+      ...await refusedRoles(query, owner, roleIds.filter(id => stored.roleIds.includes(id)), false, true),
+    ], PRINCIPAL_NOT_IN_ORG],
+    ['department', 'departmentIds', [
+      ...await refusedDepartments(query, orgId, scoped, scoped),
+      ...await refusedDepartments(query, orgId, every('departmentIds', others), stored.departmentIds),
+    ], CROSS_ORG_REFERENCE],
+    ['sheet', 'sheetIds', await refusedSheets(query, owner, every('sheetIds'), stored.sheetIds), CROSS_ORG_REFERENCE],
+  ]
+  const sets = refused.map(([kind, of, ids, code]) => ({ kind, of, code, ids: new Set(ids) }))
+  for (const { says, at, names } of places) {
+    const wrong = sets.find(({ of, ids }) => names[of].some(id => ids.has(id)))
+    if (wrong) throw new ServiceError(`${says} names a ${wrong.kind} that does not belong to this organization`, 422, wrong.code, { ...at, kind: wrong.kind })
   }
 }
 
@@ -131,7 +135,7 @@ export async function assertApprovalTemplateNames(
   for (const { names } of before.flatMap(placesIn)) {
     for (const kind of Object.keys(stored) as Array<keyof Names>) stored[kind].push(...names[kind])
   }
-  for (const place of placesIn(parts)) await assertPlace(query, orgId ?? '', place, stored)
+  await assertPlaces(query, orgId ?? '', placesIn(parts), stored)
 }
 
 /** Whom the value of a contact field names, or each contact column of its rows. */
@@ -142,20 +146,28 @@ function contactsIn(field: FormField, value: unknown): Array<{ fieldId: string; 
     .map(column => ({ fieldId: `${field.id}.${column.id}`, userIds: rows.flatMap(row => idsIn(row[column.id])) }))
 }
 
-/** Refuses a value a step writes into the form when it names somebody who is no active member. Who was there before may stay. */
+/** Refuses the values a step writes into the form when one names somebody who is no active member. Who was there before may stay. */
 export async function assertWrittenContacts(
-  query: ObjectOrgQuery, orgId: string, field: FormField, value: unknown, before: unknown,
+  query: ObjectOrgQuery, orgId: string, written: ReadonlyArray<{ field: FormField; value: unknown; before: unknown }>,
 ): Promise<void> {
-  if (!isMultiOrgStrict() || (field.type !== 'user' && field.type !== 'detail')) return
-  const stored = contactsIn(field, before)
-  for (const [at, { fieldId, userIds }] of contactsIn(field, value).entries()) {
-    try {
-      await assertPrincipals(query, { orgId }, { userIds }, { userIds: stored[at]?.userIds ?? [] })
-    } catch (error) {
-      if (!(error instanceof PrincipalNotInOrgError)) throw error
-      throw new ServiceError('A selected contact is unavailable', 422, 'APPROVAL_FORM_USER_UNAVAILABLE', { fieldId })
-    }
-  }
+  if (!isMultiOrgStrict()) return
+  const contacts = written.flatMap(({ field, value, before }) => {
+    const stored = contactsIn(field, before)
+    return contactsIn(field, value).map((contact, at) => ({ ...contact, stored: stored[at]?.userIds ?? [] }))
+  })
+  const userIds = contacts.flatMap(contact => contact.userIds)
+  if (userIds.length === 0) return
+  // As if all of them had been there before: that leaves those who never were members.
+  const { here, refused } = await judgePrincipals(query, { orgId }, { userIds }, { userIds })
+  const members = new Set(here.userIds)
+  const wrong = contacts.find(({ userIds: named, stored }) => named.some(id => refused.userIds.has(id) || !(members.has(id) || stored.includes(id))))
+  if (wrong) throw notInOrg({ fieldId: wrong.fieldId })
+}
+
+/** Somebody a request names who is not of the organization, or nobody: the same words wherever an approval names people. */
+export function notInOrg(details?: Record<string, unknown>): ServiceError {
+  const { message, statusCode, code } = new PrincipalNotInOrgError('person')
+  return new ServiceError(message, statusCode, code, details)
 }
 
 /** Of those the steps of an approval may go to, who can take a seat: active members, and the roles one of them holds. */
