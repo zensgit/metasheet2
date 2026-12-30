@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
 import { REALTIME_CASES } from '../manifests/matrix-expectations'
 import { entryRows } from './rows'
-import { rowsOf, type StateQuery } from './state'
+import { rowsOf, snapshot, type StateQuery } from './state'
 
 /** Socket cases share a live connection across several rows, including the server-side callbacks. */
 export function realtimeCase(name: keyof typeof REALTIME_CASES): string {
@@ -325,7 +325,7 @@ async function batchOfB(fx: MultiOrgFixture, sheet: string): Promise<{ batch: st
   return { batch: `/api/multitable/batch-pushes/${push}`, group: reply.data.data.groups[0].id }
 }
 
-/** A rule of `b`'s own that waits for the approvals of `a`'s template. It is kept; it runs only for approvals of `b`. */
+/** A rule of `b`'s own that starts an approval of `a`'s template. It is kept; its runs find no such template. */
 const ruleOnTemplateOfA = (root: string): Crossing => ({
   row: `PATCH ${root}/sheets/:sheetId/automations/:ruleId`,
   run: async (fx) => {
@@ -340,12 +340,12 @@ const ruleOnTemplateOfA = (root: string): Crossing => ({
     const rule = made.data.data.rule.id
     const reply = await fx.call('bMember', 'PATCH', `${root}/sheets/${sheet}/automations/${rule}`, {
       body: {
-        triggerType: 'approval.completed', triggerConfig: { templateId },
-        actionType: 'send_webhook', actionConfig: { url: 'https://example.invalid/hook', method: 'POST' },
+        triggerType: 'record.created', triggerConfig: {}, executionMode: 'workflow_job_v1', actionType: 'start_approval',
+        actionConfig: { templateId, formDataMapping: { reason: 'recordId' }, requester: { mode: 'rule_creator' } },
       },
     })
-    const kept = await fx.db.query('DELETE FROM automation_rules WHERE id = $1 RETURNING trigger_config', [rule])
-    return { reply, crossed: answered(reply) && kept.rows[0]?.trigger_config.templateId === templateId }
+    const kept = await fx.db.query('DELETE FROM automation_rules WHERE id = $1 RETURNING action_config', [rule])
+    return { reply, crossed: answered(reply) && kept.rows[0]?.action_config.templateId === templateId }
   },
 })
 
