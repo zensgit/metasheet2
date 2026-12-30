@@ -7837,7 +7837,7 @@ function requireStockPreparationAudit() {
   // OPTIONAL — absent → every advance reports `notifyOutcome: 'not_configured'` and still moves the
   // turn. Turn state and notification are separate concerns and a deployment is allowed to want only
   // the first. Duck-typed to
-  //   { sendToDestinations({ destinationIds, title, body, initiatedBy }) => Promise<{ delivered, failed }> }.
+  //   { sendToDestinations({ destinationIds, title, body, tenantId }) => Promise<{ delivered, failed }> }.
   const stockPreparationHandoffNotifier = (services && services.stockPreparationHandoffNotifier) || null
 
   // 通知下一步: the deploy-time chain, parsed ONCE and memoized.
@@ -7884,7 +7884,7 @@ function requireStockPreparationAudit() {
    *                       failure and returns both counts; the route used to discard `failed`.
    *   'failed'         —— the host threw, or every destination refused it.
    */
-  async function dispatchStockPreparationHandoffNotification(notification) {
+  async function dispatchStockPreparationHandoffNotification(notification, tenantId) {
     if (!notification || !Array.isArray(notification.destinationIds) || notification.destinationIds.length === 0) {
       return 'no_destination'
     }
@@ -7894,6 +7894,7 @@ function requireStockPreparationAudit() {
     try {
       const result = await stockPreparationHandoffNotifier.sendToDestinations({
         destinationIds: notification.destinationIds,
+        tenantId,
         title: notification.title,
         body: notification.body,
       })
@@ -9198,7 +9199,7 @@ function requireStockPreparationAudit() {
       )
       if (!dataSourceId) return
       try {
-        const described = await directory.describe(dataSourceId, principal)
+        const described = await directory.describe(dataSourceId, principal, system.tenantId)
         accessibility.set(system.id, Boolean(described && typeof described === 'object'))
       } catch {
         // Uniform refusal — see the note above. Never re-thrown: one unreadable candidate must not
@@ -10168,7 +10169,7 @@ function requireStockPreparationAudit() {
         const pointers = collectDataSourcePointers(systems)
         await Promise.all(pointers.map(async (dataSourceId) => {
           try {
-            const described = await dataSourceDirectory.describe(dataSourceId, principal)
+            const described = await dataSourceDirectory.describe(dataSourceId, principal, listScope.tenantId)
             if (!described || typeof described !== 'object') return
             dataSourceDescriptors.set(dataSourceId, {
               resolved: true,
@@ -17420,7 +17421,8 @@ function requireStockPreparationAudit() {
           actorLabel: actor,
           terminal,
         })
-        notifyOutcome = await dispatchStockPreparationHandoffNotification(notification)
+        // Only the verified session can name the sending organization, even when the cursor accepts a directory fallback.
+        notifyOutcome = await dispatchStockPreparationHandoffNotification(notification, req.authenticatedTenantId === tenantId ? tenantId : undefined)
       }
 
       const completed = applied.handoff.stepIndex >= chain.steps.length

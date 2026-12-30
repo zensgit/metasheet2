@@ -26,6 +26,8 @@ import {
 } from '../plm/plmWorkbenchTeamViews'
 import { loadValidators } from '../types/validator'
 import { parsePagination } from '../util/response'
+import { actingOrgOf } from '../org/acting-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { getDataSourceManager } from './data-sources'
 import type {
   IntegrationCapabilitiesResult,
@@ -779,6 +781,11 @@ function resolveDataSourceOwnerId(req: Request): string | undefined {
  */
 function getOwnedDataSource(req: Request, dataSourceId: string): unknown {
   const manager = getDataSourceManager()
+  if (isMultiOrgStrict()) {
+    const tenantId = actingOrgOf(req)
+    manager.assertAccess(dataSourceId, { userId: resolveDataSourceOwnerId(req), tenantId })
+    return manager.getDataSource(dataSourceId, tenantId)
+  }
   manager.assertAccess(dataSourceId, resolveDataSourceOwnerId(req))
   return manager.getDataSource(dataSourceId)
 }

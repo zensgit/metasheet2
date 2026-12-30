@@ -3,7 +3,10 @@
  */
 
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { listPage, pageOf } from '../util/response'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import { actingOrgOf, requireActingOrg } from '../org/acting-org'
+import { isSheetInsideFence } from '../org/object-org'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -186,10 +189,16 @@ async function requireSheetOutboundDestinationAccess(
   }
   let canManageAutomation: boolean
   let canRead: boolean
+  let inside: boolean
   try {
-    const { capabilities } = isMultiOrgStrict()
-      ? await resolveSheetCapabilitiesForUser(query, sheetId, userId, sessionOrgIdOf(req))
-      : await resolveSheetCapabilitiesForUser(query, sheetId, userId)
+    const org = { authenticatedTenantId: sessionOrgIdOf(req) }
+    const [{ capabilities }, insideFence] = await Promise.all([
+      isMultiOrgStrict()
+        ? resolveSheetCapabilitiesForUser(query, sheetId, userId, org.authenticatedTenantId)
+        : resolveSheetCapabilitiesForUser(query, sheetId, userId),
+      isSheetInsideFence(query, sheetId, org),
+    ])
+    inside = insideFence
     canManageAutomation = capabilities.canManageAutomation
     canRead = capabilities.canRead
   } catch (err) {
@@ -204,7 +213,9 @@ async function requireSheetOutboundDestinationAccess(
     return false
   }
   if (!canManageAutomation) {
-    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
+    // Strict mode: outside the organization fence there is no such sheet, so no authority over it to refuse.
+    if (!inside) sendSheetNotLive(res, 'absent')
+    else res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
     return false
   }
   if (options.requireRead && !canRead) {
@@ -219,7 +230,7 @@ async function requireSheetOutboundDestinationAccess(
   // history read — the reads follow the #5779 precedent (rule-scoped reads on a deleted sheet 404).
   let liveness: SheetLiveness
   try {
-    liveness = await loadSheetLiveness(query, sheetId)
+    liveness = await loadSheetLiveness(query, sheetId, { authenticatedTenantId: sessionOrgIdOf(req) })
   } catch (err) {
     // FAIL CLOSED for every caller (send, write AND read): an unknown sheet state never reaches the
     // service. Values-free: no sheet id, no raw driver message in the response or the log.
@@ -267,11 +278,19 @@ async function requireWebhookSheetAccess(req: Request, res: Response, userId: st
   return requireSheetOutboundDestinationAccess(req, res, userId, sheetId, { requireRead: true, refuseHiddenSystemSheet: true })
 }
 
+/** Strict mode: nothing of another organization is there, whoever asks. So this comes before any question about roles. */
+function refuseForeignOrg(res: Response, orgId: string): boolean {
+  if (!isMultiOrgStrict() || !orgId || orgId === actingOrgOf(res.req)) return false
+  res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Destination not found' } })
+  return true
+}
+
 async function requireOrgMemberAccess(res: Response, userId: string, orgId: string): Promise<boolean> {
   if (!orgId) {
     res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'orgId is required' } })
     return false
   }
+  if (refuseForeignOrg(res, orgId)) return false
   // W4-PRE-1b item E (owner CHANGES_REQUESTED on the W4 re-ratify PR #4522, 2026-07-21): same
   // shape/same finding as attendance-admin.ts's `canReadAttendanceDirectoryReadiness` — a
   // deactivated platform account (`users.is_active=false`) must not keep DingTalk-group-
@@ -295,11 +314,17 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
 // Managing an organization's groups needs the administrator role AND an active membership of that
 // organization, platform administrators included (the rule of attendance-admin.ts resolveAttendanceAdminUserScope).
 async function requireOrgAdminAccess(req: Request, res: Response, userId: string, orgId: string): Promise<boolean> {
+  if (refuseForeignOrg(res, orgId)) return false
   if (!isAdminRequest(req)) {
     res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Admin role required' } })
     return false
   }
   return requireOrgMemberAccess(res, userId, orgId)
+}
+
+/** The acting organization as an extra argument in strict mode; nothing in compatibility mode. */
+function strictDestinationOrg(req: Request): [] | [string | undefined] {
+  return isMultiOrgStrict() ? [actingOrgOf(req) ?? undefined] : []
 }
 
 /** Delivery list item: status fields only (the stored request and response bodies are not returned). */
@@ -392,6 +417,8 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
     code = 'AUTHENTICATION_CHANGED'
   } else if (message === 'Destination not found' || message === 'Token not found' || message === 'Webhook not found') {
     status = 404
+    // Strict mode: the word for "there is no such object", whatever was asked of it.
+    if (isMultiOrgStrict()) code = 'NOT_FOUND'
   } else if (message === 'Not authorized') {
     status = 403
     code = 'FORBIDDEN'
@@ -465,6 +492,11 @@ export function apiTokensRouter(): Router {
     [...tokenListPaths, ...tokenItemPaths, ...tokenRotatePaths, ...webhookPaths, ...dingTalkGroupPaths],
     authenticate,
   )
+
+  router.use(dingTalkGroupPaths, (req, res, next) => {
+    if (isMultiOrgStrict() && !requireActingOrg(req, res)) return
+    next()
+  })
 
   router.get(tokenListPaths, async (req: Request, res: Response) => {
     const userId = getUserId(req)
@@ -697,9 +729,14 @@ export function apiTokensRouter(): Router {
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
-    const destinations = await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined)
+    const strict = isMultiOrgStrict()
+    const page = listPage(req.query)
+    const listed = strict
+      ? await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined, actingOrgOf(req) ?? undefined, page)
+      : await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined)
+    const { rows: destinations, hasMore } = strict ? pageOf(listed, page) : { rows: listed, hasMore: undefined }
     const filtered = orgId ? destinations.filter((destination) => destination.orgId === orgId || destination.scope === 'private') : destinations
-    res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse) } })
+    res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse), ...(hasMore === undefined ? {} : { hasMore }) } })
   })
 
   router.post('/api/multitable/dingtalk-groups', async (req: Request, res: Response) => {
@@ -724,7 +761,7 @@ export function apiTokensRouter(): Router {
         scope: input.scope,
         sheetId: sheetId || undefined,
         orgId: orgId || undefined,
-      })
+      }, ...strictDestinationOrg(req))
       res.status(201).json({ ok: true, data: toDingTalkGroupDestinationResponse(destination) })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -754,7 +791,7 @@ export function apiTokensRouter(): Router {
         webhookUrl: input.webhookUrl,
         secret: input.secret,
         enabled: input.enabled,
-      }, sheetId || undefined, orgId || undefined)
+      }, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
       res.json({ ok: true, data: toDingTalkGroupDestinationResponse(destination) })
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -778,7 +815,7 @@ export function apiTokensRouter(): Router {
       if (rejectMixedScope(res, sheetId, orgId)) return
       if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
-      await dingTalkGroupDestinationService.deleteDestination(req.params.id, userId, sheetId || undefined, orgId || undefined)
+      await dingTalkGroupDestinationService.deleteDestination(req.params.id, userId, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
       res.status(204).end()
     } catch (err) {
       logger.error('Failed to delete DingTalk group destination', err instanceof Error ? err : undefined)
@@ -797,7 +834,7 @@ export function apiTokensRouter(): Router {
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
     if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
-    const destination = await dingTalkGroupDestinationService.getDestinationById(req.params.id)
+    const destination = await dingTalkGroupDestinationService.getDestinationById(req.params.id, ...strictDestinationOrg(req))
     if (!destination) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND' } })
       return
@@ -809,7 +846,7 @@ export function apiTokensRouter(): Router {
       return
     }
     const limit = historyLimit(req.query.limit)
-    const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit)
+    const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit, ...strictDestinationOrg(req))
     // A sheet's group was checked for automation rights above, a private one for its owner.
     const managesGroup = !destination.orgId || isAdminRequest(req)
     res.json({ ok: true, data: { deliveries: deliveries.map((delivery) => toDingTalkGroupDeliveryListItem(delivery, managesGroup)) } })
@@ -828,7 +865,7 @@ export function apiTokensRouter(): Router {
       if (rejectMixedScope(res, sheetId, orgId)) return
       if (sheetId && !await requireSheetAutomationAccess(req, res, userId, sheetId)) return
       if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
-      await dingTalkGroupDestinationService.testSend(req.params.id, userId, input, sheetId || undefined, orgId || undefined)
+      await dingTalkGroupDestinationService.testSend(req.params.id, userId, input, sheetId || undefined, orgId || undefined, ...strictDestinationOrg(req))
       res.status(204).end()
     } catch (err) {
       if (err instanceof z.ZodError) {

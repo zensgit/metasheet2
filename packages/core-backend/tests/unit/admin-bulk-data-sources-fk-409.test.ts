@@ -39,8 +39,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import express, { type Express } from 'express'
 import request from 'supertest'
 import { Logger } from '../../src/core/logger'
+import { isMultiOrgStrict } from '../../src/org/multi-org-mode'
 import { isAdmin } from '../../src/rbac/service'
 import { usePinnedServer } from '../utils/pinned-server'
+
+vi.mock('../../src/org/multi-org-mode', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: vi.fn(() => false),
+}))
 
 // ── the fake kysely handle ────────────────────────────────────────────────────
 
@@ -72,6 +78,8 @@ interface FakeDbState {
 }
 
 let state: FakeDbState
+let verifiedOrg: string | undefined
+const orgPredicates: string[] = []
 
 function freshState(): FakeDbState {
   return {
@@ -91,7 +99,10 @@ function freshState(): FakeDbState {
 function makeSelectBuilder(table: string) {
   const builder = {
     select: () => builder,
-    where: () => builder,
+    where: (field: string, op: string, id: string) => {
+      if (field === 'tenant_id' && op === '=') orgPredicates.push(id)
+      return builder
+    },
     execute: async () => {
       state.selects.push(table)
       if (table === 'data_sources') {
@@ -112,7 +123,10 @@ function makeSelectBuilder(table: string) {
 function makeMutationBuilder(kind: 'delete' | 'update', table: string) {
   const builder = {
     set: () => builder,
-    where: () => builder,
+    where: (field: string, op: string, id: string) => {
+      if (field === 'tenant_id' && op === '=') orgPredicates.push(id)
+      return builder
+    },
     execute: async () => {
       state.mutations.push({ kind, table })
       if (state.mutationError) throw state.mutationError
@@ -183,6 +197,7 @@ function buildApp(): Express {
   const app = express()
   app.use(express.json())
   app.use((req, _res, next) => {
+    req.authenticatedTenantId = verifiedOrg
     ;(req as express.Request & { user?: { id: string } }).user = { id: 'admin-fixture' }
     next()
   })
@@ -445,4 +460,26 @@ describe('boundaries: only the binding constraint on data_sources becomes a 409'
     expect(state.selects).toEqual([])
     expect(state.mutations).toEqual([])
   })
+})
+
+it('strict data source organization limits both bulk writes and their reference lookups', async () => {
+  vi.mocked(isMultiOrgStrict).mockReturnValue(true)
+  const body = { table: 'data_sources', filters: { id: 'scope-probe' } }
+  try {
+    expect((await bulkDelete(body)).status).toBe(403)
+    expect(state.selects).toEqual([])
+    expect(state.mutations).toEqual([])
+    verifiedOrg = 'first'
+    state.candidates = [{ id: 'scope-probe' }]
+    orgPredicates.length = 0
+    expect((await bulkDelete(body)).status).toBe(200)
+    expect(orgPredicates).toEqual(['first', 'first', 'first'])
+    orgPredicates.length = 0
+    expect((await bulkUpdate({ ...body, updates: { name: 'renamed' } })).status).toBe(200)
+    expect(orgPredicates).toEqual(['first'])
+    expect((await bulkUpdate({ ...body, updates: { tenant_id: 'second' } })).status).toBe(403)
+  } finally {
+    verifiedOrg = undefined
+    vi.mocked(isMultiOrgStrict).mockReturnValue(false)
+  }
 })

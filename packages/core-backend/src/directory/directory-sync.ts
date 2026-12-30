@@ -3,6 +3,8 @@ import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDire
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { belongsElsewhereRowSql, isHomeOrgElsewhere, isSingleHomeEnforced, refusingOutsideHome } from '../org/home-org'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { filterActiveMembers } from '../org/org-membership'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -3625,7 +3627,9 @@ async function readDirectorySyncUserInventory(
            FROM platform_member_group_members projected_member
            JOIN platform_member_groups projected_group
              ON projected_group.id = projected_member.group_id
-          WHERE projected_group.description = ANY($8::text[])
+          WHERE projected_group.description = ANY($8::text[])${isMultiOrgStrict()
+            ? ' AND projected_group.org_id = (SELECT org_id FROM directory_integrations WHERE id = $1::uuid)'
+            : ''}
        ) candidate
       WHERE candidate.local_user_id IS NOT NULL`,
     [
@@ -5104,10 +5108,19 @@ export async function syncDirectoryIntegration(
         ),
         linkedUserIdByExternalUserId,
       })
+      if (isMultiOrgStrict() && memberGroupPlans.length) {
+        // A directory link can survive a disabled local account or an inactive membership.
+        const active = new Set(await filterActiveMembers(
+          (sql, params) => client.query(sql, params), integration.org_id,
+          [...new Set(memberGroupPlans.flatMap(plan => plan.memberUserIds))],
+        ))
+        for (const plan of memberGroupPlans) plan.memberUserIds = plan.memberUserIds.filter(id => active.has(id))
+      }
       const memberGroupProjection = await syncProjectedDepartmentMemberGroupsInTransaction(
         client,
         memberGroupPlans,
         {
+          orgId: integration.org_id,
           defaultRoleIds: config.memberGroupDefaultRoleIds,
           defaultNamespaces: config.memberGroupDefaultNamespaces,
           heldUserIds: new Set([...syncAccess.lockedUserIds, ...newlyAdmittedUserIds]),
@@ -7151,6 +7164,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
   client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> },
   plans: DirectoryProjectedMemberGroupPlan[],
   options: {
+    orgId: string
     defaultRoleIds: string[]
     defaultNamespaces: string[]
     /**
@@ -7187,11 +7201,12 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
   }
 
   const auditUserId = normalizeDirectorySyncAuditUserId(adminUserId)
+  const strict = isMultiOrgStrict()
   const existingGroupsResult = await client.query(
     `SELECT id, description
      FROM platform_member_groups
-     WHERE description = ANY($1::text[])`,
-    [plans.map((plan) => plan.marker)],
+     WHERE description = ANY($1::text[])${strict ? ' AND org_id = $2' : ''}`,
+    [plans.map((plan) => plan.marker), ...(strict ? [options.orgId] : [])],
   )
   const groupIdByMarker = new Map<string, string>()
   for (const row of existingGroupsResult.rows) {
@@ -7207,13 +7222,14 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
   for (const plan of plans) {
     let groupId = groupIdByMarker.get(plan.marker) ?? ''
     if (!groupId) {
+      // Compatibility mode also runs before the migration that adds the column: the fill trigger reads the marker.
       const createdGroupResult = await client.query(
         `INSERT INTO platform_member_groups (
-           name, description, created_by, updated_by, created_at, updated_at
+           name, description, created_by, updated_by, created_at, updated_at${strict ? ', org_id' : ''}
          )
-         VALUES ($1, $2, $3, $3, NOW(), NOW())
+         VALUES ($1, $2, $3, $3, NOW(), NOW()${strict ? ', $4' : ''})
          RETURNING id`,
-        [plan.name, plan.marker, auditUserId],
+        [plan.name, plan.marker, auditUserId, ...(strict ? [options.orgId] : [])],
       )
       groupId = normalizeText(createdGroupResult.rows[0]?.id)
       if (!groupId) throw new Error('Failed to create projected platform member group')

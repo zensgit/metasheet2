@@ -256,6 +256,25 @@ function belongsToOrgRegistryCatalog(section: number, row: CatalogRow): boolean 
   }
 }
 
+// The organization on member groups adds nine catalog rows on PostgreSQL 14. Accept the whole
+// addition or none of it. The deployment-wide name index remains part of the original profile.
+// The attribute number of the column is left out: a migration that was taken back and run again gives it another
+// one, and no statement addresses the column by its position.
+const MEMBER_GROUP_ORG_CATALOG_ADDITIONS = 'dba17b3d46289b4493eac87a550b43d432ea47cc74d19fb1f35964007c3c1685'
+const MEMBER_GROUP_ORG_TRIGGERS = new Set(['pmg_org_fill', 'pmg_org_immutable', 'pmg_org_open'])
+const MEMBER_GROUP_ORG_FUNCTIONS = new Set(['mo_pmg_org_fill', 'mo_pmg_org_immutable', 'mo_pmg_org_open'])
+
+function belongsToMemberGroupOrgCatalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 1: return row.relname === 'platform_member_groups' && row.attname === 'org_id'
+    case 2: return row.source === 'platform_member_groups' && row.conname === 'pmg_org_fk'
+    case 3: return row.table_name === 'platform_member_groups' && row.index_name === 'idx_platform_member_groups_org_name'
+    case 4: return MEMBER_GROUP_ORG_TRIGGERS.has(String(row.tgname))
+    case 7: return MEMBER_GROUP_ORG_FUNCTIONS.has(String(row.proname))
+    default: return false
+  }
+}
+
 // zzzz20261225140000 gives the ten functions that CHECK constraints call a fixed search_path, so that a plain
 // pg_restore keeps the rows of their tables. A row that carries exactly this one setting is compared as if it had
 // none, so the profiles measured without it match before and after the migration. Another value, a second setting,
@@ -297,6 +316,17 @@ export function authorizationOperationDirectorySourcesAdditionDigest(rows: Catal
   return schemaDigest(authorizationOperationDirectorySourcesAdditionRows(rows))
 }
 
+/** The member-group rows of a catalog (section order as in the schema queries); empty sections when absent. */
+export function authorizationOperationMemberGroupOrgAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
+  return rows.map((catalog, section) => catalog
+    .filter(row => belongsToMemberGroupOrgCatalog(section, row)).map(row => ({ ...row, attnum: undefined })))
+}
+
+/** The member-group addition's digest over raw catalog rows; used to measure and pin MEMBER_GROUP_ORG_CATALOG_ADDITIONS. */
+export function authorizationOperationMemberGroupOrgAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(authorizationOperationMemberGroupOrgAdditionRows(rows))
+}
+
 function schemaDigest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
@@ -321,6 +351,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const ownerReviewForeignKeys: CatalogRow[] = []
   const directorySources = rows.map(() => [] as CatalogRow[])
   const orgRegistry = rows.map(() => [] as CatalogRow[])
+  const memberGroupOrg = authorizationOperationMemberGroupOrgAdditionRows(rows)
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
       if (belongsToDirectorySourcesCatalog(section, row)) {
@@ -331,6 +362,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
         orgRegistry[section].push(row)
         continue
       }
+      if (belongsToMemberGroupOrgCatalog(section, row)) continue
       if (section === 2 && row.source === 'directory_account_owner_reviews') {
         ownerReviewForeignKeys.push(row)
         continue
@@ -371,6 +403,8 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
     && !DIRECTORY_SOURCES_CATALOG_ADDITIONS.has(schemaDigest(directorySources))) return undefined
   if (orgRegistry.some(section => section.length > 0)
     && schemaDigest(orgRegistry) !== ORG_REGISTRY_CATALOG_ADDITIONS) return undefined
+  if (memberGroupOrg.some(section => section.length > 0)
+    && schemaDigest(memberGroupOrg) !== MEMBER_GROUP_ORG_CATALOG_ADDITIONS) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }

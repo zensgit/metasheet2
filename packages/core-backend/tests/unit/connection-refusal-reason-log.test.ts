@@ -690,8 +690,8 @@ describe('DataSourceManager.getLoadState — memory only', () => {
     }
   })
 
-  it('takes the id and nothing else, returns a word and not a promise, and reads no database', () => {
-    expect(harness.manager.getLoadState.length).toBe(1)
+  it('takes the id and the organization of the work, returns a word and not a promise, and reads no database', () => {
+    expect(harness.manager.getLoadState.length).toBe(2)
     const before = harness.statements.length
     for (const dataSourceId of Object.values(DS)) {
       const state = harness.manager.getLoadState(dataSourceId) as unknown
@@ -711,7 +711,7 @@ describe('DataSourceManager.getLoadState — memory only', () => {
       expect(source, `the accessor must not contain ${token}`).not.toContain(token)
     }
     // The same three lookups for every id, before any verdict.
-    const lookups = ['this.adapters.has(id)', 'this.scopes.has(id)', 'this.loadFailures.get(id)']
+    const lookups = ['this.adapters.has(id)', 'this.scopes.get(id)', 'this.loadFailures.get(id)']
     const positions = lookups.map((lookup) => source.indexOf(lookup))
     for (const position of positions) expect(position).toBeGreaterThan(0)
     expect(Math.max(...positions)).toBeLessThan(source.indexOf('return'))

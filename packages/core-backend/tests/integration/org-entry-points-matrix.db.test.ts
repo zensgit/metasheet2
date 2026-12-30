@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type OrgObjects, type Reply } from '../helpers/multi-org-fixture'
+import { CONNECTION_READS, CONNECTION_WRITES, disconnectSources } from '../org-isolation/entry-points/connection-cases'
 import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { MULTITABLE_READS, openMultitable, type Multitable, type MultitableRead } from '../org-isolation/entry-points/multitable-objects'
@@ -29,7 +30,7 @@ import {
   saysWithoutIds, writeRequest, type Leak, type Naming,
 } from '../org-isolation/entry-points/probes'
 import { RECOVERY_READS, RECOVERY_WRITES } from '../org-isolation/entry-points/recovery-cases'
-import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
+import { entryRows, httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { SEALED_WRITES as FIRST_WRITES, type SealedWrite } from '../org-isolation/entry-points/sealed-writes'
 import { gone, snapshot } from '../org-isolation/entry-points/state'
 import { TABLE_TOOL_WRITES } from '../org-isolation/entry-points/table-tool-writes'
@@ -88,7 +89,7 @@ if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-entry-points
 const suite = baseUrl ? describe : describe.skip
 
 const rows = httpRows()
-const byKey = new Map(rows.map(row => [row.key, row]))
+const byKey = new Map(entryRows().map(row => [row.key, row]))
 const rowOf = (key: string): EntryRow => {
   const row = byKey.get(key)
   if (!row) throw new Error(`no manifest row: ${key}`)
@@ -129,10 +130,12 @@ const COMMIT = 'POST /api/admin/authorization-operations'
 const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
 const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
 
-const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = { ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES }
+const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
+  ...FIRST_WRITES, ...MULTITABLE_WRITES, ...TABLE_TOOL_WRITES, ...RECOVERY_WRITES, ...CONNECTION_WRITES,
+}
 const WRITE_LEAKS = ['b', 'injected', 'admin', 'moved'] as const
 const leaksOf = ({ leaks }: SealedWrite) => WRITE_LEAKS.filter(leak => !leaks || leaks.includes(leak === 'injected' ? 'b' : leak))
-const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS }
+const READS: Readonly<Record<string, MultitableRead>> = { ...MULTITABLE_READS, ...RECOVERY_READS, ...CONNECTION_READS }
 const readOf = (row: EntryRow): MultitableRead | undefined => READS[row.aliasOf ?? row.key]
 
 const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
@@ -150,9 +153,10 @@ const ABSENT_IN_OTHER_WORDS: ReadonlyArray<readonly [path: RegExp, answer: Absen
   [/\/business-assistant\/model-center\/models\/:id$/, [404, 'MODEL_NOT_FOUND']],
   [/^\/api\/elearning\/admin\/analytics\/.*\/multitable$/, [404, 'not_found']],
 ]
-/** What a row of MO-H1 answers about an object of another organization; undefined for the rows of other slices. */
+/** What a row of these slices answers about an object of another organization; undefined for the rows of others. */
+const ABSENT_IS_ABSENT: ReadonlySet<string> = new Set(['MO-H1', 'MO-H14'])
 const absentAnswerOf = (row: EntryRow): AbsentAnswer | undefined =>
-  row.owner === 'MO-H1' ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
+  ABSENT_IS_ABSENT.has(row.owner) ? ABSENT_IN_OTHER_WORDS.find(([path]) => path.test(row.path!))?.[1] ?? ABSENT : undefined
 /** E-learning says `{ error: CODE }`. */
 const answerOf = (reply: Reply): readonly [number, unknown] => [reply.status, reply.code ?? reply.data?.error]
 
@@ -210,7 +214,7 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   }, 600_000)
 
   afterAll(async () => {
-    await fx?.close()
+    if (fx) await disconnectSources().finally(() => fx.close())
     await multitable?.close()
     for (const [key, value] of Object.entries(envBefore)) {
       if (value === undefined) delete process.env[key]
@@ -449,11 +453,12 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     })
   })
 
-  describe('gap rows that cross by a person, a role or a permission answer: the effect is there', () => {
+  describe('crossings by a person, a role or a permission answer', () => {
     it.each(CROSSINGS.map(crossing => [rowOf(crossing.row).caseId, crossing] as const))('%s', async (_name, crossing) => {
-      expect(rowOf(crossing.row).status).toBe('gap')
+      const { status } = rowOf(crossing.row)
       const { reply, crossed } = await crossing.run(fx)
-      expect(crossed, describeReply(reply)).toBe(true)
+      if (status === 'sealed') expect(reply.status, describeReply(reply)).toBe(crossing.sealedStatus)
+      expect(crossed, describeReply(reply)).toBe(status === 'gap')
     })
   })
 

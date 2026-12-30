@@ -30,6 +30,12 @@ import request from 'supertest'
 import { handleTemplateInstallDedupeSql } from '../utils/template-install-dedupe-sql'
 import { usePinnedServer } from '../utils/pinned-server'
 
+const strict = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
+  isMultiOrgStrict: () => strict.on,
+}))
+
 type QueryResult = { rows: any[]; rowCount?: number }
 
 type SeedSheet = {
@@ -65,7 +71,7 @@ function createStore(opts: StoreOptions = {}) {
   const seedSheets = opts.baseSheets ?? []
   const customTemplates: Array<Record<string, unknown>> = []
   const bases: Array<Record<string, unknown>> = [
-    { id: SOURCE_BASE_ID, name: 'Ops Base', icon: 'table', color: '#0f766e', owner_id: null, workspace_id: null },
+    { id: SOURCE_BASE_ID, org_id: 'tenant_a', name: 'Ops Base', icon: 'table', color: '#0f766e', owner_id: null, workspace_id: null },
   ]
   const otherSheets = opts.otherBaseSheets ?? []
   const sheets: Array<Record<string, unknown>> = [
@@ -103,6 +109,10 @@ function createStore(opts: StoreOptions = {}) {
 
     // #5861:安装路由现在还会发咨询锁 + 去重账本的读/写。本 suite 不测去重,
     // 用共享的中性实现(锁恒成功、账本恒空)让这些语句不再落到下面的「认不出就抛」。
+    // 严格方式写完账本读回归属:真库由触发器按所装的 Base 填,这里照样按 Base 答。
+    if (normalized.startsWith('INSERT INTO meta_multitable_template_installs') && normalized.endsWith('RETURNING owner_org_id')) {
+      return { rows: [{ owner_org_id: bases.find((base) => base.id === params[5])?.org_id ?? null }], rowCount: 1 }
+    }
     const dedupeSql = handleTemplateInstallDedupeSql(normalized)
     if (dedupeSql) return dedupeSql
     sqlLog.push({ sql: normalized, params })
@@ -151,6 +161,10 @@ function createStore(opts: StoreOptions = {}) {
     }
 
     // ── 源 Base 结构表 ─────────────────────────────────────────────────
+    if (normalized.startsWith('SELECT id FROM meta_bases WHERE id = ANY($1::text[]) AND org_id = $2')) {
+      const [ids, orgId] = params as [string[], string]
+      return { rows: bases.filter(base => ids.includes(String(base.id)) && base.org_id === orgId) }
+    }
     if (normalized.startsWith('SELECT') && normalized.includes('FROM meta_bases') && normalized.includes('WHERE id = $1')) {
       const [id] = params as [string]
       return { rows: bases.filter((base) => base.id === id) }
@@ -158,7 +172,7 @@ function createStore(opts: StoreOptions = {}) {
     if (normalized.startsWith('INSERT INTO meta_bases')) {
       const [id, name, icon, color, ownerId, workspaceId] = params as [string, string, string, string, string | null, string | null]
       if (bases.some((base) => base.id === id)) return { rows: [], rowCount: 0 }
-      const base = { id, name, icon, color, owner_id: ownerId, workspace_id: workspaceId }
+      const base = { id, name, icon, color, owner_id: ownerId, workspace_id: workspaceId, org_id: params[7] }
       bases.push(base)
       return { rows: [base], rowCount: 1 }
     }
@@ -369,8 +383,55 @@ const pinned = usePinnedServer()
 
 describe('自定义模板路由 —— 把 Base 存为模板', () => {
   afterEach(() => {
+    strict.on = false
     vi.restoreAllMocks()
     vi.resetModules()
+  })
+
+  it('严格方式下没有会话组织时，兼容租户不授予模板读写和安装权限', async () => {
+    strict.on = true
+    const store = createStore({ baseSheets: OPS_SHEETS })
+    const { app, mockPool } = await createApp(store.handler, { userTenantId: 'tenant_a' })
+    pinned.setApp(app)
+    const path = '/api/multitable/templates'
+    const client = request(pinned.url())
+    for (const call of [
+      client.get(path),
+      client.post(path).send({ baseId: SOURCE_BASE_ID }),
+      client.post(path + '/mtpl_test/dry-run').send({}),
+      client.post(path + '/project-tracker/install').send({}),
+      client.delete(path + '/mtpl_test'),
+    ]) {
+      const result = await call
+      expect(result.status).toBe(403)
+      expect(result.body.error.code).toBe('SESSION_ORG_REQUIRED')
+    }
+    expect(mockPool.query).not.toHaveBeenCalled()
+  })
+
+  it('严格方式只从本组织的 Base 提取模板', async () => {
+    strict.on = true
+    const store = createStore({ baseSheets: OPS_SHEETS })
+    const { app } = await createApp(store.handler, { tenantId: 'tenant_b', userTenantId: 'tenant_a' })
+    pinned.setApp(app)
+    const client = request(pinned.url())
+    const path = '/api/multitable/templates'
+    const save = await client.post(path).send({ baseId: SOURCE_BASE_ID })
+    expect(save.status).toBe(404)
+    expect(save.body.error.code).toBe('NOT_FOUND')
+    expect(store.customTemplates).toHaveLength(0)
+  })
+
+  it('严格方式把新安装的 Base 记在会话组织下', async () => {
+    strict.on = true
+    const store = createStore()
+    const { app } = await createApp(store.handler, { tenantId: 'tenant_b', userTenantId: 'tenant_a' })
+    pinned.setApp(app)
+    const install = await request(pinned.url()).post('/api/multitable/templates/project-tracker/install').send({})
+    expect(install.status).toBe(201)
+    const insert = store.sqlLog.find(({ sql }) => sql.startsWith('INSERT INTO meta_bases'))
+    expect(insert?.sql).toContain('org_id')
+    expect(insert?.params.at(-1)).toBe('tenant_b')
   })
 
   it('C1/C2: 建 → 列 → 装,且抽取只碰结构表(零 meta_records、零源 id、零记录值)', async () => {

@@ -23,6 +23,7 @@ type RoleDelegationNamespaceAdmissionInput = {
   namespace: string
   enabled: boolean
   isPlatformAdmin: boolean
+  orgId?: string
 }
 
 type AdmissionContext = Readonly<{
@@ -31,6 +32,7 @@ type AdmissionContext = Readonly<{
   namespace: string
   enabled: boolean
   isPlatformAdmin: boolean
+  orgId?: string
   roleIds: readonly string[]
   subjects: readonly string[]
   plan: AuthorizationInputPlan
@@ -214,14 +216,15 @@ async function assertDelegatedScope(tx: AuthorizationInputTx, context: Admission
     context.userId,
     [context.namespace],
     tx.locked.get(context.actorId),
+    context.orgId,
   )
   if (!sameIds(canonicalDerivingRoleIds(observed), context.roleIds)) stale('deriving_role_set')
   const matching = Object.freeze(namespaces.filter((namespace) => namespace === context.namespace))
-  const witness = await enumerateScopePathWitness(tx.query, context.actorId, matching, context.userId)
+  const witness = await enumerateScopePathWitness(tx.query, context.actorId, matching, context.userId, context.orgId)
   await shareScopeWitness(tx, witness)
-  const again = await enumerateScopePathWitness(tx.query, context.actorId, matching, context.userId)
+  const again = await enumerateScopePathWitness(tx.query, context.actorId, matching, context.userId, context.orgId)
   if (!sameScopePathWitness(witness, again)) outOfScope()
-  if (!await isUserWithinDelegatedScope(context.actorId, [...matching], context.userId, tx.query)) outOfScope()
+  if (!await isUserWithinDelegatedScope(context.actorId, [...matching], context.userId, tx.query, context.orgId)) outOfScope()
 }
 
 export async function writeRoleDelegationNamespaceAdmissionCommand(
@@ -232,6 +235,7 @@ export async function writeRoleDelegationNamespaceAdmissionCommand(
   const namespace = input.namespace
   const enabled = input.enabled
   const isPlatformAdmin = input.isPlatformAdmin
+  const orgId = input.orgId
   const discovered = isPlatformAdmin ? [] : canonicalDerivingRoleIds(await fetchUserRoleIds(actorId))
   const roleIds = Object.freeze(discovered)
   const subjects = Object.freeze([...new Set([actorId, userId])].sort(compareCodeUnits))
@@ -255,6 +259,7 @@ export async function writeRoleDelegationNamespaceAdmissionCommand(
     namespace,
     enabled,
     isPlatformAdmin,
+    orgId,
     roleIds,
     subjects,
     plan,

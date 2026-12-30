@@ -69,3 +69,38 @@ export async function actingForSheet(query: ObjectOrgQuery, sheetId: string): Pr
   const orgId = (rows[0] as { org_id?: string | null } | undefined)?.org_id
   return orgId ? { actingOrgId: orgId } : {}
 }
+
+/** SQL for a group reference in a larger statement. The arguments are SQL expressions, never request values. */
+export function memberGroupInOrgSql(groupColumn: string, orgParameter: string): string {
+  return `${groupColumn} IN (SELECT id FROM platform_member_groups WHERE org_id = ${orgParameter})`
+}
+
+/** The same for a department: it belongs to the organization of its directory connection. */
+export function directoryDepartmentInOrgSql(departmentColumn: string, orgParameter: string): string {
+  return `${departmentColumn} IN (SELECT d.id FROM directory_departments d
+    JOIN directory_integrations i ON i.id = d.integration_id WHERE i.org_id = ${orgParameter})`
+}
+
+/**
+ * A scope template has no organization of its own. All of its groups and departments must be local; while it has none,
+ * it belongs to the home organization of its creator.
+ */
+export function scopeTemplateInOrgSql(templateColumn: string, orgParameter: string): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM delegated_role_scope_template_member_groups tg
+    JOIN platform_member_groups g ON g.id = tg.group_id
+    WHERE tg.template_id = ${templateColumn} AND g.org_id IS DISTINCT FROM ${orgParameter}
+    UNION ALL
+    SELECT 1 FROM delegated_role_scope_template_departments td
+    JOIN directory_departments d ON d.id = td.directory_department_id
+    JOIN directory_integrations i ON i.id = d.integration_id
+    WHERE td.template_id = ${templateColumn} AND i.org_id IS DISTINCT FROM ${orgParameter}
+  ) AND EXISTS (
+    SELECT 1 FROM delegated_role_scope_template_member_groups tg WHERE tg.template_id = ${templateColumn}
+    UNION ALL
+    SELECT 1 FROM delegated_role_scope_template_departments td WHERE td.template_id = ${templateColumn}
+    UNION ALL
+    SELECT 1 FROM delegated_role_scope_templates own JOIN user_home_org h ON h.user_id = own.created_by
+    WHERE own.id = ${templateColumn} AND h.org_id = ${orgParameter}
+  )`
+}

@@ -1,18 +1,23 @@
 import { randomUUID } from 'node:crypto'
+import express from 'express'
 import { CompiledQuery, Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AUTHORIZATION_INPUT_STATEMENTS, withAuthorizationInputTransaction } from '../../src/rbac/authorization-input-lock'
 import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authorization-input-lock'
 import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
 import * as directorySourcesCaseFold from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
 import * as checkFunctionPaths from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
+import * as memberGroups from '../../src/db/migrations/zzzz20261229231000_org_member_groups'
+import { createMigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
-if (url) {
-  const parsed = new URL(url)
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname) || parsed.pathname !== '/permission_command_fence_test') throw new Error('isolated migrated loopback fixture required')
+const scratchBase = url ?? process.env.DATABASE_URL
+if (scratchBase) {
+  const parsed = new URL(scratchBase)
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname) || (url && parsed.pathname !== '/permission_command_fence_test')) throw new Error('isolated migrated loopback fixture required')
 }
 const suite = url ? describe : describe.skip
 suite('authorization operation table fence on a migrated synthetic database', () => {
@@ -465,4 +470,124 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await other.query('DROP TRIGGER permission_command_extra_link ON public.directory_account_links') }
   })
 
+})
+
+// Real HTTP requests need the preceding schema committed and visible on every connection. Keep that
+// rollback in a private database: the shared one keeps the schema its own migration run left.
+describe.skipIf(!scratchBase)('member group organization fence', () => {
+  let scratch: Awaited<ReturnType<typeof createMigratedScratchDatabase>>
+  let pool: Pool
+  beforeAll(async () => {
+    scratch = await createMigratedScratchDatabase(scratchBase!, 'pmgfence', { authorizationOperations: true })
+    pool = new Pool({ connectionString: scratch.url })
+    await pool.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC')
+  }, 300_000)
+  afterAll(async () => {
+    await pool?.end()
+    await scratch?.drop()
+  })
+
+  it.each([
+    ['missing column', 'ALTER TABLE public.platform_member_groups DROP COLUMN org_id CASCADE'],
+    ['changed column', "ALTER TABLE public.platform_member_groups ALTER COLUMN org_id SET DEFAULT 'default'"],
+    ['additional column', 'ALTER TABLE public.platform_member_groups ADD COLUMN extra_org text'],
+    ['missing foreign key', 'ALTER TABLE public.platform_member_groups DROP CONSTRAINT pmg_org_fk'],
+    ['changed foreign key', 'ALTER TABLE public.platform_member_groups ALTER CONSTRAINT pmg_org_fk DEFERRABLE'],
+    ['additional foreign key', 'ALTER TABLE public.platform_member_groups ADD FOREIGN KEY (org_id) REFERENCES public.orgs (org_id)'],
+    ['missing index', 'DROP INDEX public.idx_platform_member_groups_org_name'],
+    ['missing global name index', 'DROP INDEX public.idx_platform_member_groups_name'],
+    ['changed index', `DROP INDEX public.idx_platform_member_groups_org_name;
+      CREATE INDEX idx_platform_member_groups_org_name ON public.platform_member_groups (org_id, name)`],
+    ['additional index', 'CREATE INDEX extra_org ON public.platform_member_groups (org_id)'],
+    ['additional trigger', `CREATE TRIGGER extra_org BEFORE INSERT ON public.platform_member_groups
+      FOR EACH ROW EXECUTE FUNCTION public.mo_pmg_org_open()`],
+    ...['pmg_org_fill', 'pmg_org_immutable', 'pmg_org_open'].flatMap(name => [
+      [`missing ${name} trigger`, `DROP TRIGGER ${name} ON public.platform_member_groups`],
+      [`disabled ${name} trigger`, `ALTER TABLE public.platform_member_groups DISABLE TRIGGER ${name}`],
+      [`missing mo_${name} function`, `DROP FUNCTION public.mo_${name}() CASCADE`],
+      [`changed mo_${name} body`, `CREATE OR REPLACE FUNCTION public.mo_${name}()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`],
+      [`additional mo_${name} overload`, `CREATE FUNCTION public.mo_${name}(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'`],
+    ]),
+  ])('refuses %s', async (_name, ddl) => {
+    const client = await pool.connect()
+    const query = (sql: string, params?: unknown[]) => client.query(sql, params)
+    try {
+      await query('BEGIN')
+      await query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      await assertAuthorizationOperationSchema(query)
+      await query(ddl)
+      await expect(assertAuthorizationOperationSchema(query)).rejects.toMatchObject({ code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE' })
+    } finally {
+      await query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('previews, commits and reads the receipt with, without and again with the member group organization addition', async () => {
+    const actor = randomUUID(), target = randomUUID()
+    await pool.query(`INSERT INTO users (id, email, name, password_hash, role, is_admin) VALUES
+      ($1, $2, 'actor', 'synthetic', 'admin', true), ($3, $4, 'target', 'synthetic', 'user', false)`,
+    [actor, `${actor}@example.test`, target, `${target}@example.test`])
+    await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [actor])
+    vi.stubEnv('DATABASE_URL', scratch.url)
+    vi.stubEnv('JWT_SECRET', randomUUID())
+    vi.stubEnv('RBAC_BYPASS', 'false')
+    vi.stubEnv('RBAC_TOKEN_TRUST', 'false')
+    vi.resetModules()
+    const [{ adminUsersRouter }, { authService }, { poolManager }] = await Promise.all([
+      import('../../src/routes/admin-users'), import('../../src/auth/AuthService'), import('../../src/integration/db/connection-pool'),
+    ])
+    const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: scratch.url }) }) })
+    try {
+      const app = express().use(express.json()).use(adminUsersRouter())
+      const token = authService.createToken({
+        id: actor, email: `${actor}@example.test`, name: 'actor', role: 'user', permissions: [], created_at: new Date(), updated_at: new Date(),
+      })
+      const path = '/api/admin/authorization-operations'
+      // The last round is a release that was taken back and installed again: the column has another attribute number.
+      for (const [round, migrated] of [true, false, true].entries()) {
+        if (round > 0) await db.transaction().execute(migrated ? memberGroups.up : memberGroups.down)
+        const column = await pool.query(`SELECT 1 FROM pg_attribute WHERE attrelid = 'public.platform_member_groups'::regclass
+          AND attname = 'org_id' AND NOT attisdropped`)
+        expect(column.rowCount).toBe(migrated ? 1 : 0)
+        const body = { targetUserId: target, action: { kind: 'admission.set' }, admissionChanges: [{ namespace: 'pmgfence', enabled: migrated }] }
+        const preview = await request(app).post(`${path}/preview`).auth(token, { type: 'bearer' }).send(body).expect(200)
+        const clientOperationId = randomUUID()
+        const done = await request(app).post(path).auth(token, { type: 'bearer' })
+          .send({ ...body, expectedVersion: preview.body.expectedVersion, clientOperationId }).expect(200)
+        expect(done.body).toMatchObject({ status: 'committed', clientOperationId })
+        const receipt = await request(app).get(`${path}/${clientOperationId}`).auth(token, { type: 'bearer' }).expect(200)
+        expect(receipt.body).toEqual(done.body)
+      }
+    } finally {
+      await db.destroy()
+      await poolManager.close()
+      vi.unstubAllEnvs()
+    }
+  }, 60_000)
+
+  it('a directory sync before the migration projects its group, and the migration gives it the organization of the connection', async () => {
+    const { __directorySyncInternalsForTests: sync } = await import('../../src/directory/directory-sync')
+    const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: scratch.url }) }) })
+    const client = await pool.connect()
+    try {
+      const { rows: [connection] } = await client.query(`INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, config)
+        VALUES ('window', 'dingtalk', 'Window', 'window', 'active', '{}') RETURNING id::text`)
+      const marker = (department: string) => `dingtalk-sync-group:${connection.id}:${department}`
+      const project = (department: string) => sync.syncProjectedDepartmentMemberGroupsInTransaction(
+        client, [{ externalDepartmentId: department, name: department, marker: marker(department), memberUserIds: [] }],
+        { orgId: 'window', defaultRoleIds: [], defaultNamespaces: [], heldUserIds: new Set() }, 'system:scheduler',
+      )
+      await db.transaction().execute(memberGroups.down)
+      await expect(project('before')).resolves.toMatchObject({ memberGroupsCreatedCount: 1 })
+      await db.transaction().execute(memberGroups.up)
+      await expect(project('after')).resolves.toMatchObject({ memberGroupsCreatedCount: 1 })
+      expect((await client.query('SELECT name, org_id FROM platform_member_groups WHERE description = ANY($1) ORDER BY name',
+        [[marker('before'), marker('after')]])).rows).toEqual([{ name: 'after', org_id: 'window' }, { name: 'before', org_id: 'window' }])
+    } finally {
+      client.release()
+      await db.destroy()
+    }
+  }, 60_000)
 })

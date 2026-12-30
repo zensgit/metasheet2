@@ -276,6 +276,8 @@ export default defineConfig({
       // MO-A3a home organization: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-home.db.test.ts',
       'tests/integration/org-home-isolation.db.test.ts',
+      'tests/integration/org-member-groups.db.test.ts',
+      'tests/integration/org-root-tables.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
       // MO-S2a entry matrix (own scratch database); approval-db lane of plugin-tests.yml.

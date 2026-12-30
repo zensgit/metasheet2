@@ -325,7 +325,7 @@ function mount({
   const notifierCalls = []
   services.stockPreparationHandoffNotifier = {
     async sendToDestinations(request) {
-      notifierCalls.push({ destinationIds: [...(request.destinationIds || [])] })
+      notifierCalls.push({ tenantId: request.tenantId, destinationIds: [...(request.destinationIds || [])] })
       return { delivered: request.destinationIds.length, failed: 0 }
     },
   }
@@ -458,6 +458,7 @@ async function main() {
     const harness = mount({ chainTenantId: TENANT_A })
     const res = await advanceAs(harness, OPERATOR_A)
     assertAdvanced(harness, res, TENANT_A, 'HW-01')
+    assert.equal(harness.notifierCalls[0].tenantId, TENANT_A, 'the verified tenant accompanies the notification')
     assert.deepEqual(harness.registryCalls, [{ sheetId: HAND_BOUND_SHEET, projectId: STAGING_A }],
       'HW-01: the registry is asked exactly once, about the bound sheet, for the caller\'s own staging project')
     assert.deepEqual(harness.deriveCalls, [], 'HW-01: registry-proven, the derived-id fallback is never consulted')
@@ -524,6 +525,7 @@ async function main() {
     const harness = mount({ chainTenantId: TENANT_A })
     const res = await advanceAs(harness, OPERATOR_A, { claimless: true })
     assertAdvanced(harness, res, TENANT_A, 'HW-04b')
+    assert.equal(harness.notifierCalls[0].tenantId, undefined, 'a claimless fallback gives no sending authority')
     assert.deepEqual(harness.directoryCalls, [{ userId: OPERATOR_A.id, tenantId: TENANT_A }])
     assert.deepEqual(harness.registryCalls, [{ sheetId: HAND_BOUND_SHEET, projectId: STAGING_A }],
       'HW-04b: the 200 is the registry\'s proof, not the wall being skipped')

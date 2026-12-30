@@ -1,0 +1,117 @@
+{
+ "rows": [
+  [],
+  [
+   {
+    "relname": "platform_member_groups",
+    "attnum": 8,
+    "attname": "org_id",
+    "type": "text",
+    "attnotnull": false,
+    "attidentity": "",
+    "attgenerated": "",
+    "collation": "default",
+    "default_expression": null
+   }
+  ],
+  [
+   {
+    "source_schema": "public",
+    "source": "platform_member_groups",
+    "conname": "pmg_org_fk",
+    "contype": "f",
+    "convalidated": true,
+    "condeferrable": false,
+    "condeferred": false,
+    "connoinherit": true,
+    "target_schema": "public",
+    "target": "orgs",
+    "definition": "FOREIGN KEY (org_id) REFERENCES orgs(org_id)"
+   }
+  ],
+  [
+   {
+    "table_name": "platform_member_groups",
+    "index_name": "idx_platform_member_groups_org_name",
+    "indisunique": true,
+    "indisprimary": false,
+    "indisvalid": true,
+    "indisready": true,
+    "indislive": true,
+    "definition": "CREATE UNIQUE INDEX idx_platform_member_groups_org_name ON public.platform_member_groups USING btree (org_id, name)"
+   }
+  ],
+  [
+   {
+    "relname": "platform_member_groups",
+    "tgname": "pmg_org_fill",
+    "tgenabled": "O",
+    "tgtype": 7,
+    "definition": "CREATE TRIGGER pmg_org_fill BEFORE INSERT ON platform_member_groups FOR EACH ROW EXECUTE FUNCTION mo_pmg_org_fill()",
+    "function_schema": "public",
+    "proname": "mo_pmg_org_fill",
+    "arguments": ""
+   },
+   {
+    "relname": "platform_member_groups",
+    "tgname": "pmg_org_immutable",
+    "tgenabled": "O",
+    "tgtype": 19,
+    "definition": "CREATE TRIGGER pmg_org_immutable BEFORE UPDATE OF org_id ON platform_member_groups FOR EACH ROW EXECUTE FUNCTION mo_pmg_org_immutable()",
+    "function_schema": "public",
+    "proname": "mo_pmg_org_immutable",
+    "arguments": ""
+   },
+   {
+    "relname": "platform_member_groups",
+    "tgname": "pmg_org_open",
+    "tgenabled": "O",
+    "tgtype": 7,
+    "definition": "CREATE TRIGGER pmg_org_open BEFORE INSERT ON platform_member_groups FOR EACH ROW EXECUTE FUNCTION mo_pmg_org_open()",
+    "function_schema": "public",
+    "proname": "mo_pmg_org_open",
+    "arguments": ""
+   }
+  ],
+  [],
+  [],
+  [
+   {
+    "nspname": "public",
+    "proname": "mo_pmg_org_fill",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_pmg_org_fill()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  IF NEW.org_id IS NULL AND NEW.description LIKE 'dingtalk-sync-group:%:_%' THEN\n    SELECT i.org_id INTO NEW.org_id FROM public.directory_integrations i\n     WHERE i.id::text = split_part(NEW.description, ':', 2);\n  END IF;\n  IF NEW.org_id IS NULL THEN\n    IF (SELECT count(*) FROM (SELECT 1 FROM public.orgs LIMIT 2) x) = 1 THEN\n      NEW.org_id := 'default';\n    ELSIF mo.mo_rule_mode('isolation') = 'enforcing' THEN\n      RAISE EXCEPTION 'org_id is required on %', TG_TABLE_NAME\n        USING ERRCODE = '23502', CONSTRAINT = 'org_id_required';\n    END IF;\n  END IF;\n  RETURN NEW;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_pmg_org_immutable",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_pmg_org_immutable()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  IF NEW.org_id IS DISTINCT FROM OLD.org_id AND mo.mo_rule_mode('isolation') = 'enforcing' THEN\n    RAISE EXCEPTION 'org_id of % is immutable', TG_TABLE_NAME\n      USING ERRCODE = '23514', CONSTRAINT = 'org_id_immutable';\n  END IF;\n  RETURN NEW;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_pmg_org_open",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_pmg_org_open()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nDECLARE v_status text;\nBEGIN\n  IF NEW.org_id IS NULL THEN RETURN NEW; END IF;\n  SELECT status INTO v_status FROM public.orgs WHERE org_id = NEW.org_id FOR SHARE;\n  IF NOT FOUND THEN\n    RAISE EXCEPTION 'organization is not registered' USING ERRCODE = '23503', CONSTRAINT = 'org_not_registered';\n  END IF;\n  IF v_status = 'closed' THEN\n    RAISE EXCEPTION 'the organization is closed' USING ERRCODE = '23514', CONSTRAINT = 'org_closed';\n  END IF;\n  RETURN NEW;\nEND $function$\n",
+    "owner_trusted": true
+   }
+  ]
+ ]
+}

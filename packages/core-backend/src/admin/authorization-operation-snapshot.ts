@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { memberGroupInOrgSql } from '../org/object-org'
 import { getPermissionTemplate } from '../auth/permission-templates'
 import { isRoleAction } from './authorization-operation-contract'
 import { excludeDisabledDelegationNamespaces, isDelegatedScopeActivationEnabled } from './delegated-scope-activation'
@@ -41,7 +42,7 @@ async function bounded(query: OperationQuery, sql: string, params: unknown[]): P
   if (result.rows.length > 1000) throw new Error('AUTHORIZATION_OPERATION_WITNESS_LIMIT')
   return result.rows
 }
-export async function readOperationSnapshot(query: OperationQuery, actorId: string, input: AuthorizationOperationRequest): Promise<OperationSnapshot> {
+export async function readOperationSnapshot(query: OperationQuery, actorId: string, input: AuthorizationOperationRequest, orgId?: string): Promise<OperationSnapshot> {
   const subjectIds = [...new Set([actorId, input.targetUserId])].sort()
   const users = await bounded(query, `SELECT id::text AS id, xmin::text AS row_version, created_at::text AS created_at, role, is_admin, COALESCE(is_active, TRUE) AS is_active, activation_status,
     (to_jsonb(users)->>'deleted_at') AS deleted_at, (to_jsonb(users)->>'purged_at') AS purged_at,
@@ -58,7 +59,8 @@ export async function readOperationSnapshot(query: OperationQuery, actorId: stri
   const permissionCatalog=await bounded(query,'SELECT code, xmin::text AS row_version, to_jsonb(p) AS definition FROM permissions p WHERE code=ANY($1::text[]) ORDER BY code LIMIT 1001',[requestedCodes])
   const admissions = await bounded(query, 'SELECT namespace, enabled, source, granted_by::text AS granted_by, updated_by::text AS updated_by, updated_at::text AS updated_at FROM user_namespace_admissions WHERE user_id::text = $1 ORDER BY namespace LIMIT 1001', [input.targetUserId])
   const departmentScopes = await bounded(query, 'SELECT id::text AS id, namespace, directory_department_id::text AS directory_department_id, include_children FROM delegated_role_admin_scopes WHERE admin_user_id::text = $1 ORDER BY namespace, id::text LIMIT 1001', [input.targetUserId])
-  const groupScopes = await bounded(query, 'SELECT id::text AS id, namespace, group_id::text AS group_id FROM delegated_role_admin_member_groups WHERE admin_user_id::text = $1 ORDER BY namespace, id::text LIMIT 1001', [input.targetUserId])
+  const groupOrg = orgId ? ` AND ${memberGroupInOrgSql('group_id', '$2')}` : ''
+  const groupScopes = await bounded(query, `SELECT id::text AS id, namespace, group_id::text AS group_id FROM delegated_role_admin_member_groups WHERE admin_user_id::text = $1${groupOrg} ORDER BY namespace, id::text LIMIT 1001`, orgId ? [input.targetUserId, orgId] : [input.targetUserId])
   const delegationActivations = await bounded(query, 'SELECT admin_user_id, namespace, enabled, revision::text AS revision FROM delegated_role_admin_activation WHERE admin_user_id = ANY($1::text[]) ORDER BY admin_user_id, namespace LIMIT 1001', [subjectIds])
   const target = users.find(row => row.id === input.targetUserId) ?? null
   const policyCodes = [...new Set([...rolePermissions.map(row => String(row.permission_code ?? '')), ...direct.map(row => String(row.permission_code ?? '')), ...(Array.isArray(target?.permissions) ? target.permissions.filter((item): item is string => typeof item === 'string') : [])].filter(Boolean))].sort()
@@ -73,7 +75,7 @@ export async function readOperationSnapshot(query: OperationQuery, actorId: stri
     const heldNamespaces = [...new Set(actorRoles.map(deriveDelegatedAdminNamespace).filter((value): value is string => Boolean(value)))].sort()
     const namespaces = excludeDisabledDelegationNamespaces(heldNamespaces, delegationActivations.filter(row => row.admin_user_id === actorId))
     const scopes=await bounded(query,'SELECT id::text AS id, namespace, directory_department_id::text AS directory_department_id, include_children FROM delegated_role_admin_scopes WHERE admin_user_id::text=$1 ORDER BY id::text LIMIT 1001',[actorId])
-    const groups=await bounded(query,'SELECT id::text AS id, namespace, group_id::text AS group_id FROM delegated_role_admin_member_groups WHERE admin_user_id::text=$1 ORDER BY id::text LIMIT 1001',[actorId])
+    const groups=await bounded(query,`SELECT id::text AS id, namespace, group_id::text AS group_id FROM delegated_role_admin_member_groups WHERE admin_user_id::text=$1${groupOrg} ORDER BY id::text LIMIT 1001`,orgId ? [actorId, orgId] : [actorId])
     const departments=await bounded(query, `WITH RECURSIVE relevant AS (
       SELECT d.id,d.integration_id,d.external_department_id,d.external_parent_department_id,d.is_active,COALESCE(s.include_children,TRUE) AS expand
       FROM delegated_role_admin_scopes s JOIN directory_departments d ON d.id=s.directory_department_id WHERE s.admin_user_id::text=$1
@@ -84,9 +86,9 @@ export async function readOperationSnapshot(query: OperationQuery, actorId: stri
       FROM directory_account_links l LEFT JOIN directory_accounts a ON a.id=l.directory_account_id
       LEFT JOIN directory_account_departments ad ON ad.directory_account_id=a.id WHERE l.local_user_id::text=$1
       ORDER BY l.directory_account_id::text,ad.directory_department_id::text LIMIT 1001`,[input.targetUserId])
-    const targetGroups=await bounded(query,'SELECT group_id::text FROM platform_member_group_members WHERE user_id::text=$1 ORDER BY group_id::text LIMIT 1001',[input.targetUserId])
+    const targetGroups=await bounded(query,`SELECT group_id::text FROM platform_member_group_members WHERE user_id::text=$1${groupOrg} ORDER BY group_id::text LIMIT 1001`,orgId ? [input.targetUserId, orgId] : [input.targetUserId])
     const audience=[]
-    for (const namespace of namespaces) audience.push({namespace,allowed:await isUserWithinDelegatedScope(actorId,[namespace],input.targetUserId,query)})
+    for (const namespace of namespaces) audience.push({namespace,allowed:await isUserWithinDelegatedScope(actorId,[namespace],input.targetUserId,query,orgId)})
     delegatedWitness={namespaces,audience,scopes,groups,departments,targetLinks,targetGroups}
   }
   return { actor, target, memberships, roles, rolePermissions, requestedCodes, permissionCatalog, template, direct, admissions, departmentScopes, groupScopes, delegationActivations, delegationActivationEnabled: isDelegatedScopeActivationEnabled(), delegatedWitness, exactDepartment: process.env.DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED ?? null, policy }

@@ -80,7 +80,7 @@ export default defineConfig({
         transformed = transformed.replace(readAnchor, () => "await run('SELECT pg_sleep(6)')\n  " + readAnchor)
       }
       if (process.env.PERMISSION_COMMAND_TEST_FAULT==='legacy_corrupt') {
-        const anchor='        const after = await readOperationSnapshot(tx.query, actorId, request)'
+        const anchor='        const after = await readOperationSnapshot(tx.query, actorId, request, orgId)'
         if(!transformed.includes(anchor)) throw new Error('legacy corruption anchor missing')
         transformed=transformed.replace(anchor, () => `        await tx.query("UPDATE users SET permissions = permissions || '[null]'::jsonb WHERE id=$1",[request.targetUserId])\n${anchor}`)
       }

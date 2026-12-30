@@ -180,6 +180,8 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
       expect.objectContaining({ cell: 'core|services/stock-preparation-members.ts|authenticatedTenantId', from: 0, to: 11 }),
       expect.objectContaining({ cell: 'discovery|multitable/plugin-scope.ts', from: 'absent', to: 'present' }),
       expect.objectContaining({ cell: 'core|multitable/plugin-scope.ts|authenticatedTenantId', from: 0, to: 1 }),
+      // MO-H14: the acting organization of the role-delegation page before the claim the route already read.
+      expect.objectContaining({ cell: 'core|routes/admin-users.ts|orgId ??', from: 1, to: 2 }),
     ])
     expect(measured.plugin.ix[DISPLAY_RULE_OPTION]).toBe(3)
     expect(measured.plugin.ix[LENIENT_RULE_MODE]).toBe(6)

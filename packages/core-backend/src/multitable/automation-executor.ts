@@ -280,6 +280,7 @@ function maxWebhookRetries(): number {
 }
 const DINGTALK_PERSON_BATCH_SIZE = 100
 const DINGTALK_FAILURE_ALERT_CONTENT_LIMIT = 1_000
+const DINGTALK_DESTINATIONS_NOT_FOUND = 'DingTalk destinations not found: '
 // DingTalk group/person message limits: robot markdown title tops out around
 // 128 chars and markdown body around 20000 chars upstream. A rendered
 // template that exceeds either would otherwise be rejected (or silently
@@ -3208,6 +3209,8 @@ export class AutomationExecutor {
     result.durationMs = Date.now() - startMs
 
     if (action.type === 'send_dingtalk_group_message' && result.status === 'failed') {
+      // An unresolved destination must not start a second send to the rule creator.
+      if (isMultiOrgStrict() && result.error?.startsWith(DINGTALK_DESTINATIONS_NOT_FOUND)) return result
       let failureAlert: Record<string, unknown>
       try {
         failureAlert = await this.notifyRuleCreatorOfDingTalkGroupFailure(result, context)
@@ -7323,10 +7326,13 @@ export class AutomationExecutor {
     // must not keep this access via a `user_orgs` row that is still `is_active=true`, exactly per
     // the item-E fix already applied to the other two sites — this one was missed by the
     // original PR's grep inventory.
+    const strict = isMultiOrgStrict()
+    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
+    const owner = strict ? ' AND dg.owner_org_id = $4 AND (dg.org_id IS NULL OR dg.org_id = $4)' : ''
     const destinationResult = await this.deps.queryFn(
       `SELECT id, name, webhook_url, secret, enabled
          FROM dingtalk_group_destinations dg
-        WHERE id = ANY($1)
+        WHERE id = ANY($1)${owner}
           AND (
             sheet_id = $2
             OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3)
@@ -7345,7 +7351,7 @@ export class AutomationExecutor {
               )
             )
           )`,
-      [destinationIds, context.sheetId, context.ruleCreatedBy],
+      [destinationIds, context.sheetId, context.ruleCreatedBy, ...(strict ? [actingOrgId ?? null] : [])],
     )
     const destinations = destinationResult.rows as Array<{
       id: string
@@ -7360,7 +7366,7 @@ export class AutomationExecutor {
       return {
         actionType: 'send_dingtalk_group_message',
         status: 'failed',
-        error: `DingTalk destinations not found: ${missingDestinationIds.join(', ')}`,
+        error: DINGTALK_DESTINATIONS_NOT_FOUND + missingDestinationIds.join(', '),
       }
     }
     const disabledDestinations = destinationIds

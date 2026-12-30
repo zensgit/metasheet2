@@ -1,8 +1,9 @@
 /**
- * MO-H1: what the multitable cases need besides the fixture's own objects: the switches, the language model and the store
- * for archives, and the objects only some of them ask about (a batch sent into an approval, a project table of the
- * stock-preparation plugin, tables made by the assistant, an organization's own model). An object is made by the creator
- * of its set, once per set when a case first asks for it; those of `mover` have to be asked for before the move.
+ * MO-H1: what the multitable cases need besides the fixture's own objects: the switches, the language model, the robot of
+ * a DingTalk group and the store for archives, and the objects only some of them ask about (a batch sent into an
+ * approval, a project table of the stock-preparation plugin, tables made by the assistant, an organization's own model).
+ * An object is made by the creator of its set, once per set when a case first asks for it; those of `mover` have to be
+ * asked for before the move.
  */
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -16,6 +17,7 @@ import type { RecoveryArchiveApplicationComposition } from '../../../src/multita
 import { createLocalRecoveryArchiveObjectStoreProvider } from '../../../src/multitable/recovery-archive-object-store'
 import { editQianProfile, writeQianVault } from '../../../src/services/qian-model-vault'
 import { loadQianCenter } from '../../../src/services/qian-tenant'
+import { answerForRobot } from './fake-dingtalk'
 import { startFakeModel } from './fake-model'
 import { M, changed, fresh, ownAttachment, ownBase, ownSheet, type Own } from './multitable-writes'
 import { colleagueOf, column, creatorOf, idOf, made } from './sealed-writes'
@@ -52,7 +54,7 @@ export interface Multitable {
 
 /** Set before the server starts; a route that answers "switched off" says nothing about the organization. */
 export async function openMultitable(): Promise<Multitable> {
-  const [files, model] = [await mkdtemp(path.join(os.tmpdir(), 's2a-files-')), await startFakeModel()]
+  const [files, model, hangUp] = [await mkdtemp(path.join(os.tmpdir(), 's2a-files-')), await startFakeModel(), answerForRobot()]
   return {
     archive: archiveIn(path.join(files, 'archives')),
     env: {
@@ -80,6 +82,7 @@ export async function openMultitable(): Promise<Multitable> {
       [TRUSTED_SHEETS]: '',
     },
     async close() {
+      hangUp()
       await model.close()
       await rm(files, { recursive: true, force: true })
     },

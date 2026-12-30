@@ -28,6 +28,7 @@
  * (只有建它的人看得见/装得了/删得掉),要变成组织资产必须由建模板的人显式勾选
  * 「共享给本租户」(visibility='tenant')。list/get/softDelete 三处共用同一个谓词。
  */
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import type { MultitableProvisioningFieldType } from './contracts'
 import { stripUnknownBatchWorkflowKeys, tryParseBatchWorkflowDescriptor } from './template-batch-workflow'
 import type {
@@ -460,6 +461,7 @@ function visibilityPredicate(paramIndex: number): string {
 }
 
 export async function createCustomTemplate(input: CreateCustomTemplateInput): Promise<CustomTemplateRecord> {
+  if (isMultiOrgStrict() && !input.tenantId?.trim()) throw new Error('A template organization is required')
   const result = await input.query(
     `INSERT INTO ${CUSTOM_TEMPLATE_TABLE}
        (id, tenant_id, workspace_id, name, description, category, icon, color, definition, created_by, visibility)
@@ -493,6 +495,7 @@ export async function listCustomTemplates(
   tenantId: string | null,
   viewerId: string,
 ): Promise<CustomTemplateRecord[]> {
+  if (isMultiOrgStrict() && !tenantId?.trim()) return []
   const result = await query(
     `SELECT ${SELECT_COLUMNS}
      FROM ${CUSTOM_TEMPLATE_TABLE}
@@ -512,6 +515,7 @@ export async function getCustomTemplate(
   templateId: string,
   viewerId: string,
 ): Promise<CustomTemplateRecord | null> {
+  if (isMultiOrgStrict() && !tenantId?.trim()) return null
   const result = await query(
     `SELECT ${SELECT_COLUMNS}
      FROM ${CUSTOM_TEMPLATE_TABLE}
@@ -535,6 +539,7 @@ export async function softDeleteCustomTemplate(
   templateId: string,
   viewerId: string,
 ): Promise<boolean> {
+  if (isMultiOrgStrict() && !tenantId?.trim()) return false
   const result = await query(
     `UPDATE ${CUSTOM_TEMPLATE_TABLE}
      SET deleted_at = now(), updated_at = now()

@@ -13,7 +13,7 @@ const COMMAND_NAME = 'writeRoleDelegationNamespaceAdmissionCommand'
 const MODULE_STEM = 'role-delegation-namespace-admission-command'
 const MODULE_NAME = `../admin/${MODULE_STEM}`
 const ROUTE = '/api/admin/role-delegation/users/:userId/namespaces/:namespace/admission'
-const INPUT_KEYS = ['actorId', 'enabled', 'isPlatformAdmin', 'namespace', 'userId']
+const INPUT_KEYS = ['actorId', 'enabled', 'isPlatformAdmin', 'namespace', 'orgId', 'userId']
 const PRODUCTION_TITLE = 'has one static data-only caller across production and plugins'
 const PROBLEM_CODES = [
   'decoded string literal',
@@ -153,7 +153,7 @@ function isSameIdentifier(expression: ts.Expression, name: string): boolean {
 function valueMatches(key: string, value: ts.Expression): boolean {
   if (key === 'actorId') return isDelegationField(value, 'actorId')
   if (key === 'isPlatformAdmin') return isDelegationField(value, 'isPlatformAdmin')
-  if (key === 'userId' || key === 'namespace' || key === 'enabled') return isSameIdentifier(value, key)
+  if (key === 'userId' || key === 'namespace' || key === 'orgId' || key === 'enabled') return isSameIdentifier(value, key)
   return false
 }
 
@@ -231,11 +231,11 @@ function callerProblems(file: string, source: string): string[] {
               }
               keys.push(raw)
               const value = ts.isShorthandPropertyAssignment(property) ? property.name : property.initializer
-              if ((raw === 'actorId' || raw === 'isPlatformAdmin' || raw === 'userId' || raw === 'namespace' || raw === 'enabled') && !valueMatches(raw, value)) problems.push('data binding')
+              if ((raw === 'actorId' || raw === 'isPlatformAdmin' || raw === 'userId' || raw === 'namespace' || raw === 'orgId' || raw === 'enabled') && !valueMatches(raw, value)) problems.push('data binding')
             } else if (ts.isIdentifier(name) && identifierExact(name, name.text)) {
               keys.push(name.text)
               const value = ts.isShorthandPropertyAssignment(property) ? property.name : property.initializer
-              if ((name.text === 'actorId' || name.text === 'isPlatformAdmin' || name.text === 'userId' || name.text === 'namespace' || name.text === 'enabled') && !valueMatches(name.text, value)) problems.push('data binding')
+              if ((name.text === 'actorId' || name.text === 'isPlatformAdmin' || name.text === 'userId' || name.text === 'namespace' || name.text === 'orgId' || name.text === 'enabled') && !valueMatches(name.text, value)) problems.push('data binding')
             } else problems.push('data property')
           }
           if (JSON.stringify(keys.sort()) !== JSON.stringify(INPUT_KEYS)) problems.push('data keys')
@@ -333,9 +333,9 @@ function sourceGuardProblems(source: string): string[] {
 }
 
 describe('role delegation namespace admission caller boundary', () => {
-  const argument = '{ actorId: delegation.actorId, userId, namespace, enabled, isPlatformAdmin: delegation.isPlatformAdmin }'
+  const argument = '{ actorId: delegation.actorId, userId, namespace, orgId, enabled, isPlatformAdmin: delegation.isPlatformAdmin }'
   const baseline = `import { ${COMMAND_NAME} } from '${MODULE_NAME}';\nr.patch('${ROUTE}', authenticate, async (req, res) => { await ${COMMAND_NAME}(${argument}); })`
-  const wrapped = `import { ${COMMAND_NAME} } from "${MODULE_NAME}";\nr.patch("${ROUTE}", authenticate, async (req, res) => {\n  await ${COMMAND_NAME}(({\n    "actorId": ((delegation).actorId as string),\n    'userId': (userId as string),\n    namespace: (namespace satisfies string),\n    "enabled": ((enabled)),\n    'isPlatformAdmin': (delegation.isPlatformAdmin satisfies boolean),\n  } satisfies Record<string, unknown>));\n});\n`
+  const wrapped = `import { ${COMMAND_NAME} } from "${MODULE_NAME}";\nr.patch("${ROUTE}", authenticate, async (req, res) => {\n  await ${COMMAND_NAME}(({\n    "actorId": ((delegation).actorId as string),\n    'userId': (userId as string),\n    namespace: (namespace satisfies string),\n    orgId,\n    "enabled": ((enabled)),\n    'isPlatformAdmin': (delegation.isPlatformAdmin satisfies boolean),\n  } satisfies Record<string, unknown>));\n});\n`
 
   it('has one static data-only caller across production and plugins', () => {
     const files = listFiles(REPO_ROOT, { roots: [SRC, 'plugins'], exclude: [`${SRC}/db/migrations`] })
@@ -471,6 +471,7 @@ describe('role delegation namespace admission caller boundary', () => {
       baseline.replace('isPlatformAdmin: delegation.isPlatformAdmin', 'isPlatformAdmin: delegation.actorId'),
       baseline.replace('userId,', 'userId: other,'),
       baseline.replace('namespace,', 'namespace: delegation.namespace,'),
+      baseline.replace('orgId,', 'orgId: userId,'),
       baseline.replace('enabled,', 'enabled: true,'),
       baseline.replace('enabled,', 'enabled, tx,'),
       baseline.replace('enabled,', 'enabled, runner,'),
