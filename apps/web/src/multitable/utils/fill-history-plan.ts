@@ -35,8 +35,8 @@ function previewEntry(row: MetaRecord, fields: MetaField[], blank: Set<string>, 
   const changes: RangeChange[] = (plan?.cells ?? []).map(({ recordId, fieldId, value, expectedVersion }) =>
     ({ recordId, fieldId, value, expectedVersion }))
   const cells = values.map(value => ({ ...value, fill: changes.some(cell => cell.fieldId === value.fieldId) }))
-  const { projectNo, updatedAt, sameProject, specDiffers } = entry
-  return { projectNo, updatedAt, sameProject, specDiffers, cells, changes, missingOptions }
+  const { projectNo, updatedAt, sameProject, componentName, componentSpec, specDiffers } = entry
+  return { projectNo, updatedAt, sameProject, componentName, componentSpec, specDiffers, cells, changes, missingOptions }
 }
 
 export function previewFillHistory(session: FillHistorySession, rows: StockPrepFillHistoryRow[]) {

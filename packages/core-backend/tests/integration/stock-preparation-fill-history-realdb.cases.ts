@@ -260,7 +260,7 @@ export function defineStockPreparationFillHistoryCases() {
       const x = await row(main, 'DR-01', 2, { projectNo: 'X', notes: 'first tie' })
       const y = await row(main, 'DR-01', 2, { projectNo: 'Y', notes: 'second tie' })
       await row(main, 'DR-01 ', 3, {
-        componentSpec: 'L', materialType: 'metal', blankType: 'cast', makeOrBuy: 'buy', leadTimeDays: 5, notes: 'latest',
+        componentName: 'Plate', componentSpec: 'L', materialType: 'metal', blankType: 'cast', makeOrBuy: 'buy', leadTimeDays: 5, notes: 'latest',
         demandDate: '2026-01-01', procurementReply: 'private', procurementDone: true, actualArrivalDate: '2026-01-02',
         warehouseConfirmation: 'private', warehouseDone: true,
       })
@@ -277,6 +277,7 @@ export function defineStockPreparationFillHistoryCases() {
       expect(result.candidates).toHaveLength(3)
       expect(result.candidates[0]).toEqual({
         projectNo: 'A', sameProject: true, specDiffers: true, updatedAt: stamp(3), missingOptionFieldIds: [],
+        componentName: 'Plate', componentSpec: 'L',
         values: { [f('materialType')]: 'metal', [f('blankType')]: 'cast', [f('makeOrBuy')]: 'buy',
           [f('leadTimeDays')]: 5, [f('notes')]: 'latest' },
       })
@@ -310,7 +311,7 @@ export function defineStockPreparationFillHistoryCases() {
     it('uses the registered pack code first, maps project fields, and omits hidden, unwritable and obsolete options', async () => {
       const id = await row(target, 'D-2', 9, { ext_materialCode: '  PART-2' })
       const from = await row(source, 'other drawing', 1, {
-        ext_materialCode: 'PART-2 ', notes: 'restricted', makeOrBuy: 'buy', blankType: 'legacy', leadTimeDays: 0,
+        ext_materialCode: 'PART-2 ', componentName: 'Pin', notes: 'restricted', makeOrBuy: 'buy', blankType: 'legacy', leadTimeDays: 0,
       })
       await row(source, 'D-2', 2, { ext_materialCode: 'different', leadTimeDays: 3 })
       await row(main, 'PART-2', 3, { notes: 'a drawing number is not a material code' })
@@ -318,6 +319,7 @@ export function defineStockPreparationFillHistoryCases() {
       const result = (await preview(target, id).expect(200)).body.data.rows[0]
       expect(result.candidates).toEqual([{
         projectNo: source.projectNo, sameProject: false, specDiffers: false, updatedAt: stamp(1),
+        componentName: 'Pin', componentSpec: 'S',
         values: { [target.field('leadTimeDays')]: 0 }, missingOptionFieldIds: [target.field('blankType')],
       }])
       expect(result.blankFieldIds).not.toContain(target.field('makeOrBuy'))
@@ -325,6 +327,58 @@ export function defineStockPreparationFillHistoryCases() {
         .toEqual([{ options: [{ value: 'cast' }] }])
       const response = await preview(source, from).expect(403)
       expect(response.body.data).toBeUndefined()
+    })
+
+    it.each(['source', 'target'])('checks the %s field grants independently before displaying name and specification', async side => {
+      const drawing = 'D-descriptions-' + side
+      const id = await row(target, drawing, 1)
+      await row(source, drawing, 2, { componentName: 'Ring', componentSpec: 'M', leadTimeDays: 2 })
+      const sheet = side === 'source' ? source : target
+      const read = async () => (await preview(target, id).expect(200)).body.data.rows[0].candidates[0]
+      for (const key of ['componentName', 'componentSpec']) {
+        const field = sheet.field(key)
+        await q(`INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only)
+          VALUES ($1,$2,'user',$3,false,false)`, [sheet.id, field, actor])
+        try {
+          const entry = await read()
+          expect(entry).not.toHaveProperty(key)
+          expect(entry).toMatchObject(key === 'componentName'
+            ? { componentSpec: 'M', specDiffers: true } : { componentName: 'Ring', specDiffers: false })
+          expect(entry.values).toEqual({ [target.field('leadTimeDays')]: 2 })
+        } finally {
+          await q("DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_type='user' AND subject_id=$3",
+            [sheet.id, field, actor])
+        }
+      }
+    })
+
+    it('omits descriptions and the specification warning for hidden target view columns', async () => {
+      const id = await row(target, 'D-description-view', 1)
+      await row(source, 'D-description-view', 2, { componentName: 'Bolt', componentSpec: 'XL', leadTimeDays: 4 })
+      const update = (keys: string[]) => q('UPDATE meta_views SET hidden_field_ids=$2::jsonb WHERE id=$1',
+        [target.viewId, JSON.stringify(['active', ...keys].map(target.field))])
+      try {
+        await update(['componentName', 'componentSpec'])
+        const entry = (await preview(target, id).expect(200)).body.data.rows[0].candidates[0]
+        expect(entry).not.toHaveProperty('componentName')
+        expect(entry).not.toHaveProperty('componentSpec')
+        expect(entry.specDiffers).toBe(false)
+        expect(entry.values).toEqual({ [target.field('leadTimeDays')]: 4 })
+      } finally { await update([]) }
+    })
+
+    it('omits empty or malformed descriptions without stringifying them or creating extra candidates', async () => {
+      const id = await row(main, 'D-description-types', 1)
+      await row(main, 'D-description-types', 2, { componentName: ' ', componentSpec: '　', notes: 'empty' })
+      await row(main, 'D-description-types', 3, { componentName: { label: 'object' }, componentSpec: ['L'], notes: 'malformed' })
+      await row(main, 'D-description-types', 4, { componentName: 'Bolt', componentSpec: 'L' })
+      const { candidates } = (await preview(main, id).expect(200)).body.data.rows[0]
+      expect(candidates).toHaveLength(2)
+      for (const entry of candidates) {
+        expect(entry).not.toHaveProperty('componentName')
+        expect(entry).not.toHaveProperty('componentSpec')
+      }
+      expect(candidates[0].specDiffers).toBe(false)
     })
 
     it('falls back per target after excluding itself and never matches a conflicting material by drawing', async () => {
@@ -382,6 +436,7 @@ export function defineStockPreparationFillHistoryCases() {
       const result = (await preview(target, id).expect(200)).body.data.rows[0]
       expect(result.candidates).toEqual([{
         projectNo: adopted.projectNo, sameProject: false, specDiffers: false, updatedAt: stamp(1),
+        componentSpec: 'S',
         values: { [target.field('notes')]: 'registered project' }, missingOptionFieldIds: [],
       }])
     })

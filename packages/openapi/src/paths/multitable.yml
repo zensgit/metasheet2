@@ -2612,6 +2612,8 @@ paths:
                                   projectNo: { type: string }
                                   sameProject: { type: boolean }
                                   updatedAt: { type: string, format: date-time }
+                                  componentName: { type: string, description: Visible material name for comparison only }
+                                  componentSpec: { type: string, description: Visible material specification for comparison only }
                                   specDiffers: { type: boolean }
                                   values:
                                     type: object

@@ -127,6 +127,8 @@ const FILL_HISTORY_LABELS = {
   bulkHint: { en: 'Use the most recently updated entry for each row. Existing values are kept.', zh: '每行取最近更新的一条记录，只补空白，保留已有值。' },
   row: { en: 'Row', zh: '行' },
   project: { en: 'Source project', zh: '来源项目号' },
+  componentName: { en: 'Material name', zh: '物料名称' },
+  componentSpec: { en: 'Specification', zh: '规格型号' },
   updated: { en: 'Last updated', zh: '最近更新' },
   preview: { en: 'Changes or reason for skipping', zh: '填写内容或跳过原因' },
   sameProject: { en: 'This project', zh: '本项目' },

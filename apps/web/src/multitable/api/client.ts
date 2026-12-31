@@ -165,6 +165,8 @@ export interface StockPrepFillHistoryRow {
     projectNo: string
     updatedAt: string
     sameProject: boolean
+    componentName?: string
+    componentSpec?: string
     specDiffers: boolean
     values: Record<string, string | number>
     missingOptionFieldIds: string[]

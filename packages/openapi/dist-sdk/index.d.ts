@@ -38372,6 +38372,10 @@ export interface operations {
                                     sameProject: boolean;
                                     /** Format: date-time */
                                     updatedAt: string;
+                                    /** @description Visible material name for comparison only */
+                                    componentName?: string;
+                                    /** @description Visible material specification for comparison only */
+                                    componentSpec?: string;
                                     specDiffers: boolean;
                                     values: {
                                         [key: string]: string | number;

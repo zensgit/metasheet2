@@ -33,6 +33,7 @@ describe('previous stock preparation entries', () => {
     expect(historyMatch(ids, { [ids.componentCode]: 'p 1' })).toEqual({ material: null, drawing: 'd:p 1' })
     expect(historyMatch(ids, { ...data, [ids.ext_materialCode]: 123 })).toBeNull()
     expect(historyMatch(ids, { [ids.componentCode]: 123 })).toBeNull()
+    expect(historyMatch(ids, { [ids.componentName]: 'Plate', [ids.componentSpec]: 'L' })).toBeNull()
     expect(historyMatch(ids, {})).toBeNull()
   })
 
@@ -60,7 +61,7 @@ describe('previous stock preparation entries', () => {
       ({ id, name: 'Same name', type, property: { stockPreparation: { ownership } } })
     const meta = [
       field(ids.projectNo, 'string'), field(ids.active, 'boolean'), field(ids.componentCode, 'string'),
-      field(ids.componentSpec, 'string'), field(ids.leadTimeDays, 'number', 'human_preserved'),
+      field(ids.componentName, 'formula'), field(ids.componentSpec, 'string'), field(ids.leadTimeDays, 'number', 'human_preserved'),
       field(ids.notes, 'string', 'human_preserved'), field(ids.materialType, 'formula', 'human_preserved'),
       { ...field(ids.blankType, 'select', 'human_preserved'), property: {
         stockPreparation: { ownership: 'human_preserved' }, humanWriteLock: 'plm_system',
@@ -70,6 +71,8 @@ describe('previous stock preparation entries', () => {
     allowed.delete(ids.notes)
     const permissions = deriveFieldPermissions(meta, { canEditRecord: true, canCreateRecord: false })
     const target = bindHistoryFields(ids, meta, allowed, permissions)!
+    expect(target.componentName).toBeUndefined()
+    expect(target.componentSpec).toBe(ids.componentSpec)
     expect(target.leadTimeDays).toBe(ids.leadTimeDays)
     expect([target.notes, target.materialType, target.blankType]).toEqual([undefined, undefined, undefined])
     expect(bindHistoryFields(ids, meta, allowed)?.blankType).toBe(ids.blankType)
@@ -90,10 +93,25 @@ describe('previous stock preparation entries', () => {
     const data = { leadTimeDays: 0, materialType: 'metal', blankType: 'retired', notes: 'entry', demandDate: '2026-01-01' }
     expect(historyCandidates(row, ids, choices, [source('other', data)])).toEqual([{
       projectNo: 'A', sameProject: true, specDiffers: true, updatedAt: '2026-04-05T12:00:00.000Z',
+      componentSpec: 'M',
       values: { [ids.materialType]: 'metal', [ids.leadTimeDays]: 0, [ids.notes]: 'entry' },
       missingOptionFieldIds: [ids.blankType],
     }])
     expect(choices.size).toBe(1)
+  })
+
+  it('keeps part descriptions out of matching, fillable values and blank field ids', () => {
+    const entry = { ...source('other', { notes: 'entry' }), name: 'Plate', spec: ' S ' }
+    expect(historyCandidates(row, ids, new Map(), [{ ...entry, values: {} }])).toEqual([])
+    const [candidate] = historyCandidates(row, ids, new Map(), [entry])
+    expect(candidate).toMatchObject({ componentName: 'Plate', componentSpec: 'S', specDiffers: false })
+    expect(candidate.values).toEqual({ [ids.notes]: 'entry' })
+    expect(blankHistoryFields(ids, {})).toEqual([ids.materialType, ids.blankType, ids.makeOrBuy, ids.leadTimeDays, ids.notes])
+    const hidden = { ...ids, componentName: undefined, componentSpec: undefined }
+    const [masked] = historyCandidates(row, hidden, new Map(), [entry])
+    expect(masked).not.toHaveProperty('componentName')
+    expect(masked).not.toHaveProperty('componentSpec')
+    expect(masked.specDiffers).toBe(false)
   })
 
   it('skips invalid lead times before taking three and keeps other valid cells in the same entry', () => {

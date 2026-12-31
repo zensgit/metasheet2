@@ -203,7 +203,8 @@ const ALLOWLIST: Record<string, Record<string, { disposition: Disposition; reaso
         'After sheet read/edit and tenant checks, selectedRows excludes denied rows and builds JSON only ' +
         'from readable ids bound by targetFields (fillable columns must also be writable). The target map stays ' +
         'internal for matching, comparisons and blank detection. Candidate values come from readSources ' +
-        'after per-sheet read, field visibility and row-denial checks, limited to fillHistoryKeys.',
+        'after per-sheet read, field visibility and row-denial checks, limited to fillHistoryKeys. Display-only ' +
+        'componentName and componentSpec also require both sheets and the target view to show each field.',
     },
   },
 }

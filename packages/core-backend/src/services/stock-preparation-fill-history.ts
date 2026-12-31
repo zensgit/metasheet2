@@ -15,7 +15,8 @@ export const fillHistoryRequest = z.object({
 export const fillHistoryKeys = ['materialType', 'blankType', 'makeOrBuy', 'leadTimeDays', 'notes'] as const
 type FillKey = typeof fillHistoryKeys[number]
 const shape = {
-  projectNo: 'string', active: 'boolean', componentCode: 'string', ext_materialCode: 'string', componentSpec: 'string',
+  projectNo: 'string', active: 'boolean', componentCode: 'string', ext_materialCode: 'string',
+  componentName: 'string', componentSpec: 'string',
   materialType: 'select', blankType: 'select', makeOrBuy: 'select', leadTimeDays: 'number', notes: 'string',
 } as const
 type Logical = keyof typeof shape
@@ -24,6 +25,7 @@ export type HistoryFields = {
   active: string
   componentCode: string
   ext_materialCode?: string
+  componentName?: string
   componentSpec?: string
 } & Partial<Record<FillKey, string>>
 
@@ -52,7 +54,10 @@ export function bindHistoryFields(
   const ext_materialCode = bind('ext_materialCode')
   // A hidden material code must never become a drawing-number fallback or an oracle.
   if (!projectNo || !active || !componentCode || (byId.has(ids.ext_materialCode) && !ext_materialCode)) return null
-  const result: HistoryFields = { projectNo, active, componentCode, ext_materialCode, componentSpec: bind('componentSpec') }
+  const result: HistoryFields = {
+    projectNo, active, componentCode, ext_materialCode,
+    componentName: bind('componentName'), componentSpec: bind('componentSpec'),
+  }
   for (const key of fillHistoryKeys) result[key] = bind(key, true)
   return fillHistoryKeys.some(key => result[key]) ? result : null
 }
@@ -83,6 +88,7 @@ export type HistorySource = {
   id: string
   updatedAt: string
   projectNo: string
+  name?: string
   spec?: string
   values: Partial<Record<FillKey, unknown>>
 }
@@ -92,6 +98,8 @@ type HistoryCandidate = {
   projectNo: string
   sameProject: boolean
   updatedAt: string
+  componentName?: string
+  componentSpec?: string
   specDiffers: boolean
   values: Record<string, string | number>
   missingOptionFieldIds: string[]
@@ -120,10 +128,15 @@ export function historyCandidates(
       }
     }
     if (!Object.keys(values).length && !missingOptionFieldIds.length) continue
+    // Descriptions are display-only and cannot turn an otherwise empty row into a candidate.
+    const componentName = fields.componentName && text(source.name)
+    const componentSpec = fields.componentSpec && text(source.spec)
     candidates.push({
       projectNo: source.projectNo,
       sameProject: source.projectNo === target.data[fields.projectNo],
       updatedAt: source.updatedAt,
+      ...(componentName ? { componentName } : {}),
+      ...(componentSpec ? { componentSpec } : {}),
       specDiffers: !!fields.componentSpec && source.spec !== undefined && text(source.spec) !== text(target.data[fields.componentSpec]),
       values, missingOptionFieldIds,
     })

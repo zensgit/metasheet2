@@ -21,6 +21,10 @@
                   <strong>{{ label('project') }} {{ entry.projectNo }}</strong>
                   <span v-if="entry.sameProject">{{ label('sameProject') }}</span>
                   <span>{{ label('updated') }} {{ formatBusinessTimestamp(entry.updatedAt) }}</span>
+                </span>
+                <span v-if="entry.componentName || entry.componentSpec || entry.specDiffers" class="fill-history__source">
+                  <span v-if="entry.componentName">{{ label('componentName') }} · {{ entry.componentName }}</span>
+                  <span v-if="entry.componentSpec">{{ label('componentSpec') }} · {{ entry.componentSpec }}</span>
                   <strong v-if="entry.specDiffers" class="fill-history__warning">{{ label('specDiffers') }}</strong>
                 </span>
                 <span v-for="cell in entry.cells" :key="cell.fieldId" :class="{ 'fill-history__kept': !cell.fill }">
@@ -46,7 +50,11 @@
                   <th scope="row">{{ row.label }}</th>
                   <td v-if="row.reason" colspan="3">{{ label(row.reason) }}</td>
                   <template v-for="entry in row.entries" :key="entry.updatedAt">
-                    <td>{{ entry.projectNo }} <small v-if="entry.sameProject">{{ label('sameProject') }}</small></td>
+                    <td>
+                      {{ entry.projectNo }} <small v-if="entry.sameProject">{{ label('sameProject') }}</small>
+                      <div v-if="entry.componentName">{{ label('componentName') }} · {{ entry.componentName }}</div>
+                      <div v-if="entry.componentSpec">{{ label('componentSpec') }} · {{ entry.componentSpec }}</div>
+                    </td>
                     <td>{{ formatBusinessTimestamp(entry.updatedAt) }}</td>
                     <td>
                       <div v-if="entry.specDiffers" class="fill-history__warning">{{ label('specDiffers') }}</div>

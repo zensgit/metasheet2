@@ -33,6 +33,7 @@ const fields: MetaField[] = [
 const fieldIds = ['days', 'note', 'kind']
 const latest = {
   projectNo: 'P-101', updatedAt: '2026-10-15T09:30:00Z', sameProject: true, specDiffers: true,
+  componentName: '定位销', componentSpec: 'Φ8 × 30',
   values: { days: 8, note: '最新备注' }, missingOptionFieldIds: ['kind'],
 }
 const previous = {
@@ -183,6 +184,8 @@ describe('stock preparation previous entries', () => {
     expect(request.cache).toBe('no-store')
     expect(JSON.parse(String(request.body))).toEqual({ recordIds: ['a'], viewId: 'grid' })
     expect(cards()).toHaveLength(2)
+    expect(cards()[0].textContent).toMatch(/物料名称.*定位销.*规格型号.*Φ8 × 30/s)
+    expect(cards()[1].textContent).not.toMatch(/物料名称|规格型号/)
     expect(document.activeElement).toBe(dialog())
     await key(dialog()!, 'Tab')
     expect(document.activeElement).toBe(dialog()!.querySelector('[data-testid="fill-history-close"]'))
@@ -194,6 +197,7 @@ describe('stock preparation previous entries', () => {
     await nextTick()
     expect(dialog()?.textContent).toContain('Last updated')
     expect(dialog()?.textContent).toContain('This project')
+    expect(cards()[0].textContent).toMatch(/Material name.*定位销.*Specification.*Φ8 × 30/s)
     const choice = cards()[1]
     choice.click()
     choice.click()
@@ -286,6 +290,7 @@ describe('stock preparation previous entries', () => {
     expect(JSON.parse(String(history.mock.calls[0][0].body))).toEqual({ recordIds: ['a', 'b', 'c'], viewId: 'grid' })
     expect(dialog()?.querySelector('[data-testid="fill-history-summary"]')?.textContent).toMatch(/2.*行.*2.*格/)
     expect(dialog()?.querySelector('table')?.textContent).toMatch(/P-101[\s\S]*P-102/)
+    expect(dialog()?.querySelector('table')?.textContent).toMatch(/物料名称.*定位销.*规格型号.*Φ8 × 30/s)
     expect(dialog()?.textContent).toContain('没有编码或图号，无法参考历史')
     expect(patch).not.toHaveBeenCalled()
     dialog()!.querySelector<HTMLButtonElement>('[data-testid="fill-history-apply"]')!.click()

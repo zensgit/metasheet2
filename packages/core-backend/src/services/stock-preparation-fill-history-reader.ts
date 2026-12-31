@@ -40,6 +40,8 @@ type Registration = RegistrationIdentity & {
 }
 const maxReadableSheets = 1024
 const pageSize = 1024
+const descriptionKeys = ['componentName', 'componentSpec'] as const
+const candidateKeys = [...fillHistoryKeys, ...descriptionKeys]
 const stagingSuffix = ':integration-core'
 const sandboxObject = /^plm_stock_preparation_sandbox([_-][a-zA-Z0-9_-]+)?$/
 
@@ -186,7 +188,8 @@ async function targetFields(
   if (!ctx) forbidden()
   const allowed = new Set(ctx.readableEchoFieldIds)
   await deps.withhold(req, query, target.sheet_id, allowed, ctx.fields)
-  // The grid normally hides active. View visibility only restricts the cells offered for writing.
+  // The grid normally hides active. Restrict only display and write columns to the current view.
+  for (const key of descriptionKeys) if (hidden.includes(target.ids[key])) allowed.delete(target.ids[key])
   const writable = { ...ctx.fieldPermissions }
   for (const id of hidden) delete writable[id]
   const fields = bindHistoryFields(target.ids, ctx.fields, allowed, writable)
@@ -262,7 +265,7 @@ async function sourceSheets(query: QueryFn, access: ResolvedRequestAccess, desti
     const meta = bySheet.get(sheet.sheet_id) ?? []
     const perms = deriveFieldPermissions(meta, { canCreateRecord: false, canEditRecord: false }, { fieldScopeMap })
     const allowed = new Set(meta.filter(field => perms[field.id]?.visible).map(field => field.id))
-    for (const key of fillHistoryKeys) if (!target[key]) allowed.delete(sheet.ids[key])
+    for (const key of candidateKeys) if (!target[key]) allowed.delete(sheet.ids[key])
     const fields = bindHistoryFields(sheet.ids, meta, allowed)
     if (!fields) continue
     result.push({
@@ -367,21 +370,25 @@ async function readSources(
   // crosses the response boundary, even for entries from the target sheet.
   const { rows } = await query(
     `SELECT r.id,r.updated_at,r.data->>(s.fields->>'projectNo') AS project,
-            r.data->>(s.fields->>'componentSpec') AS spec,
+            r.data->(s.fields->>'componentName') AS name,
+            r.data->(s.fields->>'componentSpec') AS spec,
             (SELECT jsonb_object_agg(f.key,r.data->(s.fields->>f.key))
                FROM unnest($2::text[]) AS f(key) WHERE ${validHistoryCell}) AS cells
        FROM jsonb_to_recordset($1::jsonb) AS s(id text,sheet_id text,fields jsonb)
        JOIN meta_records r ON r.sheet_id=s.sheet_id AND r.id=s.id`,
     [JSON.stringify(selected), fillHistoryKeys, trimChars],
   )
-  type Projection = { id: string; project: string; updated_at: Date; spec: string | null; cells: HistorySource['values'] }
+  type Projection = { id: string; project: string; updated_at: Date; name: unknown; spec: unknown; cells: HistorySource['values'] }
   const values = new Map((rows as Projection[]).map(row => [row.id, row]))
   for (const [key, entries] of matches) {
     result.set(key, entries.map(({ id, sheet_id }) => {
       const row = values.get(id)!
+      // Preserve the visible blank-vs-filled warning, but never stringify malformed JSON cells.
+      const spec = row.spec ?? ''
       return {
         id, projectNo: row.project, updatedAt: row.updated_at.toISOString(), values: row.cells,
-        spec: bySheet.get(sheet_id)?.componentSpec ? row.spec ?? '' : undefined,
+        name: typeof row.name === 'string' ? row.name : undefined,
+        spec: bySheet.get(sheet_id)?.componentSpec && typeof spec === 'string' ? spec : undefined,
       }
     }))
   }
