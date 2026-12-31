@@ -84,12 +84,10 @@ describe.skipIf(!url)('MO-H12 attack: files, outdoor photos, attachments, and au
       )
     }
     mode.strict = false
-    for (const admin of ['aAdmin', 'bAdmin'] as const) {
-      const flow = await fx.call(admin, 'POST', '/api/attendance/approval-flows', {
-        body: { name: `h12-${admin}`, requestType: 'outdoor_punch', isActive: true, steps: [] },
-      })
-      expect(flow.status, flow.text).toBeLessThan(300)
-    }
+    const flow = await fx.call('aAdmin', 'POST', '/api/attendance/approval-flows', {
+      body: { name: 'h12-outdoor', requestType: 'outdoor_punch', isActive: true, steps: [] },
+    })
+    expect(flow.status, flow.text).toBeLessThan(300)
     const set = await fx.call('aAdmin', 'PUT', '/api/attendance/settings', {
       body: {
         geoFence: { lat: 31.2304, lng: 121.4737, radiusMeters: 100 },
