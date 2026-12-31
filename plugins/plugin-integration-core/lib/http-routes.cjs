@@ -4788,6 +4788,13 @@ function largeBomExpansionOptionsForAction(action = {}) {
   return options
 }
 
+function assertLargeBomUnitStillWritable(fields, plan) {
+  if (fields?.designUnitWritable || !plan?.summary?.plmSystemFields?.includes('designUnit')) return
+  if (plan.decisions.some(d => d.record?.designUnit !== undefined || d.patch?.designUnit !== undefined)) {
+    throw new StockPreparationProjectWriteLockError(409, PROJECT_WRITE_ERROR_CODES.PLAN_SUPERSEDED, '单位列已变化，请重新拉取。', { reason: 'scope_changed' })
+  }
+}
+
 function assertApplyJobMatchesExpansion(applyJob, jobId) {
   if (firstString(applyJob && applyJob.sourceJobId) === firstString(jobId)) return applyJob
   throw new HttpRouteError(404, 'LARGE_BOM_APPLY_JOB_NOT_FOUND', 'large-BOM checkpoint apply job was not found', {
@@ -12150,6 +12157,10 @@ function requireStockPreparationAudit() {
         targetPurpose: 'write',
       })
       assertLargeBomJobTargetMatchesProjectTarget(action.target, planProjectAction, 'expansion')
+      // 项目表按登记的对象推导映射，显式配置不能自动补。
+      const projectUnitId = action.projectTarget && planProjectAction.projectTarget && !action.target.fieldIdMap.designUnit
+        && planProjectAction.target.fieldIdMap.designUnit
+      if (projectUnitId) action.target.fieldIdMap.designUnit = projectUnitId
       // PR B (L01): a pilot project is refused here — after the staleness check, before the field probe and
       // the existing-row read — by project number and by the snapshot's sheet.
       await assertLargeLaneAllowedForPilot({ tenantId: routeScope.tenantId, projectNo: job.parameters && job.parameters.projectNo, sheetId: action.target.sheetId }, 'large_plan')
@@ -12161,13 +12172,14 @@ function requireStockPreparationAudit() {
       // come back `undefined` and plan as lineage_mismatch (or not at all on the ADD branch).
       // 批次标识 BI-1b: the reader strip (always) and, while the pull-batch switch is on, the band ids as OPTIONAL probe ids.
       const planPullBatchLane = pullBatchContextFor(routeScope.tenantId, action.target)
-      const planPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(planPullBatchLane, await tableActionInternals.assertTargetFieldsExist(action, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(planPullBatchLane)))
+      const planFields = await tableActionInternals.assertTargetFieldsExist(action, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(planPullBatchLane))
+      const planPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(planPullBatchLane, planFields)
       const projectNo = job.parameters && job.parameters.projectNo
       const existingRows = await tableActionInternals.readExistingStockPreparationRows(
         getMultitableRecordsApi(),
         action.target,
         projectNo,
-        { pullBatchBand: planPullBatchLane.band },
+        { pullBatchBand: planPullBatchLane.band, unboundUnitId: planFields?.unboundUnitId },
       )
       // #5860 one sheet = one project: the large-BOM lane never plans through `computeDryRun`, so the
       // table-level foreign-project guard is called here the same way the existence probe above is —
@@ -12194,6 +12206,8 @@ function requireStockPreparationAudit() {
       const planWriteScope = stockPreparationProjectWriteLock ? sheetWriteScopeKey(action.target.sheetId) : null
       const planned = await planLargeBomBackgroundExpansionJob({
         storage: context.storage,
+        designUnitWritable: planFields?.designUnitWritable,
+        projectUnitId: planFields?.designUnitWritable && projectUnitId,
         ...routeScope,
         actionId,
         jobId,
@@ -12303,7 +12317,9 @@ function requireStockPreparationAudit() {
       // checkpoint job that would write to it exists.
       // 批次标识 BI-1b: while the pull-batch switch is on, the band ids ride this probe as OPTIONAL ids (never refusing).
       const approvePullBatchLane = pullBatchContextFor(routeScope.tenantId, snapshotAction.target)
-      const approvePullBatchProbe = pullBatchLanes.pullBatchProbeStanza(approvePullBatchLane, await tableActionInternals.assertTargetFieldsExist(snapshotAction, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(approvePullBatchLane)))
+      const approveFields = await tableActionInternals.assertTargetFieldsExist(snapshotAction, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(approvePullBatchLane))
+      assertLargeBomUnitStillWritable(approveFields, expansionJob.planArtifact?.planWithIdentityUpdates || expansionJob.planArtifact?.plan)
+      const approvePullBatchProbe = pullBatchLanes.pullBatchProbeStanza(approvePullBatchLane, approveFields)
       // #5860 at approval as well: a foreign project's active rows that landed between plan and
       // approval refuse here, before a checkpoint job that would write next to them exists.
       const { assertPlanFits } = await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
@@ -12426,11 +12442,13 @@ function requireStockPreparationAudit() {
       // 批次标识 BI-1b: while the pull-batch switch is on, the band ids ride this per-chunk probe (never refusing); the
       // ledger read happens in the chunk's gate, inside the lease.
       const chunkPullBatchLane = pullBatchContextFor(routeScope.tenantId, pendingJob.target)
-      const chunkPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(chunkPullBatchLane, await tableActionInternals.assertTargetFieldsExist(
+      const chunkFields = await tableActionInternals.assertTargetFieldsExist(
         runSnapshotAction,
         targetFieldExistenceForTenant(routeScope.tenantId),
         pullBatchLanes.pullBatchProbeOptions(chunkPullBatchLane),
-      ))
+      )
+      assertLargeBomUnitStillWritable(chunkFields, pendingJob.plan)
+      const chunkPullBatchProbe = pullBatchLanes.pullBatchProbeStanza(chunkPullBatchLane, chunkFields)
       // FOS-4b-3-prod P2: the large-BOM checkpoint apply funnels through here. Shared apply gate before any
       // write — no production policy → sandbox gate (canonical rejected, fail-closed); a configured
       // production policy may authorize the canonical (large route) per the controlled exception.

@@ -81,8 +81,9 @@ const SHEETS = SHEET_SPECS.map((spec) => ({ ...spec, sheetId: getObjectSheetId(P
 const sheetByKey = (key: string) => SHEETS.find((s) => s.key === key)!
 const sheetById = (id: unknown) => SHEETS.find((s) => s.sheetId === id)
 
-type TemplateField = { id: string; label: string; type: string; ownership: string; required?: boolean; key?: boolean; preserveOnRefresh?: boolean }
-const TEMPLATE_FIELDS = templates.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields as TemplateField[]
+type TemplateField = { id: string; label: string; type: string; ownership: string; required?: boolean; key?: boolean; preserveOnRefresh?: boolean; optionalColumn?: boolean }
+// Keep the original 35-column sheets for byte comparison before the optional unit is installed.
+const TEMPLATE_FIELDS = (templates.STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields as TemplateField[]).filter(field => !field.optionalColumn)
 const phys = (objectId: string, logical: string) => getObjectFieldId(PROJECT_ID, objectId, logical)
 
 function fieldRowsFor(objectId: string, sheetId: string) {

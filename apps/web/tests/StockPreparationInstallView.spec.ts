@@ -107,7 +107,7 @@ function manifestPayload(): Record<string, unknown> {
         objectIdNamespace: SANDBOX_NAMESPACE,
         objectIdFrom: { configSurface: 'customerPack', field: 'targetObjectId' },
         displayNames: { 'zh-CN': '备料沙箱目标表', en: 'PLM Stock Preparation Sandbox' },
-        columnCount: 35,
+        columnCount: 36,
         ensure: { idempotent: true, method: 'POST', path: '/api/integration/stock-preparation/sandbox-target/ensure' },
       },
     ],
@@ -372,7 +372,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     // Managed tables: display name (customer vocabulary) + the id nobody may retype.
     const objectRows = root.querySelectorAll('[data-testid="stock-prep-install-object-row"]')
     expect(objectRows.length).toBe(2)
-    expect(Array.from(objectRows, (row) => row.querySelectorAll('td')[2].textContent?.trim())).toEqual(['16', '35'])
+    expect(Array.from(objectRows, (row) => row.querySelectorAll('td')[2].textContent?.trim())).toEqual(['16', '36'])
     expect(defaultsSection.textContent).toContain('备料确认账本')
     expect(text(root, '[data-testid="stock-prep-install-object-id"]')).toContain(LEDGER_OBJECT_ID)
     // The from-config object shows its NAMESPACE and where the concrete id comes from — the two

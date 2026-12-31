@@ -1165,7 +1165,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
       "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1173,7 +1173,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
       "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1181,7 +1181,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
       "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1189,7 +1189,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
       "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1197,7 +1197,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
       "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1205,7 +1205,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
       "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
@@ -1213,7 +1213,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
       "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {

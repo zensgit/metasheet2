@@ -352,9 +352,8 @@ async function provisionProjectSheet({ context, projectId, tenantId, projectNo, 
 // a host without the read port every column is patched (the host merge is idempotent).
 const HUMAN_WRITE_LOCK_PROPERTY_KEY = 'humanWriteLock'
 const HUMAN_WRITE_LOCK_PLM_SYSTEM = 'plm_system'
-const PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS = Object.freeze(
-  STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter((field) => field.ownership === 'plm_system').map((field) => field.id),
-)
+const PROJECT_SHEET_PLM_SYSTEM_FIELDS = STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter(field => field.ownership === 'plm_system')
+const PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS = Object.freeze(PROJECT_SHEET_PLM_SYSTEM_FIELDS.map(field => field.id))
 
 // The stock-prep writable namespace every project sheet (derived or adopted) lives in. The overview's id
 // (`plm_stock_preparation_project_overview`) is outside it, and is named explicitly below as well.
@@ -387,15 +386,16 @@ async function readProjectSheetPlmSystemColumnLock({ provisioning, projectId, ob
   if (!isPlmLockTargetObjectId(objectId)) {
     throw new StockPreparationProjectTargetError(500, 'STOCK_PREPARATION_PROJECT_TARGET_PLM_LOCK_OBJECT_REFUSED', 'only a project\'s registered stock-preparation sheet carries the PLM column lock', { objectIdShape: 'not_project_sheet' })
   }
-  const fieldCount = PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS.length
+  let fieldCount = PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS.length
   if (!provisioning || typeof provisioning.getObjectField !== 'function') {
     return { fieldCount, marked: 0, missing: fieldCount, unmarked: 0, readBeforeWrite: false }
   }
   let marked = 0
   let missing = 0
   let unmarked = 0
-  for (const fieldId of PROJECT_SHEET_PLM_SYSTEM_FIELD_IDS) {
+  for (const { id: fieldId, optionalColumn } of PROJECT_SHEET_PLM_SYSTEM_FIELDS) {
     const current = await provisioning.getObjectField({ projectId, objectId, fieldId })
+    if (!current && optionalColumn) { fieldCount -= 1; continue }
     if (!current) { missing += 1; continue }
     if (hasPlmSystemLock(current.property)) marked += 1
     else unmarked += 1

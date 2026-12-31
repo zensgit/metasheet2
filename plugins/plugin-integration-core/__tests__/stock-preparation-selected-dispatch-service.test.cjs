@@ -2,7 +2,11 @@
 
 const assert = require('node:assert/strict')
 const { attest } = require('./fixtures/selected-execution-evidence.cjs')
-const test = require('node:test')
+const { mock } = require('node:test')
+const tests = []
+const test = (name, fn) => tests.push([name, async () => {
+  try { await fn({ mock }) } finally { mock.reset() }
+}])
 const decisions = require('../lib/stock-preparation-refresh-decisions.cjs')
 const { createSelectedDispatchService } = require('../lib/stock-preparation-selected-dispatch-service.cjs')
 const { verifyReduction } = require('../lib/stock-preparation-selected-reduction.cjs')
@@ -330,6 +334,8 @@ for (const priorMode of [undefined, 'supplement', 'independent']) {
     if (!priorMode) row.row.warehouseDone = false
     attest(row, source, 1)
     const [{ holdId, candidates }] = (await f.describe()).holds
+    delete f.evidence.target.fieldIdMap.designUnit
+    assert.deepEqual((await f.describe()).holds[0].candidates, candidates)
     const candidate = candidates.at(-1)
     const { reduction, selection } = candidate
     assert.deepEqual([candidate.basis, candidate.delta, reduction.requestedReduction, reduction.maxReduction], [5, -1, 1, 1])
@@ -488,3 +494,5 @@ for (const invalid of ['\u0007', '\u007f', '\u0085', '\u2028', '\u2029']) {
     assert.deepEqual(f.calls, [])
   })
 }
+
+require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-selected-dispatch-service.test.cjs', tests)
