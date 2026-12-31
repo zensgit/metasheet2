@@ -12,8 +12,8 @@
  * module has no dependency that a stub could break, so all three readers can share it.
  *
  * THE RULE.
- *   1. An explicit choice wins. `useLocale().setLocale()` persists the pick made in the account
- *      menu or on the sign-in page; that value is used as is until the person changes it.
+ *   1. An explicit choice wins. In account mode only the current session's confirmed choice
+ *      counts. The legacy interface stores a device-wide choice instead.
  *   2. Otherwise the browser decides. Its language preferences are walked in order and the first
  *      one the app has a translation for wins: any Chinese tag means `zh-CN` (the only Chinese
  *      copy there is), any English tag means `en`.
@@ -21,6 +21,16 @@
  */
 
 export type AppLocale = 'en' | 'zh-CN'
+
+export function accountLocaleEnabled(): boolean {
+  return import.meta.env.VITE_ACCOUNT_LOCALE_ENABLED === 'true'
+}
+
+let sessionChoice: AppLocale | null = null
+
+export function setSessionLocaleChoice(value: AppLocale | null): void {
+  sessionChoice = value
+}
 
 /** The key `useLocale().setLocale()` persists the explicit choice under. */
 export const LOCALE_STORAGE_KEY = 'metasheet_locale'
@@ -88,5 +98,5 @@ export function readStoredLocaleChoice(): AppLocale | null {
 
 /** The locale to use right now: the explicit choice, else what the browser asks for. */
 export function resolvePreferredLocale(): AppLocale {
-  return readStoredLocaleChoice() ?? detectBrowserLocale()
+  return (accountLocaleEnabled() ? sessionChoice : readStoredLocaleChoice()) ?? detectBrowserLocale()
 }

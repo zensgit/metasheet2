@@ -24,6 +24,7 @@
  *
  * Mock pool, no DB; one pinned listener (`request(app)` is banned in tests/unit, #4154). Every value is synthetic.
  */
+import { createHash } from 'node:crypto'
 import express, { type Express } from 'express'
 import request from 'supertest'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -33,6 +34,7 @@ import {
   MR_ENV_OBJECT,
   MR_PROJECT_NO,
   MR_SWITCH,
+  MR_TENANT_ID,
   createManualRowsFakePool,
   type FakeRecord,
   type FakeSheet,
@@ -1174,11 +1176,45 @@ describe('XP — GET /context: stockPreparationManualRows.parentFieldIds', () =>
     expect(await blockOf(S.PREG)).toBeUndefined()
     actor = WRITER
     expect(await blockOf(S.PLAIN)).toBeUndefined()
+    expect(fake.statements(/integration_stock_prep_project_target/)).toHaveLength(0)
     expect(await blockOf(S.ENV)).toBeUndefined()
     fake.sqlLog.length = 0
     await blockOf(S.PREG)
     // one plugin registry read for the whole block, as before the pair existed
     expect(fake.statements(/integration_stock_prep_project_target/)).toHaveLength(1)
+  })
+
+  it('XP-08b history reuses the project registration, still checks membership and skips unrelated objects', async () => {
+    const unrelated = fake.addSheet('OTHER', { objectId: 'unrelated_object' })
+    expect(await blockOf(unrelated)).toBeUndefined()
+    expect(fake.statements(/integration_stock_prep_project_target/)).toHaveLength(0)
+
+    const suffix = createHash('sha256').update(MR_TENANT_ID + ':' + MR_PROJECT_NO).digest('hex').slice(0, 24)
+    const project = fake.addSheet('HISTORY', { objectId: 'plm_stock_preparation_sandbox_p_' + suffix })
+    const query = fake.pool.query.getMockImplementation()!
+    fake.pool.query.mockImplementation(async (sql, params) => {
+      if (sql.includes('FROM user_orgs') && params?.[0] === WRITER.id && params[1] === MR_TENANT_ID) {
+        return { rows: [{}], rowCount: 1 }
+      }
+      return query(sql, params)
+    })
+    try {
+      for (const sheet of [project, S.ENV]) {
+        fake.sqlLog.length = 0
+        const res = await context(sheet).expect(200)
+        expect(res.body.data.capabilities.stockPreparationFillHistory.fieldIds).toContain(ph(sheet, 'notes'))
+        expect(fake.statements(/integration_stock_prep_project_target/)).toHaveLength(1)
+      }
+      // An archived or unreadable registration must never turn into a shared sheet.
+      S.ENV.target = { status: 'archived' }
+      expect((await context(S.ENV).expect(200)).body.data.capabilities.stockPreparationFillHistory).toBeUndefined()
+      fake.failures.target = { code: '42P01', message: 'synthetic: missing registry' }
+      expect((await context(S.ENV).expect(200)).body.data.capabilities.stockPreparationFillHistory).toBeUndefined()
+    } finally {
+      fake.failures.target = null
+      fake.pool.query.mockImplementation(query)
+    }
+    expect((await context(project).expect(200)).body.data.capabilities.stockPreparationFillHistory).toBeUndefined()
   })
 })
 

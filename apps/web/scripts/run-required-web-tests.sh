@@ -1776,6 +1776,8 @@ exec npx vitest run \
   AcceptInviteView.spec.ts \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
+  accountLocale.spec.ts \
+  AccountProfileView.spec.ts \
   adminAccess.spec.ts \
   adminAccessRefusal \
   adminAuthorizationConfirm.spec.ts \
