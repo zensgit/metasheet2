@@ -105,7 +105,12 @@ const F_SPECS = [
   'tests/adminAuditView.spec.ts',
   'tests/public-multitable-form.spec.ts',
 ]
-const M_SPECS = [...F_SPECS, 'tests/accountCenterRead.spec.ts', 'tests/ForcePasswordChangeView.spec.ts']
+const M_SPECS = [
+  ...F_SPECS, 'tests/accountCenterRead.spec.ts', 'tests/ForcePasswordChangeView.spec.ts',
+  'tests/accountLocale.spec.ts', 'tests/AccountProfileView.spec.ts', 'tests/localePreference.spec.ts',
+  'tests/LoginView.spec.ts', 'tests/shell-topbar-groups.spec.ts', 'tests/guardPolicy.managementScope.spec.ts',
+  'tests/managementRouteGuardFailClosed.spec.ts',
+]
 const A_SPECS = [
   ...M_SPECS,
   'tests/accountCenterView.spec.ts',
@@ -125,6 +130,14 @@ const M_PATHS = [
   'apps/web/src/utils/passwordRequirements.ts',
   'apps/web/src/utils/clipboard.ts',
   'packages/core-backend/src/auth/password-policy.ts',
+  'apps/web/src/views/AccountProfileView.vue',
+  'apps/web/src/views/LoginView.vue',
+  'apps/web/src/composables/useAccountLocale.ts',
+  'apps/web/src/composables/useLocale.ts',
+  'apps/web/src/utils/localePreference.ts',
+  'apps/web/src/router/guardPolicy.ts',
+  'apps/web/src/main.ts',
+  'apps/web/src/App.vue',
 ]
 const A_PATHS = [
   ...M_PATHS,

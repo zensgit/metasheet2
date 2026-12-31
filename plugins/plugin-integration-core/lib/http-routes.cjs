@@ -150,6 +150,8 @@ const ROUTES = [
   // internal cache confirm-writes.cjs / generation-runtime.cjs already read from). Upsert, not
   // immutable; own 'erp_material_sync' run record; NOT project-scoped (tenant-level cache).
   ['POST', '/api/integration/stock-preparation/mvp/erp-materials/sync', 'stockPreparationErpMaterialSync'],
+  ['GET', '/api/integration/stock-preparation/inventory/status', 'stockPreparationInventoryStatus'],
+  ['POST', '/api/integration/stock-preparation/inventory/refresh', 'stockPreparationInventoryRefresh'],
   // #4163 T1: readonly, values-free PROJECT list (FE view 1, the project workspace / selector — the
   // deep-link entry point into views 2-6). read-gated (broader than the rest of this module).
   ['GET', '/api/integration/stock-preparation/projects', 'stockPreparationProjectList'],
@@ -298,6 +300,9 @@ const ROUTES = [
   ['GET', '/api/integration/stock-preparation/material-change-rules/plans', 'stockPreparationMaterialRulePlansList'],
   ['POST', '/api/integration/stock-preparation/material-change-rules/plans', 'stockPreparationMaterialRulePlanSave'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan', 'stockPreparationProjectMaterialRulePlanApply'],
+  // The tenant's default K3 warehouse code. READ may read it; ADMIN changes it by compare-and-set with an atomic audit.
+  ['GET', '/api/integration/stock-preparation/default-warehouse', 'stockPreparationDefaultWarehouseGet'],
+  ['PUT', '/api/integration/stock-preparation/default-warehouse', 'stockPreparationDefaultWarehouseSet'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -693,6 +698,7 @@ const { isHostWriteFenceError } = require('./stock-preparation-project-write-loc
 // the retire / restore plans and digests, the run, the fills report (the routes below bind its server-held deps) — and the
 // writer's own logical -> physical field-id mapping for the four cells a repair writes.
 const stockPreparationSheetRepair = require('./stock-preparation-sheet-repair.cjs')
+const defaultWarehouse = require('./stock-preparation-default-warehouse.cjs')
 const { __internals: { mapFieldName: stockPreparationPhysicalFieldIdOf } } = require('./stock-preparation-apply-writer.cjs')
 // 备料 batch identity — "物料创建日期(精确到小时)区分同一项目不同批次的物料". Pure and opt-in; see
 // stock-preparation-batch-identity.cjs for why the content-revision digest stays the default.
@@ -2829,6 +2835,8 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationPlmBomSourceRun',
   'stockPreparationErpMaterialSourceRun',
   'stockPreparationErpMaterialSync',
+  'stockPreparationInventoryStatus',
+  'stockPreparationInventoryRefresh',
   'stockPreparationProjectList',
   'stockPreparationSnapshotBatchList',
   'stockPreparationProjectSnapshotBatches',
@@ -2882,6 +2890,8 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationMaterialRulePlansList',
   'stockPreparationMaterialRulePlanSave',
   'stockPreparationProjectMaterialRulePlanApply',
+  'stockPreparationDefaultWarehouseGet',
+  'stockPreparationDefaultWarehouseSet',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -5613,6 +5623,15 @@ function requireStockPreparationAudit() {
   const stockPreparationContinuationStore = services.stockPreparationContinuationStore || null
   // 批次标识 BI-1b (migration 105; register R-65): the pull-batch ledger store, read only while the pull-batch switch is on.
   const stockPreparationPullBatchStore = services.stockPreparationPullBatchStore || null
+  const stockPreparationDefaultWarehouseStore = services.stockPreparationDefaultWarehouseStore || null
+  function requireStockPreparationDefaultWarehouseStore() {
+    if (!stockPreparationDefaultWarehouseStore
+      || typeof stockPreparationDefaultWarehouseStore.read !== 'function'
+      || typeof stockPreparationDefaultWarehouseStore.write !== 'function') {
+      throw new HttpRouteError(501, 'STOCK_PREP_DEFAULT_WAREHOUSE_STORE_UNAVAILABLE', 'the default warehouse store is not available on this deployment')
+    }
+    return stockPreparationDefaultWarehouseStore
+  }
   // Batch-refresh step 6d-1b (migration 107; register R-91): the component ruling ledger (remnant acknowledgements).
   // Optional at registration: absent => the acknowledgement routes 501 by name, the census reads its counts as null and
   // readiness v5's remnant check is ok:false (no enable).
@@ -7504,6 +7523,19 @@ function requireStockPreparationAudit() {
   // reaches it without one (`operation_claim_unavailable`) rather than degrading to the kv-only
   // read-then-write path. A DORMANT deployment never gets that far, so its behaviour is unchanged.
   const b2aOperationClaim = (services && services.b2aOperationClaim) || null
+
+  function requireInventory(req, scope) {
+    if (!scope.tenantClaimVerified || firstString(req.authenticatedTenantId) !== scope.tenantId) {
+      throw new HttpRouteError(403, 'OPERATOR_SCOPE_TENANT_REQUIRED', 'inventory requires a verified tenant claim')
+    }
+    if (Object.keys(requestQuery(req)).length || Object.keys(requestBody(req)).length) {
+      throw new HttpRouteError(400, 'STOCK_PREP_INVENTORY_INPUT_INVALID', 'inventory takes no parameters')
+    }
+    if (!services.stockPreparationInventory) {
+      throw new HttpRouteError(503, 'STOCK_PREP_INVENTORY_UNAVAILABLE', 'inventory is unavailable')
+    }
+    return services.stockPreparationInventory
+  }
 
   // 列映射副驾: the governed AI boundary is INJECTED (packages/core-backend GovernedAiService), OPTIONAL
   // at registration — an environment that never wired it still registers the routes and the copilot
@@ -13317,6 +13349,40 @@ function requireStockPreparationAudit() {
       return sendOk(res, result, result.autoPersist?.persisted ? 201 : 200)
     },
 
+    async stockPreparationInventoryStatus(req, res) {
+      const user = requireAccess(req, 'admin')
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const scope = await resolveOperatorValueScope({
+        user, authenticatedTenantId: req.authenticatedTenantId, explicitTenantIds: collectExplicitTenantIds(req),
+        tenantPrincipalDirectory, requiredTier: STOCK_PREP_ADMIN,
+      })
+      const inventory = requireInventory(req, scope)
+      return sendOk(res, await inventory.status({ tenantId: scope.tenantId }))
+    },
+
+    async stockPreparationInventoryRefresh(req, res) {
+      const user = requireAccess(req, 'admin')
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      const scope = await resolveOperatorValueScope({
+        user, authenticatedTenantId: req.authenticatedTenantId, explicitTenantIds: collectExplicitTenantIds(req),
+        tenantPrincipalDirectory, requiredTier: STOCK_PREP_ADMIN,
+      })
+      const inventory = requireInventory(req, scope)
+      const result = await inventory.refresh(scope, {
+        registry: b2aTrialRegistry, store: context.storage, operationClaim: b2aOperationClaim,
+        runId: b2aRunId('inventory-refresh'),
+        async recheck() {
+          requireAccess(req, 'admin')
+          requireInventory(req, scope)
+          await recheckOperatorAccess(req, scope)
+        },
+      })
+      if (result.data) return sendOk(res, result.data)
+      const { status, reason } = result
+      const code = B2A_ERROR_CODES.includes(reason) ? reason : 'STOCK_PREP_INVENTORY_REFRESH_FAILED'
+      throw new HttpRouteError(status, code, 'inventory refresh did not complete', { reason })
+    },
+
     // #3889: approved ERP/K3 readonly config -> pure material-cache intake shape summary. There is no
     // internal or external write and no K3 Save/Submit/Audit path.
     async stockPreparationErpMaterialSourceRun(req, res) {
@@ -14902,6 +14968,56 @@ function requireStockPreparationAudit() {
         })
       })
       return sendOk(res, stockPreparationRemnantAcknowledgement.acknowledgementAnswer(row, { created: false }))
+    },
+
+    async stockPreparationDefaultWarehouseGet(req, res) {
+      const user = requireAccess(req, STOCK_PREP_READ)
+      const store = requireStockPreparationDefaultWarehouseStore()
+      const input = normalizeStockPreparationConfirmBody(
+        requestQuery(req),
+        VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS,
+        'STOCK_PREP_DEFAULT_WAREHOUSE_INVALID',
+      )
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, input),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_READ,
+      })
+      return sendOk(res, await store.read({ tenantId: scope.tenantId }))
+    },
+
+    async stockPreparationDefaultWarehouseSet(req, res) {
+      const user = requireAccess(req, STOCK_PREP_ADMIN)
+      const store = requireStockPreparationDefaultWarehouseStore()
+      const audit = requireStockPreparationAudit()
+      if (typeof audit.appendWithin !== 'function') {
+        throw new HttpRouteError(501, 'AUDIT_STORE_UNAVAILABLE', 'the default warehouse cannot change without its in-transaction audit row')
+      }
+      const input = normalizeStockPreparationConfirmBody(
+        requestQuery(req),
+        VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS,
+        'STOCK_PREP_DEFAULT_WAREHOUSE_INVALID',
+      )
+      const { expectedVersion, warehouseCode } = defaultWarehouse.parseDefaultWarehouseRequest(requestBody(req))
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, input),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_ADMIN,
+      })
+      await requireStockPreparationAuditVocabulary(audit, defaultWarehouse.DEFAULT_WAREHOUSE_AUDIT.action, defaultWarehouse.DEFAULT_WAREHOUSE_AUDIT.migration, scope.tenantId)
+      const auditWithin = defaultWarehouse.defaultWarehouseAuditWithin({ audit, tenantId: scope.tenantId, actor: scope.actorId })
+      const result = await store.write({
+        tenantId: scope.tenantId, expectedVersion, warehouseCode, auditWithin,
+        recheckAccess: () => recheckOperatorAccess(req, scope),
+      })
+      if (result.written && !auditWithin.appended) {
+        throw new HttpRouteError(500, 'AUDIT_STORE_UNAVAILABLE', 'the default warehouse write landed without its in-transaction audit row')
+      }
+      return sendOk(res, result)
     },
 
     // ── 批次标识 BI-7 — THE PULL-BATCH SETTINGS (design §5.5 / §7.1 / §11; rulings C2 / C6 / C8 / C10 / C12; register
