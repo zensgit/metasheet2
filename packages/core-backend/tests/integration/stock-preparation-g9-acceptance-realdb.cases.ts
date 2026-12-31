@@ -1233,13 +1233,15 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       ]
       const other = await s3aStack('g9_u03x', { pilot: true })
       // THE INDEPENDENT TIER ORACLE: every drilled capability's tier written out HERE (the ladder read < operate < pull <
-      // stock-prep admin), never read from the manifest. The handlers gate with their own literal requireAccess(...) calls,
+      // stock-prep admin < platform admin), never read from the manifest. The handlers gate with their own literal requireAccess(...) calls,
       // so a handler re-tiered without this table turns the drill red; the manifest must agree with this table too.
-      const RANK: Record<string, number> = { read: 1, operate: 2, pull: 3, admin: 4 }
+      const RANK: Record<string, number> = { read: 1, operate: 2, pull: 3, admin: 4, 'platform-admin': 5 }
       const EXPECTED_TIERS: Record<string, string> = {
         'confirmationQueue.export': 'operate',
         'defaultWarehouse.read': 'read',
         'defaultWarehouse.set': 'admin',
+        'inventory.status': 'platform-admin',
+        'inventory.refresh': 'platform-admin',
         'projectTarget.sharedRecreationStatus': 'pull',
         'projectTarget.sharedRecreate': 'pull',
         'projectTarget.pilotRead': 'admin',
@@ -1317,7 +1319,9 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'members.read', 'members.customRoleCreate', 'members.customRoleUpdate', 'members.customRoleProjectTargets',
       ])
       const inScope = (entry: any) => !PRE_STEP_FOUR.has(entry.capability)
-      const manifestTiers = Object.fromEntries(access.STOCK_PREP_WORKBENCH_CAPABILITIES.filter(inScope).map((entry: any) => [entry.capability, String(entry.code).replace(/^stock-prep:/, '')]))
+      const manifestTiers = Object.fromEntries(access.STOCK_PREP_WORKBENCH_CAPABILITIES.filter(inScope).map((entry: any) => [
+        entry.capability, entry.code === access.PLATFORM_ADMIN_GATE ? 'platform-admin' : String(entry.code).replace(/^stock-prep:/, ''),
+      ]))
       for (const step of access.STOCK_PREP_OPERATOR_PULL_STEPS) manifestTiers[`pull.${step.step}`] = 'pull'
       // A capability a later PR adds fails THIS equality until it is added above (S6-5's four and S6-6's three are).
       expect(manifestTiers).toEqual(EXPECTED_TIERS)

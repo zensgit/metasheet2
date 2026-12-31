@@ -51,7 +51,7 @@ export const STOCK_PREP_ADMIN = 'stock-prep:admin'
  * from the plugin module's `STOCK_PREP_PULL` and asserted byte-equal to it.
  */
 export const STOCK_PREP_PULL = 'stock-prep:pull'
-/** The gate the two owner-level capabilities keep: source-reading reconcile and provisioning ensure. */
+/** Platform admin gates inventory, reconcile and provisioning. */
 export const PLATFORM_ADMIN_GATE = 'admin'
 /** The code probed for the platform-admin capabilities on this surface. */
 export const INTEGRATION_ADMIN = 'integration:admin'
@@ -766,6 +766,20 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     code: STOCK_PREP_ADMIN,
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target/remnant-acknowledgements/:acknowledgementId/revoke',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'inventory.status',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/inventory/status',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'inventory.refresh',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/inventory/refresh',
     control: null,
   }),
   Object.freeze({
