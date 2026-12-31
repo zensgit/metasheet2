@@ -18,7 +18,9 @@ import type {
   PersonalViewConfigOverlay,
 } from '../types'
 import { MultitableApiClient, multitableClient } from '../api/client'
-import { isFieldAlwaysReadOnly, isPropertyHiddenField } from '../utils/field-permissions'
+import { isFieldAlwaysReadOnly, isFieldHumanWriteLocked, isPropertyHiddenField } from '../utils/field-permissions'
+import { isBulkFillEmpty } from '../utils/bulk-fill-plan'
+import { fillHistoryLabel } from '../utils/meta-bulk-edit-labels'
 import { cloneRangeValue, isRangeWritableFieldType, type RangeChange } from '../utils/grid-range-fill'
 import { writePersonalConfigMerged } from '../utils/personal-config-write'
 import { metaCoreLabel } from '../utils/meta-core-labels'
@@ -94,6 +96,28 @@ export interface CellEdit {
   newLinkSummaries?: LinkedRecordSummary[]
   /** 人工补充行 B3: the edit went through PATCH /records/:recordId/manual-fields (undo / redo must too). */
   route?: 'manual'
+}
+
+// A previous-entry fill is one atomic /patch and occupies one undo step, even for one cell.
+type GridEdit = CellEdit & { additionalCells?: CellEdit[] }
+type FillBatch = { current: () => boolean } & (
+  | { mode: 'fill' }
+  | { mode: 'undo' | 'redo'; cells: CellEdit[]; onConflict: (error: unknown) => Promise<void> }
+)
+
+// Only cell checks made before sending the patch can establish a local conflict.
+// A load in progress, changed session or malformed acknowledgement leaves the step retryable.
+class FillReplayConflict extends Error {}
+
+function isFillReplayConflict(error: unknown) {
+  if (error instanceof FillReplayConflict) return true
+  const { status, code } = (error ?? {}) as { status?: number; code?: string }
+  if (status !== undefined && !isWriteRefused(error)) return false
+  if (code === 'PASSWORD_CHANGE_REQUIRED') return false
+  // /patch also uses 400 for a row edit denial or lock, and 409 for temporary writer fences.
+  return status === 400 || status === 403 || status === 404 || status === 410 || status === 422 || status === 423
+    || code === 'VERSION_CONFLICT' || code === 'FORBIDDEN' || code === 'NOT_FOUND'
+    || code === 'RECORD_LOCKED' || code === 'STOCK_PREP_ROW_PROTECTED'
 }
 
 /**
@@ -705,6 +729,8 @@ export function useMultitableGrid(opts: {
   // redo do nothing, as during a cell patch (a step would replay an earlier, unrelated edit to the server), also
   // for an edit made since it began.
   holdsHistory?: () => boolean
+  // A temporarily unavailable workbench returns null. Only a denial retires the step.
+  canReplayFill?: (fieldId: string) => boolean | null
   // Told every undo or redo that was not applied, with the text to show: undo and redo return nothing, and a step
   // nobody hears about looks like a key that does not work. The workbench shows it as a toast.
   onHistoryReplayFailed?: (message: string) => void
@@ -731,6 +757,9 @@ export function useMultitableGrid(opts: {
   const personSummaries = ref<Record<string, Record<string, PersonSummary[]>>>({})
   const attachmentSummaries = ref<Record<string, Record<string, MetaAttachment[]>>>({})
   const fieldPermissions = ref<Record<string, MetaFieldPermission>>({})
+  // /view folds the saved hidden columns into visible=false. A local toggle
+  // cannot turn that old answer into a grant or a confirmed denial.
+  let hiddenWhenLoaded = new Set<string>()
   const viewPermission = ref<MetaViewPermission | null>(null)
   // The view `viewPermission` was read for: after a view switch it is still the previous view's until the load lands.
   const viewPermissionViewId = ref<string | null>(null)
@@ -1016,7 +1045,7 @@ export function useMultitableGrid(opts: {
   // ref — the active widths flow down from the workbench as a prop, so this seam is gone here.
 
   // Undo/redo
-  const editHistory = ref<CellEdit[]>([])
+  const editHistory = ref<GridEdit[]>([])
   const historyIndex = ref(-1)
   const canUndo = computed(() => historyIndex.value >= 0)
   const canRedo = computed(() => historyIndex.value < editHistory.value.length - 1)
@@ -1034,6 +1063,7 @@ export function useMultitableGrid(opts: {
     bindRows(identity, true)
     fields.value = []
     fieldPermissions.value = {}
+    hiddenWhenLoaded.clear()
     viewPermission.value = null
     viewPermissionViewId.value = null
     capabilityOrigin.value = null
@@ -1164,6 +1194,7 @@ export function useMultitableGrid(opts: {
       personSummaries.value = data.personSummaries ?? {}
       attachmentSummaries.value = data.attachmentSummaries ?? {}
       fieldPermissions.value = data.meta?.permissions?.fieldPermissions ?? {}
+      hiddenWhenLoaded = new Set(data.view?.hiddenFieldIds ?? [])
       const nextViewPermission = data.view?.id
         ? (data.meta?.permissions?.viewPermissions?.[data.view.id] ?? null)
         : null
@@ -2320,7 +2351,7 @@ export function useMultitableGrid(opts: {
         // is the saves'. The user is told, the steps of the cell leave the history, and the row shows what the server
         // holds. One stopped behind another says nothing: that one did.
         if (refused) {
-          if (replay.historyId === historyId) dropCellSteps(recordId, fieldId)
+          if (replay.historyId === historyId) dropHistorySteps({ cells: [replay.edit] })
           if (rowsStillBound || e?.code === 'SESSION_CHANGED') {
             opts.onHistoryReplayFailed?.(e?.code === 'SESSION_CHANGED' ? e.message
               : fallback(e?.code === 'VERSION_CONFLICT' ? 'grid.errorReplayChangedElsewhere' : 'grid.errorReplayNotDone'))
@@ -2394,19 +2425,111 @@ export function useMultitableGrid(opts: {
     return true
   }
 
-  function dropHistoryEntry(index: number) {
-    const next = [...editHistory.value]
-    next.splice(index, 1)
-    editHistory.value = next
-    if (index <= historyIndex.value) historyIndex.value -= 1
+  // Walk outwards from the cursor. Losing an atomic step affects its other cells
+  // only farther along that stack. An unapplied redo cannot invalidate an earlier undo.
+  function dropHistorySteps(reason: { cells: CellEdit[]; redoOnly?: boolean } | { deniedRecordId: string }) {
+    const key = (cell: CellEdit) => JSON.stringify([cell.recordId, cell.fieldId])
+    const removed = new Set<number>()
+    function scan(start: number, step: 1 | -1) {
+      const affected = new Set('cells' in reason ? reason.cells.map(key) : [])
+      const matches = (cell: CellEdit) => ('deniedRecordId' in reason && cell.recordId === reason.deniedRecordId)
+        || affected.has(key(cell))
+      for (let i = start; i >= 0 && i < editHistory.value.length; i += step) {
+        const edit = editHistory.value[i]
+        if (!matches(edit) && !edit.additionalCells?.some(matches)) continue
+        removed.add(i)
+        affected.add(key(edit))
+        edit.additionalCells?.forEach(cell => affected.add(key(cell)))
+      }
+    }
+    if (!('cells' in reason && reason.redoOnly)) scan(historyIndex.value, -1)
+    const applied = removed.size
+    scan(historyIndex.value + 1, 1)
+    if (!removed.size) return
+    editHistory.value = editHistory.value.filter((_, index) => !removed.has(index))
+    historyIndex.value -= applied
   }
 
-  // The steps of a cell leave the history together: once one was not applied, the others no longer follow from what
-  // the cell holds (the next would jump over a value).
-  function dropCellSteps(recordId: string, fieldId: string) {
-    for (let index = editHistory.value.length - 1; index >= 0; index--) {
-      const edit = editHistory.value[index]
-      if (edit.recordId === recordId && edit.fieldId === fieldId) dropHistoryEntry(index)
+  function fillReplayAccess(fieldId: string, refreshed?: MetaFieldPermission) {
+    const allowed = opts.canReplayFill?.(fieldId)
+    if (allowed === null) return 'pending'
+    const permission = fieldPermissions.value[fieldId]
+    if (permission?.readOnly || refreshed?.readOnly) return 'denied'
+    if (hiddenFieldIds.value.includes(fieldId)) return 'hidden'
+    if (hiddenWhenLoaded.has(fieldId) && permission?.visible === false) return 'pending'
+    return allowed === false || permission?.visible === false || refreshed?.visible === false ? 'denied' : 'available'
+  }
+
+  async function replayFill(edit: GridEdit, index: number, direction: 'undo' | 'redo') {
+    const epoch = opts.sessionEpoch?.value
+    const identity = readGridWriteIdentity()
+    const contextId = rangeContextId
+    const loadId = latestLoadRequestId
+    const history = historyId
+    const sameContext = () => contextId === rangeContextId && history === historyId && loadId === latestLoadRequestId
+      && opts.sessionEpoch?.value === epoch && isWriteIdentityCurrent(identity)
+    const current = () => editHistory.value[index] === edit && sameContext()
+    const cells = [edit, ...edit.additionalCells!]
+    const changes = cells.map(cell => ({
+      recordId: cell.recordId, fieldId: cell.fieldId, value: direction === 'undo' ? cell.oldValue : cell.newValue,
+      expectedVersion: ownTip(cell.recordId, cell.version),
+    }))
+    const onConflict = async (error: unknown) => {
+      const changed = error instanceof FillReplayConflict ? error.message === 'RANGE_STALE'
+        : (error as { code?: string } | null)?.code === 'VERSION_CONFLICT'
+      const ids = [...new Set(cells.map(cell => cell.recordId))]
+      let retired = false
+      const invalid = new Set<CellEdit>()
+      const retire = () => {
+        if (!current()) return
+        retired = true
+        // The whole batch and dependent redos go together. A failed redo
+        // never applied its values, so earlier edits need separate evidence.
+        dropHistorySteps({ cells, redoOnly: direction === 'redo' })
+        for (const id of ids) {
+          if (resolveRowActions(id)?.canEdit === false) dropHistorySteps({ deniedRecordId: id })
+        }
+        opts.onHistoryReplayFailed?.(fallback(changed ? 'grid.errorReplayChangedElsewhere' : 'grid.errorReplayNotDone'))
+      }
+      function inspect(record: MetaRecord, permissions?: Record<string, MetaFieldPermission>) {
+        let conflict = !!record.locked
+        changes.forEach(({ recordId, fieldId, expectedVersion }, i) => {
+          if (recordId !== record.id || record.version < expectedVersion) return
+          const value = record.data[fieldId]
+          const mismatched = direction === 'undo' ? value !== cells[i].newValue : !isBulkFillEmpty(value)
+          if (record.locked || mismatched || fillReplayAccess(fieldId, permissions?.[fieldId]) === 'denied') {
+            invalid.add(cells[i])
+            conflict = true
+          }
+          // A newer version alone invalidates the batch, not every earlier edit in that row.
+          if (record.version > expectedVersion) conflict = true
+        })
+        return conflict
+      }
+      if (direction === 'redo') {
+        const affected = new Set(ids)
+        for (const row of rows.value) if (affected.has(row.id)) inspect(row)
+        for (const cell of cells) if (fillReplayAccess(cell.fieldId) === 'denied') invalid.add(cell)
+      }
+      // A page or search can hide a still-editable row. A successful read-back
+      // can also confirm a lock or a change to an off-page cell.
+      if (!(error instanceof FillReplayConflict && error.message === 'RANGE_OFF_PAGE')) retire()
+      await refreshRangeRecords(ids, sameContext, {
+        onReplayRead(record, permissions) {
+          if (!record || inspect(record, permissions)) retire()
+        },
+      })
+      if (direction === 'redo' && retired && sameContext() && invalid.size) {
+        dropHistorySteps({ cells: [...invalid] })
+      }
+    }
+    try {
+      await patchRange(changes, { mode: direction, current, cells, onConflict })
+      if (current()) historyIndex.value = direction === 'undo' ? index - 1 : index
+    } catch (error) {
+      if (current()) opts.onHistoryReplayFailed?.(fillHistoryLabel(
+        error instanceof Error && error.message === 'RANGE_HIDDEN' ? 'replayHidden' : 'replayFailed', isZh.value,
+      ))
     }
   }
 
@@ -2424,6 +2547,7 @@ export function useMultitableGrid(opts: {
     } catch (e: any) {
       return void opts.onHistoryReplayFailed?.(e.message)
     }
+    if (edit.additionalCells) return replayFill(edit, index, direction)
     if (resolveRowActions(edit.recordId)?.canEdit === false) {
       rejectRowEdit()
       return void opts.onHistoryReplayFailed?.(fallback('grid.errorEditRowBlocked'))
@@ -2433,7 +2557,7 @@ export function useMultitableGrid(opts: {
     // row, the column is no longer writable for this actor) is never replayed to /patch, which would answer 403 on
     // the locked column: the step is refused, with the cell's other steps.
     if (edit.route === 'manual' && !opts.resolveManualCellWrite?.(edit.recordId, edit.fieldId)) {
-      dropCellSteps(edit.recordId, edit.fieldId)
+      dropHistorySteps({ cells: [edit] })
       return void opts.onHistoryReplayFailed?.(fallback('grid.errorReplayNotDone'))
     }
     historyIndex.value = direction === 'undo' ? index - 1 : index
@@ -2577,7 +2701,64 @@ export function useMultitableGrid(opts: {
     } finally { activeGridWrites-- }
   }
 
-  async function patchRange(changes: RangeChange[]): Promise<PatchResult> {
+  const isMap = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+
+  // Read back only the affected rows. After a commit the row must include at least
+  // its acknowledged revision. After a refused replay there is no such revision.
+  async function refreshRangeRecords(
+    ids: string[],
+    sameContext: () => boolean,
+    { committed, onReplayRead }: {
+      committed?: Map<string, number>
+      onReplayRead?: (row: MetaRecord | null, permissions?: Record<string, MetaFieldPermission>) => void
+    },
+  ) {
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
+    let next = 0
+    let refreshFailed = false
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
+      while (next < ids.length && sameContext()) {
+        const recordId = ids[next++]
+        try {
+          const context = await client.getRecord(recordId, { sheetId, viewId })
+          if (!sameContext()) return
+          const record = context.record
+          if (!record || record.id !== recordId || !Number.isSafeInteger(record.version)
+            || record.version < (committed?.get(recordId) ?? 0) || !isMap(record.data)) {
+            throw new Error('RANGE_REFRESH_REQUIRED')
+          }
+          const live = rows.value.find(row => row.id === recordId)
+          if (live && live.version <= record.version) {
+            // Include the server's lock/unlock metadata.
+            rows.value = rows.value.map(row => row.id === recordId ? { ...record, data: { ...record.data } } : row)
+            if (onReplayRead && context.rowActions) rowActionOverrides.value[recordId] = context.rowActions
+            replaceRecordLinkSummaries(recordId, context.linkSummaries)
+            replaceRecordPersonSummaries(recordId, context.personSummaries)
+            replaceRecordAttachmentSummaries(recordId, context.attachmentSummaries)
+          }
+          if (onReplayRead && (!live || live.version <= record.version)) {
+            if (context.rowActions?.canEdit === false) {
+              onReplayRead(null)
+              dropHistorySteps({ deniedRecordId: recordId })
+            } else onReplayRead(record, context.fieldPermissions)
+          }
+        } catch (error) {
+          refreshFailed = true
+          const failure = error as { status?: number; code?: string } | null
+          if (onReplayRead && sameContext() && ((failure?.status === 403 && failure.code === 'FORBIDDEN')
+            || (failure?.status === 404 && (failure.code === 'NOT_FOUND' || failure.code === 'SHEET_DELETED')))) {
+            onReplayRead(null)
+            discardDeniedRecord(recordId)
+          }
+        }
+      }
+    }))
+    if (committed && refreshFailed && sameContext()) throw new Error('RANGE_REFRESH_REQUIRED')
+  }
+
+  async function patchRange(changes: RangeChange[], batch?: FillBatch): Promise<PatchResult> {
     const writeIdentity = readGridWriteIdentity()
     const checkSession = captureWriteGuard(writeIdentity)
     if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
@@ -2595,32 +2776,71 @@ export function useMultitableGrid(opts: {
       const fieldsById = new Map(fields.value.map((field) => [field.id, field]))
       const visibleIds = new Set(visibleFields.value.map((field) => field.id))
       const seen = new Set<string>()
-      const capturedChanges = changes.map(({ recordId, fieldId, value, expectedVersion }) => {
+      const edits: CellEdit[] = []
+      const replay = batch && batch.mode !== 'fill' ? batch : undefined
+      const CellError = replay ? FillReplayConflict : Error
+      let offPage = false
+      let hidden = false
+      const capturedChanges = changes.map((change, index) => {
+        const { recordId, fieldId, value, expectedVersion } = change
         const row = rowsById.get(recordId)
         const field = fieldsById.get(fieldId)
         const cell = JSON.stringify([recordId, fieldId])
-        if (!row || !field || seen.has(cell)) throw new Error('RANGE_INVALID')
+        if (replay) {
+          const access = fillReplayAccess(fieldId)
+          if (access === 'pending') throw new Error('RANGE_STALE')
+          // Field grants apply across pages, even when this row needs a read-back.
+          if (access === 'denied') throw new FillReplayConflict('RANGE_READ_ONLY')
+          if (access === 'hidden') {
+            hidden = true
+            return change // Another field in this batch may already be denied.
+          }
+          if (!row) {
+            offPage = true
+            return change // Still check for definite conflicts in the other rows.
+          }
+        }
+        if (!row || !field || seen.has(cell)) throw new CellError('RANGE_INVALID')
         seen.add(cell)
         if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || row.version !== expectedVersion) {
-          throw new Error('RANGE_STALE')
+          throw new CellError('RANGE_STALE')
         }
         if (row.locked === true || resolveRowActions(recordId)?.canEdit === false
           || viewPermission.value?.canAccess === false || !visibleIds.has(fieldId)
           || fieldPermissions.value[fieldId]?.readOnly === true || isFieldAlwaysReadOnly(field)
           || !isRangeWritableFieldType(field.type)) {
-          throw new Error('RANGE_READ_ONLY')
+          throw new CellError('RANGE_READ_ONLY')
+        }
+        if (batch) {
+          if (isFieldHumanWriteLocked(field) || !['string', 'number', 'select'].includes(field.type)) {
+            throw new CellError('RANGE_READ_ONLY')
+          }
+          // Explicit denials were handled above. Missing grants block the write but leave history intact.
+          if (resolveRowActions(recordId)?.canEdit !== true || fieldPermissions.value[fieldId]?.readOnly !== false) {
+            throw new Error('RANGE_READ_ONLY')
+          }
+          const before = row.data[fieldId]
+          if (batch.mode === 'undo' ? before !== batch.cells[index].newValue : !isBulkFillEmpty(before)) {
+            throw new CellError('RANGE_STALE')
+          }
+          // Like single-cell undo, explicitly clear absent cells and use the select codec's empty value.
+          if (batch.mode === 'fill') edits.push({
+            recordId, fieldId, oldValue: before ?? (field.type === 'select' ? '' : null), newValue: value, version: expectedVersion,
+          })
         }
         return { recordId, fieldId, value: cloneRangeValue(value), expectedVersion }
       })
       checkSession()
-      const result = await client.patchRecords({
-        sheetId,
-        viewId,
-        partialSuccess: false,
-        changes: capturedChanges,
-      })
-      const isMap = (value: unknown): value is Record<string, unknown> =>
-        value !== null && typeof value === 'object' && !Array.isArray(value)
+      if (hidden) throw new Error('RANGE_HIDDEN')
+      if (offPage) throw new FillReplayConflict('RANGE_OFF_PAGE')
+      const assertCurrent = () => {
+        if (!batch?.current() || !isWriteIdentityCurrent(writeIdentity) || contextId !== rangeContextId
+          || latestLoadRequestId !== loadRequestId) throw new Error('RANGE_STALE')
+      }
+      const input = { sheetId, viewId, partialSuccess: false, changes: capturedChanges }
+      if (batch) assertCurrent()
+      const result = batch ? await client.patchRecords(input, assertCurrent) : await client.patchRecords(input)
+      if (batch) assertCurrent()
       const expectedVersions = new Map(capturedChanges.map(change => [change.recordId, change.expectedVersion]))
       const updatedIds = new Set<string>()
       const echoIds = new Set<string>()
@@ -2683,6 +2903,24 @@ export function useMultitableGrid(opts: {
           ),
         })
         lastBatchId.value = result.batchId ?? null
+        if (batch) {
+          // Follow only a contiguous chain of this user's accepted revisions, as for single-cell edits.
+          for (const { recordId, version } of result.updated) {
+            const before = expectedVersions.get(recordId)!
+            if (version === before + 1) ownVersions.set(recordId, (ownVersions.get(recordId) ?? new Map<number, number>()).set(before, version))
+          }
+          if (batch.mode === 'fill') {
+            const versions = new Map(result.updated.map(update => [update.recordId, update.version]))
+            for (const edit of edits) {
+              edit.version = versions.get(edit.recordId)!
+              edit.newValue = committedData.get(edit.recordId)![edit.fieldId]
+            }
+            const [first, ...additionalCells] = edits
+            editHistory.value = [...editHistory.value.slice(0, historyIndex.value + 1), { ...first, additionalCells }]
+            historyIndex.value = editHistory.value.length - 1
+          }
+          return result
+        }
         clearEditHistory()
         // Extended types can be normalized server-side and people need directory-backed display names.
         // Read only affected records, with bounded concurrency; never reload or replace another view.
@@ -2690,36 +2928,17 @@ export function useMultitableGrid(opts: {
         const refreshIds = [...new Set(capturedChanges.filter(change =>
           !superseded.has(change.recordId) && !scalarTypes.has(fieldsById.get(change.fieldId)!.type),
         ).map(change => change.recordId))]
-        let next = 0
-        let refreshFailed = false
-        await Promise.all(Array.from({ length: Math.min(4, refreshIds.length) }, async () => {
-          while (next < refreshIds.length && sameContext()) {
-            const recordId = refreshIds[next++]
-            try {
-              const context = await client.getRecord(recordId, { sheetId, viewId })
-              if (!sameContext()) return
-              const record = context.record
-              const acknowledged = result.updated.find(update => update.recordId === recordId)!
-              if (!record || record.id !== recordId || !Number.isSafeInteger(record.version)
-                || record.version < acknowledged.version || !isMap(record.data)) {
-                throw new Error('RANGE_REFRESH_REQUIRED')
-              }
-              const live = rows.value.find(row => row.id === recordId)
-              if (live && live.version <= record.version) {
-                // This is a complete server record, including lock/unlock metadata, not a data-only patch.
-                rows.value = rows.value.map(row => row.id === recordId ? { ...record, data: { ...record.data } } : row)
-                replaceRecordLinkSummaries(recordId, context.linkSummaries)
-                replaceRecordPersonSummaries(recordId, context.personSummaries)
-                replaceRecordAttachmentSummaries(recordId, context.attachmentSummaries)
-              }
-            } catch {
-              refreshFailed = true
-            }
-          }
-        }))
-        if (refreshFailed && sameContext()) throw new Error('RANGE_REFRESH_REQUIRED')
+        if (refreshIds.length) {
+          await refreshRangeRecords(refreshIds, sameContext, { committed: new Map(result.updated.map(row => [row.recordId, row.version])) })
+        }
       }
       return result
+    } catch (error) {
+      // Keep the range write guard until the failed step is retired and the rows are fresh.
+      if (batch && batch.mode !== 'fill' && batch.current() && isFillReplayConflict(error)) {
+        await batch.onConflict(error)
+      }
+      throw error
     } finally {
       rangePending = false
     }
@@ -2956,9 +3175,7 @@ export function useMultitableGrid(opts: {
     replaceRecordPersonSummaries(recordId)
     replaceRecordAttachmentSummaries(recordId)
     delete rowActionOverrides.value[recordId]
-    for (let i = editHistory.value.length - 1; i >= 0; i--) {
-      if (editHistory.value[i].recordId === recordId) dropHistoryEntry(i)
-    }
+    dropHistorySteps({ deniedRecordId: recordId })
     if (conflict.value?.recordId === recordId) dismissConflict()
   }
 
