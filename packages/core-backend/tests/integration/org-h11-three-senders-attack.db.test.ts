@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Pool, type PoolClient } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventBus } from '../../src/integration/events/event-bus'
-import { __resetDingTalkAppAccessTokenCacheForTests } from '../../src/integrations/dingtalk/client'
+import { __resetDingTalkAppAccessTokenCacheForTests, fetchDingTalkAppAccessToken } from '../../src/integrations/dingtalk/client'
 import { notificationTupleFingerprint } from '../../src/integrations/dingtalk/notification-fingerprint'
 import { AutomationBatchWorker } from '../../src/multitable/automation-batch-worker'
 import { AutomationExecutor, type AutomationDeps } from '../../src/multitable/automation-executor'
@@ -250,11 +250,11 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
       [creatorUser, approverA],
     )
     await query(
-      `INSERT INTO permissions (code, name) VALUES ('approvals:read', 'approvals:read'), ('approvals:act', 'approvals:act'), ('elearning:read', 'elearning:read') ON CONFLICT DO NOTHING`,
+      `INSERT INTO permissions (code, name) VALUES ('approvals:read', 'approvals:read'), ('approvals:act', 'approvals:act'), ('elearning:read', 'elearning:read'), ('multitable:read', 'multitable:read') ON CONFLICT DO NOTHING`,
     )
     await query(
       `INSERT INTO user_permissions (user_id, permission_code) VALUES
-         ($1, 'approvals:read'), ($1, 'approvals:act'), ($1, 'elearning:read'),
+         ($1, 'approvals:read'), ($1, 'approvals:act'), ($1, 'elearning:read'), ($1, 'multitable:read'),
          ($2, 'approvals:read'), ($2, 'approvals:act'), ($2, 'elearning:read')
        ON CONFLICT DO NOTHING`,
       [dualUser, bOnlyUser],
@@ -668,6 +668,26 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
       return { courseId, versionId, assignmentId, memberId }
     }
 
+    const strictTokenDeps = {
+      fetchAccessToken: (cfg: Parameters<typeof fetchDingTalkAppAccessToken>[0]) =>
+        fetchDingTalkAppAccessToken(cfg, {
+          connectionAppKey: cfg.appKey,
+          connectionIntegrationId: cfg.integrationId,
+          connectionOrgId: cfg.orgId,
+          logUpstreamMessage: false,
+        }),
+    }
+
+    it('E0: default strict-mode prepareElearningDingTalkNotification fetches token with connectionOrgId', async () => {
+      vi.stubGlobal('fetch', makeFetch())
+      const prep = await prepareElearningDingTalkNotification(query, {
+        orgId: orgA,
+        recipientUserId: dualUser,
+        kind: 'assignment_reminder',
+      })
+      expect(prep.outcome).toBe('prepared')
+    })
+
     it('E1: isolates token cache and refuses org A sends when recipient is linked only in org B', async () => {
       const fetchFn = makeFetch()
       vi.stubGlobal('fetch', fetchFn)
@@ -676,11 +696,11 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
         await query(`UPDATE directory_integrations SET config = $2::jsonb WHERE id = $1`,
           [app.id, JSON.stringify(verifiedConfig(app.org, sharedKey, app.appSecret))])
       }
-      const prepA = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' })
+      const prepA = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' }, strictTokenDeps)
       expect(prepA.outcome).toBe('prepared')
       if (prepA.outcome === 'prepared') expect(await prepA.send()).toEqual({ outcome: 'sent' })
 
-      const prepB = await prepareElearningDingTalkNotification(query, { orgId: orgB, recipientUserId: dualUser, kind: 'assignment_reminder' })
+      const prepB = await prepareElearningDingTalkNotification(query, { orgId: orgB, recipientUserId: dualUser, kind: 'assignment_reminder' }, strictTokenDeps)
       expect(prepB.outcome).toBe('prepared')
       if (prepB.outcome === 'prepared') expect(await prepB.send()).toEqual({ outcome: 'sent' })
 
@@ -688,7 +708,7 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
 
       requests = []
       await query(`UPDATE directory_accounts SET is_active = false WHERE integration_id = $1`, [appA.id])
-      const unlinked = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' })
+      const unlinked = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' }, strictTokenDeps)
       expect(unlinked).toEqual({ outcome: 'failed', code: 'RECIPIENT_IDENTITY_UNAVAILABLE' })
       expect(requests).toEqual([])
     })
@@ -699,7 +719,7 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
       onTokenIssued = async () => {
         await query(`UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2`, [dualUser, orgA])
       }
-      const prepLeave = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' })
+      const prepLeave = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' }, strictTokenDeps)
       expect(prepLeave).toEqual({ outcome: 'failed', code: 'RECIPIENT_IDENTITY_CHANGED' })
       expect(requests).toEqual(['token:a'])
 
@@ -709,7 +729,7 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
       onTokenIssued = async () => {
         await query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [orgA])
       }
-      const prepSusp = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' })
+      const prepSusp = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' }, strictTokenDeps)
       expect(prepSusp).toEqual({ outcome: 'failed', code: 'ELEARNING_ORG_SUSPENDED' })
       expect(requests).toEqual(['token:a'])
 
@@ -717,7 +737,7 @@ describe.skipIf(!baseUrl)('MO-H11 three merged DingTalk senders attack suite', (
       requests = []
       await query(`UPDATE orgs SET status = 'active' WHERE org_id = $1`, [orgA])
       await query(`UPDATE user_orgs SET is_active = true WHERE user_id = $1 AND org_id = $2`, [dualUser, orgA])
-      const prepLate = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' })
+      const prepLate = await prepareElearningDingTalkNotification(query, { orgId: orgA, recipientUserId: dualUser, kind: 'assignment_reminder' }, strictTokenDeps)
       expect(prepLate.outcome).toBe('prepared')
       await query(`UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2`, [dualUser, orgA])
       if (prepLate.outcome === 'prepared') {
