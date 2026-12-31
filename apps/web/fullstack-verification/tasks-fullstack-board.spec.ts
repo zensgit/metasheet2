@@ -202,6 +202,7 @@ test.describe('task member', () => {
     await expect(row.getByTestId('tasks-list-item-link')).toHaveText(title)
     const due = row.getByTestId('tasks-list-item-due')
     await expect(due).toHaveText(date)
+    await expect(page.getByTestId('tasks-list')).toHaveAttribute('data-scope', 'user')
     await due.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
     await expect(due).toBeInViewport()
     await capture(page, info, 'due-date')
