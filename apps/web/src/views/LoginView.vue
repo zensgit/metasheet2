@@ -627,4 +627,16 @@ onMounted(() => {
   opacity: 0.6;
   cursor: default;
 }
+
+@media (max-width: 400px) {
+  .login-page,
+  .login-card {
+    padding: 16px;
+  }
+
+  .login-locale__select,
+  .login-field input {
+    min-width: 0;
+  }
+}
 </style>
