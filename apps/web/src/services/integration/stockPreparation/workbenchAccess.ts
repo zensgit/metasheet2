@@ -773,7 +773,7 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     code: STOCK_PREP_READ,
     method: 'GET',
     path: '/api/integration/stock-preparation/shortage',
-    control: null,
+    control: 'stock-prep-shortage',
   }),
   Object.freeze({
     capability: 'inventory.status',
@@ -787,7 +787,7 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     code: PLATFORM_ADMIN_GATE,
     method: 'POST',
     path: '/api/integration/stock-preparation/inventory/refresh',
-    control: null,
+    control: 'stock-prep-shortage-refresh-inventory',
   }),
   Object.freeze({
     capability: 'confirmationQueue.ensure',
@@ -1144,6 +1144,7 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
       Object.freeze({ key: 'home', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'project-board', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'confirmation-queue', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
+      Object.freeze({ key: 'shortage', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
       // 物料变更确认 (PR-7, R-62 ①): the puller's holds of a governed project — PULL tier only, appended LAST so the
       // existing items keep their order (the P1-08 keyboard lane walks home → … → confirmation-queue unchanged).
       Object.freeze({ key: 'refresh-queue', gate: STOCK_PREP_RAIL_GATE_PULL }),
@@ -1214,6 +1215,11 @@ export function canOpenStockPrepMembersPage(snapshot: StockPrepAccessSnapshot): 
  */
 export function canOpenStockPrepHelp(snapshot: StockPrepAccessSnapshot): boolean {
   return satisfiesStockPrepAccess(snapshot, STOCK_PREP_ROUTE_PERMISSION)
+}
+
+/** 物料缺口 — the organization-wide read gated by the shortage route's own READ tier. */
+export function canOpenStockPrepShortage(snapshot: StockPrepAccessSnapshot): boolean {
+  return satisfiesStockPrepAccess(snapshot, STOCK_PREP_READ)
 }
 
 /**

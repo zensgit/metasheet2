@@ -2360,6 +2360,7 @@ exec npx vitest run \
   StockPreparationRuleMatrix \
   StockPreparationRulePlans \
   StockPreparationScenarioBAcceptance \
+  StockPreparationShortageView \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
   StockPreparationSourcePreflight \
