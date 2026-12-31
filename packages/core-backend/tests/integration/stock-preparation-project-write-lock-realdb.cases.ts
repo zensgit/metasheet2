@@ -3287,7 +3287,7 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
           const sourceIdentity = refreshLanes.refreshSourceIdentity({ action: tableActions.normalizeStockPreparationActionConfig(actionConfig), tenantId })
           return {
             tenantId, projectNo, projectId, objectId, sheetId, key, target: ensured.target, envTarget: envEnsured.target, multitable, pluginContext,
-            registry, lock, refresh, state, users, routes, sourceAdapter, sourceIdentity, action: { ...actionConfig, target: ensured.target },
+            registry, lock, refresh, state, users, routes, routeServices: routeContext.services, sourceAdapter, sourceIdentity, action: { ...actionConfig, target: ensured.target },
             scope: { tenantId, sheetId, projectNo },
             dryRun: (user: any = users.puller) => call('POST', PATHS.dryRun, user, { parameters: { projectNo } }),
             dryRunJob: (user: any = users.puller) => call('POST', PATHS.dryRunJob, user, { parameters: { projectNo } }),

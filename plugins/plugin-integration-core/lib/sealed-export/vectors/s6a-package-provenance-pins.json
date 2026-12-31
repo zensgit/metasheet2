@@ -70,7 +70,7 @@
     "pluginPackageJson": "4cd227957910381d06701bdbd95a33b2276c4c735f364ab415efdf8d4d113dc9",
     "pnpmLock": "5167d04ec0a447087e5f7ccc30c529f179b1254eb3cbb2e761b5a5ecea30d8c2",
     "pluginIndex": "d97026308c3696747b4267ec082c637775ed61518bfb861ab3608030a6ddf51b",
-    "pluginHttpRoutes": "5559494281fe6e0531f1b183ad7fcf969b06c39edcba42c5b5b425539ecd296f",
+    "pluginHttpRoutes": "60eaad4372f75d9107e9feab0f5fa55372f02a0cca427d4cc28e8037bd1042cd",
     "testChainRunner": "c6ce4f00b412038b7f4473802f9d0b0df408d693c0b117f5b9dd23e0a7b1b82d",
     "s6aProvisioningCli": "d3320b27da7ab358ca068a3766a375e669fb6922f24ba0186ba0828c3e1d9da8",
     "s6aAcceptanceRunner": "eb58824cba1ab03361a6a4fba409f3f7a120dcda61d4c3d6cad2b82311d62624",

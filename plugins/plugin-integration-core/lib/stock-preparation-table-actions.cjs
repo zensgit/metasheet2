@@ -1269,7 +1269,9 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
   // the array's non-enumerable Symbol (stock-preparation-manual-rows.cjs EXISTING_ROWS_MANUAL_PREFIX), attached only
   // when the read found one, so a sheet without a prefix row reads byte-identically (continuation golden).
   const prefixRows = createManualPrefixCollector()
-  const filters = {
+  // Only the read-only demand scan needs foreign rows and unbound manual keys.
+  const wholeSheet = options.wholeSheetForDemand === true
+  const filters = wholeSheet ? {} : {
     [mapFieldName('projectNo', target.fieldIdMap)]: projectNo,
   }
   for (let page = 0; page < maxPages; page += 1) {
@@ -1287,6 +1289,10 @@ async function readExistingStockPreparationRows(recordsApi, target, projectNo, o
       const row = withExistingRowRecordRef(unmapRecordWithInverse(record, inverse), record)
       // 批次标识 BI-1b: BEFORE the prefix classification, so a parked manual row carries the Symbol too (BI-2 reads it).
       if (pullBatchBand) stripPullBatchBand(row, record, pullBatchBand)
+      if (wholeSheet) {
+        rows.push(row)
+        continue
+      }
       const prefixKind = manualPrefixKindOf(target, record, row)
       if (prefixKind) {
         prefixRows.add(prefixKind, row, isPlainObject(record) && isPlainObject(record.data) ? record.id : null)
@@ -1355,21 +1361,23 @@ function readSelectedProjectRows(recordsApi, provisioning, scope, target) {
 // equality the project-scoped read pushes down as SQL. A stored "P-001 " is NOT "P-001" to that read
 // (mark_inactive will never sweep it), so it is foreign here too; trimming would open exactly the hole
 // the guard exists to close.
-function stockPreparationRowIsActive(value) {
+function stockPreparationRowIsActive(value, options) {
   // Copied from toComparableBoolean (univer-meta.ts): null/undefined -> null; boolean as is; number
   // -> !== 0; string -> trim+lower: '' -> null, true/1/yes/y -> true, false/0/no/n -> false, any other
   // non-empty string -> true; anything else -> Boolean(value). Only a strict `true` is active here.
-  if (value === null || value === undefined) return false
+  // Demand must distinguish an explicit false from a fallback coercion.
+  const strict = options?.strict === true
+  if (value === null || value === undefined) return strict ? null : false
   if (typeof value === 'boolean') return value
-  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'number') return strict && value !== 0 && value !== 1 ? null : value !== 0
   if (typeof value === 'string') {
     const s = value.trim().toLowerCase()
-    if (s === '') return false
+    if (s === '') return strict ? null : false
     if (s === 'true' || s === '1' || s === 'yes' || s === 'y') return true
     if (s === 'false' || s === '0' || s === 'no' || s === 'n') return false
-    return true
+    return strict ? null : true
   }
-  return Boolean(value)
+  return strict ? null : Boolean(value)
 }
 
 // Only computeDryRun's private review lane collects the physical marker set. All other

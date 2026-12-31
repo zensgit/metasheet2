@@ -303,6 +303,7 @@ const ROUTES = [
   // The tenant's default K3 warehouse code. READ may read it; ADMIN changes it by compare-and-set with an atomic audit.
   ['GET', '/api/integration/stock-preparation/default-warehouse', 'stockPreparationDefaultWarehouseGet'],
   ['PUT', '/api/integration/stock-preparation/default-warehouse', 'stockPreparationDefaultWarehouseSet'],
+  ['GET', '/api/integration/stock-preparation/shortage', 'stockPreparationShortage'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -699,6 +700,7 @@ const { isHostWriteFenceError } = require('./stock-preparation-project-write-loc
 // writer's own logical -> physical field-id mapping for the four cells a repair writes.
 const stockPreparationSheetRepair = require('./stock-preparation-sheet-repair.cjs')
 const defaultWarehouse = require('./stock-preparation-default-warehouse.cjs')
+const { readOrgShortage } = require('./stock-preparation-org-shortage.cjs')
 const { __internals: { mapFieldName: stockPreparationPhysicalFieldIdOf } } = require('./stock-preparation-apply-writer.cjs')
 // 备料 batch identity — "物料创建日期(精确到小时)区分同一项目不同批次的物料". Pure and opt-in; see
 // stock-preparation-batch-identity.cjs for why the content-revision digest stays the default.
@@ -2892,6 +2894,7 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationProjectMaterialRulePlanApply',
   'stockPreparationDefaultWarehouseGet',
   'stockPreparationDefaultWarehouseSet',
+  'stockPreparationShortage',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -14968,6 +14971,33 @@ function requireStockPreparationAudit() {
         })
       })
       return sendOk(res, stockPreparationRemnantAcknowledgement.acknowledgementAnswer(row, { created: false }))
+    },
+
+    async stockPreparationShortage(req, res) {
+      const user = requireAccess(req, STOCK_PREP_READ)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const input = normalizeStockPreparationConfirmBody(
+        requestQuery(req), new Set(['tenantId', 'page', 'pageSize']), 'STOCK_PREP_SHORTAGE_INVALID',
+      )
+      const scope = await resolveOperatorValueScope({
+        user, authenticatedTenantId: req.authenticatedTenantId, explicitTenantIds: collectExplicitTenantIds(req, input),
+        tenantPrincipalDirectory, requiredTier: STOCK_PREP_READ,
+      })
+      const { page = '1', pageSize = '50' } = input
+      if (![page, pageSize].every(value => typeof value === 'string' && /^[1-9]\d{0,8}$/.test(value)) || Number(pageSize) > 200) {
+        throw new HttpRouteError(400, 'STOCK_PREP_SHORTAGE_INVALID', '页码从 1 开始，每页最多 200 条。')
+      }
+      const data = await readOrgShortage({
+        context, scope, projectId: resolveIntegrationStagingProjectId(scope.tenantId, undefined),
+        registry: requireStockPreparationProjectTargets(), lock: requireStockPreparationProjectWriteLock(),
+        warehouse: requireStockPreparationDefaultWarehouseStore(), inventory: services.stockPreparationInventory,
+        provisioning: getMultitableProvisioning(), records: getMultitableRecordsApi(),
+        pullBatchBand: target => pullBatchBandFor(scope.tenantId, target),
+        refreshFacts: projects => directoryRefreshFactsFor(scope.tenantId, projects),
+        async recheckAccess() { await recheckOperatorAccess(req, scope) },
+      }, { page: Number(page), pageSize: Number(pageSize) })
+      return sendOk(res, data)
     },
 
     async stockPreparationDefaultWarehouseGet(req, res) {

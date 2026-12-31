@@ -1240,6 +1240,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'confirmationQueue.export': 'operate',
         'defaultWarehouse.read': 'read',
         'defaultWarehouse.set': 'admin',
+        'shortage.read': 'read',
         'inventory.status': 'platform-admin',
         'inventory.refresh': 'platform-admin',
         'projectTarget.sharedRecreationStatus': 'pull',
@@ -1342,6 +1343,12 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         operator: { id: `u_g9_o_${TOKEN}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_READ, access.STOCK_PREP_OPERATE], rank: 2 },
         puller: { id: `u_g9_p_${TOKEN}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_READ, access.STOCK_PREP_OPERATE, access.STOCK_PREP_PULL], rank: 3 },
         spAdmin: { id: `u_g9_a_${TOKEN}`, tenantId: st.tenantId, permissions: [access.STOCK_PREP_ADMIN], rank: 4 },
+      }
+      st.routeServices.multitableSheetReadAuthority = {
+        async authorize({ userId, sheetId }: { userId: string; sheetId: string }) {
+          if (sheetId !== st.sheetId || !Object.values(callers).some(user => user.id === userId)) return null
+          return { readableFieldIds: Object.values(st.target.fieldIdMap), hiddenFieldIds: [] }
+        },
       }
       const foreign: Record<string, any> = {
         tenantless: { id: `u_g9_t_${TOKEN}`, roles: ['admin'], permissions: ['integration:admin'] },
@@ -1688,6 +1695,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       for (const [name, user] of Object.entries(callers)) {
         for (const entry of drilled.filter((route: any) => user.rank >= route.rank)) {
           const res = await send(entry, user, inert())
+          if (entry.id === 'shortage.read') expect(reasonOf(res)).toBe('default_warehouse_missing')
           if (res.statusCode === 401 || res.statusCode === 403) (admitted[name] ||= []).push(`${entry.id}:${answerOf(res)}`)
         }
       }
