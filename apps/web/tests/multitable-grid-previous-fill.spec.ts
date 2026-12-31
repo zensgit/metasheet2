@@ -57,6 +57,11 @@ const patch = vi.fn(async ({ changes }: PatchRecordsInput) => {
 const sheetId = ref('sheet-a')
 const dialog = () => document.querySelector<HTMLElement>('[data-testid="fill-history-dialog"]')
 const cards = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="fill-history-candidate"]')]
+const selectAll = () => dialog()!.querySelector<HTMLInputElement>('[data-testid="fill-history-select-all"]')!
+const previewChecks = () => [...dialog()!.querySelectorAll<HTMLInputElement>('[data-testid="fill-history-select-row"]:enabled')]
+const excludeDifferent = () => dialog()!.querySelector<HTMLButtonElement>('[data-testid="fill-history-exclude-different"]')
+const applyFill = () => dialog()!.querySelector<HTMLButtonElement>('[data-testid="fill-history-apply"]')!
+const summary = () => dialog()!.querySelector('[data-testid="fill-history-summary"]')?.textContent
 const rows = () => [...document.querySelectorAll<HTMLElement>('.meta-grid__row')]
 const settle = () => flushBehindFlow(1)
 let app: App
@@ -148,6 +153,11 @@ async function open(index = 0) {
   await settle()
   expect(dialog()?.getAttribute('role')).toBe('dialog')
 }
+async function openSelection() {
+  for (const row of rows()) row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+  await nextTick()
+  await open(1)
+}
 async function key(target: Element, key: string, ctrlKey = false) {
   target.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }))
   await settle()
@@ -191,6 +201,8 @@ describe('stock preparation previous entries', () => {
     expect(request.cache).toBe('no-store')
     expect(JSON.parse(String(request.body))).toEqual({ recordIds: ['a'], viewId: 'grid' })
     expect(cards()).toHaveLength(2)
+    expect(dialog()?.querySelector('input[type="checkbox"]')).toBeNull()
+    expect(excludeDifferent()).toBeNull()
     expect(cards()[0].textContent).toMatch(/物料名称.*定位销.*规格型号.*Φ8 × 30/s)
     expect(cards()[1].textContent).not.toMatch(/物料名称|规格型号/)
     expect(document.activeElement).toBe(dialog())
@@ -288,11 +300,130 @@ describe('stock preparation previous entries', () => {
     expect(patch).not.toHaveBeenCalled()
   })
 
+  it('fills, undoes and redoes only the rows kept after reviewing specification differences', async () => {
+    await mount()
+    await openSelection()
+    expect(previewChecks().map(box => box.checked)).toEqual([true, true])
+    expect(selectAll().checked).toBe(true)
+    expect(selectAll().indeterminate).toBe(false)
+    expect(excludeDifferent()?.textContent).toContain('排除规格不同')
+    excludeDifferent()!.focus()
+    excludeDifferent()!.click()
+    await nextTick()
+    expect(document.activeElement).toBe(selectAll())
+    expect(previewChecks().map(box => box.checked)).toEqual([false, true])
+    expect(selectAll().indeterminate).toBe(true)
+    expect(summary()).toBe('将填写 1 行、1 格')
+    expect(dialog()?.textContent).toContain('规格与本行不同')
+    expect(patch).not.toHaveBeenCalled()
+    applyFill().click()
+    await settle()
+    expect(dialog()).toBeNull()
+    const grid = host.querySelector('.meta-grid')!
+    await key(grid, 'z', true)
+    await key(grid, 'y', true)
+    expect(patch.mock.calls.map(([request]) => request.changes)).toEqual([
+      [{ recordId: 'b', fieldId: 'days', value: 0, expectedVersion: 3 }],
+      [{ recordId: 'b', fieldId: 'days', value: null, expectedVersion: 4 }],
+      [{ recordId: 'b', fieldId: 'days', value: 0, expectedVersion: 5 }],
+    ])
+    expect(rows()[0].textContent).not.toContain('最新备注')
+    expect(rows()[1].textContent).toContain('保留')
+  })
+
+  it('keeps the preview selection local, counts cells, and restores all eligible rows on reopen', async () => {
+    await mount()
+    const withTwoCells = { ...results[2], blankFieldIds: ['days', 'note'], candidates: [previous], reason: undefined }
+    history.mockResolvedValueOnce(ok({ rows: [withTwoCells, results[1], results[0]] }))
+    await openSelection()
+    expect(summary()).toBe('将填写 3 行、4 格')
+    previewChecks()[1].click()
+    await nextTick()
+    expect(summary()).toBe('将填写 2 行、3 格')
+    excludeDifferent()!.click()
+    await nextTick()
+    expect(previewChecks().map(box => box.checked)).toEqual([false, false, true])
+    expect(summary()).toBe('将填写 1 行、2 格')
+    selectAll().click()
+    await nextTick()
+    expect(previewChecks().map(box => box.checked)).toEqual([true, true, true])
+    selectAll().click()
+    await nextTick()
+    expect(selectAll().indeterminate).toBe(false)
+    expect(applyFill().disabled).toBe(true)
+    applyFill().click()
+    await key(dialog()!, 'Escape')
+    expect(dialog()).toBeNull()
+    expect(rows().every(row => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked)).toBe(true)
+    expect(history).toHaveBeenCalledOnce()
+    await open(1)
+    expect(previewChecks().map(box => box.checked)).toEqual([true, true])
+    expect(summary()).toBe('将填写 2 行、2 格')
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('preserves target order on reselection, ignoring ineligible rows and repeated submits', async () => {
+    await mount()
+    history.mockResolvedValueOnce(ok({ rows: [
+      { ...results[2], blankFieldIds: ['days'], candidates: [previous], reason: undefined },
+      { ...results[1], blankFieldIds: [] }, results[0],
+    ] }))
+    await openSelection()
+    expect(previewChecks()).toHaveLength(2)
+    expect(dialog()?.textContent).toContain('没有可补的空白格')
+    previewChecks()[0].click()
+    await nextTick()
+    expect(selectAll().indeterminate).toBe(true)
+    previewChecks()[0].click()
+    await nextTick()
+    expect(selectAll().checked).toBe(true)
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(summary()).toBe('Fill 2 cells in 2 rows')
+    expect(selectAll().getAttribute('aria-label')).toMatch(/select all/i)
+    expect(previewChecks()[0].getAttribute('aria-label')).toMatch(/1.*specification differs/i)
+    expect(previewChecks()[1].getAttribute('aria-label')).not.toMatch(/specification differs/i)
+    expect(excludeDifferent()?.textContent).toMatch(/specification/i)
+    let release!: (value: Response) => void
+    patch.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const button = applyFill()
+    button.click()
+    button.click()
+    await settle()
+    expect(selectAll().disabled).toBe(true)
+    expect(previewChecks()).toHaveLength(0)
+    expect(button.disabled).toBe(true)
+    expect(patch.mock.calls).toEqual([[{
+      sheetId: 'sheet-a', viewId: 'grid', partialSuccess: false,
+      changes: [
+        { recordId: 'a', fieldId: 'note', value: '最新备注', expectedVersion: 7 },
+        { recordId: 'c', fieldId: 'days', value: 0, expectedVersion: 4 },
+      ],
+    }]])
+    release(ok({ updated: [{ recordId: 'a', version: 8 }, { recordId: 'c', version: 5 }] }))
+    await settle()
+    expect(dialog()).toBeNull()
+  })
+
+  it('offers no bulk action when every candidate is unavailable or has no changes', async () => {
+    await mount()
+    history.mockResolvedValueOnce(ok({ rows: [
+      { ...results[0], blankFieldIds: [] }, { ...results[1], version: null }, results[2],
+    ] }))
+    await openSelection()
+    expect(selectAll()?.disabled).toBe(true)
+    expect(selectAll().checked).toBe(false)
+    expect(selectAll().indeterminate).toBe(false)
+    expect(previewChecks()).toHaveLength(0)
+    expect(excludeDifferent()).toBeNull()
+    expect(applyFill().disabled).toBe(true)
+    expect(dialog()?.textContent).toContain('没有编码或图号')
+    expect(patch).not.toHaveBeenCalled()
+  })
+
   it('previews only the newest entries for checked rows and undoes and redoes them in one batch', async () => {
     await mount()
-    for (const row of rows()) row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
-    await nextTick()
-    await open(1)
+    await openSelection()
     expect(history).toHaveBeenCalledOnce()
     expect(JSON.parse(String(history.mock.calls[0][0].body))).toEqual({ recordIds: ['a', 'b', 'c'], viewId: 'grid' })
     expect(dialog()?.querySelector('[data-testid="fill-history-summary"]')?.textContent).toMatch(/2.*行.*2.*格/)
