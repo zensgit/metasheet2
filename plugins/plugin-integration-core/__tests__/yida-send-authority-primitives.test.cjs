@@ -905,6 +905,7 @@ test('#7251: the send authority checks binding and recomputes the source-only pr
   for (const { rowKey, index } of made.rows) {
     const request = { operationId: made.operationId, rowKey }
     const selected = await b.port.resolveSelectionInTransaction(b.trx, request)
+    assert.equal(selected.source.projectionVersion, undefined)
     assert.equal(selected.selectedRow.idempotencyKey, selected.creationIdentityDigest)
     assert.deepEqual(b.port.sendBudget(selected, grant()), { withinBudget: true })
     const preview = await b.port.previewInTransaction(b.trx, request)
@@ -913,6 +914,38 @@ test('#7251: the send authority checks binding and recomputes the source-only pr
     assert.equal(JSON.stringify(preview).includes(selected.creationIdentityDigest), false)
   }
 })
+
+for (const [label, before, after] of [
+  ['options mapped to the same value', 'A', 'B'],
+  ['empty text and a cleared cell', '', undefined],
+]) {
+  test(`bound draft reuse rechecks source cells before allocation: ${label}`, async () => {
+    const f = await fixture('equal_integer')
+    const input = boundSource(f)
+    input.config.fieldCatalog.at(-1).selection = { mode: 'map', entries: ['A', 'B'].map(from => ({ from, values: ['normal'] })) }
+    input.sourceBinding.fieldBindings.unused = 'fld_unused'
+    const rows = JSON.parse(input.rowsText)
+    const prepare = (priority, unused) => f.port.prepareDraftInTransaction(f.trx, {
+      ...input, rowsText: JSON.stringify(rows.map(row => ({ ...row, priority, unused }))),
+    })
+    const first = await prepare(before, 'one')
+    const next = await prepare(after, 'one')
+    assert.notEqual(next.operationId, first.operationId)
+    assert.deepEqual(await prepare(after, 'two'), { ...next, reused: true })
+    if (after === undefined) assert.deepEqual(await prepare(null, 'one'), { ...next, reused: true })
+    const request = draft => ({ operationId: draft.operationId, rowKey: draft.rows.at(-1).rowKey })
+    const original = await f.port.resolveSelectionInTransaction(f.trx, request(first))
+    const current = await f.port.resolveSelectionInTransaction(f.trx, request(next))
+    assert.equal(current.source.projectionVersion, 2)
+    assert.equal(JSON.parse(original.source.rowsText)[1].priority, before)
+    assert.equal(JSON.parse(current.source.rowsText)[1].priority, after)
+    for (const key of ['businessKeyDigest', 'rowPayloadDigest', 'sourceRecordDigest', 'creationIdentityDigest']) {
+      assert.equal(current[key], original[key])
+    }
+    const preview = await f.port.previewInTransaction(f.trx, request(next))
+    assert.deepEqual(preview.payload, (await f.port.previewInTransaction(f.trx, request(first))).payload)
+  })
+}
 
 test('a bound draft is written with both row digests; its selection carries them and the per-row binding; the digest covers them', async () => {
   const f = await fixture(), [, { compileYidaSendDraft }] = await modules

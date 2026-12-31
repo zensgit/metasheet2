@@ -347,16 +347,22 @@ export function compileYidaTargetDefinition(input) {
   } catch (error) { throw new YidaDraftPlanError(ownErrors.get(error) || 'INPUT') }
 }
 
+// The sheet recheck compares mapped cells before allocation, even when two inputs
+// produce the same payload. Missing and null agree, but an empty string is distinct.
+function mappedCellDigests(binding, fieldDependencies, sourceRows) {
+  const mapped = new Set(Object.values(fieldDependencies).flat())
+  const aliases = Object.keys(binding.fieldBindings).filter(alias =>
+    mapped.has(binding.fieldBindings[alias]) && !binding.dateAliases?.includes(alias))
+  return sourceRows.map(row => hashCanonical(Object.fromEntries(
+    aliases.map(alias => [alias, Object.hasOwn(row, alias) ? row[alias] : null]))))
+}
+
 function compile(input, versions, purpose = 'local') {
   try {
     bounded(input, INPUT_BUDGET)
     const hasBinding = Boolean(input) && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'sourceBinding')
-    const marked = purpose === 'replay' && !hasBinding && Object.hasOwn(input ?? {}, 'projectionVersion')
-    exactRecord(input, ['config', 'rowsText', 'allocation', ...(hasBinding ? ['sourceBinding'] : marked ? ['projectionVersion'] : [])])
-    if (marked && input.projectionVersion !== 1) fail('INPUT')
-    // Only a prepared send must avoid reuse of unconverted sheet timestamps.
-    // Registration examples keep their original source and plan for rollback.
-    const projection = !hasBinding && (purpose === 'prepare' || marked) ? { projectionVersion: 1 } : {}
+    const marked = purpose === 'replay' && Object.hasOwn(input ?? {}, 'projectionVersion')
+    exactRecord(input, ['config', 'rowsText', 'allocation', ...(hasBinding ? ['sourceBinding'] : []), ...(marked ? ['projectionVersion'] : [])])
     if (typeof input.rowsText !== 'string') fail('INPUT')
     const owned = deepCloneFrozenCanonical(input)
     if (!versions.includes(owned.config?.version)) fail('CONFIG')
@@ -383,6 +389,12 @@ function compile(input, versions, purpose = 'local') {
       sourceOnly && hasBinding ? owned.sourceBinding : undefined)
     const problem = assertValidPlan(plan, config, purpose)
     const binding = projectedBinding ?? (hasBinding ? parseSourceBinding(owned.sourceBinding, sourceRows) : null)
+    // Only the store marks new operations. Replay unmarked snapshots as written.
+    // v1 separates unbound timestamps, v2 binds mapped cells. Profiled drafts
+    // already include the raw record in profileDigest and keep their existing plan.
+    const projectionVersion = !binding ? 1 : Object.hasOwn(owned.sourceBinding, 'profileDigest') ? null : 2
+    if (marked && (projectionVersion === null || owned.projectionVersion !== projectionVersion)) fail('INPUT')
+    const projection = projectionVersion !== null && (purpose === 'prepare' || marked) ? { projectionVersion } : {}
     if (binding && Object.hasOwn(owned.sourceBinding, 'rawDates')) {
       validateRawDates(owned.sourceBinding.rawDates, binding, sourceRows, config, allocation)
     }
@@ -409,7 +421,7 @@ function compile(input, versions, purpose = 'local') {
     if (problem) fail(binding && presetParts.length ? 'PLAN' : problem)
     const source = { config, rowsText: owned.rowsText, allocation, ...projection, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
     const { locator, locatorDigest, keyDefinition, keyDefinitionDigest } = targetDefinition(config)
-    // A bound row adds its two digests and its per-row binding (§7.2). The unbound projection
+    // A bound row adds its two digests and its per-row binding (§7.2). The projection
     // version distinguishes operations while preserving the original business keys and payloads.
     const rowSpecs = plan.rows.map(row => {
       const bound = binding ? bindRow(binding, origins[row.index], fieldDependencies) : null
@@ -445,6 +457,7 @@ function compile(input, versions, purpose = 'local') {
     // check only. Snapshots without date aliases replay with their original digest.
     const datesByRow = binding?.dateAliases && sourceRows.map(row => Object.fromEntries(
       binding.dateAliases.map(alias => [alias, Object.hasOwn(row, alias) ? row[alias] : null])))
+    const cellsByRow = projection.projectionVersion === 2 && mappedCellDigests(binding, fieldDependencies, sourceRows)
     // R-71 ⑦.3 (B2): only a v3 plan carries the mapping marker.
     // The key definition and row specs stay version-independent: a v3 draft of a v2 layout keeps
     // the slot's key definition and each row's business key digest (the create fence).
@@ -462,6 +475,7 @@ function compile(input, versions, purpose = 'local') {
         businessKeyDigest, payloadDigest,
         ...(sourceRecordDigest === undefined ? {} : { sourceRecordDigest, creationIdentityDigest }),
         ...(datesByRow ? { dates: datesByRow[origins[index].sourceIndex] } : {}),
+        ...(cellsByRow ? { mappedCells: cellsByRow[origins[index].sourceIndex] } : {}),
       })).sort((left, right) => compareCodePoints(left.businessKeyDigest, right.businessKeyDigest)),
     })
     const result = { source, locator, locatorDigest, keyDefinition, keyDefinitionDigest, planDigest, plan, rowSpecs }

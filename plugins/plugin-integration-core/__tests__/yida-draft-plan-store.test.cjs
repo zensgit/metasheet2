@@ -201,6 +201,35 @@ test('bound days mapped to one option distinguish operations by row while preser
   }
 })
 
+test('old bound snapshots still replay and a fresh draft tracks mapped inputs by record', async () => {
+  const f = await fixture(), input = await example()
+  const [{ createInternalYidaDraftTransactionWriter }] = await modules
+  const write = createInternalYidaDraftTransactionWriter({ security: f.security, context: scope })
+  input.config.fieldCatalog.at(-1).selection = { mode: 'map', entries: ['A', 'B'].map(from => ({ from, values: ['normal'] })) }
+  const rows = JSON.parse(input.rowsText).map((row, i) => ({ ...row, priority: i ? 'B' : 'A' }))
+  const records = rows.map((row, i) => ({ recordId: 'rec_' + i, keyValue: row.componentCode, projectNo: row.projectNo }))
+  const sourceBinding = { sheetId: 'sheet', keyFieldId: 'fld_componentCode', records,
+    fieldBindings: Object.fromEntries(input.config.fieldMap.map(({ source }) => [source, 'fld_' + source])) }
+  const source = { ...input, rowsText: JSON.stringify(rows), sourceBinding }
+  // The registration compiler preserves the original, unmarked snapshot format.
+  const old = await f.db.transaction(async trx => {
+    await trx.setTransactionIsolationLevel('read committed')
+    return write(trx, source, 'registration')
+  })
+  const made = await f.store.createDraft(source)
+  assert.notEqual(made.operationId, old.operationId)
+  const swapped = rows.map((row, i) => ({ ...row, priority: rows[1 - i].priority }))
+  const next = await f.store.createDraft({ ...source, rowsText: JSON.stringify(swapped) })
+  assert.notEqual(next.operationId, made.operationId)
+  const reordered = await f.store.createDraft({ ...source, rowsText: JSON.stringify([...swapped].reverse()),
+    sourceBinding: { ...sourceBinding, records: [...records].reverse() } })
+  assert.deepEqual(reordered, { ...next, reused: true })
+  for (const { operationId } of [old, made, next]) {
+    assert.equal((await f.fresh().replay({ operationId })).replayVerified, true)
+  }
+  await rejected(f.store.createDraft({ ...source, projectionVersion: 2 }), 'INPUT')
+})
+
 test('key definition cannot fork the same locator; owner change cannot mint another namespace', async () => {
   const f = await fixture(), input = await example()
   const made = await f.store.createDraft(input), before = f.snapshot()
