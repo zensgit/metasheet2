@@ -266,11 +266,17 @@ function mockClient(
   return { client, fetchFn }
 }
 
+// Every manager is unmounted after its test, as in multitable-automation-rule-editor.spec.ts. The locale is one
+// shared ref, so a manager left mounted is rendered again by each later setLocale(...): a zh test late in the
+// file paid for about a hundred of them inside its own 5 s limit.
+const mountedApps: Array<{ unmount: () => void }> = []
+
 function mount(props: Record<string, unknown>) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp({ render: () => h(MetaAutomationManager, props) })
   app.mount(container)
+  mountedApps.push(app)
   return { container, app }
 }
 
@@ -355,6 +361,7 @@ describe('MetaAutomationManager', () => {
   })
 
   afterEach(() => {
+    for (const app of mountedApps.splice(0)) app.unmount()
     useLocale().setLocale('en')
     document.body.innerHTML = ''
     vi.restoreAllMocks()
