@@ -560,6 +560,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "user_external_identity_login_grants": {"class":"O-direct","owner":"MO-H8c","orgColumn":"org_id","note":"non-null org_id = integration org (auth/admin-grant-target-ceremony.ts:516,942; strict-login-grant-store.ts:585); bound to org connection"},
   "user_home_org": {"class":"O-direct","owner":"MO-A3a","orgColumn":"org_id","note":"home organization of a user (B.1, MO-A3a): one row per user; an active membership outside it is refused once single_home is enforced"},
   "user_invites": {"class":"O-direct","owner":"MO-A3a","orgColumn":"org_id (to add)","note":"an invitation admits a person into one company: it carries the inviting organization once membership is per organization (no org column today)"},
+  "user_locale_preferences": {"class":"U-global","owner":"existing","note":"one display language for the signed-in person across organizations"},
   "user_local_credential_establishments": {"class":"U-global","owner":"MO-H8c","note":"people and credentials; no org"},
   "user_login_alias_collision_report": {"class":"U-global","owner":"MO-H8c","note":"people and credentials; no org"},
   "user_login_aliases": {"class":"U-global","owner":"MO-H8c","note":"people and credentials; no org"},

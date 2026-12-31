@@ -299,7 +299,7 @@ import { pendingSourceRegistry } from './services/pending-source-registry'
 import { approvalPendingSource } from './services/approval-pending-source'
 import { handlerPendingSource } from './services/handler-pending-source'
 import { taskPendingSource } from './services/task-pending-source'
-import { authRouter } from './routes/auth'
+import { accountLocaleBodyError, authRouter } from './routes/auth'
 import { securityActionParseErrorHandler, securityActionsRouter } from './routes/security-actions'
 import { auditLogsRouter } from './routes/audit-logs'
 import { approvalHistoryRouter } from './routes/approval-history'
@@ -2218,6 +2218,7 @@ export class MetaSheetServer {
     this.app.use(ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware)
     this.app.use(express.json({ limit: '10mb' }))
     this.app.use(express.urlencoded({ extended: true }))
+    this.app.use('/api/auth/me/locale', accountLocaleBodyError)
 
     // 指标端点与请求指标（尽早注册）
     installMetrics(this.app)

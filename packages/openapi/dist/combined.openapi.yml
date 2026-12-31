@@ -30973,6 +30973,114 @@ paths:
                               - attendance
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/auth/me/locale:
+    get:
+      summary: Get the signed-in account's display language
+      description: >-
+        A null locale follows the current browser. Query parameters are
+        rejected.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The account's current display language
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - success
+                  - data
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - locale
+                    properties:
+                      locale:
+                        type: string
+                        nullable: true
+                        enum:
+                          - en
+                          - zh-CN
+                          - null
+        '400':
+          description: Invalid preference or selector
+        '401':
+          description: An active authenticated account is required
+        '403':
+          description: Session or organization policy refused the request
+        '404':
+          description: Account language preferences are disabled
+        '503':
+          description: Session or preference storage unavailable
+    put:
+      summary: Set the signed-in account's display language
+      description: Send null to clear the preference. Query parameters are rejected.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - locale
+              properties:
+                locale:
+                  type: string
+                  nullable: true
+                  enum:
+                    - en
+                    - zh-CN
+                    - null
+      responses:
+        '200':
+          description: The account's current display language
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - success
+                  - data
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - locale
+                    properties:
+                      locale:
+                        type: string
+                        nullable: true
+                        enum:
+                          - en
+                          - zh-CN
+                          - null
+        '400':
+          description: Invalid preference or selector
+        '401':
+          description: An active authenticated account is required
+        '403':
+          description: Session or organization policy refused the request
+        '404':
+          description: Account language preferences are disabled
+        '503':
+          description: Session or preference storage unavailable
   /api/auth/users:
     get:
       summary: List users for admin consoles

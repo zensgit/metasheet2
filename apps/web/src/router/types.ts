@@ -138,7 +138,7 @@ export interface AppRouteParams {
   'approval-template-edit': { id: string }
 
   // User routes
-  'user-profile': { id?: string } // optional, defaults to current user
+  'user-profile': Record<string, never>
 
   // Routes without params
   'login': Record<string, never>
@@ -470,7 +470,7 @@ export const ROUTE_PATHS = {
   MULTITABLE_COMMENT_INBOX: '/multitable/comments/inbox',
 
   // User
-  USER_PROFILE: '/profile/:id?',
+  USER_PROFILE: '/profile',
   USER_SETTINGS: '/settings',
   USER_MANAGEMENT: '/admin/users',
 

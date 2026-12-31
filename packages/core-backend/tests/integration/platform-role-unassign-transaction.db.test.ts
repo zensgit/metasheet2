@@ -625,7 +625,7 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
 
   it.each(['status-disable', 'recycle-move', 'delegated-demotion', 'protected-role-delete'] as const)('waits behind source-pinned %s lock/write fragment, not a whole HTTP competitor', async mode => {
     const source = readFileSync(new URL(mode === 'recycle-move' ? '../../src/admin/user-recycle.ts' : mode === 'protected-role-delete' ? '../../src/routes/roles.ts' : '../../src/routes/admin-users.ts', import.meta.url), 'utf8')
-    const expectedPin = mode === 'recycle-move' ? '0e4624e3c2f87b91c810d68750ad69d911efb021c3ddbd6c4d05435dc0ea77e7'
+    const expectedPin = mode === 'recycle-move' ? '54d5db4fbc133e9a7cda3e5398aceb1f9997a2fcd2b49d77dc41f050b9a7f5f2'
       : mode === 'protected-role-delete' ? '71961e10b5259fb2be7f2844adfadc20d29e723fc399004ef5b3b9aae93af596' : undefined
     if (expectedPin) expect(createHash('sha256').update(source).digest('hex')).toBe(expectedPin)
     else expect(source).toContain(mode === 'status-disable' ? 'if (isActive === false) await lockPlatformAdminInvariant(client)' : "if (action === 'unassign' && roleId === PLATFORM_ADMIN_ROLE_ID)")
