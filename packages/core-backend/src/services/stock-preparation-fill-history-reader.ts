@@ -290,9 +290,10 @@ const validHistoryCell = `
          AND mod((r.data->(s.fields->>f.key))::numeric,1)=0
        ELSE false END`
 
-// One cursor per batch of keys. COALESCE gives each source exactly one key:
-// a matching material is already considered in the first pass, and a different
-// material can never appear in the drawing pass. Only uncoded sources get d:.
+// Each pass looks up just one kind of key. CASE keeps PostgreSQL from
+// decompressing a wide JSONB row for every eligibility check before comparing
+// that key. A text match is only a prefilter: check the original JSON type,
+// and never let a coded (or malformed) material enter the drawing pass.
 // Four visible records cover self-exclusion. Only unrestricted rows can be
 // cut off before the central grant and conditional-rule checks.
 const historyCursor = `
@@ -301,14 +302,13 @@ const historyCursor = `
     SELECT r.sheet_id,r.id,r.updated_at,s.gated,k.match_key
       FROM jsonb_to_recordset($1::jsonb) AS s(sheet_id text,project_no text,gated boolean,fields jsonb)
       JOIN meta_records r ON r.sheet_id=s.sheet_id
-      CROSS JOIN LATERAL (SELECT COALESCE(
-        CASE WHEN jsonb_typeof(r.data->(s.fields->>'ext_materialCode'))='string'
-          THEN 'm:'||NULLIF(btrim(r.data->>(s.fields->>'ext_materialCode'),$3),'') END,
-        CASE WHEN jsonb_typeof(r.data->(s.fields->>'componentCode'))='string'
-          THEN 'd:'||NULLIF(btrim(r.data->>(s.fields->>'componentCode'),$3),'') END
-      ) COLLATE "C" AS match_key) k
-     WHERE k.match_key=ANY($2::text[])
-       AND COALESCE(jsonb_typeof(r.data->(s.fields->>'ext_materialCode')),'null') IN ('null','string')
+      CROSS JOIN LATERAL (SELECT ($6::text || btrim(r.data->>(s.fields->>$5::text),$3)) COLLATE "C" AS match_key) k
+     WHERE CASE WHEN k.match_key=ANY($2::text[]) THEN
+       jsonb_typeof(r.data->(s.fields->>$5::text))='string'
+       AND ($5='ext_materialCode' OR (
+         COALESCE(jsonb_typeof(r.data->(s.fields->>'ext_materialCode')),'null') IN ('null','string')
+         AND NULLIF(btrim(r.data->>(s.fields->>'ext_materialCode'),$3),'') IS NULL
+       ))
        AND r.id<>'' AND r.id=btrim(r.id,$3)
        AND r.data->(s.fields->>'active')='true'::jsonb
        AND jsonb_typeof(r.data->(s.fields->>'projectNo'))='string'
@@ -319,6 +319,7 @@ const historyCursor = `
          SELECT 1 FROM unnest($4::text[]) AS f(key)
           WHERE ${validHistoryCell}
        )
+       ELSE false END
   ), ranked AS (
     SELECT *,row_number() OVER (PARTITION BY match_key,gated ORDER BY updated_at DESC,id COLLATE "C") AS pos
       FROM matched
@@ -331,7 +332,12 @@ type Match = { sheet_id: string; id: string; match_key: string; gated: boolean }
 async function visibleMatches(
   query: QueryFn, actor: string, sheets: SourceSheet[], keys: string[], targets: ReadonlySet<string>,
 ) {
-  await query(historyCursor, [JSON.stringify(sheets), keys, trimChars, fillHistoryKeys])
+  const material = keys[0].startsWith('m:')
+  const prefix = material ? 'm:' : 'd:'
+  if (!keys.every(key => key.startsWith(prefix))) throw new Error('HISTORY_UNAVAILABLE')
+  await query(historyCursor, [
+    JSON.stringify(sheets), keys, trimChars, fillHistoryKeys, material ? 'ext_materialCode' : 'componentCode', prefix,
+  ])
   const selected = new Map<string, Match[]>()
   const pending = new Set(keys)
   // A page is a memory bound only. Denials never spend a candidate slot.

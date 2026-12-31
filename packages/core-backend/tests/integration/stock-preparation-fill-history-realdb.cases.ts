@@ -397,6 +397,18 @@ export function defineStockPreparationFillHistoryCases() {
       expect(rows[1].candidates).toMatchObject([{ values: { [target.field('notes')]: 'own entry' } }])
     })
 
+    it('rejects numeric source keys even when their text matches a material or drawing', async () => {
+      const material = await row(target, 'D-numeric', 1, { ext_materialCode: '12345' })
+      const drawing = await row(target, '67890', 1)
+      await row(source, 'other', 3, { ext_materialCode: 12345, leadTimeDays: 8 })
+      await row(source, 'other', 4, { componentCode: 67890, leadTimeDays: 9 })
+      await row(source, 'D-numeric', 2, { leadTimeDays: 1 })
+      await row(source, '　67890\t', 2, { leadTimeDays: 2 })
+      const { rows } = (await preview(target, material, drawing).expect(200)).body.data
+      expect(rows.map((record: { candidates: { values: unknown }[] }) => record.candidates.map(c => c.values)))
+        .toEqual([[{ [target.field('leadTimeDays')]: 1 }], [{ [target.field('leadTimeDays')]: 2 }]])
+    })
+
     it('returns identical drawing suggestions with or without inaccessible material and drawing history', async () => {
       const drawing = 'D-denied-fallback'
       const code = { ext_materialCode: 'M-denied-fallback' }
