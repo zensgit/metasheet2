@@ -470,6 +470,16 @@ describe('MsTimePicker', () => {
     expect(invalid).toEqual([true, false])
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])('keeps an incomplete clock on IME Escape %j', async (ime) => {
+    const { container, updates, reconfirms, invalid } = mountTime('09:30')
+    const field = input(container, 'time')
+    await type(field, '09:3')
+    const down = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...ime })
+    field.dispatchEvent(down)
+    await flushUi()
+    expect([down.defaultPrevented, field.value, updates, reconfirms, invalid]).toEqual([false, '09:3', [], [], [true]])
+  })
+
   it('intercepts Escape keydown and keyup only while a draft exists', async () => {
     const value = ref('10:15')
     const parentKeys: string[] = []

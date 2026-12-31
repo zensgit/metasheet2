@@ -3618,6 +3618,29 @@ describe('FE-4 lists section', () => {
     }
   })
 
+  it.each(['unchanged', 'restored'])('cancelling date composition leaves the reminder untouched: %s', async (mode) => {
+    const remindAt = '2031-03-15T01:30:00.000Z'
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-time', '11:00')
+    const field = control(el, 'remind-at-input')
+    const original = field.value
+    field.dispatchEvent(new CompositionEvent('compositionstart'))
+    if (mode === 'restored') await typeInto(el, 'remind-at-input', '明')
+    await flush()
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    field.value = original
+    field.dispatchEvent(new CompositionEvent('compositionend', { data: '' }))
+    await flush()
+    await typeInto(el, 'remind-at-input', original)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    expectReminder(el, remindAt)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+      expectedVersion: 3, dueTime: '11:00', timeZone: 'Asia/Shanghai',
+    }])
+  })
+
   it.each(['click', 'Enter', 'Escape'] as const)('calendar reselection during a deadline edit: %s', async (action) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
@@ -3733,6 +3756,12 @@ describe('FE-4 lists section', () => {
     ['clear and type new clock', 'moved', 'complete'],
     ['clear and type new clock', 'moved', 'clear date'],
     ['clear and confirm date', 'moved', 'complete'],
+    ['clear full clock', 'moved', 'Escape'],
+    ['retype full clock', 'cleared', 'Escape'],
+    ['retype full clock', 'moved', 'complete'],
+    ['replace clock', 'moved', 'Escape'],
+    ['replace date', 'cleared', 'Escape'],
+    ['replace date', 'moved', 'complete'],
   ] as const)('two incomplete reminder fields during a deadline edit: %s first, %s, %s last', async (first, server, last) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
@@ -3741,12 +3770,13 @@ describe('FE-4 lists section', () => {
       const expectedVersion = reload ? 4 : 3
       const original = reload ? '2031-03-15T01:30:47.123Z' : '2031-03-15T01:30:00.000Z'
       const latest = server === 'cleared' ? null : reload ? '2031-03-16T04:45:08.009Z' : original
-      const restore = first === 'clear and restore clock'
-      const retype = first === 'clear and type new clock'
+      const fullClock = first === 'clear full clock' || first === 'retype full clock' || first === 'replace clock'
+      const restore = first === 'clear and restore clock' || first === 'clear full clock'
+      const retype = first === 'clear and type new clock' || first === 'retype full clock'
       const leaveClockEmpty = first === 'clear and confirm date'
       const choice = new Date(original)
-      if (first === 'new date') choice.setDate(choice.getDate() + 2)
-      if (first === 'new clock' || retype) choice.setMinutes(choice.getMinutes() + 1, 0, 0)
+      if (first === 'new date' || first === 'replace date') choice.setDate(choice.getDate() + 2)
+      if (first === 'new clock' || first === 'replace clock' || retype) choice.setMinutes(choice.getMinutes() + 1, 0, 0)
       const selected = choice.toISOString()
       const beforeSave = last === 'complete' ? selected : latest
       const afterSave = reload ? beforeSave : '2031-03-16T01:30:00.000Z'
@@ -3766,22 +3796,24 @@ describe('FE-4 lists section', () => {
       const el = await mountAt('/tasks/t1')
       expectReminder(el, original)
       await changeTo(el, 'due-date', '2031-03-16')
-      await typeInto(el, 'remind-at-time', time.slice(0, -1))
-      await typeInto(el, 'remind-at-input', date.slice(0, -1))
+      const initialTime = fullClock ? time : time.slice(0, -1)
+      const initialDate = first === 'replace date' ? date : date.slice(0, -1)
+      if (!fullClock) await typeInto(el, 'remind-at-time', initialTime)
+      if (first !== 'replace date') await typeInto(el, 'remind-at-input', initialDate)
       expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
       if (reload) {
         await pick(el, 'tl_b')
         await click(el, 'tasks-detail-lists-add-submit')
         expect(detailReads()).toBe(2)
       }
-      expect(control(el, 'remind-at-input').value).toBe(date.slice(0, -1))
-      expect(control(el, 'remind-at-time').value).toBe(time.slice(0, -1))
+      expect(control(el, 'remind-at-input').value).toBe(initialDate)
+      expect(control(el, 'remind-at-time').value).toBe(initialTime)
 
-      const clockFirst = first === 'clock' || first === 'new clock' || restore || retype
+      const clockFirst = first === 'clock' || first === 'new clock' || fullClock || restore || retype
       const corrected = clockFirst ? 'remind-at-time' : 'remind-at-input'
       const part = clockFirst ? localParts(selected).time : localParts(selected).date
       if (restore || retype || leaveClockEmpty) {
-        if (restore) {
+        if (restore && !fullClock) {
           await typeInto(el, 'remind-at-time', time)
           expect(control(el, 'remind-at-time').value).toBe(time)
         }
@@ -3964,13 +3996,16 @@ describe('FE-4 lists section', () => {
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 4, title: 'Mine' }])
   })
 
-  it('keeps a directly invalidated due time through a list refresh and saves its corrected value', async () => {
+  it.each([
+    ['11:45', '03:45'],
+    ['10:00', '02:00'],
+  ])('keeps a directly invalidated due time through a list refresh and saves %s', async (corrected, utc) => {
     let reads = 0
     h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : {
       version: reads === 2 ? 4 : 5,
       title: reads === 2 ? 'Plan' : 'Mine',
-      dueAt: reads === 2 ? '2031-03-15T04:00:00.000Z' : '2031-03-15T03:45:00.000Z',
-      dueTime: reads === 2 ? '12:00:00' : '11:45:00',
+      dueAt: reads === 2 ? '2031-03-15T04:00:00.000Z' : `2031-03-15T${utc}:00.000Z`,
+      dueTime: reads === 2 ? '12:00:00' : corrected + ':00',
       listIds: ['tl_a', 'tl_b'],
     })))
     const el = await mountAt('/tasks/t1')
@@ -3987,14 +4022,14 @@ describe('FE-4 lists section', () => {
     expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
     await save(el)
     expect(patchBodies()).toEqual([])
-    await changeTo(el, 'due-time', '11:45')
-    expect(control(el, 'due-time').value).toBe('11:45')
+    await changeTo(el, 'due-time', corrected)
+    expect(control(el, 'due-time').value).toBe(corrected)
     expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
     await save(el)
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
       expectedVersion: 4,
       title: 'Mine',
-      dueTime: '11:45',
+      dueTime: corrected,
       timeZone: 'Asia/Shanghai',
     }])
   })

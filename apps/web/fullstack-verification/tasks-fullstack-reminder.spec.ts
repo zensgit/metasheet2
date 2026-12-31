@@ -521,7 +521,7 @@ for (const scenario of [
   })
 }
 
-for (const [peer, first, finish, expectedTime, afterClear] of [
+for (const [peer, first, finish, expectedTime, afterClear, fullClock] of [
   ['moved', 'click', 'Escape', '08:45'],
   ['cleared', 'Enter', 'Escape', null],
   ['moved', '09:30', 'Escape', '08:45'],
@@ -533,8 +533,11 @@ for (const [peer, first, finish, expectedTime, afterClear] of [
   ['cleared', '09:30', 'Escape', null, 'retype'],
   ['moved', '09:30', 'Enter', '09:30', 'retype'],
   ['cleared', '09:15', 'Enter', '09:15', 'retype'],
+  ['moved', '09:30', 'Escape', '08:45', 'insert', true],
+  ['cleared', '09:15', 'Escape', null, 'retype', true],
+  ['cleared', '09:30', 'Enter', '09:30', 'retype', true],
 ] as const) {
-  const action = afterClear ? `clear time and ${afterClear} ${first}` : first
+  const action = afterClear ? `clear ${fullClock ? 'full ' : ''}time and ${afterClear} ${first}` : first
   test(`dual reminder drafts after a ${peer} reminder, ${action} then ${finish}`, async ({ page }, info) => {
     const timeZone = 'America/Los_Angeles'
     const dueDate = '2031-01-15'
@@ -565,10 +568,11 @@ for (const [peer, first, finish, expectedTime, afterClear] of [
     await expect(date).toHaveValue(dueDate)
     await expect(time).toHaveValue('09:30')
     await deadline.fill(nextDueDate)
-    await time.fill('09:3')
+    if (!fullClock) await time.fill('09:3')
     await date.fill(dueDate.slice(0, -1))
     await expect(date).toHaveAttribute('aria-invalid', 'true')
-    await expect(time).toHaveAttribute('aria-invalid', 'true')
+    if (fullClock) await expect(time).toHaveValue('09:30')
+    else await expect(time).toHaveAttribute('aria-invalid', 'true')
     await expect(save).toBeDisabled()
     expect(patches).toEqual([])
 
@@ -591,7 +595,7 @@ for (const [peer, first, finish, expectedTime, afterClear] of [
     await expect(title).toHaveValue(peerTitle)
     await expect(deadline).toHaveValue(nextDueDate)
     await expect(date).toHaveValue(dueDate.slice(0, -1))
-    await expect(time).toHaveValue('09:3')
+    await expect(time).toHaveValue(fullClock ? '09:30' : '09:3')
     await expect(save).toBeDisabled()
 
     async function selectDay(key: 'click' | 'Enter') {
