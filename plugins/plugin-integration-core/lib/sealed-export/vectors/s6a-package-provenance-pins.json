@@ -87,7 +87,7 @@
     "s6aAcceptancePs51Test": "835c7c6ce943d82e0378a40a27c7fd1e8b79b526faa8ca4c8066e4231a4bfb0f",
     "s6aProductRuntimeTest": "7740c99bcad47b17548a6470c65ad727c209837b46e26ac6af30d48b74196ee5",
     "multitableOnpremPackageBuild": "a134ffe278225dd390ca95617dc3ad6ab71c2b535ad98bf3103915b9ded30bd5",
-    "onpremPackageContent": "8efba67d829e4e78220c2e2916b5185196ba0e91a84c845db006ed5c6cf878fe",
+    "onpremPackageContent": "b8b2d851fac36b158c0327054c6ceefa0be8a8534b060847f45b5ecd3df1c203",
     "s6aPowershell51Workflow": "912a6c099761e88e6a5d31d6c43f924eaf7243489745b4ef2e23d87fc9e87bf4"
   }
 }
