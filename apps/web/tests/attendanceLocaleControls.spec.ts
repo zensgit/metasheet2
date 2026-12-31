@@ -185,6 +185,24 @@ describe('locale date input native constraints', () => {
       expect(mounted.container.querySelector('[data-attendance-locale-date-popup]')).not.toBeNull()
       nextField.focus()
       await flush()
+      expect(document.activeElement).toBe(nextField)
+      expect(mounted.container.querySelector('[data-attendance-locale-date-popup]')).toBeNull()
+
+      input.focus()
+      await flush()
+      const current = mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-10-12"]')!
+      current.focus()
+      current.blur()
+      await flush()
+      expect(mounted.container.querySelector('[data-attendance-locale-date-popup]')).toBeNull()
+
+      input.focus()
+      await flush()
+      mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-10-12"]')!.focus()
+      nextField.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      nextField.focus()
+      await flush()
+      expect(document.activeElement).toBe(nextField)
       expect(mounted.container.querySelector('[data-attendance-locale-date-popup]')).toBeNull()
       expect(mounted.changes).toEqual([])
       expect(mounted.inputs).toEqual([])
@@ -277,6 +295,50 @@ describe('locale date input native constraints', () => {
       mounted.state.modelValue = '2026-10-14'
       await flush()
       expect(input.checkValidity()).toBe(false)
+    } finally { mounted.dispose() }
+  })
+
+  it.each([
+    ['2026-10-31', 'ArrowRight', '2026-11-01', 'Enter'],
+    ['2026-11-01', 'ArrowLeft', '2026-10-31', 'Escape'],
+    ['2026-11-01', 'ArrowLeft', '2026-10-31', 'Space'],
+  ] as const)('crosses from %s with %s to %s and returns focus on %s', async (start, arrow, target, action) => {
+    const min = '2026-10-30'
+    const max = '2026-11-02'
+    const mounted = await mountDate({ modelValue: start, min, max })
+    try {
+      const input = mounted.container.querySelector('input')!
+      input.focus()
+      await flush()
+      const day = (iso: string) => mounted.container.querySelector<HTMLButtonElement>(`[data-date="${iso}"]`)!
+      day(start).focus()
+      day(start).dispatchEvent(new KeyboardEvent('keydown', { key: arrow, bubbles: true, cancelable: true }))
+      // jsdom omits the focusout Chromium fires when patching the previous day.
+      day(start).dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+      await flush()
+      const popup = mounted.container.querySelector('[data-attendance-locale-date-popup]')
+      expect(popup).not.toBeNull()
+      expect(document.activeElement).toBe(day(target))
+      for (const button of Array.from(popup!.querySelectorAll<HTMLButtonElement>('[data-date]'))) {
+        const date = button.dataset.date!
+        expect(button.disabled, date).toBe(date < min || date > max)
+      }
+      expect(input.value).toBe(start)
+      expect(mounted.changes).toEqual([])
+      expect(mounted.inputs).toEqual([])
+
+      if (action === 'Space') {
+        // Keyboard activation of a native button dispatches a click with detail zero.
+        day(target).click()
+      } else {
+        day(target).dispatchEvent(new KeyboardEvent('keydown', { key: action, bubbles: true, cancelable: true }))
+      }
+      await flush()
+      expect(mounted.changes).toEqual(action === 'Escape' ? [] : [target])
+      expect(mounted.inputs.map(event => event.type)).toEqual(action === 'Escape' ? [] : ['input'])
+      expect(input.value).toBe(action === 'Escape' ? start : target)
+      expect(mounted.container.querySelector('[data-attendance-locale-date-popup]')).toBeNull()
+      expect(document.activeElement).toBe(input)
     } finally { mounted.dispose() }
   })
 

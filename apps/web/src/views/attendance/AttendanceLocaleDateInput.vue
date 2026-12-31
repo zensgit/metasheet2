@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useAttrs, watch, watchPostEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, watch, watchPostEffect } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import MsCalendarPanel from '../../shared/date/MsCalendarPanel.vue'
 
@@ -107,8 +107,25 @@ function closeCalendar(): void {
   open.value = false
 }
 
-function onFocusOut(event: FocusEvent): void {
-  if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) open.value = false
+function onCalendarActivation(event: KeyboardEvent | MouseEvent): void {
+  // Space activates the button with a zero-detail click after keyup.
+  if (event instanceof KeyboardEvent) {
+    if (event.key !== 'Enter' && event.key !== 'Escape') return
+  } else if (event.detail !== 0) return
+  const day = event.target
+  if (!(day instanceof HTMLButtonElement) || !day.dataset.date || day !== document.activeElement) return
+  // Return focus while the popup is still open. The panel handles the action and closes it.
+  input.value?.focus({ preventScroll: true })
+}
+
+async function onFocusOut(event: FocusEvent): Promise<void> {
+  let next = event.relatedTarget
+  if (!next) {
+    // Changing months can remove or disable the focused day before the panel focuses its successor.
+    await nextTick()
+    next = document.activeElement
+  }
+  if (!(next instanceof Node) || !root.value?.contains(next)) open.value = false
 }
 
 function onDocumentPointer(event: Event): void {
@@ -122,7 +139,14 @@ watch(open, (isOpen) => {
   else document.removeEventListener('pointerdown', onDocumentPointer)
 })
 
+onMounted(() => {
+  root.value?.addEventListener('keydown', onCalendarActivation, true)
+  root.value?.addEventListener('click', onCalendarActivation, true)
+})
+
 onBeforeUnmount(() => {
+  root.value?.removeEventListener('keydown', onCalendarActivation, true)
+  root.value?.removeEventListener('click', onCalendarActivation, true)
   if (typeof document === 'undefined') return
   document.removeEventListener('pointerdown', onDocumentPointer)
 })
