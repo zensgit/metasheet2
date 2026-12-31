@@ -342,15 +342,18 @@ function onEnter(event: KeyboardEvent): void {
 }
 
 function onEscape(event: KeyboardEvent): void {
-  handlingEscape = event.keyCode !== 229 && !event.isComposing && !composing && (open.value || draft.value !== displayValue(accepted.value))
+  const ime = event.isComposing || event.keyCode === 229 || composing !== null
+  handlingEscape = (!ime || !props.dateWords) && (open.value || draft.value !== displayValue(accepted.value))
   if (!handlingEscape) return
-  event.preventDefault()
+  // Let the IME cancel its candidate without cancelling the enclosing editor.
   event.stopPropagation()
+  if (ime) return
+  event.preventDefault()
   resetDraft()
 }
 
 function onEscapeUp(event: KeyboardEvent): void {
-  if (handlingEscape && event.keyCode !== 229) event.stopPropagation()
+  if (handlingEscape && (!props.dateWords || event.keyCode !== 229)) event.stopPropagation()
   handlingEscape = false
 }
 
