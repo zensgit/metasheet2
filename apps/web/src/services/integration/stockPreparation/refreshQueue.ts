@@ -48,7 +48,7 @@ import type {
 const BASE = '/api/integration/stock-preparation/projects'
 
 /** Mirrors of the server's closed allow-lists (http-routes.cjs). RQ-BODY pins them against the plugin source. */
-export const STOCK_PREP_REFRESH_HOLDS_QUERY_KEYS = Object.freeze(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt', 'deferredOnly', 'holdPageIdentity'])
+export const STOCK_PREP_REFRESH_HOLDS_QUERY_KEYS = Object.freeze(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt', 'deferredOnly', 'holdPageIdentity', 'parentChanges'])
 export const STOCK_PREP_REFRESH_EVIDENCE_QUERY_KEYS = Object.freeze(['tenantId', 'cursor'])
 export const STOCK_PREP_REFRESH_DETAIL_QUERY_KEYS = Object.freeze(['tenantId'])
 export const STOCK_PREP_REFRESH_CONFIRM_REQUEST_KEYS = Object.freeze([
@@ -170,6 +170,7 @@ export interface StockPrepRefreshPageSummary {
 
 export interface StockPrepRefreshHoldPage {
   refresh: StockPrepRefreshPageSummary
+  parentChangesAvailable?: boolean
   /** The server's hold-set digest (decisions.cjs `listHolds`); PR-9 cross-checks it against the change plan's. */
   holdSetFingerprint?: string | null
   /** The private page binding also changes when identical holds are recreated. */
@@ -186,6 +187,31 @@ export interface StockPrepRefreshHoldPage {
   /** Null for a project the batch refresh does not govern (the server issues no receipt for it). */
   readReceipt: StockPrepRefreshReceipt | null
 }
+
+const parentChangeKinds = ['choice', 'manual', 'check', 'retry', 'interrupted', 'unavailable'] as const
+
+export interface StockPrepParentChange {
+  kind: typeof parentChangeKinds[number]
+  partNumber: string
+  partName: string
+  oldParents: string[]
+  newParents: string[]
+  fields: string[]
+  binding?: {
+    componentSourceId: string; sourceId: string; sourceVersion: number; targetId: string; targetVersion: number; moveId: string
+    otherTargets?: [string, number][]
+  }
+}
+
+export interface StockPrepParentChanges {
+  canAnswer: boolean
+  archived?: boolean
+  unfinished?: boolean
+  blockedBy?: 'recovery' | 'specialist' | null
+  items: StockPrepParentChange[]
+}
+
+type ParentChangeAnswer = 'copy' | 'leave'
 
 export interface StockPrepRefreshContinuationDetail {
   continuation: { id: string; status: string; revision: number; statusReason?: string | null; [key: string]: unknown }
@@ -248,6 +274,8 @@ export type StockPrepRefreshEndOutcome = 'release_to_normal_refresh' | 'escalate
 export interface StockPrepRefreshQueueApi extends StockPrepChangePlanCalls, StockPrepRecoveryCalls, Partial<ExecutionConfirmationCalls> {
   materialRules?: MaterialRulesApi
   listHolds(projectNo: string, query?: StockPrepRefreshHoldsQuery): Promise<StockPrepRefreshHoldPage>
+  listParentChanges(projectNo: string): Promise<StockPrepParentChanges>
+  answerParentChange(projectNo: string, binding: NonNullable<StockPrepParentChange['binding']>, answer: ParentChangeAnswer): Promise<void>
   readEvidence(projectNo: string, holdId: string): Promise<unknown>
   readContinuation(projectNo: string, continuationId: string): Promise<StockPrepRefreshContinuationDetail>
   keep(projectNo: string, holdId: string, body: { confirmProjectNo: string; holdFingerprint: string }): Promise<{ kept: boolean; holdId: string }>
@@ -366,6 +394,26 @@ export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}, _re
         filtered ? 'Deferred page session changed' : undefined)
       checkHoldsFilter(data?.page, filtered, cursor, holdId, pairCursor)
       return data
+    },
+    async listParentChanges(projectNo) {
+      const suffix = querySuffix({ tenantId: tenantOf(scope), parentChanges: 'true' })
+      const page = await readPage(`${projectPath(projectNo)}/holds${suffix}`, parseStockPreparationConfirmResponse<StockPrepParentChanges>)
+      if (!Array.isArray(page?.items) || page.items.some(item => !item
+        || !parentChangeKinds.includes(item.kind)
+        || typeof item.partNumber !== 'string' || typeof item.partName !== 'string'
+        || [item.oldParents, item.newParents, item.fields].some(list => !Array.isArray(list) || list.some(value => typeof value !== 'string')))) {
+        throw new Error('Invalid parent changes')
+      }
+      return page
+    },
+    async answerParentChange(projectNo, { componentSourceId, sourceId, sourceVersion, targetId, targetVersion, moveId, otherTargets }, answer) {
+      const parentChange = { projectNo, componentSourceId, sourceId, sourceVersion, targetId, targetVersion, moveId, otherTargets, answer }
+      const result = await postPrivateDecision(
+        '/api/integration/stock-preparation/carry/confirm', withTenant(scope, { parentChange }),
+        response => parseStockPreparationConfirmResponse<{ answer: ParentChangeAnswer; completed: boolean }>(response, { requireReceipt: true }),
+        scopeCurrent,
+      )
+      if (result?.completed !== true || result.answer !== answer) throw new Error('Parent change outcome unknown')
     },
     async readEvidence(projectNo, holdId) {
       const suffix = querySuffix({ tenantId: tenantOf(scope) })

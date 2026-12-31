@@ -227,6 +227,7 @@ function pullIncompletePosture(input) {
   if (input.lastPullOutcome === 'failed') {
     return input.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED ? PULL_INCOMPLETE_POSTURE.unfinished : PULL_INCOMPLETE_POSTURE.partial
   }
+  if (input.lastPullOutcome === 'applied' && input.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD) return PULL_INCOMPLETE_POSTURE.partial
   return input.lastPullOutcome === 'previewed' && input.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD ? PULL_INCOMPLETE_POSTURE.held : null
 }
 

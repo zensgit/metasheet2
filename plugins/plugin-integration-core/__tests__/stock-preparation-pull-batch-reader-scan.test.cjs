@@ -146,7 +146,7 @@ test('RS-1 every occurrence of the reader is reviewed; every CALL passes the ser
     // Batch-refresh step 6d-2a (S6-6, R-91): the doubled-sheet repair's rows reader (ONE call: the restore's read, the
     // continuation's verification and the fills report share it; the retire's read is computeDryRun's) — the seventh.
     // The registered whole-plan target check also reads physical rows on its locked checkout.
-    'lib/http-routes.cjs': sorted(['call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'ref:deps', 'ref:deps', 'ref:deps', 'ref:deps']),
+    'lib/http-routes.cjs': sorted(['call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'ref:deps', 'ref:deps', 'ref:deps', 'ref:deps']),
     // readiness's ONE project read (R3), shared since v5 by O-6 and the remnant check (projectRowsOnce).
     'lib/stock-preparation-pilot-readiness.cjs': sorted(['call:band', 'ref:typeof']),
     // the status / board / readiness v3 rows read (R6).

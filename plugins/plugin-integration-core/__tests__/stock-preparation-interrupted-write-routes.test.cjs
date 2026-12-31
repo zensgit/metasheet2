@@ -168,6 +168,19 @@ async function world({ shared, lines }, run) {
 const refuseRow = () => { throw Object.assign(new Error('refused'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } }) }
 const NOTHING = [null, null]
 
+test('an applied pull with held rows warns on the overview, home and board', () => {
+  const { projectOverviewPosture } = require('../lib/stock-preparation-project-overview.cjs')
+  const { stockPrepPosture, stockPrepPullGap } = require('tsx/cjs/api').require(
+    '../../../apps/web/src/services/integration/stockPreparation/projectPosture.ts', __filename)
+  const input = { pulledRowCount: 5, lastPullOutcome: 'applied', lastPullCode: HELD[1], refreshStatus: 'not_governed' }
+  const warning = { key: 'pull_incomplete', zh: '写入结果待核对', en: 'Check the write result', tone: 'warning' }
+  assert.deepEqual(projectOverviewPosture(input), warning)
+  assert.deepEqual(stockPrepPosture(input), warning)
+  assert.equal(stockPrepPullGap(input), 'partial')
+  assert.equal(stockPrepPullGap({ ...input, lastPullOutcome: 'previewed' }), 'held')
+  assert.equal(stockPrepPullGap({ ...input, lastPullCode: null }), null)
+})
+
 for (const shared of [false, true]) {
   const where = shared ? 'shared table' : 'own table'
   const later = shared ? NOTHING : ['applied', null]
@@ -247,7 +260,7 @@ for (const shared of [false, true]) {
       // Without an earlier unfinished write such a pull ends with its own outcome.
       w.lines = [...numbered(4), '0005', '0005', '0006']
       assert.equal((await w.pull({ acceptManualConfirmHold: true })).apply.counts.held, 1)
-      assert.deepEqual(await w.told(), later)
+      assert.deepEqual(await w.told(), shared ? NOTHING : ['applied', HELD[1]])
       await w.exported(5)
     })
   })

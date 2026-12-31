@@ -97,6 +97,7 @@ import {
   buildCandidateConfirmBody,
   buildReconfirmBody,
   releaseAdmissibleOnPage,
+  type StockPrepParentChange,
   type StockPrepRefreshHold,
   type StockPrepRefreshReceipt,
 } from '../src/services/integration/stockPreparation/refreshQueue'
@@ -204,6 +205,8 @@ interface ServerState {
   executions?: (cursor: string | null) => Response | Promise<Response>
   evidence?: (holdId: string) => Response | Promise<Response>
   confirmation?: () => Response | Promise<Response>
+  parentChanges?: () => Response | Promise<Response>
+  parentAnswer?: () => Response | Promise<Response>
   requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }>
   /** The id the next page of holds starts at; none by default. */
   nextPage?: string
@@ -254,7 +257,9 @@ function refreshRouter(state: ServerState) {
     if (method === 'GET' && url.pathname.endsWith('/confirmed-changes') && state.confirmation) {
       return state.confirmation()
     }
+    if (method === 'POST' && url.pathname.endsWith('/carry/confirm') && state.parentAnswer) return state.parentAnswer()
     if (url.pathname.endsWith('/refresh/holds') && method === 'GET') {
+      if (url.searchParams.has('parentChanges') && state.parentChanges) return state.parentChanges()
       if (state.holdsAnswer) return json(state.holdsAnswer.status, state.holdsAnswer.body)
       const holdId = url.searchParams.get('holdId')
       const pairCursor = Number(url.searchParams.get('pairCursor') ?? 0)
@@ -272,6 +277,7 @@ function refreshRouter(state: ServerState) {
         ok: true,
         data: {
           refresh: { readable: state.readable, status: state.status, governed: state.governed, counts: { pendingConfirm: state.holds.length, confirmable: 2, openExecutions: 0, pendingReviews: 0, continuations: 1 }, pilot: state.governed === 'pilot' },
+          ...(state.parentChanges && { parentChangesAvailable: true }),
           holdSetFingerprint: '9'.repeat(64),
           decisionVersion: 3,
           page: { holds, next: state.nextPage ?? null, limit: 20, pairLimit: 200 },
@@ -654,6 +660,223 @@ describe('pull execution history on the authorized refresh queue', () => {
     const root = await mountView(state)
     expect(root.querySelector(selector('toggle'))).toBeNull()
     expect(reads(state)).toHaveLength(0)
+  })
+})
+
+describe('parent changes on Material Changes', () => {
+  beforeEach(setup)
+  afterEach(teardown)
+
+  const binding = { componentSourceId: 'X', sourceId: 'src', sourceVersion: 2, targetId: 'dst', targetVersion: 5, moveId: 'move-syn' }
+  const move: StockPrepParentChange = {
+    kind: 'choice', partNumber: 'PART-SYN', partName: 'Bracket', fields: ['notes', 'procurementReply', 'issueConfirmDate'],
+    oldParents: ['A'], newParents: ['B'], binding,
+  }
+  const page = (items: StockPrepParentChange[], canAnswer = true) => json(200, { ok: true, data: { canAnswer, items } })
+  const section = (root: HTMLElement) => root.querySelector<HTMLElement>('[data-testid="stock-prep-parent-changes"]')!
+  const copy = 'stock-prep-parent-copy'
+  const leave = 'stock-prep-parent-leave'
+
+  it.each(['copy', 'leave'] as const)('binds %s to both displayed versions and preserves the separate holds', async answer => {
+    const ordinary = answer === 'copy'
+    if (!ordinary) h.locale = 'en-US'
+    const state = serverState({
+      ...(ordinary ? { status: 'not_governed', governed: 'none', holds: [] } : {}),
+      parentChanges: () => page([move]),
+      parentAnswer: () => json(200, { ok: true, data: { completed: true, answer } }),
+    })
+    const root = await mountView(state)
+    const text = section(root).textContent
+    expect(text).toContain('PART-SYN Bracket')
+    expect(text).toContain(ordinary ? '从上级 A 移到了上级 B' : 'Moved from parent A to parent B')
+    expect(text).toContain(ordinary ? '备注、采购回复、发料确认日期' : 'Notes, Procurement Reply, Issue confirmation date')
+    expect(text).toContain(ordinary ? '沿用只填新行的空格' : 'Copy only into empty fields')
+    expect(root.textContent).not.toContain('这里没有需要您处理的事')
+    expect(state.requests[1].url).toBe(`/api/integration/stock-preparation/projects/${PROJECT}/refresh/holds?tenantId=${SCOPE.tenantId}&parentChanges=true`)
+    expect(JSON.stringify(emitted) + storageDump()).not.toContain(move.partNumber)
+    if (!ordinary) await typeNo(holdEl(root, 'continuation_candidate'), PROJECT)
+    state.parentChanges = () => page([])
+    await click(control(root, ordinary ? copy : leave))
+    expect(state.requests.filter(r => r.method === 'POST')).toEqual([{
+      method: 'POST', url: '/api/integration/stock-preparation/carry/confirm',
+      body: { tenantId: SCOPE.tenantId, parentChange: { projectNo: PROJECT, ...binding, answer } },
+    }])
+    expect(section(root).querySelector('button')).toBeNull()
+    expect(section(root).textContent).toContain(ordinary ? '沿用已完成' : 'The new row is unchanged')
+    expect(state.requests.filter(r => !r.url.includes('parentChanges=') && r.url.includes('/refresh/holds'))).toHaveLength(1)
+    if (!ordinary) expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-typed-project-no"]')?.value).toBe(PROJECT)
+  })
+
+  it.each(['zh-CN', 'en-US'])('lets a clerk close a single possible match without copying (%s)', async locale => {
+    h.locale = locale
+    const zh = locale === 'zh-CN'
+    const state = serverState({
+      parentChanges: () => page([{ ...move, kind: 'check', newParents: ['D'] }]),
+      parentAnswer: () => json(200, { ok: true, data: { completed: true, answer: 'leave' } }),
+    })
+    const root = await mountView(state)
+    const text = section(root).textContent
+    expect(text).toContain(zh ? '换了上级的物料' : 'Parts with a new parent')
+    expect(text).toContain(zh ? '原位置为上级 A，可能的新位置为上级 D' : 'Previous position · parent A. Possible new position · parent D')
+    expect(text).toContain(zh ? '手动补填' : 'by hand')
+    expect(text).toContain(zh ? '填齐后重新读取，或点「已核对，不沿用」，此项消失' : 'This item clears')
+    expect(section(root).querySelectorAll('button')).toHaveLength(1)
+    expect(control(root, leave).textContent).toBe(zh ? '已核对，不沿用' : 'Checked, do not copy')
+    state.parentChanges = () => page([])
+    await click(control(root, leave))
+    expect(state.requests.filter(r => r.method === 'POST').map(r => r.body)).toEqual([
+      { tenantId: SCOPE.tenantId, parentChange: { projectNo: PROJECT, ...binding, answer: 'leave' } },
+    ])
+    expect(section(root).textContent).not.toContain(move.partNumber)
+  })
+
+  it('checks several later uses of one old row together and sends every displayed version', async () => {
+    const group = { ...binding, otherTargets: [['later', 3]] as [string, number][] }
+    const state = serverState({
+      parentChanges: () => page([{ ...move, kind: 'manual', newParents: ['B', 'D'], binding: group }]),
+      parentAnswer: () => json(200, { ok: true, data: { completed: true, answer: 'leave' } }),
+    })
+    const root = await mountView(state)
+    expect(section(root).textContent).toContain('上级 B、上级 D')
+    expect(section(root).querySelectorAll('button')).toHaveLength(1)
+    expect(control(root, leave).textContent).toBe('已核对，不沿用')
+    state.parentChanges = () => page([])
+    await click(control(root, leave))
+    expect(state.requests.filter(r => r.method === 'POST').map(r => r.body)).toEqual([
+      { tenantId: SCOPE.tenantId, parentChange: { projectNo: PROJECT, ...group, answer: 'leave' } },
+    ])
+  })
+
+  it('shows manual, unverified and interrupted cases without a copy control', async () => {
+    const root = await mountView(serverState({ governed: 'protected', parentChanges: () => page([
+      { ...move, kind: 'manual', oldParents: ['', 'A'], newParents: ['B', 'D'], binding: undefined },
+      { ...move, kind: 'check', newParents: ['B', 'D'] },
+      { ...move, kind: 'check', binding: undefined },
+      { ...move, kind: 'interrupted', binding: undefined },
+      { ...move, kind: 'unavailable', binding: undefined },
+    ]) }))
+    expect(section(root).textContent).toContain('原位置为顶层、上级 A，可能的新位置为上级 B、上级 D')
+    expect(section(root).textContent).toContain('多个可能的位置')
+    expect(section(root).textContent).toContain('填齐后重新读取，此项消失')
+    expect(section(root).textContent).toContain('无法核实复制结果')
+    expect(section(root).textContent).toContain('暂时无法保存选择，请联系管理员')
+    expect(section(root).textContent).not.toMatch(/确认账本|父件变更/)
+    expect(section(root).querySelector('button')).toBeNull()
+  })
+
+  it('shows the entries to a reader and directs them to an administrator', async () => {
+    const root = await mountView(serverState({ parentChanges: () => page([move], false) }))
+    expect(section(root).textContent).toContain('采购回复')
+    expect(section(root).textContent).toContain('请管理员决定')
+    expect(section(root).querySelector('button')).toBeNull()
+  })
+
+  it.each(['archived', 'unfinished'])('explains an %s project without offering actions', async reason => {
+    const root = await mountView(serverState({
+      parentChanges: () => json(200, { ok: true, data: {
+        canAnswer: false, [reason]: true, items: reason === 'archived' ? [move] : [],
+      } }),
+    }))
+    expect(section(root).textContent).toContain(reason === 'archived' ? '项目已归档' : '拉取尚未完成')
+    expect(section(root).querySelector('button')).toBeNull()
+  })
+
+  it('keeps holds usable when parent changes cannot be read', async () => {
+    const root = await mountView(serverState({ parentChanges: () => json(503, { ok: false }) }))
+    expect(section(root).textContent).toContain('换了上级的物料读取失败')
+    expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(false)
+  })
+
+  it('checks an uncertain write and only offers to finish the recorded answer', async () => {
+    const state = serverState({
+      parentChanges: () => page([move]),
+      parentAnswer: () => json(503, { ok: false, error: { code: 'UNAVAILABLE' } }),
+    })
+    const root = await mountView(state)
+    state.parentChanges = () => page([{ ...move, kind: 'retry' }])
+    control(root, copy).click()
+    control(root, leave).click()
+    await flush()
+    expect(state.requests.filter(r => r.method === 'POST')).toHaveLength(1)
+    expect(section(root).textContent).toContain('已记录沿用')
+    expect(section(root).querySelectorAll('button')).toHaveLength(1)
+    expect(control(root, copy).textContent).toContain('重试沿用')
+    state.parentAnswer = () => json(200, { ok: true, data: { completed: true, answer: 'copy' } })
+    state.parentChanges = () => page([])
+    await click(control(root, copy))
+    expect(section(root).textContent).toContain('沿用已完成')
+  })
+
+  it('rereads on conflict without repeating the previous answer', async () => {
+    const state = serverState({
+      parentChanges: () => page([move]),
+      parentAnswer: () => json(409, { ok: false, error: { code: 'STALE' } }),
+    })
+    const root = await mountView(state)
+    state.parentChanges = () => page([{ ...move, kind: 'check', binding: undefined }])
+    await click(control(root, leave))
+    expect(section(root).textContent).toContain('请核对最新结果')
+    expect(section(root).querySelector('button')).toBeNull()
+    expect(state.requests.filter(r => r.method === 'POST')).toHaveLength(1)
+  })
+
+  it.each([
+    ['recovery', 'STOCK_PREP_REFRESH_RECOVERY_PENDING', '先恢复'],
+    ['specialist', 'STOCK_PREP_PULL_SUSPENDED', '专人处理'],
+  ] as const)('explains %s on a refused answer and on rereading', async (blockedBy, code, explanation) => {
+    const state = serverState({
+      parentChanges: () => page([move]),
+      parentAnswer: () => json(409, { ok: false, error: {
+        code, details: blockedBy === 'specialist' ? { reason: 'runbook_only_hold' } : { state: 'failed_pending_recovery' },
+      } }),
+    })
+    const root = await mountView(state)
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    state.parentChanges = () => pending
+    await click(control(root, copy))
+    expect(section(root).textContent).toContain(explanation)
+    expect(section(root).textContent).not.toContain('行内容或确认状态已变更')
+    finish(json(200, { ok: true, data: { canAnswer: false, blockedBy, items: [move] } }))
+    await flush()
+    expect(section(root).textContent).toContain(explanation)
+    expect(section(root).textContent).toContain(move.partNumber)
+    expect(section(root).querySelector('button')).toBeNull()
+  })
+
+  it('shows the specialist explanation on first load for a choice and an interrupted copy', async () => {
+    h.locale = 'en-US'
+    const root = await mountView(serverState({
+      parentChanges: () => json(200, { ok: true, data: {
+        canAnswer: false, blockedBy: 'specialist', items: [move, { ...move, kind: 'retry', binding: { ...binding, moveId: 'retry' } }],
+      } }),
+    }))
+    expect(section(root).textContent).toContain('A specialist must repair')
+    expect(section(root).textContent).toContain('Confirmation is still pending')
+    expect(section(root).querySelector('button')).toBeNull()
+  })
+
+  it('discards a late private read after the project changes', async () => {
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const state = serverState({ parentChanges: () => pending })
+    h.apiFetch.mockImplementation(refreshRouter(state))
+    const project = reactive({ projectNo: PROJECT })
+    const root = await mountReactiveQueue(project)
+    const parentReads = () => state.requests.filter(r => r.url.includes('parentChanges=true'))
+    expect(parentReads()).toHaveLength(1)
+    expect(parentReads()[0].url).toContain('/projects/' + PROJECT + '/')
+    const second = { ...move, partNumber: 'SECOND-PART', binding: { ...binding, moveId: 'second-move' } }
+    state.parentChanges = () => page([second])
+    project.projectNo = 'SYN-PROJECT-B'
+    await flush()
+    expect(parentReads()).toHaveLength(2)
+    expect(parentReads()[1].url).toContain('/projects/SYN-PROJECT-B/')
+    expect(section(root).textContent).toContain(second.partNumber)
+    finish(page([move]))
+    await flush()
+    expect(root.textContent).not.toContain(move.partNumber)
+    expect(section(root).textContent).toContain(second.partNumber)
   })
 })
 
@@ -1870,7 +2093,7 @@ describe('物料变更确认 says what it is for, what happens otherwise, and wh
     for (const [state, project] of [[serverState(), ''], [serverState({ status: 'complete', holds: [] }), PROJECT], [serverState(), PROJECT]] as const) {
       const root = await mountView(state, project)
       expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['物料变更确认'])
-      expect(text(root, 'stock-prep-refresh-lead')).toBe('开启了分批拉取的项目，遇到需要确认的物料变更时，整次拉取会停住，确认前不会写入新数据。请在这里处理。PLM 里已移除的行不会让拉取停下，系统会把这些行标成无效。')
+      expect(text(root, 'stock-prep-refresh-lead')).toBe('分批拉取遇到待确认的变更会暂停，确认前不会写入新数据。PLM 已移除的行会标为无效。核对换了上级的物料不影响继续拉取。')
       teardown(); setup()
     }
     h.locale = 'en-US'
@@ -1896,7 +2119,7 @@ describe('物料变更确认 says what it is for, what happens otherwise, and wh
   it('points to 数据冲突确认, keeping the open project', async () => {
     let root = await mountView(serverState())
     emitted.length = 0
-    expect(text(root, 'stock-prep-refresh-other-page')).toContain('先处理完这一页。再同步后')
+    expect(text(root, 'stock-prep-refresh-other-page')).toContain('同步后，同一物料出现多行')
     await click(control(root, 'stock-prep-refresh-go-confirmation'))
     expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue', PROJECT] }])
     teardown(); setup()

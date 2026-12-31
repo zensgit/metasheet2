@@ -949,6 +949,7 @@ const {
 // Batch-refresh step 4 PR-4: the puller's decisions over a governed project (the hold page, the evidence, the
 // continuation detail, confirm / keep / end) — server-held inputs only; the routes below build the context.
 const stockPreparationRefreshDecisions = require('./stock-preparation-refresh-decisions.cjs')
+const parentChanges = require('./stock-preparation-parent-change-confirm.cjs')
 const reductionReads = require('./stock-preparation-selected-reduction-reads.cjs')
 const { readProjectRefreshState } = require('./stock-preparation-refresh-state.cjs')
 // Batch-refresh step 6a-2 (S6-2; R-91): the recovery assessment, the bodies, the audited list and the close's audit entry.
@@ -3643,7 +3644,7 @@ const VALID_STOCK_PREPARATION_OPERATOR_PROJECT_BOARD_QUERY_KEYS = new Set([
 // end body is the revision, the outcome, a note and — for a release — the id + fingerprint of the hold the page
 // showed (`factsHoldId` / `factsHoldFingerprint`, bound inside the store's transaction); NEVER the release
 // precondition itself, which the store decides under its lock.
-const VALID_STOCK_PREPARATION_REFRESH_HOLDS_QUERY_KEYS = new Set(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt', 'deferredOnly', 'holdPageIdentity'])
+const VALID_STOCK_PREPARATION_REFRESH_HOLDS_QUERY_KEYS = new Set(['tenantId', 'cursor', 'limit', 'holdId', 'pairCursor', 'pairLimit', 'receipt', 'deferredOnly', 'holdPageIdentity', 'parentChanges'])
 const VALID_STOCK_PREPARATION_REFRESH_EVIDENCE_QUERY_KEYS = new Set(['tenantId', 'cursor'])
 const VALID_STOCK_PREPARATION_REFRESH_DETAIL_QUERY_KEYS = new Set(['tenantId'])
 const VALID_STOCK_PREPARATION_REFRESH_CONFIRM_REQUEST_KEYS = new Set([
@@ -5730,6 +5731,43 @@ function requireStockPreparationAudit() {
     await recheckOperatorAccess(req, { tenantId: ctx.scope.tenantId, actorId: ctx.actorId, tier: STOCK_PREP_PULL })
   }
 
+  function parentChangeDeps(action, tenantId, projectNo, readRows) {
+    const recordsApi = getMultitableRecordsApi()
+    return {
+      action, projectNo, recordsApi, database: context.api.database,
+      provisioning: getMultitableProvisioning(),
+      targetProjectId: resolveIntegrationStagingProjectId(tenantId, undefined),
+      async pullState() {
+        // Shared sheets clear the write mark even when an ADD failed or was held.
+        if (!action.projectTarget) return await projectWriteUnfinished(action, tenantId, projectNo) === false ? 'partial' : 'unfinished'
+        const row = await stockPreparationProjectTargets.get({ tenantId, projectNo })
+        if (!row || row.sheetId !== action.target.sheetId) return 'unfinished'
+        if (row.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD) return 'partial'
+        if (row.lastPullOutcome !== 'failed') return 'ready'
+        return row.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED ? 'unfinished' : 'partial'
+      },
+      readRows: readRows || (componentSourceId => {
+        const field = action.target.fieldIdMap?.componentSourceId || 'componentSourceId'
+        return tableActionInternals.readExistingStockPreparationRows({
+          queryRecords: input => recordsApi.queryRecords({ ...input, filters: { ...input.filters, [field]: componentSourceId } }),
+        }, action.target, projectNo, { pullBatchBand: pullBatchBandFor(tenantId, action.target) })
+      }),
+    }
+  }
+
+  function parentChangeBlock(consult) {
+    if (!consult.governed) return null
+    try {
+      assertNoUnfinishedExecution(consult)
+      assertNoRunbookOnlyHold(consult)
+      return null
+    } catch (error) {
+      if (error.code === 'STOCK_PREP_REFRESH_RECOVERY_PENDING') return 'recovery'
+      if (error.details?.reason === 'runbook_only_hold') return 'specialist'
+      throw error
+    }
+  }
+
   // The hold, relationship, proposal or written plan must still belong to the same PULL actor and tenant.
   async function recheckChangeDecisionAccess(req, ctx) {
     const approved = await recheckOperatorAccess(req, { tenantId: ctx.scope.tenantId, actorId: ctx.actorId, tier: STOCK_PREP_PULL })
@@ -7265,13 +7303,15 @@ function requireStockPreparationAudit() {
    * DOMINANT row error code (the most frequent in the writer's values-free `errorSummaries`, ties to the
    * first in their code order), upper-cased into the registry's closed code shape (`select_option_not_found`
    * → `SELECT_OPTION_NOT_FOUND`); a partial failure is `failed` too. Held-only rows (an accepted
-   * manual-confirm hold) are not failures and still stamp `applied`. Pure; values-free.
+   * manual-confirm hold) still stamp `applied`, with the existing held code for rows left out.
    */
   function projectPullOutcomeForApply(result) {
     const apply = isPlainObject(result) && isPlainObject(result.apply) ? result.apply : null
     const counts = apply && isPlainObject(apply.counts) ? apply.counts : {}
     const failedRows = Number.isInteger(counts.failed) && counts.failed > 0 ? counts.failed : 0
-    if (failedRows === 0 && !(apply && apply.status === 'failed')) return { outcome: 'applied', code: null }
+    if (failedRows === 0 && !(apply && apply.status === 'failed')) {
+      return { outcome: 'applied', code: counts.held > 0 ? PROJECT_TARGET_PULL_CODE_HELD : null }
+    }
     let dominant = null
     for (const summary of (apply && Array.isArray(apply.errorSummaries) ? apply.errorSummaries : [])) {
       if (!isPlainObject(summary) || typeof summary.code !== 'string' || !Number.isInteger(summary.count)) continue
@@ -13801,7 +13841,12 @@ function requireStockPreparationAudit() {
     async stockPreparationCarryConfirm(req, res) {
       const user = requireAccess(req, 'admin')
       const audit = requireStockPreparationAudit()
-      const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_CARRY_CONFIRM_REQUEST_KEYS, 'STOCK_PREPARATION_CARRY_CONFIRM_REQUEST_INVALID')
+      const body = requestBody(req)
+      const fromPage = isPlainObject(body) && Object.hasOwn(body, 'parentChange')
+      const input = normalizeStockPreparationConfirmBody(body, fromPage ? new Set(['tenantId', 'parentChange'])
+        : VALID_STOCK_PREPARATION_CARRY_CONFIRM_REQUEST_KEYS, 'STOCK_PREPARATION_CARRY_CONFIRM_REQUEST_INVALID')
+      const move = fromPage ? parentChanges.validateAnswer(input.parentChange) : null
+      const projectNo = move ? move.projectNo : projectNoFromCarryDecision(input.decision)
       const decisionId = firstString(input.decisionId)
       const inputFingerprint = firstString(input.inputFingerprint)
       if (Boolean(decisionId) !== Boolean(inputFingerprint)) {
@@ -13848,7 +13893,7 @@ function requireStockPreparationAudit() {
         await tableActions.getTableAction({
           tenantId,
           actionId: PLM_STOCK_PREPARATION_ACTION_ID,
-          projectNo: projectNoFromCarryDecision(input.decision),
+          projectNo,
           targetPurpose: 'write',
         }),
       )
@@ -13903,10 +13948,15 @@ function requireStockPreparationAudit() {
         // lease never masks it) and an open runbook-only hold (O-15: an escalated relationship is specialist
         // territory). It NEVER refuses on ordinary holds or a suspended pull — a person filling human columns
         // keeps working (plan §5.1 「普通人工填写可继续」). The consult writes nothing.
-        const carryConsult = await refreshGovernanceFor(tenantId).consult({ projectNo: projectNoFromCarryDecision(input.decision), sheetId: carryAction.target.sheetId })
+        const carryConsult = await refreshGovernanceFor(tenantId).consult({ projectNo, sheetId: carryAction.target.sheetId })
         if (carryConsult.governed === true) {
           assertNoUnfinishedExecution(carryConsult, projectWriteGuard)
           assertNoRunbookOnlyHold(carryConsult)
+        }
+        if (move) {
+          result = await parentChanges.answerParentChange(parentChangeDeps(carryAction, tenantId, projectNo),
+            move, projectWriteGuard, scope.actorId)
+          return
         }
         // PRE-FLIGHT BIND, BEFORE the carry write (the P1 fix). `decision`, `decisionId` and
         // `inputFingerprint` arrive as three independent client fields; until they are proven to be
@@ -13930,6 +13980,10 @@ function requireStockPreparationAudit() {
           recordsApi: getMultitableRecordsApi(),
           target: carryAction.target,
           decision: input.decision,
+          checkDirectCarry: carryAction.carryPolicy ? undefined : (source, destination) => {
+            const logical = record => ({ id: record.id, data: tableActionInternals.unmapRecordFields(record, carryAction.target.fieldIdMap) })
+            return parentChanges.checkDirectCarry(parentChangeDeps(carryAction, tenantId, projectNo), logical(source), logical(destination))
+          },
           // The SAME principal handle the scope was resolved under, so the row stamp, the audit actor
           // and the tenant wall all name one identity rather than three independently-derived ones.
           confirmedBy: scope.actorId,
@@ -13992,6 +14046,15 @@ function requireStockPreparationAudit() {
             ledger = { ok: false, code: error.code }
           }
         }
+      }
+      if (move) {
+        await audit.append({
+          tenantId, action: 'exception_resolve', actor: scope.actorId, subjectId: move.moveId,
+          mode: 'parent_change_' + move.answer,
+          detail: { operation: 'parent_change_confirm', persisted: result.persisted, completed: result.completed, generationBumped },
+        })
+        if (result.completionError) throw result.completionError
+        return sendOk(res, { answer: result.answer, completed: result.completed })
       }
       // The audit vocabulary is migration-frozen; a carry confirm resolves a planner exception, so
       // it rides exception_resolve with a fixed operation subtype — the same precedent the
@@ -17765,6 +17828,10 @@ function requireStockPreparationAudit() {
       res.setHeader?.('Cache-Control', 'private, no-store')
       const user = requireAccess(req, STOCK_PREP_PULL)
       const input = normalizeStockPreparationConfirmBody(requestQuery(req), VALID_STOCK_PREPARATION_REFRESH_HOLDS_QUERY_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
+      if (input.parentChanges !== undefined && (input.parentChanges !== 'true'
+        || Object.keys(input).some(key => !['tenantId', 'parentChanges'].includes(key)))) {
+        throw new HttpRouteError(400, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID', 'read parent changes separately')
+      }
       const filtered = input.deferredOnly !== undefined || input.holdPageIdentity !== undefined
       if (filtered) {
         requireProjectSheetsEnabled()
@@ -17778,8 +17845,23 @@ function requireStockPreparationAudit() {
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
       })
-      return sendOk(res, await stockPreparationRefreshDecisions.listHolds(ctx, input,
-        filtered ? () => recheckDeferredAccess(req, ctx) : () => recheckRefreshRead(req, ctx)))
+      if (input.parentChanges === 'true') {
+        const { tenantId, projectNo } = ctx.scope
+        const { items, unfinished } = await parentChanges.readParentChanges(parentChangeDeps(ctx.action, tenantId, projectNo, ctx.readSheetRows))
+        await ctx.audit.append({
+          tenantId, action: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
+          actor: ctx.actorId, mode: 'parent_change_read',
+          detail: { operation: 'parent_change_read', count: items.length, tenantClaimVerified: ctx.tenantClaimVerified === true },
+        })
+        await recheckChangeDecisionAccess(req, ctx)
+        const archived = ctx.action.projectTarget?.status === 'archived'
+        const blockedBy = parentChangeBlock(ctx.consult)
+        const canAnswer = hasPermission(getUser(req), 'admin') && !archived && !unfinished
+        return sendOk(res, { canAnswer: canAnswer && !blockedBy, items, archived, unfinished: Boolean(unfinished), blockedBy })
+      }
+      const page = await stockPreparationRefreshDecisions.listHolds(ctx, input,
+        filtered ? () => recheckDeferredAccess(req, ctx) : () => recheckRefreshRead(req, ctx))
+      return sendOk(res, filtered ? page : { ...page, parentChangesAvailable: !ctx.action.carryPolicy })
     },
     async stockPreparationRefreshDeferredSummary(req, res) {
       res.setHeader?.('Cache-Control', 'private, no-store')
