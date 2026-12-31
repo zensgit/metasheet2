@@ -156,6 +156,23 @@ export interface StockPrepDemandDateResult {
   dates: StockPrepDemandDate[]
 }
 
+export interface StockPrepFillHistoryRow {
+  recordId: string
+  version: number | null
+  blankFieldIds: string[]
+  reason?: 'missing_code' | 'readonly' | 'inactive' | 'no_history'
+  candidates: Array<{
+    projectNo: string
+    updatedAt: string
+    sameProject: boolean
+    componentName?: string
+    componentSpec?: string
+    specDiffers: boolean
+    values: Record<string, string | number>
+    missingOptionFieldIds: string[]
+  }>
+}
+
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 type ApiErrorLocaleResolver = () => boolean
 type ApiErrorLocaleOption = boolean | ApiErrorLocaleResolver
@@ -4253,12 +4270,14 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async patchRecords(input: PatchRecordsInput): Promise<PatchResult> {
-    const res = await this.fetch('/api/multitable/patch', {
+  async patchRecords(input: PatchRecordsInput, assertSession?: () => void): Promise<PatchResult> {
+    const init: ApiFetchOptions = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-    })
+      ...(assertSession ? { assertSession } : {}),
+    }
+    const res = await this.fetch('/api/multitable/patch', init)
     return this.parseJson(res)
   }
 
@@ -4300,6 +4319,14 @@ export class MultitableApiClient implements CommentsApiClient {
       unsubscribe()
       if (typeof window !== 'undefined') for (const name of events) window.removeEventListener(name, current)
     }
+  }
+
+  async readStockPrepFillHistory(sheetId: string, recordIds: string[], viewId: string, signal?: AbortSignal): Promise<{ rows: StockPrepFillHistoryRow[] }> {
+    return this.requestStockPrepHandoff('/api/multitable/sheets/' + encodeURIComponent(sheetId) + '/stock-prep-fill-history', {
+      method: 'POST', cache: 'no-store', signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordIds, viewId }),
+    })
   }
 
   async readStockPrepFillProgress(sheetId: string, recordIds: string[], signal?: AbortSignal): Promise<StockPrepFillProgress> {

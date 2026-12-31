@@ -21,6 +21,7 @@ import { ApprovalProductService } from '../../src/services/ApprovalProductServic
 import { reconcileHandoffFlows } from '../../src/multitable/stock-preparation-handoff-flow'
 import { ApprovalBridgeService } from '../../src/services/ApprovalBridgeService'
 import { createStockPreparationHandoffFlowDependencies } from '../../src/routes/stock-preparation-row-handoffs'
+import { defineStockPreparationFillHistoryCases } from './stock-preparation-fill-history-realdb.cases'
 
 const requirePlugin = createRequire(import.meta.url)
 const { buildStockPreparationTodoViewDescriptor } = requirePlugin(
@@ -29,6 +30,8 @@ const { buildStockPreparationTodoViewDescriptor } = requirePlugin(
 const { pickDefaultViewName } = requirePlugin('../../../../plugins/plugin-integration-core/lib/stock-preparation-templates.cjs')
 
 const suite = process.env.DATABASE_URL ? describe.sequential : describe.skip
+defineStockPreparationFillHistoryCases()
+
 suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () => {
   const seed = randomUUID().slice(0, 8)
   const project = 'synthetic-' + seed,

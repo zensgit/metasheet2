@@ -1246,6 +1246,20 @@
       "0c6b1874baefdd10d5dea7340aa104e901a97bf94510cb21137617057dfa080c"
     ],
     [
+      "scripts/ops/onprem-stage-compiled.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/onprem-stage-compiled.mjs",
+      "createRequire",
+      "loader-reference",
+      "ts",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
       "scripts/ops/permission-authorization-operation-realdb.mjs",
       "createRequire",
       "loader-reference",

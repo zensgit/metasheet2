@@ -31,11 +31,15 @@ function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
   expect(log.unmocked, 'every request is answered by synthetic data').toEqual([])
 }
 
+async function mockShortage(page: Page, status: number, json: object): Promise<void> {
+  await page.route(/^https?:\/\/[\w.:-]+\/api\/integration\/stock-preparation\/shortage(?:\?.*)?$/,
+    route => route.fulfill({ status, json }))
+}
+
 async function open(page: Page, width: number): Promise<StockPrepRouteLog> {
   await page.setViewportSize({ width, height: 900 })
   const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready', tab: 'help' })
-  await page.route(url => url.pathname === '/api/integration/stock-preparation/shortage',
-    route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, data: ANSWER }) }))
+  await mockShortage(page, 200, { ok: true, data: ANSWER })
   return log
 }
 
@@ -53,11 +57,13 @@ test('平台管理员只刷新一次库存，成功后重新汇总', async ({ pa
 
 test('没有默认仓库时，备料管理员可以直接打开仓库设置', async ({ page }) => {
   const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready', tab: 'help' })
-  await page.route(url => url.pathname === '/api/integration/stock-preparation/shortage',
-    route => route.fulfill({ status: 409, json: { ok: false, error: {
+  await mockShortage(page, 409, {
+    ok: false,
+    error: {
       code: 'STOCK_PREP_SHORTAGE_UNAVAILABLE',
       details: { reason: 'default_warehouse_missing', projects: [], affectedProjectCount: 0, retryable: false },
-    } } }))
+    },
+  })
   await clickStockPrepTab(page, 'shortage')
   await page.getByTestId('stock-prep-shortage-open-settings').click()
   await expect(page.getByTestId('stock-prep-default-warehouse-panel')).toBeFocused()

@@ -1,0 +1,8 @@
+# Keep local state, developer dependencies and runtime configuration out of both builders.
+**/.git
+**/node_modules
+**/.npmrc
+**/.env
+**/.env.*
+**/*.env
+**/*.env.*
