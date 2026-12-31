@@ -107,11 +107,15 @@ function reportInvalid(): void {
   emit('invalid', pickerInvalid.value || slotInvalid.value)
 }
 
+function holdPair(): void {
+  heldPair ??= { date: datePart.value, time: timePart.value }
+}
+
 // Each picker reports its own validity before accepting a correction. The combined
 // invalid event arrives after rendering and cannot identify which part is still held.
 function onPartInvalid(part: 'date' | 'time', value: boolean): void {
   held[part] = value
-  if (held.date && held.time) heldPair ??= { date: datePart.value, time: timePart.value }
+  if (held.date && held.time) holdPair()
 }
 
 function onPickerInvalid(value: boolean): void {
@@ -199,12 +203,15 @@ function publish(): void {
 }
 
 function onDate(value: string): void {
+  if (value && held.time) holdPair()
   datePart.value = value
   if (value === '') timePart.value = ''
   publish()
 }
 
 function onTime(value: string): void {
+  // An empty or valid time does not report invalid, but the date may still be unfinished.
+  if (held.date) holdPair()
   timePart.value = value
   publish()
 }

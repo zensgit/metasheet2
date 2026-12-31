@@ -97,6 +97,7 @@
           :aria-invalid="fieldErrors[pair.time] ? 'true' : undefined"
           :aria-describedby="fieldErrors[pair.time] ? `tasks-detail-editor-${pair.testid}-time-error` : undefined"
           @update:model-value="onTimeValue(pair.time, $event)"
+          @reconfirm="onTimeReconfirm(pair.time, $event)"
           @invalid="onEntryInvalid(pair.time, $event)"
         />
         <p
@@ -498,6 +499,10 @@ function onDateReconfirm(field: DateField, value: string): void {
 
 function onTimeValue(field: TimeField, value: string): void {
   update({ [field]: value === '' ? null : clockMinutes(value) })
+}
+
+function onTimeReconfirm(field: TimeField, value: string): void {
+  if ((currentDraft()[field] ?? '') !== value) onTimeValue(field, value)
 }
 
 function onTimeZoneInput(event: Event): void {

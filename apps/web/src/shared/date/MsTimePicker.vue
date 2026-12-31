@@ -119,8 +119,9 @@ function onEnter(event: KeyboardEvent): void {
 function onEscapeKeydown(event: KeyboardEvent): void {
   escapeHandled = draft.value !== displayValue(accepted.value)
   if (!escapeHandled) return
-  event.preventDefault()
   event.stopPropagation()
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   resetDraft()
 }
 

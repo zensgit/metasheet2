@@ -53,7 +53,7 @@ const showError = ref(false)
 const open = ref(false)
 const placement = ref<'bottom' | 'top'>('bottom')
 const align = ref<'start' | 'end'>('start')
-let composing = false
+let composing: { text: string; pending: boolean; error: ErrorKind | null; show: boolean } | null = null
 
 function currentDay(): string {
   const today = typeof props.today === 'function' ? props.today() : props.today
@@ -164,14 +164,22 @@ function confirmDateWord(event: Event): boolean {
 }
 
 function onCompositionStart(): void {
-  if (!props.dateWords || blocked()) return
-  composing = true
+  if (!props.dateWords || blocked() || composing) return
+  composing = { text: draft.value, pending: pendingWord, error: errorKind.value, show: showError.value }
   setError(null, true)
 }
 
-function onCompositionEnd(event: Event): void {
+function onCompositionEnd(event: CompositionEvent): void {
   if (!composing) return
-  composing = false
+  const before = composing
+  composing = null
+  // Cancelling the IME can restore the same text without confirming a date.
+  if (event.data === '' && event.target instanceof HTMLInputElement && event.target.value === before.text) {
+    draft.value = before.text
+    showError.value = before.show
+    setError(before.error, before.pending)
+    return
+  }
   onInput(event)
 }
 
@@ -385,7 +393,7 @@ watch(
     draft.value = displayValue(next)
     open.value = false
     showError.value = false
-    composing = false
+    composing = null
     handlingEscape = false
     setError(validationError(next), false, contextChanged)
   },
