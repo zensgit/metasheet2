@@ -326,6 +326,9 @@
 //       64. POST …/projects/:projectNo/target/material-change-rules/apply-plan  `stockPreparationProjectMaterialRulePlanApply`
 //           ADMIN. Copies a shared plan of the proven tenant into that tenant's registry row for the project.
 //           Items 63 and 64 repeat recheckOperatorAccess under the store's locks and audit in the same transaction.
+//       65. GET  …/default-warehouse  `stockPreparationDefaultWarehouseGet`
+//       66. PUT  …/default-warehouse  `stockPreparationDefaultWarehouseSet`
+//           READ returns the proven tenant's K3 warehouse code; ADMIN changes that tenant's one setting by CAS.
 //       65. GET  …/inventory/status  `stockPreparationInventoryStatus`
 //           Platform admin with a verified tenant claim. Reports snapshot metadata for that tenant's K3 source and ledger.
 //       66. POST …/inventory/refresh  `stockPreparationInventoryRefresh`

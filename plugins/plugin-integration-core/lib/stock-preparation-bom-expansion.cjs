@@ -539,11 +539,14 @@ function normalizeStockPreparationBomReadPlan(input = PLM_STOCK_PREPARATION_BOM_
     part: normalizeObjectFields(plan.part, 'readPlan.part', ['object', 'idField'], ['codeField', 'nameField', 'materialField', 'versionField', 'specField',
       'createTimeField', 'designUnitField']),
     bomHead: normalizeObjectFields(plan.bomHead, 'readPlan.bomHead', ['object', 'parentPartField', 'bomIdField'], ['versionField', 'activeField']),
-    bomDetail: normalizeObjectFields(plan.bomDetail, 'readPlan.bomDetail', ['object', 'bomParentField', 'componentIdField', 'quantityField'], ['sortField', 'relationshipIdField', 'relationshipConfigField']),
+    bomDetail: normalizeObjectFields(plan.bomDetail, 'readPlan.bomDetail', ['object', 'bomParentField', 'componentIdField', 'quantityField'],
+      ['sortField', 'relationshipIdField', 'relationshipConfigField', 'designUnitField']),
   }
-  const { designUnitField, object: _partObject, ...partRoleFields } = out.part
-  if (designUnitField && Object.values(partRoleFields).some(field => field.toLowerCase() === designUnitField.toLowerCase())) {
-    throw new StockPreparationBomExpansionError('the BOM quantity unit requires its own source column', { field: 'readPlan.part.designUnitField' })
+  for (const role of ['part', 'bomDetail']) {
+    const { designUnitField, object: _object, ...roleFields } = out[role]
+    if (designUnitField && Object.values(roleFields).some(field => field.toLowerCase() === designUnitField.toLowerCase())) {
+      throw new StockPreparationBomExpansionError('the BOM quantity unit requires its own source column', { field: `readPlan.${role}.designUnitField` })
+    }
   }
   const detail = out.bomDetail
   if (detail.relationshipIdField || detail.relationshipConfigField) {
@@ -1302,7 +1305,7 @@ function isActiveBomHead(row, activeField) {
 //   2. 同父去重 `iterHandle` 669-700 —— 同一父件之下,key =
 //      父组件图号 + 当前组件图号 + 名称及规格 + 材质,首条胜出。老系统的注释写明了为什么要带
 //      名称和材质:标准件图号一样,只按图号去重会把不同的标准件合并掉。本实现还比较本层
-//      用量,部署声明了独立规格列时也比较展开行的实际规格(见 siblingDedupeKey)。
+//      用量，以及配置过的独立规格和明细单位（见 siblingDedupeKey）。
 //   3. 名称/规格切分 `fillBasicStockInfo` 762-770 —— identityName 按**第一个空格**切两段,
 //      前段是名称、后段是规格;切不开则名称=全串、规格空。
 //
@@ -1674,7 +1677,7 @@ function resolvePartSpec(nameAndSpec, declaredSpec) {
  * **消掉** —— 那是把一道已有的守卫放松。所以:上述内容一致 **且用量也一致** 才合并(真正的重复,
  * 例如两条 active bomHead 指着同一条明细);用量不一致的同键行仍交给规划器挂起。
  */
-function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, material, rawQuantity, spec }) {
+function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, material, rawQuantity, spec, detailUnit }) {
   const key = [
     toKey(parentComponentCode),
     toKey(componentCode),
@@ -1683,6 +1686,8 @@ function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, mat
     rawQuantity === undefined ? null : String(rawQuantity),
   ]
   if (spec !== undefined) key.push(String(spec))
+  // 规格可缺省，单位单独标记以免与规格撞键。
+  if (!isBlank(detailUnit)) key.push({ detailUnit: typeof detailUnit === 'string' ? detailUnit : null })
   return JSON.stringify(key)
 }
 
@@ -2067,7 +2072,7 @@ function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQ
   return row
 }
 
-function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partRow, rawQuantity, totalQuantity, active, sortLine, extFieldMapping, occurrence }) {
+function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partRow, rawQuantity, totalQuantity, active, sortLine, detailUnit, extFieldMapping, occurrence }) {
   const componentSourceId = toKey(readField(partRow, plan.part.idField))
   if (componentSourceId === null) {
     return {
@@ -2082,7 +2087,7 @@ function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partR
     SysVer: plan.part.versionField ? readField(partRow, plan.part.versionField) : undefined,
     Spec: plan.part.specField ? readField(partRow, plan.part.specField) : undefined,
     Createtime: plan.part.createTimeField ? readField(partRow, plan.part.createTimeField) : undefined,
-    DesignUnit: plan.part.designUnitField ? readField(partRow, plan.part.designUnitField) : undefined,
+    DesignUnit: isBlank(detailUnit) && plan.part.designUnitField ? readField(partRow, plan.part.designUnitField) : detailUnit,
   }
   // The mapping reads the RAW source row, not `normalizedPart`: the canonical
   // declared keys are the only ones the read plan knows about, and the whole
@@ -2331,8 +2336,11 @@ async function walkPlmProjectBom(input, run) {
     }
     return filters
   }
+  function readDetailUnit(detail) {
+    return plan.bomDetail.designUnitField ? readField(detail, plan.bomDetail.designUnitField) : undefined
+  }
   // 预读与正式遍历按同一组源列去重,本层用量均已过 parseQuantity('1' 与 1 相同)。
-  function siblingKeyForPart(parentComponentCode, partRow, rawQuantity) {
+  function siblingKeyForPart(parentComponentCode, partRow, rawQuantity, detailUnit) {
     const nameAndSpec = readField(partRow, plan.part.nameField)
     return siblingDedupeKey({
       parentComponentCode,
@@ -2340,6 +2348,7 @@ async function walkPlmProjectBom(input, run) {
       nameAndSpec,
       material: readField(partRow, plan.part.materialField),
       rawQuantity,
+      detailUnit,
       spec: plan.part.specField ? resolvePartSpec(nameAndSpec, readField(partRow, plan.part.specField)) : undefined,
     })
   }
@@ -2435,7 +2444,7 @@ async function walkPlmProjectBom(input, run) {
         const partRow = candidates[0]
         const relation = plan.bomDetail.relationshipIdField ? relationshipIdentity(detail, plan.bomDetail) : null
         if (plan.bomDetail.relationshipIdField && !relation) return null
-        const dedupeKey = relation ? relation.config : siblingKeyForPart(info.componentCode, partRow, qty.value)
+        const dedupeKey = relation ? relation.config : siblingKeyForPart(info.componentCode, partRow, qty.value, readDetailUnit(detail))
         if (keys.has(dedupeKey)) return null
         keys.add(dedupeKey)
         const componentSourceId = toKey(readField(partRow, plan.part.idField))
@@ -2810,8 +2819,9 @@ async function walkPlmProjectBom(input, run) {
           path: makePath(childTokens),
         }, graph ? graph.pending.get(childSourceId) : siblingAheads && siblingAheads.part(detailIndex), graph)
         if (!partRow) continue
+        const detailUnit = readDetailUnit(detail)
         if (!relation) {
-          const dedupeKey = siblingKeyForPart(parentRow.componentCode, partRow, qty.value)
+          const dedupeKey = siblingKeyForPart(parentRow.componentCode, partRow, qty.value, detailUnit)
           if (siblingKeys.has(dedupeKey)) {
             if (!indexing) duplicateSiblingsCollapsed += 1
             continue
@@ -2842,6 +2852,7 @@ async function walkPlmProjectBom(input, run) {
           totalQuantity: qty.total,
           active: true,
           sortLine: plan.bomDetail.sortField ? readField(detail, plan.bomDetail.sortField) : undefined,
+          detailUnit,
           extFieldMapping,
         })
         if (rowResult.error) {

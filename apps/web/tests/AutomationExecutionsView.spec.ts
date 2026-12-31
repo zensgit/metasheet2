@@ -89,6 +89,26 @@ afterEach(() => {
 })
 
 describe('AutomationExecutionsView (A3 admin runs view)', () => {
+  it('shows batch approval collection without implying submission or displaying the server pin', async () => {
+    const detail: AutomationRunView = {
+      ...RUN_DETAIL,
+      ruleSnapshot: { actions: [{
+        type: 'start_approval', config: { mergeRows: { templateId: 'template-1' }, batchApprovalPin: 'private-pin' },
+      }] },
+      steps: [{ ...RUN_DETAIL.steps[0], result: { message: '已加入批次', batchId: 'private-batch' } }],
+    }
+    mounted = mount(makeClient({ getAutomationRun: vi.fn().mockResolvedValue(detail) }))
+    await settle()
+    mounted.container.querySelector<HTMLElement>('[data-run-id="axe_1"]')!.click()
+    await settle()
+    const step = mounted.container.querySelector('.automation-runs__step')!
+    expect(step.textContent).toContain('Batch approval')
+    expect(step.textContent).toContain('Added to batch')
+    expect(step.textContent).not.toContain('Approval started')
+    expect(mounted.container.textContent).not.toMatch(/private-batch|private-pin/)
+    expect(detail.ruleSnapshot).toMatchObject({ actions: [{ config: { batchApprovalPin: 'private-pin' } }] })
+  })
+
   it('lists runs with the C1 status label (success → resolved) for admins', async () => {
     const client = makeClient()
     mounted = mount(client)

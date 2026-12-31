@@ -221,7 +221,7 @@ test('RC-01 the report call (no flag) reports the missing columns and adds none;
     assert.deepEqual(ensureCalls(h), [], 'no column write')
     assert.equal(h.tx.count, 0, 'no repair transaction')
     for (const id of expectedMissing) assert.equal(object.fields.has(id), false, `${id} still absent`)
-    assert.deepEqual(res.body.data.plmColumnLock, { marked: 0, alreadyMarked: 21, missing: 1 }, 'the lock leg ran as before (the missing PLM column is counted, not invented)')
+    assert.deepEqual(res.body.data.plmColumnLock, { marked: 0, alreadyMarked: 22, missing: 1 }, 'the lock leg ran as before (the missing PLM column is counted, not invented)')
     const appended = h.auditAppends.slice(auditBefore)
     assert.equal(appended.length, 1)
     assert.equal(appended[0].mode, 'contract_options_synced')
@@ -266,7 +266,7 @@ test('RC-02 dry-run changes nothing — no column, no patch, no transaction, no 
           added: 0,
           refusedFieldIds: [],
         },
-        plmColumnLock: { checked: true, alreadyMarked: 19, unmarked: 1, missing: 2 },
+        plmColumnLock: { checked: true, alreadyMarked: 20, unmarked: 1, missing: 2 },
       })
     }
     assert.equal(h.records.calls.length, 0)
@@ -345,7 +345,7 @@ test('RC-04 idempotent: a second add reports every column already present, adds 
     assert.equal(again.body.data.columns.added, 0)
     assert.deepEqual(plain(again.body.data.columns.missingFieldIds), [])
     assert.deepEqual(ensureCalls(h), [], 'no column write call on the second run')
-    assert.deepEqual(again.body.data.plmColumnLock, { marked: 0, alreadyMarked: 22, missing: 0 })
+    assert.deepEqual(again.body.data.plmColumnLock, { marked: 0, alreadyMarked: 23, missing: 0 })
     assert.equal(snapshotObject(objectOf(h, objectId)), settled, 'the sheet did not move')
     const appended = h.auditAppends.slice(auditBefore)
     assert.equal(appended.length, 1)
@@ -422,6 +422,22 @@ test('RC-06 the pull: 422 TARGET_SCHEMA_INCOMPLETE before the add, dry-run → a
     assert.equal(apply.statusCode, 200, JSON.stringify(apply.body))
     assert.equal(apply.body.data.apply.counts.failed, 0, JSON.stringify(apply.body.data.apply))
     assert.ok(apply.body.data.apply.written >= 1)
+  } finally { h.restore() }
+})
+
+test('a project can pull before the unit column is added and repair inserts it locked', async () => {
+  const h = mount()
+  try {
+    const { object } = await agedSheet(h, PROJECT, ['designUnit'])
+    const preview = await pullDryRun(h)
+    assert.equal(preview.statusCode, 200, JSON.stringify(preview.body))
+    assert.equal(preview.body.data.canApply, true)
+    const report = await repair(h, { projectNo: PROJECT, dryRun: true })
+    assert.deepEqual(plain(report.body.data.columns.wouldAddFieldIds), ['designUnit'])
+    const response = await repair(h, { projectNo: PROJECT, addMissingColumns: true })
+    assert.deepEqual(plain(response.body.data.columns.addedFieldIds), ['designUnit'])
+    assert.equal(object.fields.get('designUnit').property[HUMAN_WRITE_LOCK_PROPERTY_KEY], 'plm_system')
+    assert.equal((await pullDryRun(h)).statusCode, 200)
   } finally { h.restore() }
 })
 
@@ -956,7 +972,7 @@ test('RC-17 stock-prep:admin is not the repair gate: 403 FORBIDDEN in every mode
 test('RC-18 (R-71 7.4 PR-4) a pre-PR-4 sheet: pull 422 and nothing written; ONE repair adds the two new columns already locked by their INSERT (no later lock patch), existing columns byte-identical; the pull then writes rows carrying neither column', async () => {
   const NEW_COLUMNS = ['issueConfirmDate', 'projectSpecModel']
   for (const id of NEW_COLUMNS) assert.equal(OWNERSHIP.get(id), 'plm_system', `${id} is a plm_system template column`)
-  assert.deepEqual(TEMPLATE_IDS.slice(-2), NEW_COLUMNS, 'appended last, so no deployed column moves')
+  assert.deepEqual(TEMPLATE_IDS.slice(33, 35), NEW_COLUMNS, 'deployed columns keep their positions')
   const h = mount()
   try {
     const { objectId, sheetId, object } = await agedSheet(h, PROJECT, NEW_COLUMNS)
@@ -1062,10 +1078,10 @@ test('RC-19 (R-71 7.4 PR-4) before the repair: the pull is 422, the export answe
 // existing sheet the repair appends them after the sheet's current last column. A sheet that got a right-side pull-batch
 // band before the repair already holds orders 33 / 34 (the band goes at the largest known order + 1 / + 2), so the
 // template index would tie with it. Two layouts: a band only, and an ext_ column before the band.
-test('RC-20 (R-71 7.4 PR-4, R-89) a right-side band (with and without an ext_ column) already sits at 33 / 34: the two new columns land at max + 1 / max + 2, locked on INSERT, no order tie, nothing existing moves', async () => {
-  const NEW_COLUMNS = ['issueConfirmDate', 'projectSpecModel']
-  assert.deepEqual(NEW_COLUMNS.map((id) => TEMPLATE_IDS.indexOf(id)), [33, 34], 'template positions 33 / 34')
-  for (const [layout, withExt, expectedOrders] of [['band only', false, [35, 36]], ['ext_ + band', true, [36, 37]]]) {
+test('RC-20 missing columns follow the right-side band, locked on insert, without moving existing columns', async () => {
+  const NEW_COLUMNS = ['issueConfirmDate', 'projectSpecModel', 'designUnit']
+  assert.deepEqual(NEW_COLUMNS.map((id) => TEMPLATE_IDS.indexOf(id)), [33, 34, 35])
+  for (const [layout, withExt, expectedOrders] of [['band only', false, [35, 36, 37]], ['ext_ + band', true, [36, 37, 38]]]) {
     const h = mount()
     try {
       const { objectId, object } = await agedSheet(h, PROJECT, NEW_COLUMNS)
@@ -1084,9 +1100,9 @@ test('RC-20 (R-71 7.4 PR-4, R-89) a right-side band (with and without an ext_ co
       assert.deepEqual(plain(res.body.data.columns.addedFieldIds), NEW_COLUMNS)
       const after = objectOf(h, objectId)
       const landed = NEW_COLUMNS.map((id) => after.fields.get(id).order)
-      assert.deepEqual(landed, [maxBefore + 1, maxBefore + 2], `${layout}: the new columns are max + 1 / max + 2`)
+      assert.deepEqual(landed, [maxBefore + 1, maxBefore + 2, maxBefore + 3])
       assert.deepEqual(landed, expectedOrders, `${layout}: concretely ${expectedOrders.join(' / ')}`)
-      assert.notDeepEqual(landed, [33, 34], `${layout}: not at the template positions`)
+      assert.notDeepEqual(landed, [33, 34, 35], `${layout}: not at the template positions`)
       for (const [id, order] of before) assert.equal(after.fields.get(id).order, order, `${layout}: ${id} keeps its order`)
       const orders = [...after.fields.values()].map((field) => field.order)
       assert.equal(new Set(orders).size, orders.length, `${layout}: no two columns share an order`)

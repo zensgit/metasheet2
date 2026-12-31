@@ -1,4 +1,5 @@
 import { useFeatureFlags } from '../stores/featureFlags'
+import { accountLocaleEnabled } from '../utils/localePreference'
 import type { RouteRecordRaw } from 'vue-router'
 import { AppRouteNames, ROUTE_PATHS } from './types'
 import { ATTENDANCE_RECORDS_PATH, ATTENDANCE_RECORDS_REDIRECT_TARGET } from './attendanceRecordsRedirect'
@@ -50,7 +51,7 @@ export const appRoutes: RouteRecordRaw[] = [
     path: ROUTE_PATHS.LOGIN,
     name: 'login',
     component: LoginView,
-    meta: { title: 'Sign In', hideNavbar: true, requiresGuest: true }
+    meta: { title: 'Sign In', ...(accountLocaleEnabled() ? { titleZh: '登录' } : {}), hideNavbar: true, requiresGuest: true }
   },
   {
     path: ROUTE_PATHS.DINGTALK_AUTH_CALLBACK,
@@ -273,6 +274,14 @@ export const appRoutes: RouteRecordRaw[] = [
     component: () => import('../views/PlmEmbedBomReviewView.vue'),
     meta: { title: 'BOM Review', titleZh: 'BOM 评审（嵌入）', hideNavbar: true, requiresAuth: false, skipShellBootstrap: true }
   },
+  ...(accountLocaleEnabled() ? [{
+    path: ROUTE_PATHS.USER_PROFILE,
+    name: AppRouteNames.USER_PROFILE,
+    strict: true,
+    sensitive: true,
+    component: () => import('../views/AccountProfileView.vue'),
+    meta: { title: 'Personal profile', titleZh: '个人资料', requiresAuth: true },
+  }] : []),
   {
     path: '/settings',
     name: 'user-settings',

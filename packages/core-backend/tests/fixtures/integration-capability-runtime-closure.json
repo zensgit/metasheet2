@@ -1153,44 +1153,68 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "scripts/ops/stock-prep-offline-human.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "52c98328681991fb2293e73ee304f5ee334ced8fc814af1a338fcffba52c0a8a",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
       "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
-      "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
       "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
-      "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
       "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
-      "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
       "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
-      "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
       "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "a2c46239a14638c349fd7793c34ba9803d8d89692f967130fa9f6843435a946a",
-      "review": "Offline sandbox uses computed dynamic imports and requires for its isolated fixture runner. The targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
     },
     {
       "from": "scripts/ops/stock-preparation-erp-material-sync-realdb-smoke.mjs",

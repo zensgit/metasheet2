@@ -467,6 +467,20 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
     control: 'stock-prep-material-rule-plan-apply',
   }),
+  Object.freeze({
+    capability: 'defaultWarehouse.read',
+    code: STOCK_PREP_READ,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-panel',
+  }),
+  Object.freeze({
+    capability: 'defaultWarehouse.set',
+    code: STOCK_PREP_ADMIN,
+    method: 'PUT',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    control: 'stock-prep-default-warehouse-save',
+  }),
   // 批次标识 BI-1b (R-65) — byte-equal to the plugin manifest's pull-batch status row. `control: null`: no control renders
   // this ADMIN read yet (BI-3 / BI-7 give it one), so F-04 does not pair it.
   Object.freeze({

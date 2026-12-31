@@ -331,6 +331,10 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // shown by that panel and by a table's own 「表设置 → 批次标识」. ADMIN tier, rendered only once the server's settings read
   // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted in
   // apps/web/tests/StockPreparationPullBatchSettingsPanel.spec.ts (PBS-ALIGN).
+  // The default warehouse panel lives under 数据来源与体检 → 更多设置. Its read/write controls are covered by
+  // StockPreparationDefaultWarehousePanel.spec.ts for READ, ADMIN and refused writes.
+  'stock-prep-default-warehouse-panel',
+  'stock-prep-default-warehouse-save',
   'stock-prep-pull-batch-settings-status',
   'stock-prep-pull-batch-settings-set',
   'stock-prep-project-pull-batch-settings-set',

@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { inventoryFile, migrationInventory } from './onprem-migration-inventory.mjs'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const verifyScriptPath = path.join(repoRoot, 'scripts/ops/attendance-onprem-package-verify.sh')
@@ -176,6 +177,16 @@ function makeArchive(options = {}) {
 
   writeMinimumPackage(pkgRoot, options)
 
+  if (options.compiled) {
+    const backend = path.join(pkgRoot, 'packages/core-backend')
+    for (const name of upgradeMigrationNames) fs.unlinkSync(path.join(backend, 'src/db/migrations', name + '.ts'))
+    const extra = 'dist/src/db/migrations/zzz_other.js'
+    writeFile(backend, extra, 'exports.up = async function up() {}\n')
+    writeFile(backend, inventoryFile, migrationInventory(backend))
+    if (options.compiled === 'missing') fs.unlinkSync(path.join(backend, extra))
+    if (options.compiled === 'no-index') fs.unlinkSync(path.join(backend, inventoryFile))
+  }
+
   const tar = spawnSync('tar', ['-czf', archivePath, '-C', stagingRoot, packageName], {
     encoding: 'utf8',
   })
@@ -211,6 +222,25 @@ test('accepts a package with compiled migration coverage for upgraded databases'
     assert.match(result.stderr, /Package verify OK/)
   })
 })
+
+for (const [scenario, failure] of [
+  ['complete', null],
+  ['missing', /Compiled migration inventory validation failed/],
+  ['no-index', /Required upgraded-database migration missing from source set/],
+]) {
+  test('verifies a compiled-only archive with a recalculated outer checksum: ' + scenario, () => {
+    withArchive({ compiled: scenario }, archive => {
+      const result = runVerify(archive)
+      if (failure) {
+        assert.notEqual(result.status, 0)
+        assert.match(result.stderr, failure)
+      } else {
+        assert.equal(result.status, 0, result.stderr)
+        assert.match(result.stderr, /Package verify OK/)
+      }
+    })
+  })
+}
 
 test('rejects a package missing the compiled legacy timezone repair CLI', () => {
   withArchive({ omitRepairCli: true }, (archivePath) => {
