@@ -223,7 +223,7 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
     reply(ok(list(slots)), ok(settingsList(configured.map(slot => setting(slot)))))
     await controller.load()
     const views = [{ id: 'view1', name: '示例视图', sheetId: 'sheet1', type: 'grid' }]
-    app = createApp({ render: () => h(StockPreparationYidaTargetSettingsPanel, { ref: panel, controller, sheetId: 'sheet1', fields, views, manage: manage.value }) })
+    app = createApp({ render: () => h(StockPreparationYidaTargetSettingsPanel, { ref: panel, controller, sheetId: 'sheet1', views, manage: manage.value }) })
     app.mount(root)
     await flush()
     return controller
