@@ -2427,7 +2427,7 @@ export function useMultitableGrid(opts: {
 
   // Walk outwards from the cursor. Losing an atomic step affects its other cells
   // only farther along that stack. An unapplied redo cannot invalidate an earlier undo.
-  function dropHistorySteps(reason: { cells: CellEdit[] } | { deniedRecordId: string }) {
+  function dropHistorySteps(reason: { cells: CellEdit[]; redoOnly?: boolean } | { deniedRecordId: string }) {
     const key = (cell: CellEdit) => JSON.stringify([cell.recordId, cell.fieldId])
     const removed = new Set<number>()
     function scan(start: number, step: 1 | -1) {
@@ -2442,7 +2442,7 @@ export function useMultitableGrid(opts: {
         edit.additionalCells?.forEach(cell => affected.add(key(cell)))
       }
     }
-    scan(historyIndex.value, -1)
+    if (!('cells' in reason && reason.redoOnly)) scan(historyIndex.value, -1)
     const applied = removed.size
     scan(historyIndex.value + 1, 1)
     if (!removed.size) return
@@ -2478,32 +2478,50 @@ export function useMultitableGrid(opts: {
       const changed = error instanceof FillReplayConflict ? error.message === 'RANGE_STALE'
         : (error as { code?: string } | null)?.code === 'VERSION_CONFLICT'
       const ids = [...new Set(cells.map(cell => cell.recordId))]
-      const retire = (permissions?: Record<string, MetaFieldPermission>) => {
+      let retired = false
+      const invalid = new Set<CellEdit>()
+      const retire = () => {
         if (!current()) return
-        // A refused redo never applied the batch. Start at the denied cells so
-        // only the redo stack picks up their still-writable batch partners.
-        const denied = direction === 'redo'
-          ? cells.filter(({ fieldId }) => fillReplayAccess(fieldId, permissions?.[fieldId]) === 'denied') : []
-        dropHistorySteps({ cells: denied.length ? denied : cells })
+        retired = true
+        // The whole batch and dependent redos go together. A failed redo
+        // never applied its values, so earlier edits need separate evidence.
+        dropHistorySteps({ cells, redoOnly: direction === 'redo' })
         for (const id of ids) {
           if (resolveRowActions(id)?.canEdit === false) dropHistorySteps({ deniedRecordId: id })
         }
         opts.onHistoryReplayFailed?.(fallback(changed ? 'grid.errorReplayChangedElsewhere' : 'grid.errorReplayNotDone'))
+      }
+      function inspect(record: MetaRecord, permissions?: Record<string, MetaFieldPermission>) {
+        let conflict = !!record.locked
+        changes.forEach(({ recordId, fieldId, expectedVersion }, i) => {
+          if (recordId !== record.id || record.version < expectedVersion) return
+          const value = record.data[fieldId]
+          const mismatched = direction === 'undo' ? value !== cells[i].newValue : !isBulkFillEmpty(value)
+          if (record.locked || mismatched || fillReplayAccess(fieldId, permissions?.[fieldId]) === 'denied') {
+            invalid.add(cells[i])
+            conflict = true
+          }
+          // A newer version alone invalidates the batch, not every earlier edit in that row.
+          if (record.version > expectedVersion) conflict = true
+        })
+        return conflict
+      }
+      if (direction === 'redo') {
+        const affected = new Set(ids)
+        for (const row of rows.value) if (affected.has(row.id)) inspect(row)
+        for (const cell of cells) if (fillReplayAccess(cell.fieldId) === 'denied') invalid.add(cell)
       }
       // A page or search can hide a still-editable row. A successful read-back
       // can also confirm a lock or a change to an off-page cell.
       if (!(error instanceof FillReplayConflict && error.message === 'RANGE_OFF_PAGE')) retire()
       await refreshRangeRecords(ids, sameContext, {
         onReplayRead(record, permissions) {
-          if (!current()) return
-          if (!record || record.locked || changes.some(({ recordId, fieldId, expectedVersion }, i) => {
-            if (recordId !== record.id || record.version < expectedVersion) return false
-            if (fillReplayAccess(fieldId, permissions?.[fieldId]) === 'denied') return true
-            const value = record.data[fieldId]
-            return record.version > expectedVersion || (direction === 'undo' ? value !== cells[i].newValue : !isBulkFillEmpty(value))
-          })) retire(permissions)
+          if (!record || inspect(record, permissions)) retire()
         },
       })
+      if (direction === 'redo' && retired && sameContext() && invalid.size) {
+        dropHistorySteps({ cells: [...invalid] })
+      }
     }
     try {
       await patchRange(changes, { mode: direction, current, cells, onConflict })

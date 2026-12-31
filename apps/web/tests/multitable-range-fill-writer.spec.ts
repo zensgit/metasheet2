@@ -721,6 +721,50 @@ describe('previous-entry batch undo and redo', () => {
     ])
   })
 
+  it.each([
+    'newer row', 'locked row', 'row denial', '403 then read-only field', '409 then newer row',
+  ] as const)('a refused redo of A+B (%s on A) keeps the earlier clear of B and drops its later dependent redo', async reason => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    grid.clearEditHistory()
+    await grid.patchCell('r1', 'f2', null, 5)
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'A', expectedVersion: 8 },
+      { recordId: 'r1', fieldId: 'f2', value: 20, expectedVersion: 6 },
+    ])
+    await grid.patchCell('r1', 'f2', 30, 7)
+    await grid.undo()
+    await grid.undo()
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.editHistory.value).toHaveLength(3)
+    patchRecords.mockClear()
+
+    const [rowB, rowA] = grid.rows.value
+    const newer = { ...rowA, version: rowA.version + 1, data: { f1: 'changed remotely' } }
+    const fieldPermissions = { ...grid.fieldPermissions.value }
+    if (reason === 'newer row') grid.rows.value[1] = newer
+    if (reason === 'locked row') rowA.locked = true
+    if (reason === 'row denial') grid.rowActionOverrides.value.r2 = { canEdit: false, canDelete: false, canComment: false }
+    if (reason === '403 then read-only field') {
+      patchRecords.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      fieldPermissions.f1 = { visible: true, readOnly: true }
+    }
+    if (reason === '409 then newer row') patchRecords.mockRejectedValueOnce({ status: 409, code: 'VERSION_CONFLICT' })
+    const currentA = reason === '409 then newer row' ? newer : grid.rows.value[1]
+    getRecord.mockImplementation(async id => recordContext(id === 'r1' ? rowB : currentA, { fieldPermissions }))
+
+    await grid.redo()
+    const refusedByServer = reason === '403 then read-only field' || reason === '409 then newer row'
+    expect(patchRecords).toHaveBeenCalledTimes(refusedByServer ? 1 : 0)
+    if (refusedByServer) expect(getRecord).toHaveBeenCalledWith('r2', { sheetId: 's1', viewId: 'v1' })
+    expect(grid.canRedo.value).toBe(false)
+    expect(grid.canUndo.value).toBe(true)
+    await grid.undo()
+    expect(patchRecords.mock.calls.at(-1)![0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f2', value: 10, expectedVersion: 10 },
+    ])
+    expect(grid.rows.value[0].data.f2).toBe(10)
+  })
+
   it.each(['deleted', 'denied', 'read-only'])('a %s row invalidates other fills involving it and their earlier cell dependencies', async reason => {
     const { grid, fill, getRecord, patchRecords } = await prepare()
     await grid.patchCell('r1', 'f2', null, 5)
