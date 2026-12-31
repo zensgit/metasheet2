@@ -94,4 +94,31 @@
 
 结论：第二条不同项目号的正式记录已按“预览 → 授权 → 发送 → 回读”完成复验。产品资料表目标仍为已启用状态，项目号和关键字段在发送预览及本地回读历史中保持一致。
 
-证据边界：本次只读对账接口返回 `businessVerified=false`、`historyVerified=false` 和 `formOwnershipVerified=false`，且不返回宜搭完整 `formData` 或独立实例号。因此本文只把宜搭成功应答、本地投递历史和只读项目核对作为系统证据，不把接口结果表述为独立的宜搭实例级业务核验。\n
+证据边界：本次只读对账接口返回 `businessVerified=false`、`historyVerified=false` 和 `formOwnershipVerified=false`，且不返回宜搭完整 `formData` 或独立实例号。因此本文只把宜搭成功应答、本地投递历史和只读项目核对作为系统证据，不把接口结果表述为独立的宜搭实例级业务核验。
+
+## 2026-12-31 受控正式业务记录发送与回读补充（脱敏）
+
+本次从当前视图选择一条尚未推送的 PLM 正式业务记录，记录标识、项目号原值和字段原值均不写入本文。首个候选在预览阶段已判定为重复，未执行重发，随后改选未推送记录完成本次验收。
+
+| 字段 | 脱敏结果 |
+| --- | --- |
+| 项目号 | 已脱敏，按原值发送 |
+| 图号 | 已脱敏，预览有值 |
+| 名称 | 已脱敏，预览有值 |
+| 规格 | 已脱敏，预览有值 |
+| 材质 | 已脱敏，预览有值 |
+| 数量 | 正数值，预览有值 |
+| 版本 | 已脱敏，预览有值 |
+| 父组件图号 | 已脱敏，预览有值 |
+
+| 步骤 | 结果 |
+| --- | --- |
+| 预览 | 1 条可授权，已过滤 0 条，重复 0 条，无权 0 条，待核对 0 条。预览阶段 `canSend=false`、`externalWriteAttempted=false` |
+| 授权 | 单次授权成功，授权阶段未发送 |
+| 发送 | `acknowledged`，`durable=true`，`externalWriteAttempted=true`，宜搭返回成功应答 |
+| 回读历史 | `acknowledged`，`comparison=unchanged`，`changes=[]` |
+| 只读项目回读 | 运行状态 `completed`，扫描 2 条，`own_acknowledged=2`，`own_not_sent=0`，`project_mismatch=0`，`key_unmatchable=0`，错误码为空 |
+
+结论：该未推送正式业务记录已按“预览 → 授权 → 发送 → 回读”完成受控复验。项目号和关键业务键字段在发送预览、本地回读历史及只读回读摘要中保持可匹配，宜搭推送开关保持开启，本次回读未再次发送记录。
+
+证据边界：只读回读接口返回 `businessVerified=false`、`historyVerified=false` 和 `formOwnershipVerified=false`，且不返回宜搭完整 `formData` 或独立实例号。本文只记录宜搭成功应答、本地投递历史和脱敏回读统计，不把接口结果表述为独立的宜搭实例级业务核验。
