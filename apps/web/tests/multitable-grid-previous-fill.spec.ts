@@ -312,7 +312,7 @@ describe('stock preparation previous entries', () => {
     expect(rows()[0].textContent).toContain('最新备注')
   })
 
-  it.each(['dashboard', 'failed page reload'] as const)('keeps the whole batch when undo is temporarily unavailable (%s)', async reason => {
+  it.each(['dashboard', 'failed page reload', 'hidden column'] as const)('keeps the whole batch when undo is temporarily unavailable (%s)', async reason => {
     const page = await mount()
     for (const row of rows().slice(0, 2)) row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
     await nextTick()
@@ -321,7 +321,17 @@ describe('stock preparation previous entries', () => {
     await settle()
     expect(patch).toHaveBeenCalledOnce()
 
-    if (reason === 'dashboard') {
+    async function toggleNote() {
+      host.querySelector<HTMLButtonElement>('.meta-toolbar button[aria-label="字段"]')!.click()
+      await settle()
+      const label = [...document.querySelectorAll('.meta-toolbar__field-toggle')].find(item => item.textContent?.trim() === '备注')
+      label!.querySelector('input')!.click()
+      await key(document.body, 'Escape')
+    }
+    if (reason === 'hidden column') {
+      await toggleNote()
+      expect(rows()[0].textContent).not.toContain('最新备注')
+    } else if (reason === 'dashboard') {
       host.querySelector<HTMLButtonElement>('[data-action="toggle-dashboard"]')!.click()
       await settle()
       expect(host.querySelector('.meta-dashboard')).not.toBeNull()
@@ -337,7 +347,9 @@ describe('stock preparation previous entries', () => {
     await settle()
     expect(patch).toHaveBeenCalledOnce()
 
-    if (reason === 'dashboard') {
+    if (reason === 'hidden column') {
+      await toggleNote()
+    } else if (reason === 'dashboard') {
       host.querySelector<HTMLButtonElement>('[data-action="back-to-table"]')!.click()
     } else {
       page.unavailable = false

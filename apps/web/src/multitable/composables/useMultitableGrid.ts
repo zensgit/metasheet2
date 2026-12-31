@@ -2467,9 +2467,14 @@ export function useMultitableGrid(opts: {
       const changed = error instanceof FillReplayConflict ? error.message === 'RANGE_STALE'
         : (error as { code?: string } | null)?.code === 'VERSION_CONFLICT'
       const ids = [...new Set(cells.map(cell => cell.recordId))]
-      const retire = () => {
+      const retire = (permissions?: Record<string, MetaFieldPermission>) => {
         if (!current()) return
-        dropHistorySteps({ cells })
+        // A refused redo never applied the batch. Start at the denied cells so
+        // only the redo stack picks up their still-writable batch partners.
+        const denied = direction === 'redo' ? cells.filter(({ fieldId }) =>
+          isFillFieldDenied(permissions?.[fieldId]) || isFillFieldDenied(fieldPermissions.value[fieldId])
+          || opts.canReplayFill?.(fieldId) === false) : []
+        dropHistorySteps({ cells: denied.length ? denied : cells })
         for (const id of ids) {
           if (resolveRowActions(id)?.canEdit === false) dropHistorySteps({ deniedRecordId: id })
         }
@@ -2486,15 +2491,17 @@ export function useMultitableGrid(opts: {
             if (isFillFieldDenied(permissions?.[fieldId])) return true
             const value = record.data[fieldId]
             return record.version > expectedVersion || (direction === 'undo' ? value !== cells[i].newValue : !isBulkFillEmpty(value))
-          })) retire()
+          })) retire(permissions)
         },
       })
     }
     try {
       await patchRange(changes, { mode: direction, current, cells, onConflict })
       if (current()) historyIndex.value = direction === 'undo' ? index - 1 : index
-    } catch {
-      if (current()) opts.onHistoryReplayFailed?.(fillHistoryLabel('replayFailed', isZh.value))
+    } catch (error) {
+      if (current()) opts.onHistoryReplayFailed?.(fillHistoryLabel(
+        error instanceof Error && error.message === 'RANGE_HIDDEN' ? 'replayHidden' : 'replayFailed', isZh.value,
+      ))
     }
   }
 
@@ -2745,6 +2752,7 @@ export function useMultitableGrid(opts: {
       const replay = batch && batch.mode !== 'fill' ? batch : undefined
       const CellError = replay ? FillReplayConflict : Error
       let offPage = false
+      let hidden = false
       const capturedChanges = changes.map((change, index) => {
         const { recordId, fieldId, value, expectedVersion } = change
         const row = rowsById.get(recordId)
@@ -2756,6 +2764,10 @@ export function useMultitableGrid(opts: {
           // Field grants apply across pages, even when this row needs a read-back.
           if (allowed === false || isFillFieldDenied(fieldPermissions.value[fieldId])) {
             throw new FillReplayConflict('RANGE_READ_ONLY')
+          }
+          if (hiddenFieldIds.value.includes(fieldId)) {
+            hidden = true
+            return change // Another field in this batch may already be denied.
           }
           if (!row) {
             offPage = true
@@ -2793,6 +2805,7 @@ export function useMultitableGrid(opts: {
         return { recordId, fieldId, value: cloneRangeValue(value), expectedVersion }
       })
       checkSession()
+      if (hidden) throw new Error('RANGE_HIDDEN')
       if (offPage) throw new FillReplayConflict('RANGE_OFF_PAGE')
       const assertCurrent = () => {
         if (!batch?.current() || !isWriteIdentityCurrent(writeIdentity) || contextId !== rangeContextId

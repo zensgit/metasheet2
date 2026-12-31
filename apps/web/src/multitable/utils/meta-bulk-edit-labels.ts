@@ -140,6 +140,7 @@ const FILL_HISTORY_LABELS = {
   no_history: { en: 'No previous entries for this material', zh: '未找到同一物料的历史填写' },
   apply: { en: 'Fill', zh: '填写' },
   saved: { en: 'Filled empty cells. Use Undo to revert.', zh: '已补齐空白格，可点击「撤销」恢复。' },
+  replayHidden: { en: 'Show the hidden columns in this fill before undoing or redoing it.', zh: '请先显示本次填写涉及的隐藏列，再撤销或重做。' },
   replayFailed: { en: 'Could not confirm the undo or redo. Reload the table to check.', zh: '无法确认撤销或重做结果，请重新读取表格核对。' },
 }
 

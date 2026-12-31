@@ -678,6 +678,49 @@ describe('previous-entry batch undo and redo', () => {
     ])
   })
 
+  it.each(['undo', 'redo'] as const)('keeps %s retryable for a hidden column unless another one is denied', async direction => {
+    const { grid, patchRecords, failed } = await filled()
+    if (direction === 'redo') await grid.undo()
+    patchRecords.mockClear()
+    const before = grid.historyIndex.value
+    grid.hiddenFieldIds.value = ['f2']
+    await grid[direction]()
+    expect(failed).toHaveBeenCalledWith(expect.stringContaining('hidden columns'))
+    expect(grid.historyIndex.value).toBe(before)
+    expect(grid.editHistory.value).toHaveLength(2)
+    grid.fieldPermissions.value.f1.readOnly = true
+    await grid[direction]()
+    expect(grid.editHistory.value).toHaveLength(1)
+    expect(grid.canRedo.value).toBe(false)
+    expect(patchRecords).not.toHaveBeenCalled()
+  })
+
+  it.each(['page', 'record'])('keeps the earlier clear of B when the %s makes A read-only before redoing A+B', async source => {
+    const { grid, fill, getRecord, patchRecords } = await prepare()
+    grid.clearEditHistory()
+    await grid.patchCell('r1', 'f2', null, 5)
+    await fill([
+      { recordId: 'r2', fieldId: 'f1', value: 'A', expectedVersion: 8 },
+      { recordId: 'r1', fieldId: 'f2', value: 20, expectedVersion: 6 },
+    ])
+    await grid.undo()
+    patchRecords.mockClear()
+    const [first, second] = grid.rows.value
+    const permissions = { ...grid.fieldPermissions.value, f1: { visible: true, readOnly: true } }
+    if (source === 'page') grid.fieldPermissions.value = permissions
+    else grid.rows.value = [first]
+    getRecord.mockResolvedValueOnce(recordContext(second, { fieldPermissions: permissions }))
+      .mockResolvedValueOnce(recordContext(first, { fieldPermissions: permissions }))
+    await grid.redo()
+    expect(patchRecords).not.toHaveBeenCalled()
+    expect(grid.canRedo.value).toBe(false)
+    expect(grid.canUndo.value).toBe(true)
+    await grid.undo()
+    expect(patchRecords.mock.calls[0][0].changes).toEqual([
+      { recordId: 'r1', fieldId: 'f2', value: 10, expectedVersion: 8 },
+    ])
+  })
+
   it.each(['deleted', 'denied', 'read-only'])('a %s row invalidates other fills involving it and their earlier cell dependencies', async reason => {
     const { grid, fill, getRecord, patchRecords } = await prepare()
     await grid.patchCell('r1', 'f2', null, 5)
