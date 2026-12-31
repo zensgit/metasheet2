@@ -115,10 +115,24 @@ describe('LoginView', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     if (app) app.unmount()
     if (container) container.remove()
     app = null
     container = null
+  })
+
+  it('keeps sign-in available without a language picker when account language is enabled', async () => {
+    vi.stubEnv('VITE_ACCOUNT_LOCALE_ENABLED', 'true')
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(LoginViewComponent)
+    app.mount(container)
+    await flushUi()
+
+    expect(container.querySelector('input[autocomplete="username"]')).not.toBeNull()
+    expect(container.querySelector('button[type="submit"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="locale-switcher"], .login-locale')).toBeNull()
   })
 
   it('renders a visible locale switcher and updates locale changes', async () => {

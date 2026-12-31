@@ -3,8 +3,30 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 
-import { expandHistoryFilters, verifyZhShellTabs } from './verify-attendance-locale-zh-smoke.mjs'
+import { expandHistoryFilters, verifyZhLocale, verifyZhShellTabs } from './verify-attendance-locale-zh-smoke.mjs'
 import { AcceptanceTenantError, verifyAcceptanceTokenTenant } from './ops/attendance-acceptance-preflight.mjs'
+
+test('verifies Chinese in both the legacy picker and the profile-only shell without editing an account', async () => {
+  function shell(picker, lang, profile) {
+    return {
+      locator(selector) {
+        if (selector === 'nav.app-nav .nav-locale__select') {
+          return { count: async () => Number(picker !== null), inputValue: async () => picker }
+        }
+        if (selector === 'nav.app-nav [data-testid="nav-my-profile"]') {
+          return { waitFor: async ({ state }) => { assert.equal(state, 'attached'); assert.ok(profile, 'missing profile') } }
+        }
+        assert.equal(selector, 'html')
+        return { getAttribute: async name => { assert.equal(name, 'lang'); return lang } }
+      },
+    }
+  }
+  await verifyZhLocale(shell('zh-CN', 'zh-CN', false))
+  await verifyZhLocale(shell(null, 'zh-CN', true))
+  await assert.rejects(verifyZhLocale(shell('en', 'zh-CN', false)), /zh-CN/)
+  await assert.rejects(verifyZhLocale(shell(null, 'en', true)), /zh-CN/)
+  await assert.rejects(verifyZhLocale(shell(null, 'zh-CN', false)), /missing profile/)
+})
 
 // GATE-5097 P2-2(b): the pre-existing coverage for expandHistoryFilters() (in
 // scripts/ops/attendance-locale-zh-workflow-contract.test.mjs) only asserts the SOURCE TEXT of

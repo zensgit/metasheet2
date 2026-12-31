@@ -26,7 +26,8 @@
  */
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from '../composables/adminAccessCapabilities'
 import { isRoutePermitted } from './routeAccess'
-import { AppRouteNames } from './types'
+import { AppRouteNames, ROUTE_PATHS } from './types'
+import { accountLocaleEnabled } from '../utils/localePreference'
 import { isAttendanceGroupContextPath } from './attendanceGroupContextRoute'
 import {
   STOCK_PREP_PERMISSION_CODES,
@@ -310,6 +311,7 @@ export function resolveRouteGuardDecision(
   }
 
   const path = String(input.path || '')
+  const isPersonalProfile = path === ROUTE_PATHS.USER_PROFILE && accountLocaleEnabled()
   const isLearningResults = input.name === AppRouteNames.MULTITABLE_LEARNING_RESULTS
 
   // 3. attendance focus: exact-path set + bounded #4711 group-context prefix
@@ -319,6 +321,7 @@ export function resolveRouteGuardDecision(
     ctx.attendanceFocused
     && !isAttendanceFocusAllowedPath(path)
     && !isElearningFocusExactPath(path)
+    && !isPersonalProfile
     && !isLearningResults
     && !focusedRoleDelegationAllowed(ctx, input)
   ) {
@@ -330,7 +333,7 @@ export function resolveRouteGuardDecision(
   if (ctx.plmWorkbenchFocused) {
     const allowed = PLM_WORKBENCH_ALLOWED_PREFIXES.some(
       (prefix) => path === prefix || path.startsWith(`${prefix}/`),
-    ) || isElearningFocusExactPath(path) || isLearningResults || focusedRoleDelegationAllowed(ctx, input)
+    ) || isElearningFocusExactPath(path) || isPersonalProfile || isLearningResults || focusedRoleDelegationAllowed(ctx, input)
     if (!allowed) {
       return { action: 'redirect', target: '/plm' }
     }
