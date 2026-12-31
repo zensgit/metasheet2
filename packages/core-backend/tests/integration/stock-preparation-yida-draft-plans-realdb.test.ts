@@ -534,11 +534,13 @@ databaseSuite('SA05 immutable local-unverified drafts — real PG, compiler and 
       records: example.rows.map((row, index) => ({ recordId: 'rec_g' + index, keyValue: String(row.idempotencyKey), projectNo: String(row.projectNo) })) } } }
   }
   async function sealedCodes(operationId: string) {
-    const { compileYidaLocalDraft } = await import(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-draft-compiler.mjs')).href) as {
-      compileYidaLocalDraft(input: unknown): { plan: { rows: Array<{ payload: Row }> } } }
+    const { compileYidaStoredDraft } = await import(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-draft-compiler.mjs')).href) as {
+      compileYidaStoredDraft(input: unknown, options: { replay: true }): { planDigest: string; plan: { rows: Array<{ payload: Row }> } } }
     const operation = (await tableRows(OPERATIONS)).find(row => row.operation_id === operationId)!
     const snapshot = JSON.parse(await security.decrypt(String(operation.snapshot_encrypted))) as { source: unknown }
-    return compileYidaLocalDraft(snapshot.source).plan.rows.map(row => String(row.payload.materialCodeText))
+    const replay = compileYidaStoredDraft(snapshot.source, { replay: true })
+    expect(replay.planDigest === operation.plan_digest).toBe(true)
+    return replay.plan.rows.map(row => String(row.payload.materialCodeText))
   }
   it('SR1 (generated): a rebuilt bound draft with an unrelated constant changed is a new operation with new row keys, the same source records and the same code bytes', async () => {
     const a = await generatedInputs(), b = await generatedInputs('SYN-DEFAULT-CHANGED')
