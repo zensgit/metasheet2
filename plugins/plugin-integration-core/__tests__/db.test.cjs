@@ -114,7 +114,7 @@ async function main() {
   const tenant = "tenant'--"
   const ledger = "ledger'--"
   const sources = [{ id: 's1', tenantId: tenant }, { id: 's2', tenantId: tenant }]
-  const head = { id: 'i1:1', tenant_id: tenant, ledger, row_count: 3 }
+  const head = { id: 'i1:1', tenant_id: tenant, ledger, first_material_code: 'MAT-1', row_count: 3 }
   const inventoryDb = mockDatabase({ nextRows: [sources, { rows: [head] }, [], { rows: sources }] })
   const inventory = createDb({ database: inventoryDb })
   assert.deepEqual(await inventory.selectInventorySources(tenant), sources)
@@ -143,7 +143,7 @@ async function main() {
     assert.match(query.sql, /WHERE tenant_id = \$1 AND ledger = \$2 AND id LIKE 'i1:%'\s+ORDER BY id COLLATE "C" DESC/)
     assert.doesNotMatch(query.sql, /RETURNING|\*/)
   }
-  assert.match(headQuery.sql, /jsonb_array_length\(inventory\) AS row_count/)
+  assert.match(headQuery.sql, /inventory->0->>'erpMaterialCode' AS first_material_code, jsonb_array_length\(inventory\) AS row_count/)
   assert.match(headQuery.sql, /LIMIT 1$/)
   assert.equal(prune.tx, true)
   assert.match(prune.sql, /OFFSET 3\s*\)[\s\S]+FOR UPDATE SKIP LOCKED[\s\S]+DELETE FROM integration_stock_prep_inventory_snapshot\s+WHERE tenant_id = \$1 AND ledger = \$2/)

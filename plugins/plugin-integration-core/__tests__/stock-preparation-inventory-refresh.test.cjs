@@ -50,7 +50,8 @@ function setup(grants = [registration(0)]) {
       }))
     },
     async inventorySnapshotHead(tenantId, book) {
-      return state.rows.find(r => r.table === snapshotTable && r.tenant_id === tenantId && r.ledger === book)
+      const row = state.rows.find(r => r.table === snapshotTable && r.tenant_id === tenantId && r.ledger === book)
+      return row && { ...row, inventory: undefined, first_material_code: row.inventory?.[0]?.erpMaterialCode }
     },
     async select(table, { where }) { return state.rows.filter(r => r.table === table && matches(r, where)) },
     async selectOne(table, where) {
@@ -100,8 +101,9 @@ function setup(grants = [registration(0)]) {
     state.reads++
     await state.beforeRead?.()
     return { records: [{
-      ...filters, DataAsOf: start.toISOString(), FItemID: 71, Warehouse: 'private-bin', InventoryUnit: 'kg',
-      RowNo: 1, TotalRows: state.incomplete ? 2 : 1, RecordKey: 'private-key', OnHand: '456.78',
+      ...filters, DataAsOf: start.toISOString(), FItemID: 71, MaterialCode: 'MAT-71',
+      Warehouse: 'private-bin', InventoryUnit: 'kg', RowNo: 1, TotalRows: state.incomplete ? 2 : 1,
+      RecordKey: 'private-key', OnHand: '456.78',
       Reserved: '0', ReservedStatus: 'ok', InTransit: '0', InTransitStatus: 'ok',
     }] }
   } }
@@ -173,6 +175,15 @@ async function main() {
   assert.equal(dormant.state.decrypts, 0)
   for (let i = 0; i < 2; i++) assert.equal((await dormant.refresh()).statusCode, 200)
   assert.equal(dormant.snapshots().length, 2)
+  assert.equal(dormant.snapshots()[0].inventory[0].erpMaterialCode, 'MAT-71')
+
+  const legacy = setup(null)
+  assert.equal((await legacy.refresh()).statusCode, 200)
+  legacy.snapshots()[0].inventory = legacy.snapshots()[0].inventory.map(({ erpMaterialCode: _erpMaterialCode, ...group }) => group)
+  assert.equal((await legacy.status()).body.data.hasSnapshot, false)
+  assert.equal((await legacy.refresh()).statusCode, 200)
+  assert.equal((await legacy.status()).body.data.hasSnapshot, true)
+  assert.equal(legacy.snapshots()[0].inventory[0].erpMaterialCode, 'MAT-71')
 
   const unavailable = setup()
   unavailable.state.failDecrypt = true

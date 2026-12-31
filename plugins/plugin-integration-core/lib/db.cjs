@@ -361,7 +361,7 @@ function createDb({ database, logger } = {}) {
   async function inventorySnapshotHead(tenantId, ledger) {
     const result = await database.query(
       `SELECT id, tenant_id, ledger, complete, data_as_of, started_at, finished_at,
-              jsonb_array_length(inventory) AS row_count
+              inventory->0->>'erpMaterialCode' AS first_material_code, jsonb_array_length(inventory) AS row_count
        FROM integration_stock_prep_inventory_snapshot
        WHERE tenant_id = $1 AND ledger = $2 AND id LIKE 'i1:%'
        ORDER BY id COLLATE "C" DESC LIMIT 1`,
