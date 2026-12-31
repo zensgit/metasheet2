@@ -17,6 +17,7 @@ export function useWorkbenchCalendarHolidays<T>(options: {
   alive: () => boolean
   captureOwner: () => SessionOwner | null
   holdsOwner: (owner: SessionOwner) => boolean
+  ownsRows: () => boolean
   resolveUser: () => Promise<string | null>
 }) {
   let stopped = false
@@ -71,9 +72,11 @@ export function useWorkbenchCalendarHolidays<T>(options: {
 
   function invalidate(): void {
     if (stopped) return
+    // A same-owner renewal must retire the calendar without resetting unrelated grid drafts.
+    const keepUser = current.owner?.principal && options.holdsOwner(current.owner) && options.ownsRows()
     const session = replace()
     close()
-    options.currentUserId.value = null
+    if (!keepUser) options.currentUserId.value = null
     void nextTick(() => { void resume(session) })
   }
 
@@ -85,12 +88,12 @@ export function useWorkbenchCalendarHolidays<T>(options: {
     } catch {
       return
     }
-    if (!accept(session)) return
+    if (!userId || !accept(session)) return
     options.currentUserId.value = userId
     const next = open(session)
     if (!next || !accept(session)) return
     const latest = range
-    if (!userId || !options.isVisible() || !latest?.from?.trim() || !latest.to?.trim()) return
+    if (!options.isVisible() || !latest?.from?.trim() || !latest.to?.trim()) return
     void next.load(latest)
   }
 

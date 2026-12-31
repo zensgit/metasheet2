@@ -2352,6 +2352,7 @@ const {
   alive: () => workbenchAlive,
   captureOwner: () => pickerSessions.capture(),
   holdsOwner: (owner) => pickerSessions.holds(owner),
+  ownsRows: () => grid.isWriteIdentityCurrent(grid.captureWriteIdentity()),
   resolveUser: () => auth.getCurrentUserId(false, { revalidate: true }),
 })
 provide(calendarDayMarksKey, calendarDayMarks)
