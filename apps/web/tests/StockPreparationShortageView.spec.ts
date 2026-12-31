@@ -672,6 +672,62 @@ describe('StockPreparationShortageView', () => {
     expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.disabled).toBe(false)
   })
 
+  it('hides the old figures while checking the last snapshot after an incomplete K3 read', async () => {
+    h.permissions = ['integration:admin']
+    const { root } = await mounted(page({ codeMatch: { matchedCodes: 1, distinctCodes: 1, missingCodeRows: 0 } }))
+    let finishRead!: (response: Response) => void
+    h.apiFetch.mockResolvedValueOnce(Response.json({
+      ok: false, error: { code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason: 'source_incomplete' } },
+    }, { status: 422 })).mockImplementationOnce(() => new Promise<Response>(resolve => { finishRead = resolve }))
+    const button = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!
+    button.click()
+    await flush()
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-code-match"]')).toBeNull()
+    expect(button.disabled).toBe(true)
+    finishRead(conflict('inventory_expired'))
+    await flush()
+    expect(root.textContent).toContain('库存快照已过期')
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(root.textContent).not.toContain('库存已刷新')
+    expect(button.disabled).toBe(false)
+    expect(h.apiFetch.mock.calls.map(([url, options]) => [url.split('?')[0].split('/').at(-1), options.method ?? 'GET']))
+      .toEqual([['shortage', 'GET'], ['refresh', 'POST'], ['shortage', 'GET']])
+  })
+
+  it('discards a delayed local recheck and its notice when the organisation changes', async () => {
+    h.permissions = ['integration:admin']
+    const { root, scope } = await mounted()
+    let finishRead!: (response: Response) => void
+    h.apiFetch.mockRejectedValueOnce(new Error('network'))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishRead = resolve }))
+      .mockResolvedValueOnce(ok(page({ items: [item({ componentCode: 'NEW-ORG' })] })))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await flush()
+    scope.tenantId = 'org-b'
+    await flush()
+    finishRead(ok(page({ items: [item({ componentCode: 'OLD-ORG' })] })))
+    await flush()
+    expect(root.textContent).toContain('NEW-ORG')
+    expect(root.textContent).not.toContain('OLD-ORG')
+    expect(root.querySelector('[data-testid="stock-prep-shortage-inventory-notice"]')).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('renders only the verified response when a refresh response is lost', async () => {
+    h.permissions = ['integration:admin']
+    const { root } = await mounted()
+    h.apiFetch.mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(ok(page({ items: [item({ componentCode: 'VERIFIED' })] })))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await flush()
+    expect(root.textContent).toContain('库存刷新失败')
+    expect(root.textContent).toContain('最近一次有效的库存快照')
+    expect(root.textContent).toContain('VERIFIED')
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
+  })
+
   it.each(['refresh-failed', 'refresh-unconfigured'])(
     'keeps the original conflict and shows an independent refresh result: %s',
     async scenario => {
@@ -727,11 +783,14 @@ describe('StockPreparationShortageView', () => {
     h.apiFetch.mockResolvedValueOnce(Response.json({
       ok: false, error: { code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason } },
     }, { status: 409 }))
+    const recheck = reason === 'updating' || reason === 'unknown_failure'
+    if (recheck) h.apiFetch.mockResolvedValueOnce(ok(page()))
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
     await flush()
-    expect(root.querySelector('[data-testid="stock-prep-shortage-inventory-notice"]')?.textContent).toBe(copy)
-    expect(root.textContent?.includes('MAT-A')).toBe(reason === 'updating' || reason === 'unknown_failure')
-    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    expect(root.querySelector('[data-testid="stock-prep-shortage-inventory-notice"]')?.textContent)
+      .toBe(copy + (recheck ? '下方显示最近一次有效的库存快照。' : ''))
+    expect(root.textContent?.includes('MAT-A')).toBe(recheck)
+    expect(h.apiFetch).toHaveBeenCalledTimes(recheck ? 3 : 2)
   })
 
   it.each([
@@ -754,10 +813,12 @@ describe('StockPreparationShortageView', () => {
     h.permissions = ['integration:admin']
     const { root } = await mounted()
     h.apiFetch.mockResolvedValueOnce(ok(inventoryResult({ hasSnapshot: false, dataAsOf: null })))
+      .mockResolvedValueOnce(conflict('inventory_missing'))
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
     await flush()
     expect(root.textContent).toContain('库存刷新失败')
-    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    expect(root.textContent).not.toContain('MAT-A')
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
   })
 
   it('disables and rejects pagination and repeated refresh requests while refreshing', async () => {

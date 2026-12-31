@@ -469,8 +469,21 @@ async function refreshInventory(): Promise<void> {
       inventoryNotice.value = bi('库存来源已变更，请重新刷新。', 'The inventory source changed. Refresh again.')
     } else if (reason) {
       inventoryNotice.value = conflictText(reason)
+    } else if (error instanceof StockPreparationOrgShortageCallError && error.status === 422
+      && error.code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED') {
+      inventoryNotice.value = bi('库存刷新失败，本次读取的数据未通过校验。', 'Inventory refresh failed. The source data did not pass validation.')
     } else {
       inventoryNotice.value = bi('库存刷新失败，请稍后重试。', 'Inventory refresh failed. Try again later.')
+    }
+    // The previous snapshot may have expired since this tab opened. GET checks
+    // the current local snapshot and permissions without issuing another K3 read.
+    if (data.value) {
+      clearSummary()
+      reloaded = true
+      await load(1, false)
+      if (current() && data.value) {
+        inventoryNotice.value += bi('下方显示最近一次有效的库存快照。', ' Showing the last valid inventory snapshot.')
+      }
     }
   } finally {
     if (generation === scopeGeneration && ticket === refreshTicket) {
