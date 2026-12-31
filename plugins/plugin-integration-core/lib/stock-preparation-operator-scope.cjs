@@ -326,6 +326,9 @@
 //       64. POST …/projects/:projectNo/target/material-change-rules/apply-plan  `stockPreparationProjectMaterialRulePlanApply`
 //           ADMIN. Copies a shared plan of the proven tenant into that tenant's registry row for the project.
 //           Items 63 and 64 repeat recheckOperatorAccess under the store's locks and audit in the same transaction.
+//       65. GET  …/default-warehouse  `stockPreparationDefaultWarehouseGet`
+//       66. PUT  …/default-warehouse  `stockPreparationDefaultWarehouseSet`
+//           READ returns the proven tenant's K3 warehouse code; ADMIN changes that tenant's one setting by CAS.
 //
 // A NEW surface of either kind must join this list, not invent another way to decide tenancy. The
 // static enumeration guard in __tests__/stock-preparation-tenant-scoped-write-guard.test.cjs pins

@@ -2311,6 +2311,7 @@ exec npx vitest run \
   stockPreparationConfirmationQueue \
   StockPreparationDashboardView \
   StockPreparationDataSourceRegistry \
+  StockPreparationDefaultWarehousePanel \
   StockPreparationDiffSummaryExport \
   StockPreparationDispositionPanel.spec.ts \
   StockPreparationExceptionQueueView \

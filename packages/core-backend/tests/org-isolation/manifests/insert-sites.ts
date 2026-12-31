@@ -402,6 +402,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'integration_stock_prep_continuation_member | plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs | createStockPreparationContinuationStore.confirmContinuation | 7d44a8b0': 'column:tenant_id',
   'integration_stock_prep_continuation_member | plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs | createStockPreparationContinuationStore.insertCombinedContinuation | 129b1d69': 'column:tenant_id',
   'integration_stock_prep_continuation_member | plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs | createStockPreparationContinuationStore.insertCombinedContinuation | 7d44a8b0': 'column:tenant_id',
+  'integration_stock_prep_default_warehouse | plugins/plugin-integration-core/lib/stock-preparation-default-warehouse.cjs | createStockPreparationDefaultWarehouseStore.write | 99e59375': 'column:tenant_id',
   'integration_stock_prep_handoff | plugins/plugin-integration-core/lib/stock-preparation-handoff-store.cjs | createStockPreparationHandoffStore.advance | 5de7a854': 'column:tenant_id',
   'integration_stock_prep_inventory_snapshot | plugins/plugin-integration-core/lib/stock-preparation-inventory-store.cjs | createStockPreparationInventoryStore.capture | 4d7d1b5e': 'column:tenant_id',
   'integration_stock_prep_pack_installs | plugins/plugin-integration-core/lib/stock-preparation-pack-install-store.cjs | createStockPreparationPackInstallStore.recordInstall | c2e733af': 'column:tenant_id',

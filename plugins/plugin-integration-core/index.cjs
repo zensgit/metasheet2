@@ -34,6 +34,7 @@ const { createStockPreparationContinuationStore } = require('./lib/stock-prepara
 const { createStockPreparationRefreshGovernance } = require('./lib/stock-preparation-refresh-governance.cjs')
 const { createStockPreparationGovernedSheetProbe } = require('./lib/stock-preparation-governed-sheet-probe.cjs')
 const { createStockPreparationPullBatchStore } = require('./lib/stock-preparation-pull-batch-store.cjs')
+const { createStockPreparationDefaultWarehouseStore } = require('./lib/stock-preparation-default-warehouse.cjs')
 const { createStockPreparationComponentRulingStore } = require('./lib/stock-preparation-component-ruling-store.cjs')
 const { createStockPreparationSheetRepairStore } = require('./lib/stock-preparation-sheet-repair-store.cjs')
 const { createB2aOperationClaim } = require('./lib/b2a-trial-registry.cjs')
@@ -106,6 +107,7 @@ let stockPreparationContinuationStore = null
 let stockPreparationRefreshGovernance = null
 let stockPreparationGovernedSheetProbe = null
 let stockPreparationPullBatchStore = null
+let stockPreparationDefaultWarehouseStore = null
 let stockPreparationComponentRulingStore = null
 let stockPreparationSheetRepairStore = null
 let b2aOperationClaim = null
@@ -434,6 +436,7 @@ module.exports = {
     // 批次标识 BI-1b (migration 105; register R-65): the pull-batch ledger (首次批次 / 本次拉取). The routes hand it to a
     // lane only while the pull-batch switch is exactly 'true' (read per request); off, nothing ever touches it.
     stockPreparationPullBatchStore = createStockPreparationPullBatchStore({ db })
+    stockPreparationDefaultWarehouseStore = createStockPreparationDefaultWarehouseStore({ db })
     // Batch-refresh step 6d-1b (migration 107; register R-91): the component ruling ledger — the admin's recorded
     // acknowledgement that a doubled-sheet remnant is no longer separately ordered. The census / acknowledgement routes
     // and readiness v5's remnant check read it; absent (no SQL db) the acknowledgement routes answer 501 by name.
@@ -680,6 +683,7 @@ module.exports = {
           : null,
         stockPreparationGovernedSheetProbe,
         stockPreparationPullBatchStore,
+        stockPreparationDefaultWarehouseStore,
         stockPreparationComponentRulingStore,
         stockPreparationSheetRepairStore,
         b2aOperationClaim,
@@ -921,6 +925,7 @@ module.exports = {
     stockPreparationGovernedSheetProbe = null
     stockPreparationMaterialRulePlanStore = null
     stockPreparationPullBatchStore = null
+    stockPreparationDefaultWarehouseStore = null
     stockPreparationComponentRulingStore = null
     stockPreparationSheetRepairStore = null
     stockPreparationSqlServerRuntime = null
