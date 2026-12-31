@@ -2663,6 +2663,56 @@ describe('UserManagementView', () => {
     expect(createdBlobParts.join('')).not.toMatch(/review@example|lost@example/)
   })
 
+  it.each([
+    ['下载 CSV 模板', 'enabled'],
+    ['导出以便修改', 'enabled'],
+    ['下载 CSV 模板', 'disabled'],
+    ['下载 CSV 模板', 'retry'],
+    ['下载 CSV 模板', 'switched'],
+    ['导出以便修改', 'switched'],
+  ])('waits for the OpenID capability before %s (%s)', async (label, scenario) => {
+    const base = createApiImplementation(callLog)
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    onTestFinished(release)
+    let reads = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      if (String(input) !== '/api/admin/access-presets') return base(input, init)
+      reads++
+      await pending
+      if (reads === 1 && scenario === 'retry') return createJsonResponse({ ok: false }, 503)
+      return createJsonResponse({ ok: true, data: {
+        items: [], capabilities: { explicitNamespaceAdmission: true, dingTalkOpenIdReview: scenario !== 'disabled' },
+      } })
+    })
+    await mountMembers()
+    if (label === '下载 CSV 模板') {
+      findButtonByText(container!, '邀请用户').click()
+      await flushUi()
+      findButtonByText(container!, '批量导入').click()
+      await flushUi()
+    }
+    findButtonByText(container!, label).click()
+    await flushUi(20)
+    expect(reads).toBe(1)
+    expect(clickedAnchors).toEqual([])
+    if (scenario === 'switched') {
+      localStorage.setItem('auth_token', 'different-test-admin')
+      notifyAuthPrincipalChange()
+    }
+    release()
+    await flushUi(20)
+    if (scenario === 'switched' || scenario === 'retry') {
+      expect(clickedAnchors).toEqual([])
+      if (scenario === 'switched') return
+      findButtonByText(container!, label).click()
+    }
+    await waitForCondition(() => clickedAnchors.length === 1)
+    const headers = createdBlobParts.join('').split('\n')[0].split(',')
+    expect(headers.includes('钉钉 OpenID')).toBe(scenario !== 'disabled')
+    expect(reads).toBe(scenario === 'retry' ? 2 : 1)
+  })
+
   it('fails closed for a populated OpenID column when the review capability is absent', async () => {
     await mountMembers()
     findButtonByText(container!, '邀请用户').click()
