@@ -382,7 +382,12 @@ async function refresh(manual = true): Promise<void> {
     if (commandId.value !== null && result.commandId !== commandId.value) clearPrivate()
     commandId.value = result.commandId; state.value = result; uncertain.value = false; retriesLeft.value = 0
     ownerRoleEnabled.value = result.ownerRoleEnabled === true
-    if (result.status === 'initialized') { clearPrivate(); stopDrafts() }
+    if (result.status === 'initialized') {
+      // Activation removes the setup draft. A status read cannot confirm whose edits won.
+      if (draftLoaded) lastSavedText = ''
+      clearPrivate()
+      stopDrafts()
+    }
     if (result.status === 'ready' && (result.savedConnectionsEnabled || result.setupDraftsEnabled)) void loadConnectionsThenDraft()
     if (draftState.value === 'pending' && draftTimer === null) scheduleDraft()
   } catch (error) {

@@ -339,6 +339,24 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(body(4).expectedDraftVersion).toBe(1)
     expect(calls().slice(3)).toEqual(['POST /draft', 'POST '])
     expect(absent('draft-status')).toBe(true)
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+  })
+
+  it.each(['refused', 'unknown'])('warns before leaving when activation consumed the autosave but this submission is %s', async outcome => {
+    await previewNewDraft()
+    // Submitting clears these inputs. The remaining edits then match the old autosave exactly.
+    await type('organization', '')
+    await type('review', '')
+    await autosave(json(savedReply(1)))
+    await type('review', 'SYN-REVIEW')
+    if (outcome === 'refused') fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_CONFLICT', 409))
+    else fetchSpy.mockRejectedValueOnce(new TypeError('synthetic network loss'))
+    fetchSpy.mockResolvedValueOnce(json({ ...ready(), status: 'initialized', draft: metadata }))
+    await click('save-submit'); await flush()
+    expect(q('status').textContent).toContain(outcome === 'refused' ? '本页修改未保存' : '本页提交结果未确认')
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+    vi.advanceTimersByTime(5000); await flush()
+    expect(calls().slice(3)).toEqual(['POST /draft', 'POST ', 'GET '])
   })
 
   it('a stale finalization asks for a refresh and stops writing', async () => {
