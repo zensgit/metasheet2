@@ -521,7 +521,16 @@ test.describe('task member', () => {
     const group = page.getByTestId('tasks-group').filter({
       has: page.getByTestId('tasks-group-name').filter({ hasText: name }),
     })
-    await expect(group.getByTestId('tasks-group-name')).toHaveText(name)
+    // The shared walkthrough can fill a page. Reordering requires the complete list.
+    const loadBoard = async () => {
+      await expect(group.getByTestId('tasks-group-name')).toHaveText(name)
+      const more = page.getByTestId('tasks-list-load-more')
+      if (await more.isVisible()) {
+        await more.click()
+        await expect(more).toHaveCount(0)
+      }
+    }
+    await loadBoard()
     const row = page.getByTestId('tasks-list-item').filter({ hasText: task.title })
     await row.getByTestId('tasks-group-move-to').selectOption({ label: name })
     // A move appears optimistically. Wait for the write and board reads before reloading.
@@ -529,7 +538,7 @@ test.describe('task member', () => {
     const placed = group.getByTestId('tasks-list-item-link').filter({ hasText: task.title })
     await expect(placed).toHaveAttribute('href', task.path)
     await page.reload()
-    await expect(group.getByTestId('tasks-group-name')).toHaveText(name)
+    await loadBoard()
     await expect(placed).toHaveAttribute('href', task.path)
     const columns = page.getByTestId('tasks-group-name')
     const before = await columns.allTextContents()
@@ -537,6 +546,7 @@ test.describe('task member', () => {
     expect(index).toBeGreaterThan(0)
     const after = [...before]
     after.splice(index - 1, 2, name, before[index - 1])
+    await expect(group.getByTestId('tasks-group-column-up')).toBeEnabled()
     const [write] = await Promise.all([
       page.waitForResponse(response => response.request().method() === 'PUT'
         && new URL(response.url()).pathname === '/api/task-groups/order'),
@@ -545,6 +555,7 @@ test.describe('task member', () => {
     expect(write.status()).toBe(200)
     await expect(columns).toHaveText(after)
     await page.reload()
+    await loadBoard()
     await expect(columns).toHaveText(after)
     await expect(placed).toHaveAttribute('href', task.path)
     await placed.scrollIntoViewIfNeeded()
