@@ -122,7 +122,7 @@ function conflict(res, reason, count) {
   assert.equal(res.body.data, undefined)
   assert.equal(res.body.error.details.reason, reason)
   if (count !== undefined) assert.equal(res.body.error.details.affectedProjectCount, count)
-  assert.doesNotMatch(JSON.stringify(res.body), /private detail|sheet_org/)
+  assert.doesNotMatch(JSON.stringify(res.body), /private detail|sheet_org|codeMatch|distinctCodes|matchedCodes|missingCodeRows/)
   assert.ok(res.body.error.details.projects.length <= 20)
   return res.body.error.details
 }
@@ -149,6 +149,7 @@ test('two projects share stock once, with exact decimals, independent assemblies
   assert.deepEqual(data.incompleteProjects, [])
   assert.equal(data.total, 2)
   assert.equal(data.reviewCount, 0)
+  assert.deepEqual(data.codeMatch, { distinctCodes: 2, matchedCodes: 2, missingCodeRows: 0 })
   const [a, b] = data.items
   assert.equal(a.componentCode, 'A')
   assert.equal(a.demand, '9.3')
@@ -180,6 +181,8 @@ test('one review per material, with no partial result for mixed units or invalid
   h.snapshot.inventory.push(...['B', 'C', 'D', 'E', 'F'].map(code => stock(code)), stock('F', '3', { issueUnit: 'g' }))
   const data = ok(await h.get())
   assert.equal(data.reviewCount, 7)
+  // A and a are distinct. B–F match even though their units or quantities need review.
+  assert.deepEqual(data.codeMatch, { distinctCodes: 7, matchedCodes: 6, missingCodeRows: 1 })
   assert.equal(data.items[0].status, 'ready')
   assert.equal(data.items[0].shortage, '2')
   assert.deepEqual(data.items.slice(1).map(item => [item.componentCode, item.reason, item.demand]), [
@@ -245,7 +248,10 @@ test('other warehouses establish identity and unit only, and reliable review dem
   const elsewhere = (code, extra) => stock(code, '100', { warehouse: 'other', ...extra })
   h.snapshot.inventory.push(elsewhere('B'), elsewhere('C', { issueUnit: 'g' }), elsewhere('D'),
     elsewhere('D', { erpMaterialInternalId: 'other-id' }), elsewhere('F'), elsewhere('F', { issueUnit: 'g' }))
-  const [b, ...review] = ok(await h.get()).items
+  const data = ok(await h.get())
+  // All matches are outside the default warehouse. Conflicting stock IDs still match by code.
+  assert.deepEqual(data.codeMatch, { distinctCodes: 5, matchedCodes: 4, missingCodeRows: 0 })
+  const [b, ...review] = data.items
   assert.deepEqual([b.componentCode, b.netAvailable, b.shortage, b.inTransit], ['B', '0', '1.1', '0'])
   assert.deepEqual(review.map(i => [i.componentCode, i.reason, i.demand]), [
     ['C', 'unit_mismatch', '1.1'], ['D', 'conflicting_stock', '1.1'],
@@ -269,6 +275,20 @@ test('a legacy project without the unit column cannot use a leftover unit cell',
   const data = ok(await h.get())
   assert.equal(data.reviewCount, 2)
   assert.deepEqual(data.items.map(i => i.reason), ['missing_unit', 'missing_unit'])
+  assert.deepEqual(data.codeMatch, { distinctCodes: 2, matchedCodes: 1, missingCodeRows: 0 })
+})
+
+test('empty demand and rows with no code have no denominator for the match rate', async h => {
+  const p = h.project('P1')
+  p.add('A', 2, { active: false })
+  h.project('old', { archived: true }).add('A', 3)
+  assert.deepEqual(ok(await h.get()).codeMatch, { distinctCodes: 0, matchedCodes: 0, missingCodeRows: 0 })
+  p.add('  ', 4)
+  p.add(null, 5, {}, true)
+  h.snapshot.id += '-next'
+  const data = ok(await h.get())
+  assert.equal(data.total, 2)
+  assert.deepEqual(data.codeMatch, { distinctCodes: 0, matchedCodes: 0, missingCodeRows: 2 })
 })
 
 test('an adopted legacy sheet still contributes its rows for review', async h => {
@@ -288,6 +308,7 @@ test('paginate after exact descending sort, with review counts across pages', as
     const data = ok(await h.get({ page: String(page), pageSize: '1' }))
     assert.equal(data.total, 3)
     assert.equal(data.reviewCount, 1)
+    assert.deepEqual(data.codeMatch, { distinctCodes: 3, matchedCodes: 2, missingCodeRows: 0 })
     assert.deepEqual(data.items.map(item => item.componentCode), [expected])
   }
   for (const query of [{ page: '0' }, { pageSize: '201' }, { projectNo: 'P1' }, { page: ['2'] }]) {
@@ -302,7 +323,7 @@ test('every project must be readable, including on recheck, without revealing an
   other.denied = true
   const forbidden = res => {
     assert.equal(res.statusCode, 403, JSON.stringify(res.body))
-    assert.doesNotMatch(JSON.stringify(res.body), /P1|P2|sheet_org|count|total/i)
+    assert.doesNotMatch(JSON.stringify(res.body), /P1|P2|sheet_org|count|total|codeMatch|distinctCodes|matchedCodes|missingCodeRows/i)
   }
   forbidden(await h.get())
   assert.deepEqual(h.state.reads, [])

@@ -364,9 +364,17 @@ function summarize(materials, snapshot, warehouseCode, projects) {
     stock.get(row.erpMaterialCode).push(row)
   }
   const scope = { tenant, ledger, inventorySnapshot }
-  const items = Array.from(materials.values(), m => materialResult(m, stock.get(m.componentCode) || [], scope, warehouseCode))
+  const items = []
   let reviewCount = 0
-  for (const item of items) if (item.status === 'review') reviewCount++
+  let missingCodeRows = 0
+  for (const material of materials.values()) {
+    if (material.componentCode === null) missingCodeRows++
+    const item = materialResult(material, stock.get(material.componentCode) || [], scope, warehouseCode)
+    if (item.status === 'review') reviewCount++
+    items.push(item)
+  }
+  // Each blank row has its own key. Stock already contains only demand codes, across all warehouses.
+  const codeMatch = { distinctCodes: materials.size - missingCodeRows, matchedCodes: stock.size, missingCodeRows }
   items.sort((a, b) => {
     if (a.status !== b.status) return a.status === 'ready' ? -1 : 1
     if (a.status === 'ready') {
@@ -383,7 +391,7 @@ function summarize(materials, snapshot, warehouseCode, projects) {
     projectCount: projects.length, excludedIssuedRowCount: 0,
     complete: incomplete.length === 0, incompleteProjectCount: incomplete.length, incompleteProjects: incomplete.slice(0, 200),
     computedAt: new Date(Date.now()).toISOString(), total: items.length, reviewCount, projectDetailLimit: MAX_PROJECT_TARGETS_PER_TENANT,
-    items,
+    codeMatch, items,
   }
 }
 
