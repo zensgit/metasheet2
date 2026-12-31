@@ -17995,6 +17995,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/stock-prep-fill-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview recent visible stock preparation entries for the same material
+         * @description Read-only. To fill, send only still-empty cells to the ordinary batch patch with each target version.
+         */
+        post: operations["readStockPreparationFillHistory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/multitable/sheets/{sheetId}/stock-prep-fill-progress": {
         parameters: {
             query?: never;
@@ -26212,6 +26232,11 @@ export interface components {
             };
             /** @description Present and true on a readable registered stock-preparation sheet when project sheets are enabled. */
             stockPreparationRowHandoffs?: boolean;
+            /** @description Writable destination columns for previous stock preparation entries. The preview checks grants again. */
+            stockPreparationFillHistory?: {
+                fieldIds: string[];
+                readOnlyViewIds?: string[];
+            };
             /** @description Present and true when a reader can use the manual supplementary row filter on the current sheet. */
             stockPreparationManualRowsFilter?: boolean;
             canCreateRecord: boolean;
@@ -38453,6 +38478,105 @@ export interface operations {
             };
             /** @description Sheet is unavailable */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readStockPreparationFillHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    viewId?: string;
+                    recordIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description One result per requested row in request order. All field identifiers belong to the destination sheet. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            rows: {
+                                recordId: string;
+                                version: number | null;
+                                /** @enum {string} */
+                                reason?: "readonly" | "inactive" | "missing_code" | "no_history";
+                                blankFieldIds: string[];
+                                candidates: {
+                                    projectNo: string;
+                                    sameProject: boolean;
+                                    /** Format: date-time */
+                                    updatedAt: string;
+                                    /** @description Visible material name for comparison only */
+                                    componentName?: string;
+                                    /** @description Visible material specification for comparison only */
+                                    componentSpec?: string;
+                                    specDiffers: boolean;
+                                    values: {
+                                        [key: string]: string | number;
+                                    };
+                                    missingOptionFieldIds: string[];
+                                }[];
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid row selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Target access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Another preview is running for this user or the process is at capacity (HISTORY_BUSY) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview exceeded the eight-second budget (HISTORY_TIMEOUT) or could not be completed (HISTORY_UNAVAILABLE) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
