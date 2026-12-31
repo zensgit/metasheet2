@@ -2685,8 +2685,8 @@ function theRailVocabularyAndTheLandingRuleHold() {
   // six refresh routes' own `requireAccess(req, STOCK_PREP_PULL)`.
   assert.deepEqual(
     work.items.map((item) => item.key),
-    ['home', 'project-board', 'confirmation-queue', 'refresh-queue'],
-    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, and 物料变更确认 last',
+    ['home', 'project-board', 'confirmation-queue', 'shortage', 'refresh-queue'],
+    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, 物料缺口, and 物料变更确认 last',
   )
   assert.deepEqual(
     work.items.map((item) => item.gate),
@@ -2694,9 +2694,10 @@ function theRailVocabularyAndTheLandingRuleHold() {
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_ROUTE,
+      STOCK_PREP_RAIL_GATE_ROUTE,
       STOCK_PREP_RAIL_GATE_PULL,
     ],
-    'rail: 项目列表 and 项目备料 ride the operator tier; 物料变更确认 rides PULL',
+    'rail: 项目列表 and 项目备料 ride the operator tier; 物料缺口 rides READ; 物料变更确认 rides PULL',
   )
   assert.equal(STOCK_PREP_RAIL_GATE_PULL, 'pull', 'rail: the PULL gate token')
 

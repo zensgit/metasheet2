@@ -856,7 +856,7 @@
     </section>
     </details>
 
-    <details class="stock-prep-install__drawer" data-testid="stock-prep-install-more">
+    <details ref="moreDrawer" class="stock-prep-install__drawer" data-testid="stock-prep-install-more">
       <summary>
         <h3 class="stock-prep-install__section-title">{{ bi('更多设置', 'More settings') }}</h3>
         <!-- Names what is inside: nothing else on the page says these live here. -->
@@ -864,7 +864,7 @@
       </summary>
       <div class="stock-prep-install__drawer-body">
     <StockPreparationManagedTableRelabelPanel class="stock-prep-install__card" />
-    <StockPreparationDefaultWarehousePanel class="stock-prep-install__card" :scope="props.scope" />
+    <StockPreparationDefaultWarehousePanel ref="warehousePanel" tabindex="-1" class="stock-prep-install__card" :scope="props.scope" />
 
     <!-- Renders nothing while the pull-batch or project-sheets switch is off. -->
     <StockPreparationPullBatchSettingsPanel class="stock-prep-install__card" :scope="props.scope" />
@@ -1715,7 +1715,18 @@ function reasonText(row: { descriptor: StockPreparationInstallStepDescriptor; re
   return bi(zh, en)
 }
 
-defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
+const moreDrawer = ref<HTMLDetailsElement | null>(null)
+const warehousePanel = ref<InstanceType<typeof StockPreparationDefaultWarehousePanel> | null>(null)
+
+function focusWarehouseSettings(): void {
+  const panel = warehousePanel.value?.$el as HTMLElement | undefined
+  if (!moreDrawer.value || !panel) return
+  moreDrawer.value.open = true
+  panel.focus({ preventScroll: true })
+  panel.scrollIntoView?.({ block: 'center' })
+}
+
+defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall, focusWarehouseSettings })
 </script>
 
 <style scoped>
