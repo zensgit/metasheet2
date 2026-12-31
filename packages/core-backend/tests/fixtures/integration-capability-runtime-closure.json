@@ -1153,6 +1153,70 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "scripts/ops/stock-prep-offline-human.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "52c98328681991fb2293e73ee304f5ee334ced8fc814af1a338fcffba52c0a8a",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "c505fd12a7d9f19d28793445272c7d7965d2ebfe6a89dc9fa3035e992f3cfd62",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
       "from": "scripts/ops/stock-preparation-erp-material-sync-realdb-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
@@ -1205,7 +1269,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "58170607bab1e8dd31b87ea6bf8ccddb5e9c6ce9dde286863fead8fd1af9dedc",
+      "sourceHash": "7c652c520c8f95984ee524dbaac975b7ea485893ebfed1bea00ee5b3fd29063e",
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {

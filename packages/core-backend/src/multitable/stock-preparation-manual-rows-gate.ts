@@ -701,21 +701,23 @@ export async function loadManualRowParentPairVerdict(
  * `actorCanReadField`: the route's answer to "may THIS actor read this column?" (layer-2 ∧ layer-3). It is asked about
  * the row's own drawing number and, for the add-child shortcut, its own name. Both accompany a writable parent pair.
  */
-export async function resolveManualRowsContextBlock(
+export async function resolveManualRowsContext(
   query: ManualRowsQueryFn,
   sheetId: string,
   fields: ReadonlyArray<GateFieldLike>,
   env: NodeJS.ProcessEnv = process.env,
   actorCanWriteParentPair?: (sheet: ManualRowsSheet) => boolean,
   actorCanReadField?: (fieldId: string) => boolean,
-): Promise<ManualRowsContextBlock | null> {
+) {
   // An ordinary sheet (no exact stanza) issues no statement at all.
   if (!fieldsCarryExactStockPreparationStanza(fields)) return null
   const host = await readManualRowsHostRegistry(query, sheetId)
   const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, sheetId) : null
   const verdict = evaluateManualRowsGate({ sheetId, fields, host, target, mode: 'create', flagOn: stockPrepProjectSheetsEnabledForManualRows(env) })
   const block = manualRowsContextBlockOf(verdict, fields)
-  if (!block || !actorCanWriteParentPair) return block
+  // Keep the registry reads server-side for other hints on this same /context request.
+  const context = { block, host, target }
+  if (!block || !actorCanWriteParentPair) return context
   const pairVerdict = evaluateManualRowParentPairGate({ sheetId, fields, host, target })
   if (pairVerdict.kind === 'allowed' && actorCanWriteParentPair(pairVerdict.sheet)) {
     const { derived } = pairVerdict.sheet
@@ -731,7 +733,13 @@ export async function resolveManualRowsContextBlock(
       }
     }
   }
-  return block
+  return context
+}
+
+export async function resolveManualRowsContextBlock(
+  ...args: Parameters<typeof resolveManualRowsContext>
+): Promise<ManualRowsContextBlock | null> {
+  return (await resolveManualRowsContext(...args))?.block ?? null
 }
 
 // ── generic create on a P_reg sheet (ADR §3.1, slice B3) ─────────────────────────────────────────────

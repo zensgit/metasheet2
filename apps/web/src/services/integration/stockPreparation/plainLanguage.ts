@@ -3749,8 +3749,13 @@ export const STOCK_PREP_EXCEPTION_TYPE_PLAIN: Record<string, StockPrepPlainText>
   erp_item_missing: Object.freeze({ zh: 'ERP 里没有这个物料', en: 'That material does not exist in ERP' }),
   unit_missing: Object.freeze({ zh: '没有单位换算规则', en: 'No unit-conversion rule' }),
   unit_conflict: Object.freeze({ zh: '单位换算规则互相矛盾', en: 'Unit-conversion rules contradict each other' }),
-  invalid_qty: Object.freeze({ zh: '数量不合法', en: 'The quantity is not usable' }),
+  invalid_qty: Object.freeze({ zh: '无法确定发料量', en: 'Cannot determine the issue quantity' }),
   missing_child_bom: Object.freeze({ zh: '下层 BOM 没拉到', en: 'A child BOM did not come through' }),
+})
+
+export const STOCK_PREP_QTY_GUIDANCE: StockPrepPlainText = Object.freeze({
+  zh: '请核对数量和单位换算规则。下级物料如果没有总用量，请在来源补上，或改用能展开 BOM 的拉取方式。',
+  en: 'Check the quantity and the unit conversion rule. If a child item has no total quantity, add it at the source or use an import that expands the BOM.',
 })
 
 export const STOCK_PREP_EXCEPTION_SEVERITY_PLAIN: Record<string, StockPrepPlainText> = Object.freeze({
@@ -5015,6 +5020,10 @@ export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, S
     manual_rows_disabled: Object.freeze({
       zh: '为一个项目的备料表关闭了「允许人工补充行」',
       en: "Turned off manual supplementary rows on a project's stock-preparation sheet",
+    }),
+    default_warehouse_updated: Object.freeze({
+      zh: '修改了默认发料仓库',
+      en: 'Changed the default issuing warehouse',
     }),
     // 批次标识 BI-7 (R-65; ruling C8): the pull-batch settings write under the same 088 action with the store's two
     // closed modes (stock-preparation-pull-batch-store.cjs PULL_BATCH_STORE_AUDIT.modes).

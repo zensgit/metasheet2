@@ -415,6 +415,9 @@ const PINNED_VALUE_BEARING_READ_HANDLERS = [
   // helper (`pullBatchStatusDepsFor`, from the scope's tenant with no request projectId), not inline, so it is not in
   // the inline-staging set below.
   'stockPreparationProjectPullBatchGet',
+  // The default K3 warehouse code is the caller's own tenant value; the write touches that tenant's settings row only.
+  'stockPreparationDefaultWarehouseGet',
+  'stockPreparationDefaultWarehouseSet',
   // 批次标识 BI-7 (register R-65). The three pull-batch SETTINGS routes: the READ answers the caller's OWN tenant's
   // default and its registered sheets' captured values (with their project numbers, admin), and the two POSTs are
   // WRITES to that tenant's settings row / to one of its sheets' ledger rows — keyed by the tenant this scope proves:

@@ -412,6 +412,8 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   // 批次标识 BI-7 (R-65): the pull-batch settings read and the two writes (ADMIN). Well-formed bodies, so a 'pass' cell
   // lands on the switch-off 404 SETTINGS_DISABLED (gate first, switches second) and never on a 400 that could mask the
   // gate. Switches on, tier by tier, in stock-preparation-pull-batch-settings-routes.test.cjs (SR-02).
+  'defaultWarehouse.read': () => ({ query: {} }),
+  'defaultWarehouse.set': () => ({ body: { expectedVersion: 0, warehouseCode: null } }),
   'pullBatch.settingsRead': () => ({ query: {} }),
   'pullBatch.settingsSet': () => ({ body: { expectedVersion: 0, firstPullBatchRule: 'material' } }),
   'projectTarget.pullBatchSettingsSet': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, expectedVersion: 0, firstPullBatchRule: 'material' } }),
@@ -532,6 +534,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -607,6 +611,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -682,6 +688,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -757,6 +765,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -832,6 +842,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -907,6 +919,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -982,6 +996,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'pass',
     'projectTarget.materialRulePlanApply': 'pass',
     'projectTarget.pullBatchRead': 'pass',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
     'projectTarget.pullBatchSettingsSet': 'pass',
@@ -1057,6 +1073,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'pass',
     'projectTarget.materialRulePlanApply': 'pass',
     'projectTarget.pullBatchRead': 'pass',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
     'projectTarget.pullBatchSettingsSet': 'pass',
@@ -1136,6 +1154,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -1211,6 +1231,8 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -1772,6 +1794,7 @@ async function orphanOperateGrantConfersNothing() {
       'confirmationQueue.projectDirectory',
       'confirmationQueue.readiness',
       'confirmationQueue.valueEntry',
+      'defaultWarehouse.read',
       // 通知下一步: the turn signal rides READ, the handoff itself rides the OPERATE conjunction — so
       // both appear here and neither appears for the orphan-operate grant above.
       'handoff.advance',
@@ -1870,6 +1893,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       /requireAccess\(req,\s*STOCK_PREP_ADMIN\)/.test(handlerBodyInSource(HTTP_ROUTES_SOURCE, handler))
     )).sort(),
     [
+      'stockPreparationDefaultWarehouseSet',
       'stockPreparationManagedTableRelabel',
       // SAVING a shared rule plan (create, edit, retire, restore) — manifest member projectTarget.materialRulePlansSave.
       // Its list is the PULL tier (below).
@@ -1927,7 +1951,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // projectTarget.census (control: null; no web page in S6-5). Its three project siblings are listed above.
       'stockPreparationSheetCensusList',
     ],
-    'M-08: STOCK_PREP_ADMIN gates exactly the managed-table relabel handler, the four members handlers, the manual-rows and material change rules SET handlers, the shared rule plan save and apply handlers, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
+    'M-08: STOCK_PREP_ADMIN gates exactly the default-warehouse SET, managed-table relabel handler, the four members handlers, the manual-rows and material change rules SET handlers, the shared rule plan save and apply handlers, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
   )
   // STOCK_PREP_PULL joined the set with the S1 project-sheet CREATE, the named R-11 exception (R-35),
   // and S4 (R-38) added exactly two more — ARCHIVE and RESTORE, which the owner gave to the 拉取人员
@@ -2424,6 +2448,9 @@ const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
   'projectTarget.materialRulePlanApply',
   // 批次标识 BI-1b (R-65): the pull-batch status read resolves the host-vouched operator scope too.
   'projectTarget.pullBatchRead',
+  // The default warehouse read and write resolve the same host-vouched operator scope.
+  'defaultWarehouse.read',
+  'defaultWarehouse.set',
   // 批次标识 BI-7 (R-65): the three pull-batch settings routes resolve the host-vouched operator scope too.
   'pullBatch.settingsRead',
   'pullBatch.settingsSet',

@@ -1,30 +1,104 @@
 /**
  * BATCH ROWS: a per-request narrowing of GET /view and GET /sheets/:sheetId/view-aggregate to the records of one
- * pushed batch (`batchRows=<approval instance id>`), used by the batch details' link to the source table.
+ * approval batch or one personal or group automation delivery.
  *
- * It only narrows: the sheet, row, column and view filters still apply on top. Nothing is stored. The link carries
- * the approval id, never a record list. Whatever the reason (malformed, unknown, not readable, another sheet, a
- * hidden or deleted record, a person who fills a post), the caller gets the same null and the routes answer one
- * fixed refusal.
+ * Sheet, row, column and view filters still apply. The link carries an opaque id, never a record list.
+ * Refusals share one answer. Only automation deliveries can lose rows and report that with a flag.
  */
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
 import { hasPermission, type ResolvedRequestAccess } from './access'
 import { BatchPushError, type BatchQuery } from './batch-push'
 import type { BatchHandlerResults, BatchPost } from './batch-results'
 import { linkedProject } from './batch-workflow-selection'
-import { loadDeniedRecordIds, loadRowLevelReadDenyEnabled, loadRuleDeniedTrashRecordIds, resolveSheetCapabilitiesForAccess } from './permission-service'
+import { tryResolveView, type MultitableViewConfig } from './loaders'
+import { deriveRecordPermissions, deriveViewPermissions } from './permission-derivation'
+import {
+  loadDeniedRecordIds, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, loadRuleDeniedTrashRecordIds,
+  loadViewPermissionScopeMap, resolveSheetCapabilitiesForAccess,
+} from './permission-service'
 import { loadDatabaseFreshRecoveryAccess } from './recovery-authorization-stability'
 
 export const BATCH_ROWS_QUERY_PARAM = 'batchRows' as const
 export const BATCH_ROWS_UNAVAILABLE_CODE = 'BATCH_ROWS_UNAVAILABLE' as const
 export const BATCH_ROWS_UNAVAILABLE_MESSAGE = '这批记录不存在，或当前不能查看'
 
-export type BatchRowsParse = Readonly<{ kind: 'absent' } | { kind: 'invalid' } | { kind: 'present'; instanceId: string }>
+export type BatchRowsParse = Readonly<
+  { kind: 'absent' } | { kind: 'invalid' } | { kind: 'present'; instanceId: string } | { kind: 'automation'; deliveryId: string }
+>
+
+// The dot cannot appear in an approval instance id. Only canonical, lower-case UUIDv4 delivery ids.
+const AUTOMATION_BATCH_ID = /^a\.([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/
 
 /** Pure. A blank value is refused, not ignored: ignoring it would show the whole table to someone who asked for a batch. */
 export function parseBatchRowsParam(raw: unknown): BatchRowsParse {
   if (raw === undefined) return { kind: 'absent' }
-  return typeof raw === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw) ? { kind: 'present', instanceId: raw } : { kind: 'invalid' }
+  if (typeof raw !== 'string') return { kind: 'invalid' }
+  const deliveryId = AUTOMATION_BATCH_ID.exec(raw)?.[1]
+  if (deliveryId) return { kind: 'automation', deliveryId }
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(raw) ? { kind: 'present', instanceId: raw } : { kind: 'invalid' }
+}
+
+type AutomationReader = { userId: string; sheetId: string; viewId: string; authenticatedTenantId?: string }
+
+export interface AutomationBatchRows {
+  authority: Awaited<ReturnType<typeof resolveSheetCapabilitiesForAccess>>
+  view: MultitableViewConfig
+  ids: string[]
+  partial: boolean
+}
+
+/** Use the same current authority when counting for a message and opening its exact view. */
+async function readableAutomationRows(query: BatchQuery, input: AutomationReader, recordIds: readonly string[]) {
+  const { userId, sheetId, viewId, authenticatedTenantId } = input
+  const access = await loadDatabaseFreshRecoveryAccess(query, userId)
+  if (!access.userId || access.userId !== userId) return null
+  if (authenticatedTenantId) access.authenticatedTenantId = authenticatedTenantId
+  const authority = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
+  if (!authority.capabilities.canRead || authority.sheetLiveness !== 'live') return null
+  const view = await tryResolveView(query, viewId, new Map())
+  if (!view || view.sheetId !== sheetId) return null
+  const scopes = await loadViewPermissionScopeMap(query, [viewId], userId)
+  if (!deriveViewPermissions([view], authority.capabilities, scopes)[viewId]?.canAccess) return null
+  const respectDeny = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
+  // The grid's scope map evaluates explicit, conditional and projection denials
+  // against the exact stored ids, including ids that a query parser would trim.
+  const grants = respectDeny ? await loadRecordPermissionScopeMap(query, sheetId, [...recordIds], userId) : undefined
+  const live = new Set((await query('SELECT id FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds]))
+    .rows.map(row => (row as { id: string }).id))
+  const ids = recordIds.filter(id => live.has(id) && deriveRecordPermissions(id, authority.capabilities, grants, respectDeny).canRead)
+  return { authority, view, ids }
+}
+
+export async function loadReadableAutomationRows(
+  query: BatchQuery, input: AutomationReader & { recordIds: readonly string[] },
+): Promise<string[] | null> {
+  return (await readableAutomationRows(query, input, input.recordIds))?.ids ?? null
+}
+
+/** Read on the grid/aggregate transaction. A group's destination is not a user.
+ * Only a delivery created for a group can be opened by another session user.
+ * The live FK stays null even if a deleted id is reused. */
+export async function loadAutomationBatchRows(
+  query: BatchQuery, input: AutomationReader & { deliveryId: string },
+): Promise<AutomationBatchRows | null> {
+  const members = (await query(
+    `SELECT r.live_record_id, b.action_type
+       FROM meta_automation_batch_deliveries d
+       JOIN meta_automation_batches b ON b.id=d.batch_id
+       JOIN meta_automation_batch_delivery_rows r ON r.delivery_id=d.id
+      WHERE d.id=$1 AND b.sheet_id=$3 AND d.view_id=$4
+        AND ((b.action_type IN ('send_notification','send_dingtalk_person_message')
+              AND d.recipient_id=$2 AND d.destination_id IS NULL)
+          OR (b.action_type='send_dingtalk_group_message'
+              AND d.destination_id IS NOT NULL AND d.recipient_id IS NULL))
+        AND d.status IN ('attempted','sent','unknown') AND d.expires_at > statement_timestamp()
+      ORDER BY r.record_id`,
+    [input.deliveryId, input.userId, input.sheetId, input.viewId],
+  )).rows as Array<{ live_record_id: string | null; action_type: string }>
+  if (!members.length) return null
+  const available = await readableAutomationRows(query, input, members.flatMap(row => row.live_record_id ?? []))
+  if (members[0].action_type === 'send_dingtalk_group_message' && !available?.ids.length) return null
+  return available && { ...available, partial: available.ids.length < members.length }
 }
 
 /** Pure. Someone filling a post works on their own page and is not sent to the whole table, also after they finished.

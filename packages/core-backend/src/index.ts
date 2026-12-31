@@ -136,7 +136,8 @@ import {
 } from './multitable/records'
 import { resolveSheetCapabilitiesForUser } from './multitable/sheet-capabilities'
 import { SheetNotLiveError, assertSheetLive, loadSheetLiveness } from './multitable/sheet-liveness'
-import { isRecordReadDeniedForUser, loadRowLevelReadDenyEnabled } from './multitable/permission-service'
+import { isRecordReadDeniedForUser, loadRowLevelReadDenyEnabled, type QueryFn } from './multitable/permission-service'
+import { createPluginSheetReadAuthority } from './multitable/plugin-sheet-read-authority'
 import {
   assertPluginOwnsObject,
   assertPluginOwnsSheet,
@@ -298,7 +299,7 @@ import { pendingSourceRegistry } from './services/pending-source-registry'
 import { approvalPendingSource } from './services/approval-pending-source'
 import { handlerPendingSource } from './services/handler-pending-source'
 import { taskPendingSource } from './services/task-pending-source'
-import { authRouter } from './routes/auth'
+import { accountLocaleBodyError, authRouter } from './routes/auth'
 import { securityActionParseErrorHandler, securityActionsRouter } from './routes/security-actions'
 import { auditLogsRouter } from './routes/audit-logs'
 import { approvalHistoryRouter } from './routes/approval-history'
@@ -2217,6 +2218,7 @@ export class MetaSheetServer {
     this.app.use(ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware)
     this.app.use(express.json({ limit: '10mb' }))
     this.app.use(express.urlencoded({ extended: true }))
+    this.app.use('/api/auth/me/locale', accountLocaleBodyError)
 
     // 指标端点与请求指标（尽早注册）
     installMetrics(this.app)
@@ -4063,6 +4065,9 @@ export class MetaSheetServer {
         // those). Never throws: the plugin's run result is never changed by its summary.
         integrationRunEvents: manifest.name === 'plugin-integration-core'
           ? { publish: (summary: unknown, route: unknown) => publishIntegrationRunFinished(summary, route, 'plugin') }
+          : undefined,
+        multitableSheetReadAuthority: manifest.name === 'plugin-integration-core'
+          ? createPluginSheetReadAuthority((sql, params) => poolManager.get().query(sql, params) as ReturnType<QueryFn>)
           : undefined,
         security: this.pluginRuntimeSecurityService,
       } as unknown as import('./types/plugin').PluginServices,
