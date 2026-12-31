@@ -7683,9 +7683,7 @@ const fillHistoryAccess = computed<MetaField[] | null>(() => {
     || grid.viewPermission.value?.canAccess === false || workbench.viewPermissions.value[view]?.canAccess === false
     || currentViewPermission.value?.canAccess === false) return []
   if (currentViewPermission.value?.canAccess !== true) return null
-  // Hiding a column in this view changes the menu, not the permission to replay a previous fill.
-  return twoLayerVisibleFields.value.filter(field => history.fieldIds.includes(field.id) && ['select', 'string', 'number'].includes(field.type)
-    && workbench.fieldPermissions.value[field.id]?.visible !== false && grid.fieldPermissions.value[field.id]?.visible !== false
+  return visiblePageFields.value.filter(field => history.fieldIds.includes(field.id) && ['select', 'string', 'number'].includes(field.type)
     && !workbench.fieldPermissions.value[field.id]?.readOnly
     && !isFieldAlwaysReadOnly(field) && isFieldBulkEditable({
       field, canEdit: true, fieldPermission: effectiveFieldPermissions.value[field.id],
@@ -7697,8 +7695,7 @@ const fillHistoryFields = computed<MetaField[]>(() => {
   if (!fields?.length) return []
   if (grid.rowActions.value?.canEdit !== true && !Object.values(grid.rowActionOverrides.value).some(row => row.canEdit)) return []
   // Replay checks the same grants in patchRange, where missing grants can be retried.
-  const allowed = new Set(fields.map(field => field.id))
-  return visiblePageFields.value.filter(field => allowed.has(field.id) && grid.fieldPermissions.value[field.id]?.readOnly === false)
+  return fields.filter(field => grid.fieldPermissions.value[field.id]?.readOnly === false)
 })
 // Invalidate synchronously, even for a switch away and back in the same tick.
 watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch, currentUserId,

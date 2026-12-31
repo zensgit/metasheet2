@@ -78,7 +78,7 @@ afterEach(() => {
 
 const restrictions = ['ordinary', 'no-write', 'view-denied', 'view-readonly', 'view-locked', 'fields', 'row', 'locked'] as const
 type Restriction = typeof restrictions[number] | 'hide-note'
-type ViewFixture = { unavailable?: boolean; rows?: MetaRecord[]; permissions: MetaScopedPermissions }
+type ViewFixture = { unavailable?: boolean; rows?: MetaRecord[]; hiddenFieldIds?: string[]; permissions: MetaScopedPermissions }
 async function mount(restriction?: Restriction, count = 3): Promise<ViewFixture> {
   const canEdit = restriction !== 'no-write'
   const capabilities = {
@@ -112,7 +112,7 @@ async function mount(restriction?: Restriction, count = 3): Promise<ViewFixture>
     if (pathname === '/api/multitable/view') {
       if (page.unavailable) return Response.json({ ok: false, error: { code: 'UNAVAILABLE' } }, { status: 503 })
       return ok({
-        fields, view, rows: page.rows ?? [
+        fields, view: { ...view, hiddenFieldIds: page.hiddenFieldIds }, rows: page.rows ?? [
           { id: 'a', version: 7, data: { drawing: id + '-A', days: 0, note: null }, locked: restriction === 'locked' },
           { id: 'b', version: 3, data: { drawing: 'B', days: null, note: '保留' } },
           { id: 'c', version: 4, data: { drawing: '' } },
@@ -151,6 +151,13 @@ async function open(index = 0) {
 async function key(target: Element, key: string, ctrlKey = false) {
   target.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }))
   await settle()
+}
+async function toggleNote() {
+  host.querySelector<HTMLButtonElement>('.meta-toolbar button[aria-label="字段"]')!.click()
+  await settle()
+  const label = [...document.querySelectorAll('.meta-toolbar__field-toggle')].find(item => item.textContent?.trim() === '备注')
+  label!.querySelector('input')!.click()
+  await key(document.body, 'Escape')
 }
 function switchAccount() {
   localStorage.setItem('auth_token', 'fixture-other-account')
@@ -326,13 +333,6 @@ describe('stock preparation previous entries', () => {
     await settle()
     expect(patch).toHaveBeenCalledOnce()
 
-    async function toggleNote() {
-      host.querySelector<HTMLButtonElement>('.meta-toolbar button[aria-label="字段"]')!.click()
-      await settle()
-      const label = [...document.querySelectorAll('.meta-toolbar__field-toggle')].find(item => item.textContent?.trim() === '备注')
-      label!.querySelector('input')!.click()
-      await key(document.body, 'Escape')
-    }
     if (reason === 'hidden column') {
       await toggleNote()
       expect(rows()[0].textContent).not.toContain('最新备注')
@@ -374,6 +374,38 @@ describe('stock preparation previous entries', () => {
     expect(patch.mock.calls[1][0].changes).toEqual([
       { recordId: 'a', fieldId: 'note', value: null, expectedVersion: 8 },
       { recordId: 'b', fieldId: 'days', value: null, expectedVersion: 4 },
+    ])
+  })
+
+  it.each([false, true])('rechecks visibility after reloading a view with a hidden column (read-only %s)', async readOnly => {
+    const page = await mount()
+    await open()
+    cards()[0].click()
+    await settle()
+    const reload = vi.mocked(useMultitableSheetRealtime).mock.calls[0][0].reloadCurrentSheetPage
+    const permissions = page.permissions
+    page.rows = [{ id: 'a', version: 8, data: { drawing: 'sheet-a-A', days: 0, note: '最新备注' } }]
+    page.hiddenFieldIds = ['note']
+    page.permissions = { ...permissions, fieldPermissions: {
+      ...permissions.fieldPermissions, note: { visible: false, readOnly },
+    } }
+    await reload()
+    await key(host.querySelector('.meta-grid')!, 'z', true)
+    expect(patch).toHaveBeenCalledOnce()
+    const undo = () => host.querySelector<HTMLButtonElement>('.meta-toolbar button[aria-label="撤销"]')!
+    expect(undo().disabled).toBe(readOnly)
+    if (readOnly) return
+    // Showing the column locally does not yet establish that the user can see it.
+    await toggleNote()
+    await key(host.querySelector('.meta-grid')!, 'z', true)
+    expect(patch).toHaveBeenCalledOnce()
+    expect(undo().disabled).toBe(false)
+    page.hiddenFieldIds = []
+    page.permissions = permissions
+    await reload()
+    await key(host.querySelector('.meta-grid')!, 'z', true)
+    expect(patch.mock.calls[1][0].changes).toEqual([
+      { recordId: 'a', fieldId: 'note', value: null, expectedVersion: 8 },
     ])
   })
 

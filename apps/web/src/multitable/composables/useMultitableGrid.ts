@@ -109,10 +109,6 @@ type FillBatch = { current: () => boolean } & (
 // A load in progress, changed session or malformed acknowledgement leaves the step retryable.
 class FillReplayConflict extends Error {}
 
-function isFillFieldDenied(permission: MetaFieldPermission | undefined): boolean {
-  return permission?.readOnly === true || permission?.visible === false
-}
-
 function isFillReplayConflict(error: unknown) {
   if (error instanceof FillReplayConflict) return true
   const { status, code } = (error ?? {}) as { status?: number; code?: string }
@@ -761,6 +757,9 @@ export function useMultitableGrid(opts: {
   const personSummaries = ref<Record<string, Record<string, PersonSummary[]>>>({})
   const attachmentSummaries = ref<Record<string, Record<string, MetaAttachment[]>>>({})
   const fieldPermissions = ref<Record<string, MetaFieldPermission>>({})
+  // /view folds the saved hidden columns into visible=false. A local toggle
+  // cannot turn that old answer into a grant or a confirmed denial.
+  let hiddenWhenLoaded = new Set<string>()
   const viewPermission = ref<MetaViewPermission | null>(null)
   // The view `viewPermission` was read for: after a view switch it is still the previous view's until the load lands.
   const viewPermissionViewId = ref<string | null>(null)
@@ -1064,6 +1063,7 @@ export function useMultitableGrid(opts: {
     bindRows(identity, true)
     fields.value = []
     fieldPermissions.value = {}
+    hiddenWhenLoaded.clear()
     viewPermission.value = null
     viewPermissionViewId.value = null
     capabilityOrigin.value = null
@@ -1194,6 +1194,7 @@ export function useMultitableGrid(opts: {
       personSummaries.value = data.personSummaries ?? {}
       attachmentSummaries.value = data.attachmentSummaries ?? {}
       fieldPermissions.value = data.meta?.permissions?.fieldPermissions ?? {}
+      hiddenWhenLoaded = new Set(data.view?.hiddenFieldIds ?? [])
       const nextViewPermission = data.view?.id
         ? (data.meta?.permissions?.viewPermissions?.[data.view.id] ?? null)
         : null
@@ -2449,6 +2450,16 @@ export function useMultitableGrid(opts: {
     historyIndex.value -= applied
   }
 
+  function fillReplayAccess(fieldId: string, refreshed?: MetaFieldPermission) {
+    const allowed = opts.canReplayFill?.(fieldId)
+    if (allowed === null) return 'pending'
+    const permission = fieldPermissions.value[fieldId]
+    if (permission?.readOnly || refreshed?.readOnly) return 'denied'
+    if (hiddenFieldIds.value.includes(fieldId)) return 'hidden'
+    if (hiddenWhenLoaded.has(fieldId) && permission?.visible === false) return 'pending'
+    return allowed === false || permission?.visible === false || refreshed?.visible === false ? 'denied' : 'available'
+  }
+
   async function replayFill(edit: GridEdit, index: number, direction: 'undo' | 'redo') {
     const epoch = opts.sessionEpoch?.value
     const identity = readGridWriteIdentity()
@@ -2471,9 +2482,8 @@ export function useMultitableGrid(opts: {
         if (!current()) return
         // A refused redo never applied the batch. Start at the denied cells so
         // only the redo stack picks up their still-writable batch partners.
-        const denied = direction === 'redo' ? cells.filter(({ fieldId }) =>
-          isFillFieldDenied(permissions?.[fieldId]) || isFillFieldDenied(fieldPermissions.value[fieldId])
-          || opts.canReplayFill?.(fieldId) === false) : []
+        const denied = direction === 'redo'
+          ? cells.filter(({ fieldId }) => fillReplayAccess(fieldId, permissions?.[fieldId]) === 'denied') : []
         dropHistorySteps({ cells: denied.length ? denied : cells })
         for (const id of ids) {
           if (resolveRowActions(id)?.canEdit === false) dropHistorySteps({ deniedRecordId: id })
@@ -2488,7 +2498,7 @@ export function useMultitableGrid(opts: {
           if (!current()) return
           if (!record || record.locked || changes.some(({ recordId, fieldId, expectedVersion }, i) => {
             if (recordId !== record.id || record.version < expectedVersion) return false
-            if (isFillFieldDenied(permissions?.[fieldId])) return true
+            if (fillReplayAccess(fieldId, permissions?.[fieldId]) === 'denied') return true
             const value = record.data[fieldId]
             return record.version > expectedVersion || (direction === 'undo' ? value !== cells[i].newValue : !isBulkFillEmpty(value))
           })) retire(permissions)
@@ -2759,13 +2769,11 @@ export function useMultitableGrid(opts: {
         const field = fieldsById.get(fieldId)
         const cell = JSON.stringify([recordId, fieldId])
         if (replay) {
-          const allowed = opts.canReplayFill?.(fieldId)
-          if (allowed === null) throw new Error('RANGE_STALE')
+          const access = fillReplayAccess(fieldId)
+          if (access === 'pending') throw new Error('RANGE_STALE')
           // Field grants apply across pages, even when this row needs a read-back.
-          if (allowed === false || isFillFieldDenied(fieldPermissions.value[fieldId])) {
-            throw new FillReplayConflict('RANGE_READ_ONLY')
-          }
-          if (hiddenFieldIds.value.includes(fieldId)) {
+          if (access === 'denied') throw new FillReplayConflict('RANGE_READ_ONLY')
+          if (access === 'hidden') {
             hidden = true
             return change // Another field in this batch may already be denied.
           }
