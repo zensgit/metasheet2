@@ -119,7 +119,7 @@ const { authAccessSnapshot, bulkImportRecordsMock, workbenchUserId } = vi.hoiste
     isAdmin: false,
   },
   bulkImportRecordsMock: vi.fn(),
-  workbenchUserId: { current: 'user_1' as string | Promise<string>, reads: 0 },
+  workbenchUserId: { current: 'user_1' as string | Promise<string | null>, reads: 0 },
 }))
 
 const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
@@ -2564,6 +2564,28 @@ describe('MultitableWorkbench view wiring', () => {
       await expectRefetch(shown, userId, resolveId)
     })
 
+    it('keeps calendar marks empty after an unavailable identity check until the next renewal', async () => {
+      const shown = await mountVisibleCalendar('user-cal-a')
+      workbenchUserId.current = Promise.resolve(null)
+      signInRecentBases('user-cal-a', 4102444801)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(workbenchUserId.reads).toBeGreaterThan(shown.reads)
+      expect(container!.querySelector('.meta-calendar__holiday')).toBeNull()
+      expect(dayMarks(shown.host).size).toBe(0)
+      container!.querySelectorAll<HTMLButtonElement>('.meta-calendar__nav-btn')[1].click()
+      await flushUi()
+      expect(read!.mock.calls).toHaveLength(shown.calls)
+
+      workbenchUserId.current = 'user-cal-a'
+      signInRecentBases('user-cal-a', 4102444802)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      expect(read!.mock.calls).toHaveLength(shown.calls + 1)
+      expect(read!.mock.calls.at(-1)?.[0].userId).toBe('user-cal-a')
+      expect(read!.mock.calls.at(-1)?.[0].from).not.toBe(shown.from)
+    })
+
     it('hides holiday chips and day marks when row ownership resets without a session notification', async () => {
       const shown = await mountVisibleCalendar('user-cal-a')
       workbenchUserId.current = 'user-cal-b'
@@ -3419,6 +3441,46 @@ describe('MultitableWorkbench view wiring', () => {
     expect(document.body.querySelector('.batch-push')).toBeNull()
     expect(document.body.querySelector('.bulk-fill')).toBeNull()
   })
+
+  it.each(['renewal', 'unavailable', 'different account', 'stale rows'] as const)(
+    'keeps a bulk fill preview only for the same owner across a session change: %s',
+    async (change) => {
+      signInRecentBases('user_1')
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-bulk-fill]')!.click()
+      await flushUi()
+      const select = document.body.querySelector<HTMLSelectElement>('.bulk-fill__entry select')!
+      select.value = 'fld_title'
+      select.dispatchEvent(new Event('change'))
+      await flushUi()
+      const input = document.body.querySelector<HTMLInputElement>('.bulk-fill__editor input')!
+      input.value = 'Keep this draft'
+      input.dispatchEvent(new Event('input'))
+      await flushUi()
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('.bulk-fill button'))
+        .find(button => button.textContent?.trim() === 'Preview changes')!.click()
+      await flushUi()
+      const preview = () => document.body.querySelector('.bulk-fill__preview')
+      const original = preview()
+      expect(original?.textContent).toContain('Keep this draft')
+
+      const identity = createDeferred<string | null>()
+      workbenchUserId.current = identity.promise
+      const nextUser = change === 'different account' ? 'user_2' : 'user_1'
+      if (change === 'stale rows') gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+      signInRecentBases(nextUser, 4102444801)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      const pending = preview()
+      identity.resolve(change === 'unavailable' ? null : nextUser)
+      await flushUi()
+      const expected = change === 'renewal' || change === 'unavailable' ? original : null
+      expect(pending).toBe(expected)
+      expect(preview()).toBe(expected)
+      expect(gridMock.patchBulkChanges).not.toHaveBeenCalled()
+    },
+  )
 
   it('closes a bulk fill preview when its source sheet changes', async () => {
     mountWorkbench()
