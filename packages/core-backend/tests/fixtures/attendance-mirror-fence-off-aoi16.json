@@ -7437,7 +7437,7 @@
   },
   "field-patch:rel-expression:derived": {
     "result": {
-      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_rel\",\"name\":\"Relation lookup\",\"type\":\"formula\",\"order\":4,\"property\":{\"expression\":\"={fld_aoi16_title}\"}},\"bulkRecompute\":{\"attempted\":1,\"recomputed\":0,\"taintSkipped\":1,\"failed\":false}}}",
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_rel\",\"name\":\"Relation lookup\",\"type\":\"formula\",\"order\":4,\"property\":{\"expression\":\"={fld_aoi16_title}\"}},\"bulkRecompute\":{\"attempted\":1,\"recomputed\":1,\"taintSkipped\":0,\"failed\":false}}}",
       "contentType": "application/json; charset=utf-8",
       "status": 200
     },
@@ -7554,6 +7554,16 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived",
+          [
+            "rec_aoi16_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data, xmin::text AS xmin FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])",
+        "tx": false
+      },
+      {
+        "params": [
           "sht_aoi16_source_derived"
         ],
         "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
@@ -7624,17 +7634,21 @@
       },
       {
         "params": [
+          "{\"fld_aoi16_rel\":\"synthetic title\"}",
           "rec_aoi16_identity",
-          "sht_aoi16_source_derived"
+          "sht_aoi16_source_derived",
+          "[{\"id\":\"fld_aoi16_rel\",\"name\":\"Relation lookup\",\"type\":\"formula\",\"property\":{\"expression\":\"={fld_aoi16_title}\"}},{\"id\":\"fld_aoi16_title\",\"name\":\"Title\",\"type\":\"string\",\"property\":{}}]",
+          1,
+          "100"
         ],
-        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2",
+        "sql": "WITH expected AS MATERIALIZED ( SELECT * FROM jsonb_to_recordset($4::jsonb) AS e(id text, name text, type text, property jsonb) ), locked_fields AS MATERIALIZED ( SELECT f.id, f.name, f.type, f.property FROM meta_fields f JOIN expected e ON e.id = f.id WHERE f.sheet_id = $3 ORDER BY f.id FOR SHARE OF f NOWAIT ), eligible AS MATERIALIZED ( SELECT $2::text AS id, pg_try_advisory_xact_lock(hashtextextended('multitable:patch-derived:' || $2::text, 0)) AS claimed WHERE NOT EXISTS ( SELECT 1 FROM expected e LEFT JOIN locked_fields f ON f.id = e.id WHERE f.id IS NULL OR f.name IS DISTINCT FROM e.name OR f.type IS DISTINCT FROM e.type OR NULLIF(f.property, 'null'::jsonb) IS DISTINCT FROM e.property ) ), locked_record AS MATERIALIZED ( SELECT r.id, r.version = $5 AND r.xmin::text = $6 AS current_input FROM meta_records r JOIN eligible e ON e.id = r.id AND e.claimed WHERE r.sheet_id = $3 FOR NO KEY UPDATE OF r SKIP LOCKED ), written AS ( UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = (SELECT id FROM locked_record WHERE current_input) AND sheet_id = $3 RETURNING id, xmin::text AS xmin ) SELECT COALESCE(r.current_input, false) AS current_input, w.xmin FROM eligible e LEFT JOIN locked_record r ON r.id = e.id LEFT JOIN written w ON w.id = e.id",
         "tx": false
       }
     ]
   },
   "field-patch:rel-expression:plain": {
     "result": {
-      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_rel\",\"name\":\"Relation lookup\",\"type\":\"formula\",\"order\":4,\"property\":{\"expression\":\"={fld_aoi16_title}\"}},\"bulkRecompute\":{\"attempted\":1,\"recomputed\":0,\"taintSkipped\":1,\"failed\":false}}}",
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_rel\",\"name\":\"Relation lookup\",\"type\":\"formula\",\"order\":4,\"property\":{\"expression\":\"={fld_aoi16_title}\"}},\"bulkRecompute\":{\"attempted\":1,\"recomputed\":1,\"taintSkipped\":0,\"failed\":false}}}",
       "contentType": "application/json; charset=utf-8",
       "status": 200
     },
@@ -7751,6 +7765,16 @@
       },
       {
         "params": [
+          "sht_aoi16_source_plain",
+          [
+            "rec_aoi16_identity"
+          ]
+        ],
+        "sql": "SELECT id, version, data, xmin::text AS xmin FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])",
+        "tx": false
+      },
+      {
+        "params": [
           "sht_aoi16_source_plain"
         ],
         "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
@@ -7811,10 +7835,14 @@
       },
       {
         "params": [
+          "{\"fld_aoi16_rel\":\"synthetic title\"}",
           "rec_aoi16_identity",
-          "sht_aoi16_source_plain"
+          "sht_aoi16_source_plain",
+          "[{\"id\":\"fld_aoi16_rel\",\"name\":\"Relation lookup\",\"type\":\"formula\",\"property\":{\"expression\":\"={fld_aoi16_title}\"}},{\"id\":\"fld_aoi16_title\",\"name\":\"Title\",\"type\":\"string\",\"property\":{}}]",
+          1,
+          "100"
         ],
-        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2",
+        "sql": "WITH expected AS MATERIALIZED ( SELECT * FROM jsonb_to_recordset($4::jsonb) AS e(id text, name text, type text, property jsonb) ), locked_fields AS MATERIALIZED ( SELECT f.id, f.name, f.type, f.property FROM meta_fields f JOIN expected e ON e.id = f.id WHERE f.sheet_id = $3 ORDER BY f.id FOR SHARE OF f NOWAIT ), eligible AS MATERIALIZED ( SELECT $2::text AS id, pg_try_advisory_xact_lock(hashtextextended('multitable:patch-derived:' || $2::text, 0)) AS claimed WHERE NOT EXISTS ( SELECT 1 FROM expected e LEFT JOIN locked_fields f ON f.id = e.id WHERE f.id IS NULL OR f.name IS DISTINCT FROM e.name OR f.type IS DISTINCT FROM e.type OR NULLIF(f.property, 'null'::jsonb) IS DISTINCT FROM e.property ) ), locked_record AS MATERIALIZED ( SELECT r.id, r.version = $5 AND r.xmin::text = $6 AS current_input FROM meta_records r JOIN eligible e ON e.id = r.id AND e.claimed WHERE r.sheet_id = $3 FOR NO KEY UPDATE OF r SKIP LOCKED ), written AS ( UPDATE meta_records SET data = data || $1::jsonb, updated_at = now() WHERE id = (SELECT id FROM locked_record WHERE current_input) AND sheet_id = $3 RETURNING id, xmin::text AS xmin ) SELECT COALESCE(r.current_input, false) AS current_input, w.xmin FROM eligible e LEFT JOIN locked_record r ON r.id = e.id LEFT JOIN written w ON w.id = e.id",
         "tx": false
       }
     ]

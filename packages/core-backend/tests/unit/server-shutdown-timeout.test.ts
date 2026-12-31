@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { pool as pgPool } from '../../src/db/pg'
 import { MetaSheetServer } from '../../src/index'
+import * as multitable from '../../src/routes/univer-meta'
 
 // R-71 ⑦.2 gate 10: the final shutdown barrier's SHUTDOWN_TIMEOUT branch (MetaSheetServer.stopOnce).
 // A YiDa drain that never settles must hold the database pool open: the bounded 10 s wait rejects with
@@ -13,6 +14,7 @@ const RUNTIMES = ['yidaOwnerRuntime', 'yidaInitializationRuntime', 'yidaConnecti
 type RuntimeField = (typeof RUNTIMES)[number]
 type Drain = () => Promise<void>
 type ShutdownHost = Record<RuntimeField, { stop(): Promise<void> }> & {
+  stopPatchFormulaRecovery?: Drain
   logger: { warn(message: string): void }
   waitForShutdownBarrier(tasks: Array<Promise<unknown>>, failureCode: string, timeoutMessage: string): Promise<void>
 }
@@ -34,7 +36,7 @@ function shutdownHost(drains: Partial<Record<RuntimeField, Drain>> = {}) {
   const barrier = vi.spyOn(host, 'waitForShutdownBarrier')
   const finalBarrierCalls = () => barrier.mock.calls.filter(([, code]) => code === 'SHUTDOWN_TIMEOUT')
   const timeoutWarnings = () => warn.mock.calls.filter(([message]) => message === TIMEOUT_MESSAGE).length
-  return { server, stops, finalBarrierCalls, timeoutWarnings }
+  return { server, host, stops, finalBarrierCalls, timeoutWarnings }
 }
 
 type Outcome = { state: 'pending' } | { state: 'resolved' } | { state: 'rejected'; error: unknown }
@@ -124,6 +126,61 @@ describe('MetaSheetServer final shutdown barrier timeout (SHUTDOWN_TIMEOUT)', ()
     expect(Date.now() - started).toBeLessThan(9_000)
     expect(timeoutWarnings()).toBe(0)
     expect(poolEnd).not.toHaveBeenCalled()
+  })
+
+  it.each(['finished', 'still locked'] as const)('drains deferred PATCH formulas before closing the pool (%s)', async mode => {
+    expect(pgPool).not.toBeNull()
+    const poolEnd = vi.spyOn(pgPool!, 'end').mockResolvedValue(undefined)
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const drain = vi.spyOn(multitable, 'drainPatchFormulaRepairs').mockReturnValue(pending)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { server, finalBarrierCalls, timeoutWarnings } = shutdownHost()
+    const stop = server.stop()
+    const outcome = observe(stop)
+    try {
+      await until(() => finalBarrierCalls().length === 1, 'final barrier installed')
+      expect(drain).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(outcome.current.state).toBe('pending')
+      expect(poolEnd).not.toHaveBeenCalled()
+      if (mode === 'finished') {
+        release()
+        await stop
+        expect(poolEnd).toHaveBeenCalledTimes(1)
+        expect(timeoutWarnings()).toBe(0)
+      } else {
+        await vi.advanceTimersByTimeAsync(1)
+        await expect(stop).rejects.toThrow(/^SHUTDOWN_TIMEOUT$/)
+        expect(timeoutWarnings()).toBe(1)
+        expect(poolEnd).not.toHaveBeenCalled()
+      }
+    } finally {
+      release()
+    }
+  })
+
+  it('joins a final repair scan before waiting for the work that it can still enqueue', async () => {
+    const poolEnd = vi.spyOn(pgPool!, 'end').mockResolvedValue(undefined)
+    let finishScan!: () => void
+    const scanning = new Promise<void>(resolve => { finishScan = resolve })
+    const drain = vi.spyOn(multitable, 'drainPatchFormulaRepairs').mockResolvedValue(undefined)
+    const { server, host, finalBarrierCalls } = shutdownHost()
+    const stopScan = vi.fn(() => scanning)
+    host.stopPatchFormulaRecovery = stopScan
+    const stop = server.stop()
+    try {
+      await until(() => finalBarrierCalls().length === 1, 'final barrier installed')
+      expect(stopScan).toHaveBeenCalledTimes(1)
+      expect(drain).not.toHaveBeenCalled()
+      expect(poolEnd).not.toHaveBeenCalled()
+    } finally {
+      finishScan()
+      await stop
+    }
+    expect(drain).toHaveBeenCalledTimes(1)
+    expect(poolEnd).toHaveBeenCalledTimes(1)
+    expect(drain.mock.invocationCallOrder[0]).toBeLessThan(poolEnd.mock.invocationCallOrder[0])
   })
 
   it('control: settled YiDa drains pass the barrier and the pool closes exactly once', async () => {

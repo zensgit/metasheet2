@@ -32,6 +32,8 @@ const fullCapabilities = {
   canComment: true,
   canManageAutomation: true,
   canExport: true,
+  canSendNotification: false,
+  canSubmitApproval: false,
 }
 
 function createMockEventBus() {
@@ -562,7 +564,7 @@ describe('RecordService', () => {
       const result = await service.patchRecord(input)
       expect(recalc.mock.calls).toEqual([[expect.any(Function), input.sheetId, input.recordId, ['fld_title'], result.fields, [
         { id: 'fld_title', name: 'Title', type: 'string', property: {} },
-      ], { count: 0 }]])
+      ], { count: 0 }, undefined]])
       expect(order).toEqual(['commit', 'record hook', 'recalculate', 'publish'])
       expect(mockPublish.mock.calls).toEqual([[{
         ...ownEvent,
@@ -661,15 +663,19 @@ describe('RecordService', () => {
       expect(mockPublish).not.toHaveBeenCalled()
     })
 
-    it('returns the saved record and publishes the original patch when recalculation throws', async () => {
+    it.each([false, true])('returns the saved record and publishes the original patch when recalculation throws (staged=%s)', async staged => {
       const failure = new Error('Formula calculation unavailable')
       const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
         const service = createService()
         const postCommit = vi.fn()
         service.setPostCommitHooks([postCommit])
+        const handoff = { incomplete: false }
+        const record = vi.fn(async () => {})
         service.setPatchRecalcHook(async () => { throw failure })
-        const result = await service.patchRecord(input)
+        const result = await service.patchRecord({ ...input, formulaEdit: staged ? { record, handoff } : undefined })
+        expect(record).toHaveBeenCalledTimes(staged ? 1 : 0)
+        expect(handoff.incomplete).toBe(staged)
         expect(result).toEqual({
           recordId: input.recordId, sheetId: input.sheetId, patch: input.data, version: 5,
           fields: [{ id: 'fld_title', name: 'Title', type: 'string', order: 0, property: {} }],

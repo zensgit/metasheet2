@@ -38,7 +38,7 @@ suite('MO-S2b reference manifests against the migrated schema', () => {
     await admin.query(`CREATE DATABASE ${scratchName}`)
     const parsed = new URL(baseUrl!)
     parsed.pathname = `/${scratchName}`
-    const env = { ...process.env, DATABASE_URL: parsed.toString() }
+    const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: parsed.toString() }
     delete env.MIGRATION_EXCLUDE
     const migrate = spawnSync('pnpm', ['run', '--silent', 'db:migrate'], { cwd: backendDir, env, encoding: 'utf8', timeout: 240_000 })
     if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)

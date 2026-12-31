@@ -27,6 +27,11 @@
  * fields began to take the sheet's field rows first (lockSheetFieldRows). Nothing else changed, except that this file's
  * world now answers the page's field list too, so `field-patch:rel-expression` runs its recompute to the end.
  *
+ * The two rel-expression cases now answer the versioned read and the conditional merge. The earlier fake
+ * returned no row for the old formula read, so it recorded a permission skip. With both reads modeled,
+ * old and new handlers return identical results in all 126 cases. Only these two statement traces differ.
+ * The field-create fixture is unchanged.
+ *
  * Mock query, no database.
  */
 import { createHash } from 'node:crypto'
@@ -146,7 +151,7 @@ type RevisionRow = {
 }
 type World = {
   fields: FieldRow[]
-  records: Array<{ id: string; sheet_id: string; version: number; data: Record<string, unknown> }>
+  records: Array<{ id: string; sheet_id: string; version: number; xmin?: string; data: Record<string, unknown> }>
   registry: Array<{ sheet_id: string; project_id: string; object_id: string; plugin_name: string }>
   revisions: RevisionRow[]
   /** Revision ids the sheet's field history read does not return. */
@@ -262,6 +267,19 @@ function answer(sql: string, params: unknown[]): unknown[] {
   }
   if (sql === 'SELECT id FROM meta_fields WHERE sheet_id = $1 AND "order" >= $2') {
     return world.fields.filter((f) => f.sheet_id === p0 && f.order >= Number(params[1])).map((f) => ({ id: f.id }))
+  }
+  if (sql === 'SELECT id, version, data, xmin::text AS xmin FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])') {
+    const ids = params[1] as string[]
+    return world.records.filter(r => r.sheet_id === p0 && ids.includes(r.id))
+      .map(r => ({ id: r.id, version: r.version, xmin: r.xmin ?? '100', data: structuredClone(r.data) }))
+  }
+  if (sql.startsWith('WITH expected AS MATERIALIZED') && sql.includes('UPDATE meta_records SET data = data || $1::jsonb')) {
+    const row = world.records.find(r => r.id === params[1] && r.sheet_id === params[2])
+    if (!row) return []
+    if (params[4] !== row.version || params[5] !== (row.xmin ?? '100')) return [{ current_input: false, xmin: null }]
+    row.data = { ...row.data, ...JSON.parse(String(p0)) }
+    row.xmin = String(Number(row.xmin ?? '100') + 1)
+    return [{ current_input: true, xmin: row.xmin }]
   }
   if (sql === 'SELECT id, data FROM meta_records WHERE sheet_id = $1') {
     return world.records.filter((r) => r.sheet_id === p0).map((r) => ({ id: r.id, data: JSON.parse(JSON.stringify(r.data)) }))
@@ -607,6 +625,22 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
   it.skipIf(Boolean(CAPTURE_TARGET))('the capture holds exactly the cases this file runs, none of them a registry read', () => {
     expect(Object.keys(baseline).sort()).toEqual(CASES.map((testCase) => testCase.key).sort())
     for (const entry of Object.values(baseline)) expect(entry.statements.filter(isMirrorRegistryRead)).toEqual([])
+  })
+
+  it('switch on: a local formula replacing a relation formula writes only its own value without a record edit', async () => {
+    setSwitch('true')
+    for (const foreign of ['plain', 'derived'] as const) {
+      const key = `field-patch:rel-expression:${foreign}`
+      const original = worldOf(foreign).records[0]
+      const observed = await observe(CASES.find(c => c.key === key)!)
+      const result = observed.result as { status: number; body: string }
+      expect(result.status, key).toBe(200)
+      expect(JSON.parse(result.body).data.bulkRecompute, key).toEqual({
+        attempted: 1, recomputed: 1, taintSkipped: 0, failed: false,
+      })
+      expect(world.records[0].data, key).toEqual({ ...original.data, [F.rel]: original.data[F.title] })
+      expect(world.records[0].version, key).toBe(original.version)
+    }
   })
 
   const OFF_SPELLINGS: Array<[string, string | undefined]> = [
@@ -1163,7 +1197,10 @@ describe('AOI-16 mirror fence — under enforcement, chart data and the test-run
       seen[`drop ${fieldId === F.lookup ? 'lookup' : 'own lookup'}`] = editOutcome(observed)
     }
     const all = [...Object.values(F), OWN.link, OWN.lookup]
-    const withheldFor = { 'admin:org': [F.formula, F.lookup, F.rel, F.chained, F.rollup], 'admin:owner': [F.formula, OWN.lookup] }
+    const withheldFor: Record<'admin:org' | 'admin:owner', typeof all> = {
+      'admin:org': [F.formula, F.lookup, F.rel, F.chained, F.rollup],
+      'admin:owner': [F.formula, OWN.lookup],
+    }
     const refusedDrop = { status: 403, refusal: true, writes: false, fenceFirst: true }
     expect(seen).toEqual({
       'chart admin:org formula': { restricted: true, labels: [] },

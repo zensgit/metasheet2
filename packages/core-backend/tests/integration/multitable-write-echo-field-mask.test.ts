@@ -97,9 +97,15 @@ describeIfDatabase('F3 write-echo field mask (real DB)', () => {
   beforeAll(async () => {
     app = express()
     app.use(express.json())
-    app.use((req, _res, next) => { ;(req as any).user = currentUser; next() })
+    app.use((req, _res, next) => {
+      req.user = currentUser
+      next()
+    })
     app.use('/api/multitable', univerMetaRouter())
 
+    await q(`INSERT INTO users (id, email, name, password_hash, role, permissions, is_active)
+      VALUES ($1, $2, $1, 'x', 'member', $3::jsonb, TRUE)`,
+    [USER_ID_2, USER_ID_2 + '@example.invalid', JSON.stringify(['multitable:write'])])
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [BASE_ID, 'F3 Base'])
     await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [SHEET_ID, BASE_ID, 'F3 Sheet'])
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [FLD_VISIBLE, SHEET_ID, 'Visible', 'number', '{}', 1])
@@ -121,6 +127,7 @@ describeIfDatabase('F3 write-echo field mask (real DB)', () => {
     await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID]).catch(() => {})
+    await q('DELETE FROM users WHERE id = $1', [USER_ID_2])
   })
 
   test('sentinel: DATABASE_URL set', () => { expect(process.env.DATABASE_URL).toBeTruthy() })
@@ -204,7 +211,7 @@ describeIfDatabase('F3 write-echo field mask (real DB)', () => {
   test.each([
     { target: 'field', table: 'meta_fields', id: FLD_FORMULA },
     { target: 'record', table: 'meta_records', id: REC_ID },
-  ])('a committed edit skips the derived merge while the $target row is locked', async ({ table, id }) => {
+  ])('a committed edit returns while the $target row is locked and repairs after release', async ({ table, id }) => {
     currentUser = { id: USER_ID_2, roles: ['member'], perms: ['multitable:write'] }
     raceServer.setApp(app)
     const seed = await q(
@@ -267,6 +274,21 @@ describeIfDatabase('F3 write-echo field mask (real DB)', () => {
         .filter((event) => event.kind === 'record-updated' && event.recordId === REC_ID)
       expect(recordEvents).toHaveLength(1)
       expect(recordEvents[0].recordPatches?.[0]?.patch).toEqual({ [FLD_VISIBLE]: 41 })
+      // Finish this record's background pass before the next test installs
+      // a different interleaving on the same formula and the same row.
+      releaseLock.resolve(undefined)
+      await lock
+      await vi.waitFor(async () => {
+        const stored = await q('SELECT version, data FROM meta_records WHERE id = $1', [REC_ID])
+        expect(stored.rows[0]).toMatchObject({
+          version: version + 1, data: { [FLD_VISIBLE]: 41, [FLD_FORMULA]: 42, [FLD_SECRET]: SECRET_INITIAL },
+        })
+        const repairs = publish.mock.calls.map(([event]) => event)
+          .filter(event => event.recordIds?.includes(REC_ID) && event.fieldIds?.includes(FLD_FORMULA))
+        expect(repairs).toHaveLength(1)
+        expect(repairs[0].actorId).toBeUndefined()
+        expect(repairs[0].recordPatches).toBeUndefined()
+      }, { timeout: 5_000 })
     } finally {
       releaseLock.resolve(undefined)
       await Promise.allSettled([edit, lock])

@@ -39,10 +39,15 @@ import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { FormulaFencedWriteError, MultitableFormulaEngine } from '../../src/multitable/formula-engine'
 import * as realtime from '../../src/multitable/realtime-publish'
-import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { drainPatchFormulaRepairs, startPatchFormulaRecovery, univerMetaRouter } from '../../src/routes/univer-meta'
 import { usePinnedServer } from '../utils/pinned-server'
+import { defineFormulaPatchConsistencyCases } from './multitable-formula-patch-consistency-realdb.cases'
+import { definePatchFormulaJournalCases } from './multitable-patch-formula-journal-realdb.cases'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
+
+describeIfDatabase('Formula consistency after REST and grid patches', defineFormulaPatchConsistencyCases)
+describeIfDatabase('Ordinary PATCH formula repair journal', definePatchFormulaJournalCases)
 
 const TS = Date.now()
 const BASE_ID = `base_afull_${TS}`
@@ -109,7 +114,10 @@ describeIfDatabase('multitable formula-over-lookup A-full (real DB)', () => {
   beforeAll(async () => {
     app = express()
     app.use(express.json())
-    app.use((req, _res, next) => { ;(req as any).user = currentUser; next() })
+    app.use((req, _res, next) => {
+      Object.assign(req, { user: currentUser })
+      next()
+    })
     app.use('/api/multitable', univerMetaRouter())
 
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [BASE_ID, 'A-full Base'])
@@ -363,6 +371,9 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
     })
     patchApp.use('/api/multitable', univerMetaRouter())
     server.setApp(patchApp)
+    await q(`INSERT INTO users (id, email, name, password_hash, role, permissions, is_active)
+      VALUES ($1, $2, $1, 'x', 'member', $3::jsonb, TRUE)`,
+    [fixtureId('actor'), fixtureId('actor') + '@example.invalid', JSON.stringify(['multitable:read', 'multitable:write'])])
 
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [base, 'Formula editing'])
     await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3), ($4,$2,$5)',
@@ -408,6 +419,8 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
   })
 
   afterAll(async () => {
+    await q('DELETE FROM meta_patch_formula_edits WHERE sheet_id = ANY($1::text[])', [[source, derived, summary]])
+    await q('DELETE FROM users WHERE id = $1', [fixtureId('actor')])
     await q('DELETE FROM formula_dependencies WHERE sheet_id = ANY($1::text[])', [[derived, summary]])
     await q('DELETE FROM meta_links WHERE field_id = ANY($1::text[])', [[link, secondLink, orders]])
     await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [[source, derived, summary]])
@@ -528,6 +541,19 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
       }
       if (scenario === 'denied') await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND field_id = $2', [derived, total])
     }
+    const pending = () => q('SELECT ticket FROM meta_patch_formula_edits WHERE record_id = $1', [order])
+    if (scenario === 'source-error' || scenario === 'target-error') {
+      // A tolerated post-commit error must not acknowledge unfinished work.
+      expect((await pending()).rows).toHaveLength(1)
+      await q('UPDATE meta_patch_formula_edits SET due_at = now() WHERE record_id = $1', [order])
+      const stop = startPatchFormulaRecovery()
+      await stop()
+      await drainPatchFormulaRepairs()
+      expect(await readField(order, derived, total)).toBe(30)
+      expect(await readField(report, summary, doubleAmount)).toBe(60)
+      expect(await readField(report, summary, doubleUnits)).toBe(6)
+    }
+    expect((await pending()).rows).toHaveLength(0)
   })
 
   test('recalculates a formula over the newly linked lookup value', async () => {

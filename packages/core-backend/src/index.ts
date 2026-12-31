@@ -477,7 +477,7 @@ import plmEmbedDiscussionWriteRouter from './routes/plm-embed-discussion'
 import plmEmbedDiscussionReadRouter from './routes/plm-embed-discussion-read'
 import { createHostPluginStorage } from './plugins/plugin-durable-storage'
 import { univerMockRouter } from './routes/univer-mock'
-import { invalidateSheetDisplayNameCaches, univerMetaRouter } from './routes/univer-meta'
+import { drainPatchFormulaRepairs, invalidateSheetDisplayNameCaches, startPatchFormulaRecovery, univerMetaRouter } from './routes/univer-meta'
 import {
   createRecoveryArchiveApplication,
   type RecoveryArchiveApplication,
@@ -725,6 +725,7 @@ export class MetaSheetServer {
   private automationServiceReady = false
   private apiGateway?: APIGateway
   private stopHandoffNoticeRecovery?: () => Promise<void>
+  private stopPatchFormulaRecovery?: () => Promise<void>
   private stopHandoffFlowRecovery?: () => Promise<void>
   private yjsCleanupTimer?: NodeJS.Timeout
   /** The orderly stop of the realtime record documents; set where they are started. */
@@ -4318,6 +4319,8 @@ export class MetaSheetServer {
 
   private async stopOnce(signal: string): Promise<void> {
     this.multiOrgFence.stop()
+    const finalRepairScan = this.stopPatchFormulaRecovery?.()
+    this.stopPatchFormulaRecovery = undefined
     // Latch/abort synchronously, then await below before DB teardown. PluginLoader
     // unloadAll does not await its hooks and is not an adequate draining barrier.
     // The realtime record documents stop in the first stretch, next to the other drains and not
@@ -4432,6 +4435,11 @@ export class MetaSheetServer {
     const shutdownTasks: Promise<void>[] = [yjsDocumentsStop, yidaOwnerDrain, yidaInitializationDrain, yidaConnectionTestDrain, yidaReconciliationDrain]
     // R-69 1b-ii: integration-job continuations (port call, heartbeat, Tx B) ride the FINAL barrier (T12).
     shutdownTasks.push(this.observeShutdownTask(this.drainIntegrationJobsForShutdown()))
+    // An accepted PATCH can return before its locked formulas and their
+    // dependants finish. Wait after HTTP drains and before closing the pool.
+    shutdownTasks.push(this.observeShutdownTask(
+      finalRepairScan ? finalRepairScan.then(drainPatchFormulaRepairs) : drainPatchFormulaRepairs(),
+    ))
 
     // 0. Stop background tasks
     shutdownTasks.push(Promise.resolve().then(() => {
@@ -6010,6 +6018,7 @@ export class MetaSheetServer {
 
     // Background tasks (after server starts listening)
     if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      this.stopPatchFormulaRecovery = startPatchFormulaRecovery()
       this.stopOperationAuditRetention = startOperationAuditRetention({ logger: this.logger })
       this.stopAuditPartitionEnsure = startAuditLogPartitionEnsure({ logger: this.logger })
       this.stopMultitableAttachmentCleanup = startMultitableAttachmentCleanup({ logger: this.logger })

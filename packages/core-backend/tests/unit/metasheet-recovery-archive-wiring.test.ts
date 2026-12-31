@@ -14,6 +14,7 @@ const indexSource = readFileSync(new URL('../../src/index.ts', import.meta.url),
 
 vi.mock('../../src/routes/univer-meta', () => ({
   univerMetaRouter: routeMocks.univerMetaRouter,
+  drainPatchFormulaRepairs: async () => undefined,
 }))
 
 import {

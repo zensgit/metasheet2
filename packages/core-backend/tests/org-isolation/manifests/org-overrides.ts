@@ -97,6 +97,9 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))': 'none',
   'delay src/routes/admin-routes.ts (module) setImmediate((function))': 'none',
   // MX-18
+  'delay src/multitable/patch-formula-repair.ts createPatchFormulaRepairQueue.schedule setTimeout((function))': 'object',
+  'start src/index.ts MetaSheetServer.startOnce startPatchFormulaRecovery()': 'object',
+  'timer src/multitable/patch-formula-journal.ts createJournaledPatchRepairs.start setInterval(tick)': 'object',
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()': 'object',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)': 'object',
   'timer-call src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker schedule((function))': 'object',

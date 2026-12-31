@@ -283,6 +283,7 @@ describe('RecordWriteService', () => {
       ['fld_name'],
       undefined,
       'user1',
+      undefined,
     )
     // Editing client: the computed formula value rides back in the response records.
     expect(result.records).toEqual(
@@ -538,9 +539,8 @@ describe('RecordWriteService', () => {
     await expect(service.patchRecords(input)).rejects.toThrow(RecordNotFoundError)
   })
 
-  it('should handle link field mutations by validating targets exist', async () => {
+  function buildLinkPatch(targets = ['foreign_rec1']) {
     const linkHelpers = createMockHelpers({
-      normalizeLinkIds: () => ['foreign_rec1'],
       parseLinkFieldConfig: () => ({ foreignSheetId: 'sheet2', limitSingleRecord: false }),
     })
 
@@ -565,7 +565,7 @@ describe('RecordWriteService', () => {
     ])
 
     const changesByRecord = new Map([
-      ['rec1', [{ fieldId: 'fld_link', value: ['foreign_rec1'] }]],
+      ['rec1', [{ fieldId: 'fld_link', value: targets }]],
     ])
 
     const input = buildTestInput({
@@ -577,10 +577,49 @@ describe('RecordWriteService', () => {
     })
 
     const service = new RecordWriteService(linkPool, eventBus as any, linkHelpers)
+    return { service, input, linkPool, linkHelpers }
+  }
+
+  it('should handle link field mutations by validating targets exist', async () => {
+    const { service, input } = buildLinkPatch()
     const result = await service.patchRecords(input)
 
     expect(result.updated).toHaveLength(1)
   })
+
+  it.each(['clear', 'read', 'unlink', 'insert'] as const)(
+    'a lock failure during the authored link %s never enters post-commit formula repair', async step => {
+      const { service, input, linkPool, linkHelpers } = buildLinkPatch(step === 'clear' ? [] : undefined)
+      const failure = Object.assign(new Error('synthetic lock conflict'), { code: step === 'insert' ? '40P01' : '55P03' })
+      const statements: string[] = []
+      linkPool.transaction = handler => handler({
+        query: async (sql, params) => {
+          if (sql.includes('meta_links')) {
+            const stmt = sql.trim()
+            statements.push(stmt)
+            if (stmt.startsWith('SELECT') && step !== 'read') {
+              return { rows: step === 'unlink' ? [{ foreign_record_id: 'previous' }] : [] }
+            }
+            throw failure
+          }
+          return linkPool.query(sql, params)
+        },
+      })
+      const result = service.patchRecords(input)
+      if (step === 'insert') await expect(result).rejects.toThrow('Linked records changed concurrently')
+      else await expect(result).rejects.toBe(failure)
+      expect(statements.at(-1)).toContain({
+        clear: 'DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2',
+        read: 'SELECT foreign_record_id FROM meta_links',
+        unlink: 'AND foreign_record_id = ANY',
+        insert: 'INSERT INTO meta_links',
+      }[step])
+      expect(linkHelpers.recalculateFormulaFields).not.toHaveBeenCalled()
+      expect(linkHelpers.computeDependentLookupRollupRecords).not.toHaveBeenCalled()
+      expect(mockPublish).not.toHaveBeenCalled()
+      expect(eventBus.emit).not.toHaveBeenCalled()
+    },
+  )
 
   it('should throw RecordValidationError when linked records are missing', async () => {
     const linkHelpers = createMockHelpers({
@@ -955,7 +994,8 @@ describe('RecordWriteService', () => {
         createYjsInvalidationPostCommitHook(invalidator),
       ])
 
-      await service.patchRecords(buildTestInput())
+      const input = buildTestInput({ formulaDefinitions: [] })
+      await service.patchRecords(input)
 
       expect(invalidator).toHaveBeenCalledOnce()
       expect(helpers.computeDependentLookupRollupRecords).toHaveBeenCalledOnce()
@@ -966,6 +1006,10 @@ describe('RecordWriteService', () => {
         'sheet1',
         ['rec1'],
         ['fld_name'],
+        {
+          editAccess: input.access, changedByRecord: new Map([['rec1', new Set(['fld_name'])]]),
+          materializedByRecord: new Map(), skipped: { count: 0 },
+        },
       )
       expect(invalidator.mock.invocationCallOrder[0]).toBeLessThan(
         vi.mocked(helpers.computeDependentLookupRollupRecords).mock.invocationCallOrder[0],
@@ -1370,7 +1414,7 @@ describe('RecordWriteService', () => {
     it('in the source it stands after the writer fence and before the first row lock of the write transaction', () => {
       const source = readFileSync(join(__dirname, '../../src/multitable/record-write-service.ts'), 'utf8')
         .split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n')
-      const transaction = source.indexOf('const { updates, committedOwners, mirrorOwners } = await this.pool.transaction(async ({ query }) => {')
+      const transaction = source.indexOf('const { updates, committedOwners, mirrorOwners, changedByRecord } = await this.pool.transaction(async ({ query }) => {')
       expect(transaction).toBeGreaterThan(-1)
       const body = source.slice(transaction)
       const fence = body.indexOf('await fenceWriterEntry(query, sheetId')
@@ -1379,6 +1423,9 @@ describe('RecordWriteService', () => {
       expect(fence).toBeGreaterThan(-1)
       expect(call).toBeGreaterThan(fence)
       expect(rowLock).toBeGreaterThan(call)
+      const stage = body.indexOf('await input.formulaEdit.record(query, sheetId, changedByRecord,')
+      expect(stage).toBeGreaterThan(rowLock)
+      expect(body.indexOf('return { updates: updated, committedOwners, mirrorOwners, changedByRecord }')).toBeGreaterThan(stage)
       expect(source.split('input.documentWrite.beforeRecordLocks(')).toHaveLength(2)
     })
   })

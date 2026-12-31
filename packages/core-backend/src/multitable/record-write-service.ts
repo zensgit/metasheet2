@@ -7,7 +7,7 @@
  *
  * Steps:
  * 1. DB transaction (SELECT FOR UPDATE → version check → field-type handling → data || patch::jsonb → link mutation → version++)
- * 2. Computed field recalculation (lookup/rollup via applyLookupRollup)
+ * 2. Hydrate lookup/rollup values and materialize source formulas
  * 3. Related record recomputation (cross-sheet dependent lookup/rollup)
  * 4. Link/attachment summary rebuild
  * 5. Realtime broadcast
@@ -41,6 +41,10 @@ import {
 import { recordRecordRevision } from './record-history-service'
 import { readRecordVersionRange, type RecordVersionMarker, type RecordVersionRevision } from './record-version-range'
 import { fenceWriterEntry } from './canonical-sheet-fence'
+import type { PatchDerivedRead } from './derived-write-fence'
+import type { PatchEditStage } from './patch-formula-edits'
+import type { EditHandoff } from './patch-formula-journal'
+import type { SheetFieldDefinition } from './loaders'
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import { mintOperation, sealOperation, OperationLedger } from './operation-ledger'
 import {
@@ -296,6 +300,11 @@ export interface RecordVersionMismatchFacts {
 export interface RecordPatchInput {
   sheetId: string
   changesByRecord: Map<string, RecordChange[]>
+  /** Grid PATCH only. Raw definitions before codec normalization, empty for a sheet
+   * without source formulas (its dependents can still have formulas). */
+  formulaDefinitions?: SheetFieldDefinition[]
+  /** Only the ordinary grid routes supply a transactional recovery receipt. */
+  formulaEdit?: PatchEditStage
   actorId: string | null
   fields: UniverMetaField[]
   /**
@@ -408,6 +417,47 @@ export interface RecordPatchResult {
 // Injectable helpers — these live in univer-meta.ts and depend on `req`
 // ---------------------------------------------------------------------------
 
+export type PatchFormulaInputs = {
+  handoff?: EditHandoff
+  editAccess: AccessInfo
+  definitions: SheetFieldDefinition[]
+  readable: Set<string>
+  changedByRecord: ReadonlyMap<string, ReadonlySet<string>>
+  incomplete: Map<string, Set<string>>
+  reads: Map<string, PatchDerivedRead>
+  skipped: { count: number }
+}
+
+export type PatchRelatedInputs = {
+  handoff?: EditHandoff
+  editAccess: AccessInfo
+  changedByRecord: ReadonlyMap<string, ReadonlySet<string>>
+  materializedByRecord: ReadonlyMap<string, ReadonlySet<string>>
+  skipped: { count: number }
+}
+
+/** Keep the row stamp and the data it describes in the same read. Grid patches can
+ * reuse this snapshot for both the hydrated response and the formula calculation. */
+export async function loadPatchSourceRows(
+  query: QueryFn,
+  sheetId: string,
+  ids: string[],
+  normalize: (value: unknown) => Record<string, unknown>,
+  reads?: Map<string, PatchDerivedRead>,
+): Promise<UniverMetaRecord[]> {
+  const result = await query(
+    reads
+      ? 'SELECT id, version, data, xmin::text AS xmin FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])'
+      : 'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
+    [sheetId, ids],
+  )
+  return (result.rows as Array<{ id: string; version: number; data: unknown; xmin: string }>).map(row => {
+    const version = Number(row.version ?? 0)
+    reads?.set(row.id, { sheetId, version, xmin: row.xmin })
+    return { id: row.id, version, data: normalize(row.data) }
+  })
+}
+
 /** Helpers injected at construction time so we don't couple to Express `req`. */
 export interface RecordWriteHelpers {
   normalizeLinkIds: (value: unknown) => string[]
@@ -449,11 +499,12 @@ export interface RecordWriteHelpers {
     rows: UniverMetaRecord[],
     relationalLinkFields: RelationalLinkField[],
     linkValuesByRecord: Map<string, Map<string, string[]>>,
+    incomplete?: Map<string, Set<string>>,
   ) => Promise<void>
   /**
    * Recompute related (linked) records' lookup/rollup echoes — and, A-full (design #2410),
    * one-hop formula propagation: related records whose lookup/rollup resolve to the edited
-   * source sheet AND whose targetFieldId is in `changedFieldIds` get their formulas
+   * source sheet AND whose target or filter fields changed on a linked record get their formulas
    * recomputed + materialized. Returned `data` is masked per the related sheet's field-read
    * gate (echo only — the recompute itself runs on the full hydrated row). FOL-1 (followups
    * design 2026-06-10 §2.1): `affectedFieldIds` is per-record UNMASKED metadata (affected
@@ -465,6 +516,7 @@ export interface RecordWriteHelpers {
     sourceSheetId: string,
     updatedRecordIds: string[],
     changedFieldIds: string[],
+    patch?: PatchRelatedInputs,
   ) => Promise<Array<{ sheetId: string; recordId: string; data: Record<string, unknown>; affectedFieldIds: string[] }>>
   /**
    * Recalculate `formula` fields for the given just-updated records when a
@@ -489,7 +541,8 @@ export interface RecordWriteHelpers {
     // `recalculateFormulaFieldsForActor` (univer-meta.ts), so a collaborative edit gets the
     // byte-identical taint-skip discipline as a REST write by the same actor.
     actorId?: string | null,
-  ) => Promise<Array<{ recordId: string; data: Record<string, unknown> }>>
+    patch?: PatchFormulaInputs,
+  ) => Promise<Array<{ recordId: string; data: Record<string, unknown>; version?: number }>>
   loadLinkValuesByRecord: (
     query: QueryFn,
     recordIds: string[],
@@ -731,7 +784,7 @@ export class RecordWriteService {
    * 1. DB transaction: SELECT FOR UPDATE → version check → field-type handling
    *    → `data || patch::jsonb` → link mutation → version++
    * 2. Post-commit hooks (best effort, immediately after commit)
-   * 3. Computed field recalculation (lookup/rollup)
+   * 3. Hydrate lookup/rollup values and materialize source formulas
    * 4. Related record recomputation (cross-sheet)
    * 5. Link/attachment summary rebuild for response
    * 6. Realtime broadcast via `publishMultitableSheetRealtime()`
@@ -891,7 +944,7 @@ export class RecordWriteService {
     if (linkWriterFencePlan) {
       assertLinkWriterFencePlanMatchesFieldGuards(linkWriterFencePlan, fieldById)
     }
-    const { updates, committedOwners, mirrorOwners } = await this.pool.transaction(async ({ query }) => {
+    const { updates, committedOwners, mirrorOwners, changedByRecord } = await this.pool.transaction(async ({ query }) => {
       const committedOwners: YjsRecordIncarnation[] = []
       // W0-1 L4 (canonical fence): fence FIRST — before the preWriteGuard check and every mutation — then
       // refuse if a recovery holds a durable block. Covers the bulk / AI / OAPI patch family in one place.
@@ -1224,25 +1277,16 @@ export class RecordWriteService {
                 )
                 clearedIds = (current as any).rows.map((r: any) => String(r.foreign_record_id))
               }
-              try {
-                await query('DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2', [fieldId, recordId])
-              } catch (err) {
-                throw err
-              }
+              await query('DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2', [fieldId, recordId])
               collectMirrorInvalidation(cfg, clearedIds)
               continue
             }
 
-            let existingIds: string[] = []
-            try {
-              const current = await query(
-                'SELECT foreign_record_id FROM meta_links WHERE field_id = $1 AND record_id = $2',
-                [fieldId, recordId],
-              )
-              existingIds = (current as any).rows.map((r: any) => String(r.foreign_record_id))
-            } catch (err) {
-              throw err
-            }
+            const current = await query(
+              'SELECT foreign_record_id FROM meta_links WHERE field_id = $1 AND record_id = $2',
+              [fieldId, recordId],
+            )
+            const existingIds = (current.rows as Array<{ foreign_record_id: string }>).map(row => String(row.foreign_record_id))
 
             const existing = new Set(existingIds)
             const next = new Set(ids)
@@ -1252,14 +1296,10 @@ export class RecordWriteService {
             collectMirrorInvalidation(cfg, [...toInsert, ...toDelete])
 
             if (toDelete.length > 0) {
-              try {
-                await query(
-                  'DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2 AND foreign_record_id = ANY($3::text[])',
-                  [fieldId, recordId, toDelete],
-                )
-              } catch (err) {
-                throw err
-              }
+              await query(
+                'DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2 AND foreign_record_id = ANY($3::text[])',
+                [fieldId, recordId, toDelete],
+              )
             }
 
             for (const foreignId of toInsert) {
@@ -1330,7 +1370,13 @@ export class RecordWriteService {
       const mirrorIds = [...mirrorInvalidationBySheet.values()].flatMap(group => [...group.recordIds])
       const mirrorOwners = this.postCommitHooks.length && source !== 'yjs-bridge'
         ? await readYjsRecordOwners(query, mirrorIds) : []
-      return { updates: updated, committedOwners, mirrorOwners }
+      const changedByRecord = new Map(updated.map(({ recordId }) => [
+        recordId, new Set((changesByRecord.get(recordId) ?? []).map(change => change.fieldId)),
+      ]))
+      if (input.formulaEdit && updated.length) {
+        await input.formulaEdit.record(query, sheetId, changedByRecord, !!input.formulaDefinitions?.length)
+      }
+      return { updates: updated, committedOwners, mirrorOwners, changedByRecord }
     })
 
     // -----------------------------------------------------------------------
@@ -1368,26 +1414,32 @@ export class RecordWriteService {
     }
 
     // -----------------------------------------------------------------------
-    // Step 4: Computed field recalculation (lookup / rollup)
+    // Step 3: Hydrate source records and calculate their formulas
     // -----------------------------------------------------------------------
     let computedRecords: Array<{ recordId: string; data: Record<string, unknown> }> | undefined
     let updatedRowsForSummaries: UniverMetaRecord[] = []
-    // A-min (design #2246): full hydrated row data (lookup/rollup resolved in-memory) for the
-    // updated records, captured in Step 4 and fed into the Step 4c formula recalc.
+    const updatedRecordIds = updates.map(update => update.recordId)
+    const handoff = input.formulaEdit?.handoff
+    const changedFieldIds = [...new Set([...changedByRecord.values()].flatMap(ids => [...ids]))]
+    const skipped = { count: 0 }
+    const patchInputs: PatchFormulaInputs | undefined = input.formulaDefinitions?.length ? {
+      editAccess: access,
+      handoff,
+      definitions: input.formulaDefinitions,
+      readable: visiblePropertyFieldIds,
+      changedByRecord,
+      incomplete: new Map(),
+      reads: new Map(),
+      skipped,
+    } : undefined
+    // Keep the full hydrated data for evaluation before applying the response mask.
     let hydratedDataByRecord: Map<string, Record<string, unknown>> | undefined
     const computedFieldIds = visiblePropertyFields.filter((f) => f.type === 'lookup' || f.type === 'rollup')
 
     if (updates.length > 0 && (computedFieldIds.length > 0 || attachmentFields.length > 0)) {
-      const recordIds = updates.map((u) => u.recordId)
-      const recordRes = await this.pool.query(
-        'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-        [sheetId, recordIds],
+      const rows = await loadPatchSourceRows(
+        this.pool.query.bind(this.pool), sheetId, updatedRecordIds, h.normalizeJson, patchInputs?.reads,
       )
-      const rows = (recordRes.rows as any[]).map((row) => ({
-        id: String(row.id),
-        version: Number(row.version ?? 0),
-        data: h.normalizeJson(row.data),
-      })) as UniverMetaRecord[]
       updatedRowsForSummaries = rows
 
       const relationalLinkFields = fields
@@ -1407,10 +1459,11 @@ export class RecordWriteService {
         rows,
         relationalLinkFields,
         linkValuesByRecord,
+        patchInputs?.incomplete,
       )
 
       // A-min: snapshot the FULL hydrated data BEFORE the visibility filter below mutates
-      // row.data — the formula recalc (Step 4c) evals against this so a formula referencing a
+      // row.data — the formula recalc uses this so a formula referencing a
       // lookup sees the actual lookup value instead of the absent-on-reload `undefined → '0'`.
       hydratedDataByRecord = new Map(rows.map((row) => [row.id, { ...row.data }]))
 
@@ -1427,24 +1480,32 @@ export class RecordWriteService {
     }
 
     // -----------------------------------------------------------------------
-    // Step 4: Related record recomputation (cross-sheet). A-full (design #2410):
-    // the helper also propagates this PATCH one hop into the related records'
-    // formulas, gated by the source sheet + changed field ids below.
-    // -----------------------------------------------------------------------
-    const changedFieldIds = [
-      ...new Set(
-        Array.from(changesByRecord.values()).flatMap((changes) => changes.map((change) => change.fieldId)),
-      ),
-    ]
-    const relatedRecords =
-      updates.length > 0
-        ? await h.computeDependentLookupRollupRecords(
-            this.pool.query.bind(this.pool),
-            sheetId,
-            updates.map((u) => u.recordId),
-            changedFieldIds,
-          )
-        : []
+    // Finish source formulas first. Propagate only keys that actually landed, on the
+    // record that contributed them. The echo mask must never drive dependency discovery.
+    const materialized = updates.length
+      ? await h.recalculateFormulaFields(
+          this.pool.query.bind(this.pool), sheetId, fields, updatedRecordIds,
+          changedFieldIds, hydratedDataByRecord, actorId, patchInputs,
+        )
+      : []
+    const materializedByRecord = new Map(materialized.map(record => [record.recordId, new Set(Object.keys(record.data))]))
+    const versions = new Map(updates.map(update => [update.recordId, update.version]))
+    const formulaRecords = materialized
+      // A retry may have calculated a newer committed version. Do not attach it to this edit.
+      .filter(record => record.version === undefined || versions.get(record.recordId) === record.version)
+      .map(record => ({
+        recordId: record.recordId,
+        data: h.filterRecordDataByFieldIds(record.data, visiblePropertyFieldIds),
+      }))
+    const formulaByRecord = new Map(formulaRecords.map(record => [record.recordId, record.data]))
+    // Step 4: Refresh the affected records one hop away.
+    const relatedRecords = updates.length
+      ? await h.computeDependentLookupRollupRecords(
+          this.pool.query.bind(this.pool), sheetId, updatedRecordIds, changedFieldIds,
+          input.formulaDefinitions && { editAccess: access, changedByRecord, materializedByRecord, skipped, handoff },
+        )
+      : []
+    if (skipped.count) console.warn('[record-write] Skipped derived writes after a concurrent change', skipped)
 
     const sameSheetRelated = relatedRecords
       .filter((record) => record.sheetId === sheetId)
@@ -1521,34 +1582,6 @@ export class RecordWriteService {
         }
       }
     }
-
-    // -----------------------------------------------------------------------
-    // Step 4c: Formula field recalculation (field.property.expression-based).
-    // Unlike lookup/rollup (computed-on-read), formula values are materialized
-    // back to the record by the helper; here we collect the recomputed values to
-    // surface in the response + realtime patch so the editing client AND other
-    // clients refresh after a source field changes via this write path.
-    // -----------------------------------------------------------------------
-    const formulaRecords =
-      updates.length > 0
-        ? (
-            await h.recalculateFormulaFields(
-              this.pool.query.bind(this.pool),
-              sheetId,
-              fields,
-              updates.map((update) => update.recordId),
-              changedFieldIds,
-              hydratedDataByRecord,
-              // W1-1 (design-lock §2 LOCK-F, F1): pass the writing actor through so the Yjs-bridge
-              // helper can derive its writer-taint context from it (the REST helper ignores this).
-              actorId,
-            )
-          ).map((record) => ({
-            recordId: record.recordId,
-            data: h.filterRecordDataByFieldIds(record.data, visiblePropertyFieldIds),
-          }))
-        : []
-    const formulaByRecord = new Map(formulaRecords.map((record) => [record.recordId, record.data]))
 
     const mergedRecords = h.mergeComputedRecords(
       h.mergeComputedRecords(computedRecords, sameSheetRelated),

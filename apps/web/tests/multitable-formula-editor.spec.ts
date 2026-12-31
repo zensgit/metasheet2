@@ -2,6 +2,7 @@ import { createApp, h, nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useLocale } from '../src/composables/useLocale'
 import MetaFieldManager from '../src/multitable/components/MetaFieldManager.vue'
+import type { MetaField } from '../src/multitable/types'
 import {
   FORMULA_FUNCTION_DOCS,
   buildFormulaFieldTokenInsertion,
@@ -38,7 +39,7 @@ describe('multitable formula editor', () => {
   })
 
   it('reports common formula syntax issues before save', () => {
-    const fields = [{ id: 'fld_price', name: 'Price', type: 'number' }]
+    const fields: MetaField[] = [{ id: 'fld_price', name: 'Price', type: 'number' }]
 
     expect(validateFormulaExpression('=CONCAT("unterminated)', fields)).toContainEqual({
       severity: 'error',
@@ -63,7 +64,7 @@ describe('multitable formula editor', () => {
   })
 
   it('reports incomplete formula function arguments before save', () => {
-    const fields = [
+    const fields: MetaField[] = [
       { id: 'fld_price', name: 'Price', type: 'number' },
       { id: 'fld_start', name: 'Start', type: 'date' },
       { id: 'fld_end', name: 'End', type: 'date' },
@@ -164,7 +165,7 @@ describe('multitable formula editor', () => {
     expect(searchFormulaFunctionDocs('Adds', true).map((doc) => doc.name)).toContain('SUM')
     expect(searchFormulaFunctionDocs('相加', true).map((doc) => doc.name)).toEqual(expect.arrayContaining(['SUM', 'ADD']))
 
-    const fields = [{ id: 'fld_price', name: 'Price', type: 'number' }]
+    const fields: MetaField[] = [{ id: 'fld_price', name: 'Price', type: 'number' }]
     expect(validateFormulaExpression('', fields, true)).toContainEqual({
       severity: 'warning',
       message: '公式表达式为空。',
@@ -300,6 +301,37 @@ describe('multitable formula editor', () => {
     })
 
     app.unmount()
+  })
+
+  it('submits an unchanged RELSUMIF so stored totals can be recalculated', async () => {
+    const expression = 'RELSUMIF("fld_orders","fld_amount","fld_status","is",{fld_match})'
+    const onUpdateField = vi.fn()
+    const props = {
+      visible: true,
+      sheetId: 'sheet_summary',
+      sheets: [],
+      onUpdateField,
+      fields: [
+        { id: 'fld_total', name: 'Total', type: 'formula', property: { expression } },
+        { id: 'fld_orders', name: 'Orders', type: 'link', property: { foreignSheetId: 'sheet_orders' } },
+        { id: 'fld_match', name: 'Match', type: 'string' },
+      ],
+    }
+    const app = createApp(MetaFieldManager, props)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    app.mount(container)
+    try {
+      await nextTick()
+      container.querySelector<HTMLButtonElement>('.meta-field-mgr__action[title="Configure"]')!.click()
+      await nextTick()
+      expect(container.querySelector<HTMLTextAreaElement>('.meta-field-mgr__textarea')?.value).toBe(expression)
+      container.querySelector<HTMLButtonElement>('[data-test="field-config-save"]')!.click()
+      await nextTick()
+      expect(onUpdateField.mock.calls).toEqual([['fld_total', { property: { expression } }]])
+    } finally {
+      app.unmount()
+    }
   })
 
   it('filters the formula function catalog by category and inserts snippets', async () => {

@@ -4695,6 +4695,46 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/multitable/patch-formula-edits.ts",
+      "symbol": "acknowledgeEdits",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "e118660bd5cb2226edac2a76aba7659bfe815d0d27d97efdf26b2c4c7b8f87ce",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/patch-formula-edits.ts",
+      "symbol": "runOne",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "490399c5911b9a1c8499813504d3fbc83805dc01a691faed2408004fa35b0463",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/patch-formula-journal.ts",
+      "symbol": "flush",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "2917b879a3d6d6eb2063ad9d7a81ce1a5ae67e45f58f8af1332992a20b27b886",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/patch-formula-journal.ts",
+      "symbol": "tick",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "dcb146871b79b0fb635e3438acb10e03f05ee972d3fb3c7c0effe85579950572",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/patch-formula-repair.ts",
+      "symbol": "processEntry",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "2b87cbe6d1bd45302bf0f854a7ef10253608d327dd201aa27afcccfe6b98e693",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/multitable/provisioning.ts",
       "symbol": "ensureFields",
       "category": "warning-or-error",
@@ -4827,6 +4867,14 @@
       "symbol": "patchRecords",
       "category": "warning-or-error",
       "ordinal": 2,
+      "sha256": "076e13aee069824432b8747a1e2b5c68b61365b42491ba264a4db8fba6311e4c",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/record-write-service.ts",
+      "symbol": "patchRecords",
+      "category": "warning-or-error",
+      "ordinal": 3,
       "sha256": "4bbafa53034544c033cf4e0a98e21387f6d3ce7247579ae0297e136bde274945",
       "coverage": "pending_other_source"
     },

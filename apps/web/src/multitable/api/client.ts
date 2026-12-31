@@ -1562,6 +1562,15 @@ export interface ViewAggregateResult {
   stats?: Record<string, { min: number; max: number; count: number }>
 }
 
+// An expression save can commit even if some stored results could not be refreshed.
+export interface FormulaBulkRecomputeResult {
+  attempted: number
+  recomputed: number
+  taintSkipped: number
+  failed: boolean
+  error?: string
+}
+
 // Formula dry-run (#5b, design #1869). Diagnostics carry structured context; the client localizes by
 // kind/code and NEVER renders `message` in the UI (message is debug/EN-only).
 export type DryRunDiagnosticKind = 'unknown_field' | 'unsupported' | 'runtime' | 'type_mismatch' | 'missing_sample'
@@ -3306,7 +3315,10 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async updateField(fieldId: string, input: UpdateFieldInput): Promise<{ field: MetaField }> {
+  async updateField(fieldId: string, input: UpdateFieldInput): Promise<{
+    field: MetaField
+    bulkRecompute?: FormulaBulkRecomputeResult
+  }> {
     const res = await this.fetch(`/api/multitable/fields/${fieldId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

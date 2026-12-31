@@ -6,7 +6,7 @@ import { answerSheetLiveness, isSheetLivenessQuery } from './sheet-liveness-mock
 
 const recordIncarnation = '00000000-0000-4000-8000-000000000001'
 const reverseLinkRead = 'SELECT record_id FROM meta_links WHERE foreign_record_id = ANY($1::text[])'
-const hydrationRead = 'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])'
+const patchSnapshotRead = 'SELECT id, version, data, xmin::text AS xmin FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])'
 
 type QueryResult = {
   rows: any[]
@@ -15,7 +15,9 @@ type QueryResult = {
 
 type QueryHandler = (sql: string, params?: unknown[]) => QueryResult | Promise<QueryResult>
 
-function createMockPool(queryHandler: QueryHandler, expectedIncarnation?: string | null) {
+function createMockPool(queryHandler: QueryHandler, expectedIncarnation?: string | null, linkedFormula = false) {
+  const editTicket = '00000000-0000-4000-8000-000000000003'
+  const handoffs: string[] = []
   const lifecycle: string[] = []
   const query = vi.fn(async (sql: string, params?: unknown[]) => {
     // SHEET LIVENESS (soft delete) — see ./sheet-liveness-mock.ts for why this translates rather
@@ -24,6 +26,22 @@ function createMockPool(queryHandler: QueryHandler, expectedIncarnation?: string
     return queryHandler(sql, params)
   })
   const transactionQuery = vi.fn(async (sql: string, params?: unknown[]) => {
+    if (sql.startsWith('SELECT e.id FROM unnest($1::text[])') && sql.includes('FROM meta_links')) {
+      expect(params).toEqual([['rec_1']])
+      return { rows: linkedFormula ? [{ id: 'rec_1' }] : [] }
+    }
+    if (sql.startsWith("SELECT set_config('lock_timeout', '250ms', true)")) return { rows: [] }
+    if (sql.startsWith('INSERT INTO meta_patch_formula_edits')) {
+      expect(JSON.parse(String(params?.[0]))).toEqual([{ id: 'rec_1', fields: expect.any(Array) }])
+      handoffs.push('record')
+      return { rows: [{ ticket: editTicket }] }
+    }
+    if (sql === "SET LOCAL lock_timeout = '250ms'") return { rows: [] }
+    if (sql.startsWith('DELETE FROM meta_patch_formula_edits')) {
+      expect(params).toEqual([[editTicket]])
+      handoffs.push('complete')
+      return { rows: [] }
+    }
     if (sql.includes('SET yjs_incarnation = DEFAULT')) {
       lifecycle.push('rotate')
       expect(expectedIncarnation).toBeDefined()
@@ -48,7 +66,7 @@ function createMockPool(queryHandler: QueryHandler, expectedIncarnation?: string
       throw error
     }
   })
-  return { query, transaction, lifecycle }
+  return { query, transaction, lifecycle, handoffs }
 }
 
 async function createApp(args: {
@@ -56,6 +74,7 @@ async function createApp(args: {
   tokenRoles?: string[]
   queryHandler: QueryHandler
   expectedIncarnation?: string | null
+  linkedFormula?: boolean
   yjsInvalidator?: YjsInvalidator
 }) {
   vi.resetModules()
@@ -83,7 +102,7 @@ async function createApp(args: {
 
   const { poolManager } = await import('../../src/integration/db/connection-pool')
   const univerMetaModule = await import('../../src/routes/univer-meta')
-  const mockPool = createMockPool(args.queryHandler, args.expectedIncarnation)
+  const mockPool = createMockPool(args.queryHandler, args.expectedIncarnation, args.linkedFormula)
   vi.spyOn(poolManager, 'get').mockReturnValue(mockPool as any)
 
   if (args.yjsInvalidator) {
@@ -132,6 +151,7 @@ function derivedRecordFixture(options: {
   const serviceFields = options.serviceFields ?? routeFields
   const dependencies = options.dependencies ?? [['fld_total', 'fld_a'], ['fld_total', 'fld_b']]
   const dependencyRead = vi.fn()
+  const readSnapshot = vi.fn()
   const hydrate = vi.fn()
   const derivedSave = vi.fn()
   let sourceFieldReads = 0
@@ -179,9 +199,9 @@ function derivedRecordFixture(options: {
       if (options.reverseLinkError) throw options.reverseLinkError
       return { rows: [] }
     }
-    if (sql.includes(hydrationRead)) {
-      hydrate(params)
-      return { rows: [{ ...row, data: { ...row.data } }] }
+    if (sql.includes(patchSnapshotRead)) {
+      readSnapshot(params)
+      return { rows: [{ ...row, xmin: '81', data: { ...row.data } }] }
     }
     if (sql.includes('SELECT DISTINCT field_id FROM formula_dependencies')) {
       dependencyRead(params)
@@ -195,10 +215,11 @@ function derivedRecordFixture(options: {
       return { rows: [row] }
     }
     if (sql.includes('UPDATE meta_records SET data = data || $1::jsonb, updated_at = now()')) {
+      expect(params?.slice(4)).toEqual([row.version, '81'])
       const update = JSON.parse(String(arg))
       derivedSave(update, params?.[1], params?.[2])
       row = { ...row, data: { ...row.data, ...update } }
-      return { rows: [{ id: row.id }], rowCount: 1 }
+      return { rows: [{ current_input: true, xmin: '82' }], rowCount: 1 }
     }
     if (sql.includes('SELECT id, version, data, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
       return { rows: [row] }
@@ -217,11 +238,12 @@ function derivedRecordFixture(options: {
       return { rows: [...linkedRecords].map((foreign_record_id) => ({ field_id: 'fld_link', record_id: 'rec_1', foreign_record_id })) }
     }
     if (sql.includes('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])')) {
+      hydrate(params)
       return { rows: [{ id: 'rec_reference', data: { fld_rate: 9 } }] }
     }
     throw new Error(`Unhandled SQL in test: ${sql}`)
   }
-  return { queryHandler, dependencyRead, hydrate, derivedSave }
+  return { queryHandler, dependencyRead, readSnapshot, hydrate, derivedSave }
 }
 
 function patchDerivedRecord(app: express.Express, data: Record<string, unknown>) {
@@ -686,7 +708,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
         if (sql.includes('FROM meta_record_subscriptions')) {
           return { rows: [] }
         }
-        if (sql.includes(reverseLinkRead) || sql.includes(hydrationRead)) return { rows: [] }
+        if (sql.includes(reverseLinkRead) || sql.includes(patchSnapshotRead)) return { rows: [] }
         if (sql.includes('INSERT INTO meta_record_subscription_notifications')) {
           return { rows: [], rowCount: 0 }
         }
@@ -730,6 +752,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
 
     expect(fixture.dependencyRead.mock.calls).toEqual([[[['fld_a'], 'sheet_ops']]])
     expect(fixture.derivedSave.mock.calls).toEqual([[{ fld_total: 15 }, 'rec_1', 'sheet_ops']])
+    expect(fixture.readSnapshot.mock.calls).toEqual([[['sheet_ops', ['rec_1']]]])
     expect(fixture.hydrate).not.toHaveBeenCalled()
     expect(response.body.data.record).toMatchObject({
       id: 'rec_1', version: 8, data: { fld_a: 5, fld_b: 3, fld_total: 15 },
@@ -802,7 +825,8 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
 
     const response = await patchDerivedRecord(app, { fld_link: ['rec_reference'] })
 
-    expect(fixture.hydrate.mock.calls).toEqual([[['sheet_ops', ['rec_1']]]])
+    expect(fixture.readSnapshot.mock.calls).toEqual([[['sheet_ops', ['rec_1']]]])
+    expect(fixture.hydrate.mock.calls).toEqual([[['sheet_reference', ['rec_reference']]]])
     expect(fixture.dependencyRead.mock.calls).toEqual([[[['fld_link', 'fld_lookup'], 'sheet_ops']]])
     expect(fixture.derivedSave.mock.calls).toEqual([[{ fld_total: 10 }, 'rec_1', 'sheet_ops']])
     expect(response.body.data.record.data).toEqual({ fld_link: ['rec_reference'], fld_total: 10 })
@@ -1030,6 +1054,11 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     const { errors, warnings } = watchRecalculationLogs()
     const fixture = derivedRecordFixture({ routeFields: numberFields, data: { fld_a: 2 }, dependencies: [] })
     const saved = vi.fn()
+    const repairFields = vi.fn()
+    const checkDeleted = vi.fn()
+    const registered = vi.fn()
+    const acknowledged = vi.fn()
+    const ticket = '00000000-0000-4000-8000-000000000002'
     const fields = [
       testField('fld_source', 'Source', 'link', { foreignSheetId: 'sheet_ops' }),
       testField('fld_sum', 'Sum', 'rollup', { linkFieldId: 'fld_source', targetFieldId: 'fld_a', aggregation: 'sum' }),
@@ -1043,11 +1072,42 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       related.push({ id: 'rec_complete', sheet_id: 'sheet_rel', version: 1, data: { fld_source: ['rec_1'], fld_total: 20, fld_direct: 2 } })
     }
     const unavailable = scenario === 'rollup' ? 'fld_sum' : scenario === 'row' || scenario === 'mixed' ? 'rec_2' : undefined
-    const { app, realtimePublishSpy } = await createApp({
+    const { app, realtimePublishSpy, mockPool } = await createApp({
       tokenPerms: ['multitable:read', 'multitable:write'],
+      linkedFormula: true,
       queryHandler: linkedInputs(async (sql, params) => {
+        // The schema mismatch on fld_total is terminal. Only the lock
+        // refusal on fld_direct should be retried. Abort the first repair
+        // at the field probe and delete the record before the second pass.
+        if (scenario === 'concurrent') {
+          if (sql.startsWith('INSERT INTO meta_patch_formula_repairs')) {
+            const rows = JSON.parse(String(params?.[0])) as Array<{ work_key: string }>
+            registered(rows)
+            return { rows: rows.map(row => ({ work_key: row.work_key, ticket })) }
+          }
+          if (sql.startsWith('DELETE FROM meta_patch_formula_repairs')) {
+            acknowledged(params)
+            return { rows: [] }
+          }
+          if (sql.startsWith('SET LOCAL lock_timeout')) return { rows: [] }
+          if (sql.startsWith('WITH locked_inputs AS') && sql.includes('FOR SHARE SKIP LOCKED')) {
+            repairFields(params)
+            if (repairFields.mock.calls.length === 1) throw Object.assign(new Error('Deadlock'), { code: '40P01' })
+            return { rows: [] }
+          }
+          if (sql.startsWith('SELECT pg_try_advisory_xact_lock')) return { rows: [{ held: true }] }
+          if (sql.startsWith('SELECT id FROM meta_records') && sql.includes('SKIP LOCKED')) {
+            return { rows: repairFields.mock.calls.length ? [] : [{ id: 'rec_rel' }] }
+          }
+          if (sql.startsWith('SELECT 1 FROM meta_records')) {
+            checkDeleted(params)
+            return { rows: [] }
+          }
+        }
         if (sql.includes(reverseLinkRead)) return { rows: related.map(({ id }) => ({ record_id: id })) }
-        if (sql.includes('SELECT id, sheet_id, data, version FROM meta_records WHERE id = ANY')) return { rows: related }
+        if (sql.includes('SELECT id, sheet_id, data, version, xmin::text AS xmin FROM meta_records WHERE id = ANY')) {
+          return { rows: related.map(row => ({ ...row, xmin: '21' })) }
+        }
         if (sql.includes('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE sheet_id = ANY')) {
           return { rows: fields.map((field) => ({ ...field, sheet_id: 'sheet_rel' })) }
         }
@@ -1075,15 +1135,26 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
             if ('fld_direct' in update) throw Object.assign(new Error('Locked'), { code: '55P03' })
             return { rows: [] }
           }
+          const prior = saved.mock.calls.some(([id]) => id === params[1])
+          expect(params.slice(4)).toEqual([1, prior ? '22' : '21'])
           saved(params[1], update)
-          return { rows: [{ id: params[1] }] }
+          return { rows: [{ current_input: true, xmin: prior ? '23' : '22' }] }
         }
         return fixture.queryHandler(sql, params)
       }, scenario === 'rollup' ? 'sheet_rel' : 'sheet_ops', unavailable),
     })
 
     const response = await patchDerivedRecord(app, { fld_a: 3 })
+    expect(mockPool.handoffs).toEqual(scenario === 'interrupted' ? ['record'] : ['record', 'complete'])
 
+    if (scenario === 'concurrent') {
+      await vi.waitFor(() => expect(checkDeleted).toHaveBeenCalledWith(['rec_rel', 'sheet_rel']))
+      expect(registered.mock.calls).toEqual([[[expect.objectContaining({
+        record_id: 'rec_rel', sheet_id: 'sheet_rel', field_id: 'fld_direct', source_sheet_id: 'sheet_ops',
+      })]]])
+      await vi.waitFor(() => expect(acknowledged).toHaveBeenCalledWith([[ticket]]))
+      expect(repairFields.mock.calls).toEqual([[['sheet_rel', ['fld_direct', 'fld_source']]]])
+    }
     expect(response.body.data.record.data).toEqual({ fld_a: 3 })
     expect(saved.mock.calls).toEqual(writes)
     if (scenario === 'interrupted') {

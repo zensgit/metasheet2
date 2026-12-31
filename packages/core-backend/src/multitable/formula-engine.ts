@@ -304,6 +304,7 @@ export class MultitableFormulaEngine {
     fields: MultitableField[],
     onlyFormulaFieldIds?: ReadonlySet<string>,
     patchSchema?: PatchDerivedSchema,
+    mode: 'record' | 'formula-save' = 'record',
   ): Promise<Record<string, unknown> | null> {
     try {
       // Resolve each formula field's expression. Field-defined formulas store the
@@ -332,7 +333,9 @@ export class MultitableFormulaEngine {
         return expression ? [{ field, expression }] : []
       })
 
-      if (formulaTargets.length === 0) return patchSchema ? null : data
+      // An explicitly cleared expression has no work to merge. Preserve the
+      // existing bulk result without reporting it as a permission refusal.
+      if (formulaTargets.length === 0) return patchSchema && mode === 'record' ? null : data
 
       const updates: Record<string, unknown> = {}
       for (const { field, expression } of formulaTargets) {
@@ -370,7 +373,8 @@ export class MultitableFormulaEngine {
       //    swallowing it to null made the bulk executor mislabel it `taintSkipped` with `failed:false`
       //    (a silent lie in the recompute report). Propagate it TYPED so the bulk chunk loop aborts
       //    with `failed:true` (B6) while the record itself stays zero-committed (its txn rolled back).
-      //  • flag OFF: a raw error keeps its legacy path (outer catch → logged → null), byte-identical.
+      //  • A formula save reports failed writes separately from permission skips
+      //    with either flag setting. Record writes retain their best-effort path.
       try {
         await applyFencedDerivedDataMerge(
           query as unknown as DerivedMergeQueryFn,
@@ -382,6 +386,7 @@ export class MultitableFormulaEngine {
       } catch (error) {
         if (error instanceof PatchDerivedMergeSkipped) return null
         if (error instanceof SheetWriterBlockedError) {
+          if (mode === 'formula-save') throw error
           logger.error(
             error instanceof DerivedMergeTargetRetypedError
               ? 'recalculateRecordFromData skipped: target field is no longer a derived field:'
@@ -397,9 +402,7 @@ export class MultitableFormulaEngine {
       }
       return patchSchema ? updates : { ...data, ...updates }
     } catch (error) {
-      // The typed fenced-write failure MUST cross this boundary (see the fenced-txn catch above) — it is
-      // the one failure class the caller may not treat as "no materialization, carry on".
-      if (error instanceof FormulaFencedWriteError) throw error
+      if (mode === 'formula-save' || error instanceof FormulaFencedWriteError) throw error
       logger.error('recalculateRecordFromData failed:', error as Error)
       return null
     }

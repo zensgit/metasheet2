@@ -11,6 +11,7 @@ import {
   openStockPrepHarness,
   openStockPrepNavigation,
   primaryFilledButtonCount,
+  waitForStockPrepMount,
   type StockPrepRouteLog,
 } from './stock-prep-fixtures'
 
@@ -104,6 +105,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       })
       const initialTab = entry === '搜索框' ? '&tab=home' : ''
       await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&harnessBrowserHistory=true${initialTab}`)
+      await waitForStockPrepMount(page)
       const search = page.getByTestId('stock-prep-operator-home-search')
       const submit = page.getByTestId('stock-prep-home-quick-open')
       const cards = page.getByTestId('stock-prep-operator-home-card')
@@ -160,8 +162,10 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       expect(projectLink.searchParams.get('projectNo')).toBe(projectNo)
       expect(projectLink.searchParams.get('tab')).not.toBe('home')
       await page.goto(STOCK_PREP_HARNESS + projectLink.search)
+      await waitForStockPrepMount(page)
       await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
       await page.reload()
+      await waitForStockPrepMount(page)
       await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(projectNo)
       await expect(page.getByTestId('stock-prep-operator-home')).toHaveCount(0)
       expect(calls).toEqual([...previews, 'apply:' + projectNo])
@@ -1034,9 +1038,7 @@ test.describe('原「项目查询」并入项目列表', () => {
     }
     await restored(1)
     await page.reload()
-    await page.waitForFunction(
-      () => (window as unknown as { __STOCK_PREP_READY__?: boolean }).__STOCK_PREP_READY__ === true,
-    )
+    await waitForStockPrepMount(page)
     await restored(2)
 
     expect(await primaryFilledButtonCount(page, '[data-testid="stock-prep-project-summary"]'), '摘要里没有主色填充按钮').toBe(0)

@@ -2973,6 +2973,12 @@ export async function clickStockPrepTab(page: Page, key: string): Promise<void> 
   await page.getByTestId('stock-prep-tab-' + key).click()
 }
 
+/** The document load event can precede the harness's dynamic imports and Vue mount.
+ * Direct navigations with custom route overrides need the same signal as a fresh open. */
+export async function waitForStockPrepMount(page: Page): Promise<void> {
+  await page.waitForFunction(() => window.__STOCK_PREP_READY__ === true)
+}
+
 /** Install the fixture world, then wait for the navigation to mount even during the D2 landing hold. */
 export async function openStockPrepHarness(
   page: Page,
@@ -2998,9 +3004,7 @@ export async function openStockPrepHarness(
   if (options.projectNo) query.set('projectNo', options.projectNo)
   for (const [key, value] of Object.entries(options.query ?? {})) query.set(key, value)
   await page.goto(`${STOCK_PREP_HARNESS}?${query.toString()}`)
-  await page.waitForFunction(
-    () => (window as unknown as { __STOCK_PREP_READY__?: boolean }).__STOCK_PREP_READY__ === true,
-  )
+  await waitForStockPrepMount(page)
   await page.locator('[data-testid="stock-prep-tabs"]').waitFor({ state: 'attached' })
   return log
 }

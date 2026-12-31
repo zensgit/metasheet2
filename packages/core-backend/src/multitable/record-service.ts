@@ -4,6 +4,8 @@ import type { EventBus } from '../integration/events/event-bus'
 import { withAutomationEventId } from './automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from './automation-producer-emit'
 import type { TransactionalQueryable } from './pg-transaction-guard'
+import type { PatchEditStage } from './patch-formula-edits'
+import type { EditHandoff } from './patch-formula-journal'
 import type { MultitableCapabilities } from './access'
 import {
   bindOwnDraftAttachments,
@@ -361,6 +363,7 @@ export type RecordDeleteResult = {
 }
 
 export type RecordPatchInput = {
+  formulaEdit?: PatchEditStage
   recordId: string
   sheetId: string
   data: Record<string, unknown>
@@ -650,8 +653,10 @@ export type PatchRecalcHook = (
   fields: UniverMetaField[],
   fieldRows: SheetFieldDefinition[],
   skipped: { count: number },
+  handoff?: EditHandoff,
 ) => Promise<{
   formulaData: Record<string, unknown>
+  formulaVersion?: number
   relatedRecords: Array<{ sheetId: string; recordId: string; affectedFieldIds: string[] }>
 }>
 
@@ -2090,6 +2095,10 @@ export class RecordService {
       // revision above (a version-conflict/permission throw rolls back and enqueues nothing). Fires even for a
       // zero-field patch, mirroring the legacy emit (which fired unconditionally post-commit). Flag OFF ⇒ no-op.
       await enqueueRecordEventIfDurable(asProducerTrx(query), 'multitable.record.updated', updatedEventPayload)
+      if (input.formulaEdit && this.patchRecalcHook && Object.keys(patch).length) {
+        await input.formulaEdit.record(query, sheetId, new Map([[recordId, new Set(Object.keys(patch))]]),
+          fields.some(field => field.type === 'formula'))
+      }
       return owners
     })
 
@@ -2126,8 +2135,9 @@ export class RecordService {
     if (this.patchRecalcHook && changedFieldIds.length > 0) {
       const skipped = { count: 0 }
       try {
-        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped)
+        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped, input.formulaEdit?.handoff)
       } catch {
+        if (input.formulaEdit) input.formulaEdit.handoff.incomplete = true
         console.error('[record-service] Formula recalculation failed')
       } finally {
         if (skipped.count) console.warn('[record-service] Skipped derived writes after a concurrent change', skipped)
@@ -2162,7 +2172,9 @@ export class RecordService {
       }
     }
 
-    const formulaIds = Object.keys(derived.formulaData)
+    // A post-commit retry can observe a later edit. Never publish its result with our older version.
+    const formulaIds = derived.formulaVersion === undefined || derived.formulaVersion === nextVersion
+      ? Object.keys(derived.formulaData) : []
     publishMultitableSheetRealtime({
       spreadsheetId: sheetId,
       actorId,

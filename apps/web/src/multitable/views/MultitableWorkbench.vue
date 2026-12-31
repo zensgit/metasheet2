@@ -1111,6 +1111,7 @@ import {
   sheetDeleteConfirm as fmtSheetDeleteConfirm,
   sheetDeleteErrorMessage as fmtSheetDeleteErrorMessage,
   fieldDeleteErrorMessage as fmtFieldDeleteErrorMessage,
+  formulaRecomputeNotice as fmtFormulaRecomputeNotice,
   saveTplSource as fmtSaveTplSource,
   saveTplBatchFields as fmtSaveTplBatchFields,
   limitedSheetAccessMessage,
@@ -5767,7 +5768,12 @@ async function onUpdateField(fieldId: string, input: { name?: string; takePlaceO
     return
   }
   try {
-    await workbench.client.updateField(fieldId, input)
+    const saved = await workbench.client.updateField(fieldId, input)
+    const report = saved?.bulkRecompute
+    if (report) {
+      const notice = fmtFormulaRecomputeNotice(report, isZh.value)
+      if (notice) toastRef.value?.show(notice, report.failed ? 'error' : 'info', 6000)
+    }
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
     await grid.loadViewData(grid.page.value.offset)
   } catch (e: any) { showError(e.message ?? wb('toast.fieldUpdateFailed', isZh.value)) }

@@ -148,7 +148,11 @@ vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubC
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: stubComponent('MetaRecordInspector') }))
 vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default: stubComponent('MetaCommentsDrawer') }))
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
-const fieldManagerProbe = vi.hoisted(() => ({ fields: [] as string[], move: null as null | ((id: string, takePlaceOf: string) => void) }))
+const fieldManagerProbe = vi.hoisted(() => ({
+  fields: [] as string[],
+  move: null as null | ((id: string, takePlaceOf: string) => void),
+  saveFormula: null as null | ((id: string, expression: string) => void),
+}))
 vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({
   default: defineComponent({
     name: 'MetaFieldManager',
@@ -156,6 +160,7 @@ vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({
     emits: ['update-field'],
     setup(props, { emit }) {
       fieldManagerProbe.move = (id, takePlaceOf) => emit('update-field', id, { takePlaceOf })
+      fieldManagerProbe.saveFormula = (id, expression) => emit('update-field', id, { property: { expression } })
       return () => {
         fieldManagerProbe.fields = (props.fields as Array<{ id: string }>).map((field) => field.id)
         return h('div', { 'data-stub-MetaFieldManager': 'true' })
@@ -192,11 +197,12 @@ vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: st
 vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
 
 const showErrorSpy = vi.fn()
+const showToastSpy = vi.fn()
 vi.mock('../src/multitable/components/MetaToast.vue', () => ({
   default: defineComponent({
     name: 'MetaToast',
     setup(_, { expose }) {
-      expose({ showError: showErrorSpy, showSuccess: vi.fn() })
+      expose({ show: showToastSpy, showError: showErrorSpy, showSuccess: vi.fn() })
       return () => h('div', { 'data-toast': 'true' })
     },
   }),
@@ -1101,7 +1107,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
   it('a late refusal does not reset a newer edit: of the view switched to, or of the same view', async () => {
     const env = await mountWorkbench({ galleries: true })
     const refuse: Array<() => void> = []
-    const park = () => env.workbenchUpdateView.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+    const park = () => env.workbenchUpdateView.mockImplementationOnce(() => new Promise<never>((_resolve, reject) => {
       refuse.push(() => reject(new Error('Forbidden')))
     }))
     env.activeViewId.value = 'view_gal_a'
@@ -1447,6 +1453,49 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
       for (const key of Object.keys(localStorage)) {
         if (!existingKeys.has(key) && key.startsWith('metasheet:multitable:grid-page-size:') && key.endsWith(':sheet_orders')) localStorage.removeItem(key)
       }
+    }
+  })
+})
+
+describe('MultitableWorkbench: formula re-save', () => {
+  it.each([
+    ['zh-CN', true, 0, '公式已保存，重算未完成。请刷新页面，核对当前公式后重新保存。'],
+    ['en', true, 1, 'Formula saved. Recalculation did not finish. Refresh and check the current formula before saving again.'],
+    ['zh-CN', false, 2, '公式已保存，2 条记录保留了原值。请确认有权读取相关数据后重新保存。'],
+    ['en', false, 1, 'Formula saved. 1 row kept its previous value. Check your read access to the source data before saving again.'],
+    ['en', false, 0, ''],
+    ['en', undefined, 0, ''],
+  ] as const)('refreshes the grid and reports only incomplete work (%s, failed=%s, skipped=%s)', async (locale, failed, skipped, message) => {
+    useLocale().setLocale(locale)
+    const field = { id: 'fld_total', name: 'Total', type: 'formula' }
+    const env = setup({ fields: [...FIELDS, field] })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(MultitableWorkbench as Component)
+    try {
+      app.mount(container)
+      await flushUi()
+      const loads = env.loadView.mock.calls.length
+      const expression = 'RELSUMIF("fld_link","fld_amount","fld_status","is","paid")'
+      const bulkRecompute = failed === undefined ? undefined : {
+        attempted: 3, recomputed: failed ? 0 : 3 - skipped, taintSkipped: skipped, failed,
+        ...(failed ? { error: 'BULK_RECOMPUTE_FAILED' } : {}),
+      }
+      workbenchMock.client.updateField.mockResolvedValueOnce({ field, bulkRecompute })
+      fieldManagerProbe.saveFormula!(field.id, expression)
+      await flushUi()
+      expect(workbenchMock.client.updateField.mock.calls).toEqual([[field.id, { property: { expression } }]])
+      expect(env.loadView.mock.calls.length).toBeGreaterThan(loads)
+      expect(showToastSpy.mock.calls).toEqual(message ? [[message, failed ? 'error' : 'info', expect.any(Number)]] : [])
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    } finally {
+      app.unmount()
+      container.remove()
+      document.body.innerHTML = ''
+      useLocale().setLocale('en')
+      showToastSpy.mockReset()
+      showErrorSpy.mockReset()
+      vi.restoreAllMocks()
     }
   })
 })

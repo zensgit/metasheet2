@@ -391,6 +391,8 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "meta_links": {"class":"O-parent","owner":"MO-H1","parent":"record_id -> meta_records","note":"chain via meta_records"},
   "meta_multitable_custom_templates": {"class":"O-direct","owner":"MO-H14","orgColumn":"tenant_id","note":"tenant_id nullable; null = org-less namespace, read by IS NOT DISTINCT FROM (custom-template-store.ts:460-468); visibility predicate :420"},
   "meta_multitable_template_installs": {"class":"O-direct","owner":"MO-H14","orgColumn":"tenant_id","note":"root table; tenant_id nullable namespace, b3 table"},
+  "meta_patch_formula_edits": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"committed edit awaiting formula calculation, owned by its source sheet with access rechecked on recovery"},
+  "meta_patch_formula_repairs": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"pending derived field materialization, owned by the target sheet; original actor and session organization rechecked when claimed"},
   "meta_record_history_operation_members": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "meta_record_history_operations": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},
   "meta_record_history_snapshot_members": {"class":"O-parent","owner":"MO-H1","parent":"sheet_id -> meta_sheets","note":"chain via meta_sheets"},

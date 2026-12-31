@@ -10,6 +10,8 @@
 // `<kbd>` physical key names are NOT translated and are NOT in this table.
 // Dynamic helpers and fallback toasts are added incrementally in T3E.
 
+import type { FormulaBulkRecomputeResult } from '../api/client'
+
 export type WorkbenchLabelKey =
   // §3.0 script-computed shell (interpolated variants live in the helpers)
   | 'conflict.fieldFallback'
@@ -710,6 +712,19 @@ export function sheetDeleteErrorMessage(
     case 'SHEET_DELETED': return workbenchLabel('toast.sheetAlreadyDeleted', isZh)
     default: return error?.message || workbenchLabel('toast.sheetDeleteFailed', isZh)
   }
+}
+
+export function formulaRecomputeNotice(report: FormulaBulkRecomputeResult, isZh: boolean): string | null {
+  if (report.failed) {
+    return isZh
+      ? '公式已保存，重算未完成。请刷新页面，核对当前公式后重新保存。'
+      : 'Formula saved. Recalculation did not finish. Refresh and check the current formula before saving again.'
+  }
+  const count = report.taintSkipped
+  if (!Number.isSafeInteger(count) || count < 1) return null
+  return isZh
+    ? `公式已保存，${count} 条记录保留了原值。请确认有权读取相关数据后重新保存。`
+    : `Formula saved. ${count} ${count === 1 ? 'row kept its previous value' : 'rows kept their previous values'}. Check your read access to the source data before saving again.`
 }
 
 // Field-delete failure copy, chosen by the server's error CODE, mirroring sheetDeleteErrorMessage.

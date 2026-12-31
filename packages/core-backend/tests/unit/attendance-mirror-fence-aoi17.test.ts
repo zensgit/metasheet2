@@ -17,10 +17,22 @@
  *
  * PROVENANCE. The fixture was captured with `AOI17_CAPTURE_BASELINE=<path>` on a packages/core-backend/src without AOI-17
  * (a captured case calls nothing AOI-17 adds), in batches, each captured twice, the two captures byte-identical; later
- * batches were appended, the earlier cases unchanged. The sha256 of the fixture as committed (417 cases) is
- * 89652b874582e2c7139a1e23b5583d413759fefa04b03b41fec7ce8cc22b12eb, re-recorded when the sheet's field list got its
- * tie-breaker (`id ASC`) and a field delete or un-create began to take the sheet's field rows first (lockSheetFieldRows);
- * nothing else in it changed.
+ * batches were appended, the earlier cases unchanged. The PATCH input checks changed the SQL or its ordering in
+ * 18 patch, 12 bulk-patch and 6 ai-run cases. The fake now advances the authored version and models the conditional
+ * formula merge, fixing 18 single-edit and 12 form-edit replies in the capture. Replaying with the same corrected
+ * fake against 7b808914 and the updated writers gave identical results for all 417 cases. Two fresh captures matched.
+ * The shared create/form resolver subsequently changed only the 12 form-edit traces. Their standalone RELLOOKUP
+ * fields now return the linked values instead of #ERROR!. All other response fields and the 405 remaining traces
+ * are identical. Two independent captures matched.
+ * Ordinary edits now skip busy fields without raising a database error. Only the lock check in 18 patch and
+ * 12 bulk-patch statements changed. All 417 results, SQL order, parameters and remaining SQL are identical.
+ * Two independent captures matched.
+ * Transactional edit recovery adds four statements (lock, stage, bounded
+ * acknowledgement and delete) to 18 patch and 12 bulk-patch traces. All
+ * 417 responses and every existing statement, parameter and position
+ * relative to the other original statements matched the previous capture.
+ * Two independent captures produced the same bytes.
+ * SHA-256: 54d07d19edb28ee2dcee11d96746b4b1b9a086e7dfd8cf4900f841c0df521ad3.
  *
  *   E1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *   E2  switch on, worlds whose X is not a mirror (an ordinary sheet, an unregistered derived-shape sheet): every result
@@ -128,7 +140,7 @@ const USERS = {
 type UserKey = keyof typeof USERS
 
 type FieldRow = { id: string; sheet_id: string; name: string; type: string; property: Record<string, unknown>; order: number }
-type RecordRow = { id: string; sheet_id: string; data: Record<string, unknown> }
+type RecordRow = { id: string; sheet_id: string; data: Record<string, unknown>; version?: number; xmin?: string }
 type LinkRow = { field_id: string; record_id: string; foreign_record_id: string }
 type World = { fields: FieldRow[]; records: RecordRow[]; links: LinkRow[]; deps: Array<{ sheet_id: string; field_id: string; depends_on_field_id: string }> }
 
@@ -224,7 +236,7 @@ function worldOf(v: Variant): World {
 let world: World = worldOf('plain')
 const sheetIds = () => new Set(world.fields.map((f) => f.sheet_id))
 const recordOut = (r: RecordRow) => ({
-  id: r.id, sheet_id: r.sheet_id, version: 1, data: JSON.parse(JSON.stringify(r.data)),
+  id: r.id, sheet_id: r.sheet_id, version: r.version ?? 1, data: JSON.parse(JSON.stringify(r.data)),
   created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z', created_by: null, modified_by: null,
   locked: false, locked_by: null,
 })
@@ -510,29 +522,63 @@ function answer(sql: string, params: unknown[]): unknown[] {
     const recordIds = (params[1] as string[]) ?? []
     return world.links.filter((l) => fieldIds.includes(l.field_id) && recordIds.includes(l.record_id)).map((l) => ({ ...l }))
   }
+  // Record the complete transactional handoff, including the authentic
+  // call order and parameters. Only the returned tickets are synthetic.
+  if (sql.startsWith('SELECT e.id FROM unnest($1::text[])') && sql.includes('FROM meta_links')) {
+    return (params[0] as string[]).filter(id => world.links.some(l => {
+      const target = world.records.find(r => r.id === l.record_id)
+      return l.foreign_record_id === id && target && world.fields.some(f => f.sheet_id === target.sheet_id && f.type === 'formula')
+    })).map(id => ({ id }))
+  }
+  if (sql.startsWith("SELECT set_config('lock_timeout', '250ms', true)")) return []
+  if (sql.startsWith('INSERT INTO meta_patch_formula_edits ')) {
+    const edits = JSON.parse(String(params[0])) as Array<{ id: string }>
+    return edits.filter(e => world.records.some(r => r.id === e.id && r.sheet_id === params[2])).map((_, i) => ({
+      ticket: '00000000-0000-4000-8000-' + String(i + 1).padStart(12, '0'),
+    }))
+  }
+  if (sql === "SET LOCAL lock_timeout = '250ms'") return []
+  if (sql === 'DELETE FROM meta_patch_formula_edits WHERE ticket = ANY($1::uuid[])') return []
   if (sql === 'SELECT record_id FROM meta_links WHERE foreign_record_id = ANY($1::text[])') {
     const ids = (params[0] as string[]) ?? []
     return world.links.filter((l) => ids.includes(l.foreign_record_id)).map((l) => ({ record_id: l.record_id }))
   }
+  const project = (r: RecordRow) => sql.includes('xmin::text AS xmin')
+    ? { ...recordOut(r), xmin: r.xmin ?? '100' }
+    : recordOut(r)
   if (/^SELECT [^;]* FROM meta_records WHERE sheet_id = \$1 AND id = ANY\(\$2::text\[\]\)$/.test(sql)) {
     const ids = (params[1] as string[]) ?? []
-    return world.records.filter((r) => r.sheet_id === p0 && ids.includes(r.id)).map(recordOut)
+    return world.records.filter((r) => r.sheet_id === p0 && ids.includes(r.id)).map(project)
   }
   if (/^SELECT [^;]* FROM meta_records WHERE id = ANY\(\$1::text\[\]\)$/.test(sql)) {
     const ids = (params[0] as string[]) ?? []
-    return world.records.filter((r) => ids.includes(r.id)).map(recordOut)
+    return world.records.filter((r) => ids.includes(r.id)).map(project)
   }
   if (sql === 'SELECT id, data FROM meta_records WHERE sheet_id = $1') return world.records.filter((r) => r.sheet_id === p0).map(recordOut)
   if (sql === 'SELECT id, sheet_id FROM meta_records WHERE id = $1 AND sheet_id = $2') {
     return world.records.filter((r) => r.id === p0 && r.sheet_id === params[1]).map((r) => ({ id: r.id, sheet_id: r.sheet_id }))
   }
   // The record write: its row under lock, the merge of the patch into it, and the echo's read-back.
+  if (sql.startsWith('WITH expected AS MATERIALIZED') && sql.includes('UPDATE meta_records SET data = data || $1::jsonb')) {
+    const row = world.records.find(r => r.id === params[1] && r.sheet_id === params[2])
+    if (!row) return []
+    if (params[4] !== (row.version ?? 1) || params[5] !== (row.xmin ?? '100')) {
+      return [{ current_input: false, xmin: null }]
+    }
+    row.data = { ...row.data, ...JSON.parse(String(p0)) }
+    row.xmin = String(Number(row.xmin ?? '100') + 1)
+    return [{ current_input: true, xmin: row.xmin }]
+  }
   if (/^SELECT [^;]* FROM meta_records WHERE id = \$1 AND sheet_id = \$2( FOR UPDATE)?$/.test(sql) && !sql.startsWith('SELECT data ') && !sql.startsWith('SELECT id, sheet_id ')) {
     return world.records.filter((r) => r.id === p0 && r.sheet_id === params[1]).map(recordOut)
   }
   if (sql.startsWith('UPDATE meta_records SET data = data || $1::jsonb, updated_at = now()') && sql.includes(' WHERE id = $2 AND sheet_id = $3')) {
     const row = world.records.find((r) => r.id === params[1] && r.sheet_id === params[2])
-    if (row) row.data = { ...row.data, ...(JSON.parse(String(p0)) as Record<string, unknown>) }
+    if (row) {
+      row.data = { ...row.data, ...(JSON.parse(String(p0)) as Record<string, unknown>) }
+      if (sql.includes('version = version + 1')) row.version = (row.version ?? 1) + 1
+      row.xmin = String(Number(row.xmin ?? '100') + 1)
+    }
     if (row && sql.endsWith(' RETURNING version, data')) return [{ version: 2, data: JSON.parse(JSON.stringify(row.data)) }]
     return row && sql.endsWith(' RETURNING version, yjs_incarnation') ? [{ version: 2, yjs_incarnation: 0 }] : []
   }
@@ -1316,7 +1362,7 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     }
     const lines = readFileSync(join(__dirname, '..', '..', 'src', 'routes', 'univer-meta.ts'), 'utf8').split('\n')
     const headOf = (line: string): string | null => {
-      const route = /^  router\.(get|post|patch|put|delete)\('([^']+)'/.exec(line)
+      const route = /^ {2}router\.(get|post|patch|put|delete)\('([^']+)'/.exec(line)
       if (route) return `${route[1]} ${route[2]}`
       const fn = /^(?:export )?(?:async )?function ([A-Za-z0-9_]+)/.exec(line)
       return fn ? `function ${fn[1]}` : null

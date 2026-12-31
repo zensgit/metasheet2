@@ -402,6 +402,7 @@ import {
 } from '../multitable/history-audit-grant-service'
 import {
   loadFieldsForSheet as loadFieldsForSheetShared,
+  loadSheetFieldRows,
   type SheetFieldRow,
   type SheetFieldDefinition,
   snapshotSheetFieldDefinition,
@@ -553,12 +554,15 @@ import {
 } from '../multitable/realtime-publish'
 import {
   RecordWriteService,
+  loadPatchSourceRows,
   VersionConflictError as ServiceVersionConflictError,
   RecordNotFoundError as ServiceNotFoundError,
   RecordValidationError as ServiceValidationError,
   RecordFieldForbiddenError as ServiceFieldForbiddenError,
   type RecordWriteHelpers,
   type RecordChange,
+  type PatchFormulaInputs,
+  type PatchRelatedInputs,
 } from '../multitable/record-write-service'
 import {
   RecordService,
@@ -607,7 +611,13 @@ import {
 } from '../multitable/field-schema-fence-recheck'
 import { activateCheckpoint, CheckpointUnattributableTrashError } from '../multitable/history-trust-checkpoint'
 import type { QueryFn as TrustCheckpointQueryFn } from '../multitable/permission-service'
-import { applyFencedDerivedDataMerge, PatchDerivedMergeSkipped, type DerivedMergeQueryFn, type PatchDerivedSchema } from '../multitable/derived-write-fence'
+import {
+  applyFencedDerivedDataMerge, PatchDerivedMergeSkipped, retryDeferredPatchRead, retryStalePatchReads,
+  type DerivedMergeQueryFn, type PatchDerivedRead, type PatchDerivedSchema,
+} from '../multitable/derived-write-fence'
+import { checkPatchRepair, collectPatchRepairs, createJournaledPatchRepairs, type EditHandoff } from '../multitable/patch-formula-journal'
+import { checkPatchEdit, createPatchEditRecovery, PatchEditUnavailable, type PatchEdit } from '../multitable/patch-formula-edits'
+import type { PatchFormulaRepair, PatchRepairResult } from '../multitable/patch-formula-repair'
 import { normalizeAutoNumberProperty } from '../multitable/auto-number-property'
 import type { YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
@@ -1896,6 +1906,88 @@ function resolveRelationCriteriaValue(valueExpr: string, recordData: Record<stri
   return trimmed
 }
 
+// Only ordinary foreign-edit fan-out shares reads. One batch belongs to one
+// formula on one sheet, in one pass under one actor. Never reuse it for a
+// retry, a save, a self-link, or the next group of records.
+const RELATION_PATCH_BATCH_SIZE = 32
+type RelationPatchBatch = {
+  recordIds: string[]
+  links?: Map<string, Map<string, string[]>>
+  inputs?: Awaited<ReturnType<typeof loadRelationAggregationInputs>>
+}
+
+// Keep the scan ceiling for each individual formula AND the combined read.
+// Large sets still use their individual reads. Never turn a large union
+// into a #LIMIT! on a record that would have been valid on its own.
+function combinedRelationIds(links: Map<string, Map<string, string[]>>, fieldId: string) {
+  const ids = new Set<string>()
+  for (const values of links.values()) {
+    const linked = values.get(fieldId)
+    if (!linked || linked.length > MAX_RELATION_SCAN_RECORDS) continue
+    for (const id of linked) {
+      ids.add(id)
+      if (ids.size > MAX_RELATION_SCAN_RECORDS) return undefined
+    }
+  }
+  return [...ids]
+}
+
+async function loadRelationAggregationInputs(
+  req: Request | undefined,
+  query: QueryFn,
+  sourceSheetId: string,
+  foreignSheetId: string,
+  call: RelationAggregationCall,
+  linkIds: string[],
+  authorityAccess?: ResolvedRequestAccess,
+) {
+  // Sheet-level read gate.
+  const readableForeignSheetIds = await resolveReadableSheetIds(req, query, [foreignSheetId], authorityAccess)
+  if (!readableForeignSheetIds.has(foreignSheetId)) return null
+
+  // Foreign-FIELD readability — cross-base flows through the SAME per-field gate as lookup/rollup, not a
+  // blanket bail: resolveForeignFieldReadability empties the readable set when the actor can't read the
+  // foreign base (resolveBaseReadable, ②b §3.2), so shouldMaskForeignField masks every field of an unreadable
+  // cross-base sheet → #PERM!. An AUTHORIZED cross-base reader (base-read + field readable) is NOT
+  // blanket-denied (the prior `crossBase → #PERM!` was an out-of-scope-at-lock-time placeholder, now
+  // redundant). Both the TARGET and the CRITERIA field must be readable; either unreadable → #PERM! (a
+  // criteria over an unreadable field is a side-channel — the match count would leak it).
+  const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
+  const sourceBaseId = sourceSheet?.baseId ?? null
+  // AOI-17: under enforcement the map also withholds a target or criteria field whose values come from a mirror the
+  // reading organization may not read. Both callers skip such a formula before they get here (the taint pass seals
+  // it), when that pass resolves the same foreign sheet from the same field rows; this check holds when it does not.
+  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, [foreignSheetId], authorityAccess,
+    new Map([[foreignSheetId, new Set([call.targetFieldId, call.criteria.fieldId])]]))
+  if (shouldMaskForeignField(readability, foreignSheetId, call.targetFieldId, false)) return null
+  if (shouldMaskForeignField(readability, foreignSheetId, call.criteria.fieldId, false)) return null
+
+  // Materialize the foreign records, excluding row-level-denied ones (absent → never matched/counted).
+  const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
+  if (!access) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  const foreignRes = await query(
+    'SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
+    [foreignSheetId, linkIds],
+  )
+  let deniedForeign: Set<string> | null = null
+  if (!access.isAdminRole && access.userId && (await loadRowLevelReadDenyEnabled(query, foreignSheetId))) {
+    deniedForeign = await loadDeniedRecordIds(query, foreignSheetId, access.userId)
+  }
+  const byId = new Map<string, Record<string, unknown>>()
+  for (const raw of foreignRes.rows as Array<{ id: unknown; data: unknown }>) {
+    if (deniedForeign?.has(String(raw.id))) continue
+    byId.set(String(raw.id), normalizeJson(raw.data))
+  }
+
+  // Criteria field type (effective) for type-correct comparison + the operator-compat runtime guard:
+  // an incompatible operator hits evaluateMetaFilterCondition's match-all catch-all (would aggregate
+  // ALL linked rows) → reject as #ERROR! instead, mirroring the rollup-filter runtime guard.
+  const ffields = (await loadFieldsForSheetShared(query, foreignSheetId)) as Array<{ id: string; type: string; property?: unknown }>
+  const criteriaField = ffields.find((f) => f.id === call.criteria.fieldId)
+  const criteriaType = criteriaField ? resolveEffectiveFieldType(criteriaField) : 'string'
+  return { byId, deniedForeign, criteriaType }
+}
+
 // The Block-6 WRAPPER: materialize the permission-filtered linked-record set for ONE relation-aggregation
 // call, then hand the values to the pure aggregateRollup. Reuses the rollup core's permission discipline
 // verbatim (readable-sheet gate, foreign-FIELD fail-closed via shouldMaskForeignField, row-level deny via
@@ -1912,6 +2004,7 @@ async function resolveRelationAggregation(
   fields: UniverMetaField[],
   authorityAccess?: ResolvedRequestAccess,
   requireFullInput = false,
+  batch?: RelationPatchBatch,
 ): Promise<number | string | boolean | null | unknown[] | undefined> {
   const linkField = fields.find((f) => f.id === call.linkFieldId && f.type === 'link')
   const linkCfg = linkField ? parseLinkFieldConfig(linkField.property) : null
@@ -1919,60 +2012,27 @@ async function resolveRelationAggregation(
   if (!linkCfg || !foreignSheetId) return '#ERROR!' // misconfigured: link arg is not a link field with a foreign sheet
 
   // Authoritative linked ids come from meta_links (record.data[linkField] is not the source of truth).
-  const linkValues = await loadLinkValuesByRecord(query, [recordId], [{ fieldId: call.linkFieldId, cfg: linkCfg }])
+  const linkValues = batch?.links ?? await loadLinkValuesByRecord(
+    query, batch?.recordIds ?? [recordId], [{ fieldId: call.linkFieldId, cfg: linkCfg }],
+  )
+  if (batch) batch.links = linkValues
   const linkIds = linkValues.get(recordId)?.get(call.linkFieldId) ?? []
   if (linkIds.length === 0) return call.kind === 'lookup' ? REL_NA_SENTINEL : call.kind === 'array' ? [] : aggregateRollup([], 0, call.aggregation as RollupAggregation)
   // §5 cap — fail loud before any scan/materialization (count-first), never run unbounded.
   if (linkIds.length > MAX_RELATION_SCAN_RECORDS) return REL_AGG_LIMIT_SENTINEL
 
-  // Sheet-level read gate.
-  const readableForeignSheetIds = await resolveReadableSheetIds(req, query, [foreignSheetId], authorityAccess)
-  const unavailable = requireFullInput ? undefined : REL_AGG_PERM_SENTINEL
-  if (!readableForeignSheetIds.has(foreignSheetId)) return unavailable
-
-  // Foreign-FIELD readability — cross-base flows through the SAME per-field gate as lookup/rollup, not a
-  // blanket bail: resolveForeignFieldReadability empties the readable set when the actor can't read the
-  // foreign base (resolveBaseReadable, ②b §3.2), so shouldMaskForeignField masks every field of an unreadable
-  // cross-base sheet → #PERM!. An AUTHORIZED cross-base reader (base-read + field readable) is NOT
-  // blanket-denied (the prior `crossBase → #PERM!` was an out-of-scope-at-lock-time placeholder, now
-  // redundant). Both the TARGET and the CRITERIA field must be readable; either unreadable → #PERM! (a
-  // criteria over an unreadable field is a side-channel — the match count would leak it).
-  const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
-  const sourceBaseId = sourceSheet?.baseId ?? null
-  // AOI-17: under enforcement the map also withholds a target or criteria field whose values come from a mirror the
-  // reading organization may not read. Both callers skip such a formula before they get here (the taint pass seals
-  // it), when that pass resolves the same foreign sheet from the same field rows; this check holds when it does not.
-  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, [foreignSheetId], authorityAccess,
-    new Map([[foreignSheetId, new Set([call.targetFieldId, call.criteria.fieldId])]]))
-  if (shouldMaskForeignField(readability, foreignSheetId, call.targetFieldId, false)) return unavailable
-  if (shouldMaskForeignField(readability, foreignSheetId, call.criteria.fieldId, false)) return unavailable
-
-  // Materialize the foreign records, excluding row-level-denied ones (absent → never matched/counted).
-  const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
-  if (!access) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
-  const foreignRes = await query(
-    'SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-    [foreignSheetId, linkIds],
-  )
-  let deniedForeign: Set<string> | null = null
-  if (!access.isAdminRole && access.userId && (await loadRowLevelReadDenyEnabled(query, foreignSheetId))) {
-    deniedForeign = await loadDeniedRecordIds(query, foreignSheetId, access.userId)
+  let inputs = batch?.inputs
+  if (inputs === undefined) {
+    const combined = batch && combinedRelationIds(linkValues, call.linkFieldId)
+    inputs = await loadRelationAggregationInputs(
+      req, query, sourceSheetId, foreignSheetId, call, combined ?? linkIds, authorityAccess,
+    )
+    if (batch && combined) batch.inputs = inputs
   }
-  const byId = new Map<string, Record<string, unknown>>()
-  for (const raw of foreignRes.rows as Array<{ id: unknown; data: unknown }>) {
-    if (deniedForeign?.has(String(raw.id))) {
-      if (requireFullInput) return undefined
-      continue
-    }
-    byId.set(String(raw.id), normalizeJson(raw.data))
-  }
-
-  // Criteria field type (effective) for type-correct comparison + the operator-compat runtime guard:
-  // an incompatible operator hits evaluateMetaFilterCondition's match-all catch-all (would aggregate
-  // ALL linked rows) → reject as #ERROR! instead, mirroring the rollup-filter runtime guard.
-  const ffields = (await loadFieldsForSheetShared(query, foreignSheetId)) as Array<{ id: string; type: string; property?: unknown }>
-  const criteriaField = ffields.find((f) => f.id === call.criteria.fieldId)
-  const criteriaType = criteriaField ? resolveEffectiveFieldType(criteriaField) : 'string'
+  if (!inputs) return requireFullInput ? undefined : REL_AGG_PERM_SENTINEL
+  const { byId, deniedForeign, criteriaType } = inputs
+  // The denied row of one report must not suppress its neighbours.
+  if (requireFullInput && deniedForeign && linkIds.some(id => deniedForeign.has(id))) return undefined
   if (!isRollupFilterOperatorCompatible(criteriaType, call.criteria.operator)) return '#ERROR!'
   const criteriaValue = resolveRelationCriteriaValue(call.criteria.valueExpr, recordData)
 
@@ -1981,6 +2041,14 @@ async function resolveRelationAggregation(
     data[call.criteria.fieldId],
     { fieldId: call.criteria.fieldId, operator: call.criteria.operator, value: criteriaValue },
   )
+
+  // meta_links determines membership but has no position column. Forward link
+  // writes preserve the selected order in the record. Use it only to rank live
+  // edges, so stale JSON cannot add a record or suppress a valid edge.
+  if ((call.kind === 'lookup' || call.kind === 'array') && !linkCfg.mirrorOf && linkIds.length > 1) {
+    const positions = new Map(normalizeLinkIds(recordData[call.linkFieldId]).map((id, i) => [id, i]))
+    linkIds.sort((a, b) => (positions.get(a) ?? positions.size) - (positions.get(b) ?? positions.size))
+  }
 
   // Slice B — lookup: return the FIRST matched linked record's returnField (= targetFieldId), in LINK order;
   // no match → #N/A. A denied ROW was skipped above (absent → can't be the match), so this never yields
@@ -2011,7 +2079,9 @@ async function resolveRelationAggregation(
 
   const values: unknown[] = []
   let count = 0
-  for (const data of byId.values()) {
+  const membership = batch && new Set(linkIds)
+  for (const [id, data] of byId) {
+    if (membership && !membership.has(id)) continue
     if (!matchesCriteria(data)) continue
     count += 1
     const v = data[call.targetFieldId]
@@ -2044,7 +2114,9 @@ function formulaFieldsReferencingChangedFields(
     const expression = formulaExpressionOf(field)
     if (!expression) continue
     const refs = multitableFormulaEngine.extractFieldReferences(expression)
-    if (refs.some((ref) => changedFieldIds.has(ref))) {
+    // Match syncFormulaDependencies: REL* uses a quoted link id outside the {field} syntax.
+    const link = extractRelationAggregationLinkFieldId(expression)
+    if ((link && changedFieldIds.has(link)) || refs.some(ref => changedFieldIds.has(ref))) {
       dependent.add(field.id)
     }
   }
@@ -3365,10 +3437,15 @@ function bindPatchDerivedSchema(
   readable: Set<string> | undefined,
   incomplete: Map<string, Set<string>>,
   skipped: { count: number },
+  reads: ReadonlyMap<string, PatchDerivedRead>,
+  trackTargets = false,
 ): PatchDerivedSchema {
   const fieldsById = new Map(fields.map((field) => [field.id, field]))
   const rowsById = new Map(rows.map((row) => [row.id, row]))
+  const sheetFence = trackTargets ? { busy: false } : undefined
   return (targets, recordId) => {
+    const read = reads.get(recordId)
+    if (!read || (read.stale && !trackTargets)) return null
     const required = new Set(targets)
     const definitions = []
     for (const id of required) {
@@ -3396,28 +3473,49 @@ function bindPatchDerivedSchema(
         for (const filter of rollup?.filters ?? []) required.add(filter.fieldId)
       }
     }
-    return { definitions, skipped }
+    // A row conflict in an earlier merge prevents later groups (e.g. a
+    // RELSUMIF after a rollup) from even attempting their write. Remember
+    // those targets too, but only after the ordinary input gates passed.
+    if (trackTargets) {
+      read.targets ??= new Map()
+      for (const target of targets) {
+        if (!read.targets.has(target)) {
+          read.targets.set(target, { field: rowsById.get(target)!, inputIds: definitions.map(field => field.id) })
+        }
+      }
+    }
+    return read.stale ? null : { definitions, skipped, read, sheetFence }
   }
 }
 
+type BulkFormulaProgress = { recomputed: number; taintSkipped: number }
+
 type FormulaRecalcOptions = {
   requireComplete?: boolean
+  handoff?: EditHandoff
+  bulkProgress?: BulkFormulaProgress
   patchSchema?: PatchDerivedSchema
   affectedFieldIdsByRecord?: ReadonlyMap<string, ReadonlySet<string>>
-  indirectLookupIds?: ReadonlySet<string>
+  indirectByRecord?: ReadonlyMap<string, ReadonlySet<string>>
+}
+
+// A link edit also changes the lookup/rollup values reached through that link.
+// Use the same expansion for the batch query and the per-record allowlist.
+function expandFormulaInputs(fields: UniverMetaField[], changed: ReadonlySet<string>): Set<string> {
+  const inputs = new Set(changed)
+  for (const field of fields) {
+    if (field.type !== 'lookup' && field.type !== 'rollup') continue
+    const cfg = field.type === 'lookup' ? parseLookupFieldConfig(field.property) : parseRollupFieldConfig(field.property)
+    if (cfg && changed.has(cfg.linkFieldId)) inputs.add(field.id)
+  }
+  return inputs
 }
 
 /**
- * Recalculate `formula` fields for just-updated records when a changed field has
- * a dependent formula in this sheet (per `formula_dependencies`). Delegates the
- * per-record evaluate + materialize to MultitableFormulaEngine.recalculateRecord
- * (which sources the expression from `field.property.expression`) and returns the
- * recomputed formula-field values per record so the write path can surface them
- * in the response + realtime patch. Returns `[]` when no formula depends on the
- * change. Only the DEPENDENT formulas are re-evaluated/persisted (the dep-gate
- * result doubles as the engine allowlist) — formulas with unchanged inputs keep
- * their stored value, since actor-scoped hydration could otherwise clobber them.
- * Intra-sheet / intra-record only — no cross-sheet read, no perm gate.
+ * Recalculate dependent formulas after edits, or a caller-specified set on
+ * creation and bulk recompute. Evaluate local expressions against hydrated
+ * inputs and resolve relation aggregates with the writer's read permissions.
+ * Return only materialized formula keys for the caller to mask and echo.
  */
 async function recalculateFormulaFields(
   // §2a.3 B1: `req` is the WRITING actor — needed to resolve write-side formula taint so a
@@ -3432,7 +3530,7 @@ async function recalculateFormulaFields(
   // A-min (design #2246): per-record rows whose lookup/rollup were already hydrated in-memory
   // (write-path Step 4). When provided, eval formulas against the hydrated data so a
   // formula-over-lookup sees the actual lookup value instead of the absent-on-reload `0`.
-  // Same-record / same-sheet only; absent → raw reload (unchanged for form-submit).
+  // Without hydrated data, reload the raw record.
   hydratedDataByRecord?: Map<string, Record<string, unknown>>,
   // W1-1 (design-lock 2026-07-05 §3 LOCK-B, B3): explicit recompute-target override for the
   // expression-change bulk recompute. The bulk-recompute route KNOWS which formula field must be
@@ -3444,10 +3542,10 @@ async function recalculateFormulaFields(
   // which has no formula_dependencies rows at all. When provided, this REPLACES graph discovery
   // with the given set (narrowed to actual formula fields); changedFieldIds may then be `[]`.
   // Everything downstream (taint skip, relation-agg/pure split, per-record materialization) is
-  // unchanged — the SAME taint discipline applies byte-for-byte to both callers.
+  // unchanged, including for new records that explicitly select all formula fields.
   explicitFormulaFieldIds?: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSchema, affectedFieldIdsByRecord, indirectLookupIds }: FormulaRecalcOptions = {},
+  { requireComplete = false, bulkProgress, patchSchema, affectedFieldIdsByRecord, indirectByRecord, handoff }: FormulaRecalcOptions = {},
 ): Promise<Array<{ recordId: string; data: Record<string, unknown> }>> {
   if (updatedRecordIds.length === 0) return []
   if (!explicitFormulaFieldIds && changedFieldIds.length === 0) return []
@@ -3459,21 +3557,7 @@ async function recalculateFormulaFields(
   if (explicitFormulaFieldIds) {
     dependentFormulaFieldIds = new Set([...explicitFormulaFieldIds].filter((id) => formulaFieldIdSet.has(id)))
   } else {
-    // A-min trigger: a lookup/rollup's value changes when its underlying LINK field is edited, but
-    // changedFieldIds carries the link id, not the derived lookup id — so the dependency gate
-    // (formula → lookup) would miss. Expand the changed set with the SAME-RECORD lookup/rollup ids
-    // whose linkFieldId is in changedFieldIds. This stays bounded to updatedRecordIds (the patched
-    // records) → it never reaches foreign/related records' formulas (that is A-full, gated).
-    const changedSet = new Set(changedFieldIds)
-    const effectiveChangedFieldIds = [...changedSet]
-    for (const field of fields) {
-      if (field.type !== 'lookup' && field.type !== 'rollup') continue
-      if (changedSet.has(field.id)) continue
-      const cfg = field.type === 'lookup' ? parseLookupFieldConfig(field.property) : parseRollupFieldConfig(field.property)
-      if (cfg && changedSet.has(cfg.linkFieldId)) {
-        effectiveChangedFieldIds.push(field.id)
-      }
-    }
+    const inputs = expandFormulaInputs(fields, new Set(changedFieldIds))
 
     // Gate: only recompute when a changed (or dependent-lookup) field actually feeds a formula here.
     // The returned field ids are ALSO the recompute allowlist (F1, review of #2450): hydration is
@@ -3484,17 +3568,16 @@ async function recalculateFormulaFields(
        WHERE depends_on_field_id = ANY($1::text[])
          AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $2)
          AND sheet_id = $2`,
-      [effectiveChangedFieldIds, sheetId],
+      [[...inputs], sheetId],
     )
     dependentFormulaFieldIds = new Set(
       (depRes.rows as any[]).map((row) => String(row.field_id)).filter((id) => formulaFieldIdSet.has(id)),
     )
-    if (dependentFormulaFieldIds.size === 0 || indirectLookupIds?.size) {
+    if (dependentFormulaFieldIds.size === 0 || patchSchema) {
       // Older/stale configs can be missing formula_dependencies rows even though
       // field.property.expression is authoritative for evaluation. Fall back to
       // expression refs so a PATCH still materializes dependent formulas.
-      const changedIdSet = new Set(effectiveChangedFieldIds)
-      for (const id of formulaFieldsReferencingChangedFields(fields, formulaFieldIdSet, changedIdSet)) {
+      for (const id of formulaFieldsReferencingChangedFields(fields, formulaFieldIdSet, inputs)) {
         dependentFormulaFieldIds.add(id)
       }
     }
@@ -3544,13 +3627,17 @@ async function recalculateFormulaFields(
     // formulas reached through this record's links, even when the sheet was queried once.
     const affected = affectedFieldIdsByRecord?.get(recordId)
     const reached = affected && affected.size < changedFieldIds.length
-      ? formulaFieldsReferencingChangedFields(fields, dependentFormulaFieldIds, affected)
+      ? formulaFieldsReferencingChangedFields(fields, dependentFormulaFieldIds, expandFormulaInputs(fields, affected))
       : dependentFormulaFieldIds
     const canRecalculate = (id: string) => !patchSchema || (reached.has(id) && !!patchSchema([id], recordId))
     const eligible = patchSchema
       ? new Set([...pureFormulaFieldIds].filter(canRecalculate))
       : pureFormulaFieldIds
+    // A bulk save has just one target. Keep a skipped lookup in the partial
+    // report even if a later ordinary formula write aborts this chunk.
+    if (bulkProgress && pureFormulaFieldIds.size && !eligible.size) bulkProgress.taintSkipped++
     let direct = eligible
+    const indirectLookupIds = indirectByRecord?.get(recordId)
     if (patchSchema && hydrated && affected && indirectLookupIds?.size && eligible.size) {
       const directInputs = new Set([...affected].filter(id => !indirectLookupIds.has(id)))
       if (directInputs.size < affected.size) {
@@ -3559,7 +3646,9 @@ async function recalculateFormulaFields(
     }
     if (direct.size > 0) {
       const nextData = hydrated
-        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, direct, patchSchema)
+        ? await multitableFormulaEngine.recalculateRecordFromData(
+          query, sheetId, recordId, hydrated, fields, direct, patchSchema, bulkProgress ? 'formula-save' : 'record',
+        )
         : await multitableFormulaEngine.recalculateRecord(query, sheetId, recordId, fields, direct, patchSchema)
       if (requireComplete && !nextData) throw new Error('RECOVERY_DERIVED_WRITE_INCOMPLETE')
       if (nextData) {
@@ -3582,6 +3671,9 @@ async function recalculateFormulaFields(
         }
       } catch (error) {
         if (requireComplete) throw error
+        // Keep the direct results and response. A failed indirect write
+        // still needs the committed edit until it can be recalculated.
+        if (handoff) handoff.incomplete = true
         console.error('[record-service] Formula recalculation failed')
       }
     }
@@ -3614,6 +3706,9 @@ async function recalculateFormulaFields(
           } catch (err) {
             if (err instanceof SheetWriterBlockedError) {
               if (requireComplete) throw new Error('RECOVERY_DERIVED_WRITE_INCOMPLETE')
+              // A field re-save has a separate post-commit failure report. Do not
+              // misclassify a recovery block as an actor permission skip.
+              if (bulkProgress) throw err
               derivedWriteBlocked = true
               console.warn(err instanceof DerivedMergeTargetRetypedError
                 ? `[univer-meta] relation-agg materialization refused: target field is no longer a derived field — skipped (sheet=${sheetId})`
@@ -3622,10 +3717,16 @@ async function recalculateFormulaFields(
               throw err
             }
           }
+        } else if (bulkProgress) {
+          // A bulk request targets just one formula. A missing input leaves its old value intact.
+          bulkProgress.taintSkipped++
         }
       }
     }
-    if (Object.keys(formulaData).length > 0) results.push({ recordId, data: formulaData })
+    if (Object.keys(formulaData).length > 0) {
+      results.push({ recordId, data: formulaData })
+      if (bulkProgress) bulkProgress.recomputed++
+    }
   }
   return results
 }
@@ -3748,38 +3849,88 @@ export async function recalculateAllFormulaFieldsForActor(
   )
 }
 
+type GuardedFormulaInputs = (
+  | (PatchFormulaInputs & { explicitFormulaFieldIds?: never })
+  | (Omit<PatchFormulaInputs, 'editAccess'> & { explicitFormulaFieldIds: Set<string> })
+) & {
+  hydrationFields?: UniverMetaField[]
+  bulk?: { field: SheetFieldDefinition; progress: BulkFormulaProgress }
+  lockedRepair?: boolean
+  repairAccess?: ResolvedRequestAccess
+}
+
+async function readableHydrationFields(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  hydrationFields: UniverMetaField[],
+  repairAccess?: ResolvedRequestAccess,
+): Promise<Set<string>> {
+  if (!hydrationFields.some(f => f.type === 'lookup' || f.type === 'rollup')) return new Set()
+  const { access, capabilities } = repairAccess
+    ? await resolveSheetCapabilitiesForAccess(query, sheetId, repairAccess)
+    : await resolveSheetReadableCapabilities(req, query, sheetId)
+  const scope = access.userId
+    ? await loadFieldPermissionScopeMap(query, sheetId, access.userId)
+    : new Map<string, FieldPermissionScope>()
+  return computeAllowedFieldIds(hydrationFields, capabilities, scope)
+}
+
+// Creation and expression re-saves already know the exact formula targets.
+// Start each batch with independent row stamps and incomplete-input tracking.
+async function explicitFormulaInputs(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  hydrationFields: UniverMetaField[],
+  definitions: SheetFieldDefinition[],
+  explicitFormulaFieldIds: Set<string>,
+  repairAccess?: ResolvedRequestAccess,
+): Promise<GuardedFormulaInputs> {
+  const readable = await readableHydrationFields(req, query, sheetId, hydrationFields, repairAccess)
+  return {
+    explicitFormulaFieldIds, definitions, readable, hydrationFields, repairAccess,
+    changedByRecord: new Map(), incomplete: new Map(), reads: new Map(), skipped: { count: 0 },
+  }
+}
+
 /**
- * A-min-create (design #2255): compute a NEWLY created / submitted record's same-record formulas
- * for the FIRST time, with lookup/rollup hydrated in-memory so a formula-over-lookup sees the
- * actual value instead of the absent-on-reload `0`. Run only AFTER insert + meta_links exist.
- * NO dependency gate — a fresh record computes ALL its formula fields once. Loads the record(s),
- * hydrates via applyLookupRollup, then recalculateRecordFromData (writes back ONLY formula keys —
- * lookup/rollup are NOT materialized). Same-record / same-sheet only (no foreign/related
- * propagation — that is A-full, gated). Returns the recomputed formula values per record so the
- * CALLER can surface them in echo/realtime under its own field-read mask. Route-layer: owns `req`
- * + applyLookupRollup so the service layer never learns either. Reused by the createRecord hook
- * (POST /records + import-xlsx) and the form-submit handler.
+ * Run after the record and its links exist (create, import, form submit).
+ * Hydrate lookup/rollup inputs without persisting them. A new record has no
+ * changed-field set, so request all its formulas, including those without
+ * dependency rows. The caller applies its read mask to the returned values.
  */
 async function recalcNewRecordFormulas(
   req: Request,
   query: QueryFn,
   sheetId: string,
   recordIds: string[],
+  expectedVersion = 1,
 ): Promise<Array<{ recordId: string; data: Record<string, unknown> }>> {
   if (recordIds.length === 0) return []
-  const fields = await loadSheetFields({ query }, sheetId)
-  const formulaFieldIds = fields.filter((f) => f.type === 'formula').map((f) => f.id)
-  if (formulaFieldIds.length === 0) return []
+  const cached = await loadSheetFields({ query }, sheetId)
+  if (!cached.some(field => field.type === 'formula')) return []
 
-  const recordRes = await query(
-    'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-    [sheetId, recordIds],
-  )
-  const rows = (recordRes.rows as any[]).map((r) => ({
-    id: String(r.id),
-    version: Number(r.version ?? 1),
-    data: normalizeJson(r.data),
-  })) as UniverMetaRecord[]
+  // A foreign edit can update a relation aggregate between our read and merge,
+  // even while the new record is still at version 1. Only relation sheets need
+  // the guarded edit path and its raw (before field normalization) definitions.
+  const hasRelation = cached.some(field => {
+    const expr = formulaExpressionOf(field)
+    return expr !== null && parseRelationAggregationCall(expr) !== null
+  })
+  const definitions = hasRelation ? await loadSheetFieldRows(query, sheetId) : undefined
+  const fields = definitions?.map(serializeFieldRow) ?? cached
+  const formulaFieldIds = new Set(fields.filter(f => f.type === 'formula').map(f => f.id))
+  if (formulaFieldIds.size === 0) return []
+
+  if (definitions) {
+    const inputs = await explicitFormulaInputs(req, query, sheetId, fields, definitions.map(snapshotSheetFieldDefinition), formulaFieldIds)
+    const results = await recalculateGuardedSourceFormulas(req, query, sheetId, fields, recordIds, [], inputs)
+    // A retry may have computed a newer edit. Never attach its values to an older response.
+    return results.filter(row => row.version === expectedVersion)
+  }
+
+  const rows = await loadPatchSourceRows(query, sheetId, recordIds, normalizeJson)
   if (rows.length === 0) return []
 
   const relationalLinkFields = fields
@@ -3789,30 +3940,245 @@ async function recalcNewRecordFormulas(
   // Hydrate same-record lookup/rollup into row.data (perm-scoped foreign read inside).
   await applyLookupRollup(req, query, sheetId, fields, rows, relationalLinkFields, linkValuesByRecord)
 
-  // §2a.3 B1-CREATE (write-side taint skip-recompute on the CREATE/import/form-submit path): the
-  // hydration above MASKS a lookup/rollup over a foreign field this actor (the creator / form
-  // submitter — possibly anonymous on the public form) cannot read (→ []). Recomputing a formula
-  // against that masked input would PERSIST a permission-degraded value into shared
-  // meta_records.data (recalculateRecordFromData unconditionally writes back). Restrict the
-  // recompute to formula fields whose deps do NOT (transitively) reach a lookup/rollup masked for
-  // THIS actor, leaving any tainted formula absent rather than degraded — symmetric to the PATCH
-  // recompute skip and the export/aggregate/read taint sinks. An authorized creator (nothing
-  // masked) gets an empty tainted set → recompute is unchanged.
-  const taintedForCreator = await resolveTaintedFormulaFieldIds(req, query, sheetId, new Set(formulaFieldIds))
-  const recomputeFormulaFieldIds = new Set(formulaFieldIds.filter((id) => !taintedForCreator.has(id)))
-  if (recomputeFormulaFieldIds.size === 0) return []
+  // Preserve the existing read and write shape on sheets without relation formulas.
+  return recalculateFormulaFields(
+    req, query, sheetId, fields, rows.map(row => row.id), [],
+    new Map(rows.map(row => [row.id, row.data])), formulaFieldIds,
+  )
+}
 
-  const results: Array<{ recordId: string; data: Record<string, unknown> }> = []
-  for (const row of rows) {
-    const nextData = await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, row.id, row.data, fields, recomputeFormulaFieldIds)
-    if (!nextData) continue
-    const formulaData: Record<string, unknown> = {}
-    for (const fieldId of recomputeFormulaFieldIds) {
-      if (fieldId in nextData) formulaData[fieldId] = nextData[fieldId]
+// The source read, hydration and conditional merge use one snapshot per record. The
+// grid can reuse the rows it already hydrated for its response. A retry always reloads.
+async function recalculateGuardedSourceFormulas(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  fields: UniverMetaField[],
+  recordIds: string[],
+  changedFieldIds: string[],
+  patch: GuardedFormulaInputs,
+  hydrated?: Map<string, Record<string, unknown>>,
+) {
+  if (!fields.some(field => field.type === 'formula')) return []
+  // Creation and explicit bulk re-saves have separate completion contracts.
+  const ordinary = 'editAccess' in patch
+  const calculate = async (q: QueryFn, reads: Map<string, PatchDerivedRead>, retryId?: string) => {
+    const ids = retryId ? [retryId] : recordIds
+    let data = hydrated
+    let incomplete = patch.incomplete
+    let readable = patch.readable
+    if (!data || retryId) {
+      incomplete = new Map()
+      const rows = await loadPatchSourceRows(q, sheetId, ids, normalizeJson, reads)
+      if (patch.bulk) {
+        for (const read of reads.values()) read.savedFormula = patch.bulk.field
+      }
+      const hydrationFields = patch.hydrationFields ?? fields
+      // The editor can lose access to a local lookup while a save is queued.
+      if (retryId && (patch.bulk || ordinary)) {
+        const current = await readableHydrationFields(req, q, sheetId, hydrationFields)
+        readable = patch.bulk ? current : new Set([...readable].filter(id => current.has(id)))
+      }
+      if (hydrationFields.some(field => (field.type === 'lookup' || field.type === 'rollup') && readable.has(field.id))) {
+        const links = hydrationFields
+          .map(f => f.type === 'link' ? { fieldId: f.id, cfg: parseLinkFieldConfig(f.property) } : null)
+          .filter((v): v is RelationalLinkField => !!v && !!v.cfg)
+        const values = await loadLinkValuesByRecord(q, ids, links)
+        await applyLookupRollup(req, q, sheetId, hydrationFields, rows, links, values, patch.repairAccess, incomplete)
+      }
+      data = new Map(rows.map(row => [row.id, row.data]))
     }
-    results.push({ recordId: row.id, data: formulaData })
+    const patchSchema = bindPatchDerivedSchema(sheetId, fields, patch.definitions, readable, incomplete, patch.skipped, reads, ordinary || patch.lockedRepair)
+    const formulas = await recalculateFormulaFields(
+      req, q, sheetId, fields, ids, changedFieldIds, data, patch.explicitFormulaFieldIds, patch.repairAccess,
+      { patchSchema, affectedFieldIdsByRecord: patch.changedByRecord, bulkProgress: patch.bulk?.progress },
+    )
+    return formulas.map(record => ({ ...record, version: reads.get(record.recordId)?.version }))
   }
-  return results
+  // A deferred pass already owns the field, calculation and row locks.
+  if (patch.lockedRepair) return calculate(query, patch.reads)
+  if (!ordinary) return retryStalePatchReads(query, patch.skipped, calculate, patch.reads)
+  return collectPatchRepairs(patchFormulaRepairs, req, { editAccess: patch.editAccess, handoff: patch.handoff }, onBusy =>
+    retryStalePatchReads(query, patch.skipped, calculate, patch.reads, onBusy))
+}
+
+const patchEdits = createPatchEditRecovery(recoverCommittedPatch)
+const patchFormulaRepairs = createJournaledPatchRepairs(repairPatchFormulas, patchEdits)
+
+// Rebuild the ordinary PATCH calculation, never the authored mutation. The
+// original process may have stopped before ANY current value was computed,
+// or after the source merge but before it reached the direct dependants.
+async function recoverCommittedPatch(edit: PatchEdit): Promise<boolean> {
+  const { sheetId, recordId } = edit
+  const req = edit.actor as Request
+  const source = await retryDeferredPatchRead(sheetId, recordId, [], async (tx, reads) => {
+    const access = await checkPatchEdit(tx, edit)
+    if (!access) return []
+    const { capabilities, sheetLiveness } = await resolveSheetCapabilitiesForAccess(tx, sheetId, access)
+    if (!capabilities.canRead || sheetLiveness !== 'live') return []
+    if (!access.isAdminRole && await loadRowLevelReadDenyEnabled(tx, sheetId)
+      && (await loadDeniedRecordIds(tx, sheetId, access.userId, [recordId])).has(recordId)) return []
+
+    const rows = await loadSheetFieldRows(tx, sheetId)
+    const fields = rows.map(serializeFieldRow)
+    const changed = edit.changedFieldIds.filter(id => fields.some(field => field.id === id))
+    if (!changed.length) return []
+    const readable = await readableHydrationFields(req, tx, sheetId, fields, access)
+    const results = await recalculateGuardedSourceFormulas(req, tx, sheetId, fields, [recordId], changed, {
+      editAccess: access, repairAccess: access, lockedRepair: true,
+      definitions: rows.map(snapshotSheetFieldDefinition), readable, reads, incomplete: new Map(),
+      changedByRecord: new Map([[recordId, new Set(changed)]]), skipped: { count: 0 },
+    })
+    return [{ access, changed, written: Object.keys(results[0]?.data ?? {}) }]
+  })
+  if (!Array.isArray(source)) return false
+  if (!source.length) return true // missing, replaced or no longer readable
+  const [{ access, changed, written }] = source
+  publishMultitableSheetRealtime({
+    spreadsheetId: sheetId, source: 'multitable', kind: 'record-updated',
+    recordIds: [recordId], fieldIds: [...new Set([...changed, ...written])],
+  })
+  const handoff = { limit: edit.limit, incomplete: false }
+  const pool = poolManager.get()
+  const related = await recalculatePatchDependents(req, pool.query.bind(pool), sheetId, [recordId], changed, {
+    editAccess: access, changedByRecord: new Map([[recordId, new Set(changed)]]),
+    materializedByRecord: new Map([[recordId, new Set(written)]]), skipped: { count: 0 }, handoff,
+  }, undefined, access)
+  publishRepairedDependents(related)
+  return !handoff.incomplete
+}
+
+function publishRepairedDependents(related: RelatedComputedRecord[]) {
+  for (const row of related) {
+    if (!row.affectedFieldIds.length) continue
+    publishMultitableSheetRealtime({
+      spreadsheetId: row.sheetId, source: 'multitable', kind: 'record-updated',
+      recordIds: [row.recordId], fieldIds: row.affectedFieldIds,
+    })
+  }
+}
+
+export const drainPatchFormulaRepairs = patchFormulaRepairs.drain
+export const startPatchFormulaRecovery = patchFormulaRepairs.start
+
+async function calculateLockedPatchFormulas(
+  work: PatchFormulaRepair, req: Request, query: QueryFn, reads: Map<string, PatchDerivedRead>,
+  access: ResolvedRequestAccess,
+) {
+  const { sheetId, recordId, fromSheetId, targets } = work
+  const { capabilities, sheetLiveness } = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
+  if (sheetLiveness !== 'live' || !capabilities.canRead) return []
+  if (fromSheetId && fromSheetId !== sheetId) {
+    const source = await loadSheetRowShared(query, fromSheetId)
+    const target = await loadSheetRowShared(query, sheetId)
+    if (!source || !target) return []
+    if (baseIdsAreCrossBase(source.baseId, target.baseId)) {
+      if (!target.baseId) return []
+      if (!await resolveBaseReadableForAccess(query, target.baseId, access)) return []
+    }
+  }
+  const rows = await loadSheetFieldRows(query, sheetId)
+  const expected = new Map(targets.map(({ field }) => [field.id, field]))
+  const current = new Set<string>()
+  for (const row of rows) {
+    const original = expected.get(row.id)
+    if (original && row.type === 'formula' && !fieldRowChangedSince(original, row)) current.add(row.id)
+  }
+  if (!current.size) return []
+  const fields = rows.map(serializeFieldRow)
+  const inputs = new Set(targets.filter(target => current.has(target.field.id)).flatMap(target => target.inputIds))
+  const patch = await explicitFormulaInputs(
+    req, query, sheetId, fields.filter(field => inputs.has(field.id)), rows.map(snapshotSheetFieldDefinition), current, access,
+  )
+  return recalculateGuardedSourceFormulas(req, query, sheetId, fields, [recordId], [], { ...patch, reads, lockedRepair: true })
+}
+
+// Re-enter the same actor-scoped, conditional materialization path, never
+// replay the PATCH or the stale computed values. Publish only after commit.
+async function repairPatchFormulas(work: PatchFormulaRepair): Promise<PatchRepairResult> {
+  const { sheetId, recordId, fromSheetId, targets } = work
+  const req = work.actor as Request
+  let access: ResolvedRequestAccess | undefined
+  const results = await retryDeferredPatchRead(sheetId, recordId, targets, async (tx, reads) => {
+    const live = await checkPatchRepair(tx, work)
+    if (!live) return []
+    access = live.access
+    return calculateLockedPatchFormulas({ ...work, targets: live.targets }, req, tx, reads, access)
+  })
+  if (!results) return 'busy'
+  if (!Array.isArray(results)) return results
+  const [result] = results
+  if (!result || !access) return 'done'
+
+  // The original response is already on its way. Invalidate for every
+  // reader, including the editor, without publishing any cell values.
+  const written = Object.keys(result.data)
+  publishMultitableSheetRealtime({
+    spreadsheetId: sheetId, source: 'multitable', kind: 'record-updated',
+    recordIds: [recordId], fieldIds: written,
+  })
+  if (!fromSheetId) {
+    // The original PATCH fanned out its direct edits. Propagate only newly
+    // materialized source formulas, and stop after the normal single hop.
+    const pool = poolManager.get()
+    const related = await recalculatePatchDependents(req, pool.query.bind(pool), sheetId, [recordId], [], {
+      editAccess: access,
+      changedByRecord: new Map(), materializedByRecord: new Map([[recordId, new Set(written)]]), skipped: { count: 0 },
+    }, work)
+    publishRepairedDependents(related)
+  }
+  return 'done'
+}
+
+// W1-1 LOCK-B: the pre-commit cap check supplies the ordered record ids. Keep
+// the editor's authority and target only the saved formula, even on a re-save.
+async function recomputeSavedFormula(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  saved: UniverMetaField,
+  recordIds: string[],
+) {
+  const attempted = recordIds.length
+  const progress = { recomputed: 0, taintSkipped: 0 }
+  try {
+    const expression = formulaExpressionOf(saved)
+    const relation = expression && parseRelationAggregationCall(expression)
+    // An old ordinary formula can finish after a new relation formula, or vice
+    // versa. Both must check the saved definition and record stamp at write time.
+    const rows = await loadSheetFieldRows(query, sheetId)
+    const fields = rows.map(serializeFieldRow)
+    const index = fields.findIndex(f => f.id === saved.id)
+    const target = fields[index]
+    if (!target || target.type !== 'formula' || formulaExpressionOf(target) !== expression) {
+      throw new Error('BULK_RECOMPUTE_TARGET_CHANGED')
+    }
+    const definitions = rows.map(snapshotSheetFieldDefinition)
+    const bulk = { field: definitions[index], progress }
+    const targets = new Set([saved.id])
+    // Hydrate just the current-record inputs, including those of a replacement
+    // ordinary formula. Keep the full schema for taint checks and the merge.
+    const refs = multitableFormulaEngine.extractFieldReferences(relation ? relation.criteria.valueExpr : expression ?? '')
+    const hydrationFields = fields.filter(f => f.type === 'link' || refs.includes(f.id))
+    const chunkSize = 200
+    for (let i = 0; i < attempted; i += chunkSize) {
+      const chunk = recordIds.slice(i, i + chunkSize)
+      const inputs = await explicitFormulaInputs(req, query, sheetId, hydrationFields, definitions, targets)
+      // Each merge commits independently. Keep partial counts if a later row
+      // throws. For a finished chunk use the final results after any retries.
+      const before = { ...progress }
+      const results = await recalculateGuardedSourceFormulas(req, query, sheetId, fields, chunk, [], { ...inputs, bulk })
+      const skipped = inputs.skipped.count
+      progress.recomputed = before.recomputed + results.length
+      progress.taintSkipped = before.taintSkipped + chunk.length - results.length - skipped
+      if (skipped) throw new Error('BULK_RECOMPUTE_WRITE_INCOMPLETE')
+    }
+  } catch {
+    // B6: retain committed work, abort remaining chunks and report only a coarse error.
+    console.error('[univer-meta] expression-change bulk recompute failed')
+    return { attempted, ...progress, failed: true, error: 'BULK_RECOMPUTE_FAILED' }
+  }
+  return { attempted, ...progress, failed: false }
 }
 
 async function recalcPatchedSource(
@@ -3827,6 +4193,7 @@ async function recalcPatchedSource(
   preflightReadableIds: Set<string>,
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
+  handoff?: EditHandoff,
 ) {
   // Field definitions can change after the route checks the patch. Hydrate and calculate
   // from the fields the service used for the write, even when the route saw no formula.
@@ -3834,35 +4201,21 @@ async function recalcPatchedSource(
   const readability = needsReadability
     ? await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities, fields)
     : undefined
-  const incomplete = new Map<string, Set<string>>()
-  let hydrated: Map<string, Record<string, unknown>> | undefined
-  if (readability && (readability.attachmentFields.length > 0 || readability.readableEchoFields.some((f) => f.type === 'lookup' || f.type === 'rollup'))) {
-    const recordRes = await query(
-      'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
-      [sheetId, [recordId]],
-    )
-    const rows = (recordRes.rows as Array<{ id: string; version: number; data: unknown }>).map((row) => ({
-      id: String(row.id),
-      version: Number(row.version ?? 0),
-      data: normalizeJson(row.data),
-    }))
-    const links = fields
-      .map((f) => (f.type === 'link' ? { fieldId: f.id, cfg: parseLinkFieldConfig(f.property) } : null))
-      .filter((v): v is RelationalLinkField => !!v && !!v.cfg)
-    const linkValues = await loadLinkValuesByRecord(query, rows.map((row) => row.id), links)
-    await applyLookupRollup(req, query, sheetId, fields, rows, links, linkValues, undefined, incomplete)
-    hydrated = new Map(rows.map((row) => [row.id, row.data]))
-  }
-
-  const patchSchema = bindPatchDerivedSchema(sheetId, fields, fieldRows, readability?.readableEchoFieldIds, incomplete, skipped)
-  const formulaRecords = await recalculateFormulaFields(
-    req, query, sheetId, fields, [recordId], changedFieldIds, hydrated, undefined, undefined, { patchSchema },
-  )
+  const formulaRecords = await recalculateGuardedSourceFormulas(req, query, sheetId, fields, [recordId], changedFieldIds, {
+    editAccess: access,
+    handoff,
+    definitions: fieldRows,
+    readable: readability?.readableEchoFieldIds ?? new Set(),
+    changedByRecord: new Map([[recordId, new Set(changedFieldIds)]]),
+    incomplete: new Map(),
+    reads: new Map(),
+    skipped,
+  })
   // A realtime formula value must be readable under both field snapshots.
   const readableEchoFieldIds = new Set([...preflightReadableIds].filter((id) => readability?.readableEchoFieldIds.has(id)))
   const record = formulaRecords.find((entry) => entry.recordId === recordId)
   const formulaData = record ? filterRecordDataByFieldIds(record.data, readableEchoFieldIds) : {}
-  return { formulaData, materializedFieldIds: new Set(Object.keys(record?.data ?? {})) }
+  return { formulaData, formulaVersion: record?.version, materializedFieldIds: new Set(Object.keys(record?.data ?? {})) }
 }
 
 /**
@@ -5600,6 +5953,42 @@ function mergeComputedRecords(
   return Array.from(merged.values())
 }
 
+function recalculatePatchDependents(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  recordIds: string[],
+  changed: string[],
+  patch: PatchRelatedInputs,
+  parent?: PatchFormulaRepair,
+  recoveryAccess?: ResolvedRequestAccess,
+) {
+  const access = parent ? patch.editAccess : recoveryAccess
+  return collectPatchRepairs(patchFormulaRepairs, req, { fromSheetId: sheetId, parent, editAccess: patch.editAccess, handoff: patch.handoff }, onBusy =>
+    retryStalePatchReads(query, patch.skipped, async (q, reads, retryId) => {
+      const rows = await computeDependentLookupRollupRecords(
+        req, q, sheetId, recordIds, changed, access, { patch, reads, retryId },
+      )
+      if (retryId) return rows
+      // A new edit can overlap a wide repair. Refresh changed tuples once
+      // together, with fresh links, permissions, definitions and row stamps.
+      // A second race or a held lock still takes the per-row locked path.
+      const refresh = new Set<string>()
+      for (const [id, read] of reads) if (read.batchRefresh === 'changed') refresh.add(id)
+      if (refresh.size < 2) return rows
+      const fresh = new Map<string, PatchDerivedRead>()
+      const recalculated = await computeDependentLookupRollupRecords(
+        req, q, sheetId, recordIds, changed, access, { patch, reads: fresh, refreshIds: [...refresh] },
+      )
+      for (const id of refresh) {
+        const current = fresh.get(id)
+        if (current) reads.set(id, current)
+        else reads.delete(id) // no longer linked
+      }
+      return rows.filter(row => !refresh.has(row.recordId)).concat(recalculated)
+    }, undefined, onBusy))
+}
+
 async function computeDependentLookupRollupRecords(
   req: Request | undefined,
   query: QueryFn,
@@ -5609,35 +5998,45 @@ async function computeDependentLookupRollupRecords(
   updatedRecordIds: string[],
   changedFieldIds: string[],
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSkips, materializedFieldIds }: {
+  { requireComplete = false, patch, reads, retryId, refreshIds }: {
     requireComplete?: boolean
-    patchSkips?: { count: number }
-    materializedFieldIds?: ReadonlySet<string>
+    patch?: PatchRelatedInputs
+    reads?: Map<string, PatchDerivedRead>
+    retryId?: string
+    refreshIds?: string[]
   } = {},
 ): Promise<RelatedComputedRecord[]> {
   if (updatedRecordIds.length === 0) return []
 
   let linkRes: { rows: unknown[] }
   try {
-    linkRes = await query(
-      'SELECT record_id FROM meta_links WHERE foreign_record_id = ANY($1::text[])',
-      [updatedRecordIds],
-    )
+    const reverse = 'SELECT record_id FROM meta_links WHERE foreign_record_id = ANY($1::text[])'
+    if (retryId) linkRes = await query(reverse + ' AND record_id = $2', [updatedRecordIds, retryId])
+    else if (refreshIds) linkRes = await query(reverse + ' AND record_id = ANY($2::text[])', [updatedRecordIds, refreshIds])
+    else linkRes = await query(reverse, [updatedRecordIds])
   } catch (err) {
     if (isUndefinedTableError(err, 'meta_links')) return []
     throw err
   }
-  const recordIds = Array.from(new Set((linkRes.rows as any[]).map((row) => String(row.record_id))))
+  const patchSkips = patch?.skipped
+  const recordIds = Array.from(new Set((linkRes.rows as Array<{ record_id: string }>).map(row => row.record_id)))
   if (recordIds.length === 0) return []
 
   const recordRes = await query(
-    'SELECT id, sheet_id, data, version FROM meta_records WHERE id = ANY($1::text[])',
+    reads
+      ? 'SELECT id, sheet_id, data, version, xmin::text AS xmin FROM meta_records WHERE id = ANY($1::text[])'
+      : 'SELECT id, sheet_id, data, version FROM meta_records WHERE id = ANY($1::text[])',
     [recordIds],
   )
   if (recordRes.rows.length === 0) return []
 
   const rowsBySheet = new Map<string, UniverMetaRecord[]>()
-  for (const row of recordRes.rows as any[]) {
+  const allowRefresh = patch && !retryId && !refreshIds && recordRes.rows.length > 1
+  for (const row of recordRes.rows as Array<{ id: string; sheet_id: string; data: unknown; version: number; xmin: string }>) {
+    reads?.set(row.id, {
+      sheetId: row.sheet_id, version: Number(row.version), xmin: row.xmin,
+      batchRefresh: allowRefresh && row.sheet_id !== sourceSheetId ? 'eligible' : undefined,
+    })
     const sheetId = String(row.sheet_id)
     const list = rowsBySheet.get(sheetId) ?? []
     list.push({
@@ -5703,6 +6102,27 @@ async function computeDependentLookupRollupRecords(
   }
 
   const results: RelatedComputedRecord[] = []
+  const changedSourceFieldIds = new Set(changedFieldIds)
+  const updatedSourceRecordIds = new Set(updatedRecordIds)
+  const changedOn = (id: string) => patch ? patch.changedByRecord.get(id) : changedSourceFieldIds
+  const candidateInputs = new Set(changedSourceFieldIds)
+  let sourceTypes: Map<string, string> | undefined
+  if (patch) {
+    for (const ids of patch.materializedByRecord.values()) {
+      for (const id of ids) candidateInputs.add(id)
+    }
+  }
+  // A batch-wide union can match the right field on the wrong row.
+  // A direct change takes precedence if the same formula has both inputs.
+  const linkedChange = (linkedIds: string[], inputs: string[]) => {
+    let indirect = false
+    for (const id of linkedIds) {
+      if (!updatedSourceRecordIds.has(id)) continue
+      if (inputs.some(key => changedOn(id)?.has(key))) return 'direct'
+      if (patch && inputs.some(key => patch.materializedByRecord.get(id)?.has(key))) indirect = true
+    }
+    return indirect ? 'indirect' : null
+  }
   for (const [sheetId, rows] of rowsBySheet.entries()) {
     const allowedFieldIds = allowedFieldIdsBySheet.get(sheetId)
     if (!allowedFieldIds) continue
@@ -5728,28 +6148,30 @@ async function computeDependentLookupRollupRecords(
     const incomplete = patchSkips && new Map<string, Set<string>>()
     await applyLookupRollup(req, query, sheetId, fields, rows, relationalLinkFields, linkValuesByRecord, authorityAccess, incomplete)
 
-    // A-full (design #2410): one-hop formula recompute on the related records. A related
-    // lookup/rollup is "affected" only when it resolves to the edited source sheet, its
-    // targetFieldId is one of the changed source fields, AND the record actually links to one
-    // of the edited source records via that field's linkFieldId — an unrelated edit on the
-    // foreign record must not rewrite formulas just because the record is linked (§3.3).
-    const changedSourceFieldIds = new Set(changedFieldIds)
-    const indirectLookupIds = new Set<string>()
-    const updatedSourceRecordIds = new Set(updatedRecordIds)
+    // A filtered rollup also depends on every
+    // predicate, including a change that takes a row OUT of the aggregate.
+    const indirectByRecord = new Map<string, Set<string>>()
     const linkConfigById = new Map(relationalLinkFields.map(({ fieldId, cfg }) => [fieldId, cfg]))
     const affectedFieldIdsByRecord = new Map<string, Set<string>>()
     for (const field of fields) {
       if (field.type !== 'lookup' && field.type !== 'rollup') continue
-      const cfg = field.type === 'lookup' ? parseLookupFieldConfig(field.property) : parseRollupFieldConfig(field.property)
+      const rollup = field.type === 'rollup' ? parseRollupFieldConfig(field.property) : null
+      const cfg = field.type === 'lookup' ? parseLookupFieldConfig(field.property) : rollup
       if (!cfg) continue
       const foreignSheetId = cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId
       if (foreignSheetId !== sourceSheetId) continue
-      if (!changedSourceFieldIds.has(cfg.targetFieldId) && !materializedFieldIds?.has(cfg.targetFieldId)) continue
+      const inputs = [cfg.targetFieldId, ...(rollup?.filters ?? []).map(filter => filter.fieldId)]
+      if (!inputs.some(key => candidateInputs.has(key))) continue
       for (const row of rows) {
         const linkedIds =
           linkValuesByRecord.get(row.id)?.get(cfg.linkFieldId) ?? normalizeLinkIds(row.data[cfg.linkFieldId])
-        if (!linkedIds.some((id) => updatedSourceRecordIds.has(id))) continue
-        if (!changedSourceFieldIds.has(cfg.targetFieldId)) indirectLookupIds.add(field.id)
+        const change = linkedChange(linkedIds, inputs)
+        if (!change) continue
+        if (change === 'indirect') {
+          const indirect = indirectByRecord.get(row.id) ?? new Set<string>()
+          indirect.add(field.id)
+          indirectByRecord.set(row.id, indirect)
+        }
         const set = affectedFieldIdsByRecord.get(row.id) ?? new Set<string>()
         set.add(field.id)
         affectedFieldIdsByRecord.set(row.id, set)
@@ -5763,6 +6185,8 @@ async function computeDependentLookupRollupRecords(
     // resolves to the edited foreign sheet, the changed field is its target OR criteria, and the record
     // actually links to an edited foreign record — then resolve them INLINE below.
     const relAggAffectedByRecord = new Map<string, Set<string>>()
+    const indirectRelAggByRecord = new Map<string, Set<string>>()
+    const relationCalls = new Map<string, RelationAggregationCall>()
     for (const field of fields) {
       if (field.type !== 'formula') continue
       const expr = formulaExpressionOf(field)
@@ -5772,18 +6196,36 @@ async function computeDependentLookupRollupRecords(
       const linkField = fields.find((f) => f.id === call.linkFieldId && f.type === 'link')
       const foreignSheetId = linkField ? parseLinkFieldConfig(linkField.property)?.foreignSheetId ?? null : null
       if (foreignSheetId !== sourceSheetId) continue
-      if (!changedSourceFieldIds.has(call.targetFieldId) && !changedSourceFieldIds.has(call.criteria.fieldId)) continue
+      // A linked amount or predicate may itself be a stored formula. Only
+      // successful writes on the linked record are inputs, including a late
+      // source repair whose direct changes have already been propagated.
+      const inputs = [call.targetFieldId, call.criteria.fieldId]
+      if (!inputs.some(key => candidateInputs.has(key))) continue
+      relationCalls.set(field.id, call)
       for (const row of rows) {
         const linkedIds = linkValuesByRecord.get(row.id)?.get(call.linkFieldId) ?? normalizeLinkIds(row.data[call.linkFieldId])
-        if (!linkedIds.some((id) => updatedSourceRecordIds.has(id))) continue
-        const set = relAggAffectedByRecord.get(row.id) ?? new Set<string>()
+        const change = linkedChange(linkedIds, inputs)
+        if (!change) continue
+        if (change === 'indirect') {
+          // Expanding propagation to stored formulas must not overwrite a
+          // legacy result with #ERROR! for an unsupported criterion (e.g.
+          // "greater" on a formula). Direct edits keep their existing guard.
+          if (!sourceTypes) {
+            const sourceFields = fieldsBySheet.get(sourceSheetId) ?? await loadFieldsForSheetShared(query, sourceSheetId)
+            sourceTypes = new Map(sourceFields.map(f => [f.id, resolveEffectiveFieldType(f)]))
+          }
+          const criteriaType = sourceTypes.get(call.criteria.fieldId)
+          if (!criteriaType || !isRollupFilterOperatorCompatible(criteriaType, call.criteria.operator)) continue
+        }
+        const group = change === 'direct' ? relAggAffectedByRecord : indirectRelAggByRecord
+        const set = group.get(row.id) ?? new Set<string>()
         set.add(field.id)
-        relAggAffectedByRecord.set(row.id, set)
+        group.set(row.id, set)
       }
     }
 
-    const patchSchema = patchSkips && incomplete
-      ? bindPatchDerivedSchema(sheetId, fields, rawFieldsBySheet.get(sheetId) ?? [], allowedFieldIds, incomplete, patchSkips)
+    const patchSchema = patchSkips && incomplete && reads
+      ? bindPatchDerivedSchema(sheetId, fields, rawFieldsBySheet.get(sheetId) ?? [], allowedFieldIds, incomplete, patchSkips, reads, true)
       : undefined
     let formulaDataByRecord = new Map<string, Record<string, unknown>>()
     if (affectedFieldIdsByRecord.size > 0) {
@@ -5806,7 +6248,10 @@ async function computeDependentLookupRollupRecords(
         hydratedDataByRecord,
         undefined,
         authorityAccess,
-        { requireComplete, patchSchema, affectedFieldIdsByRecord: patchSchema ? affectedFieldIdsByRecord : undefined, indirectLookupIds },
+        {
+          requireComplete, patchSchema, handoff: patch?.handoff,
+          affectedFieldIdsByRecord: patchSchema ? affectedFieldIdsByRecord : undefined, indirectByRecord,
+        },
       )
       formulaDataByRecord = new Map(formulaRecords.map((record) => [record.recordId, record.data]))
     }
@@ -5817,23 +6262,48 @@ async function computeDependentLookupRollupRecords(
     // Merge into formulaDataByRecord so the (masked) echo AND the UNMASKED affectedFieldIds both carry the
     // formula id (so realtime invalidation tells other readers to refetch → they get their own read-masked
     // value). Materialized value is the editor's view (the documented materialize-model property).
-    if (relAggAffectedByRecord.size > 0) {
+    if (relAggAffectedByRecord.size || indirectRelAggByRecord.size) {
+      // Keep the original direct writes independent. A busy field reached
+      // only via a newly stored formula must not delay an unrelated total.
+      const groups = [...relAggAffectedByRecord, ...indirectRelAggByRecord]
       const candidateRel = new Set<string>()
-      for (const s of relAggAffectedByRecord.values()) for (const id of s) candidateRel.add(id)
+      for (const [, ids] of groups) for (const id of ids) candidateRel.add(id)
       const taintedRel = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateRel, authorityAccess, patchSchema ? fields : undefined)
       if (requireComplete && taintedRel.size > 0) throw new Error('RECOVERY_DERIVED_AUTHORITY_UNAVAILABLE')
-      for (const [recordId, fieldIds] of relAggAffectedByRecord) {
-        const recData = rows.find((r) => r.id === recordId)?.data ?? (await loadRecordDataById(query, sheetId, recordId))
+      const dataById = new Map(rows.map(row => [row.id, row.data]))
+      const batches = new Map<string, RelationPatchBatch>()
+      const batchReads = patchSchema && !retryId && sheetId !== sourceSheetId && groups.length > 1
+      for (const [index, [recordId, fieldIds]] of groups.entries()) {
+        // Group only the affected forward links of this formula. A mirror
+        // edge can change on the other side without a local row edit.
+        // Ordered lookups and arrays retain their individual reads. Merges
+        // keep their original order, definition locks and row stamps.
+        if (batchReads && index % RELATION_PATCH_BATCH_SIZE === 0) {
+          batches.clear()
+          for (const [id, ids] of groups.slice(index, index + RELATION_PATCH_BATCH_SIZE)) {
+            for (const fieldId of ids) {
+              const call = relationCalls.get(fieldId)
+              if (taintedRel.has(fieldId) || call?.kind !== 'aggregation' || linkConfigById.get(call.linkFieldId)?.mirrorOf) continue
+              if (!patchSchema([fieldId], id)) continue
+              const batch: RelationPatchBatch = batches.get(fieldId) ?? { recordIds: [] }
+              batch.recordIds.push(id)
+              batches.set(fieldId, batch)
+            }
+          }
+        }
+        const recData = dataById.get(recordId) ?? (await loadRecordDataById(query, sheetId, recordId))
         if (!recData) continue
         const updates: Record<string, unknown> = {}
         for (const fieldId of fieldIds) {
           if (taintedRel.has(fieldId)) continue
-          const f = fields.find((ff) => ff.id === fieldId)
-          const expr = f ? formulaExpressionOf(f) : null
-          const call = expr ? parseRelationAggregationCall(expr) : null
+          const call = relationCalls.get(fieldId)
           if (!call) continue
           if (patchSchema && !patchSchema([fieldId], recordId)) continue
-          const value = await resolveRelationAggregation(req, query, sheetId, recordId, recData, call, fields, authorityAccess, !!patchSchema)
+          const batch = batches.get(fieldId)
+          const value = await resolveRelationAggregation(
+            req, query, sheetId, recordId, recData, call, fields, authorityAccess, !!patchSchema,
+            batch && batch.recordIds.length > 1 ? batch : undefined,
+          )
           if (value !== undefined) updates[fieldId] = value
         }
         // W0-1 L4-cov follow-up (post-merge review of #4438): the fan-out materialization joins the
@@ -6712,11 +7182,18 @@ export function createRecordWriteHelpers(req: Request, _pool?: { query: QueryFn 
     filterRecordFieldSummaryMap,
     serializeLinkSummaryMap,
     serializeAttachmentSummaryMap,
-    applyLookupRollup: (q, sid, f, rows, rl, lv) => applyLookupRollup(req, q, sid, f, rows, rl, lv),
-    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed) =>
-      computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed),
-    recalculateFormulaFields: (q, sid, f, ids, changed, hydrated) =>
-      recalculateFormulaFields(req, q, sid, f, ids, changed, hydrated),
+    applyLookupRollup: (q, sid, f, rows, rl, lv, incomplete) => applyLookupRollup(req, q, sid, f, rows, rl, lv, undefined, incomplete),
+    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed, patch) => patch
+      ? recalculatePatchDependents(req, q, sourceSheetId, ids, changed, patch)
+      : computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed),
+    recalculateFormulaFields: (q, sid, f, ids, changed, hydrated, _actorId, patch) => patch
+      ? recalculateGuardedSourceFormulas(req, q, sid, f, ids, changed, patch, hydrated).catch(() => {
+          // The edit is committed. A failed source calculation must not suppress direct dependants.
+          if (patch.handoff) patch.handoff.incomplete = true
+          console.error('[record-write] Source formula recalculation failed')
+          return []
+        })
+      : recalculateFormulaFields(req, q, sid, f, ids, changed, hydrated),
     loadLinkValuesByRecord,
     buildLinkSummaries: (q, sourceSheetId, rows, rl, lv) => buildLinkSummaries(req, q, sourceSheetId, rows, rl, lv),
     buildAttachmentSummaries: (q, sid, rows, af) => buildAttachmentSummaries(q, req, sid, rows, af),
@@ -6742,6 +7219,7 @@ export function createRecordWriteHelpers(req: Request, _pool?: { query: QueryFn 
  */
 export interface RecordPatchRouteContext {
   fields: UniverMetaField[]
+  formulaDefinitions?: SheetFieldDefinition[]
   readableEchoFields: UniverMetaField[]
   readableEchoFieldIds: Set<string>
   attachmentFields: UniverMetaField[]
@@ -6762,9 +7240,11 @@ export async function buildRecordPatchContext(
   )
   if (fieldRes.rows.length === 0) return null
 
-  const fields = (fieldRes.rows as any[]).map(serializeFieldRow)
+  const rows = fieldRes.rows as SheetFieldRow[]
+  const fields = rows.map(serializeFieldRow)
   const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities)
-  return { fields, ...readability, fieldById: buildFieldMutationGuardMap(fields) }
+  const formulaDefinitions = fields.some(field => field.type === 'formula') ? rows.map(snapshotSheetFieldDefinition) : []
+  return { fields, formulaDefinitions, ...readability, fieldById: buildFieldMutationGuardMap(fields) }
 }
 
 async function resolveRecordPatchReadability(
@@ -8656,6 +9136,7 @@ function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
 }
 
 function serializePatchFailure(recordId: string, err: unknown): PatchFailurePayload | null {
+  if (err instanceof PatchEditUnavailable) return { recordId, code: err.code, message: err.message }
   if (err instanceof ConflictError) {
     return { recordId, code: 'CONFLICT', message: err.message }
   }
@@ -17113,57 +17594,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       invalidateFieldCache(sheetId)
 
-      // W1-1 (design-lock §3 LOCK-B, B3): AFTER the config transaction commits, in the SAME
-      // request — a recompute failure can never roll back the already-committed config (B6).
-      // Chunked (pages of 200) via the SAME recalculateFormulaFields the REST write-path uses
-      // (B4: under the EDITING ACTOR's own `req`, so the write-side taint skip applies verbatim —
-      // no system/full-access bypass) with an explicit target override (B3) since the route
-      // already knows which field must be recomputed. B5's write posture (raw derived UPDATE, no
-      // version bump, no meta_record_revisions row) is inherited unchanged from that helper.
-      let bulkRecompute:
-        | { attempted: number; recomputed: number; taintSkipped: number; failed: boolean; error?: string }
-        | undefined
-      if (bulkRecomputeRecordIds) {
-        const BULK_RECOMPUTE_CHUNK_SIZE = 200
-        const freshFields = await loadSheetFields({ query: pool.query.bind(pool) }, sheetId)
-        const explicitFormulaFieldIds = new Set([fieldId])
-        let recomputed = 0
-        let processedCount = 0
-        let failed = false
-        let errorCode: string | undefined
-        for (let i = 0; i < bulkRecomputeRecordIds.length; i += BULK_RECOMPUTE_CHUNK_SIZE) {
-          const chunk = bulkRecomputeRecordIds.slice(i, i + BULK_RECOMPUTE_CHUNK_SIZE)
-          try {
-            const results = await recalculateFormulaFields(
-              req,
-              pool.query.bind(pool),
-              sheetId,
-              freshFields,
-              chunk,
-              [],
-              undefined,
-              explicitFormulaFieldIds,
-            )
-            recomputed += results.length
-            processedCount += chunk.length
-          } catch (err) {
-            // B6: abort remaining chunks; the committed config stands; un-recomputed rows remain
-            // on the pre-slice lazy-refresh behavior (strictly no worse than today). Recovery = a
-            // same-expression re-save (B1 fires on expression-present, not expression-changed).
-            console.error('[univer-meta] expression-change bulk recompute failed mid-chunk:', err)
-            failed = true
-            errorCode = 'BULK_RECOMPUTE_FAILED'
-            break
-          }
-        }
-        bulkRecompute = {
-          attempted: bulkRecomputeRecordIds.length,
-          recomputed,
-          taintSkipped: processedCount - recomputed,
-          failed,
-          ...(errorCode ? { error: errorCode } : {}),
-        }
-      }
+      // W1-1 B3/B6: recompute only after the config commits. Any failure is
+      // reported separately so a same-expression re-save can retry it.
+      const bulkRecompute = bulkRecomputeRecordIds
+        ? await recomputeSavedFormula(req, pool.query.bind(pool), sheetId, updated, bulkRecomputeRecordIds)
+        : undefined
 
       return res.json({ ok: true, data: { field: updated, ...(bulkRecompute ? { bulkRecompute } : {}) } })
     } catch (err: any) {
@@ -21684,7 +22119,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // mask (readableEchoFieldIds); `formulaEcho` carries the masked values into the broadcast.
       const formulaEcho: Record<string, unknown> = {}
       try {
-        const recomputed = await recalcNewRecordFormulas(req, pool.query.bind(pool), view.sheetId, [record.id])
+        const recomputed = await recalcNewRecordFormulas(req, pool.query.bind(pool), view.sheetId, [record.id], record.version)
         const formulaValues = recomputed.find((entry) => entry.recordId === record.id)?.data
         if (formulaValues) {
           // record.data was already filtered + link-merged above; overlay only the visible formula
@@ -21904,23 +22339,31 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const recordService = new RecordService(pool, eventBus)
-      recordService.setPatchRecalcHook(async (query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped) => {
+      recordService.setPatchRecalcHook(async (query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped, handoff) => {
         const source = await recalcPatchedSource(
-          req, query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped, patchContext.readableEchoFieldIds, access, capabilities,
+          req, query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped, patchContext.readableEchoFieldIds, access, capabilities, handoff,
         ).catch(() => null)
-        const related = await computeDependentLookupRollupRecords(
-          req, query, sourceSheetId, [sourceId], changed, undefined, { patchSkips: skipped, materializedFieldIds: source?.materializedFieldIds },
-        ).catch(() => null)
-        if (!source || !related) console.error('[record-service] Formula recalculation failed')
+        const related = await recalculatePatchDependents(req, query, sourceSheetId, [sourceId], changed, {
+          editAccess: access,
+          skipped, handoff,
+          changedByRecord: new Map([[sourceId, new Set(changed)]]),
+          materializedByRecord: new Map([[sourceId, source?.materializedFieldIds ?? new Set()]]),
+        }).catch(() => null)
+        if (!source || !related) {
+          if (handoff) handoff.incomplete = true
+          console.error('[record-service] Formula recalculation failed')
+        }
         return {
           formulaData: source?.formulaData ?? {},
+          formulaVersion: source?.formulaVersion,
           relatedRecords: (related ?? []).map(({ sheetId, recordId, affectedFieldIds }) => ({ sheetId, recordId, affectedFieldIds })),
         }
       })
       if (yjsInvalidator) {
         recordService.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
       }
-      const patchResult = await recordService.patchRecord({
+      const patchResult = await patchEdits.track(req, access, formulaEdit => recordService.patchRecord({
+        formulaEdit,
         recordId,
         sheetId,
         data: parsed.data.data ?? {},
@@ -21930,7 +22373,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         capabilities,
         sheetScope,
         oapiAudit: buildOapiAuditContext(req, 'update', 'records:write'),
-      })
+      }))
       const fields = patchResult.fields
       const nextVersion = patchResult.version
 
@@ -22019,6 +22462,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PatchEditUnavailable) {
+        return res.status(503).json({ ok: false, error: { code: err.code, message: err.message } })
+      }
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
       const writerFenceResponse = sendWriterFenceConflict(res, err)
       if (writerFenceResponse) return writerFenceResponse
@@ -24899,11 +25345,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         for (const [recordId, recordChanges] of changesByRecord.entries()) {
           try {
-            const result = await recordWriteService.patchRecords({
+            const result = await patchEdits.track(req, access, formulaEdit => recordWriteService.patchRecords({
+              formulaEdit,
               sheetId,
               changesByRecord: new Map([[recordId, recordChanges]]) as Map<string, Array<{ fieldId: string; value: unknown; expectedVersion?: number }>>,
               actorId: getRequestActorId(req),
               fields,
+              formulaDefinitions: patchContext.formulaDefinitions,
               visiblePropertyFields: readableEchoFields,
               visiblePropertyFieldIds: readableEchoFieldIds,
               attachmentFields,
@@ -24915,7 +25363,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               // LOCK-12: shared across every per-record call in this loop (see batchId comment above) —
               // all surviving records in this partial-success request land in ONE History Center batch.
               batchId,
-            })
+            }))
             updated.push(...result.updated)
             if (result.records) records.push(...(result.records as Array<{ recordId: string; data: Record<string, unknown> }>))
             if (result.relatedRecords) relatedRecords.push(...(result.relatedRecords as Array<{ sheetId: string; recordId: string; data: Record<string, unknown> }>))
@@ -24945,11 +25393,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
 
-      const result = await recordWriteService.patchRecords({
+      const result = await patchEdits.track(req, access, formulaEdit => recordWriteService.patchRecords({
+        formulaEdit,
         sheetId,
         changesByRecord: changesByRecord as Map<string, Array<{ fieldId: string; value: unknown; expectedVersion?: number }>>,
         actorId: getRequestActorId(req),
         fields,
+        formulaDefinitions: patchContext.formulaDefinitions,
         visiblePropertyFields: readableEchoFields,
         visiblePropertyFieldIds: readableEchoFieldIds,
         attachmentFields,
@@ -24961,7 +25411,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // LOCK-12: same shared batchId minted above — a no-op change for this single-call branch (it was
         // already one batch), kept explicit for symmetry with the partialSuccess branch.
         batchId,
-      })
+      }))
 
       return res.json({
         ok: true,
@@ -24980,6 +25430,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         },
       })
     } catch (err) {
+      if (err instanceof PatchEditUnavailable) {
+        return res.status(503).json({ ok: false, error: { code: err.code, message: err.message } })
+      }
       // W0-1 L4-cov follow-up: the PRIMARY fenced write (record-write-service txn entry) observed a
       // durable recovery writer-block → refuse with the same 409 RECOVERY_IN_PROGRESS shape the
       // reset/revert/config-restore routes use, instead of falling through to a 500. (Derived-value
