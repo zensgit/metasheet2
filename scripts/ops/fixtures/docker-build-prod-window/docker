@@ -202,6 +202,9 @@ do_inspect() {
   done
   if ! has "$name"; then echo "Error: No such object: ${name}" >&2; exit 1; fi
   case "$fmt" in
+    '[{{json .Config.Cmd}},{{json .Config.Healthcheck.Test}},{{json .Mounts}}]')
+      [[ "$name" == metasheet-redis ]] || unmodeled inspect "$fmt" "$name"
+      get "$name" store_metadata; echo ;;
     '{{.State.Running}}') get "$name" running; echo ;;
     '{{if .State.Health}}'*) get "$name" health; echo ;;
     '{{index .Config.Labels "'*) local k="${fmt#*\"}"; k="${k%%\"*}"; get "$name" "label.${k}"; echo ;;

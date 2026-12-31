@@ -65,6 +65,15 @@ The status step prints only these `state` keys: `phase`, `rc`, `raw_rc`, `env_wr
 
 ## Before dispatching
 
+- Keep the Compose project, working directory and file labels stable through the window.
+  Backend and web must use the same single tracked application file. PostgreSQL and Redis
+  must either both use that file alone or both list it first followed by the same generated
+  production `stores.override.yml`. The latter must retain the private maintenance layout,
+  file permissions, raw PostgreSQL env override and read-only Redis bind used by the
+  running stores. Do not pass the override to the application commands. The window
+  checks the file labels and store definition again before the deploy drill exits or
+  service stops. A mismatch refuses the window with 70. A successful attendance check
+  alone does not establish that this preflight completed.
 - The deploy commit is main HEAD at dispatch time, and the whole pending migration set
   at that commit was rehearsed on a production-schema copy.
 - The repository secret `DEPLOY_EXPECTED_PENDING_SHA256` = sha256 of the in-play pending
@@ -272,13 +281,15 @@ With the owner's word, and only when the ledger reads fully applied, start the s
   (`docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' metasheet-postgres`);
   the run's `[deploy] repo_path=` line names the same directory. Run every step below
   from it (`cd <deploy dir>`).
-- `<compose file>`: the `com.docker.compose.project.config_files` label of
-  `metasheet-postgres`
-  (`docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' metasheet-postgres`).
-  The window verified that it is the compose file the deploy used (the
-  `DEPLOY_COMPOSE_FILE` secret, default `docker-compose.app.yml`, taken relative to the
-  deploy directory unless it is an absolute path; a secret cannot be read back, so use the
-  label). A different file would create backend and web from another compose definition.
+- For `<compose file>`, read `com.docker.compose.project.config_files` on both
+  `metasheet-postgres` and `metasheet-redis` privately. Require identical lists of one
+  or two files. Use just the first absolute path as the application base. Confirm it
+  matches the single path on every remaining backend or web container. On the host,
+  compare `printf '%s' "$base" | sha256sum` with `application_compose_path_sha256`
+  in this run's private `meta.txt`. The digest covers the path with no trailing newline.
+  Verify that the tracked file still matches the approved commit. Stop if the paths
+  disagree or the base cannot be verified. Never pass the comma-separated list or
+  the stores override to `-f`.
 - `<project>`: the value of the run's `compose_identity=match project=` log line (the
   `com.docker.compose.project` label of `metasheet-postgres`).
 - `<run dir>`: `$HOME/metasheet2-deploy-window/runs/<run_id>-<attempt>` of the run;
