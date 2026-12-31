@@ -575,6 +575,33 @@ describe('date picker', () => {
     })
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])('keeps IME Escape inside an open plain picker %j', async (ime) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    await using({ modelValue: '2026-03-08' }, async (mounted) => {
+      const input = mounted.input()
+      const escaped: string[] = []
+      mounted.container.addEventListener('keydown', () => escaped.push('down'))
+      mounted.container.addEventListener('keyup', () => escaped.push('up'))
+      input.click()
+      await mounted.flush()
+      const popup = () => mounted.container.querySelector('[data-ms-date-popup]')
+      expect(popup()).not.toBeNull()
+
+      const down = stampKey(input, 'keydown', 'Escape', ime)
+      const up = stampKey(input, 'keyup', 'Escape', ime)
+      await mounted.flush()
+      expect(down.defaultPrevented || up.defaultPrevented).toBe(false)
+      expect(escaped).toEqual([])
+      expect(popup()).not.toBeNull()
+      expect(mounted.updates).toEqual([])
+
+      expect(stampKey(input, 'keydown', 'Escape').defaultPrevented).toBe(true)
+      await mounted.flush()
+      expect(popup()).toBeNull()
+    })
+  })
+
   it('contains Escape after clicking the calendar button from outside the field', async () => {
     await using({}, async (mounted) => {
       const button = mounted.container.querySelector<HTMLButtonElement>('[data-ms-date-button]')!
