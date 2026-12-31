@@ -111,7 +111,7 @@ const STOCK_PREP_PERMISSION_DESCRIPTORS = Object.freeze([
 ])
 
 /**
- * The gate token that stays on the PLATFORM admin tier. Reconcile and ensure keep it:
+ * The PLATFORM admin tier gates inventory status and manual source reads as well as reconcile and ensure.
  *
  *  - reconcile re-runs the readonly table-action plan, which is a SOURCE READ off the customer's
  *    system and, on a B2a-armed deployment, consumes an operation claim. Letting a customer operator
@@ -735,6 +735,20 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     code: STOCK_PREP_ADMIN,
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target/remnant-acknowledgements/:acknowledgementId/revoke',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'inventory.status',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/inventory/status',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'inventory.refresh',
+    code: PLATFORM_ADMIN_GATE,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/inventory/refresh',
     control: null,
   }),
   Object.freeze({

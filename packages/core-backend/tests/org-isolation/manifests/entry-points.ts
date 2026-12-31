@@ -1599,6 +1599,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/integration/stock-preparation/generation/run',
     'GET /api/integration/stock-preparation/handoff',
     'POST /api/integration/stock-preparation/handoff/advance',
+    'POST /api/integration/stock-preparation/inventory/refresh',
+    'GET /api/integration/stock-preparation/inventory/status',
     'POST /api/integration/stock-preparation/managed-tables/relabel-zh',
     'GET /api/integration/stock-preparation/material-change-rules/plans',
     'POST /api/integration/stock-preparation/material-change-rules/plans',
