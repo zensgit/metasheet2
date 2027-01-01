@@ -3,6 +3,7 @@ import { DirectoryConnectionError } from '../directory/connection-disable'
  * Automation Executor — V1
  * Core execution pipeline: evaluate conditions, run actions in sequence.
  */
+import { withTaskOrg } from '../org/row-org'
 
 import { randomUUID } from 'crypto'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
@@ -4752,7 +4753,8 @@ export class AutomationExecutor {
 
     // 6. The port call — its settlement is captured, never thrown past this point.
     const portRun: Promise<PortSettlement> = Promise.resolve()
-      .then(() => input.port.run({ context: principalContext, job, signal, checkpoint, automation }))
+      .then(() => withTaskOrg(principalContext.authenticatedTenantId,
+        () => input.port.run({ context: principalContext, job, signal, checkpoint, automation })))
       .then(
         (summary): PortSettlement => ({ kind: 'resolved', summary: sanitizeIntegrationRunSummary(summary) }),
         (error): PortSettlement => ({ kind: 'rejected', error }),

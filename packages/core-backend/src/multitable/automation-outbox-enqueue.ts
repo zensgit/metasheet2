@@ -86,16 +86,18 @@ export async function enqueueOutboxEvent(
   // an autocommit client, or a FORGED isTransaction marker all fail here, BEFORE any write (#4336 review P1).
   await assertInTransaction(trx, 'enqueueOutboxEvent')
   const outboxId = `obx_${randomUUID()}`
-  // Strict mode names the organization of the event: that of its sheet, approval or run, else of the session.
+  // Strict mode names the organization of the event: that of its sheet, approval or run, or the session's where the
+  // event names none of them.
   const named = await namesRowOrgWithin((text, params) => trx.query(text, params), 'meta_automation_outbox')
   const payload = fieldsOf(event.payload)
   const sheetId = textOf(payload.sheetId)
   await trx.query(
     `INSERT INTO meta_automation_outbox (id, event_type, payload, automation_depth, manifest_version, event_id${named ? ', org_id' : ''})
-     VALUES ($1,$2,$3::jsonb,$4,$5,$6${named ? `,${rowOrgSql({ tenant: '$7', sheets: '$8', approval: '$9', session: '$10' })}` : ''})`,
+     VALUES ($1,$2,$3::jsonb,$4,$5,$6${named ? `,${rowOrgSql({ tenant: '$7', sheets: '$8', approval: '$9', pipeline: '$10', session: '$11' })}` : ''})`,
     [outboxId, eventType, JSON.stringify(event.payload ?? null), depth, manifest.version, eventId,
       ...(named ? [textOf(fieldsOf(payload.route).tenantId), sheetId ? [sheetId] : [],
-        textOf(fieldsOf(payload.approval).instanceId), sessionRowOrg()] : [])],
+        textOf(fieldsOf(payload.approval).instanceId), textOf(fieldsOf(fieldsOf(payload.event).job).pipelineId),
+        sessionRowOrg()] : [])],
   )
   // one pending delivery row per consumer, same transaction — UNNEST keeps it a single statement.
   await trx.query(

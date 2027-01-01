@@ -1,5 +1,5 @@
 import { query } from '../db/pg'
-import { sessionRowOrg, writeNamingRowOrg } from '../org/row-org'
+import { namesRowOrgWithin, sessionRowOrg, writeNamingRowOrg } from '../org/row-org'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 
 export type InviteLedgerStatus = 'pending' | 'accepted' | 'revoked' | 'expired'
@@ -44,6 +44,29 @@ function normalizeTimestamp(value: string | Date | null): string | null {
   return new Date(value).toISOString()
 }
 
+/**
+ * SQL condition: the account belongs to the organization, by its home organization, or by an active membership where it
+ * has no home recorded. Both arguments are fixed expressions written at the call site.
+ */
+export function accountOfOrgSql(userId: string, orgId: string): string {
+  return `(
+    EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = ${userId} AND h.org_id = ${orgId})
+    OR (NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = ${userId})
+      AND EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = ${userId} AND m.org_id = ${orgId} AND m.is_active))
+  )`
+}
+
+/**
+ * Strict mode: an invitation is a way into the organization that sent it, and usable only while its account is of that
+ * one. The preview and the acceptance read the same condition.
+ */
+async function usableInviteSql(run: InviteLedgerRun): Promise<string> {
+  const named = await namesRowOrgWithin(run, 'user_invites')
+  return named ? ` AND ${accountOfOrgSql('user_invites.user_id', 'user_invites.org_id')}` : ''
+}
+
+type InviteLedgerRun = (sql: string, params?: unknown[]) => Promise<{ rows?: unknown[] }>
+
 function mapInviteLedgerRow(row: InviteLedgerRow): InviteLedgerEntry {
   return {
     id: row.id,
@@ -73,7 +96,8 @@ export async function recordInvite(options: {
   inviteToken: string
   /**
    * The organization that sends the invitation, where the caller knows it apart from the session. Named in strict mode
-   * only; without it the session's is taken, and without a session the organization the account belongs to.
+   * only; without it the session's is taken, and without a session the account's home organization. Where the account
+   * is not of that organization the row names none.
    */
   orgId?: string | null
 }): Promise<InviteLedgerEntry | null> {
@@ -82,8 +106,9 @@ export async function recordInvite(options: {
       `INSERT INTO user_invites (
          user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at${named ? ', org_id' : ''}
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, NULL, NOW(), NOW(), NOW()${named ? `, (SELECT o.org_id FROM orgs o WHERE o.org_id = COALESCE($8::text,
-         (SELECT h.org_id FROM user_home_org h WHERE h.user_id = $9::text)))` : ''})
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, NULL, NOW(), NOW(), NOW()${named ? `, (SELECT o.org_id
+         FROM orgs o WHERE o.org_id = COALESCE($8::text, (SELECT h.org_id FROM user_home_org h WHERE h.user_id = $9::text))
+          AND ${accountOfOrgSql('$9::text', 'o.org_id')})` : ''})
        RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at`,
       [
         options.userId,
@@ -114,11 +139,12 @@ export const INVITE_NOT_PENDING = 'INVITE_NOT_PENDING'
  */
 export async function isInviteTokenPending(inviteToken: string): Promise<boolean> {
   try {
+    const usable = await usableInviteSql((text, params) => query(text, params))
     const result = await query<{ pending: boolean }>(
       `SELECT TRUE AS pending
        FROM user_invites
        WHERE invite_token = $1
-         AND status = 'pending'
+         AND status = 'pending'${usable}
        LIMIT 1`,
       [inviteToken],
     )
@@ -175,6 +201,7 @@ export async function markInviteAccepted(inviteToken: string, options: {
     const run = options.client
       ? options.client.query.bind(options.client)
       : query
+    const usable = await usableInviteSql((text, params) => run(text, params))
     const result = await run(
       `UPDATE user_invites
        SET status = 'accepted',
@@ -182,7 +209,7 @@ export async function markInviteAccepted(inviteToken: string, options: {
            consumed_by = $2,
            updated_at = NOW()
        WHERE invite_token = $1
-         AND status = 'pending'
+         AND status = 'pending'${usable}
        RETURNING id, user_id, email, preset_id, product_mode, role_id, invited_by, invite_token, status, accepted_at, consumed_by, last_sent_at, created_at, updated_at`,
       [inviteToken, options.consumedBy],
     )

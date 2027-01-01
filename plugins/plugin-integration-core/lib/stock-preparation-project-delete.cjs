@@ -83,7 +83,7 @@ async function lockData(tx, scope) {
   // been acquired. Prior commits are included; in-flight writers refused the try-lock.
 }
 
-async function planProject(tx, scope, confirming = false, prepareSheetWrites) {
+async function planProject(tx, scope, confirming = false, prepareSheetWrites, organizationRequired = false) {
   const deletion = await latestDeletion(tx, scope)
   const sharedRecreationId = deletion?.recreated ? deletion.id : null
   let sheets = await planSheets(tx, scope, confirming, sharedRecreationId)
@@ -102,7 +102,7 @@ async function planProject(tx, scope, confirming = false, prepareSheetWrites) {
   }
   const business = await planBusiness(tx, scope, sheets)
   if (!sheets.identityPresent && !business.identityPresent) return null
-  const runtime = await planRuntime(tx, scope, sheets, confirming)
+  const runtime = await planRuntime(tx, scope, sheets, confirming, organizationRequired)
   const counts = {}
   for (const plan of [sheets, business, runtime]) {
     if (typeof plan.fingerprint !== 'string' || !plan.fingerprint) throw refusal('failed')
@@ -224,7 +224,7 @@ function createStockPreparationProjectDelete({ database, auditStore, authorizeWi
     const { tenantId, projectNo, actor } = scope
     return transact(scope, async (tx) => {
       await excludeProjectActivities(tx, scope)
-      const plan = await planProject(tx, scope)
+      const plan = await planProject(tx, scope, false, undefined, requiresOrganization(sheetOrgAuthority))
       if (!plan) throw refusal('absent')
       const challengeId = randomUUID()
       const verificationCode = randomBytes(4).toString('hex').toUpperCase()
@@ -259,7 +259,7 @@ function createStockPreparationProjectDelete({ database, auditStore, authorizeWi
       await lockData(tx, scope)
       // A stale confirmation consumes its challenge, but commits no D21 version bumps.
       await tx.query('SAVEPOINT project_delete_sheet_versions')
-      const plan = await planProject(tx, scope, true, prepareSheetWrites)
+      const plan = await planProject(tx, scope, true, prepareSheetWrites, requiresOrganization(sheetOrgAuthority))
       if (!plan || plan.fingerprint !== claim.fingerprint) {
         await tx.query('ROLLBACK TO SAVEPOINT project_delete_sheet_versions')
         return { refused: 'stale' }

@@ -37,6 +37,22 @@ export class PluginDurableStorageError extends Error {
   }
 }
 
+/**
+ * Strict mode: the key is held by a record of another organization, or of none anybody can tell, or the value to be
+ * stored is not of the organization that stores it. Nothing was read out, changed or removed.
+ */
+export class PluginStorageOrganizationError extends Error {
+  code = 'PLUGIN_STORAGE_ORG_MISMATCH'
+  status = 409
+  details: { pluginName: string; operation: string }
+
+  constructor(pluginName: string, operation: string) {
+    super('plugin storage record is not of this organization')
+    this.name = 'PluginStorageOrganizationError'
+    this.details = { pluginName, operation }
+  }
+}
+
 function normalizeStorageKey(key: string): string {
   if (typeof key !== 'string' || key.trim() === '') {
     throw new Error('plugin storage key is required')
@@ -111,72 +127,103 @@ export function createMemoryPluginStorage(): MemoryPluginStorage {
 export function createPluginDurableStorage(options: DurableStorageOptions): DurablePluginStorage {
   const pluginName = normalizeStorageKey(options.pluginName)
   const query = options.query
+  const run = (operation: string, sql: string, params: unknown[]) =>
+    runStorageQuery(pluginName, operation, query, sql, params)
+
+  /**
+   * Remove one record and answer it. Strict mode removes only the acting organization's: where the key is held and
+   * nothing was removed, that is a refusal, not an absence.
+   */
+  async function remove(operation: 'consume' | 'delete', storageKey: string, returning: string) {
+    let named = false
+    const result = await writeNamingRowOrg((owned) => {
+      named = owned
+      return run(
+        operation,
+        `DELETE FROM plugin_kv
+          WHERE plugin = $1 AND key = $2${owned ? ' AND org_id = $3' : ''}${owned || returning ? `
+          RETURNING ${returning || '1'}` : ''}`,
+        [pluginName, storageKey, ...(owned ? [sessionRowOrg()] : [])],
+      )
+    })
+    if (named && result.rows.length === 0) {
+      const held = await run(operation, 'SELECT 1 FROM plugin_kv WHERE plugin = $1 AND key = $2', [pluginName, storageKey])
+      if (held.rows.length > 0) throw new PluginStorageOrganizationError(pluginName, operation)
+    }
+    return result
+  }
 
   return {
     durable: true,
     async get<T = unknown>(key: string): Promise<T | null> {
       const storageKey = normalizeStorageKey(key)
-      const result = await runStorageQuery(
-        pluginName,
+      const result = await writeNamingRowOrg((named) => run(
         'get',
-        query,
-        `SELECT value
+        `SELECT value${named ? ', org_id' : ''}
            FROM plugin_kv
           WHERE plugin = $1 AND key = $2`,
         [pluginName, storageKey],
-      )
+      ))
       if (result.rows.length === 0) return null
-      return (result.rows[0] as { value: T }).value
+      const row = result.rows[0] as { value: T; org_id?: string | null }
+      if (row.org_id !== undefined && (row.org_id === null || row.org_id !== sessionRowOrg())) {
+        throw new PluginStorageOrganizationError(pluginName, 'get')
+      }
+      return row.value
     },
     async set<T = unknown>(key: string, value: T): Promise<void> {
       const storageKey = normalizeStorageKey(key)
       const serialized = serializeStorageValue(value)
-      // The organization is named when a record is made and stays: a later write of the same key does not move it.
-      await writeNamingRowOrg((named) => runStorageQuery(
-        pluginName,
-        'set',
-        query,
-        `INSERT INTO plugin_kv (plugin, key, value, updated_at${named ? ', org_id' : ''})
-         VALUES ($1, $2, $3::jsonb, now()${named ? `, ${rowOrgSql({ tenant: '$4', sheets: '$5', session: '$6' })}` : ''})
-         ON CONFLICT (plugin, key)
-         DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-        [pluginName, storageKey, serialized, ...(named ? [...recordPointers(storageKey, value), sessionRowOrg()] : [])],
-      ))
+      // The organization is named when a record is made and stays. Strict mode writes over a record only for the
+      // organization it belongs to, and stores no record of one organization on behalf of another.
+      let named = false
+      const result = await writeNamingRowOrg((owned) => {
+        named = owned
+        if (!owned) {
+          return run(
+            'set',
+            `INSERT INTO plugin_kv (plugin, key, value, updated_at)
+             VALUES ($1, $2, $3::jsonb, now())
+             ON CONFLICT (plugin, key)
+             DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+            [pluginName, storageKey, serialized],
+          )
+        }
+        return run(
+          'set',
+          `INSERT INTO plugin_kv (plugin, key, value, updated_at, org_id)
+           SELECT $1::text, $2::text, $3::jsonb, now(), n.org_id
+             FROM (SELECT ${rowOrgSql({ tenant: '$4', sheets: '$5', session: '$6' })} AS org_id) n
+            WHERE $6::text IS NULL OR n.org_id IS NULL OR n.org_id = $6::text
+           ON CONFLICT (plugin, key)
+           DO UPDATE SET value = EXCLUDED.value, updated_at = now() WHERE plugin_kv.org_id = EXCLUDED.org_id
+           RETURNING 1`,
+          [pluginName, storageKey, serialized, ...recordPointers(storageKey, value), sessionRowOrg()],
+        )
+      })
+      if (named && result.rows.length === 0) throw new PluginStorageOrganizationError(pluginName, 'set')
     },
     async consume<T = unknown>(key: string): Promise<T | null> {
-      const result = await runStorageQuery(
-        pluginName,
-        'consume',
-        query,
-        `DELETE FROM plugin_kv
-          WHERE plugin = $1 AND key = $2
-          RETURNING value`,
-        [pluginName, normalizeStorageKey(key)],
-      )
+      const result = await remove('consume', normalizeStorageKey(key), 'value')
       if (result.rows.length === 0) return null
       return (result.rows[0] as { value: T }).value
     },
     async delete(key: string): Promise<void> {
-      await runStorageQuery(
-        pluginName,
-        'delete',
-        query,
-        `DELETE FROM plugin_kv
-          WHERE plugin = $1 AND key = $2`,
-        [pluginName, normalizeStorageKey(key)],
-      )
+      await remove('delete', normalizeStorageKey(key), '')
     },
     async list(prefix = ''): Promise<string[]> {
-      const result = await runStorageQuery(
-        pluginName,
-        'list',
-        query,
-        `SELECT key
+      const result = await writeNamingRowOrg((named) => {
+        const params: unknown[] = prefix ? [pluginName, prefix] : [pluginName]
+        const owner = named ? ` AND org_id = $${params.push(sessionRowOrg())}` : ''
+        return run(
+          'list',
+          `SELECT key
            FROM plugin_kv
-          WHERE plugin = $1${prefix ? ' AND starts_with(key, $2)' : ''}
+          WHERE plugin = $1${prefix ? ' AND starts_with(key, $2)' : ''}${owner}
           ORDER BY key ASC`,
-        prefix ? [pluginName, prefix] : [pluginName],
-      )
+          params,
+        )
+      })
       return result.rows.map((row) => String((row as { key: string }).key))
     },
   }

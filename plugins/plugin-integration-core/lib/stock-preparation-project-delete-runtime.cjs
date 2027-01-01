@@ -95,7 +95,8 @@ function runtimeFenceKeys(scope, candidateSheetIds) {
   return keys
 }
 
-async function planRuntime(tx, scope, sheets, confirming = false) {
+async function planRuntime(tx, scope, sheets, confirming = false, organizationRequired = false) {
+  const named = await namesOrganization(tx, organizationRequired)
   const { tenantId, projectNo } = scope
   const dedicated = sheets.dedicatedSheetId ? [sheets.dedicatedSheetId] : []
   const shared = sheets.ownedTargetSheetIds.filter(id => id !== sheets.dedicatedSheetId)
@@ -109,7 +110,7 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
       SELECT key, value FROM plugin_kv
       WHERE plugin = $1 AND starts_with(key, $4) AND value->>'tenantId' = $2
     ), candidates AS (
-      SELECT kv.key, kv.value, kv.updated_at, kv.xmin::text AS version,
+      SELECT kv.key, kv.value, kv.updated_at, kv.xmin::text AS version,${named ? ' kv.org_id,' : ''}
         CASE
           WHEN starts_with(kv.key, $4) THEN 'background'
           WHEN starts_with(kv.key, $5) THEN 'checkpoint'
@@ -142,7 +143,7 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
       ${confirming ? 'FOR UPDATE OF kv NOWAIT' : ''}
     )
     SELECT key, encode(sha256(convert_to(value::text, 'UTF8')), 'hex') AS fingerprint,
-      version, kind,
+      version, kind,${named ? ' org_id,' : ''}
       -- A running request holds the activity lock, blocking deletion even if updated_at is old.
       -- Five minutes exceeds the 120s TTL plus 120s grace after the last write lease renewal.
       CASE WHEN updated_at < clock_timestamp() - interval '5 minutes' THEN
@@ -179,6 +180,8 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
   // conflicting envelope on our exact key, is never deleted.
   if (rows.some(row => row.kind === 'policy' && (!policies.has(row.key) || row.policy_payload_matches !== true))) throw refused('AMBIGUOUS')
   if (rows.some(row => row.ambiguous)) throw refused('AMBIGUOUS')
+  // A record that says it is of another organization, or of none, is neither counted as this project's nor removed.
+  if (named && rows.some(row => row.org_id !== tenantId)) throw refused('AMBIGUOUS')
   const terminal = {
     background: ['completed', 'failed', 'cancelled', 'expired'],
     checkpoint: ['succeeded', 'partial', 'cancelled', 'expired'],
@@ -202,16 +205,19 @@ async function namesOrganization(tx, organizationRequired) {
 }
 
 async function deleteRuntime(tx, scope, plan, dedicatedSheetId, organizationRequired = false) {
+  const named = await namesOrganization(tx, organizationRequired)
   if (plan.keys.length) {
-    const removed = await tx.query('DELETE FROM plugin_kv WHERE plugin = $1 AND key = ANY($2::text[]) RETURNING 1', [PLUGIN, plan.keys])
+    const removed = await tx.query(`DELETE FROM plugin_kv WHERE plugin = $1 AND key = ANY($2::text[])${named ? ' AND org_id = $3' : ''} RETURNING 1`,
+      [PLUGIN, plan.keys, ...(named ? [scope.tenantId] : [])])
     if (removed.length !== plan.keys.length) throw refused('STALE')
   }
   if (dedicatedSheetId) {
-    const named = await namesOrganization(tx, organizationRequired)
-    await tx.query(`INSERT INTO plugin_kv (plugin, key, value${named ? ', org_id' : ''})
+    // The key of the sheet's marker may be held by another organization: then the whole deletion is refused.
+    const written = await tx.query(`INSERT INTO plugin_kv (plugin, key, value${named ? ', org_id' : ''})
       VALUES ($1, $2, jsonb_build_object('generation', gen_random_uuid())${named ? ', (SELECT org_id FROM orgs WHERE org_id = $3)' : ''})
-      ON CONFLICT (plugin, key) DO UPDATE SET value = excluded.value, updated_at = clock_timestamp()`,
+      ON CONFLICT (plugin, key) DO UPDATE SET value = excluded.value, updated_at = clock_timestamp()${named ? ' WHERE plugin_kv.org_id = excluded.org_id RETURNING 1' : ''}`,
     [PLUGIN, policyGenerationKey(dedicatedSheetId), ...(named ? [scope.tenantId] : [])])
+    if (named && written.length === 0) throw refused('AMBIGUOUS')
   }
 }
 

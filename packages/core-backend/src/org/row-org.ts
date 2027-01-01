@@ -2,16 +2,28 @@
  * MO-H10c: the organization a writer names on a queued automation event, a record of plugin storage and an invitation.
  *
  * Only strict mode names it: compatibility mode writes the statements it wrote before and leaves the column to the
- * database (zzzz20261229238000_org_remaining_columns). What the row points at says whose it is; where it points at nothing,
- * the verified organization of the session; where its objects disagree, nobody, and the column stays empty. A database
- * that does not have the column yet still gets its row.
+ * database (zzzz20261229238000_org_remaining_columns). What the row names says whose it is; where it names nothing, the
+ * verified organization of the session. Where something it names cannot be placed, or two disagree, nobody: the column
+ * stays empty, which is counted in shadow and refused once isolation is enforced. A database that does not have the
+ * column yet still gets its row.
  */
-import { getRequestContext } from '../context/request-context'
+import { randomUUID } from 'node:crypto'
+import { getRequestContext, runWithRequestContext } from '../context/request-context'
 import { isMultiOrgStrict } from './multi-org-mode'
 
 /** The verified organization of the session behind the running request; null outside one. */
 export function sessionRowOrg(): string | null {
   return getRequestContext()?.authenticatedTenantId ?? null
+}
+
+/**
+ * Work a background task does for the organization it was issued for: what it reads and writes is judged against that
+ * organization, as a request's is against its session. Compatibility mode runs it as it is.
+ */
+export function withTaskOrg<T>(orgId: string, work: () => T): T {
+  if (!isMultiOrgStrict()) return work()
+  const current = getRequestContext() ?? { correlationId: `task:${randomUUID()}` }
+  return runWithRequestContext({ ...current, authenticatedTenantId: orgId }, work)
 }
 
 export const textOf = (value: unknown): string | null => typeof value === 'string' && value !== '' ? value : null
@@ -27,24 +39,52 @@ export interface RowOrgPlaceholders {
   sheets: string
   /** An approval the row points at. */
   approval?: string
+  /** An integration pipeline the row points at. */
+  pipeline?: string
   /** The verified organization of the session, for a row that points at nothing. */
   session: string
 }
 
-/** An SQL expression: the one organization of what the row points at. Only a registered organization is ever named. */
+/**
+ * An SQL expression: the one organization of what the row names. Every source the row names has to be found, and all of
+ * them in one organization; only a row that names none takes the session's. Only a registered organization is ever named.
+ */
 export function rowOrgSql(at: RowOrgPlaceholders): string {
-  const approval = at.approval
-    ? ` UNION ALL SELECT i.org_id FROM approval_instances i JOIN orgs a ON a.org_id = i.org_id AND a.shape_ok WHERE i.id = ${at.approval}::text`
-    : ''
+  // One line per named source, with an empty organization where it cannot be placed.
+  const named = (placeholder: string, found: string) =>
+    `SELECT (${found}) AS org_id WHERE ${placeholder}::text IS NOT NULL`
+  const sources = [
+    named(at.tenant, `SELECT t.org_id FROM orgs t WHERE t.org_id = ${at.tenant}::text AND t.shape_ok`),
+    `SELECT (SELECT b.org_id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id WHERE s.id = d.sheet_id)
+       FROM unnest(${at.sheets}::text[]) AS d(sheet_id)`,
+    ...(at.approval ? [named(at.approval, `SELECT i.org_id FROM approval_instances i
+       JOIN orgs a ON a.org_id = i.org_id AND a.shape_ok WHERE i.id = ${at.approval}::text`)] : []),
+    ...(at.pipeline ? [named(at.pipeline, `SELECT a.org_id FROM integration_pipelines p
+       JOIN orgs a ON a.org_id = p.tenant_id AND a.shape_ok WHERE p.id = ${at.pipeline}::text`)] : []),
+  ]
   return `(SELECT o.org_id FROM orgs o WHERE o.org_id = (
-       SELECT CASE count(DISTINCT e.org_id) WHEN 0 THEN ${at.session}::text WHEN 1 THEN min(e.org_id) END
-         FROM (SELECT t.org_id FROM orgs t WHERE t.org_id = ${at.tenant}::text AND t.shape_ok
-               UNION ALL SELECT b.org_id FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
-                 WHERE s.id = ANY(${at.sheets}::text[])${approval}) e))`
+       SELECT CASE WHEN count(*) = 0 THEN ${at.session}::text
+                   WHEN count(e.org_id) = count(*) AND count(DISTINCT e.org_id) = 1 THEN min(e.org_id) END
+         FROM (${sources.join(' UNION ALL ')}) e))`
+}
+
+/**
+ * Whether a queued event may still be delivered: it has an organization, and everything its payload names is of that
+ * one. `row` is the name the statement gives the `meta_automation_outbox` row.
+ */
+export function eventOrgHoldsSql(row: string): string {
+  const named = (path: string) => `NULLIF(${row}.payload#>>'{${path}}', '')`
+  return `COALESCE(${rowOrgSql({
+    tenant: named('route,tenantId'),
+    sheets: `array_remove(ARRAY[${named('sheetId')}], NULL)`,
+    approval: named('approval,instanceId'),
+    pipeline: named('event,job,pipelineId'),
+    session: `${row}.org_id`,
+  })} = ${row}.org_id, false)`
 }
 
 /** undefined_column or undefined_table: the schema is older than the organization columns. */
-function lacksOrgSchema(error: unknown): boolean {
+export function lacksOrgSchema(error: unknown): boolean {
   const { code, cause } = fieldsOf(error) as { code?: unknown; cause?: { code?: unknown } }
   const state = cause?.code ?? code
   return state === '42703' || state === '42P01'
@@ -69,7 +109,7 @@ export async function writeNamingRowOrg<T>(write: (named: boolean) => Promise<T>
  */
 export async function namesRowOrgWithin(
   query: (sql: string, params?: unknown[]) => Promise<{ rows?: unknown[] }>,
-  table: 'meta_automation_outbox',
+  table: 'meta_automation_outbox' | 'user_invites',
 ): Promise<boolean> {
   if (!isMultiOrgStrict()) return false
   const found = await query(
