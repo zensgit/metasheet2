@@ -63,6 +63,8 @@ export async function assertLinkValueReferences(
       if (foreign?.kind !== 'resolved') throw new CrossOrgReferenceError()
       targets.add(foreign.sheetId)
       for (const recordId of ids) {
+        // SQL text cannot hold NUL; mustExist callers refuse that cell in its own row, so good rows still commit.
+        if (mustExist && recordId.includes('\0')) continue
         if (recordId === selfRecordId) targets.add(sheetId)
         else recordIds.add(recordId)
         linked.push([recordId, foreign.sheetId])

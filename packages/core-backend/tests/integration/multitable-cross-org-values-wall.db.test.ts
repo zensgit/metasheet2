@@ -49,6 +49,23 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     return id
   }
 
+  async function importRows(linkFieldId: string, rows: string[][]) {
+    const { buildXlsxBuffer } = await import('../../src/multitable/xlsx-service')
+    const { univerMetaRouter } = await import('../../src/routes/univer-meta')
+    const xlsx = await import('xlsx') as unknown as XlsxModule
+    const file = buildXlsxBuffer(xlsx, { sheetName: 'Rows', headers: ['Name', linkFieldId], rows })
+    const app = express()
+    app.use((req, _res, next) => {
+      Object.assign(req, {
+        user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] }, authenticatedTenantId: fx.orgs.a,
+      })
+      next()
+    })
+    app.use(univerMetaRouter())
+    return request(app).post(`/sheets/${owner.sheet}/import-xlsx`)
+      .field('mapping', JSON.stringify({ 0: owner.field, 1: linkFieldId })).attach('file', file, 'rows.xlsx')
+  }
+
   async function checkStored(fieldId: string, count: number, edges = count) {
     const cells = await fx.db.query(`SELECT data -> $2::text AS value FROM meta_records
       WHERE sheet_id = $1 AND data ? $2 AND data -> $2::text <> '[]'::jsonb`,
@@ -256,16 +273,20 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     for (const [field, type, property] of [
       [lookup, 'string', {}], [rollup, 'string', {}], [still, 'lookup', { linkFieldId: own, targetFieldId: owner.field }], [plain, 'string', {}],
     ]) await fx.db.query('INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, $3, $4)', [field, owner.sheet, type, property])
-    // More definitions than one read takes, all of one moment, before those that count.
-    await fx.db.query(`INSERT INTO meta_config_revisions (sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
-      SELECT $1, 'field', $2, 'update', '{"property": {}}', '{property}', '2020-01-01' FROM generate_series(1, 1100)`, [owner.sheet, plain])
-    for (const [field, action, before] of [
+    // More definitions than one read takes, all of one moment. Those that count are the first and the last of them by
+    // the id of the revision, while the id of their field comes after the one the others have.
+    const filler = id('a')
+    await fx.db.query(`INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
+      SELECT ('88888888' || substr(gen_random_uuid()::text, 9))::uuid, $1, 'field', $2, 'update', '{"property": {}}', '{property}', '2020-01-01'
+        FROM generate_series(1, 1100)`, [owner.sheet, filler])
+    for (const [index, [field, action, before]] of ([
       [link, 'delete', { type: 'link', property: { foreignSheetId: linked.sheet } }],
       [lookup, 'update', { type: 'lookup', property: read }],
       [rollup, 'update', { type: 'rollup', property: { ...read, aggregation: 'sum' } }],
       [still, 'update', { property: read }],
-    ] as const) await fx.db.query(`INSERT INTO meta_config_revisions (sheet_id, entity_type, entity_id, action, before, changed_keys)
-      VALUES ($1, 'field', $2, $3, $4, $5)`, [owner.sheet, field, action, before, Object.keys(before)])
+    ] as const).entries()) await fx.db.query(`INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, changed_keys, created_at)
+      VALUES ($1, $2, 'field', $3, $4, $5, $6, '2020-01-01')`,
+    [(index % 2 ? 'ffffffff' : '00000000') + randomUUID().slice(8), owner.sheet, field, action, before, Object.keys(before)])
     await fx.db.query(`INSERT INTO meta_record_revisions (sheet_id, record_id, version, action, source, changed_field_ids, patch, snapshot, batch_id)
       VALUES ($1, $2, 1, 'update', 'rest', $3, $4, $4, $5)`, [owner.sheet, record, Object.keys(data), data, batch])
     const get = async (path: string) => {
@@ -298,7 +319,7 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       expect([...before.found]).toEqual(expect.arrayContaining(all))
     } finally {
       await fx.db.query('DELETE FROM meta_record_revisions WHERE record_id = $1', [record])
-      await fx.db.query('DELETE FROM meta_config_revisions WHERE entity_id = ANY($1)', [[link, lookup, rollup, still, plain]])
+      await fx.db.query('DELETE FROM meta_config_revisions WHERE entity_id = ANY($1)', [[link, lookup, rollup, still, filler]])
       await fx.db.query('DELETE FROM meta_records WHERE id = $1', [record])
       await fx.db.query('DELETE FROM meta_fields WHERE id = ANY($1)', [[lookup, rollup, still, plain, own]])
     }
@@ -554,6 +575,79 @@ describe.runIf(baseUrl)('multitable stored references', () => {
       },
     )
 
+    it.each(['partial batch', 'XLSX import'])(
+      'refuses a null character in its own row only, and a link to another organization for the whole request: %s', async path => {
+        const fieldId = await addLinkField()
+        const [first, last] = [await addRecord(), await addRecord()]
+        const send = async (...links: string[]) => {
+          const { status, body } = path === 'XLSX import'
+            ? await importRows(fieldId, links.map((link, row) => ['row ' + row, link]))
+            : await fx.call('aAdmin', 'POST', '/api/multitable/patch', { body: {
+              sheetId: owner.sheet, partialSuccess: true,
+              changes: links.map((value, row) => ({ recordId: [first, last][row], fieldId, value })),
+            } }).then(({ status, data }) => ({ status, body: data }))
+          return { status, code: body.error?.code, failed: body.data?.failures ?? body.data?.failed }
+        }
+        // A cell holds the ids as text, where the character is written as an escape sequence.
+        const bad = JSON.stringify(['rec_' + String.fromCharCode(0)])
+        expect(await send(bad, fx.objects.b.ids.record!)).toMatchObject({ status: 422, code: 'CROSS_ORG_REFERENCE' })
+        await checkStored(fieldId, 0)
+        const reply = await send(bad, target.record!)
+        expect(reply).toMatchObject({ status: 200, failed: [{ message: 'Value contains a null character' }] })
+        expect(reply.failed).toHaveLength(1)
+        await checkStored(fieldId, 1)
+      },
+    )
+
+    it('refuses a null character in a cell of people in its own row of a partial batch only', async () => {
+      const fieldId = randomUUID()
+      await fx.db.query("INSERT INTO meta_fields (id, sheet_id, name, type, property) VALUES ($1, $2, $1, 'person', '{}')", [fieldId, owner.sheet])
+      const send = async (...people: string[]) => {
+        const changes = await Promise.all(people.map(async id => ({ recordId: await addRecord(), fieldId, value: [id] })))
+        return fx.call('aAdmin', 'POST', '/api/multitable/patch', { body: { sheetId: owner.sheet, partialSuccess: true, changes } })
+      }
+      const bad = 'user_' + String.fromCharCode(0)
+      const outside = await send(bad, fx.users.bMember)
+      expect([outside.status, outside.code], outside.text).toEqual([422, 'PRINCIPAL_NOT_IN_ORG'])
+      const reply = await send(bad, fx.users.aMember)
+      expect(reply.status, reply.text).toBe(200)
+      expect(reply.data.data.failed).toEqual([expect.objectContaining({ message: 'Value contains a null character' })])
+      const { rows } = await fx.db.query('SELECT data -> $2::text AS people FROM meta_records WHERE sheet_id = $1 AND data ? $2', [owner.sheet, fieldId])
+      expect(rows).toEqual([{ people: [fx.users.aMember] }])
+    })
+
+    it.each(['create', 'patch'])('under the writer fence a plugin is told of a link to nothing, and to try again when the record went meanwhile: %s', async kind => {
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+      const { createRecord, patchRecord } = await import('../../src/multitable/records')
+      const { acquireCanonicalSheetFence } = await import('../../src/multitable/canonical-sheet-fence')
+      const [sheetId, fieldId, recordId, gone] = [owner.sheet!, await addLinkField(), await addRecord(), randomUUID()]
+      const write = (linked: string) => inTransaction<unknown>(query => kind === 'create'
+        ? createRecord({ query, sheetId, data: { [fieldId]: [linked] } })
+        : patchRecord({ query, sheetId, recordId, changes: { [fieldId]: [linked] } }))
+      for (const linked of [randomUUID(), fx.objects.b.ids.record!, owner.record!]) {
+        await expect(write(linked)).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422 })
+      }
+      await fx.db.query("INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, '{}', 1)", [gone, target.sheet])
+      const editor = await fx.db.connect()
+      try {
+        await editor.query('BEGIN')
+        await acquireCanonicalSheetFence(editor.query.bind(editor), target.sheet!)
+        const written = write(gone).then(() => null, (error: unknown) => error)
+        await vi.waitFor(async () => {
+          const waiting = await fx.db.query(`SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`)
+          expect(waiting.rows).toHaveLength(1)
+        }, { timeout: 10_000, interval: 100 })
+        await editor.query('DELETE FROM meta_records WHERE id = $1', [gone])
+        await editor.query('COMMIT')
+        expect(await written).toMatchObject({ code: 'LINK_WRITER_FENCE_PLAN_CHANGED', statusCode: 409 })
+      } finally {
+        await editor.query('ROLLBACK')
+        editor.release()
+      }
+      await checkStored(fieldId, 0)
+    })
+
     it.each([
       { strict: true, editing: 'field' }, { strict: false, editing: 'field' },
       { strict: true, editing: 'target' }, { strict: false, editing: 'target' },
@@ -743,24 +837,9 @@ describe.runIf(baseUrl)('multitable stored references', () => {
     })
 
     it('checks an XLSX import before creating the first row', async () => {
-      const { buildXlsxBuffer } = await import('../../src/multitable/xlsx-service')
-      const { univerMetaRouter } = await import('../../src/routes/univer-meta')
-      const xlsx = await import('xlsx') as unknown as XlsxModule
       const fieldId = await addLinkField('foreignSheetId', strict ? fx.objects.mover.ids : target)
       const marker = randomUUID()
-      const app = express()
-      app.use((req, _res, next) => {
-        Object.assign(req, {
-          user: { id: fx.users.aAdmin, roles: ['admin'], perms: ['multitable:read', 'multitable:write'] }, authenticatedTenantId: fx.orgs.a,
-        })
-        next()
-      })
-      app.use(univerMetaRouter())
-      await checkResponse(id => {
-        const file = buildXlsxBuffer(xlsx, { sheetName: 'Rows', headers: ['Name', fieldId], rows: [[marker, ''], ['second', id]] })
-        return request(app).post(`/sheets/${owner.sheet}/import-xlsx`)
-          .field('mapping', JSON.stringify({ 0: owner.field, 1: fieldId })).attach('file', file, 'rows.xlsx')
-      }, target.record!, refused ? 422 : 200)
+      await checkResponse(id => importRows(fieldId, [[marker, ''], ['second', id]]), target.record!, refused ? 422 : 200)
       const { rows } = await fx.db.query('SELECT data -> $4::text AS link FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3', [owner.sheet, owner.field, marker, fieldId])
       expect(rows).toEqual(refused ? [] : [{ link: [] }])
       await checkStored(fieldId, refused ? 0 : 1)
