@@ -1,5 +1,6 @@
 'use strict'
 
+const { createHash } = require('node:crypto')
 const { isDeepStrictEqual } = require('node:util')
 const { authorizeSheetRead } = require('./multitable-sheet-read-authority.cjs')
 const { buildProjectTargetBinding, isPlmLockTargetObjectId, MAX_PROJECT_TARGETS_PER_TENANT } = require('./stock-preparation-project-targets.cjs')
@@ -175,7 +176,6 @@ async function prepareProjects({ provisioning, projectId }, projects) {
     const target = await buildProjectTargetBinding({ provisioning, projectId, target: project })
     if (Object.entries(project.installed).some(([key, id]) => target.fieldIdMap[key] !== id)) return 'project_incomplete'
     project.target = target
-    project.attempts = 0
   })
 }
 
@@ -243,10 +243,8 @@ async function readDemand(deps, projects) {
   let before = await readStats(deps, projects)
   let locks = await checkWriters(deps, projects)
   let pending = projects
-  let settledRows = 0
-  do {
+  for (let round = 1; ; round++) {
     await checkProjects(pending, async project => {
-      project.attempts++
       project.previous = project.sample
       try {
         project.sample = await collectProject(deps, project, before.get(project.sheetId))
@@ -256,29 +254,35 @@ async function readDemand(deps, projects) {
       }
     })
     await recheckProjects(deps, projects)
-    const after = await readStats(deps, pending)
+    // Every sheet belongs to the same observation, including those skipped on a retry.
+    const after = await readStats(deps, projects)
     const latestLocks = await checkWriters(deps, projects)
     const retry = []
-    let total = settledRows
-    await checkProjects(pending, project => {
+    const sampled = new Set(pending)
+    let confirmedPrevious = round > 1
+    await checkProjects(projects, project => {
       const { sheetId, sample } = project
       const stat = after.get(sheetId)
-      total += stat.rowCount
-      const changed = !generationMatchesObservation(latestLocks.get(sheetId), locks.get(sheetId))
-        || !isDeepStrictEqual(before.get(sheetId), stat)
-      if (!changed && (!sample || sample.versionSum !== stat.versionSum)) return 'project_incomplete'
-      if (changed && (!sample || sample.demand.size !== stat.rowCount
-        || !isDeepStrictEqual(sample.demand, project.previous?.demand))) {
-        if (project.attempts >= MAX_READS) return 'project_changed'
-        retry.push(project)
-      } else settledRows += stat.rowCount
+      const writerChanged = !generationMatchesObservation(latestLocks.get(sheetId), locks.get(sheetId))
+      const changed = writerChanged || !isDeepStrictEqual(before.get(sheetId), stat)
+      const complete = sample && sample.demand.size === stat.rowCount && sample.versionSum === stat.versionSum
+      if (!changed && !complete) return 'project_incomplete'
+      // Only a fresh read can establish that a version bump left demand unchanged.
+      const repeated = sampled.has(project) && complete && sample.reason === project.previous?.reason
+        && isDeepStrictEqual(sample.demand, project.previous?.demand)
+      if (writerChanged || (sampled.has(project) && (changed || !repeated))) confirmedPrevious = false
+      if (writerChanged || (changed && !repeated)) retry.push(project)
       project.previous = null
     })
-    if (total > MAX_ROWS) throw conflict('row_limit_exceeded', projects)
+    // When every reread confirms the prior projection across a stable interval,
+    // all samples were valid together at the start of this round. This also
+    // lets alternating edits to unrelated warehouse fields converge.
+    if (!retry.length || confirmedPrevious) break
+    if (round >= MAX_READS) throw conflict('project_changed', retry)
     pending = retry
     before = after
     locks = latestLocks
-  } while (pending.length)
+  }
 
   const materials = new Map()
   for (const project of projects) {
@@ -384,15 +388,18 @@ function summarize(materials, snapshot, warehouseCode, projects) {
     return compare(a.componentCode === null, b.componentCode === null) || compare(a.componentCode, b.componentCode)
   })
   const incomplete = projects.filter(p => p.sample.reason).map(p => ({ projectNo: p.projectNo, reason: p.sample.reason }))
-  return {
+  const summary = {
     inventorySnapshot, dataAsOf, warehouseCode,
     // False usually means a mistyped warehouse code: every balance then counts as zero.
     warehouseInStock: snapshot.inventory.some(row => row.warehouse === warehouseCode),
     projectCount: projects.length, excludedIssuedRowCount: 0,
     complete: incomplete.length === 0, incompleteProjectCount: incomplete.length, incompleteProjects: incomplete.slice(0, 200),
-    computedAt: new Date(Date.now()).toISOString(), total: items.length, reviewCount, projectDetailLimit: MAX_PROJECT_TARGETS_PER_TENANT,
-    codeMatch, items,
+    total: items.length, reviewCount, projectDetailLimit: MAX_PROJECT_TARGETS_PER_TENANT, codeMatch,
   }
+  // Pagination compares the entire sorted result, independent of cache lifetime or worker.
+  const hash = createHash('sha256').update(JSON.stringify(summary))
+  for (const item of items) hash.update(JSON.stringify(item))
+  return { ...summary, resultVersion: hash.digest('hex'), computedAt: new Date(Date.now()).toISOString(), items }
 }
 
 async function latestInventory({ scope: { tenantId }, inventory }, headOnly = false) {
