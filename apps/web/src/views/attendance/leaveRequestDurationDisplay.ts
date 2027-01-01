@@ -49,6 +49,16 @@ export function minutesFromDateTimeRange(
   return snapMinutesToHalfHour((end - start) / 60_000)
 }
 
+/** Real span between two confirmed UTC instants, snapped to 0.5 hours. Right on a day the clocks change. */
+export function minutesFromInstantRange(
+  times: { requestedInAt: string; requestedOutAt: string } | null,
+): number | null {
+  const absolute = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+  if (!times || !absolute.test(times.requestedInAt) || !absolute.test(times.requestedOutAt)) return null
+  const minutes = (Date.parse(times.requestedOutAt) - Date.parse(times.requestedInAt)) / 60_000
+  return minutes > 0 ? snapMinutesToHalfHour(minutes) : null
+}
+
 export function hoursFromLeaveMinutes(
   minutes: number | string | null | undefined,
 ): number | null {

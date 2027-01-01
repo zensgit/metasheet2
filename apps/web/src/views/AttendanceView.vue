@@ -321,6 +321,7 @@
             :overtime-rules="overtimeRules"
             :submitting="requestSubmitting"
             :can-submit="requestTimezone.ready.value"
+            :resolve-times="requestTimezone.times"
             @cancel="closeDedicatedOvertimeRequestCard"
             @submit="submitDedicatedOvertimeRequestCard"
           >

@@ -36,6 +36,7 @@ import {
   parseDateTimeLocalMs,
   hoursFromLeaveMinutes,
   minutesFromDateTimeRange,
+  minutesFromInstantRange,
   snapMinutesToHalfHour,
   workDateFromDateTimeLocal,
 } from '../src/views/attendance/leaveRequestDurationDisplay'
@@ -224,6 +225,19 @@ describe('leaveRequestDurationDisplay (pure)', () => {
     expect(minutesFromDateTimeRange('', '2026-08-28T18:00')).toBeNull()
     expect(formatLeaveDurationHours(minutesFromDateTimeRange('2026-08-28T09:00', '2026-08-28T17:20'))).toBe('8.5')
     expect(formatLeaveDurationHours(498)).not.toBe('8.3')
+  })
+
+  it('counts the real minutes between two confirmed instants and refuses anything else', () => {
+    const span = (requestedInAt: string, requestedOutAt: string) => minutesFromInstantRange({ requestedInAt, requestedOutAt })
+    expect(span('2027-03-14T03:00:00.000Z', '2027-03-14T08:00:00.000Z')).toBe(300)
+    expect(span('2027-03-14T03:00:00.000Z', '2027-03-14T07:50:00.000Z')).toBe(300)
+    expect(span('2027-03-14T08:00:00.000Z', '2027-03-14T08:00:00.000Z')).toBeNull()
+    expect(span('2027-03-14T08:00:00.000Z', '2027-03-14T03:00:00.000Z')).toBeNull()
+    expect(span('2027-03-14T03:00:00.000Z', '')).toBeNull()
+    // A wall clock without an offset is not an instant: it would be read in the viewer's zone.
+    expect(span('2027-03-13T22:00', '2027-03-14T04:00')).toBeNull()
+    expect(span('2027-13-14T03:00:00.000Z', '2027-03-14T08:00:00.000Z')).toBeNull()
+    expect(minutesFromInstantRange(null)).toBeNull()
   })
 
   it('reads a work date from datetime-local without inventing a day length', () => {
