@@ -625,8 +625,8 @@ describeWithDatabase('unassign whole-file PostgreSQL proof; registered handler e
 
   it.each(['status-disable', 'recycle-move', 'delegated-demotion', 'protected-role-delete'] as const)('waits behind source-pinned %s lock/write fragment, not a whole HTTP competitor', async mode => {
     const source = readFileSync(new URL(mode === 'recycle-move' ? '../../src/admin/user-recycle.ts' : mode === 'protected-role-delete' ? '../../src/routes/roles.ts' : '../../src/routes/admin-users.ts', import.meta.url), 'utf8')
-    const expectedPin = mode === 'recycle-move' ? '666456294cf37c762d6b5d4f80df49831ba5f9124b478690e49f6338d34e95f0'
-      : mode === 'protected-role-delete' ? 'b1319a10fb03a0dbdd73ef572e12c31c0ed48044c0bf8986170f0bbf171507c5' : undefined
+    const expectedPin = mode === 'recycle-move' ? '81582b7d8d918afb1b2ff2fcc4908800bf82e544a8822ac594bbbe7c1fc154cb'
+      : mode === 'protected-role-delete' ? '71961e10b5259fb2be7f2844adfadc20d29e723fc399004ef5b3b9aae93af596' : undefined
     if (expectedPin) expect(createHash('sha256').update(source).digest('hex')).toBe(expectedPin)
     else expect(source).toContain(mode === 'status-disable' ? 'if (isActive === false) await lockPlatformAdminInvariant(client)' : "if (action === 'unassign' && roleId === PLATFORM_ADMIN_ROLE_ID)")
     const fixture = await seed('raw')

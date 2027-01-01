@@ -107,12 +107,17 @@ async function syncFieldOptions({
     let propertyPatch
     try {
       propertyPatch = buildPropertyPatch(field, effectiveSet)
-      await provisioning.patchObjectFieldProperty({
+      const result = await provisioning.patchObjectFieldProperty({
         projectId,
         objectId: targetObjectId,
         fieldId: field.id,
         propertyPatch,
+        ...(field.expectedSelectProperty ? { expectedSelectProperty: field.expectedSelectProperty } : {}),
       })
+      if (field.expectedSelectProperty && result && result.propertyPatchSkipped === true) {
+        held.push({ field: field.id, optionSource: { ...field.optionSource }, reason: 'field_changed' })
+        continue
+      }
     } catch (error) {
       throw errorFactory.patchFailed({ field: field.id, sourceKey, error })
     }
@@ -123,7 +128,7 @@ async function syncFieldOptions({
     })
   }
 
-  // A manual_confirm preview (held > 0) is a valid no-write outcome, not "nothing synced".
+  // A preview or a concurrently saved selection (held > 0) is a valid no-write outcome.
   if (synced.length === 0 && held.length === 0) {
     throw errorFactory.noFieldsSynced({ targetObjectId, skipped })
   }

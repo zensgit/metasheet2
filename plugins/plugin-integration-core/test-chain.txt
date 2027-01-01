@@ -51,6 +51,11 @@ node __tests__/connector-action-contracts.test.cjs
 node __tests__/connector-template-derive.test.cjs
 node __tests__/reference-mapping-templates.test.cjs
 node __tests__/stock-preparation-templates.test.cjs
+node __tests__/stock-preparation-w12-fixtures.test.cjs
+node __tests__/stock-preparation-shortage.test.cjs
+node __tests__/stock-preparation-org-shortage.test.cjs
+node __tests__/stock-preparation-inventory-snapshot.test.cjs
+node __tests__/stock-preparation-inventory-refresh.test.cjs
 node __tests__/stock-preparation-template-zh-labels.test.cjs
 node __tests__/material-reconciliation-templates.test.cjs
 node __tests__/material-reconciliation-row-digest.test.cjs
@@ -406,6 +411,7 @@ node __tests__/stock-preparation-material-change-rules-routes.test.cjs
 node __tests__/stock-preparation-material-rule-plans.test.cjs
 node __tests__/stock-preparation-material-rule-plans-routes.test.cjs
 node __tests__/stock-preparation-pull-batch-settings-routes.test.cjs
+node __tests__/stock-preparation-default-warehouse-routes.test.cjs
 # --- sealed-export stage tail: S4 -> S5 -> S6-A, in stage order, must remain LAST ---
 # (pinned by __tests__/sealed-export-s4-generation-migration.test.cjs)
 # --- 以下 24 行为 S4/S5/S6-A 有序尾窗，新测试请插在此行之前 ---

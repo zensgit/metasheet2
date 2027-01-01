@@ -29,6 +29,7 @@ const {
   isStockPreparationNamespaceObjectId,
   refuseIfGoverned,
 } = require('../stock-preparation-governed-sheet-probe.cjs')
+const { authorizeTargetLookup, createTargetLookupCheck, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('../stock-preparation-templates.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -585,7 +586,7 @@ async function writeOne({ recordsApi, objectConfig, request, record, index, logi
   }
 }
 
-function createMetaSheetMultitableTargetAdapter({ system, context, governedSheetProbe } = {}) {
+function createMetaSheetMultitableTargetAdapter({ system, context, governedSheetProbe, operatorId } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
   const fieldMapCache = new Map()
@@ -732,6 +733,11 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
       const request = normalizeUpsertRequest(input)
       const objectConfig = getObjectConfig(objects, request.object)
       const recordsApi = getRecordsApi(context)
+      const keyFields = resolvedKeyFields(request, objectConfig)
+      const checkLookup = objectConfig.mode !== 'append' && keyFields.length > 0
+        ? createTargetLookupCheck({ context, operatorId, sheetId: objectConfig.sheetId })
+        : null
+      if (checkLookup) await checkLookup()
       // S3 fix round 2 (F3): a read-only system sheet is refused for the WHOLE batch, before any write.
       // PR-6: so is a sheet governed by the stock-preparation batch refresh (one probe per object per run).
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'pipeline_upsert' })
@@ -743,13 +749,28 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
         objectConfig,
         candidateWriteFields(request.records, objectConfig),
       )
-      ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, resolvedKeyFields(request, objectConfig))
-      const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, resolvedKeyFields(request, objectConfig))
+      ownershipGuard.assertKeyFieldsWritable(shield, objectConfig.objectId, keyFields)
+      const objectMachineKeys = await machineKeys.forObject(objectConfig, logicalToPhysical, keyFields)
+      const lookupFields = keyFields.map(field => mapLogicalFieldName(field, logicalToPhysical))
       const results = []
       const errors = []
       let skipped = 0
 
       for (let index = 0; index < request.records.length; index += 1) {
+        if (checkLookup) {
+          try {
+            await checkLookup(lookupFields)
+          } catch (error) {
+            if (index === 0) throw error
+            for (let i = index; i < request.records.length; i += 1) {
+              errors.push({
+                index: i, code: error.code, message: error.message,
+                record: projectRecordForWrite(request.records[i], objectConfig),
+              })
+            }
+            break
+          }
+        }
         try {
           const outcome = await writeOne({
             recordsApi,
@@ -806,7 +827,7 @@ function createMetaSheetMultitableTargetAdapter({ system, context, governedSheet
 // PR-6: `governedSheetProbe` is the plugin's governed-sheet probe, built once at activation (index.cjs) and handed
 // to every adapter instance; absent => the not-wired rule (namespace objects 501, everything else as before).
 function createMetaSheetMultitableTargetAdapterFactory({ context, governedSheetProbe } = {}) {
-  return ({ system }) => createMetaSheetMultitableTargetAdapter({ system, context, governedSheetProbe })
+  return ({ system, operatorId }) => createMetaSheetMultitableTargetAdapter({ system, context, governedSheetProbe, operatorId })
 }
 
 // ---------------------------------------------------------------------------
@@ -876,7 +897,10 @@ function mapRecordFieldsToLogical(data, physicalToLogical) {
 // context.api.dataSourceWrites facade), backed by context.api.multitable.records over our
 // own plugin sheets. Field names are mapped logical<->physical so the planner's value-diff
 // classifier (logical) and the record store (physical) agree.
-function createMetaSheetMultitableWriteSource({ system, context, governedSheetProbe } = {}) {
+//
+// The plan compares source rows with stored rows, so building it reads the target sheet: `operatorId` is the user who
+// asked for it, `targetObject` the one object the plan writes and `targetFields` its mapped non-key fields.
+function createMetaSheetMultitableWriteSource({ system, context, governedSheetProbe, operatorId, targetObject, targetFields } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
   const fieldMapCache = new Map()
@@ -922,7 +946,37 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
     return { logicalToPhysical, keyFields, physicalKeyFields, shield, objectMachineKeys }
   }
 
+  function isMachineColumn(objectConfig, logicalToPhysical, field) {
+    const keys = machineKeys.resolved(objectConfig)
+    return keys && (keys.has(field) || keys.has(mapLogicalFieldName(field, logicalToPhysical)))
+  }
+
+  function planColumnIds(objectConfig, logicalToPhysical) {
+    if (!Array.isArray(targetFields)) throw sheetReadRefusal()
+    const ids = objectConfig.keyFields.map(field => mapLogicalFieldName(field, logicalToPhysical))
+    for (const field of targetFields) {
+      if (objectConfig.keyFields.includes(field) || isMachineColumn(objectConfig, logicalToPhysical, field)) continue
+      const root = field.split('.').find(Boolean)?.replace(/\[\]$/, '')
+      ids.push(mapLogicalFieldName(root, logicalToPhysical))
+    }
+    return ids
+  }
+
+  // The planner creates one policy per plan and passes it to each single-row call.
+  const planChecks = new WeakMap()
+
+  function targetColumns(objectConfig, logicalToPhysical, physicalKeyFields, check) {
+    if (objectConfig.objectId !== targetObject) throw sheetReadRefusal()
+    const requiredFieldIds = [...physicalKeyFields, ...planColumnIds(objectConfig, logicalToPhysical)]
+    return check(requiredFieldIds)
+  }
+
   return {
+    beginLookupPage(policy) {
+      const { sheetId } = getObjectConfig(objects, targetObject)
+      const input = { context, operatorId, sheetId }
+      planChecks.set(policy, { compare: createTargetLookupCheck(input), update: createTargetLookupCheck(input) })
+    },
     async test() {
       const recordsApi = context && context.api && context.api.multitable && context.api.multitable.records
       const ready = Boolean(
@@ -938,10 +992,12 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       // PR-6: the C6 planner calls `test()` FIRST in both phases (dry-run: before the source read and the token
       // mint; apply: right after the token is consumed, before any row), and nothing catches it — so a governed
       // sheet is refused HERE as one typed 409 (no token minted; at apply no row written). A refusal thrown from
-      // insertRows / updateRows would instead be caught per row and become dead letters. `test()` is not told
-      // which object the plan writes, so it probes EVERY configured object (fail closed). Throwing, not
+      // insertRows / updateRows would instead be caught per row and become dead letters. `test()` probes
+      // EVERY configured object, not only the one the plan writes (fail closed). Throwing, not
       // `success: false`, keeps the code (success:false would collapse into 422 C6_WRITE_TARGET_TEST_FAILED).
       if (ready) {
+        const target = getObjectConfig(objects, targetObject)
+        const { hidden } = await authorizeTargetLookup({ context, operatorId, sheetId: target.sheetId })
         for (const objectConfig of Object.values(objects)) {
           await assertSheetNotGoverned({ governance, objectConfig, cache: caches.governedSheet, surface: 'c6_target_test' })
           // D2 round 2: a stock-prep object resolves its machine columns HERE, so an unresolvable registered sheet is
@@ -951,6 +1007,8 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
             await machineKeys.forObject(objectConfig, await fieldMapForObject(objectConfig), objectConfig.keyFields)
           }
         }
+        const storedIds = hidden.size > 0 ? await fieldMapForObject(target) : {}
+        if (planColumnIds(target, storedIds).some(field => hidden.has(field))) throw sheetReadRefusal()
       }
       return {
         success: ready,
@@ -958,6 +1016,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       }
     },
     async lookupByKey(dataSourceId, object, key, policy, principal) {
+      if (object !== targetObject) throw sheetReadRefusal()
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
       const logicalToPhysical = await fieldMapForObject(objectConfig)
@@ -967,6 +1026,8 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       if (physicalKeyFields.length === 0 || typeof recordsApi.queryRecords !== 'function') {
         return { data: [], metadata: {} }
       }
+      const check = planChecks.get(policy)?.compare || createTargetLookupCheck({ context, operatorId, sheetId: objectConfig.sheetId })
+      const { readable } = await targetColumns(objectConfig, logicalToPhysical, physicalKeyFields, check)
       // IMPORTANT: fetch >1 (NOT the upsert helper's limit:1 findExistingRecord). MetaSheet
       // sheets do NOT enforce uniqueness on a logical key, so duplicate-key rows must surface
       // as multiple rows — that is what lets the C6 planner's ambiguity guard
@@ -976,9 +1037,10 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       for (const field of physicalKeyFields) filters[field] = physicalKeyData[field]
       const matches = await recordsApi.queryRecords({ sheetId: objectConfig.sheetId, filters, limit: 2, offset: 0 })
       const list = Array.isArray(matches) ? matches : []
+      const shown = (data) => Object.fromEntries(Object.entries(data || {}).filter(([field]) => readable.has(field)))
       // map each stored physical record back to logical so the planner's writableFields
       // value-diff compares like-for-like.
-      return { data: list.map((record) => mapRecordFieldsToLogical(record.data || {}, physicalToLogical)), metadata: {} }
+      return { data: list.map((record) => mapRecordFieldsToLogical(shown(record.data), physicalToLogical)), metadata: {} }
     },
     async insertRows(dataSourceId, object, rows, policy, principal) {
       const recordsApi = getRecordsApi(context)
@@ -1004,8 +1066,11 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       return { data: created, metadata: {}, ...(machineColumnsOnlySkipped > 0 ? { machineColumnsOnlySkipped } : {}) }
     },
     async updateRows(dataSourceId, object, rows, policy, principal) {
+      if (object !== targetObject) throw sheetReadRefusal()
       const recordsApi = getRecordsApi(context)
       const objectConfig = getObjectConfig(objects, object)
+      const check = planChecks.get(policy)?.update || createTargetLookupCheck({ context, operatorId, sheetId: objectConfig.sheetId })
+      await check()
       await assertTargetSheetWritable({ recordsApi, objectConfig, caches, governance, surface: 'c6_update_rows' })
       const { logicalToPhysical, physicalKeyFields, shield, objectMachineKeys } = await prepareWriteSourceObject(objectConfig, rows, policy)
       let rowCount = 0
@@ -1020,6 +1085,7 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
         if (projected.skip === 'ownership_guard_empty_payload') continue
         // Lookup uses the FULL row (a protected key is safe to read by); only the patch is stripped.
         const physicalRow = mapRecordFieldsForWrite(projected.logicalRow, logicalToPhysical)
+        await targetColumns(objectConfig, logicalToPhysical, physicalKeyFields, check)
         const existing = await findExistingRecord(recordsApi, objectConfig, physicalRow, physicalKeyFields)
         if (!existing || !existing.id) {
           throw new AdapterValidationError('metasheet:multitable update target row not found for key', { object })
@@ -1048,10 +1114,9 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
     // target answers [] (the planner is then byte-identical). Optional: the planner checks for the method.
     async machineColumnDiffExclusions(dataSourceId, object, writableFields) {
       const objectConfig = getObjectConfig(objects, object)
-      const keys = machineKeys.resolved(objectConfig)
-      if (!keys) return []
+      if (!machineKeys.resolved(objectConfig)) return []
       const logicalToPhysical = await fieldMapForObject(objectConfig)
-      return (Array.isArray(writableFields) ? writableFields : []).filter((field) => keys.has(field) || keys.has(mapLogicalFieldName(field, logicalToPhysical)))
+      return (Array.isArray(writableFields) ? writableFields : []).filter(field => isMachineColumn(objectConfig, logicalToPhysical, field))
     },
     // T-77 incremental review P2: what the write path would do with this planned row WITHOUT writing — null when it
     // writes it, else the reason it skips ('machine_writeback_columns_only'). The SAME projection insertRows and

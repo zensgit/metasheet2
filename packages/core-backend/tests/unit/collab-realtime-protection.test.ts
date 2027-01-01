@@ -848,4 +848,44 @@ describe('strict organization admission', () => {
     // As outside strict mode: the room is told that the cursor of the closed sender is gone, and nothing else.
     expect(cursors).toMatchObject([{ userId: 'sender', recordId: 'r1' }, { userId: 'sender', recordId: null }])
   })
+
+  it('tells nobody of the cursor of a sender whose organization is not known', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    const sender = await connected(s, 'strict:sender:9999999999')
+    await joinSheet(kept, 'sheet-1')
+    await joinSheet(sender, 'sheet-1')
+    const cursors = collect<{ recordId: string | null }>(kept, 'sheet:cursor')
+    const bound = vi.spyOn(s.harness.connections, 'boundOrganizationOf').mockReturnValue(null)
+    sender.emit('sheet:cursor', { sheetId: 'sheet-1', recordId: 'r1', fieldId: 'f1' })
+    await until(() => bound.mock.calls.length > 0)
+    bound.mockRestore()
+    // The room keeps the order of its events, so the first one would have arrived before this one.
+    sender.emit('sheet:cursor', { sheetId: 'sheet-1', recordId: 'r2', fieldId: 'f1' })
+    await until(() => cursors.length > 0)
+    expect(cursors.map(cursor => cursor.recordId)).toEqual(['r2'])
+  })
+
+  it('says nothing to a room when somebody leaves it who never joined', async () => {
+    const s = await open({
+      installation: { strictScope: { state: 'installed', hasScope: true }, enablement: { state: 'never-installed', definedInThisBuild: false } },
+    })
+    const kept = await connected(s, 'strict:kept:9999999999')
+    const stranger = await connected(s, 'strict:stranger:9999999999')
+    await joinSheet(kept, 'sheet-1')
+    await settle()
+    const heard: string[] = []
+    kept.onAny((event: string) => { heard.push(event) })
+    stranger.emit('leave-sheet', 'sheet-1')
+    // Handled in the order they were sent: once this one is answered the leave is over.
+    await joinSheet(stranger, 'sheet-2')
+    await settle()
+    expect(heard).toEqual([])
+    // The same request of a member is told to the room.
+    await joinSheet(stranger, 'sheet-1')
+    stranger.emit('leave-sheet', 'sheet-1')
+    await until(() => heard.includes('sheet:cursor'))
+  })
 })

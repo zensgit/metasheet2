@@ -476,7 +476,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
       // Queue work only after the ORIGINAL promise is recorded. This also
       // handles a plugin factory synchronously requesting deactivation.
       run.pending = Promise.resolve().then(async () => {
-        let approverMismatch = false
+        let admissionRefusal: YidaSendApprovalError | undefined
         try {
           checkpoint()
           // The plugin's two factories are synchronous and need the fixed scope
@@ -498,7 +498,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
             ...(multiTargetOn() ? { multiTarget: true } : {}), ...(sheetSourceOn() ? { sheetSource: true } : {}),
             unboundTestTargetRefs: unboundTestTargetRefs(),
             ...(checkSetting ? { checkSetting } : {}),
-            ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) }, () => { approverMismatch = true })
+            ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) }, code => { admissionRefusal = new YidaSendApprovalError(code) })
           checkpoint()
           return await checked(() => work(authority, state, Object.freeze({ ...identity, workspaceId: null }),
             checkpoint, controller.signal, tracked, database))
@@ -508,7 +508,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
           // without reading that foreign error or pretending its work settled.
           try { checkpoint() } catch (control) { closeError(control) }
           // Restore only a host-confirmed refusal. Never inspect a plugin error.
-          if (approverMismatch) throw new YidaSendApprovalError('APPROVER_MISMATCH')
+          if (admissionRefusal) throw admissionRefusal
           closeError(error)
         }
         finally {

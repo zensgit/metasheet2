@@ -660,17 +660,31 @@ describe('elearning V0.1 watch-progress schema gate (real DB)', () => {
     expect(wrongUserProgress?.code).toBe('23503')
     expect(wrongUserProgress?.constraint).toBe('elearning_progress_member_identity_fk')
 
+    // Violate one FK at a time. Replaying the schema may change which
+    // constraint PostgreSQL checks first when both references are foreign.
     const crossOrgEvidence = await reject(() =>
       insertEvidence({
         org: orgB,
         memberId: memberA,
-        versionId: a.versionId,
-        itemId: a.videoItemId,
+        versionId: b.versionId,
+        itemId: b.videoItemId,
         userId: userA,
       }),
     )
     expect(crossOrgEvidence?.code).toBe('23503')
     expect(crossOrgEvidence?.constraint).toBe('elearning_completion_evidence_member_identity_fk')
+
+    const crossOrgItem = await reject(() =>
+      insertEvidence({
+        org: orgA,
+        memberId: memberA,
+        versionId: a.versionId,
+        itemId: b.videoItemId,
+        userId: userA,
+      }),
+    )
+    expect(crossOrgItem?.code).toBe('23503')
+    expect(crossOrgItem?.constraint).toBe('elearning_completion_evidence_item_version_type_fk')
   })
 
   it('accepts assignment only on a published version; draft and retired new assignments fail; existing assignment survives retirement', async () => {

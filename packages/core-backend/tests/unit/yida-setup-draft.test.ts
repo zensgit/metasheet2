@@ -36,6 +36,7 @@ function fixture(options: { member?: boolean; enablement?: unknown; allowed?: bo
   let owner = options.owner ?? actor.actorId
   const active = new Set(options.activeConnections ?? [])
   const table = new Map<string, Row>()
+  let lastVersion = 0
   let transactions = 0, clock = 1000
   const sql: string[] = []
   const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
@@ -43,7 +44,14 @@ function fixture(options: { member?: boolean; enablement?: unknown; allowed?: bo
     let rows: Row[] = []
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
     else if (text === YIDA_SUBJECT_ENSURE) rows = []
-    else if (text.startsWith('INSERT INTO integration_yida_config_actions')) rows = [{ id: params?.[0] }]
+    else if (text.includes('pg_advisory_xact_lock')) rows = []
+    else if (text.includes('MAX(result_version)')) {
+      expect(params).toEqual([actor.tenantId, owner])
+      rows = [{ last_version: lastVersion }]
+    } else if (text.startsWith('INSERT INTO integration_yida_config_actions')) {
+      lastVersion = Math.max(lastVersion, Number(params?.[7]))
+      rows = [{ id: params?.[0] }]
+    }
     else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
     else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: options.member ? 'yida_members' : 'admin' }] : []
@@ -62,12 +70,12 @@ function fixture(options: { member?: boolean; enablement?: unknown; allowed?: bo
       for (const [k, row] of table) if (row.tenant_id === params?.[0] && row.owner_id === params?.[1] && (row.command_id !== params?.[2] || params?.[3] === true)) table.delete(k)
     } else if (text.includes('DELETE FROM integration_yida_setup_drafts')) {
       const id = `${params?.[0]}|${params?.[1]}|${params?.[2]}`, row = table.get(id)
-      if (row && table.delete(id)) rows = [{ version: row.version }]
+      if (row && row.version === params?.[3] && text.includes('version=$4') && table.delete(id)) rows = [{ version: row.version }]
     } else if (text.includes('INSERT INTO integration_yida_setup_drafts')) {
-      const row = { tenant_id: params?.[0], owner_id: params?.[1], command_id: params?.[2], version: 1, payload_encrypted: params?.[3],
+      const row = { tenant_id: params?.[0], owner_id: params?.[1], command_id: params?.[2], version: params?.[3], payload_encrypted: params?.[4],
         updated_at: new Date(clock).toISOString(), updated_ms: clock }
       if (table.has(key(row))) rows = []
-      else { table.set(key(row), row); rows = [{ version: 1, updated_at: new Date(clock) }] }
+      else { table.set(key(row), row); rows = [{ version: row.version, updated_at: new Date(clock) }] }
     } else if (text.includes('UPDATE integration_yida_setup_drafts')) {
       const row = table.get(`${params?.[0]}|${params?.[1]}|${params?.[2]}`)
       if (row && row.version === params?.[5]) {
@@ -101,7 +109,7 @@ describe('YiDa setup drafts — runtime', () => {
     const f = fixture({ enablement: value })
     await rejected(f.runtime.read(actor), 'DISABLED')
     await rejected(write(f, 0), 'DISABLED')
-    await rejected(f.runtime.discard(actor, { commandId }), 'DISABLED')
+    await rejected(f.runtime.discard(actor, { commandId, expectedVersion: 1 }), 'DISABLED')
     expect(f.transactions).toBe(0)
     expect(f.runtime.enabled()).toBe(false)
   })
@@ -110,17 +118,26 @@ describe('YiDa setup drafts — runtime', () => {
     const empty = content({ appType: 'APP_SYN', formUuid: '', organizationId: '', mappingRows: [], rowsText: '', allocationMode: 'original',
       allocationProjectsText: '', reviewRef: '' })
     const saved = await f.runtime.write(actor, { commandId, expectedVersion: 0, content: empty })
-    expect(saved).toMatchObject({ commandId, version: 1 })
+    expect(saved.commandId).toBe(commandId)
+    expect(saved.version).toBeGreaterThan(1)
+    expect(saved.version).toBeLessThan(2147483647)
     const view = await f.runtime.read(actor)
-    expect(view.draft).toMatchObject({ version: 1, connectionDropped: false, content: empty })
+    expect(view.draft).toMatchObject({ version: saved.version, connectionDropped: false, content: empty })
   })
   it('restores mapping, controls, options, preview rows and allocation exactly; version increments per save', async () => {
     const f = fixture()
-    await write(f, 0)
+    const first = await write(f, 0)
     f.clock = 2000
-    const second = await write(f, 1, { reviewRef: 'REVIEW-SYN-2' })
-    expect(second.version).toBe(2)
-    expect((await f.runtime.read(actor)).draft).toMatchObject({ version: 2, content: content({ reviewRef: 'REVIEW-SYN-2' }) })
+    const second = await write(f, first.version, { reviewRef: 'REVIEW-SYN-2' })
+    expect(second.version).toBe(first.version + 1)
+    expect((await f.runtime.read(actor)).draft).toMatchObject({ version: second.version, content: content({ reviewRef: 'REVIEW-SYN-2' }) })
+  })
+  it('round-trips multiSelect on priority without allowing arbitrary mixed-case controls', async () => {
+    const f = fixture()
+    const row = { source: 'priority', target: 'priorityField', control: 'multiSelect', optionsText: 'normal\nrush', yidaRequired: false }
+    await rejected(write(f, 0, { mappingRows: [{ ...row, control: 'multiSelectExtra' }] }), 'INPUT')
+    await write(f, 0, { mappingRows: [row] })
+    expect((await f.runtime.read(actor)).draft?.content.mappingRows).toEqual([row])
   })
   it('restores raw choices alongside legacy rows and rejects extra selection data', async () => {
     const f = fixture()
@@ -137,18 +154,18 @@ describe('YiDa setup drafts — runtime', () => {
     vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
     try {
       const f = fixture({ member: true })
-      await write(f, 0, {}, operator)
+      const saved = await write(f, 0, {}, operator)
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FOR SHARE')).slice(0, 2)).toEqual([
         [YIDA_SUBJECT_SHARE, [operator.actorId]], [expect.stringContaining('FROM user_roles'), [operator.actorId]],
       ])
       expect([...f.table.values()]).toMatchObject([{ owner_id: actor.actorId }])
       expect(JSON.parse(f.security.encrypt.mock.calls[0][0]).ownerId).toBe(actor.actorId)
       expect((await f.runtime.read(operator)).draft?.content).toEqual(content())
-      await f.runtime.discard(operator, { commandId })
+      await f.runtime.discard(operator, { commandId, expectedVersion: saved.version })
       expect(f.table.size).toBe(0)
       const events = vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('INSERT INTO integration_yida_config_actions'))
       expect(events.map(([, params]) => params)).toEqual(['save_setup_draft', 'discard_setup_draft'].map(action => [
-        expect.any(String), actor.tenantId, actor.actorId, operator.actorId, action, null, null, 1, null, 'committed', null,
+        expect.any(String), actor.tenantId, actor.actorId, operator.actorId, action, null, null, saved.version, null, 'committed', null,
       ]))
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
         .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
@@ -156,14 +173,14 @@ describe('YiDa setup drafts — runtime', () => {
   })
   it('the stored row is one sealed envelope bound to tenant, owner, command and version (no plaintext column)', async () => {
     const f = fixture()
-    await write(f, 0)
+    const saved = await write(f, 0)
     const row = [...f.table.values()][0]
     expect(String(row.payload_encrypted)).toMatch(/^enc:/u)
     expect(JSON.stringify(row)).not.toContain('REVIEW-SYN-1')
     const envelope = JSON.parse(Buffer.from(String(row.payload_encrypted).slice(4), 'base64').toString('utf8'))
-    expect(envelope).toMatchObject({ purpose: 'yida-setup-draft', schemaVersion: 1, tenantId: actor.tenantId, ownerId: actor.actorId, commandId, version: 1 })
+    expect(envelope).toMatchObject({ purpose: 'yida-setup-draft', schemaVersion: 1, tenantId: actor.tenantId, ownerId: actor.actorId, commandId, version: saved.version })
     // A row whose envelope binding differs (here: the version) is never decrypted into a draft.
-    row.version = 2
+    row.version = saved.version + 1
     await rejected(f.runtime.read(actor), 'UNAVAILABLE')
   })
   it('has no key that could carry a credential or a token: such a body is INPUT before any transaction', async () => {
@@ -182,27 +199,27 @@ describe('YiDa setup drafts — runtime', () => {
   it('a draft without an organization ("" or no key) writes and reads back exactly; any other key is still INPUT', async () => {
     const { organizationId: _organizationId, ...withoutOrganization } = content()
     const f = fixture()
-    await f.runtime.write(actor, { commandId, expectedVersion: 0, content: withoutOrganization })
+    const first = await f.runtime.write(actor, { commandId, expectedVersion: 0, content: withoutOrganization })
     const view = await f.runtime.read(actor)
     expect(view.draft?.content).toEqual(withoutOrganization)
     expect(Object.hasOwn(view.draft!.content, 'organizationId')).toBe(false)
-    await write(f, 1, { organizationId: '' })
-    expect((await f.runtime.read(actor)).draft).toMatchObject({ version: 2, content: content({ organizationId: '' }) })
+    const second = await write(f, first.version, { organizationId: '' })
+    expect((await f.runtime.read(actor)).draft).toMatchObject({ version: first.version + 1, content: content({ organizationId: '' }) })
     const before = f.transactions
     for (const bad of [{ ...withoutOrganization, organisationId: '' }, { ...content(), organizationId: null },
       { ...content(), organizationId: 'x'.repeat(129) }, { ...content(), organizationId: 'ORG\u0000' }]) {
-      await rejected(f.runtime.write(actor, { commandId, expectedVersion: 2, content: bad }), 'INPUT')
+      await rejected(f.runtime.write(actor, { commandId, expectedVersion: second.version, content: bad }), 'INPUT')
     }
     expect(f.transactions).toBe(before)
   })
   it('isolation: another admin, a non-admin and another tenant are DENIED and read nothing', async () => {
     const f = fixture()
-    await write(f, 0)
+    const first = await write(f, 0)
     await rejected(f.runtime.read({ ...actor, actorId: 'synthetic-second-admin' }), 'DENIED')
     await rejected(f.runtime.read({ ...actor, tenantId: 'synthetic-other-tenant' }), 'DENIED')
     f.allowed = false
     await rejected(f.runtime.read(actor), 'DENIED')
-    await rejected(write(f, 1), 'DENIED')
+    await rejected(write(f, first.version), 'DENIED')
     // The slot changed hands: the former owner's draft is unreadable, and the new owner sees none.
     f.allowed = true; f.owner = 'synthetic-new-owner'
     await rejected(f.runtime.read(actor), 'DENIED')
@@ -210,27 +227,53 @@ describe('YiDa setup drafts — runtime', () => {
   })
   it('another window saved first: CONFLICT, nothing overwritten', async () => {
     const f = fixture()
-    await write(f, 0)
-    await write(f, 1, { reviewRef: 'FROM-WINDOW-A' })
-    await rejected(write(f, 1, { reviewRef: 'FROM-WINDOW-B' }), 'CONFLICT')
+    const first = await write(f, 0)
+    await write(f, first.version, { reviewRef: 'FROM-WINDOW-A' })
+    await rejected(write(f, first.version, { reviewRef: 'FROM-WINDOW-B' }), 'CONFLICT')
     await rejected(write(f, 0), 'CONFLICT')
     expect((await f.runtime.read(actor)).draft?.content.reviewRef).toBe('FROM-WINDOW-A')
   })
   it('a draft for another command, or for a slot already saved and enabled, is refused; a saved slot keeps no draft', async () => {
     const f = fixture()
     await rejected(f.runtime.write(actor, { commandId: oldCommandId, expectedVersion: 0, content: content() }), 'CONFLICT')
-    await write(f, 0)
+    const first = await write(f, 0)
     f.initialized = true
-    await rejected(write(f, 1), 'CONFLICT')
+    await rejected(write(f, first.version), 'CONFLICT')
     expect(await f.runtime.read(actor)).toEqual({ commandId, draft: null })
     expect(f.table.size).toBe(0)
   })
-  it('discard deletes it (idempotent); the next read restores nothing', async () => {
+  it('a stale discard conflicts and leaves the newer save intact', async () => {
     const f = fixture()
-    await write(f, 0)
-    expect(await f.runtime.discard(actor, { commandId })).toEqual({ commandId, discarded: true })
-    expect(await f.runtime.discard(actor, { commandId })).toEqual({ commandId, discarded: true })
+    const first = await write(f, 0)
+    const second = await write(f, first.version, { reviewRef: 'NEWER' })
+    await rejected(f.runtime.discard(actor, { commandId, expectedVersion: first.version }), 'CONFLICT')
+    expect((await f.runtime.read(actor)).draft).toMatchObject({ version: second.version, content: { reviewRef: 'NEWER' } })
+  })
+  it('discard is idempotent, but a recreated draft rejects both writes and discards from the old window', async () => {
+    const f = fixture()
+    const first = await write(f, 0)
+    const discard = () => f.runtime.discard(actor, { commandId, expectedVersion: first.version })
+    expect(await discard()).toEqual({ commandId, discarded: true })
+    expect(await discard()).toEqual({ commandId, discarded: true })
     expect((await f.runtime.read(actor)).draft).toBeNull()
+    const fresh = await write(f, 0, { reviewRef: 'FRESH' })
+    expect(fresh.version).not.toBe(first.version)
+    await rejected(write(f, first.version, { reviewRef: 'STALE' }), 'CONFLICT')
+    await rejected(discard(), 'CONFLICT')
+    expect((await f.runtime.read(actor)).draft).toMatchObject({ version: fresh.version, content: { reviewRef: 'FRESH' } })
+  })
+  it('requires the observed version and the current command even for cleanup', async () => {
+    const f = fixture()
+    const saved = await write(f, 0)
+    for (const initialized of [false, true]) {
+      f.initialized = initialized
+      await rejected(f.runtime.discard(actor, { commandId }), 'INPUT')
+      await rejected(f.runtime.discard(actor, { commandId, expectedVersion: 0 }), 'INPUT')
+      await rejected(f.runtime.discard(actor, { commandId: oldCommandId, expectedVersion: saved.version }), 'CONFLICT')
+      expect(f.table.size).toBe(1)
+    }
+    await f.runtime.discard(actor, { commandId, expectedVersion: saved.version })
+    expect(f.table.size).toBe(0)
   })
   it('only an active saved connection of this tenant is restored; otherwise it is dropped and flagged', async () => {
     const f = fixture({ activeConnections: [connectionId] })
@@ -241,16 +284,18 @@ describe('YiDa setup drafts — runtime', () => {
   })
   it(`a draft untouched for ${YIDA_SETUP_DRAFT_MAX_AGE_DAYS} days is deleted on the next read`, async () => {
     const f = fixture()
-    await write(f, 0)
+    const expired = await write(f, 0)
     f.clock = 1000 + YIDA_SETUP_DRAFT_MAX_AGE_DAYS * 86400000 + 1
     expect((await f.runtime.read(actor)).draft).toBeNull()
     expect(f.table.size).toBe(0)
+    await write(f, 0)
+    await rejected(write(f, expired.version), 'CONFLICT')
   })
   it('never touches YiDa, a slot, an approval or a credential table', async () => {
     const f = fixture({ activeConnections: [connectionId] })
-    await write(f, 0, { connectionId })
+    const saved = await write(f, 0, { connectionId })
     await f.runtime.read(actor)
-    await f.runtime.discard(actor, { commandId })
+    await f.runtime.discard(actor, { commandId, expectedVersion: saved.version })
     const writes = f.sql.filter(text => text !== YIDA_SUBJECT_ENSURE && /^\s*(INSERT|UPDATE|DELETE|TRUNCATE)/iu.test(text))
     expect(writes.every(text => text.includes('integration_yida_setup_drafts') || text.startsWith('INSERT INTO integration_yida_config_actions'))).toBe(true)
     expect(f.sql.some(text => /material_encrypted|integration_yida_credential_materials|send_approvals/u.test(text))).toBe(false)
@@ -272,8 +317,9 @@ describe('YiDa setup drafts — HTTP contract (actual router, fake ports)', () =
   const probe: YidaConnectionTestHttpPort = { async test() { return {} }, connectionTestEnabled: () => true, formFieldsReadEnabled: () => true }
   const init: YidaInitializationHttpPort = { async status() { return { commandId, status: 'ready', draft: null, canSend: false,
     tokenIssued: false, externalWriteAttempted: false } }, async initialize() { return {} } }
-  async function dispatch(method: string, url: string, payload: unknown, drafts?: YidaSetupDraftHttpPort) {
-    const req = Object.assign(new EventEmitter(), { method, url, originalUrl: PREFIX + url, headers: {}, query: {},
+  async function dispatch(method: string, url: string, payload: unknown, drafts?: YidaSetupDraftHttpPort,
+    headers: Row = { 'x-metasheet-yida-setup-draft-version': '2' }) {
+    const req = Object.assign(new EventEmitter(), { method, url, originalUrl: PREFIX + url, headers, query: {},
       body: payload, user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
     let status = 0
     const router = createIntegrationYidaOwnerRouter({ sendEnabled: () => false } as unknown as YidaOwnerHttpPort,
@@ -296,9 +342,38 @@ describe('YiDa setup drafts — HTTP contract (actual router, fake ports)', () =
     expect(await dispatch('POST', '/initialization/draft', body, f.value))
       .toEqual({ status: 200, result: { ok: true, data: { commandId, version: 4, updatedAt: '2026-12-04T09:00:01.000Z' } } })
     expect(f.calls[1]).toEqual({ method: 'write', args: [actor, body] })
-    expect(await dispatch('POST', '/initialization/draft/discard', { commandId }, f.value))
+    const discard = { commandId, expectedVersion: 4 }
+    expect(await dispatch('POST', '/initialization/draft/discard', discard, f.value))
       .toEqual({ status: 200, result: { ok: true, data: { commandId, discarded: true } } })
+    expect(f.calls[2]).toEqual({ method: 'discard', args: [actor, discard] })
     expect((await dispatch('GET', '/initialization', undefined, f.value)).result).toMatchObject({ ok: true, data: { setupDraftsEnabled: true } })
+  })
+  it('reads and updates a legacy version 1 draft and refuses older discards', async () => {
+    const f = fixture()
+    const row = { tenant_id: actor.tenantId, owner_id: actor.actorId, command_id: commandId, version: 1, updated_at: new Date(1000), updated_ms: 1000,
+      payload_encrypted: await f.security.encrypt(JSON.stringify({ purpose: 'yida-setup-draft', schemaVersion: 1,
+        tenantId: actor.tenantId, ownerId: actor.actorId, commandId, version: 1, content: content() })) }
+    f.table.set(key(row), row)
+    expect((await f.runtime.read(actor)).draft?.version).toBe(1)
+    expect((await write(f, 1)).version).toBe(2)
+    const discard = (body: Row) => dispatch('POST', '/initialization/draft/discard', body, f.runtime)
+    expect(await discard({ commandId, expectedVersion: 1 })).toEqual({ status: 409, result: { ok: false, error: { code: 'YIDA_SETUP_DRAFT_CONFLICT' } } })
+    expect((await f.runtime.read(actor)).draft?.version).toBe(2)
+    f.initialized = true
+    expect((await discard({ commandId })).status).toBe(409)
+    expect((await discard({ commandId, expectedVersion: 2 })).status).toBe(200)
+  })
+  it('asks old editors and unversioned draft requests to refresh before writing', async () => {
+    const f = port()
+    const path = '/initialization/draft'
+    for (const reply of [
+      await dispatch('POST', path, { commandId, content: content(), expectedVersion: 3 }, f.value, {}),
+      await dispatch('POST', path, { commandId, content: content() }, f.value),
+      await dispatch('POST', path + '/discard', { commandId }, f.value),
+      await dispatch('POST', path + '/discard', { commandId, expectedVersion: 3 }, f.value, {}),
+    ]) expect(reply).toEqual({ status: 409, result: { ok: false,
+      error: { code: 'YIDA_SETUP_DRAFT_REFRESH_REQUIRED', message: '请刷新页面后重试。' } } })
+    expect(f.calls).toHaveLength(0)
   })
   it('every path is the generic 404 while the switch is off, and the status has no draft bit', async () => {
     for (const [method, url] of [['GET', '/initialization/draft'], ['POST', '/initialization/draft'], ['POST', '/initialization/draft/discard']] as const) {
@@ -311,6 +386,14 @@ describe('YiDa setup drafts — HTTP contract (actual router, fake ports)', () =
     const f = port()
     expect(await dispatch('POST', '/initialization/draft', { commandId, expectedVersion: 0, content: content(), material: {} }, f.value))
       .toEqual({ status: 400, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_INPUT' } } })
+    expect(f.calls).toHaveLength(0)
+  })
+  it('rejects malformed discard versions and extra keys before the port', async () => {
+    const f = port()
+    for (const extra of [{ expectedVersion: 0 }, { expectedVersion: '1' }, { expectedVersion: 2147483648 }, { initialized: true }]) {
+      expect(await dispatch('POST', '/initialization/draft/discard', { commandId, ...extra }, f.value))
+        .toEqual({ status: 400, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_INPUT' } } })
+    }
     expect(f.calls).toHaveLength(0)
   })
   it('a reply carrying a credential-shaped key is refused as UNAVAILABLE', async () => {

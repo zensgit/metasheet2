@@ -31,8 +31,8 @@ const STOCK_PREP_MEMBERS_MAX_PROJECTS_PER_CALL = 50
 
 /** The closed body allowlists. A key outside them is a 400 before anything else happens. */
 const STOCK_PREP_MEMBERS_CUSTOM_ROLE_CREATE_KEYS = Object.freeze(['name', 'permissionCodes'])
-const STOCK_PREP_MEMBERS_CUSTOM_ROLE_UPDATE_KEYS = Object.freeze(['name', 'permissionCodes'])
-const STOCK_PREP_MEMBERS_PROJECT_TARGETS_KEYS = Object.freeze(['projectNos'])
+const STOCK_PREP_MEMBERS_CUSTOM_ROLE_UPDATE_KEYS = Object.freeze(['name', 'permissionCodes', 'expectedPermissionCodes'])
+const STOCK_PREP_MEMBERS_PROJECT_TARGETS_KEYS = Object.freeze(['projectNos', 'expectedTargetIds'])
 
 function stockPrepMembersPageEnabled(env = process.env) {
   return Boolean(env) && env[STOCK_PREP_MEMBERS_PAGE_ENABLED_ENV] === 'true'

@@ -6554,6 +6554,11 @@ components:
             - number
             - boolean
             - date
+            - select
+        options:
+          type: array
+          items:
+            type: string
         value:
           oneOf:
             - type: string
@@ -6942,6 +6947,24 @@ components:
           description: >-
             Present and true on a readable registered stock-preparation sheet
             when project sheets are enabled.
+        stockPreparationFillHistory:
+          type: object
+          description: >-
+            Writable destination columns for previous stock preparation entries.
+            The preview checks grants again.
+          required:
+            - fieldIds
+          properties:
+            fieldIds:
+              type: array
+              minItems: 1
+              maxItems: 5
+              items:
+                type: string
+            readOnlyViewIds:
+              type: array
+              items:
+                type: string
         stockPreparationManualRowsFilter:
           type: boolean
           description: >-
@@ -10441,6 +10464,40 @@ components:
               updatedAt:
                 type: string
                 format: date-time
+    ElearningOnboardingDingTalk:
+      type: object
+      additionalProperties: false
+      description: >
+        Organization choices for new hire training. Assignment, reminder and
+
+        retake go to learners. Completion, overdue and exception go to the
+        owner.
+
+        Delivery requires learning notifications, server dispatch, an
+        organization
+
+        DingTalk app and a linked recipient. All six default to false on
+        install.
+      required:
+        - assignment
+        - reminder
+        - retake
+        - completion
+        - overdue
+        - exception
+      properties:
+        assignment:
+          type: boolean
+        reminder:
+          type: boolean
+        retake:
+          type: boolean
+        completion:
+          type: boolean
+        overdue:
+          type: boolean
+        exception:
+          type: boolean
     ElearningAppInstallation:
       type: object
       additionalProperties: false
@@ -10459,6 +10516,12 @@ components:
           type: boolean
         canManage:
           type: boolean
+        configurationVersion:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Opaque edit version for this installation.
+        onboardingDingTalk:
+          $ref: '#/components/schemas/ElearningOnboardingDingTalk'
     ElearningCapabilities:
       type: object
       additionalProperties: false
@@ -13330,6 +13393,13 @@ components:
           allOf:
             - $ref: '#/components/schemas/ElearningLearnerExamAttempt'
           nullable: true
+        attemptsRemaining:
+          type: integer
+          minimum: 0
+          description: >-
+            Number of new attempts available to this learner, including unlocked
+            retakes. Returned only when includeAttemptsRemaining is true. An
+            attempt in progress can still be resumed when this count is zero.
     ElearningLearnerAssessmentCourse:
       type: object
       additionalProperties: false
@@ -13483,6 +13553,9 @@ components:
       required:
         - courses
       properties:
+        hasMore:
+          type: boolean
+          description: Only present when offset is supplied. If true, advance by 100.
         courses:
           type: array
           maxItems: 100
@@ -15315,6 +15388,7 @@ components:
         - due_time
         - time_zone
         - subtask_progress
+        - assignees
       properties:
         id:
           type: string
@@ -15359,6 +15433,26 @@ components:
             total:
               type: integer
               minimum: 0
+        assignees:
+          type: array
+          readOnly: true
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - userId
+              - name
+              - completedAt
+            properties:
+              userId:
+                type: string
+              name:
+                type: string
+                nullable: true
+              completedAt:
+                type: string
+                format: date-time
+                nullable: true
     TaskRow:
       type: object
       additionalProperties: false
@@ -15878,6 +15972,14 @@ components:
           type: boolean
         canLeave:
           type: boolean
+        canNudge:
+          type: boolean
+          enum:
+            - true
+          readOnly: true
+          description: >-
+            Present when the caller can remind the unfinished assignees of this
+            task, and work notifications are on.
         version:
           type: integer
         parentId:
@@ -15931,6 +16033,19 @@ components:
             baseId:
               type: string
               nullable: true
+    TaskNudge:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - notified
+      properties:
+        id:
+          type: string
+        notified:
+          type: integer
+          minimum: 1
+          description: How many people a work notification was queued for.
     TaskActivityEvent:
       type: object
       additionalProperties: false
@@ -16192,6 +16307,13 @@ components:
           type: string
           format: date-time
           nullable: true
+        reminderMissed:
+          type: boolean
+          enum:
+            - true
+          description: >-
+            Present when this change set a reminder time that had already
+            passed, so no reminder will be sent.
     TaskVersionConflict:
       type: object
       additionalProperties: false
@@ -16242,8 +16364,8 @@ components:
           description: >-
             false when the person was not asked. When the completion mode of the
             task is any, a write that changes anything is then refused if
-            someone else is assigned. The all mode is not checked. Omit to skip
-            this check.
+            someone else is assigned. When it is all, a write that clears the
+            completed part of someone else is refused. Omit to skip this check.
     TaskReopenResult:
       type: object
       additionalProperties: false
@@ -16849,6 +16971,13 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740991
+        expectedGroupId:
+          type: string
+          nullable: true
+          description: >-
+            The group the task was shown in, null for the default group. The
+            request is refused with TASK_GROUP_CHANGED when the task is in
+            another group. Omit to skip this check.
     TaskGroupPlacement:
       type: object
       additionalProperties: false
@@ -30844,6 +30973,114 @@ paths:
                               - attendance
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/auth/me/locale:
+    get:
+      summary: Get the signed-in account's display language
+      description: >-
+        A null locale follows the current browser. Query parameters are
+        rejected.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The account's current display language
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - success
+                  - data
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - locale
+                    properties:
+                      locale:
+                        type: string
+                        nullable: true
+                        enum:
+                          - en
+                          - zh-CN
+                          - null
+        '400':
+          description: Invalid preference or selector
+        '401':
+          description: An active authenticated account is required
+        '403':
+          description: Session or organization policy refused the request
+        '404':
+          description: Account language preferences are disabled
+        '503':
+          description: Session or preference storage unavailable
+    put:
+      summary: Set the signed-in account's display language
+      description: Send null to clear the preference. Query parameters are rejected.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - locale
+              properties:
+                locale:
+                  type: string
+                  nullable: true
+                  enum:
+                    - en
+                    - zh-CN
+                    - null
+      responses:
+        '200':
+          description: The account's current display language
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - success
+                  - data
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - locale
+                    properties:
+                      locale:
+                        type: string
+                        nullable: true
+                        enum:
+                          - en
+                          - zh-CN
+                          - null
+        '400':
+          description: Invalid preference or selector
+        '401':
+          description: An active authenticated account is required
+        '403':
+          description: Session or organization policy refused the request
+        '404':
+          description: Account language preferences are disabled
+        '503':
+          description: Session or preference storage unavailable
   /api/auth/users:
     get:
       summary: List users for admin consoles
@@ -31750,6 +31987,21 @@ paths:
         once
 
         the flag is exact 'true'.
+
+        Administrators may request onboardingDingTalk using the Prefer header.
+
+        On legacy installations without a stored selection, this field is
+        omitted
+
+        and only assignments inherit an already enabled learning notification
+        setting.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       responses:
@@ -31778,6 +32030,16 @@ paths:
         permissions,
 
         enable deployment flags, provision storage, or send notifications.
+
+        The Prefer header includes stored onboardingDingTalk choices in the
+        response.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       requestBody:
@@ -31820,6 +32082,24 @@ paths:
         learning data. New business admission stops; admitted work and necessary
 
         storage cleanup may drain. No production storage is provisioned.
+
+        Omitting onboardingDingTalk preserves saved choices. Supplying it
+        replaces
+
+        all six switches and requires expectedVersion from the most recent
+
+        administrator response (configurationVersion). Stale edits return 409.
+        The Prefer header also requests those
+
+        choices when omitted from the command. Activation times are
+        server-managed.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       requestBody:
@@ -31837,6 +32117,11 @@ paths:
                   type: boolean
                 notificationsEnabled:
                   type: boolean
+                expectedVersion:
+                  type: string
+                  pattern: ^[a-f0-9]{64}$
+                onboardingDingTalk:
+                  $ref: '#/components/schemas/ElearningOnboardingDingTalk'
       responses:
         '200':
           description: Updated state; canManage true.
@@ -31856,7 +32141,7 @@ paths:
             written.
           $ref: '#/components/responses/ElearningError'
         '409':
-          description: Application not installed.
+          description: Application not installed or configuration changed since read.
         '503':
           description: Installation authority unavailable.
   /api/elearning/capabilities:
@@ -34726,13 +35011,24 @@ paths:
     get:
       operationId: listMyElearningCourses
       summary: List the current learner's assigned and visible courses
-      description: |
+      description: >
         RBAC any of `elearning:read`, `elearning:write`, `elearning:admin`.
+
         Requires `ELEARNING_ENABLED` and `ELEARNING_CONTENT_ENABLED` to each
+
         equal the exact literal `true`. No JSON body. At most 100 course
-        versions. Actor and organization are server-derived. Assignment access
+
+        versions per page, assigned courses first. Omit offset to retain the
+
+        legacy first-page envelope. A Link header points to the next page
+
+        when one exists. Actor and organization are server-derived. Assignment
+        access
+
         wins when both bases match; visibility access is optional self-study
+
         and returns assignment null. Every course is exactly one closed shape:
+
         legacy video plus exam, or ordered article/external-link items.
       security:
         - bearerAuth: []
@@ -34746,6 +35042,25 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: includeAttemptsRemaining
+          in: query
+          required: false
+          description: >-
+            Include attemptsRemaining on each assessment course's exam when
+            available.
+          schema:
+            type: boolean
+            default: false
+        - name: offset
+          in: query
+          required: false
+          description: >-
+            Zero-based start within accessible course versions. Pass 0 to
+            request hasMore on the first page.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 99999999
       responses:
         '200':
           description: >-
@@ -45461,6 +45776,155 @@ paths:
           description: Sheet or project access denied
         '404':
           description: Sheet is unavailable
+  /api/multitable/sheets/{sheetId}/stock-prep-fill-history:
+    post:
+      operationId: readStockPreparationFillHistory
+      summary: Preview recent visible stock preparation entries for the same material
+      description: >-
+        Read-only. To fill, send only still-empty cells to the ordinary batch
+        patch with each target version.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                viewId:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  uniqueItems: true
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+      responses:
+        '200':
+          description: >-
+            One result per requested row in request order. All field identifiers
+            belong to the destination sheet.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    required:
+                      - rows
+                    properties:
+                      rows:
+                        type: array
+                        maxItems: 200
+                        items:
+                          type: object
+                          required:
+                            - recordId
+                            - version
+                            - blankFieldIds
+                            - candidates
+                          properties:
+                            recordId:
+                              type: string
+                            version:
+                              type: integer
+                              nullable: true
+                            reason:
+                              type: string
+                              enum:
+                                - readonly
+                                - inactive
+                                - missing_code
+                                - no_history
+                            blankFieldIds:
+                              type: array
+                              items:
+                                type: string
+                            candidates:
+                              type: array
+                              maxItems: 3
+                              items:
+                                type: object
+                                required:
+                                  - projectNo
+                                  - sameProject
+                                  - updatedAt
+                                  - specDiffers
+                                  - values
+                                  - missingOptionFieldIds
+                                properties:
+                                  projectNo:
+                                    type: string
+                                  sameProject:
+                                    type: boolean
+                                  updatedAt:
+                                    type: string
+                                    format: date-time
+                                  componentName:
+                                    type: string
+                                    description: Visible material name for comparison only
+                                  componentSpec:
+                                    type: string
+                                    description: >-
+                                      Visible material specification for
+                                      comparison only
+                                  specDiffers:
+                                    type: boolean
+                                  values:
+                                    type: object
+                                    additionalProperties:
+                                      oneOf:
+                                        - type: string
+                                        - type: number
+                                  missingOptionFieldIds:
+                                    type: array
+                                    items:
+                                      type: string
+        '400':
+          description: Invalid row selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Target access denied
+        '404':
+          description: Sheet is unavailable
+        '429':
+          description: >-
+            Another preview is running for this user or the process is at
+            capacity (HISTORY_BUSY)
+        '503':
+          description: >-
+            Preview exceeded the eight-second budget (HISTORY_TIMEOUT) or could
+            not be completed (HISTORY_UNAVAILABLE)
   /api/multitable/sheets/{sheetId}/stock-prep-fill-progress:
     post:
       operationId: readStockPreparationFillProgress
@@ -45771,6 +46235,30 @@ paths:
                 - operationId
                 - expectedVersion
                 - action
+              oneOf:
+                - type: object
+                  required:
+                    - action
+                    - recordVersion
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - save
+                        - skip
+                        - correct
+                    recordVersion:
+                      type: integer
+                      minimum: 0
+                - type: object
+                  required:
+                    - action
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - withdraw
+                        - void
               properties:
                 operationId:
                   type: string
@@ -51330,6 +51818,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskError'
+        '409':
+          description: TASK_GROUP_CHANGED when the task is no longer in expectedGroupId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '422':
           description: Invalid request
           content:
@@ -51580,6 +52074,12 @@ paths:
                   - $ref: '#/components/schemas/ElearningError'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: TASK_GROUP_CHANGED when the task is no longer in expectedGroupId
           content:
             application/json:
               schema:
@@ -52333,8 +52833,9 @@ paths:
                   description: >-
                     false when the person was not asked. When the completion
                     mode of the task is any, a write that changes anything is
-                    then refused if someone else is assigned. The all mode is
-                    not checked. Omit to skip this check.
+                    then refused if someone else is assigned. When it is all, a
+                    write that clears the completed part of someone else is
+                    refused. Omit to skip this check.
       responses:
         '200':
           description: >-
@@ -52428,8 +52929,8 @@ paths:
                 $ref: '#/components/schemas/TaskError'
         '409':
           description: >-
-            WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the
-            completion mode is any and someone else is assigned
+            WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the
+            write would change the part of someone else
           content:
             application/json:
               schema:
@@ -52963,6 +53464,64 @@ paths:
                   - $ref: '#/components/schemas/ElearningError'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
+  /api/tasks/{id}/nudge:
+    post:
+      summary: Remind the unfinished assignees of a task
+      operationId: nudgeTask
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Queued work notifications
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskNudge'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: >-
+            TASK_NOT_OPEN when the task is done, NUDGE_NOBODY when nobody else
+            is unfinished, NUDGE_UNAVAILABLE when work notifications are off,
+            NUDGE_TOO_SOON within an hour of the last reminder
           content:
             application/json:
               schema:

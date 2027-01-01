@@ -171,6 +171,52 @@ describe('PlatformAppShellView', () => {
     expect(apiPostMock).not.toHaveBeenCalled()
   })
 
+  it('exposes the six DingTalk preferences in the cloud classroom shell for managers', async () => {
+    currentAppId = 'elearning'
+    const target = createInstanceApp({ id: 'elearning', runtimeBindings: undefined })
+    appsRef.value = [target]
+    fetchAppByIdMock.mockResolvedValue(target)
+    installationGetMock.mockResolvedValue({
+      status: 'active', notificationsEnabled: true, canManage: true, configurationVersion: 'a'.repeat(64),
+    })
+    const component = (await import('../src/views/PlatformAppShellView.vue')).default
+    container = document.createElement('div')
+    app = createApp(component as Component)
+    app.mount(container)
+    await flushUi(8)
+    expect(container.querySelectorAll('[data-testid="elearning-installation"] input[name]')).toHaveLength(6)
+    expect(container.textContent).toContain('DingTalk for new hire training')
+    expect(container.textContent).toContain('regular assignments, enrollments and published results')
+    expect(container.textContent).toContain('six options below apply only to new hire training')
+    expect(apiPostMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original project frozen when an organization switch happens while the form is unmounted', async () => {
+    currentAppId = 'elearning'
+    const target = createInstanceApp({ id: 'elearning', runtimeBindings: undefined })
+    appsRef.value = [target]
+    fetchAppByIdMock.mockResolvedValue(target)
+    installationGetMock.mockResolvedValue({ status: 'not-installed', notificationsEnabled: false, canManage: true })
+    const component = (await import('../src/views/PlatformAppShellView.vue')).default
+    container = document.createElement('div')
+    app = createApp(component as Component)
+    app.mount(container)
+    await flushUi(8)
+    expect(installationGetMock).toHaveBeenCalledTimes(1)
+    loadingRef.value = true
+    await flushUi()
+    expect(container.querySelector('.elearning-installation')).toBeNull()
+    // An app summary for the original session can finish loading after another tab switches.
+    localStorage.setItem('tenantId', 'second-org')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+    loadingRef.value = false
+    await flushUi(8)
+    expect(container.querySelector('[data-testid="elearning-session-org-stale"]')).not.toBeNull()
+    expect(container.querySelector('.elearning-installation')?.hasAttribute('inert')).toBe(true)
+    expect(installationGetMock).toHaveBeenCalledTimes(1)
+    expect(apiPostMock).not.toHaveBeenCalled()
+  })
+
   it('does not expose the generic mutation path to readonly elearning users', async () => {
     currentAppId = 'elearning'
     const target = createInstanceApp({ id: 'elearning' })

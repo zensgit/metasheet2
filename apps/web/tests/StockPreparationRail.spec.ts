@@ -118,13 +118,13 @@ interface RailActor {
 
 const ACTORS: RailActor[] = [
   {
-    // 纯 read — the values-free queue watcher. 【工作】's two value-bearing items are refused (they
-    // are operate-tier), the whole 【部署与接入】 group is refused, and 【帮助】 is not, because it is
-    // static copy plus a词表 and issues no request at all.
+    // 纯 read — the queue watcher can also read the organization shortage. 【工作】's two project-level
+    // items are refused (they are operate-tier), the whole 【部署与接入】 group is refused, and 【帮助】
+    // is visible because it is static copy plus a词表 and issues no request at all.
     name: '纯 read',
     permissions: ['stock-prep:read'],
     roles: [],
-    keys: ['confirmation-queue', 'help'],
+    keys: ['confirmation-queue', 'shortage', 'help'],
   },
   {
     // 一线 (operate ∧ read). 【工作】 in full; nothing from 【部署与接入】.
@@ -132,7 +132,7 @@ const ACTORS: RailActor[] = [
     permissions: ['stock-prep:read', 'stock-prep:operate'],
     roles: [],
     // 项目查询 并入 项目列表(2026-12-25),一线少一项;两者本来就是同一层(operate ∧ read)。
-    keys: ['home', 'confirmation-queue', 'help'],
+    keys: ['home', 'confirmation-queue', 'shortage', 'help'],
   },
   {
     // stock-prep:admin — the workbench ceiling. It opens the WHOLE 【部署与接入】 group (部署 and
@@ -143,7 +143,7 @@ const ACTORS: RailActor[] = [
     permissions: ['stock-prep:read', 'stock-prep:admin'],
     roles: [],
     // PR-7 (R-62 ①): 物料变更确认 is PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
-    keys: ['home', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'help'],
+    keys: ['home', 'confirmation-queue', 'shortage', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'help'],
   },
   {
     // 拉取人员 (pull ∧ operate ∧ read) has all 【工作】 items and 物料变更规则
@@ -151,7 +151,7 @@ const ACTORS: RailActor[] = [
     name: '拉取人员 (read+operate+pull)',
     permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
     roles: [],
-    keys: ['home', 'confirmation-queue', 'refresh-queue', 'material-rules', 'help'],
+    keys: ['home', 'confirmation-queue', 'shortage', 'refresh-queue', 'material-rules', 'help'],
   },
   {
     // 平台管理员 — everything, 深度工具's legacy tabs included.
@@ -159,7 +159,7 @@ const ACTORS: RailActor[] = [
     permissions: [],
     roles: ['admin'],
     keys: [
-      'home', 'confirmation-queue', 'refresh-queue',
+      'home', 'confirmation-queue', 'shortage', 'refresh-queue',
       'getting-started', 'install', 'ops', 'material-rules',
       ...LEGACY_MVP_VIEW_KEYS,
       'help',
@@ -173,7 +173,7 @@ const ACTORS: RailActor[] = [
     permissions: ['integration:admin'],
     roles: [],
     keys: [
-      'home', 'confirmation-queue', 'refresh-queue',
+      'home', 'confirmation-queue', 'shortage', 'refresh-queue',
       'getting-started', 'install', 'ops', 'material-rules',
       ...LEGACY_MVP_VIEW_KEYS,
       'help',
@@ -460,7 +460,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(panelClass, '深度工具 的面板必须有一个静态 class,样式表才有东西可关').toBeTruthy()
     expect(panelClass!.split(/\s+/).length, 'one static class, so the rule below is unambiguous').toBe(1)
     const hiddenRule = new RegExp(
-      `\\.${panelClass!.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}\\[hidden\\]\\s*\\{[^}]*display:\\s*none`,
+      `\\.${panelClass!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\[hidden\\]\\s*\\{[^}]*display:\\s*none`,
     )
     expect(RAIL_SRC, `${panelClass} 必须有一条 [hidden] 分支把 display 关掉`).toMatch(hiddenRule)
     // And no `!important` smuggled in to make it work by force — a fold whose off state needs to
@@ -880,7 +880,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     // PR-7: 8 -> 9 常驻 (物料变更确认, 【工作】 last). 7 -> 4 折叠: 旧「仪表盘」/旧「备料行」/旧「异常队列」 retired (owner 2026-10-27).
     // 4 -> 2 折叠: 「物料映射确认」/「单位换算确认」 retired on 2026-12-24.
     // 没打开项目,所以没有「项目备料」。
-    expect(tabs.length, '8 常驻（含物料变更规则，项目查询已并入项目列表）+ 2 折叠').toBe(10)
+    expect(tabs.length, '9 常驻（含物料缺口与物料变更规则）+ 2 折叠').toBe(11)
     for (const tab of tabs) {
       const refs = String(tab.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
       expect(refs.length, `${tab.dataset.testid} 必须借组标题 + 自己两个 id`).toBe(2)

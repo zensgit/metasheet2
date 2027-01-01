@@ -9422,6 +9422,159 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/me/locale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the signed-in account's display language
+         * @description A null locale follows the current browser. Query parameters are rejected.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The account's current display language */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            success: true;
+                            data: {
+                                /** @enum {string|null} */
+                                locale: "en" | "zh-CN" | null;
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid preference or selector */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description An active authenticated account is required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Session or organization policy refused the request */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Account language preferences are disabled */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Session or preference storage unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set the signed-in account's display language
+         * @description Send null to clear the preference. Query parameters are rejected.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string|null} */
+                        locale: "en" | "zh-CN" | null;
+                    };
+                };
+            };
+            responses: {
+                /** @description The account's current display language */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            success: true;
+                            data: {
+                                /** @enum {string|null} */
+                                locale: "en" | "zh-CN" | null;
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid preference or selector */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description An active authenticated account is required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Session or organization policy refused the request */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Account language preferences are disabled */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Session or preference storage unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/users": {
         parameters: {
             query?: never;
@@ -10621,6 +10774,9 @@ export interface paths {
          *     authentication, read and write nothing, and do not reveal whether an
          *     installation exists. Existing installations are kept and apply again once
          *     the flag is exact 'true'.
+         *     Administrators may request onboardingDingTalk using the Prefer header.
+         *     On legacy installations without a stored selection, this field is omitted
+         *     and only assignments inherit an already enabled learning notification setting.
          */
         get: operations["getElearningAppInstallation"];
         /**
@@ -10629,6 +10785,10 @@ export interface paths {
          *     remain an upper bound. Disabling forces notification opt-in OFF and retains
          *     learning data. New business admission stops; admitted work and necessary
          *     storage cleanup may drain. No production storage is provisioned.
+         *     Omitting onboardingDingTalk preserves saved choices. Supplying it replaces
+         *     all six switches and requires expectedVersion from the most recent
+         *     administrator response (configurationVersion). Stale edits return 409. The Prefer header also requests those
+         *     choices when omitted from the command. Activation times are server-managed.
          */
         put: operations["configureElearningAppInstallation"];
         /**
@@ -10636,6 +10796,7 @@ export interface paths {
          * @description Requires elearning global administrator authority and active membership.
          *     Repeated installation preserves existing state. Does not grant permissions,
          *     enable deployment flags, provision storage, or send notifications.
+         *     The Prefer header includes stored onboardingDingTalk choices in the response.
          */
         post: operations["installElearningApp"];
         delete?: never;
@@ -11826,7 +11987,9 @@ export interface paths {
          * @description RBAC any of `elearning:read`, `elearning:write`, `elearning:admin`.
          *     Requires `ELEARNING_ENABLED` and `ELEARNING_CONTENT_ENABLED` to each
          *     equal the exact literal `true`. No JSON body. At most 100 course
-         *     versions. Actor and organization are server-derived. Assignment access
+         *     versions per page, assigned courses first. Omit offset to retain the
+         *     legacy first-page envelope. A Link header points to the next page
+         *     when one exists. Actor and organization are server-derived. Assignment access
          *     wins when both bases match; visibility access is optional self-study
          *     and returns assignment null. Every course is exactly one closed shape:
          *     legacy video plus exam, or ordered article/external-link items.
@@ -17832,6 +17995,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/stock-prep-fill-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview recent visible stock preparation entries for the same material
+         * @description Read-only. To fill, send only still-empty cells to the ordinary batch patch with each target version.
+         */
+        post: operations["readStockPreparationFillHistory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/multitable/sheets/{sheetId}/stock-prep-fill-progress": {
         parameters: {
             query?: never;
@@ -21774,6 +21957,23 @@ export interface paths {
         put?: never;
         /** Leave a task */
         post: operations["leaveTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/nudge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remind the unfinished assignees of a task */
+        post: operations["nudgeTask"];
         delete?: never;
         options?: never;
         head?: never;
@@ -25902,7 +26102,8 @@ export interface components {
             id: string;
             name: string;
             /** @enum {string} */
-            type: "string" | "longText" | "number" | "boolean" | "date";
+            type: "string" | "longText" | "number" | "boolean" | "date" | "select";
+            options?: string[];
             value: (string | null) | number | boolean;
         };
         StockPrepHandoffSummary: {
@@ -26031,6 +26232,11 @@ export interface components {
             };
             /** @description Present and true on a readable registered stock-preparation sheet when project sheets are enabled. */
             stockPreparationRowHandoffs?: boolean;
+            /** @description Writable destination columns for previous stock preparation entries. The preview checks grants again. */
+            stockPreparationFillHistory?: {
+                fieldIds: string[];
+                readOnlyViewIds?: string[];
+            };
             /** @description Present and true when a reader can use the manual supplementary row filter on the current sheet. */
             stockPreparationManualRowsFilter?: boolean;
             canCreateRecord: boolean;
@@ -27377,11 +27583,28 @@ export interface components {
                 updatedAt: string;
             }[];
         };
+        /**
+         * @description Organization choices for new hire training. Assignment, reminder and
+         *     retake go to learners. Completion, overdue and exception go to the owner.
+         *     Delivery requires learning notifications, server dispatch, an organization
+         *     DingTalk app and a linked recipient. All six default to false on install.
+         */
+        ElearningOnboardingDingTalk: {
+            assignment: boolean;
+            reminder: boolean;
+            retake: boolean;
+            completion: boolean;
+            overdue: boolean;
+            exception: boolean;
+        };
         ElearningAppInstallation: {
             /** @enum {string} */
             status: "not-installed" | "inactive" | "active";
             notificationsEnabled: boolean;
             canManage: boolean;
+            /** @description Opaque edit version for this installation. */
+            configurationVersion?: string;
+            onboardingDingTalk?: components["schemas"]["ElearningOnboardingDingTalk"];
         };
         /**
          * @description Plugin GET /api/elearning/capabilities payload. V0.1 readiness is enabled
@@ -28306,6 +28529,8 @@ export interface components {
         ElearningLearnerExam: {
             itemId: components["schemas"]["ElearningUuid"];
             latestAttempt: components["schemas"]["ElearningLearnerExamAttempt"] | null;
+            /** @description Number of new attempts available to this learner, including unlocked retakes. Returned only when includeAttemptsRemaining is true. An attempt in progress can still be resumed when this count is zero. */
+            attemptsRemaining?: number;
         };
         ElearningLearnerAssessmentCourse: {
             courseId: components["schemas"]["ElearningUuid"];
@@ -28357,6 +28582,8 @@ export interface components {
         };
         ElearningLearnerCourse: components["schemas"]["ElearningLearnerAssessmentCourse"] | components["schemas"]["ElearningLearnerContentCourse"];
         ElearningLearnerCourseList: {
+            /** @description Only present when offset is supplied. If true, advance by 100. */
+            hasMore?: boolean;
             courses: components["schemas"]["ElearningLearnerCourse"][];
         };
         ElearningWatchState: {
@@ -28954,6 +29181,12 @@ export interface components {
                 done: number;
                 total: number;
             };
+            readonly assignees: {
+                userId: string;
+                name: string | null;
+                /** Format: date-time */
+                completedAt: string | null;
+            }[];
         };
         TaskRow: {
             id: string;
@@ -29122,6 +29355,11 @@ export interface components {
             canDelete: boolean;
             canComment: boolean;
             canLeave: boolean;
+            /**
+             * @description Present when the caller can remind the unfinished assignees of this task, and work notifications are on.
+             * @enum {boolean}
+             */
+            readonly canNudge?: true;
             version: number;
             parentId: string | null;
             depth: number;
@@ -29141,6 +29379,11 @@ export interface components {
                 viewId: string | null;
                 baseId: string | null;
             };
+        };
+        TaskNudge: {
+            id: string;
+            /** @description How many people a work notification was queued for. */
+            notified: number;
         };
         TaskActivityEvent: {
             /** @enum {string} */
@@ -29224,6 +29467,11 @@ export interface components {
             version: number;
             /** Format: date-time */
             remindAt: string | null;
+            /**
+             * @description Present when this change set a reminder time that had already passed, so no reminder will be sent.
+             * @enum {boolean}
+             */
+            reminderMissed?: true;
         };
         TaskVersionConflict: {
             error: {
@@ -29242,7 +29490,7 @@ export interface components {
         };
         TaskReopen: {
             scope?: unknown;
-            /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+            /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check. */
             wholeTaskConfirmed?: boolean;
         };
         TaskReopenResult: {
@@ -29442,6 +29690,8 @@ export interface components {
         TaskGroupPlacementInput: {
             groupId: string | null;
             position: number;
+            /** @description The group the task was shown in, null for the default group. The request is refused with TASK_GROUP_CHANGED when the task is in another group. Omit to skip this check. */
+            expectedGroupId?: string | null;
         };
         TaskGroupPlacement: {
             groupId: string;
@@ -32263,7 +32513,9 @@ export interface operations {
     getElearningAppInstallation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                Prefer?: "include=\"onboardingDingTalk\"";
+            };
             path?: never;
             cookie?: never;
         };
@@ -32306,7 +32558,9 @@ export interface operations {
     configureElearningAppInstallation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                Prefer?: "include=\"onboardingDingTalk\"";
+            };
             path?: never;
             cookie?: never;
         };
@@ -32315,6 +32569,8 @@ export interface operations {
                 "application/json": {
                     enabled: boolean;
                     notificationsEnabled: boolean;
+                    expectedVersion?: string;
+                    onboardingDingTalk?: components["schemas"]["ElearningOnboardingDingTalk"];
                 };
             };
         };
@@ -32351,7 +32607,7 @@ export interface operations {
             };
             /** @description Master flag is not exact 'true' (`feature_disabled`); nothing written. */
             404: components["responses"]["ElearningError"];
-            /** @description Application not installed. */
+            /** @description Application not installed or configuration changed since read. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -32370,7 +32626,9 @@ export interface operations {
     installElearningApp: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                Prefer?: "include=\"onboardingDingTalk\"";
+            };
             path?: never;
             cookie?: never;
         };
@@ -34457,6 +34715,10 @@ export interface operations {
             query?: {
                 /** @description Include final earnedScore on the current learner's latest attempt when grading is complete. */
                 includeGradedScore?: boolean;
+                /** @description Include attemptsRemaining on each assessment course's exam when available. */
+                includeAttemptsRemaining?: boolean;
+                /** @description Zero-based start within accessible course versions. Pass 0 to request hasMore on the first page. */
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -38223,6 +38485,105 @@ export interface operations {
             };
         };
     };
+    readStockPreparationFillHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    viewId?: string;
+                    recordIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description One result per requested row in request order. All field identifiers belong to the destination sheet. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            rows: {
+                                recordId: string;
+                                version: number | null;
+                                /** @enum {string} */
+                                reason?: "readonly" | "inactive" | "missing_code" | "no_history";
+                                blankFieldIds: string[];
+                                candidates: {
+                                    projectNo: string;
+                                    sameProject: boolean;
+                                    /** Format: date-time */
+                                    updatedAt: string;
+                                    /** @description Visible material name for comparison only */
+                                    componentName?: string;
+                                    /** @description Visible material specification for comparison only */
+                                    componentSpec?: string;
+                                    specDiffers: boolean;
+                                    values: {
+                                        [key: string]: string | number;
+                                    };
+                                    missingOptionFieldIds: string[];
+                                }[];
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid row selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Target access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Another preview is running for this user or the process is at capacity (HISTORY_BUSY) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview exceeded the eight-second budget (HISTORY_TIMEOUT) or could not be completed (HISTORY_UNAVAILABLE) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     readStockPreparationFillProgress: {
         parameters: {
             query?: never;
@@ -38519,7 +38880,14 @@ export interface operations {
                     data?: {
                         [key: string]: (string | null) | number | boolean;
                     };
-                };
+                } & ({
+                    /** @enum {string} */
+                    action: "save" | "skip" | "correct";
+                    recordVersion: number;
+                } | {
+                    /** @enum {string} */
+                    action: "withdraw" | "void";
+                });
             };
         };
         responses: {
@@ -40561,6 +40929,15 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
+            /** @description TASK_GROUP_CHANGED when the task is no longer in expectedGroupId */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
             /** @description Invalid request */
             422: {
                 headers: {
@@ -40832,6 +41209,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description TASK_GROUP_CHANGED when the task is no longer in expectedGroupId */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -41577,7 +41963,7 @@ export interface operations {
                         /** @enum {string} */
                         completionMode: "all" | "any";
                     };
-                    /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. The all mode is not checked. Omit to skip this check. */
+                    /** @description false when the person was not asked. When the completion mode of the task is any, a write that changes anything is then refused if someone else is assigned. When it is all, a write that clears the completed part of someone else is refused. Omit to skip this check. */
                     wholeTaskConfirmed?: boolean;
                 };
             };
@@ -41683,7 +42069,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false, the completion mode is any and someone else is assigned */
+            /** @description WHOLE_TASK_UNCONFIRMED when wholeTaskConfirmed is false and the write would change the part of someone else */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -42289,6 +42675,74 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    nudgeTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Queued work notifications */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskNudge"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description TASK_NOT_OPEN when the task is done, NUDGE_NOBODY when nobody else is unfinished, NUDGE_UNAVAILABLE when work notifications are off, NUDGE_TOO_SOON within an hour of the last reminder */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
