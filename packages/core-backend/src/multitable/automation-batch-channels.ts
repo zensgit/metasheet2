@@ -84,7 +84,8 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     return {
       ok: true,
       recipients: gate.recipients.map((userId) => ({ userId, recordIds: rows.map((row) => row.id) })),
-      unreachable: gate.recipients.length < users.length ? 'recipient_not_authorized' : undefined,
+      unreachable: gate.recipients.length < users.length
+        ? { reason: 'recipient_not_authorized', count: users.length - gate.recipients.length } : undefined,
     }
   }
 
@@ -140,11 +141,11 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   const { reachable, activeByUserId } = resolveDingTalkPersonRecipientRows(result.rows)
   const recipients: BatchRecipient[] = []
   const integrations = new Set<string>()
-  let unreachable: string | undefined
+  let unreached = 0
   for (const [userId, ids] of assignments) {
     // Strict mode answers active members only. Anybody else may belong to another organization.
     if (isMultiOrgStrict() && !activeByUserId.has(userId)) {
-      unreachable = 'recipient_not_authorized'
+      unreached += 1
       continue
     }
     const binding = reachable.get(userId)
@@ -161,7 +162,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // No credential leaves this call. The client resolves the recipient's own integration again
   // after the worker commits the attempt and enforces the connection-disable lock at egress.
   if (!await preflightDingTalkIntegrations(query, integrations, acting.actingOrgId)) return { ok: false, reason: 'dingtalk_unavailable' }
-  return { ok: true, recipients, unreachable }
+  return { ok: true, recipients, unreachable: unreached ? { reason: 'recipient_not_authorized', count: unreached } : undefined }
 }
 
 /** Insert in the delivery transaction. Invoke the returned callback only after commit. */
