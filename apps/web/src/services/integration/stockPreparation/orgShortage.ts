@@ -132,15 +132,17 @@ export class StockPreparationOrgShortageCallError extends Error {
   code: string | null
   details: StockPrepShortageConflictDetails | null
   refreshConflict: RefreshConflict | null
+  readonly sourceReadFailed: boolean
 
   constructor(status: number, code: string | null, details: StockPrepShortageConflictDetails | null = null,
-    refreshConflict: RefreshConflict | null = null, readonly sourceReadFailed = false) {
+    refreshConflict: RefreshConflict | null = null, sourceReadFailed = false) {
     super(`stock-preparation organization shortage call failed (${status})`)
     this.name = 'StockPreparationOrgShortageCallError'
     this.status = status
     this.code = code
     this.details = details
     this.refreshConflict = refreshConflict
+    this.sourceReadFailed = sourceReadFailed
   }
 }
 
