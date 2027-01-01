@@ -1107,12 +1107,20 @@ function inviteLedgerRowOf(made: InviteLedgerEntry): AdminInviteLedgerRow {
   }
 }
 
-/** Why a new invitation was not sent; nothing was written. */
-class InviteSendRefusal extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
-    super(message)
-  }
-}
+/** Why a new invitation is not sent, decided before anything is written: status, code and sentence. */
+const INVITE_SEND_REFUSALS = {
+  unknown: [404, 'NOT_FOUND', 'User not found'],
+  otherOrg: [409, 'INVITE_ACCOUNT_OF_OTHER_ORG', 'This account belongs to another organization'],
+  onboarded: [409, INVITE_ACCOUNT_ALREADY_ONBOARDED, 'This account has already been set up; an invite cannot be sent'],
+  noEmail: [400, 'INVITE_EMAIL_REQUIRED', 'An invitation requires an email address'],
+} as const
+
+type InviteSent =
+  | { refused: keyof typeof INVITE_SEND_REFUSALS }
+  | { refused?: undefined; invite: AdminInviteLedgerRow; inviteToken: string }
+
+/** The new row was not written: thrown so that the revoke before it is rolled back. */
+class InviteNotRecorded extends Error {}
 
 function isDatabaseUniqueConstraintError(error: unknown): boolean {
   const dbError = error as { code?: string, message?: string }
@@ -5109,25 +5117,24 @@ export function adminUsersRouter(): Router {
 
       // One transaction: the roster, the account and the invitations are read under the lock of the account, which an
       // acceptance takes too, and the earlier invitation ends only if the new one is written.
-      const { invite, inviteToken } = await transaction(async (client) => {
+      const sent = await transaction(async (client): Promise<InviteSent> => {
         await declareUsersForAccessGraphWrite(client, [userId], { deadlineAt })
-        const locked = await lockUsersForAccessGraphWrite(client, [userId])
+        // Lock only: no fact of the account is written.
+        const locked = await lockUsersForAccessGraphWrite(client, [userId], { lockOnly: true })
         const params: unknown[] = [userId, orgId]
         const found = locked.has(userId)
           ? await client.query(
-            `SELECT u.email, ${accountOfOrgSql('u.id', '$2')} AS of_org, ${accountOnboardedSql('u.id')} AS onboarded
+            `SELECT u.email, ${accountOfOrgSql('u.id', '$2::text')} AS of_org, ${accountOnboardedSql('u.id')} AS onboarded
                FROM users u
               WHERE u.id = $1${orgRosterCondition(req, 'u.id', params)}`,
             params,
           )
           : { rows: [] }
         const account = found.rows[0] as { email: string | null; of_org: boolean; onboarded: boolean } | undefined
-        if (!account) throw new InviteSendRefusal(404, 'NOT_FOUND', 'User not found')
-        if (!account.of_org) throw new InviteSendRefusal(409, 'INVITE_ACCOUNT_OF_OTHER_ORG', 'This account belongs to another organization')
-        if (account.onboarded) {
-          throw new InviteSendRefusal(409, INVITE_ACCOUNT_ALREADY_ONBOARDED, 'This account has already been set up; an invite cannot be sent')
-        }
-        if (!account.email) throw new InviteSendRefusal(400, 'INVITE_EMAIL_REQUIRED', 'An invitation requires an email address')
+        if (!account) return { refused: 'unknown' }
+        if (!account.of_org) return { refused: 'otherOrg' }
+        if (account.onboarded) return { refused: 'onboarded' }
+        if (!account.email) return { refused: 'noEmail' }
 
         const inviteToken = issueInviteToken({ userId, email: account.email, presetId: preset?.id || null })
         await client.query(
@@ -5145,9 +5152,14 @@ export function adminUsersRouter(): Router {
           orgId,
           client,
         })
-        if (!made) throw new InviteSendRefusal(409, INVITE_RESEND_CONFLICT, 'The invite was not recorded; try again')
+        if (!made) throw new InviteNotRecorded()
         return { invite: inviteLedgerRowOf(made), inviteToken }
       })
+      if (sent.refused) {
+        const [status, code, sentence] = INVITE_SEND_REFUSALS[sent.refused]
+        return jsonError(res, status, code, sentence)
+      }
+      const { invite, inviteToken } = sent
 
       const onboarding = buildOnboardingPacket({
         email: invite.email,
@@ -5175,14 +5187,15 @@ export function adminUsersRouter(): Router {
 
       return jsonOk(res, { item: invite, inviteToken, onboarding, actorId: adminUserId })
     } catch (error) {
-      if (error instanceof InviteSendRefusal) return jsonError(res, error.status, error.code, error.message)
+      if (error instanceof InviteNotRecorded) {
+        return jsonError(res, 409, INVITE_RESEND_CONFLICT, 'The invite was not recorded; try again')
+      }
       if (error instanceof AuthorizationInputBusyError) {
         return res.status(409).json({ ok: false, error: { code: 'AUTHORIZATION_INPUT_BUSY', message: 'Authorization inputs are busy; retry this change.', details: { retryable: true } } })
       }
       if (isDatabaseSchemaError(error)) {
         return jsonError(res, 503, 'INVITE_LEDGER_UNAVAILABLE', 'Invite ledger is not available until migrations are applied')
       }
-      if (sendIfRecoveryAuthorityBusy(res, error)) return
       return sendAdminUsersServerFailure(req, res, 'INVITE_SEND_FAILED', 'Failed to send invite', error)
     }
   })
