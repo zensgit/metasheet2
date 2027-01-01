@@ -3223,8 +3223,8 @@ export class MetaSheetServer {
           manifest.name === 'plugin-attendance' ? this.buildApprovalAssigneeResolverPort() : undefined,
         fileOrganization: manifest.name === 'plugin-attendance'
           ? {
-              isFileOfOrg: (trx: { query(sql: string, params?: unknown[]): Promise<unknown[]> }, fileId: string, orgId: string) =>
-                isFileOfOrg(async (sql, params) => ({ rows: await trx.query(sql, params) }), fileId, orgId),
+              isFileOfOrg: async (trx: { query(sql: string, params?: unknown[]): Promise<unknown[]> }, fileId: string, orgOfRequest: () => Promise<string>) =>
+                !isMultiOrgStrict() || isFileOfOrg(async (sql, params) => ({ rows: await trx.query(sql, params) }), fileId, await orgOfRequest()),
             }
           : undefined,
         getAttendanceApprovalInboxAccess: manifest.name === 'plugin-attendance'
