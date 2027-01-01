@@ -31,6 +31,7 @@
 const crypto = require('node:crypto')
 
 const {
+  CHANGE_PLAN_UPDATE_TYPE,
   DECISIONS,
   EXISTING_ROW_RECORD_REF,
   RUN_FIELD_IDS,
@@ -143,6 +144,9 @@ function buildExecutionIntent({ plan, planDigest, expectedRecords, template, ins
     const written = kind === 'a' ? decision.record : decision.patch
     const fields = comparedFieldsOf(written, band)
     const ref = kind === 'a' ? null : expected.get(key) || null
+    // 恢复核对整行补丁。复核历史只知道原确认字段的旧值。
+    const withUnit = ref && kind === 'u' && decision.conflictSummary?.type === CHANGE_PLAN_UPDATE_TYPE
+      && fields.includes('designUnit')
     flat.push({
       i: index,
       d: kind,
@@ -152,6 +156,7 @@ function buildExecutionIntent({ plan, planDigest, expectedRecords, template, ins
       fields,
       pre: ref ? bandDigest(ref.row, fields, templateFields) : null,
       post: bandDigest(written, fields, templateFields),
+      ...(withUnit ? { reviewPre: bandDigest(ref.row, fields.filter(id => id !== 'designUnit'), templateFields) } : {}),
     })
   })
   const chunks = []
@@ -165,7 +170,8 @@ function buildExecutionIntent({ plan, planDigest, expectedRecords, template, ins
         indexOf.set(signature, fieldsets.length)
         fieldsets.push(entry.fields.slice())
       }
-      return { i: entry.i, d: entry.d, k: entry.k, r: entry.r, v: entry.v, f: indexOf.get(signature), pre: entry.pre, post: entry.post }
+      return { i: entry.i, d: entry.d, k: entry.k, r: entry.r, v: entry.v, f: indexOf.get(signature), pre: entry.pre, post: entry.post,
+        ...(entry.reviewPre ? { reviewPre: entry.reviewPre } : {}) }
     })
     chunks.push({ chunkIndex: chunks.length, entryCount: entries.length, entries, fieldsets })
   }
@@ -187,9 +193,9 @@ function deepFreeze(value) {
 
 const ENTRY_KEYS = Object.freeze(['d', 'f', 'i', 'k', 'post', 'pre', 'r', 'v'])
 
-function validEntry(entry, fieldsetCount) {
+function validEntry(entry, fieldsets) {
   if (!isPlainObject(entry)) return false
-  const keys = Object.keys(entry).sort()
+  const keys = Object.keys(entry).filter(key => key !== 'reviewPre').sort()
   if (keys.length !== ENTRY_KEYS.length || keys.some((key, index) => key !== ENTRY_KEYS[index])) return false
   return Number.isSafeInteger(entry.i) && entry.i >= 0
     && ['a', 'u', 'x'].includes(entry.d)
@@ -198,7 +204,10 @@ function validEntry(entry, fieldsetCount) {
     && (entry.v === null || (Number.isSafeInteger(entry.v) && entry.v >= 1))
     && (entry.r === null) === (entry.v === null)
     && (entry.d !== 'a' || entry.r === null)
-    && Number.isSafeInteger(entry.f) && entry.f >= 0 && entry.f < fieldsetCount
+    && Number.isSafeInteger(entry.f) && entry.f >= 0 && entry.f < fieldsets.length
+    && (!Object.hasOwn(entry, 'reviewPre') || (entry.d === 'u' && entry.r !== null
+      && fieldsets[entry.f].length > 1 && fieldsets[entry.f].includes('designUnit')
+      && typeof entry.reviewPre === 'string' && DIGEST_PATTERN.test(entry.reviewPre)))
     && (entry.pre === null || (typeof entry.pre === 'string' && DIGEST_PATTERN.test(entry.pre)))
     && (entry.r !== null) === (entry.pre !== null)
     && typeof entry.post === 'string' && DIGEST_PATTERN.test(entry.post)
@@ -220,7 +229,7 @@ function assertExecutionIntent(intent, { planDigest } = {}) {
     if (!isPlainObject(chunk) || chunk.chunkIndex !== index || !Array.isArray(chunk.entries) || !Array.isArray(chunk.fieldsets)) throw invalid('chunks')
     if (chunk.entries.length < 1 || chunk.entries.length > INTENT_CHUNK_SIZE || chunk.entryCount !== chunk.entries.length) throw invalid('chunks.entryCount')
     if (!chunk.fieldsets.every((set) => Array.isArray(set) && set.every((id) => typeof id === 'string' && id !== '' && !EXCLUDED_FIELD_IDS.has(id)))) throw invalid('chunks.fieldsets')
-    if (!chunk.entries.every((entry) => validEntry(entry, chunk.fieldsets.length))) throw invalid('chunks.entries')
+    if (!chunk.entries.every((entry) => validEntry(entry, chunk.fieldsets))) throw invalid('chunks.entries')
     total += chunk.entries.length
   })
   if (intent.entryCount !== total) throw invalid('entryCount')

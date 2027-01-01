@@ -85,6 +85,7 @@ plugins/plugin-integration-core/scripts/provision-stock-preparation-sqlserver-se
 scripts/ops/stock-preparation-s6a-onprem-acceptance.ps1 text eol=lf
 docs/operations/stock-preparation-s6a-sqlserver-onprem-runbook-20260731.md text eol=lf
 scripts/ops/multitable-onprem-package-verify.sh text eol=lf
+scripts/ops/onprem-migration-inventory.mjs text eol=lf
 
 # PINNED_EVIDENCE_FILES
 .github/workflows/sealed-export-s5-sqlserver.yml text eol=lf
@@ -96,6 +97,8 @@ packages/core-backend/tests/integration/sealed-export-s6a-runtime-authority.db.t
 scripts/ops/__tests__/stock-preparation-s6a-onprem-acceptance.ps51.tests.ps1 text eol=lf
 plugins/plugin-integration-core/__tests__/sealed-export-s6a-product-runtime.test.cjs text eol=lf
 scripts/ops/multitable-onprem-package-build.sh text eol=lf
+scripts/ops/onprem-package-content.sh text eol=lf
+scripts/ops/onprem-stage-compiled.mjs text eol=lf
 .github/workflows/stock-prep-powershell51.yml text eol=lf
 
 # No longer a provenance input (its Windows PowerShell 5.1 job moved to

@@ -198,6 +198,19 @@ describe('AdminAuditView', () => {
     expect(getLastFetchUrl()).not.toContain('orgAttribution')
   })
 
+  it('opens a platform link with the platform events chosen for an administrator in strict mode', async () => {
+    await readCapabilities(true, true)
+    window.history.replaceState({}, '', '/admin/audit?orgAttribution=platform')
+    apiFetchMock.mockResolvedValue(createJsonResponse(createListPayload([])))
+    app = createApp(AdminAuditView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector<HTMLSelectElement>('select[aria-label="事件范围"]')?.value).toBe('platform')
+    expect(getLastFetchUrl()).toContain('/api/audit-logs?')
+    expect(getLastFetchUrl()).toContain('orgAttribution=platform')
+  })
+
   it('loads audit logs from /api/audit-logs on mount', async () => {
     apiFetchMock.mockResolvedValueOnce(createJsonResponse(createListPayload([
       createLogItem({ action: 'create', resource_type: 'user', resource_id: 'user-100', actor_id: 'admin-1' }),

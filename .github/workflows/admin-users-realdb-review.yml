@@ -9,6 +9,8 @@ on:
       - 'packages/core-backend/src/multitable/api-token-service.ts'
       - 'packages/core-backend/src/multitable/api-token-issuance.ts'
       - 'packages/core-backend/src/routes/admin-user*.ts'
+      - 'packages/core-backend/src/routes/auth.ts'
+      - 'packages/core-backend/tests/integration/account-locale.db.test.ts'
       - 'packages/core-backend/src/directory/access-graph-mutex.ts'
       - 'packages/core-backend/src/rbac/role-assignment.ts'
       - 'packages/core-backend/src/rbac/namespace-admission.ts'
@@ -32,6 +34,8 @@ on:
       - 'packages/core-backend/src/multitable/api-token-service.ts'
       - 'packages/core-backend/src/multitable/api-token-issuance.ts'
       - 'packages/core-backend/src/routes/admin-user*.ts'
+      - 'packages/core-backend/src/routes/auth.ts'
+      - 'packages/core-backend/tests/integration/account-locale.db.test.ts'
       - 'packages/core-backend/src/directory/access-graph-mutex.ts'
       - 'packages/core-backend/src/rbac/role-assignment.ts'
       - 'packages/core-backend/src/rbac/namespace-admission.ts'
@@ -57,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [batch, recycle, permission-ux-admin, permission-ux-legacy, permission-ux-witness]
+        slice: [batch, recycle, account-locale, permission-ux-admin, permission-ux-legacy, permission-ux-witness]
     services:
       postgres:
         image: postgres:15-alpine
@@ -107,6 +111,14 @@ jobs:
             tests/integration/admin-user-recycle-review.db.test.ts \
             --reporter=verbose --reporter=json --outputFile.json=../../artifacts/admin-users-realdb/recycle-vitest.json
           node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/recycle-vitest.json 1
+      - name: Account language against isolated PostgreSQL
+        if: matrix.slice == 'account-locale'
+        run: |
+          mkdir -p artifacts/admin-users-realdb
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.admin-users-realdb.config.ts \
+            tests/integration/account-locale.db.test.ts \
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/admin-users-realdb/account-locale-vitest.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/account-locale-vitest.json 1
       - name: Permission management UX against isolated PostgreSQL
         if: startsWith(matrix.slice, 'permission-ux-')
         run: |

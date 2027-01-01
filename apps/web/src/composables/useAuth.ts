@@ -1,4 +1,5 @@
 import { getApiBase } from '../utils/api'
+import { setExplicitLogout } from '../utils/logout'
 import { matchesPermission } from '../utils/permission-match'
 import { getCurrentScope, onScopeDispose, shallowRef, triggerRef } from 'vue'
 import { beginExplicitSessionOrgChange, clearExplicitSessionOrg, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg, ownsExplicitSessionOrgChange, restoreExplicitSessionOrg } from '../utils/explicitSessionOrg'
@@ -289,6 +290,7 @@ export function useAuth() {
       if (typeof localStorage === 'undefined') return
       localStorage.setItem('auth_token', token)
       localStorage.setItem('jwt', token)
+      setExplicitLogout(false)
       clearStoredTenantHint()
       persistTenantHint(extractTenantHint(parseJwtPayload(token)) || readLocationTenantHint())
       clearExplicitSessionOrg()
@@ -624,6 +626,10 @@ export function useAuth() {
     return matchesPermission(snapshot.permissions, normalized)
   }
 
+  function isSessionForbidden(): boolean {
+    return sessionCache?.status === 403 && !!sessionCacheOwner && isCurrentSession(sessionCacheOwner)
+  }
+
   function getCurrentUser(): SessionUserRecord | null {
     try {
       if (!sessionCacheOwner || !isCurrentSession(sessionCacheOwner)) return null
@@ -663,6 +669,7 @@ export function useAuth() {
     getAccessSnapshot,
     hasAdminAccess,
     hasPermission,
+    isSessionForbidden,
     getCurrentUser,
     getCurrentUserId,
   }

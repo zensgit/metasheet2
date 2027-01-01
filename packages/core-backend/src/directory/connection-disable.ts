@@ -4,6 +4,11 @@ import { DINGTALK_LIVE_SOURCE_JOIN } from '../integrations/dingtalk/runtime-poli
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
 
+export type DingTalkConnectionQuery = (sql: string, params?: unknown[]) => Promise<{
+  rows: Record<string, unknown>[]
+  rowCount: number | null
+}>
+
 type Client = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
 type Scope = 'integration' | 'enterprise'
 
@@ -101,7 +106,7 @@ export async function assertDirectoryConnectionEnabled(integrationId: string, cl
 
 /** Serialize registered-app egress against disable; the callback must encompass the actual HTTP attempt(s). */
 export async function withDingTalkConnectionOperation<T>(
-  appKey: string | undefined, operation: () => Promise<T>, integrationId?: string, orgId?: string,
+  appKey: string | undefined, operation: (query: DingTalkConnectionQuery) => Promise<T>, integrationId?: string, orgId?: string,
 ): Promise<T> {
   const strict = isMultiOrgStrict()
   if (strict && (!orgId?.trim() || !integrationId?.trim() || !appKey?.trim())) {
@@ -152,7 +157,7 @@ export async function withDingTalkConnectionOperation<T>(
       if (!source.rows.length) throw new DirectoryConnectionError('DIRECTORY_CONNECTION_SCOPE_REQUIRED', 409)
     }
     operationStarted = true
-    const value = await operation()
+    const value = await operation(client.query.bind(client))
     operationCompleted = true
     return value
   }).catch((error: unknown) => {

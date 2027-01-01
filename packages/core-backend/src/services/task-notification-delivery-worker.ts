@@ -828,9 +828,9 @@ export class TaskNotificationDeliveryWorker {
         const cond = payload.event === 'deleted'
           ? buildTaskByIdAnyStateCondition({ taskIdParam: payload.taskId, orgParam: row.orgId })
           : buildTaskByIdCondition({ taskIdParam: payload.taskId, orgParam: row.orgId })
-        const task = (await this.db.query(`SELECT tasks.title, tasks.created_by FROM tasks WHERE ${cond.sql}`, cond.params)).rows[0]
+        const task = (await this.db.query(`SELECT tasks.title, tasks.status, tasks.created_by FROM tasks WHERE ${cond.sql}`, cond.params)).rows[0]
         if (!task) return skip(codes.taskMissing)
-        const { roles } = await loadRowRoles(this.db, {
+        const { roles, assignees } = await loadRowRoles(this.db, {
           taskId: payload.taskId,
           actorId: row.recipientUserId,
           createdBy: String(task.created_by),
@@ -840,6 +840,11 @@ export class TaskNotificationDeliveryWorker {
         // was removed again but kept another role (follower, list member) gets nothing.
         if ((payload.event === 'created' || payload.event === 'assignee_added') && !roles.includes('assignee')) {
           return skip(codes.recipientLostAccess)
+        }
+        // A nudge asks for something: not once the task or the recipient's part is finished.
+        if (payload.event === 'nudged' && (task.status !== 'open'
+          || !assignees.some((entry) => entry.userId === row.recipientUserId && entry.completedAt === null))) {
+          return skip(codes.reminderStale)
         }
         return { kind: 'send', message: renderTaskEventMessage({ event: payload.event, taskTitle: String(task.title), deliveryId: row.id }) }
       }

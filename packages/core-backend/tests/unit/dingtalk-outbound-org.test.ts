@@ -8,6 +8,7 @@ import {
 } from '../../src/integrations/dingtalk/client'
 import {
   getDingTalkWorkNotificationRuntimeStatusFromStore,
+  readDingTalkIntegrationScopedMessageTuple,
   readDingTalkMessageConfigFromRuntime,
   testDingTalkWorkNotificationAgentId,
 } from '../../src/integrations/dingtalk/work-notification-settings'
@@ -140,6 +141,15 @@ describe('DingTalk outbound organization', () => {
     await expect(readDingTalkMessageConfigFromRuntime(b.id)).rejects.toMatchObject({ code: 'integration_not_found' })
     await expect(send(b)).rejects.toMatchObject({ code: 'DIRECTORY_CONNECTION_SCOPE_REQUIRED' })
     expect([requests, sent]).toEqual([[], []])
+  })
+
+  it('finds no settings when neither a connection nor an organization is named', async () => {
+    expect(await readDingTalkIntegrationScopedMessageTuple(b.id, { query })).toMatchObject({ sourceScope: { orgId: 'b' } })
+    query.mockClear()
+    for (const orgId of [undefined, ' ']) {
+      await expect(readDingTalkIntegrationScopedMessageTuple('', { query }, orgId)).rejects.toMatchObject({ code: 'integration_not_found' })
+    }
+    expect(query).not.toHaveBeenCalled()
   })
 
   it('checks the enterprise binding and organization again at send time', async () => {

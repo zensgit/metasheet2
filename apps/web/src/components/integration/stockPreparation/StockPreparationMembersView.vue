@@ -28,8 +28,19 @@
       <p v-if="failure" class="sp-members__error" data-testid="stock-prep-members-error" role="alert">
         {{ bi(failure.zh, failure.en) }}
         <code v-if="failure.code" class="sp-members__token">{{ failure.code }}</code>
+        <button
+          v-if="failure.canReload"
+          type="button"
+          data-testid="stock-prep-members-reload"
+          :disabled="busy"
+          @click="run()"
+        >{{ bi('重新读取权限', 'Reload permissions') }}</button>
       </p>
-      <p v-if="notice" class="sp-members__ok" data-testid="stock-prep-members-notice" role="status">{{ bi(notice.zh, notice.en) }}</p>
+      <p v-if="notice" :class="notice.incomplete ? 'sp-members__warn' : 'sp-members__ok'" data-testid="stock-prep-members-notice" role="status">{{ bi(notice.zh, notice.en) }}</p>
+      <p v-if="sheetReadFailed && view.customRoles.some(role => tableTicks[role.id]?.length)" role="alert">
+        {{ bi('暂时无法核对勾选的项目表，已保留勾选。', 'Selected project sheets could not be verified. Your selections have been kept.') }}
+        <button type="button" :disabled="busy" @click="loadSheetChoices()">{{ bi('重新读取项目表', 'Reload project sheets') }}</button>
+      </p>
 
       <!-- 内置角色 -->
       <h3 class="sp-members__h3">{{ bi('内置角色', 'Built-in roles') }}</h3>
@@ -149,11 +160,12 @@
           {{ sheetsLabel(role) }}
         </p>
         <div v-if="sheetChoices && role.editable" class="sp-members__tables">
-          <label v-for="choice in addableChoices(role)" :key="choice.projectNo" class="sp-members__check">
+          <label v-for="choice in addableChoices(role)" :key="choice.targetId" class="sp-members__check">
             <input
               v-model="tableTicks[role.id]"
               type="checkbox"
-              :value="choice.projectNo"
+              :value="choice"
+              :disabled="busy"
               :data-testid="`stock-prep-members-custom-role-table-${role.id}-${choice.projectNo}`"
             >
             {{ choice.projectNo }}
@@ -246,9 +258,11 @@ import {
   setStockPrepMemberAdmission,
   stockPrepMembersErrorPlain,
   updateStockPrepCustomRole,
+  type StockPrepCustomRolePatch,
   type StockPrepMembersAuditEntry,
   type StockPrepMembersReadOutcome,
   type StockPrepMembersRole,
+  type StockPrepProjectSheetChoice as SheetChoice,
 } from '../../../services/integration/stockPreparation/members'
 
 const props = defineProps<{
@@ -267,9 +281,12 @@ const mainAdminRoleId = STOCK_PREP_MAIN_ADMIN_ROLE_ID
 const outcome = ref<StockPrepMembersReadOutcome | null>(props.initialOutcome)
 const view = computed(() => (outcome.value && outcome.value.kind === 'ready' ? outcome.value.view : null))
 const busy = ref(false)
-const failure = ref<{ zh: string; en: string; code: string | null } | null>(null)
-const notice = ref<{ zh: string; en: string } | null>(null)
-const sheetChoices = ref<Array<{ projectNo: string; sheetId: string; status: string }> | null>(null)
+const failure = ref<{ zh: string; en: string; code: string | null; canReload: boolean } | null>(null)
+type ActionNotice = { zh: string; en: string; incomplete?: boolean }
+const notice = ref<ActionNotice | null>(null)
+const sheetChoices = ref<SheetChoice[] | null>(null)
+const sheetReadFailed = ref(false)
+let sheetReadId = 0
 const edits = reactive<Record<string, { name: string; codes: string[] }>>({})
 /**
  * What each custom role looked like when the page read it — Save sends only what differs (S11).
@@ -278,7 +295,7 @@ const edits = reactive<Record<string, { name: string; codes: string[] }>>({})
 const baselines: Record<string, { name: string; codes: string[]; stored: string[] }> = {}
 /** Roles someone else changed while this page held unsaved edits; `name` = both sides renamed it. */
 const changedByOthers = reactive<Record<string, { name: boolean }>>({})
-const tableTicks = reactive<Record<string, string[]>>({})
+const tableTicks = reactive<Record<string, SheetChoice[]>>({})
 const draftName = ref('')
 const draftCodes = ref<string[]>([])
 
@@ -290,6 +307,9 @@ const editableCodes = computed<string[]>(() => {
 
 /** A re-read takes the server's newest values and puts only the user's OWN unsaved changes back on top. */
 function syncEdits(): void {
+  for (const id of Object.keys(tableTicks)) {
+    if (!view.value?.customRoles.some(role => role.id === id && role.editable)) delete tableTicks[id]
+  }
   for (const role of view.value?.customRoles ?? []) {
     const pending = role.editable && edits[role.id] ? rolePatch(role.id) : null
     const before = baselines[role.id]
@@ -303,7 +323,7 @@ function syncEdits(): void {
         : [...codes],
     }
     baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...codes], stored: [...role.permissionCodes] }
-    tableTicks[role.id] = []
+    tableTicks[role.id] ??= []
 
     if (!hasUnsavedEdits(role.id)) {
       delete changedByOthers[role.id]
@@ -329,11 +349,24 @@ watch(edits, () => {
 }, { deep: true })
 
 async function loadSheetChoices(): Promise<void> {
-  if (!view.value || view.value.customRoles.length === 0) {
-    sheetChoices.value = null
+  const id = ++sheetReadId
+  sheetChoices.value = null
+  sheetReadFailed.value = false
+  if (!view.value?.customRoles.length) return
+  const choices = await readStockPrepProjectSheetChoices(props.scope)
+  if (id !== sheetReadId) return
+  if (!choices) {
+    sheetReadFailed.value = true
     return
   }
-  sheetChoices.value = await readStockPrepProjectSheetChoices(props.scope)
+  sheetChoices.value = choices
+  for (const role of view.value.customRoles) {
+    const pending = tableTicks[role.id]
+    if (!pending?.length) continue
+    tableTicks[role.id] = addableChoices(role).filter(choice => pending.some(
+      tick => tick.projectNo === choice.projectNo && tick.sheetId === choice.sheetId && tick.targetId === choice.targetId,
+    ))
+  }
 }
 watch(view, () => { void loadSheetChoices() }, { immediate: true })
 
@@ -343,16 +376,36 @@ async function reload(): Promise<void> {
   emit('outcome', next)
 }
 
-async function run(action: () => Promise<{ zh: string; en: string } | void>): Promise<void> {
+// With no write, just re-read. A conflict must never cause an automatic second PATCH.
+async function run(action?: () => Promise<ActionNotice | void>): Promise<void> {
+  if (busy.value) return
   busy.value = true
   failure.value = null
-  notice.value = null
+  if (action) notice.value = null
+  let saved = false
   try {
-    const done = await action()
+    const done = await action?.()
+    saved = !!action
     if (done) notice.value = done
     await reload()
+    if (!action) notice.value = null
   } catch (error) {
-    failure.value = stockPrepMembersErrorPlain(error)
+    const message = stockPrepMembersErrorPlain(error)
+    if (saved) {
+      if (!notice.value?.incomplete) notice.value = null
+      failure.value = {
+        zh: notice.value ? '重新读取失败，请重试。无需再次任命。' : '已保存，但重新读取失败。请重新读取权限，无需再次提交。',
+        en: notice.value ? 'Refresh failed. Retry without appointing again.' : 'Saved, but the refresh failed. Reload permissions without submitting again.',
+        code: message.code,
+        canReload: true,
+      }
+      return
+    }
+    const canReload = !action || message.code === 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT'
+      || message.code === 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'
+      || message.code === 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED'
+      || message.code === 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED'
+    failure.value = { ...message, canReload }
   } finally {
     busy.value = false
   }
@@ -363,7 +416,7 @@ function appoint(roleId: string, userId: string): void {
     const result = await appointStockPrepMember(userId, roleId)
     return result.admitted
       ? { zh: '已任命，并已开通插件使用。', en: 'Appointed, with plugin access turned on.' }
-      : { zh: '已任命，但插件使用还没开通，请在成员一行点「开通插件使用」。', en: 'Appointed, but plugin access is not on yet; use 「turn on plugin access」 on the member row.' }
+      : { incomplete: true, zh: '已任命，但插件使用还没开通，请在成员一行点「开通插件使用」。', en: 'Appointed. Select “Turn on plugin access” on the member row to finish.' }
   })
 }
 
@@ -402,7 +455,7 @@ function rolePatch(roleId: string) {
   const baseline = baselines[roleId] ?? { name: '', codes: [] }
   const name = edit.name.trim()
   const codes = edit.codes.filter((code) => editableCodes.value.includes(code))
-  const patch: { name?: string; permissionCodes?: string[] } = {}
+  const patch: StockPrepCustomRolePatch = {}
   if (name !== baseline.name) patch.name = name
   const sameCodes = codes.length === baseline.codes.length && codes.every((code) => baseline.codes.includes(code))
   if (!sameCodes) patch.permissionCodes = codes
@@ -416,7 +469,6 @@ function hasUnsavedEdits(roleId: string): boolean {
 useWorkbenchDraft(() => !!draftName.value.trim() || draftCodes.value.length > 0
   || !!view.value?.customRoles.some(({ id }) => tableTicks[id]?.length || hasUnsavedEdits(id)))
 
-// The API replaces the whole permission list. Sending only the visible ticks would revoke hidden grants.
 function hasUneditableCodes(role: StockPrepMembersRole): boolean {
   return role.permissionCodes.some(code => !editableCodes.value.includes(code))
 }
@@ -425,7 +477,10 @@ function saveRole(role: StockPrepMembersRole): void {
   const roleId = role.id
   if (!edits[roleId]) return
   const patch = rolePatch(roleId)
-  if (patch.permissionCodes !== undefined && hasUneditableCodes(role)) return
+  if (patch.permissionCodes !== undefined) {
+    if (hasUneditableCodes(role) || !baselines[roleId]) return
+    patch.expectedPermissionCodes = [...baselines[roleId].stored]
+  }
   if (patch.name === undefined && patch.permissionCodes === undefined) {
     failure.value = null
     notice.value = { zh: '没有需要保存的修改。', en: 'Nothing to save.' }
@@ -448,15 +503,17 @@ function lockedNotice(): string {
 }
 
 function addTables(roleId: string): void {
-  const projectNos = [...(tableTicks[roleId] || [])]
-  if (projectNos.length === 0) return
+  if (!sheetChoices.value) return
+  const choices = tableTicks[roleId]
+  if (!choices?.length) return
   void run(async () => {
-    await addStockPrepCustomRoleProjectTargets(roleId, projectNos)
+    await addStockPrepCustomRoleProjectTargets(roleId, choices)
+    tableTicks[roleId] = []
     return { zh: '项目表已加给这个角色。', en: 'Project sheets added to this role.' }
   })
 }
 
-function addableChoices(role: StockPrepMembersRole): Array<{ projectNo: string; sheetId: string }> {
+function addableChoices(role: StockPrepMembersRole): SheetChoice[] {
   return (sheetChoices.value ?? []).filter((choice) => choice.status === 'active' && !role.sheetIds.includes(choice.sheetId))
 }
 

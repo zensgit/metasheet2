@@ -35,6 +35,7 @@
 // (i-e) red; M5 probe moved before sheet resolution => (i-f) red.
 
 const assert = require('node:assert/strict')
+const { createHash } = require('node:crypto')
 const path = require('node:path')
 
 const {
@@ -60,6 +61,7 @@ const {
   resolveFieldExistence,
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-target-provisioning.cjs'))
 const {
+  planBomSnapshotSyncRun,
   __internals: { LINE_FIELD_IDS },
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-sync-run-plan.cjs'))
 const {
@@ -278,6 +280,35 @@ async function main() {
     // projectId — while the persisted batch row still carries the BUSINESS projectId as business data.
     assert.deepEqual(provisioning.projectIdsSeen, [STAGING_PROJECT_ID, STAGING_PROJECT_ID, STAGING_PROJECT_ID, STAGING_PROJECT_ID])
     assert.equal(logicalOf(recordsApi.createCalls[0]).projectId, 'proj_1')
+  })
+
+  await run('historical sync plan, evidence and exact replay keep their bytes for coexisting parts', async () => {
+    const row = (parent, componentSourceId, rawQuantity) => ({
+      componentSourceId, componentCode: 'shared', sourceVersion: 'A', rawQuantity,
+      path: JSON.stringify([parent, componentSourceId]),
+      ...(componentSourceId === 'x' ? { spec: 'M8', material: '8.8' } : { spec: 'M10', material: '10.9' }),
+    })
+    const common = [row('a', 'x', 1), row('b', 'y', 1)]
+    const first = planBomSnapshotSyncRun(basePlanInputs({ permission: 'admin', expansionResult: [...common, row('c', 'x', 4)] }))
+    const input = basePlanInputs({
+      permission: 'admin', syncRunId: 'run_2', snapshotBatchId: 'batch_2', snapshotVersion: 2,
+      previousSnapshotBatchId: first.snapshotBatch.snapshotBatchId, previousLines: first.snapshotLines,
+      expansionResult: [...common, row('c', 'y', 6)],
+    })
+    const plan = planBomSnapshotSyncRun(input)
+    const recordsApi = makeRecordsApi()
+    const persist = () => persistStockPreparationSyncRun({ ...input, recordsApi, provisioning: makeProvisioning() })
+    const created = await persist()
+    const replay = await persist()
+    const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+    // JSON bytes captured before the admin diff correction, including both persisted shape strings.
+    assert.deepEqual(plan.evidence.diff.result.byChangeType, {
+      quantity_changed: 1, path_changed: 1, material_changed: 1, source_fingerprint_changed: 1,
+    })
+    assert.equal(digest(plan), 'bdfdd10725e36c97d6c61a15d71cf9ed17a1b06d396b42ad1caa025039414b89')
+    assert.equal(digest(created), '813944d76ee19e4a396abfa3b9f7c8eb780df05dc6bb2500a38c24d9f2473c6e')
+    assert.equal(replay.mode, 'skipped_existing')
+    assert.equal(digest(replay), 'cde8da5109f4d57f87403a29a10fc0149588a9c3093989b72baf50fc11c6c830')
   })
 
   await run('atomic version allocation reuses stored version on exact replay and allocates max+1 for a changed batch', async () => {

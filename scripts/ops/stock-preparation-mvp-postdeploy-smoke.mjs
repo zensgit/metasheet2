@@ -156,6 +156,8 @@ export const AUDIT_ACTIONS = Object.freeze([
 export const ENGINE_MESSAGE_SENTINELS = Object.freeze([
   'BOM line is marked as missing child BOM',
   'BOM line design quantity is missing or invalid',
+  'The source did not provide the total quantity for this child item.',
+  'Cannot calculate the issue quantity.',
   'BOM line does not have a unique confirmed material mapping',
   'Confirmed material mapping does not resolve to an ERP/K3 material master row',
   'BOM line does not have a unique confirmed unit conversion rule',
@@ -381,10 +383,11 @@ export function buildSmokeFixture(salt, projectPrefix = 'stockprep-smoke') {
   // 3-digit millisecond field (e.g. "…:53.512Z") or any count/confidence the reads legitimately emit.
   const qtyA = 7.03125
   const qtyB = 3.40625
+  const totalB = 23.9501953125
   const expansionResult = {
     rows: [
-      { componentSourceId: `OBJ_A_${salt}`, componentCode: drawingA, sourceVersion: 'V1', path: pathA, rawQuantity: qtyA, depth: 1 },
-      { componentSourceId: `OBJ_B_${salt}`, parentSourceId: `OBJ_A_${salt}`, componentCode: drawingB, sourceVersion: 'V1', path: pathB, rawQuantity: qtyB, depth: 2 },
+      { componentSourceId: `OBJ_A_${salt}`, componentCode: drawingA, sourceVersion: 'V1', path: pathA, rawQuantity: qtyA, totalQuantity: qtyA, depth: 0 },
+      { componentSourceId: `OBJ_B_${salt}`, parentSourceId: `OBJ_A_${salt}`, componentCode: drawingB, sourceVersion: 'V1', path: pathB, rawQuantity: qtyB, totalQuantity: totalB, depth: 1 },
     ],
     rowErrors: [],
   }
@@ -404,7 +407,7 @@ export function buildSmokeFixture(salt, projectPrefix = 'stockprep-smoke') {
     defaultDesignUnit: unitPlm,
     // Fixture sentinels: business VALUES that must never appear in any (non-exempt) response.
     sentinels: [
-      drawingA, drawingB, pathA, pathB, unitPlm, unitErp, erpCodeA, erpItemA, String(qtyA), String(qtyB),
+      drawingA, drawingB, pathA, pathB, unitPlm, unitErp, erpCodeA, erpItemA, String(qtyA), String(qtyB), String(totalB),
       sourceProjectNo, projectName,
     ],
   }

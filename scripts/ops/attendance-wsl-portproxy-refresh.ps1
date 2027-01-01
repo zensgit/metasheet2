@@ -56,7 +56,7 @@ function Reset-PortProxy([string]$Addr, [int]$Port, [string]$TargetIp, [switch]$
     cmd /c $deleteCmd *> $null
   }
 
-  Write-Info "Port $Port -> adding mapping to $TargetIp:$Port"
+  Write-Info "Port $Port -> adding mapping to ${TargetIp}:$Port"
   if ($PreviewOnly) {
     Write-Host "  [what-if] $addCmd"
   } else {

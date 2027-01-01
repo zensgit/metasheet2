@@ -15,11 +15,11 @@ import { lockNamespaceAdmissionReads } from '../rbac/namespace-admission'
 export type YidaInitializationCode = 'INPUT' | 'DENIED' | 'CONFLICT' | 'INACTIVE' | 'CANCELLED' | 'UNAVAILABLE'
   | 'ENCRYPTION_NOT_READY' | 'DISABLED' | 'FORM_READ_REQUIRED' | 'APP_MISMATCH' | 'CONNECTION_REVOKED' | 'IMPORT_CREDENTIALS_CHANGED'
   | 'TARGET_UNAVAILABLE' | 'GENERATION_CHANGED' | 'EXECUTOR_MISMATCH' | 'CONNECTION_TEST_REQUIRED' | 'ORGANIZATION_MISMATCH'
-  | 'SAME_CREDENTIALS' | 'SENDING_IN_PROGRESS' | 'OPEN_AUTHORIZATIONS' | 'COMMAND_CONFLICT'
+  | 'SAME_CREDENTIALS' | 'SENDING_IN_PROGRESS' | 'OPEN_AUTHORIZATIONS' | 'COMMAND_CONFLICT' | 'DRAFT_CHANGED'
 const codes = new Set<unknown>(['INPUT', 'DENIED', 'CONFLICT', 'INACTIVE', 'CANCELLED', 'UNAVAILABLE', 'ENCRYPTION_NOT_READY', 'DISABLED',
   'FORM_READ_REQUIRED', 'APP_MISMATCH', 'CONNECTION_REVOKED', 'IMPORT_CREDENTIALS_CHANGED',
   'TARGET_UNAVAILABLE', 'GENERATION_CHANGED', 'EXECUTOR_MISMATCH', 'CONNECTION_TEST_REQUIRED', 'ORGANIZATION_MISMATCH',
-  'SAME_CREDENTIALS', 'SENDING_IN_PROGRESS', 'OPEN_AUTHORIZATIONS', 'COMMAND_CONFLICT'])
+  'SAME_CREDENTIALS', 'SENDING_IN_PROGRESS', 'OPEN_AUTHORIZATIONS', 'COMMAND_CONFLICT', 'DRAFT_CHANGED'])
 const ownErrors = new WeakMap<object, YidaInitializationCode>()
 export class YidaInitializationError extends Error {
   readonly code: string
@@ -31,12 +31,31 @@ export class YidaInitializationError extends Error {
     ownErrors.set(this, fixed)
   }
 }
+// Report only a position in the submitted mapping or the verified form directory. Field names,
+// component IDs and values never cross the error boundary.
+type MappingCode = 'IDENTITY_ALTERED' | 'REQUIRED_FIELD'
+const mappingErrors = new WeakMap<object, { code: MappingCode; index: number }>()
+export class YidaInitializationMappingError extends Error {
+  readonly code: string
+  constructor(code: MappingCode, index: number) {
+    if ((code !== 'IDENTITY_ALTERED' && code !== 'REQUIRED_FIELD')
+      || !Number.isInteger(index) || index < 0 || index >= 256) throw new YidaInitializationError('INPUT')
+    super(`YIDA_INITIALIZATION_${code}`)
+    this.code = this.message
+    mappingErrors.set(this, { code, index })
+  }
+}
+export function yidaInitializationFieldIndex(error: unknown): number | undefined {
+  return mappingErrors.get(error as object)?.index
+}
 // Neither decoder nor the public error boundary reads a foreign rejection.
 export function yidaInitializationErrorCode(error: unknown): string | undefined {
-  const code = ownErrors.get(error as object)
+  const code = ownErrors.get(error as object) ?? mappingErrors.get(error as object)?.code
   return code === undefined ? undefined : `YIDA_INITIALIZATION_${code}`
 }
 export function closeYidaInitializationError(error: unknown): never {
+  const issue = mappingErrors.get(error as object)
+  if (issue) throw new YidaInitializationMappingError(issue.code, issue.index)
   throw new YidaInitializationError(ownErrors.get(error as object) ?? 'UNAVAILABLE')
 }
 export function yidaInitializationRecord(value: unknown, keys: readonly string[], required = keys): Record<string, unknown> {

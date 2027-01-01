@@ -65,6 +65,10 @@ export function realFireTestRunEligibility(
   let needsClassA = false
   let needsClassB = false
   for (const { action } of enumerateRuleActions(actions)) {
+    // A real test must never contribute a sample to a live recipient's batch.
+    if (action.config && typeof action.config === 'object' && Object.hasOwn(action.config, 'mergeRows')) {
+      return { ok: false, code: 'TEST_RUN_ACTION_UNSUPPORTED' }
+    }
     if (CLASS_A_ACTION_TYPES.has(action.type)) {
       needsClassA = true
       continue

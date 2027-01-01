@@ -1598,19 +1598,75 @@ test('SL-R7 (follow-up) the preview\'s re-consult fails closed: (a) it throws 50
 })
 
 
+test('a unit refresh keeps the same row and never opens a review, including when the unit disappears', async () => {
+  const w = await world()
+  const base = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  w.action = baseAction({ source: { readPlan: {
+    ...base, part: { ...base.part, designUnitField: 'PartUnit' }, bomDetail: { ...base.bomDetail, designUnitField: 'LineUnit' },
+  } } })
+  const data = w.source.state.data
+  data.DN_PDM_PartLibraryInfo = data.DN_PDM_PartLibraryInfo.map(part =>
+    part.OBJ_ID === 'PART-A' ? { ...part, PartUnit: '件' } : part)
+  const detail = data.DN_PDM_BomDetailsInfo.find(line => line.part_id === 'PART-A')
+  detail.LineUnit = '箱'
+  const resolve = ({ fieldIds }) => Object.fromEntries(fieldIds.map(id => [id, id]))
+  const options = { targetFieldExistence: { projectId: TENANT, provisioning: {
+    getObjectSheetId: () => SHEET, resolveFieldIds: resolve, resolveExistingObjectFieldIds: resolve,
+  } } }
+  const pull = async (updates) => {
+    const preview = await w.dryRun(options)
+    assert.equal(preview.status, 'ready')
+    assert.equal(preview.counts.update, updates)
+    const { refreshBinding } = w.tokenStore.map.get(`integration:table-action:dry-run-token:${preview.dryRunToken}`)
+    assert.deepEqual(refreshBinding.continuations, [])
+    assert.equal(refreshBinding.changePlanId, null)
+    assert.equal(refreshBinding.holdSetFingerprint, null)
+    assert.equal((await w.apply(preview.dryRunToken, options)).status, 'succeeded')
+    assert.deepEqual(w.rows('hold'), [])
+  }
+  const preview = await w.dryRun(options)
+  await expectCode(w.apply(preview.dryRunToken), { status: 409, code: 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH' })
+  assert.equal(w.sheet.writes(), 0)
+  await pull(0)
+  const row = w.sheet.rows.find(item => item.data.componentSourceId === 'PART-A')
+  const key = row.data.idempotencyKey
+  assert.equal(row.data.designUnit, '箱')
+  assert.equal(w.sheet.rows.filter(item => 'designUnit' in item.data).length, 1)
+  for (const [unit, expected] of [['包', '包'], ['', '件'], [null, null]]) {
+    detail.LineUnit = unit
+    if (unit === null) delete data.DN_PDM_PartLibraryInfo.find(part => part.OBJ_ID === 'PART-A').PartUnit
+    await pull(1)
+    assert.equal(row.data.idempotencyKey, key)
+    assert.equal(row.data.designUnit, expected)
+    assert.deepEqual(JSON.parse(row.data.lastPlmConflictSummary), { type: 'plm_system_refresh', changedFields: ['designUnit'] })
+  }
+  await pull(0)
+  detail.LineUnit = '箱'
+  await pull(1)
+  assert.equal(row.data.designUnit, '箱')
+  w.action = baseAction()
+  await pull(1)
+  assert.equal(row.data.designUnit, null)
+  assert.equal(row.data.idempotencyKey, key)
+  await pull(0)
+  assert.deepEqual(await w.reconcile(options), await w.reconcile())
+})
+
 test('a registered sandbox affirmatively binds written plain BOM rows with measured units without preset review targets', async () => {
   const { PLM_STOCK_PREPARATION_BOM_READ_PLAN: readPlan } = require('../lib/stock-preparation-bom-expansion.cjs')
   const saved = process.env.QIAN_STOCK_REVIEW_TARGETS
   delete process.env.QIAN_STOCK_REVIEW_TARGETS
   try {
-    for (const optIn of [false, true]) {
+    for (const [optIn, role] of [[false, 'part'], [true, 'part'], [true, 'bomDetail']]) {
       const w = await world()
       w.action = baseAction({
         projectTarget: { projectNo: PROJECT, status: 'active' },
-        source: { readPlan: { ...readPlan, part: { ...readPlan.part, designUnitField: 'QtyUnit' } } },
+        source: { readPlan: { ...readPlan, [role]: { ...readPlan[role], designUnitField: 'QtyUnit' } } },
       })
-      const part = w.source.state.data.DN_PDM_PartLibraryInfo.find(item => item.OBJ_ID === 'PART-A')
-      part.QtyUnit = 'kg'
+      const data = w.source.state.data
+      const source = role === 'part' ? data.DN_PDM_PartLibraryInfo.find(item => item.OBJ_ID === 'PART-A')
+        : data.DN_PDM_BomDetailsInfo.find(item => item.part_id === 'PART-A')
+      source.QtyUnit = 'kg'
       const preview = await w.dryRun()
       const result = await w.apply(preview.dryRunToken, { captureSelectedOriginal: optIn })
       assert.equal(result.status, 'succeeded')

@@ -44,6 +44,11 @@ const adapterLib = require(`${PLUGIN_LIB}/adapters/metasheet-multitable-target-a
   }
   METASHEET_MULTITABLE_SYSTEM_SHEET_READ_ONLY: string
 }
+const { withReadableTarget } = require(`${PLUGIN_LIB}/../__tests__/support/sheet-read-authority-kit.cjs`) as {
+  withReadableTarget: <T>(create: T) => T
+}
+const createTargetAdapter = withReadableTarget(adapterLib.createMetaSheetMultitableTargetAdapter)
+const createWriteSource = withReadableTarget(adapterLib.createMetaSheetMultitableWriteSource)
 const overviewLib = require(`${PLUGIN_LIB}/stock-preparation-project-overview.cjs`) as {
   refreshProjectOverview: (input: Record<string, unknown>) => Promise<Record<string, number | string | boolean | null>>
   updateProjectOverviewRow: (input: Record<string, unknown>) => Promise<{ outcome: string }>
@@ -134,7 +139,7 @@ const targetSystem = (sheetId: string) => ({
 describe('S3 fix round 2 F3 — a pipeline cannot write the overview (real adapter, real plugin-scope wrapper)', () => {
   it('A-01 the REAL adapter at the overview id refuses with its typed error before any write — zero host createRecord calls', async () => {
     const { scoped, raw } = scopedFor(PLUGIN)
-    const adapter = adapterLib.createMetaSheetMultitableTargetAdapter({ system: targetSystem(OVERVIEW), context: { api: { multitable: scoped } } })
+    const adapter = createTargetAdapter({ system: targetSystem(OVERVIEW), context: { api: { multitable: scoped } } })
     const error = await adapter.upsert({ object: 'ov', records: [{ projectNo: 'P-F3', status: 'active' }] }).then(() => null, (e: unknown) => e)
     expect(error).toMatchObject({ name: 'MultitableSystemSheetWriteError', code: adapterLib.METASHEET_MULTITABLE_SYSTEM_SHEET_READ_ONLY })
     expect(JSON.stringify((error as { details?: unknown }).details)).not.toContain(OVERVIEW)
@@ -146,7 +151,7 @@ describe('S3 fix round 2 F3 — a pipeline cannot write the overview (real adapt
     const { scoped, raw } = scopedFor(PLUGIN)
     const withoutProbe = { ...scoped, records: { ...scoped.records } }
     delete (withoutProbe.records as { isReadOnlySystemSheet?: unknown }).isReadOnlySystemSheet
-    const adapter = adapterLib.createMetaSheetMultitableTargetAdapter({ system: targetSystem(OVERVIEW), context: { api: { multitable: withoutProbe } } })
+    const adapter = createTargetAdapter({ system: targetSystem(OVERVIEW), context: { api: { multitable: withoutProbe } } })
     const result = await adapter.upsert({ object: 'ov', records: [{ projectNo: 'P-F3', status: 'active' }, { projectNo: 'P-F3B', status: 'active' }] })
     expect(result.written).toBe(0)
     expect(result.failed).toBe(2)
@@ -156,7 +161,7 @@ describe('S3 fix round 2 F3 — a pipeline cannot write the overview (real adapt
 
   it('A-03 the C6 write source (insertRows / updateRows) at the overview id is refused before any write', async () => {
     const { scoped, raw } = scopedFor(PLUGIN)
-    const source = adapterLib.createMetaSheetMultitableWriteSource({ system: targetSystem(OVERVIEW), context: { api: { multitable: scoped } } })
+    const source = createWriteSource({ system: targetSystem(OVERVIEW), context: { api: { multitable: scoped } } })
     await expect(source.insertRows('ds', 'ov', [{ projectNo: 'P-F3', status: 'active' }], { keyFields: ['projectNo'] })).rejects.toMatchObject({ code: adapterLib.METASHEET_MULTITABLE_SYSTEM_SHEET_READ_ONLY })
     await expect(source.updateRows('ds', 'ov', [{ projectNo: 'P-F3', status: 'active' }], { keyFields: ['projectNo'] })).rejects.toMatchObject({ code: adapterLib.METASHEET_MULTITABLE_SYSTEM_SHEET_READ_ONLY })
     expect(raw.records.createRecord).not.toHaveBeenCalled()
@@ -165,7 +170,7 @@ describe('S3 fix round 2 F3 — a pipeline cannot write the overview (real adapt
 
   it('A-04 control: the same adapter at an ordinary sheet of the same id shape writes once', async () => {
     const { scoped, raw } = scopedFor(PLUGIN)
-    const adapter = adapterLib.createMetaSheetMultitableTargetAdapter({ system: targetSystem(ORDINARY), context: { api: { multitable: scoped } } })
+    const adapter = createTargetAdapter({ system: targetSystem(ORDINARY), context: { api: { multitable: scoped } } })
     const result = await adapter.upsert({ object: 'ov', records: [{ projectNo: 'P-F3', status: 'active' }] })
     expect(result.written).toBe(1)
     expect(raw.records.createRecord).toHaveBeenCalledTimes(1)

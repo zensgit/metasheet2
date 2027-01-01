@@ -27,7 +27,7 @@
 // ◇ in version 7 — each only ever refuses more):
 //   registry_row_active            the registry row exists, is active and names this sheet / objectId
 //   sheet_present                  the host finds the sheet for (staging project, objectId) and it IS this sheet
-//   target_fields_present          every template column resolves on the sheet, from the database (not computed)
+//   target_fields_present          every required pull column resolves on the sheet, from the database
 //   plm_column_lock                every plm_system column carries humanWriteLock 'plm_system' (read-only check)
 //   contract_option_sets           every contract select column carries a non-empty option list
 //   views_present                  the fill view and the to-fill view exist
@@ -106,7 +106,7 @@
 //                                  D-22 set (PR-3a, PR-3b, PR-4, PR-5, PR-6, PR-8, step 6); still 0 after PR-3b
 // ---------------------------------------------------------------------------------------------------
 
-const { resolveFieldExistence } = require('./stock-preparation-target-provisioning.cjs')
+const { resolveFieldExistence, __internals: { missingPullFields } } = require('./stock-preparation-target-provisioning.cjs')
 const {
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
   normalizeStockPreparationTemplate,
@@ -322,7 +322,7 @@ const CHECKS = Object.freeze({
     const fieldIds = templateFieldIds()
     const verdict = await resolveFieldExistence({ provisioning, projectId: deps.projectId, objectId: deps.objectId, fieldIds })
     if (!verdict || verdict.fieldExistenceMode !== 'db' || !isPlainObject(verdict.resolved)) return false
-    return fieldIds.every((fieldId) => nonEmptyString(verdict.resolved[fieldId]) !== null)
+    return missingPullFields(STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, verdict.resolved).length === 0
   },
   async plm_column_lock(deps) {
     const lock = await readProjectSheetPlmSystemColumnLock({ provisioning: deps.provisioning, projectId: deps.projectId, objectId: deps.objectId })

@@ -145,6 +145,7 @@ REQUIRED_PATHS=(
   "scripts/ops/multitable-onprem-network-selfcheck.sh"
   "scripts/ops/multitable-onprem-network-selfcheck.ps1"
   "scripts/ops/multitable-onprem-package-verify.sh"
+  "scripts/ops/onprem-migration-inventory.mjs"
   # The verifier's range-fill provenance check calls this probe beside itself, so it ships with it.
   "scripts/ops/multitable-onprem-web-range-fill-probe.mjs"
   # K3 WISE PoC operator tooling — preflight (C1/C2), live PoC packet builder
@@ -734,8 +735,13 @@ command -v zip >/dev/null 2>&1 || command -v 7z >/dev/null 2>&1 \
   || die "zip or 7z is required to build the Windows package"
 
 for rel in "${REQUIRED_PATHS[@]}"; do
+  # Both paths are build inputs. Stage only SQL and the compiled operator CLI.
+  case "$rel" in
+    packages/core-backend/src/db/migrations|packages/core-backend/scripts/smoke-sqlserver.ts) continue ;;
+  esac
   copy_path "$rel"
 done
+node "${ROOT_DIR}/scripts/ops/onprem-stage-compiled.mjs" "$PACKAGE_ROOT" multitable
 prune_node_modules "$PACKAGE_ROOT"
 prune_non_runtime_artifacts "$PACKAGE_ROOT"
 

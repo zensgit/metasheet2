@@ -27,6 +27,8 @@ const BACKGROUND = SOURCE_ROOT + 'integrations/integration-capability-resolve-ba
 const REQUEST = SOURCE_ROOT + 'integrations/integration-capability-resolve.ts'
 const WORKER = SOURCE_ROOT + 'services/task-notification-delivery-worker.ts'
 const SCHEDULER = SOURCE_ROOT + 'services/task-scheduler.ts'
+const APPROVAL_WORKER = SOURCE_ROOT + 'services/approval-personal-worker.ts'
+const APPROVAL_CHANNELS = SOURCE_ROOT + 'services/approval-personal-channels.ts'
 const WITNESS = SOURCE_ROOT + 'integrations/integration-capability-witness.ts'
 const PROVIDER_REGISTRY = SOURCE_ROOT + 'integrations/provider-capability-registry.ts'
 const NEW_MODULE = /\/integrations\/(?:integration-capability-resolve(?:-background|-core)?|integration-capability-witness)\.ts$/
@@ -76,7 +78,9 @@ describe('capability runtime module boundaries', () => {
 
   it('checks resolved direct edges including type-only loads across all production roots', checked(() => {
     expect(directEdges(graph)).toEqual(registry.directEdges)
-    expect(graph.edges.filter((edge) => edge.to === BACKGROUND)).toEqual([])
+    expect(directEdges(graph).filter(([, to]) => to === BACKGROUND)).toEqual([
+      [APPROVAL_CHANNELS, BACKGROUND, 'import', false],
+    ])
   }))
 
   it('accepts unrelated source additions in every root without updating the reviewed registry', checked(() => {
@@ -191,8 +195,8 @@ describe('capability runtime module boundaries', () => {
       expect(graph.requestRoots).toContain(SOURCE_ROOT + file)
     }
     expect(graph.requestRoots).toContain('plugins/plugin-view-gantt/src/index.ts')
-    expect(forbiddenPaths(graph.edges, graph.requestRoots, [BACKGROUND, ...registry.absentRoots])).toEqual([])
-    expect(forbiddenPaths(graph.edges, [BACKGROUND, WORKER, SCHEDULER], [REQUEST])).toEqual([])
+    expect(forbiddenPaths(graph.edges, graph.requestRoots, [BACKGROUND, APPROVAL_WORKER, APPROVAL_CHANNELS, ...registry.absentRoots])).toEqual([])
+    expect(forbiddenPaths(graph.edges, [BACKGROUND, WORKER, SCHEDULER, APPROVAL_WORKER, APPROVAL_CHANNELS], [REQUEST])).toEqual([])
   }))
 
   it.each([

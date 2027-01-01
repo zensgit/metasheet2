@@ -401,9 +401,15 @@ describe('tasks:counts-updated touchpoints (M4 PR-3c)', () => {
       ['complete, all mode', completeTask, A, { ...any, mode: 'all', assignees: two }, false, null],
       ['complete, already done', completeTask, A, { ...any, status: 'done', assignees: doneTwo }, false, null],
       ['reopen, already open', reopenTask, A, { ...any, assignees: two }, false, null],
-    ] as const)('%s', async (_name, run, actorId, seed, wholeTaskConfirmed, failure) => {
+      ['all mode, reopen everyone', reopenTask, A, { ...any, mode: 'all', status: 'done', assignees: doneTwo }, false, refused, 'all'],
+      ['all mode, reopen the only finished part, not the caller’s', reopenTask, A, { ...any, mode: 'all', assignees: [{ userId: A }, doneTwo[1]] }, false, refused, 'all'],
+      ['all mode, reopen everyone, confirmed', reopenTask, A, { ...any, mode: 'all', status: 'done', assignees: doneTwo }, true, null, 'all'],
+      ['all mode, reopen everyone, field left out', reopenTask, A, { ...any, mode: 'all', status: 'done', assignees: doneTwo }, undefined, null, 'all'],
+      ['all mode, reopen everyone, only the caller had finished', reopenTask, A, { ...any, mode: 'all', assignees: [doneTwo[0], { userId: B }] }, false, null, 'all'],
+      ['all mode, reopen one’s own part of a done task', reopenTask, A, { ...any, mode: 'all', status: 'done', assignees: doneTwo }, false, null],
+    ] as const)('%s', async (_name, run, actorId, seed, wholeTaskConfirmed, failure, scope = 'self') => {
       respondWith(seed as unknown as Seed)
-      const call = run({ orgId: ORG, actorId, taskId: TASK, scope: 'self', wholeTaskConfirmed } as Parameters<typeof reopenTask>[0])
+      const call = run({ orgId: ORG, actorId, taskId: TASK, scope, wholeTaskConfirmed } as Parameters<typeof reopenTask>[0])
       if (failure) await expect(call).rejects.toMatchObject(failure)
       else await call
       expect(state.log.includes('COMMIT')).toBe(!failure)
