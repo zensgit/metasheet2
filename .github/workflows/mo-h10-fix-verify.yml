@@ -1,0 +1,182 @@
+name: MO-h10 fix verify
+on: [push]
+concurrency: { group: "mo-h10-fix-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  case:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { name: green, kind: green, test: all }
+          - { name: red-1-host-active, kind: db, test: 'binds after-sales calls from another plugin', mutant: '1-host-active' }
+          - { name: red-2-one-string, kind: db, test: 'binds refund approvals', mutant: '2-one-string' }
+          - { name: red-3-template-wiring, kind: db, test: 'refuses to instantiate a template', mutant: '3-template-wiring' }
+          - { name: red-4-template-not-found, kind: db, test: 'refuses to instantiate a template', mutant: '4-template-not-found' }
+          - { name: red-5-template-empty, kind: node, test: 'pipeline-organization', mutant: '5-template-empty' }
+          - { name: red-6-tenantless-admin, kind: node, test: 'http-routes', mutant: '6-tenantless-admin' }
+          - { name: red-7-rules-read, kind: db, test: 'reads nothing below a project number', mutant: '7-rules-read' }
+          - { name: red-8-fields-read, kind: db, test: 'reads nothing below a project number', mutant: '8-fields-read' }
+          - { name: red-9-pilot-read, kind: db, test: 'reads nothing below a project number', mutant: '9-pilot-read' }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.x }
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.16.1, run_install: false }
+      - run: pnpm install --frozen-lockfile > install.log 2>&1 || (tail -50 install.log; exit 1)
+      - if: matrix.kind != 'node'
+        uses: ankane/setup-postgres@v1
+        with: { postgres-version: 14, user: postgres }
+      - if: matrix.kind != 'node'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          createdb -U postgres metasheet_test || true
+          pnpm --filter @metasheet/core-backend db:migrate 2>&1 | tail -15
+      - name: Weaken one check
+        if: matrix.mutant
+        run: |
+          cat > /tmp/mutants.json <<'JSON'
+          {
+           "1-host-active": {
+            "file": "packages/core-backend/src/index.ts",
+            "edits": [
+             {
+              "old": "        isOrgActive: (tenantId) => isOrgActive((sql, params) => poolManager.get().query(sql, params), tenantId),",
+              "new": "        isOrgActive: (tenantId) => true,"
+             }
+            ]
+           },
+           "2-one-string": {
+            "file": "packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts",
+            "edits": [
+             {
+              "old": "              )${ofCallerOrg(params)}",
+              "new": "              )"
+             }
+            ]
+           },
+           "3-template-wiring": {
+            "file": "plugins/plugin-integration-core/index.cjs",
+            "edits": [
+             {
+              "old": "    templateRegistry = createIntegrationTemplateRegistry({ db, externalSystemRegistry, sheetAuthority })",
+              "new": "    templateRegistry = createIntegrationTemplateRegistry({ db, externalSystemRegistry })"
+             }
+            ]
+           },
+           "4-template-not-found": {
+            "file": "plugins/plugin-integration-core/lib/integration-templates.cjs",
+            "edits": [
+             {
+              "old": "      if (absent(error)) throw crossOrgReference()",
+              "new": ""
+             }
+            ]
+           },
+           "5-template-empty": {
+            "file": "plugins/plugin-integration-core/lib/integration-templates.cjs",
+            "edits": [
+             {
+              "old": "      if (absent()) throw crossOrgReference()",
+              "new": ""
+             }
+            ]
+           },
+           "6-tenantless-admin": {
+            "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+            "edits": [
+             {
+              "old": "  if (user && !firstString(user.tenantId)) user.tenantId = tenantId",
+              "new": ""
+             }
+            ]
+           },
+           "7-rules-read": {
+            "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+            "edits": [
+             {
+              "old": "    const row = await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, {\n      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,\n    }))",
+              "new": "    const row = await await db.selectOne(PROJECT_TARGET_TABLE, {\n      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,\n    })"
+             }
+            ]
+           },
+           "8-fields-read": {
+            "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+            "edits": [
+             {
+              "old": "    return rowToProjectFields(await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))",
+              "new": "    return rowToProjectFields(await await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))"
+             }
+            ]
+           },
+           "9-pilot-read": {
+            "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+            "edits": [
+             {
+              "old": "    return rowToPilotState(await ownRow(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))",
+              "new": "    return rowToPilotState(await await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))"
+             }
+            ]
+           }
+          }
+          JSON
+          python3 - <<'PY'
+          import json
+          m = json.load(open('/tmp/mutants.json'))['${{ matrix.mutant }}']
+          s = open(m['file']).read()
+          for e in m['edits']:
+              assert s.count(e['old']) == 1, e['old']
+              s = s.replace(e['old'], e['new'])
+          open(m['file'], 'w').write(s)
+          PY
+          git diff HEAD -- packages/core-backend/src plugins
+      - name: Database cases
+        if: matrix.kind != 'node'
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+          ONLY: ${{ matrix.test }}
+        run: |
+          cd packages/core-backend; only=(); [ "$ONLY" = all ] || only=(-t "$ONLY")
+          pnpm exec vitest --config vitest.integration.config.ts run tests/integration/integration-core-org-doors.db.test.ts "${only[@]}" --reporter=verbose --reporter=json --outputFile.json=/tmp/db.json
+          status=$?
+          node -e "const r=require('/tmp/db.json');console.log('RESULT passed',r.numPassedTests,'failed',r.numFailedTests,'skipped',r.numPendingTests);for(const s of r.testResults)for(const t of s.assertionResults)if(t.status==='failed')for(const m of t.failureMessages)console.log('FAILED',t.title,'::',m.split('\\n').slice(0,3).join(' | '))"
+          exit $status
+        shell: bash {0}
+      - name: The plugin suite of the case
+        if: matrix.kind == 'node'
+        run: |
+          cd plugins/plugin-integration-core
+          if [ "${{ matrix.test }}" = http-routes ]; then
+            echo '--- the suite of the fixed head f647161307 on the weakened code'
+            git show f647161307:plugins/plugin-integration-core/__tests__/http-routes.test.cjs > __tests__/zz-at-fixed-head.test.cjs
+            node __tests__/zz-at-fixed-head.test.cjs > /tmp/old.log 2>&1; echo "RESULT at fixed head: exit $?"; grep -m3 -A6 -E 'AssertionError|Error:' /tmp/old.log
+            rm __tests__/zz-at-fixed-head.test.cjs
+            echo '--- the new case alone (the older check of the same suite turned off)'
+            sed -i '/^  await testStrictOrganizationAcrossRoutes()$/d' __tests__/http-routes.test.cjs
+          fi
+          node __tests__/${{ matrix.test }}.test.cjs > /tmp/node.log 2>&1; status=$?
+          grep -E -A8 'AssertionError|^FAIL|FAILED' /tmp/node.log | head -40; tail -5 /tmp/node.log; echo "RESULT exit $status"
+          exit $status
+        shell: bash {0}
+      - name: Plugin suites, every one
+        if: matrix.kind == 'green'
+        run: |
+          cd plugins/plugin-integration-core
+          node __tests__/pipeline-organization.test.cjs | tail -6
+          node __tests__/http-routes.test.cjs | tail -5
+          node scripts/test-chain.cjs > /tmp/chain.log 2>&1 || { tail -40 /tmp/chain.log; exit 1; }
+          echo 'chain done'
