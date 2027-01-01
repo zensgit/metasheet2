@@ -4,6 +4,7 @@ import { createMultiOrgFixture, type MultiOrgFixture, type Reply } from '../help
 import { fieldWriterCases } from '../helpers/multitable-field-writer-cases'
 import { goneReferenceCases } from '../helpers/multitable-gone-reference-cases'
 import { mirrorWallCases } from '../helpers/multitable-mirror-wall-cases'
+import { newSheetWallCases } from '../helpers/multitable-new-sheet-wall-cases'
 
 const mode = vi.hoisted(() => ({ strict: true }))
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
@@ -127,6 +128,42 @@ suite('stored multitable references as a platform administrator', () => {
 
     it('checks the authoring view', async () => {
       await create('string', { assistantAuthoringViewId: dest().view })
+    })
+
+    it('refuses an absent authoring view only in strict mode', async () => {
+      await create('string', { assistantAuthoringViewId: randomUUID() }, strict)
+    })
+
+    it.each(['lookup', 'rollup'])('checks the sheet a %s names beside that of its link', async type => {
+      const id = await seedField(source().sheet, 'link', { foreignSheetId: source().sheet, foreignBaseId: source().base })
+      const made = fieldId()
+      const reply = await send('POST', 'fields', { id: made, name: made, sheetId: source().sheet, type, property: {
+        linkFieldId: id, targetFieldId: source().field, aggregation: 'count', foreignSheetId: dest().sheet,
+      } })
+      // Inside the organization it is a mistake in the settings, and may be said as one.
+      if (refused) check(reply, 0)
+      else expect([reply.status, reply.code], reply.text).toEqual([400, 'VALIDATION_ERROR'])
+      expect(await stored(made)).toBeUndefined()
+    })
+
+    it('a lookup stands on a link, and what a formula depends on beside its organization', async () => {
+      const { assertFieldReferences } = await import('../../src/multitable/field-reference-wall')
+      const { insertResolvedFormulaDependencies } = await import('../../src/multitable/formula-references')
+      const query = fx.db.query.bind(fx.db)
+      const lookup = (linkFieldId: string, stored?: unknown) =>
+        assertFieldReferences(query, source().sheet!, 'lookup', { linkFieldId, targetFieldId: source().field }, { stored })
+      // A text field is there and in the organization, and is no link.
+      const noLink = lookup(source().field!)
+      if (strict) await expect(noLink).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422 })
+      else await noLink
+      await lookup(source().field!, { linkFieldId: source().field, targetFieldId: source().field })
+
+      const id = fieldId()
+      const depend = insertResolvedFormulaDependencies(query, source().sheet!, id, [{ fieldId: dest().field!, sheetId: dest().sheet! }])
+      if (refused) await expect(depend).rejects.toMatchObject({ code: 'CROSS_ORG_REFERENCE', statusCode: 422 })
+      else await depend
+      expect(await dependencies(id)).toEqual(refused ? [] : [{ field: dest().field, sheet: dest().sheet }])
+      await query('DELETE FROM formula_dependencies WHERE field_id = $1', [id])
     })
 
     it('refuses an absent link target only in strict mode', async () => {
@@ -258,5 +295,6 @@ suite('stored multitable references as a platform administrator', () => {
 
   fieldWriterCases(() => fx, setStrict)
   mirrorWallCases(() => fx, setStrict)
+  newSheetWallCases(() => fx, setStrict)
   describe('references that outlive their target', () => goneReferenceCases(() => fx, setStrict))
 })
