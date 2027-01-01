@@ -71,7 +71,10 @@ function validateFields(document) {
     required: field.required === true,
     labelZh: field.labelZh,
   }))
-  assert.deepEqual(document.fields, current, 'the frozen field expectation differs from the current template')
+  assert.deepEqual(current, [
+    ...document.fields,
+    { id: 'designUnit', type: 'string', ownership: 'plm_system', required: false, labelZh: '单位' },
+  ], 'the frozen field expectation differs from the current template')
 }
 
 function validatePipeline(document) {

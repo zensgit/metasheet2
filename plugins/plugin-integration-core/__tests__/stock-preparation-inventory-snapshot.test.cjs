@@ -16,8 +16,8 @@ const start = new Date('2026-01-01T00:00:00Z')
 const end = new Date('2026-01-01T00:01:00Z')
 const expiry = new Date('2026-01-02T00:00:00Z')
 const base = {
-  TenantKey: tenant, LedgerKey: ledger, DataAsOf: start.toISOString(), FItemID: 11, Warehouse: 'W1', InventoryUnit: 'kg',
-  OnHand: '4', Reserved: '1', ReservedStatus: 'ok', InTransit: '7', InTransitStatus: 'ok',
+  TenantKey: tenant, LedgerKey: ledger, DataAsOf: start.toISOString(), FItemID: 11, MaterialCode: ' MAT-11 ',
+  Warehouse: 'W1', InventoryUnit: 'kg', OnHand: '4', Reserved: '1', ReservedStatus: 'ok', InTransit: '7', InTransitStatus: 'ok',
 }
 
 // Match the built-in executor. Only the watermark advances, even on a full page.
@@ -124,7 +124,7 @@ test('moving nine units behind the watermark must not erase a shortage of eight'
 })
 
 test('a scoped, read-only scan includes the last full page and deducts reservations once across projects', async () => {
-  const { input, calls, writes } = fixture([{}, { Warehouse: 'W2' }, { FItemID: 22 }, { OnHand: '3.25' }])
+  const { input, calls, writes } = fixture([{}, { Warehouse: 'W2' }, { FItemID: 22, MaterialCode: 'MAT-22' }, { OnHand: '3.25' }])
   input.system.config.objects.inventory.columns = ['FItemID']
   const snapshot = await read(input)
   assert.equal(snapshot.complete, true)
@@ -145,7 +145,7 @@ test('a scoped, read-only scan includes the last full page and deducts reservati
   assert.equal(snapshot.inventory.length, 3)
   assert.deepEqual(snapshot.inventory[0], {
     tenant, ledger, inventorySnapshot: snapshot.inventorySnapshot, fresh: true,
-    erpMaterialInternalId: '11', warehouse: 'W1', issueUnit: 'kg',
+    erpMaterialInternalId: '11', erpMaterialCode: 'MAT-11', warehouse: 'W1', issueUnit: 'kg',
     onHand: '7.25', reservedAlreadyDeducted: '2', netAvailable: '5.25', inTransit: '14',
   })
   assert.deepEqual(calculate(snapshot, {}, {}), {
@@ -160,10 +160,12 @@ test('short final page, multiple lots and exact decimal carry', async () => {
   const big = '9007199254740993123456789.99999999999999999999'
   const lot = { OnHand: big, Reserved: '1.00', InTransit: '0.00000000000000000002' }
   const snapshot = await read(fixture([
-    lot, { Warehouse: ' W1 ', OnHand: '0.00000000000000000003', Reserved: '0', InTransit: '0.1' },
-    { FItemID: ' 11 ', OnHand: '0', Reserved: '0', InTransit: '0' },
+    { ...lot, MaterialCode: ' Mat-Mixed ' },
+    { MaterialCode: 'Mat-Mixed', Warehouse: ' W1 ', OnHand: '0.00000000000000000003', Reserved: '0', InTransit: '0.1' },
+    { MaterialCode: 'Mat-Mixed', FItemID: ' 11 ', OnHand: '0', Reserved: '0', InTransit: '0' },
   ]).input)
   const [stock] = snapshot.inventory
+  assert.equal(stock.erpMaterialCode, 'Mat-Mixed')
   assert.equal(stock.onHand, '9007199254740993123456790.00000000000000000002')
   assert.equal(stock.reservedAlreadyDeducted, '1')
   assert.equal(stock.netAvailable, '9007199254740993123456789.00000000000000000002')
@@ -207,7 +209,8 @@ test('a repeated continuation is refused even when ordinals advance and whitespa
 
 test('the second pass must match every detail by key, including unavailable sources and row count', async () => {
   for (const change of [
-    { RecordKey: 'new' }, { RecordKey: ' R1' }, { RecordKey: 'R0' }, { FItemID: 22 }, { Warehouse: 'W2' }, { InventoryUnit: 'g' },
+    { RecordKey: 'new' }, { RecordKey: ' R1' }, { RecordKey: 'R0' }, { FItemID: 22, MaterialCode: 'MAT-22' },
+    { MaterialCode: 'MAT-22' }, { Warehouse: 'W2' }, { InventoryUnit: 'g' },
     { OnHand: '4.00000000000000001' }, { Reserved: '2' }, { InTransit: '8' },
     { ReservedStatus: 'read_failed' }, { InTransitStatus: 'not_configured' },
   ]) {
@@ -229,7 +232,8 @@ test('the second pass must match every detail by key, including unavailable sour
 test('invalid SQL types and representations are distinct from incomplete and oversized reads', async () => {
   for (const change of [
     { RowNo: '1' }, { TotalRows: '1' }, { OnHand: 4 }, { Reserved: 1 }, { InTransit: 7 }, { Reserved: '1e2' },
-    { Warehouse: 1 }, { RecordKey: 1 }, { InventoryUnit: 1 }, { ReservedStatus: 1 }, { LedgerKey: 1 },
+    { Warehouse: 1 }, { RecordKey: 1 }, { MaterialCode: 1 }, { MaterialCode: '' }, { MaterialCode: '  ' },
+    { MaterialCode: null }, { MaterialCode: undefined }, { InventoryUnit: 1 }, { ReservedStatus: 1 }, { LedgerKey: 1 },
     { DataAsOf: start }, { DataAsOf: 'private-detail' }, { TenantKey: tenant + ' ' }, { ReservedStatus: 'ok  ' },
   ]) {
     const snapshot = await read(fixture([change]).input)
@@ -239,17 +243,34 @@ test('invalid SQL types and representations are distinct from incomplete and ove
   const { input, calls } = fixture([{ TotalRows: 100001 }])
   incomplete(await read(input), 'source_too_large')
   assert.equal(calls.length, 1)
+  incomplete(await read(fixture([{}], reply => {
+    delete reply.records[0].MaterialCode
+    return reply
+  }).input), 'source_contract_invalid')
+})
+
+test('material codes map one-to-one to internal ids across the whole snapshot', async () => {
+  for (const rows of [
+    [{}, { MaterialCode: 'MAT-OTHER' }],
+    [{}, { FItemID: 22 }],
+    [{ MaterialCode: 'mat-11' }, {}],
+  ]) incomplete(await read(fixture(rows).input), 'source_contract_invalid')
+  const snapshot = await read(fixture([{}, { FItemID: 22, MaterialCode: 'mat-11' }]).input)
+  assert.equal(snapshot.complete, true)
+  assert.deepEqual(snapshot.inventory.map(row => row.erpMaterialCode), ['MAT-11', 'mat-11'])
 })
 
 test('driver declarations distinguish fixed-width strings even when a value has no padding', async () => {
-  const scan = statusType => read(fixture([{}], reply => {
-    const types = { RowNo: 'int', TotalRows: 'int', FItemID: 'int', ReservedStatus: statusType }
+  const scan = (textType, field) => read(fixture([{}], reply => {
+    const types = { RowNo: 'int', TotalRows: 'int', FItemID: 'int', [field]: textType }
     reply.records.columns = Object.fromEntries(Object.keys(reply.records[0]).map(name =>
       [name, { type: { declaration: types[name] || 'varchar' } }]))
     return reply
   }).input)
-  assert.equal((await scan('nvarchar')).complete, true)
-  incomplete(await scan('nchar'), 'source_contract_invalid')
+  for (const field of ['ReservedStatus', 'MaterialCode']) {
+    assert.equal((await scan('nvarchar', field)).complete, true)
+    incomplete(await scan('nchar', field), 'source_contract_invalid')
+  }
 })
 
 test('an executor that ignores the watermark cannot satisfy the total by replaying page one', async () => {
@@ -307,7 +328,7 @@ test('a doubtful quantity holds its entire group and preserves a specific reason
     [{ Reserved: null }, 'invalid_quantity'], [{ InTransit: '' }, 'invalid_quantity'],
     [{ InventoryUnit: null }, 'missing_unit'],
   ]) {
-    const snapshot = await read(fixture([{}, change, { FItemID: 22 }]).input)
+    const snapshot = await read(fixture([{}, change, { FItemID: 22, MaterialCode: 'MAT-22' }]).input)
     const result = calculate(snapshot, {}, { erpMaterialInternalId: '22' })
     assert.equal(result.status, 'partial')
     assert.deepEqual(result.groups[0], {
@@ -319,7 +340,7 @@ test('a doubtful quantity holds its entire group and preserves a specific reason
 })
 
 test('any repeated key fails the entire pass, even for identical or unrelated stock', async () => {
-  for (const change of [{}, { FItemID: 22 }, { OnHand: '4.001' }]) {
+  for (const change of [{}, { FItemID: 22, MaterialCode: 'MAT-22' }, { OnHand: '4.001' }]) {
     incomplete(await read(fixture([{}, { RecordKey: 'R0', ...change }]).input), 'source_incomplete')
   }
 })
@@ -428,12 +449,18 @@ test('only complete scans append, rollback preserves the last snapshot, and read
   const dataAsOf = new Date(+start - 1000)
   const first = await store.capture(fixture([
     { DataAsOf: dataAsOf.toISOString(), InTransit: null, InTransitStatus: 'read_failed' },
-    { FItemID: 22, ReservedStatus: 'read_failed' },
+    { FItemID: 22, MaterialCode: 'MAT-22', ReservedStatus: 'read_failed' },
   ]).input)
   const key = { tenant, ledger, inventorySnapshot: first.inventorySnapshot }
   assert.equal(rows.length, 1)
   assert.deepEqual(rows[0].data_as_of, dataAsOf)
   assert.equal(Object.hasOwn(rows[0].inventory[0], 'fresh'), false)
+  assert.equal(rows[0].inventory[0].erpMaterialCode, 'MAT-11')
+  assert.deepEqual(await store.load(key), first)
+  const codedInventory = rows[0].inventory
+  rows[0].inventory = codedInventory.map(({ erpMaterialCode: _erpMaterialCode, ...group }) => group)
+  assert.equal(await store.load(key), null)
+  rows[0].inventory = codedInventory
   assert.deepEqual(await store.load(key), first)
   incomplete(await store.capture(fixture([{ TotalRows: 2 }]).input))
   assert.equal(transactions, 1)

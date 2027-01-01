@@ -6,7 +6,7 @@
           <h1>{{ text.title }}</h1>
           <p>{{ text.subtitle }}</p>
         </div>
-        <label class="login-locale">
+        <label v-if="!accountLocaleEnabled()" class="login-locale">
           <span class="login-locale__label">{{ text.language }}</span>
           <select
             class="login-locale__select"
@@ -86,6 +86,7 @@ import { normalizePostLoginRedirect } from '../utils/authRedirect'
 import { apiFetch, clearStoredAuthState } from '../utils/api'
 import { readErrorMessage } from '../utils/error'
 import { ensureDingTalkJsApi, isDingTalkContainer, requestContainerAuthCode } from '../utils/dingtalkContainer'
+import { accountLocaleEnabled } from '../utils/localePreference'
 import { consumeLogoutUnconfirmed, hasExplicitLogout } from '../utils/logout'
 import {
   DINGTALK_LOGIN_ENV_REQUIREMENTS,
@@ -626,5 +627,17 @@ onMounted(() => {
 .login-dingtalk:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+@media (max-width: 400px) {
+  .login-page,
+  .login-card {
+    padding: 16px;
+  }
+
+  .login-locale__select,
+  .login-field input {
+    min-width: 0;
+  }
 }
 </style>

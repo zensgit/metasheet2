@@ -820,6 +820,13 @@ async function readSnapshotChangeBase(archive, batch) {
 
 const BUSINESS_SNAPSHOT_PAGE_SIZE = 100
 
+// Pages are cut from a sorted list, so every server must sort alike. localeCompare follows the system language.
+function compareText(a, b) {
+  const left = a ?? ''
+  const right = b ?? ''
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 // This business projection is only for the registered, audited snapshot reader.
 // Keep the underlying archive identities, metadata and source paths private.
 function projectReceivedSnapshot(batch, pageIndex = 0) {
@@ -831,7 +838,7 @@ function projectReceivedSnapshot(batch, pageIndex = 0) {
   const start = pageIndex * pageSize
   const storedText = value => typeof value === 'string' ? value : null
   const rows = [...batch.lines.values()].sort((a, b) =>
-    (storedText(a.childDrawingNo) ?? '').localeCompare(storedText(b.childDrawingNo) ?? '') || a.snapshotLineId.localeCompare(b.snapshotLineId))
+    compareText(storedText(a.childDrawingNo), storedText(b.childDrawingNo)) || compareText(a.snapshotLineId, b.snapshotLineId))
     .slice(start, start + pageSize).map(line => ({
       snapshotLineId: line.snapshotLineId,
       componentCode: storedText(line.childDrawingNo),
@@ -1358,11 +1365,9 @@ function collectSnapshotChangeDetails(trees) {
 
 function projectSnapshotChangeDetails(trees, pageIndex) {
   const { counts, notCompared, rows, reviewItems } = collectSnapshotChangeDetails(trees)
-  const byCode = (a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
-  rows.sort((a, b) => byCode(a, b) || a.snapshotLineId.localeCompare(b.snapshotLineId))
-  reviewItems.sort((a, b) => byCode(a, b) || a.reason.localeCompare(b.reason)
-    || (a.componentName ?? '').localeCompare(b.componentName ?? '')
-    || (a.specification ?? '').localeCompare(b.specification ?? ''))
+  rows.sort((a, b) => compareText(a.componentCode, b.componentCode) || compareText(a.snapshotLineId, b.snapshotLineId))
+  reviewItems.sort((a, b) => compareText(a.componentCode, b.componentCode) || compareText(a.reason, b.reason)
+    || compareText(a.componentName, b.componentName) || compareText(a.specification, b.specification))
   const count = Math.max(1, Math.ceil(Math.max(rows.length, reviewItems.length) / BUSINESS_SNAPSHOT_PAGE_SIZE))
   const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
   return {
@@ -1479,8 +1484,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
   const count = Math.max(1, Math.ceil(rows.length / BUSINESS_SNAPSHOT_PAGE_SIZE))
   const details = projectSnapshotChangeDetails(trees, pageIndex)
   if (pageIndex >= Math.max(count, details.page.count)) return null
-  rows.sort((a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
-    || a.snapshotLineId.localeCompare(b.snapshotLineId))
+  rows.sort((a, b) => compareText(a.componentCode, b.componentCode) || compareText(a.snapshotLineId, b.snapshotLineId))
   const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
   return {
     snapshotBatchId: batch.snapshotBatchId, snapshotVersion: batch.snapshotVersion,

@@ -10,8 +10,8 @@ const SOURCE = 'erp:k3-wise-sqlserver'
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000 // 数据库服务器的时钟可以比本机快这么多。
 const MAX_ROWS = 100_000 // 每遍保留原默认 100 页 × 1000 行的容量，限制待比对的明细数。
 // config.objects.inventory 指定只读清单内的 table 和 ledger。SQL Server 视图约定如下。
-// TenantKey、LedgerKey、RecordKey、Warehouse、InventoryUnit、ReservedStatus、InTransitStatus 用 varchar 或 nvarchar，禁用 nchar。
-// FItemID 用 int 或 varchar/nvarchar。RecordKey 在租户、账套内唯一，须区分批次、库位、辅助属性。
+// TenantKey、LedgerKey、RecordKey、MaterialCode、Warehouse、InventoryUnit、ReservedStatus、InTransitStatus 用 varchar 或 nvarchar，禁用 nchar。
+// FItemID 用 int 或 varchar/nvarchar。MaterialCode 必填且与 FItemID 一一对应，仅去首尾空白。RecordKey 在租户、账套内唯一，须区分批次、库位、辅助属性。
 // RowNo、TotalRows 均 CAST AS int，范围内按 RecordKey 排序连续编号 1..TotalRows。空视图无法证明总数。
 // OnHand、Reserved、InTransit 用 varchar 或 nvarchar 普通十进制文本，禁用 decimal 和科学计数。不得把整仓数量复制到每批。
 // 状态取 ok、not_configured、permission_denied、read_failed。非 ok 时对应数量填 CAST(NULL AS varchar(50))，裸 NULL 会被当成 int。
@@ -19,7 +19,7 @@ const MAX_ROWS = 100_000 // 每遍保留原默认 100 页 × 1000 行的容量�
 // 不能用 GETDATE() 等本地时间加 Z，否则旧数据会显得更新。
 const TEXT = ['varchar', 'nvarchar']
 const DETAIL = {
-  RecordKey: TEXT, FItemID: ['int', ...TEXT], Warehouse: TEXT, InventoryUnit: TEXT, OnHand: TEXT,
+  RecordKey: TEXT, FItemID: ['int', ...TEXT], MaterialCode: TEXT, Warehouse: TEXT, InventoryUnit: TEXT, OnHand: TEXT,
   Reserved: TEXT, ReservedStatus: TEXT, InTransit: TEXT, InTransitStatus: TEXT,
 }
 const TYPES = { TenantKey: TEXT, LedgerKey: TEXT, DataAsOf: TEXT, RowNo: ['int'], TotalRows: ['int'], ...DETAIL }
@@ -61,7 +61,8 @@ function sourceIssue(name, status) {
 
 function addLot(groups, row) {
   const identity = {
-    erpMaterialInternalId: String(row.FItemID).trim(), warehouse: row.Warehouse.trim(), issueUnit: text(row.InventoryUnit),
+    erpMaterialInternalId: String(row.FItemID).trim(), erpMaterialCode: row.MaterialCode.trim(),
+    warehouse: row.Warehouse.trim(), issueUnit: text(row.InventoryUnit),
   }
   const key = JSON.stringify(identity)
   if (!groups.has(key)) groups.set(key, { identity, places: 0, totals: [0n, 0n, 0n] })
@@ -97,7 +98,7 @@ function validRow(row) {
   return row && COLUMNS.every(c => Object.hasOwn(row, c))
     && Number.isSafeInteger(row.RowNo) && Number.isSafeInteger(row.TotalRows)
     && [row.TenantKey, row.LedgerKey, row.ReservedStatus, row.InTransitStatus].every(v => text(v) && text(v) === v)
-    && text(row.RecordKey) && text(row.Warehouse) && typeof row.DataAsOf === 'string'
+    && text(row.RecordKey) && text(row.MaterialCode) && text(row.Warehouse) && typeof row.DataAsOf === 'string'
     && (Number.isSafeInteger(row.FItemID) || text(row.FItemID))
     && (row.InventoryUnit === null || typeof row.InventoryUnit === 'string')
     && [row.OnHand, row.Reserved, row.InTransit].every(v => v === null || v === ''
@@ -117,6 +118,8 @@ async function readPages({ tenant, ledger, system, queryExecutor, pageSize = DEF
   const invalid = { reason: 'source_contract_invalid' }
   const pending = new Map()
   const groups = new Map()
+  const materialById = new Map()
+  const idByMaterial = new Map()
   let total
   let dataAsOf
   let latest
@@ -136,6 +139,14 @@ async function readPages({ tenant, ledger, system, queryExecutor, pageSize = DEF
       for (const row of records) {
         if (!validRow(row)) return invalid
         if (row.TenantKey !== tenant || row.LedgerKey !== ledger) return { reason: 'scope_mismatch' }
+        const id = String(row.FItemID).trim()
+        const code = row.MaterialCode.trim()
+        if (!verify) {
+          if ((materialById.has(id) && materialById.get(id) !== code)
+            || (idByMaterial.has(code) && idByMaterial.get(code) !== id)) return invalid
+          materialById.set(id, code)
+          idByMaterial.set(code, id)
+        }
         if (row.TotalRows > MAX_ROWS) return { reason: 'source_too_large' }
         total ??= row.TotalRows
         count++

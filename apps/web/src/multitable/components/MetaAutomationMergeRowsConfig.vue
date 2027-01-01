@@ -4,10 +4,12 @@ import { ElCheckbox, ElInput, ElOption, ElSelect } from 'element-plus'
 import type { MetaView } from '../types'
 import { mergeDisplayTitle, mergeWaitDefaults, type MergeRowsDraft, type MergeRowsErrors } from '../automationMergeRows'
 import { automationLabel, type AutomationLabelKey } from '../utils/meta-automation-labels'
+import MetaAutomationMergeWaits from './MetaAutomationMergeWaits.vue'
 
 const props = defineProps<{
   isZh: boolean
   ruleName: string
+  group?: boolean
   initialTitle: string
   views: MetaView[]
   errors: MergeRowsErrors
@@ -15,9 +17,7 @@ const props = defineProps<{
 const draft = defineModel<MergeRowsDraft>()
 const id = useId()
 const label = (key: AutomationLabelKey) => automationLabel(key, props.isZh)
-const quiet = computed(() => draft.value?.settings.quietSeconds ?? mergeWaitDefaults.quietSeconds)
-const maxWait = computed(() => draft.value?.settings.maxWaitSeconds ?? mergeWaitDefaults.maxWaitSeconds)
-const preview = computed(() => label('mergeRows.preview').replace('{title}', () =>
+const preview = computed(() => label(props.group ? 'mergeRows.groupPreview' : 'mergeRows.preview').replace('{title}', () =>
   mergeDisplayTitle(draft.value?.title ?? '', props.ruleName, props.isZh)))
 
 function toggle(checked: boolean) {
@@ -31,10 +31,6 @@ function toggle(checked: boolean) {
 watch(() => props.views[0]?.id, (first) => {
   if (first && draft.value && !draft.value.settings.viewId) draft.value.settings.viewId = first
 })
-
-function setWait(key: 'quietSeconds' | 'maxWaitSeconds', value: string) {
-  if (draft.value) draft.value.settings[key] = value === '' ? '' : Number(value)
-}
 
 function selectView(viewId: string) {
   if (!draft.value) return
@@ -79,35 +75,14 @@ function selectView(viewId: string) {
         <el-option v-for="view in views" :key="view.id" :value="view.id" :data-value="view.id" :label="view.name" />
       </el-select>
       <div v-if="errors.mergeRowsViewId" :id="`${id}-view-error`" class="error" role="alert">{{ errors.mergeRowsViewId }}</div>
-      <div class="waits">
-        <div>
-          <label :for="`${id}-quiet`">{{ label('mergeRows.quiet') }}</label>
-          <el-input
-            :id="`${id}-quiet`"
-            :model-value="quiet"
-            type="number" min="2" max="60" step="1" required
-            :aria-invalid="!!errors.mergeRowsQuietSeconds"
-            :aria-describedby="errors.mergeRowsQuietSeconds ? `${id}-quiet-error` : undefined"
-            data-field="mergeRowsQuietSeconds"
-            @input="setWait('quietSeconds', $event)"
-          />
-          <div v-if="errors.mergeRowsQuietSeconds" :id="`${id}-quiet-error`" class="error" role="alert">{{ errors.mergeRowsQuietSeconds }}</div>
-        </div>
-        <div>
-          <label :for="`${id}-max`">{{ label('mergeRows.maxWait') }}</label>
-          <el-input
-            :id="`${id}-max`"
-            :model-value="maxWait"
-            type="number" :min="quiet || 2" max="300" step="1" required
-            :aria-invalid="!!errors.mergeRowsMaxWaitSeconds"
-            :aria-describedby="errors.mergeRowsMaxWaitSeconds ? `${id}-max-error` : undefined"
-            data-field="mergeRowsMaxWaitSeconds"
-            @input="setWait('maxWaitSeconds', $event)"
-          />
-          <div v-if="errors.mergeRowsMaxWaitSeconds" :id="`${id}-max-error`" class="error" role="alert">{{ errors.mergeRowsMaxWaitSeconds }}</div>
-        </div>
-      </div>
+      <MetaAutomationMergeWaits
+        v-model:quiet-seconds="draft.settings.quietSeconds"
+        v-model:max-wait-seconds="draft.settings.maxWaitSeconds"
+        :is-zh="isZh"
+        :errors="errors"
+      />
       <div v-if="!errors.mergeRowsTitle" class="preview" data-field="mergeRowsPreview" aria-live="polite">{{ preview }}</div>
+      <div v-if="group">{{ label('mergeRows.groupVisibility') }}</div>
     </template>
   </div>
 </template>
@@ -126,8 +101,6 @@ function selectView(viewId: string) {
 .merge-rows :deep(.el-checkbox__label),
 .merge-rows :deep(.el-input__inner),
 .merge-rows :deep(.el-select__wrapper) { font-size: 14px; }
-.waits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; }
-.waits > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .error { color: var(--ms-color-danger); }
 .preview { background: var(--ms-bg-page); color: var(--ms-text-1); border-radius: 6px; padding: 8px 12px; overflow-wrap: anywhere; }
 </style>

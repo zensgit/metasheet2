@@ -28,6 +28,7 @@ import type {
 import {
   automationActionTypeLabel,
   automationCardTriggerSummary,
+  automationLabel,
   automationTriggerTypeLabel,
   callConnectionSummaryText,
   transformRecordsSummaryText,
@@ -126,6 +127,14 @@ export function hasMergedMessages(rule: AutomationRule): boolean {
   return ruleActions(rule).some(({ type, config }) => isMergeMessage(type) && Object.hasOwn(config, 'mergeRows'))
 }
 
+export function isMergedApproval(type: string, config: Record<string, unknown>): boolean {
+  return type === 'start_approval' && Object.hasOwn(config, 'mergeRows')
+}
+
+export function hasMergedApproval(rule: AutomationRule): boolean {
+  return ruleActions(rule).some(({ type, config }) => isMergedApproval(type, config))
+}
+
 export function firstReadConfig(rule: AutomationRule): Partial<CallConnectionRequest> | undefined {
   return ruleActions(rule).find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)?.config
 }
@@ -194,6 +203,10 @@ export function savedConfigSnapshot(
       break
     }
     case 'start_approval': {
+      if (isMergedApproval(type, config)) {
+        snapshot.mergedApproval = true
+        break
+      }
       snapshot.startApproval = {
         templateLabel: str(config.templateId).trim(),
         mappingCount: countEntries(config.formDataMapping),
@@ -323,7 +336,9 @@ function stepCard(
   return {
     stepKey,
     type,
-    label: automationActionTypeLabel(type, options.isZh),
+    label: isMergedApproval(type, config)
+      ? automationLabel('mergeApproval.short', options.isZh)
+      : automationActionTypeLabel(type, options.isZh),
     summary: summarize(type, config, options),
     category: flowStepCategory(type),
     branches,

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PACKAGE_FILE="${1:-}"
+VERIFY_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERIFY_SHA="${VERIFY_SHA:-1}"
 VERIFY_NO_GITHUB_LINKS="${VERIFY_NO_GITHUB_LINKS:-1}"
 EXTRACT_ROOT="${EXTRACT_ROOT:-}"
@@ -168,10 +169,20 @@ function verify_core_backend_migration_set() {
 
   local migration_name
   for migration_name in "${required_upgrade_migrations[@]}"; do
-    [[ -f "${source_dir}/${migration_name}.ts" ]] \
-      || die "Required upgraded-database migration missing from source set: ${migration_name}.ts"
     [[ -f "${dist_dir}/${migration_name}.js" ]] \
       || die "Required upgraded-database migration missing from dist set: ${migration_name}.js"
+  done
+
+  if [[ -f "${root}/packages/core-backend/dist/onprem-migrations.json" ]]; then
+    node "${VERIFY_SCRIPT_DIR}/onprem-migration-inventory.mjs" "$root" \
+      || die "Compiled migration inventory validation failed"
+    return
+  fi
+
+  # Historical archives have no inventory. Keep the original source-to-dist checks.
+  for migration_name in "${required_upgrade_migrations[@]}"; do
+    [[ -f "${source_dir}/${migration_name}.ts" ]] \
+      || die "Required upgraded-database migration missing from source set: ${migration_name}.ts"
   done
 
   local missing_compiled=""
@@ -304,8 +315,6 @@ required=(
   "packages/mssql-readonly-utils/index.cjs"
   "packages/core-backend/src/db/migrations/20250925_create_view_tables.sql"
   "packages/core-backend/src/db/migrations/20250926_create_audit_tables.sql"
-  "packages/core-backend/src/db/migrations/zzzz20260318123000_formalize_meta_comments.ts"
-  "packages/core-backend/src/db/migrations/zzzz20260320150000_add_spreadsheet_permissions_and_cell_versions.ts"
   "packages/core-backend/dist/src/db/migrations/zzzz20260318123000_formalize_meta_comments.js"
   "packages/core-backend/dist/src/db/migrations/zzzz20260320150000_add_spreadsheet_permissions_and_cell_versions.js"
   "packages/core-backend/migrations/056_add_users_must_change_password.sql"

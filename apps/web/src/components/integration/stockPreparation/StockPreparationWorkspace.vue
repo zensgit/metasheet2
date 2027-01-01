@@ -138,7 +138,7 @@
         <p v-if="!activeView.noEndpointBadge" class="stock-prep__panel-effect">{{ effectLabel(activeView) }}</p>
       </template>
       <!-- O1' §附: the confirmation queue is what this page WAS ADOPTED FOR — the human confirmation
-           loop's operator entry. It is the only tab a customer operator (stock-prep:read) sees; the
+           loop's operator entry and the read tier's landing. Shortage is its other read page; the
            six MVP tabs below were explicitly not revived by that ruling and stay platform-admin. -->
       <!-- 项目备料页 — the operator's single page. It composes the existing panels; the shell keeps
            owning routing and the shared project context, exactly as it does for every other tab. -->
@@ -187,6 +187,11 @@
         @admin-action="handleAdminAction"
         @navigate-stage="handleNavigateStage"
       />
+      <StockPreparationShortageView
+        v-else-if="effectiveKey === 'shortage'"
+        :scope="scope"
+        @open-warehouse-settings="openWarehouseSettings"
+      />
       <!-- 物料变更确认 (备料分批拉取第一期 step 4 PR-7, R-62 ①) — the puller's holds of the OPEN project. INSIDE the v-if
            chain (see the chain-split warning at its end). PULL tier only (`visibleViews`). -->
       <StockPreparationRefreshQueueView
@@ -211,6 +216,7 @@
       <!-- ONE BRANCH for both pages, so moving between them keeps a check's or an install's result. -->
       <StockPreparationInstallView
         v-else-if="effectiveKey === 'getting-started' || effectiveKey === 'install'"
+        ref="installView"
         :scope="scope"
         :mode="effectiveKey === 'install' ? 'review' : 'wizard'"
         @navigate-stage="handleNavigateStage"
@@ -316,6 +322,7 @@ import PageShell from '../../layout/PageShell.vue'
 import StockPreparationProjectWorkspaceView from './StockPreparationProjectWorkspaceView.vue'
 import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
+import StockPreparationShortageView from './StockPreparationShortageView.vue'
 import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
 import StockPreparationMaterialRulesView from './StockPreparationMaterialRulesView.vue'
@@ -337,6 +344,7 @@ import {
   canOpenStockPrepMembersPage,
   canOpenStockPrepProjectBoard,
   canOpenStockPrepRefreshQueue,
+  canOpenStockPrepShortage,
   canUseLegacyMvpTabs,
 } from '../../../services/integration/stockPreparation/workbenchAccess'
 import { stockPrepRefreshRailCount, type StockPrepRefreshStanza } from '../../../services/integration/stockPreparation/refreshState'
@@ -432,6 +440,7 @@ type StockPreparationViewKey =
   | 'help'
   | 'project-board'
   | 'confirmation-queue'
+  | 'shortage'
   // 备料分批拉取第一期 step 4 PR-7 (R-62 ①): 物料变更确认.
   | 'refresh-queue'
   | 'material-rules'
@@ -498,6 +507,10 @@ interface StockPreparationViewTab {
    * value, so there is nothing behind it that can 403.
    */
   helpOnly?: boolean
+  /** Organization-wide material shortage, readable at the same tier as its route. */
+  shortageOnly?: boolean
+  /** The page also offers the platform administrator's inventory refresh action. */
+  inventoryRefresh?: boolean
   /**
    * 成员与权限 (S5b, R-39). Two halves, BOTH required: the workbench-admin permission
    * (`canOpenStockPrepMembersPage`) and the server having answered the members read — which it does
@@ -546,6 +559,17 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Wherever the system is not sure — the same thing appearing several times, or two records that disagree — it stops and asks you here. You decide each one, and it carries on from your decision.',
     endpoint: '/api/integration/stock-preparation/confirmation-decisions',
     confirmWrites: true,
+  },
+  {
+    key: 'shortage',
+    shortageOnly: true,
+    inventoryRefresh: true,
+    ownHeading: true,
+    zh: '物料缺口',
+    en: 'Shortage',
+    zhDesc: '汇总本组织全部在用项目的物料需求、默认仓库的可用库存和缺口。',
+    enDesc: 'Summarizes demand, available stock in the default warehouse, and shortages across every active project in this organization.',
+    endpoint: '/api/integration/stock-preparation/shortage',
   },
   // 物料变更确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
   // holds: a whole pull is suspended until a 拉取人员 has looked at each held item (old vs new, the demand evidence)
@@ -738,8 +762,8 @@ const RAIL_GROUP_LABELS: Record<string, { zh: string; en: string }> = {
 
 // O2 / R-11 — the tab strip IS a control surface, so it obeys the same rule as every other control:
 // a tab whose panel would 403 on every action is not rendered. The six legacy MVP tabs are still
-// platform-admin gated end to end, so only a platform admin sees them; a customer operator holding
-// stock-prep:read sees exactly the confirmation queue this page was adopted for.
+// platform-admin gated end to end, so only a platform admin sees them; a read-only operator keeps
+// the confirmation queue, shortage and help.
 const visibleViews = computed(() => {
   // THE PRINCIPAL, NOT A PROBE. `workbenchAccess.ts` takes a `{ roles, permissions }` snapshot so its
   // literal, server-shaped ladder cannot be handed `useAuth().hasPermission`'s expanding one — see
@@ -753,6 +777,7 @@ const visibleViews = computed(() => {
     if (view.pullOnly) return canOpenStockPrepRefreshQueue(principal)
     if (view.operatorBoard) return canOpenStockPrepProjectBoard(principal)
     if (view.helpOnly) return canOpenStockPrepHelp(principal)
+    if (view.shortageOnly) return canOpenStockPrepShortage(principal)
     return true
   })
 })
@@ -1001,6 +1026,14 @@ function handleNavigateStage(key: string, projectNo?: string): boolean {
   applyQuery(query)
   void router.replace({ query })
   return true
+}
+
+const installView = ref<InstanceType<typeof StockPreparationInstallView> | null>(null)
+
+async function openWarehouseSettings(): Promise<void> {
+  if (!handleNavigateStage('install')) return
+  await nextTick()
+  if (effectiveKey.value === 'install') installView.value?.focusWarehouseSettings()
 }
 
 /** The opening panel has already checked for unsaved changes. */
@@ -1269,6 +1302,7 @@ watch([effectiveKey, panelVersion], () => {
 /** What the panel's endpoint badge claims. One expression, so no tab can claim the wrong shape. */
 function badgeLabel(view: StockPreparationViewTab): string {
   if (view.provisioning) return bi('读清单 + 幂等建表(管理员)', 'manifest read + idempotent ensure (admin)')
+  if (view.inventoryRefresh) return bi('只读 + 管理员刷新库存', 'readonly + inventory refresh (admin)')
   if (view.confirmWrites) return bi('只读 + 人工确认', 'readonly + human confirm')
   return `${bi('只读', 'readonly')} · GET`
 }
@@ -1297,6 +1331,9 @@ function effectLabel(view: StockPreparationViewTab): string {
       '这一页可以由您做确认。确认的结果只写进本系统自己的表,不会写到 ERP/K3。',
       'You can confirm things on this tab. What you confirm is written only into this system\'s own tables, never into ERP/K3.',
     )
+  }
+  if (view.inventoryRefresh) {
+    return bi('日常查看不改数据。平台管理员可以重新读取并保存一份库存快照。', 'Browsing changes nothing. A platform administrator can read and save a fresh inventory snapshot.')
   }
   return bi('这一页只看不改:不会改动任何数据。', 'This tab only looks: it changes no data.')
 }

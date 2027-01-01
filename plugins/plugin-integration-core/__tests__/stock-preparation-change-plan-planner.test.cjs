@@ -385,6 +385,60 @@ test('CP-P04 two passes: a matching plan authorizes exactly its changes (identit
   assert.equal(changePlanUpdates(wrong).length, 0)
 })
 
+test('a confirmed update takes the unit from its own source without changing the authorization', async () => {
+  const sheet = (await F.firstPullSheet()).map(row => ({ ...row, designUnit: '件' }))
+  const read = await contentRead()
+  const changePlan = planInputFor(plan(read, sheet, {}).holds)
+  const continuation = F.continuationInput({ demandEvidence: read.demandEvidence, changePlan })
+  const source = { ...read, rows: read.rows.map(row => row.componentSourceId === 'PART-C'
+    ? row : { ...row, designUnit: row.componentSourceId === 'PART-A' ? '箱' : '件' }) }
+  const legacy = F.plan(read, sheet, { continuation, designUnitWritable: false })
+  assert.deepEqual(F.plan(source, sheet, { continuation, designUnitWritable: false }), legacy)
+  const template = { ...STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, fields: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter(field => !field.optionalColumn) }
+  const unconfigured = F.plan(read, sheet, { continuation, template, designUnitWritable: true })
+  assert.deepEqual(changePlanUpdates(unconfigured), changePlanUpdates(legacy))
+  assert.deepEqual(unconfigured.continuation, legacy.continuation)
+  const { PLM_STOCK_PREPARATION_BOM_READ_PLAN: base } = require('../lib/stock-preparation-bom-expansion.cjs')
+  const upgraded = tableActions.normalizeStockPreparationActionConfig({
+    template, target: { sheetId: 'sheet' },
+    source: { externalSystemId: 'fixture', readPlan: { ...base, part: { ...base.part, designUnitField: 'Unit' } } },
+  })
+  const current = F.plan(source, sheet, { continuation, template: upgraded.template, designUnitWritable: true })
+  assert.deepEqual(current.continuation, legacy.continuation)
+  const updates = changePlanUpdates(current)
+  assert.equal(updates.length, 2)
+  for (const old of changePlanUpdates(legacy)) {
+    const update = updates.find(item => item.idempotencyKey === old.idempotencyKey)
+    const designUnit = F.componentOf(old.idempotencyKey) === 'PART-A' ? '箱' : null
+    assert.deepEqual(update, { ...old, patch: { ...old.patch, designUnit } })
+  }
+  const empty = sheet.map(row => ({ ...row, designUnit: null }))
+  const cleared = F.plan(source, empty, { continuation, designUnitWritable: true })
+  const quantity = changePlanUpdates(cleared).find(d => F.componentOf(d.idempotencyKey) === 'PART-C')
+  assert.equal(Object.hasOwn(quantity.patch, 'designUnit'), false)
+})
+
+test('a continued update follows the paired new position and leaves unit-only members untouched', async () => {
+  const { sheet, changed, header, members } = await relationshipStory()
+  const first = plan(changed, sheet, { continuations: [header], members })
+  const hold = first.holds.find(item => item.kind === 'relationship_content_change')
+  const continuation = F.continuationInput({
+    demandEvidence: changed.demandEvidence, members, changePlan: planInputFor(first.holds),
+    continuations: [{ ...header, ...hold.detail.postChange, revision: 2 }],
+  })
+  const member = members.find(item => item.componentSourceId === 'PART-B')
+  const existing = sheet.map(row => ({ ...row, designUnit: '件' }))
+  for (const unit of ['箱', null]) {
+    const rows = changed.rows.map(row => row.idempotencyKey === member.newKey
+      ? { ...row, designUnit: unit } : { ...row, designUnit: '包' })
+    const result = F.plan({ ...changed, rows }, existing, { continuation, designUnitWritable: true })
+    assert.equal(result.continuation.changePlan.verdict, 'matches')
+    assert.deepEqual(changePlanUpdates(result).map(d => [d.idempotencyKey, d.patch.designUnit]), [[member.oldKey, unit]])
+    assert.ok(result.decisions.filter(d => members.some(m => m.oldKey === d.idempotencyKey && m !== member))
+      .every(d => d.decision === 'skip'))
+  }
+})
+
 // ── CP-P05 ───────────────────────────────────────────────────────────────────────────────────────
 
 test('CP-P05 the post-condition: the ONE exemption (an authorized UPDATE on a continued OLD key within the plan\'s fields + RUN); everything else around it throws', async () => {
@@ -404,6 +458,10 @@ test('CP-P05 the post-condition: the ONE exemption (an authorized UPDATE on a co
   violated([{ ...good, decision: DECISIONS.ADD, record: good.patch }])
   violated([{ ...good, patch: { ...good.patch, path: '["X"]' } }])
   violated([{ ...good, patch: { ...good.patch, active: true } }])
+  violated([{ ...good, patch: { ...good.patch, designUnit: '箱' } }])
+  const withUnit = { projection, authorization, changePlanUnitFor: () => '件' }
+  violated([good], withUnit)
+  violated([{ ...good, patch: { ...good.patch, designUnit: '箱' } }], withUnit)
   violated([{ ...good, conflictSummary: { ...good.conflictSummary, changePlanId: 'chp_other' } }])
   const newKey = story.members.find((member) => member.oldKey === oldKey).newKey
   violated([{ ...good, idempotencyKey: newKey }])

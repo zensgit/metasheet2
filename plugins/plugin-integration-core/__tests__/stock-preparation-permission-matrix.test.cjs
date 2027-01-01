@@ -22,7 +22,7 @@ const { consumableMap } = require('./support/consumable-storage.cjs')
 //   M-01 the three changed routes are gated on the NEW codes, and the four actor tiers land on the
 //        exact expected status per route (the matrix golden itself)
 //   M-02 NO PRIVILEGE REGRESSION: today's platform admin still passes every route in the manifest,
-//        including the two that stayed platform-admin
+//        including the platform-admin routes
 //   M-03 NO PRIVILEGE GAIN: a bare logged-in user, an integration:read holder and an
 //        integration:write holder gain NOTHING — R-11's zero-automatic mapping, asserted rather
 //        than assumed. Anonymous is refused everywhere with 401.
@@ -343,6 +343,9 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
       resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS,
     },
   }),
+  'shortage.read': () => ({ query: {}, authenticatedTenantId: TENANT_ID }),
+  'inventory.status': () => ({ query: {}, authenticatedTenantId: TENANT_ID }),
+  'inventory.refresh': () => ({ body: {}, authenticatedTenantId: TENANT_ID }),
   'confirmationQueue.ensure': () => ({ body: {} }),
   'confirmationQueue.reconcile': () => ({ params: { actionId: 'plm-stock-preparation' }, body: {} }),
   // The shared mount()'s provisioning/records fakes only know the confirmation-decision LEDGER object
@@ -412,6 +415,8 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   // 批次标识 BI-7 (R-65): the pull-batch settings read and the two writes (ADMIN). Well-formed bodies, so a 'pass' cell
   // lands on the switch-off 404 SETTINGS_DISABLED (gate first, switches second) and never on a 400 that could mask the
   // gate. Switches on, tier by tier, in stock-preparation-pull-batch-settings-routes.test.cjs (SR-02).
+  'defaultWarehouse.read': () => ({ query: {} }),
+  'defaultWarehouse.set': () => ({ body: { expectedVersion: 0, warehouseCode: null } }),
   'pullBatch.settingsRead': () => ({ query: {} }),
   'pullBatch.settingsSet': () => ({ body: { expectedVersion: 0, firstPullBatchRule: 'material' } }),
   'projectTarget.pullBatchSettingsSet': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, expectedVersion: 0, firstPullBatchRule: 'material' } }),
@@ -532,6 +537,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -576,6 +584,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -607,6 +617,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -651,6 +664,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -682,6 +697,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -726,6 +744,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -757,6 +777,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -801,6 +824,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -832,6 +857,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -876,6 +904,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -907,6 +937,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -951,6 +984,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -982,6 +1017,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'pass',
     'projectTarget.materialRulePlanApply': 'pass',
     'projectTarget.pullBatchRead': 'pass',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'pass',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
     'projectTarget.pullBatchSettingsSet': 'pass',
@@ -1026,6 +1064,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'pass',
     'members.customRoleUpdate': 'pass',
     'members.customRoleProjectTargets': 'pass',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -1057,6 +1097,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'pass',
     'projectTarget.materialRulePlanApply': 'pass',
     'projectTarget.pullBatchRead': 'pass',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'pass',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
     'projectTarget.pullBatchSettingsSet': 'pass',
@@ -1101,6 +1144,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'pass',
     'members.customRoleUpdate': 'pass',
     'members.customRoleProjectTargets': 'pass',
+    'inventory.status': 'pass',
+    'inventory.refresh': 'pass',
     'confirmationQueue.ensure': 'pass',
     'confirmationQueue.reconcile': 'pass',
   }),
@@ -1136,6 +1181,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'pass',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'pass',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -1180,6 +1228,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -1211,6 +1261,9 @@ const MATRIX = Object.freeze({
     'projectTarget.materialRulePlansSave': 'gate',
     'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
+    'defaultWarehouse.read': 'gate',
+    'defaultWarehouse.set': 'gate',
+    'shortage.read': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
     'projectTarget.pullBatchSettingsSet': 'gate',
@@ -1255,6 +1308,8 @@ const MATRIX = Object.freeze({
     'members.customRoleCreate': 'gate',
     'members.customRoleUpdate': 'gate',
     'members.customRoleProjectTargets': 'gate',
+    'inventory.status': 'gate',
+    'inventory.refresh': 'gate',
     'confirmationQueue.ensure': 'gate',
     'confirmationQueue.reconcile': 'gate',
   }),
@@ -1772,6 +1827,7 @@ async function orphanOperateGrantConfersNothing() {
       'confirmationQueue.projectDirectory',
       'confirmationQueue.readiness',
       'confirmationQueue.valueEntry',
+      'defaultWarehouse.read',
       // 通知下一步: the turn signal rides READ, the handoff itself rides the OPERATE conjunction — so
       // both appear here and neither appears for the orphan-operate grant above.
       'handoff.advance',
@@ -1786,6 +1842,7 @@ async function orphanOperateGrantConfersNothing() {
       // registry list (both OPERATE); creating a sheet is PULL and is NOT here.
       'projectTarget.list',
       'projectTarget.read',
+      'shortage.read',
     ],
     'M-05: operate + read is the full operator tier',
   )
@@ -1795,8 +1852,8 @@ async function reconcileAndEnsureDidNotMove() {
   const ownerLevel = STOCK_PREP_WORKBENCH_CAPABILITIES.filter((capability) => capability.code === PLATFORM_ADMIN_GATE)
   assert.deepEqual(
     ownerLevel.map((capability) => capability.capability).sort(),
-    ['confirmationQueue.ensure', 'confirmationQueue.reconcile'],
-    'M-06: reconcile and ensure keep the PLATFORM_ADMIN_GATE code in this manifest',
+    ['confirmationQueue.ensure', 'confirmationQueue.reconcile', 'inventory.refresh', 'inventory.status'],
+    'M-06: ensure, reconcile and inventory require platform admin',
   )
   // WHAT THE MANIFEST CODE MEANS FOR RECONCILE, now that the route is also in the operator pull
   // split: this manifest governs the CONFIRMATION-QUEUE control set, and its reconcile control
@@ -1870,6 +1927,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       /requireAccess\(req,\s*STOCK_PREP_ADMIN\)/.test(handlerBodyInSource(HTTP_ROUTES_SOURCE, handler))
     )).sort(),
     [
+      'stockPreparationDefaultWarehouseSet',
       'stockPreparationManagedTableRelabel',
       // SAVING a shared rule plan (create, edit, retire, restore) — manifest member projectTarget.materialRulePlansSave.
       // Its list is the PULL tier (below).
@@ -1927,7 +1985,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // projectTarget.census (control: null; no web page in S6-5). Its three project siblings are listed above.
       'stockPreparationSheetCensusList',
     ],
-    'M-08: STOCK_PREP_ADMIN gates exactly the managed-table relabel handler, the four members handlers, the manual-rows and material change rules SET handlers, the shared rule plan save and apply handlers, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
+    'M-08: STOCK_PREP_ADMIN gates exactly the default-warehouse SET, managed-table relabel handler, the four members handlers, the manual-rows and material change rules SET handlers, the shared rule plan save and apply handlers, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
   )
   // STOCK_PREP_PULL joined the set with the S1 project-sheet CREATE, the named R-11 exception (R-35),
   // and S4 (R-38) added exactly two more — ARCHIVE and RESTORE, which the owner gave to the 拉取人员
@@ -2298,8 +2356,7 @@ async function projectSyncRefusesTheTiersItAlwaysRefused() {
 //
 // NUMBERING: M-09 and M-10 are taken above, so this is M-11.
 //
-// THE CONDITION EVERY OTHER ASSERTION IN THIS FILE RUNS UNDER. `call()` sets no
-// `authenticatedTenantId`, i.e. every actor in this suite models a token with NO tenant claim, whose
+// M-11 clears `authenticatedTenantId` even for inventory, modelling a token with NO tenant claim, whose
 // `user.tenantId` the host's auth middleware filled from the `x-tenant-id` REQUEST HEADER. That is
 // the real 222 deployment, and it is the hole W4 closes: on such a deployment the tenant a route acts
 // under is a value the caller wrote.
@@ -2315,9 +2372,7 @@ async function projectSyncRefusesTheTiersItAlwaysRefused() {
 //   * The capabilities already on `resolveOperatorValueScope` are UNCHANGED by the flag, because the
 //     scope already answers the question the door asks — it prefers the verified claim, refuses a
 //     contradicting carrier, refuses a tenantless principal, and makes the host vouch for the
-//     pairing. A claimless principal with a tenant of its own and a vouching host is admitted there
-//     BY DESIGN, and the flag must not quietly change that: if it did, the door would be shadowing
-//     the scope instead of backing it.
+//     pairing. Inventory also requires the verified claim whether the flag is on or off.
 //
 // The membership of those two sets is written out, not derived, so moving a route from one to the
 // other is a visible edit here. That is also what makes this block the F3 witness: before this PR
@@ -2349,6 +2404,9 @@ const TENANT_CLAIM_DOOR_CLOSES = Object.freeze([
 
 /** The capabilities the host-vouched operator scope already decides — the door adds nothing. */
 const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
+  'shortage.read',
+  'inventory.status',
+  'inventory.refresh',
   'confirmationQueue.valueEntry',
   // F3, this PR. It was in the list ABOVE until now.
   'confirmationQueue.confirm',
@@ -2424,6 +2482,9 @@ const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
   'projectTarget.materialRulePlanApply',
   // 批次标识 BI-1b (R-65): the pull-batch status read resolves the host-vouched operator scope too.
   'projectTarget.pullBatchRead',
+  // The default warehouse read and write resolve the same host-vouched operator scope.
+  'defaultWarehouse.read',
+  'defaultWarehouse.set',
   // 批次标识 BI-7 (R-65): the three pull-batch settings routes resolve the host-vouched operator scope too.
   'pullBatch.settingsRead',
   'pullBatch.settingsSet',
@@ -2459,19 +2520,20 @@ async function theTenantClaimDoorClosesTheHelperPlaneAndOnlyThat() {
   // THE ACTOR: a platform admin whose tenant was CARRIED, not proven — which is every admin on a
   // claimless deployment, including the 222 ops runner before it learned `--tenant-id`.
   const HEADER_FILLED_ADMIN = PLATFORM_ADMIN
+  const carriedOnly = { authenticatedTenantId: undefined }
 
   const disarmed = new Map()
   const armed = new Map()
   for (const capability of STOCK_PREP_WORKBENCH_CAPABILITIES) {
     await withTenantClaimFlag(null, async () => {
       const { routes } = mount()
-      disarmed.set(capability.capability, outcomeOf(await callCapability(routes, capability, HEADER_FILLED_ADMIN)))
+      disarmed.set(capability.capability, outcomeOf(await callCapability(routes, capability, HEADER_FILLED_ADMIN, carriedOnly)))
     })
     await withTenantClaimFlag('true', async () => {
       // A fresh mount per call: confirm mutates the seeded row, and the audit assertion below must
       // be about THIS request only.
       const harness = mount()
-      const res = await callCapability(harness.routes, capability, HEADER_FILLED_ADMIN)
+      const res = await callCapability(harness.routes, capability, HEADER_FILLED_ADMIN, carriedOnly)
       armed.set(capability.capability, outcomeOf(res))
       if (TENANT_CLAIM_DOOR_CLOSES.includes(capability.capability)) {
         assert.equal(
@@ -2511,6 +2573,9 @@ async function theTenantClaimDoorClosesTheHelperPlaneAndOnlyThat() {
       armed.get(id),
       `M-11: ${id} already proves its tenant through the host-vouched scope, so the door must not change it`,
     )
+  }
+  for (const id of ['inventory.status', 'inventory.refresh']) {
+    assert.equal(disarmed.get(id), '403:OPERATOR_SCOPE_TENANT_REQUIRED', `M-11: ${id} requires a verified claim even with the flag off`)
   }
   // …and the four it closes really were OPEN before, or "the door closed them" would be a claim about
   // a door that was never in front of anything.
@@ -2620,8 +2685,8 @@ function theRailVocabularyAndTheLandingRuleHold() {
   // six refresh routes' own `requireAccess(req, STOCK_PREP_PULL)`.
   assert.deepEqual(
     work.items.map((item) => item.key),
-    ['home', 'project-board', 'confirmation-queue', 'refresh-queue'],
-    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, and 物料变更确认 last',
+    ['home', 'project-board', 'confirmation-queue', 'shortage', 'refresh-queue'],
+    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, 物料缺口, and 物料变更确认 last',
   )
   assert.deepEqual(
     work.items.map((item) => item.gate),
@@ -2629,9 +2694,10 @@ function theRailVocabularyAndTheLandingRuleHold() {
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_ROUTE,
+      STOCK_PREP_RAIL_GATE_ROUTE,
       STOCK_PREP_RAIL_GATE_PULL,
     ],
-    'rail: 项目列表 and 项目备料 ride the operator tier; 物料变更确认 rides PULL',
+    'rail: 项目列表 and 项目备料 ride the operator tier; 物料缺口 rides READ; 物料变更确认 rides PULL',
   )
   assert.equal(STOCK_PREP_RAIL_GATE_PULL, 'pull', 'rail: the PULL gate token')
 

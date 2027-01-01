@@ -376,6 +376,18 @@ function hasVerifiedViteFlagSource(spec) {
     && source.includes(`import.meta.env.${spec.key}`)
 }
 
+test('account language requires an explicit API opt-in and a separately opted-in web build', () => {
+  const api = GLOBAL_HISTORY_FLAG_BY_KEY.ACCOUNT_LOCALE_ENABLED
+  const web = GLOBAL_HISTORY_FLAG_BY_KEY.VITE_ACCOUNT_LOCALE_ENABLED
+  assert.deepEqual(web.dependsOn, [api.key])
+  assert.ok(readRepoSource(api.source.split('#')[0]).includes("process.env.ACCOUNT_LOCALE_ENABLED === 'true'"))
+  assert.ok(hasVerifiedViteFlagSource(web))
+  for (const spec of [api, web]) {
+    assert.equal(isActivated(spec, 'true'), true)
+    for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1']) assert.equal(isActivated(spec, value), false)
+  }
+})
+
 test('VITE manifest entries require an exact frontend source binding', () => {
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY.VITE_MULTITABLE_RANGE_FILL_ENABLED
   assert.ok(spec)
@@ -1138,7 +1150,7 @@ test('DINGTALK_ALLOWED_CORP_IDS counts entries the way the runtime splits them: 
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...grepFlagTokens('AUTH_SELF_REGISTRATION_ENABLED'), ...grepFlagTokens('AUTH_TRUSTED_PROXY_COUNT'), ...multiOrgStrictFlagsInSource()])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('ACCOUNT_LOCALE_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...grepFlagTokens('AUTH_SELF_REGISTRATION_ENABLED'), ...grepFlagTokens('AUTH_TRUSTED_PROXY_COUNT'), ...multiOrgStrictFlagsInSource()])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,

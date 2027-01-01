@@ -5021,6 +5021,10 @@ export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, S
       zh: '为一个项目的备料表关闭了「允许人工补充行」',
       en: "Turned off manual supplementary rows on a project's stock-preparation sheet",
     }),
+    default_warehouse_updated: Object.freeze({
+      zh: '修改了默认发料仓库',
+      en: 'Changed the default issuing warehouse',
+    }),
     // 批次标识 BI-7 (R-65; ruling C8): the pull-batch settings write under the same 088 action with the store's two
     // closed modes (stock-preparation-pull-batch-store.cjs PULL_BATCH_STORE_AUDIT.modes).
     pull_batch_settings_tenant_updated: Object.freeze({

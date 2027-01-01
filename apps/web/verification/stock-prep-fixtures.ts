@@ -1795,6 +1795,34 @@ const ROUTES: Array<{ method: string; path: string; respond: Responder }> = [
     respond: ({ route }) => json(route, 404, refusal('STOCK_PREP_MEMBERS_PAGE_DISABLED')),
   },
   {
+    method: 'GET',
+    path: '/api/integration/stock-preparation/default-warehouse',
+    respond: ({ route }) => json(route, 200, envelope({ warehouseCode: null, version: 0, updatedAt: null })),
+  },
+  {
+    method: 'GET',
+    path: '/api/integration/stock-preparation/shortage',
+    respond: ({ route, url }) => json(route, 200, envelope({
+      inventorySnapshot: 'syn-inventory-0001', dataAsOf: '2026-12-30T01:00:00.000Z', warehouseCode: 'SYN-W01',
+      warehouseInStock: true, projectCount: 2, excludedIssuedRowCount: 0, complete: true,
+      incompleteProjectCount: 0, incompleteProjects: [], computedAt: '2026-12-30T02:00:00.000Z',
+      total: 1, reviewCount: 0, projectDetailLimit: 200,
+      codeMatch: { distinctCodes: 1, matchedCodes: 1, missingCodeRows: 0 },
+      page: Number(url.searchParams.get('page') ?? 1), pageSize: 50,
+      items: [{ componentCode: 'SYN-PART-0001', designUnit: '件', projectCount: 1,
+        projects: [{ projectNo: SYN_PROJECT_A, quantity: '4.2500' }], status: 'ready',
+        demand: '4.2500', netAvailable: '1.0000', shortage: '3.2500', inTransit: '2.0000' }],
+    })),
+  },
+  {
+    method: 'POST',
+    path: '/api/integration/stock-preparation/inventory/refresh',
+    respond: ({ route }) => json(route, 200, envelope({
+      configured: true, reason: null, hasSnapshot: true, dataAsOf: '2026-12-30T02:00:00.000Z',
+      finishedAt: '2026-12-30T02:01:00.000Z', expired: false, count: 1,
+    })),
+  },
+  {
     // 批次标识 BI-7 (R-65; ruling C6): 数据来源与体检's pull-batch settings panel reads its settings once on first render
     // (stock-prep:admin). The acceptance deployment keeps STOCK_PREP_PULL_BATCH_ENABLED OFF, so the server answers the
     // switch-off refusal with zero IO and the panel renders nothing. Its two POSTs never fire with the panel invisible.

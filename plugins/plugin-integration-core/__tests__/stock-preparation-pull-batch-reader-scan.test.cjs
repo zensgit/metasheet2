@@ -147,6 +147,7 @@ test('RS-1 every occurrence of the reader is reviewed; every CALL passes the ser
     // continuation's verification and the fills report share it; the retire's read is computeDryRun's) — the seventh.
     // The registered whole-plan target check also reads physical rows on its locked checkout.
     'lib/http-routes.cjs': sorted(['call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'call:band', 'ref:deps', 'ref:deps', 'ref:deps', 'ref:deps']),
+    'lib/stock-preparation-org-shortage.cjs': ['call:band'],
     // readiness's ONE project read (R3), shared since v5 by O-6 and the remnant check (projectRowsOnce).
     'lib/stock-preparation-pilot-readiness.cjs': sorted(['call:band', 'ref:typeof']),
     // the status / board / readiness v3 rows read (R6).

@@ -287,33 +287,56 @@ export async function isSheetOwnedByProject(
   return (result.rows as unknown[]).length > 0
 }
 
+type SheetChangeInput = Parameters<NonNullable<MultitableAPI['records']['readSheetChangeTimes']>>[0]
+const ROW_STATS_LIMIT = 50_000
+
 /**
  * When did the rows of these sheets last change (written, or moved to the recycle bin)? For a reader that keeps
- * numbers about a sheet and must know whether they are old. Two index probes per sheet, however many rows it has
+ * numbers about a sheet and must know whether they are old. By default, two index probes per sheet
  * (`idx_meta_records_sheet_updated`, `idx_meta_records_trash_sheet_deleted`). Only sheets registered to
  * `projectId` are answered; `changedAt` is null for a sheet that never had a row.
  * A row RESTORED from the recycle bin keeps its old `updated_at`, so a restore is not seen here.
  */
 export async function readSheetChangeTimes(
   query: MultitableScopeQueryFn,
-  input: { projectId: string; sheetIds: string[] },
-): Promise<Array<{ sheetId: string; changedAt: string | null }>> {
+  input: SheetChangeInput,
+) {
   const sheetIds = isMultiOrgStrict()
     ? [...await sheetsInsideFence(query, input.sheetIds, pluginProjectAccess(input.projectId))]
     : input.sheetIds
   if (sheetIds.length === 0) return []
-  const result = await query(
-    `SELECT r.sheet_id, GREATEST(
+  const stats = input.includeRowStats === true
+  const registry = `FROM plugin_multitable_object_registry r
+     WHERE r.project_id = $1 AND r.sheet_id = ANY($2::text[])`
+  const changedAt = `GREATEST(
        (SELECT max(m.updated_at) FROM meta_records m WHERE m.sheet_id = r.sheet_id),
        (SELECT max(t.deleted_at) FROM meta_records_trash t WHERE t.sheet_id = r.sheet_id)
-     ) AS changed_at
-     FROM plugin_multitable_object_registry r
-     WHERE r.project_id = $1 AND r.sheet_id = ANY($2::text[])`,
-    [input.projectId, sheetIds],
-  )
-  return (result.rows as Array<{ sheet_id: string; changed_at: Date | string | null }>).map((row) => ({
+     ) AS changed_at`
+  // Keep the bounded count and the conditional version scan on the same statement snapshot.
+  const sql = stats
+    ? `WITH registered AS (SELECT r.sheet_id ${registry}),
+       bounded AS MATERIALIZED (
+         SELECT r.sheet_id FROM registered r
+         CROSS JOIN LATERAL (
+           SELECT 1 FROM meta_records m WHERE m.sheet_id = r.sheet_id LIMIT ${ROW_STATS_LIMIT + 1}
+         ) live
+         LIMIT ${ROW_STATS_LIMIT + 1}
+       ), counts AS (
+         SELECT sheet_id, count(*)::int AS row_count FROM bounded GROUP BY sheet_id
+       )
+       SELECT r.sheet_id, ${changedAt}, coalesce(c.row_count, 0) AS row_count,
+         CASE WHEN (SELECT count(*) FROM bounded) <= ${ROW_STATS_LIMIT} THEN
+           (SELECT coalesce(sum(m.version), 0)::text FROM meta_records m WHERE m.sheet_id = r.sheet_id)
+         END AS version_sum
+       FROM registered r LEFT JOIN counts c ON c.sheet_id = r.sheet_id`
+    : `SELECT r.sheet_id, ${changedAt} ${registry}`
+  const result = await query(sql, [input.projectId, sheetIds])
+  type Row = { sheet_id: string; changed_at: Date | string | null; row_count?: number; version_sum?: string | null }
+  return (result.rows as Row[]).map((row) => ({
     sheetId: row.sheet_id,
     changedAt: row.changed_at === null ? null : new Date(row.changed_at).toISOString(),
+    ...(stats ? { rowCount: row.row_count } : {}),
+    ...(stats && row.version_sum != null ? { versionSum: row.version_sum } : {}),
   }))
 }
 
@@ -1191,10 +1214,13 @@ export function createPluginScopedMultitableApi(
       // The namespace check is on the project; the host's query answers only for sheets registered to that project.
       ...(typeof multitable.records?.readSheetChangeTimes === 'function'
         ? {
-            readSheetChangeTimes: async (input: { projectId: string; sheetIds: string[] }) => {
+            readSheetChangeTimes: async (input: SheetChangeInput) => {
               const projectId = input.projectId
               assertProjectIdAllowedForPlugin(pluginName, projectId)
-              return multitable.records.readSheetChangeTimes!({ projectId, sheetIds: input.sheetIds })
+              return multitable.records.readSheetChangeTimes!({
+                projectId, sheetIds: input.sheetIds,
+                ...(input.includeRowStats === true ? { includeRowStats: true } : {}),
+              })
             },
           }
         : {}),

@@ -1246,6 +1246,20 @@
       "0c6b1874baefdd10d5dea7340aa104e901a97bf94510cb21137617057dfa080c"
     ],
     [
+      "scripts/ops/onprem-stage-compiled.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/onprem-stage-compiled.mjs",
+      "createRequire",
+      "loader-reference",
+      "ts",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
       "scripts/ops/permission-authorization-operation-realdb.mjs",
       "createRequire",
       "loader-reference",
@@ -1709,6 +1723,63 @@
       "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
     ],
     [
+      "scripts/ops/stock-prep-offline-attachment.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-attachment.mjs",
+      "createRequire",
+      "loader-reference",
+      "backend",
+      "3c2807ed608670982ae2cc0478d8e6dcb9fe2f9718fea97e0a4d66648151a2f6"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-human.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "{ deriveTargetBinding }",
+      "b28277d95a9034fe81b18dbbe2368d3ab9eeea49a9959a4cf5c15a1682d4c4ce"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-human.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-human.mjs",
+      "createRequire",
+      "loader-reference",
+      "{ deriveProjectSheetObjectId }",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-rows.fixture.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-rows.fixture.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-rows.fixture.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
       "scripts/ops/stock-prep-offline-sandbox.mjs",
       "<non-literal>",
       "dynamic-import",
@@ -1747,6 +1818,22 @@
       "false",
       "{ deriveProjectSheetObjectId }",
       "dddb79e91057182705c9a8c24cd317c4c90ae2fe3c72cc830e7eab42926a0f9c"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ duplicateResolvedKey, stableFingerprint }",
+      "71df85a694529bd3aa15cef288d8a0b0e26d9bc100fccd7d44510e956bd8ded1"
+    ],
+    [
+      "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ makeIdempotencyKey }",
+      "982658211465b7234d871f2fbddfe505627ce29409c0b1dcbf8b26323ee263ba"
     ],
     [
       "scripts/ops/stock-prep-offline-sandbox.mjs",
