@@ -225,10 +225,11 @@ describe.skipIf(!url)('a role the stock preparation makes belongs to the organiz
   })
 
   it('the page attaches it by project only when it belongs here', async () => {
-    const attach = (actor: ActorKey, role: string) => fx.call(actor, 'POST', `${MEMBERS}/custom-roles/${role}/project-targets`, { body: { projectNos: ['ABSENT-1'] } })
+    const attach = (actor: ActorKey, role: string) => fx.call(actor, 'POST', `${MEMBERS}/custom-roles/${role}/project-targets`,
+      { body: { projectNos: ['ABSENT-1'], expectedTargetIds: { 'ABSENT-1': randomUUID() } } })
     for (const role of [roles.theirs, roles.nobodys, roles.unknown]) expect(said(await attach('delegate', role))).toEqual(UNKNOWN_CUSTOM)
     // Its own role is found: the refusal is about the project.
-    expect((await attach('delegate', roles.ours)).status).toBe(409)
+    expect(said(await attach('delegate', roles.ours))).toEqual({ status: 409, code: 'STOCK_PREPARATION_PROJECT_ABSENT' })
   })
 
   it('answers another organization the same while people there hold it, and while they are changing it', async () => {
