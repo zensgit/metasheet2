@@ -1,0 +1,1343 @@
+[
+  {
+    "id": "dept-own-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "i.org_id IS NOT DISTINCT FROM $2::text AS own",
+        "new": "TRUE AS own"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "部门不再按所属组织拒绝"
+  },
+  {
+    "id": "places-person-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "['person', 'userIds', people.refused.userIds, PRINCIPAL_NOT_IN_ORG],",
+        "new": "['person', 'userIds', [], PRINCIPAL_NOT_IN_ORG],"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "模板点名的人不再拒绝"
+  },
+  {
+    "id": "places-group-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "['member group', 'groupIds', people.refused.groupIds, PRINCIPAL_NOT_IN_ORG],",
+        "new": "['member group', 'groupIds', [], PRINCIPAL_NOT_IN_ORG],"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "模板点名的成员组不再拒绝"
+  },
+  {
+    "id": "places-role-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "['role', 'roleIds', [\n      ...await refusedRoles(query, owner, roleIds.filter(id => !stored.roleIds.includes(id)), false),\n      ...await refusedRoles(query, owner, roleIds.filter(id => stored.roleIds.includes(id)), false, true),\n    ], PRINCIPAL_NOT_IN_ORG],",
+        "new": "['role', 'roleIds', [], PRINCIPAL_NOT_IN_ORG],"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "模板点名的角色不再拒绝"
+  },
+  {
+    "id": "places-dept-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "['department', 'departmentIds', [\n      ...await refusedDepartments(query, orgId, scoped, scoped),\n      ...await refusedDepartments(query, orgId, every('departmentIds', others), stored.departmentIds),\n    ], CROSS_ORG_REFERENCE],",
+        "new": "['department', 'departmentIds', [], CROSS_ORG_REFERENCE],"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "模板点名的部门不再拒绝"
+  },
+  {
+    "id": "places-sheet-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "['sheet', 'sheetIds', await refusedSheets(query, owner, every('sheetIds'), stored.sheetIds), CROSS_ORG_REFERENCE],",
+        "new": "['sheet', 'sheetIds', [], CROSS_ORG_REFERENCE],"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "模板点名的表不再拒绝"
+  },
+  {
+    "id": "places-throw-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "if (wrong) throw new ServiceError(",
+        "new": "if (false && wrong) throw new ServiceError("
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "点名不属于本组织时不再抛出"
+  },
+  {
+    "id": "names-strict-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "): Promise<void> {\n  if (!isMultiOrgStrict()) return\n  const before: ApprovalTemplateParts[] = [{ visibility: kept.visibility }]",
+        "new": "): Promise<void> {\n  if (true) return\n  const before: ApprovalTemplateParts[] = [{ visibility: kept.visibility }]"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "核对模板点名的入口在严格模式直接返回"
+  },
+  {
+    "id": "contacts-strict-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "): Promise<void> {\n  if (!isMultiOrgStrict()) return\n  const contacts = written.flatMap",
+        "new": "): Promise<void> {\n  if (true) return\n  const contacts = written.flatMap"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "办理时写入的联系人不再核对"
+  },
+  {
+    "id": "contacts-refused-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "named.some(id => refused.userIds.has(id) || !(members.has(id) || stored.includes(id)))",
+        "new": "named.some(id => !(members.has(id) || stored.includes(id)))"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "联系人不再因从未属于本组织而拒绝"
+  },
+  {
+    "id": "contacts-active-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "named.some(id => refused.userIds.has(id) || !(members.has(id) || stored.includes(id)))",
+        "new": "named.some(id => refused.userIds.has(id))"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "联系人不再要求是在用成员"
+  },
+  {
+    "id": "seat-cond-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "): string {\n  if (!isMultiOrgStrict()) return ''\n  if (!orgId) throw new ServiceError('Approval instance org could not be resolved', 422, 'APPROVAL_ORG_UNRESOLVED')",
+        "new": "): string {\n  if (true) return ''\n  if (!orgId) throw new ServiceError('Approval instance org could not be resolved', 422, 'APPROVAL_ORG_UNRESOLVED')"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "排队席位不再按组织过滤"
+  },
+  {
+    "id": "seat-unresolved-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "if (!orgId) throw new ServiceError('Approval instance org could not be resolved', 422, 'APPROVAL_ORG_UNRESOLVED')\n  params.push(orgId)",
+        "new": "if (!orgId) return ''\n  params.push(orgId)"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "排队席位没有组织时不再拒绝"
+  },
+  {
+    "id": "seat-role-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "if (type === 'role') return ` AND ${heldRoleInOrgSql(id, org)}`",
+        "new": "if (type === 'role') return ''"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "排队的角色席位不再要求本组织有人持有"
+  },
+  {
+    "id": "seat-delegate-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "AND (NOT (${metadata} ? 'delegatedFrom') OR ${activeMemberInOrgSql(`(${metadata}->>'delegatedFrom')`, org)})\n",
+        "new": ""
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "委托来源离开后仍可激活席位"
+  },
+  {
+    "id": "seat-transfer-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "AND (NOT (${metadata} ? 'samePersonTransfer') OR ${activeMemberInOrgSql(`(${metadata}->'samePersonTransfer'->>'from')`, org)})",
+        "new": ""
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "转交来源离开后仍可激活席位"
+  },
+  {
+    "id": "held-role-home-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "AND uo.org_id = ${org} AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}",
+        "new": "AND uo.org_id = ${org}"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "持有角色不再要求成员关系在其家组织"
+  },
+  {
+    "id": "holders-members-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "return { userIds: new Set(await filterActiveMembers(query, orgId, userIds)), roleIds: new Set(held.map(role => role.id)) }",
+        "new": "return { userIds: new Set(userIds), roleIds: new Set(held.map(role => role.id)) }"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "席位人选不再滤成在用成员"
+  },
+  {
+    "id": "holders-roles-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "WHERE ${heldRoleInOrgSql('r.id', '$2::text')}`",
+        "new": "WHERE TRUE`"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "席位角色不再按本组织持有过滤"
+  },
+  {
+    "id": "holders-null-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "if (orgId === null) throw new ServiceError('Approval instance org could not be resolved', 422, 'APPROVAL_ORG_UNRESOLVED')\n  const requester = objectOf(named.requesterSnapshot)",
+        "new": "if (orgId === null) return undefined\n  const requester = objectOf(named.requesterSnapshot)"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "审批没有组织时席位照常解析，不再拒绝"
+  },
+  {
+    "id": "copies-off",
+    "file": "packages/core-backend/src/services/approval-org-principals.ts",
+    "edits": [
+      {
+        "old": "if (!isMultiOrgStrict() || userIds.length === 0) return copies",
+        "new": "if (true) return copies"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "抄送不再去掉非在用成员"
+  },
+  {
+    "id": "call-restore-names",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "await assertApprovalTemplateNames(\n        client.query.bind(client), template.org_id, { graph: approvalGraph, form: formSchema }, { templateId },\n      )",
+        "new": "void 0"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "还原模板时不再核对点名"
+  },
+  {
+    "id": "call-create-names",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "await assertApprovalTemplateNames(client.query.bind(client), org, { visibility: visibilityScope })",
+        "new": "void 0"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "新建模板时不再核对可见范围"
+  },
+  {
+    "id": "call-visibility-names",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "await assertApprovalTemplateNames(\n        client.query.bind(client), template.org_id, { visibility: metadataPatch.visibilityScope },\n        { visibility: readTemplateVisibilityScope(template.visibility_scope) },\n      )",
+        "new": "void 0"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "修改可见范围时不再核对点名"
+  },
+  {
+    "id": "call-publish-names",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "await assertApprovalTemplateNames(\n        client.query.bind(client), template.org_id, { graph: approvalGraph, form: formSchema, visibility }, { templateId: id, visibility },\n      )",
+        "new": "void 0"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "发布模板时不再核对点名"
+  },
+  {
+    "id": "call-copy-names",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "await assertApprovalTemplateNames(\n      pool.query.bind(pool), org, { graph: approvalGraph, form: formSchema, visibility }, { templateId: id, visibility },\n    )",
+        "new": "void 0"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "复制模板时不再核对点名"
+  },
+  {
+    "id": "call-not-in-org-node",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "if (isMultiOrgStrict()) throw notInOrg({ nodeKey })",
+        "new": "if (false) throw notInOrg({ nodeKey })"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "自选审批人不再拒绝外组织的人"
+  },
+  {
+    "id": "call-not-in-org-field",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "if (isMultiOrgStrict()) throw notInOrg({ fieldId: unavailable.fieldId })",
+        "new": "if (false) throw notInOrg({ fieldId: unavailable.fieldId })"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "表单联系人旧码不再拒绝外组织的人"
+  },
+  {
+    "id": "call-not-in-org-transfer",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "if (isMultiOrgStrict()) throw notInOrg()",
+        "new": "if (false) throw notInOrg()"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "转交目标不再拒绝外组织的人"
+  },
+  {
+    "id": "call-preview-seats",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "const seatHolders = await loadApprovalSeatHolders(pool.query.bind(pool), actor, runtimeGraph, {\n      formSnapshot: normalizedFormData, requesterSnapshot,\n    })",
+        "new": "const seatHolders = undefined"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "预览不再按组织取席位人选"
+  },
+  {
+    "id": "call-jump-seats",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "const jumpSeatHolders = await loadApprovalSeatHolders(client.query.bind(client), { actingOrgId: instance.org_id ?? undefined }, runtimeGraph, {\n        formSnapshot, requesterSnapshot, priorNodeApprovers: jumpPriorNodeApprovers,\n      })",
+        "new": "const jumpSeatHolders = undefined"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "跳转不再按组织取席位人选"
+  },
+  {
+    "id": "call-timeout-seats",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "const timeoutSeatHolders = await loadApprovalSeatHolders(client.query.bind(client), { actingOrgId: instance.org_id ?? undefined }, runtimeGraph, {\n        formSnapshot, requesterSnapshot, priorNodeApprovers: timeoutPriorNodeApprovers,\n      })",
+        "new": "const timeoutSeatHolders = undefined"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "超时不再按组织取席位人选"
+  },
+  {
+    "id": "call-decide-seats",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "seatHolders = await loadApprovalSeatHolders(client.query.bind(client), { actingOrgId: instance.org_id ?? undefined }, runtimeGraph, {\n        formSnapshot, requesterSnapshot, priorNodeApprovers,\n      })",
+        "new": "seatHolders = undefined"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "办理不再按组织取席位人选"
+  },
+  {
+    "id": "call-queue-seat",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "const available = queuedApprovalSeatCondition(next.assignment_type, orgId, params)",
+        "new": "const available = ''"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "激活下一位时不再套用席位条件"
+  },
+  {
+    "id": "call-copies",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "for (const event of await keepApprovalCopies(client.query.bind(client), instanceId, ccEvents)) {",
+        "new": "for (const event of ccEvents) {"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "抄送发出前不再过滤"
+  },
+  {
+    "id": "call-contacts",
+    "file": "packages/core-backend/src/services/ApprovalProductService.ts",
+    "edits": [
+      {
+        "old": "await assertWrittenContacts(client.query.bind(client), context.orgId, written)",
+        "new": "void written"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "写入表单前不再核对联系人"
+  },
+  {
+    "id": "tpl-cond-org-off",
+    "file": "packages/core-backend/src/org/object-org.ts",
+    "edits": [
+      {
+        "old": "return ` AND (org_id = $${params.length} OR org_attribution = 'system')`",
+        "new": "return ''"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/approval-template-org-filter.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "模板语句不再限本组织和系统模板"
+  },
+  {
+    "id": "tpl-cond-null-off",
+    "file": "packages/core-backend/src/org/object-org.ts",
+    "edits": [
+      {
+        "old": "if (org === null) return ' AND FALSE'",
+        "new": "if (org === null) return ''"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/approval-template-org-filter.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "没有组织时模板语句不再恒为假"
+  },
+  {
+    "id": "tpl-in-org-off",
+    "file": "packages/core-backend/src/multitable/automation-approval-template-access.ts",
+    "edits": [
+      {
+        "old": "if (!isMultiOrgStrict()) return true\n  const params: unknown[] = [templateId]",
+        "new": "if (true) return true\n  const params: unknown[] = [templateId]"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/multitable-batch-push.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "模板是否属于本组织的判断恒为真"
+  },
+  {
+    "id": "tpl-in-sheet-off",
+    "file": "packages/core-backend/src/multitable/automation-approval-template-access.ts",
+    "edits": [
+      {
+        "old": "return !isMultiOrgStrict() || approvalTemplateInOrg(query, templateId, await actingForSheet(query, sheetId))",
+        "new": "return true"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "表所属组织的模板判断恒为真"
+  },
+  {
+    "id": "call-record-service-org",
+    "file": "packages/core-backend/src/multitable/record-approval-submission-service.ts",
+    "edits": [
+      {
+        "old": "if (!(await approvalTemplateInSheetOrg(query, input.templateId, input.sheetId))) throw new CrossOrgReferenceError()",
+        "new": "if (false) throw new CrossOrgReferenceError()"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "从记录发起时服务不再拒绝外组织模板"
+  },
+  {
+    "id": "call-record-route-org",
+    "file": "packages/core-backend/src/routes/multitable-record-approvals.ts",
+    "edits": [
+      {
+        "old": "if (!await approvalTemplateInSheetOrg(query, templateId, sheetId)) throw new CrossOrgReferenceError()",
+        "new": "if (false) throw new CrossOrgReferenceError()"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "从记录发起的路由不再拒绝外组织模板"
+  },
+  {
+    "id": "drafts-inside-off",
+    "file": "packages/core-backend/src/routes/approval-form-drafts.ts",
+    "edits": [
+      {
+        "old": "if (!isMultiOrgStrict() || !pool || templateIds.length === 0) return new Set(templateIds)",
+        "new": "if (true) return new Set(templateIds)"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "草稿不再按模板的组织过滤"
+  },
+  {
+    "id": "route-error-map-off",
+    "file": "packages/core-backend/src/routes/approvals.ts",
+    "edits": [
+      {
+        "old": "if (error instanceof PrincipalNotInOrgError || error instanceof CrossOrgReferenceError) {",
+        "new": "if (false && (error instanceof PrincipalNotInOrgError || error instanceof CrossOrgReferenceError)) {"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "审批路由不再把组织拒绝收成原状态"
+  },
+  {
+    "id": "deleg-sql-off",
+    "file": "packages/core-backend/src/services/ApprovalDelegationConfig.ts",
+    "edits": [
+      {
+        "old": "if (org === undefined) return ''\n  params.push(org)\n  return ` AND org_id = $${params.length}`",
+        "new": "if (org === undefined) return ''\n  params.push(org)\n  return ''"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "委托列表不再按组织过滤"
+  },
+  {
+    "id": "deleg-assert-off",
+    "file": "packages/core-backend/src/services/ApprovalDelegationConfig.ts",
+    "edits": [
+      {
+        "old": "if (org === undefined) return\n  await assertPrincipals(query, { orgId: org ?? '' }, { userIds })",
+        "new": "if (true) return\n  await assertPrincipals(query, { orgId: org ?? '' }, { userIds })"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "新建委托不再核对人和模板的组织"
+  },
+  {
+    "id": "deleg-map-org-off",
+    "file": "packages/core-backend/src/services/ApprovalDelegations.ts",
+    "edits": [
+      {
+        "old": "AND org_id = $3${people}",
+        "new": "${people}"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "办理时的委托不再按组织选取"
+  },
+  {
+    "id": "deleg-map-people-off",
+    "file": "packages/core-backend/src/services/ApprovalDelegations.ts",
+    "edits": [
+      {
+        "old": "AND org_id = $3${people}",
+        "new": "AND org_id = $3"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "办理时的委托不再要求双方是在用成员"
+  },
+  {
+    "id": "dir-acting-off",
+    "file": "packages/core-backend/src/services/approval-directory.ts",
+    "edits": [
+      {
+        "old": "if (!scopedOrgId || (actingOrg !== undefined && actingOrg !== scopedOrgId)) return []",
+        "new": "if (!scopedOrgId) return []"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "会话组织和请求组织不一致时仍列出成员组"
+  },
+  {
+    "id": "dir-group-off",
+    "file": "packages/core-backend/src/services/approval-directory.ts",
+    "edits": [
+      {
+        "old": "WHERE b.org_id = $1${orgGroupCondition(access, 'g.org_id', params)}",
+        "new": "WHERE b.org_id = $1"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "成员组列表不再要求组属于本组织"
+  },
+  {
+    "id": "dir-people-off",
+    "file": "packages/core-backend/src/services/approval-directory.ts",
+    "edits": [
+      {
+        "old": "LEFT JOIN platform_member_group_members m ON m.group_id = g.id${orgPeopleCondition(access, 'm.user_id', params)}",
+        "new": "LEFT JOIN platform_member_group_members m ON m.group_id = g.id"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "成员组人数不再只计本组织在用成员"
+  },
+  {
+    "id": "dir-role-off",
+    "file": "packages/core-backend/src/services/approval-directory.ts",
+    "edits": [
+      {
+        "old": "SELECT id FROM roles WHERE approval_usable = true${orgRoleCondition(access, 'id', params)}",
+        "new": "SELECT id FROM roles WHERE approval_usable = true"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "可用角色不再按本组织过滤"
+  },
+  {
+    "id": "sheet-orgid-off",
+    "file": "packages/core-backend/src/org/reference-wall.ts",
+    "edits": [
+      {
+        "old": "'orgId' in owner ? ['$2::text', owner.orgId]",
+        "new": "'orgId' in owner ? ['b.org_id', owner.orgId]"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "按组织编号核对表时，条件恒为真"
+  },
+  {
+    "id": "wall-never-off",
+    "file": "packages/core-backend/src/org/principal-wall.ts",
+    "edits": [
+      {
+        "old": "AND NOT EXISTS (SELECT 1 FROM user_orgs uo WHERE uo.user_id = u.id AND uo.org_id = ${org})",
+        "new": "AND FALSE"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/principal-wall.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "从未属于本组织的账号不再被拒绝"
+  },
+  {
+    "id": "wall-group-off",
+    "file": "packages/core-backend/src/org/principal-wall.ts",
+    "edits": [
+      {
+        "old": "kept => query('SELECT g.id::text AS id FROM platform_member_groups g WHERE g.id::text = ANY($1::text[])', [kept])",
+        "new": "kept => query('SELECT g.id::text AS id FROM platform_member_groups g WHERE false', [kept])"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/principal-wall.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/approval-principals-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "仍存在的外组织成员组不再被拒绝"
+  },
+  {
+    "id": "todo-instance-org-off",
+    "file": "packages/core-backend/src/services/dingtalk-todo-mirror-service.ts",
+    "edits": [
+      {
+        "old": "WHERE i.id = $1 AND i.org_id = $2 AND (i.template_id IS NULL OR t.id IS NOT NULL)",
+        "new": "WHERE i.id = $1 AND (i.template_id IS NULL OR t.id IS NOT NULL)"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/dingtalk-outbound-callers.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/dingtalk-outbound-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "待办不再要求审批属于投递的组织"
+  },
+  {
+    "id": "todo-template-off",
+    "file": "packages/core-backend/src/services/dingtalk-todo-mirror-service.ts",
+    "edits": [
+      {
+        "old": "AND ((t.org_attribution = 'org' AND t.org_id = i.org_id)\n         OR (t.org_attribution = 'system' AND t.org_id IS NULL AND ${systemApprovalTemplateSql('t')}))",
+        "new": "AND TRUE"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/dingtalk-outbound-callers.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/dingtalk-outbound-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "待办不再要求业务模板属于同一组织"
+  },
+  {
+    "id": "todo-service-off",
+    "file": "packages/core-backend/src/services/dingtalk-todo-mirror-service.ts",
+    "edits": [
+      {
+        "old": "const approval = isMultiOrgStrict() ? await readOwnedTodoApproval(query, instanceId, orgId) : event.approval",
+        "new": "const approval = event.approval"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/dingtalk-outbound-callers.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/dingtalk-outbound-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "入队时不再重读本组织的审批"
+  },
+  {
+    "id": "todo-worker-off",
+    "file": "packages/core-backend/src/services/dingtalk-todo-mirror-worker.ts",
+    "edits": [
+      {
+        "old": "if (isMultiOrgStrict()) {\n      // Recheck even deliveries recorded before isolation.",
+        "new": "if (false) {\n      // Recheck even deliveries recorded before isolation."
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/dingtalk-outbound-callers.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/dingtalk-outbound-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "投递时不再重读本组织的审批"
+  },
+  {
+    "id": "left-org-off",
+    "file": "packages/core-backend/src/approvals/approval-departure-transfer-dispatch.ts",
+    "edits": [
+      {
+        "old": "if (strict && !signal.left_org_id?.trim()) {",
+        "new": "if (false && strict && !signal.left_org_id?.trim()) {"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/approval-departure-transfer-dispatch.test.ts",
+        "integration": false
+      }
+    ],
+    "check": "严格模式下来源没有组织的信号不再记失败"
+  },
+  {
+    "id": "workflow-body-off",
+    "file": "packages/core-backend/src/multitable/batch-workflow-template.ts",
+    "edits": [
+      {
+        "old": "if (named === 'body') throw new CrossOrgReferenceError()",
+        "new": "if (false && named === 'body') throw new CrossOrgReferenceError()"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/multitable-batch-push.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "请求体里的外组织流程不再以引用错误拒绝"
+  },
+  {
+    "id": "workflow-path-off",
+    "file": "packages/core-backend/src/multitable/batch-workflow-template.ts",
+    "edits": [
+      {
+        "old": "throw new BatchPushError(404, 'NOT_FOUND', '流程不存在')",
+        "new": "throw new BatchPushError(403, 'FORBIDDEN', '流程不存在')"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/unit/multitable-batch-push.test.ts",
+        "integration": false
+      },
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "路径上的外组织流程不再答 404"
+  },
+  {
+    "id": "push-initiator-off",
+    "file": "packages/core-backend/src/multitable/batch-push-service.ts",
+    "edits": [
+      {
+        "old": "if (sheetOrg !== undefined && (orgId !== sheetOrg || !await isActiveMember(q, access.userId, sheetOrg))) throw new BatchPushError(403, 'FORBIDDEN', '发起人已不在数据表所属的组织')",
+        "new": "if (false) throw new BatchPushError(403, 'FORBIDDEN', '发起人已不在数据表所属的组织')"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      },
+      {
+        "testFile": "tests/integration/multitable-batch-push.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "发起人已不在表的组织时不再拒绝"
+  },
+  {
+    "id": "mig-conflict-off",
+    "file": "packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts",
+    "edits": [
+      {
+        "old": "JOIN orgs o ON o.org_id = i.org_id AND o.shape_ok",
+        "new": "JOIN orgs o ON o.org_id = i.org_id AND o.shape_ok AND o.org_id = (SELECT min(org_id) FROM orgs)"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "一个模板被两家使用时只记最小的组织，不再算冲突"
+  },
+  {
+    "id": "mig-requester-off",
+    "file": "packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts",
+    "edits": [
+      {
+        "old": "AND NOT EXISTS (SELECT 1 FROM user_orgs own WHERE own.user_id = m.user_id AND own.org_id = e.org_id)",
+        "new": "AND FALSE"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "发起人从未属于模板的组织时仍沿用模板的组织"
+  },
+  {
+    "id": "mig-cancel-off",
+    "file": "packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts",
+    "edits": [
+      {
+        "old": "`UPDATE approval_instances i SET org_id = d.org_id\n     FROM approval_rounds r JOIN approval_instances d ON d.id = r.document_id\n    WHERE r.engine_instance_id = i.id AND d.org_id IS NOT NULL AND i.org_id IS DISTINCT FROM d.org_id`,",
+        "new": "`SELECT 1`,"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "撤销轮次不再抄下被撤销单据的组织"
+  },
+  {
+    "id": "down-latch-off",
+    "file": "packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts",
+    "edits": [
+      {
+        "old": "RAISE EXCEPTION 'Approval down refused: multi-organization data is latched' USING ERRCODE = '55000';",
+        "new": "NULL;"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "多组织数据已闩上时回退不再拒绝"
+  },
+  {
+    "id": "down-switch-off",
+    "file": "packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts",
+    "edits": [
+      {
+        "old": "RAISE EXCEPTION 'Approval down refused: a switch has left its initial mode' USING ERRCODE = '55000';",
+        "new": "NULL;"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "开关离开初态时回退不再拒绝"
+  },
+  {
+    "id": "down-evidence-off",
+    "file": "packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts",
+    "edits": [
+      {
+        "old": "RAISE EXCEPTION 'Approval down refused: ownership evidence has been recorded' USING ERRCODE = '55000';",
+        "new": "NULL;"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "已经记过归属时回退不再拒绝"
+  },
+  {
+    "id": "down-derive-off",
+    "file": "packages/core-backend/src/db/migrations/zzzz20261229238000_org_approvals.ts",
+    "edits": [
+      {
+        "old": "RAISE EXCEPTION 'Approval down refused: ownership cannot be derived again' USING ERRCODE = '55000';",
+        "new": "NULL;"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/approval-template-org.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "归属无法再次推导时回退不再拒绝"
+  },
+  {
+    "id": "scan-legacy-off",
+    "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+    "edits": [
+      {
+        "old": "count(*) FILTER (WHERE t.org_attribution = 'legacy')",
+        "new": "count(*) FILTER (WHERE false)"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/org-hard-rule-scanner.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "扫描不再把尚未归属的模板计为违规"
+  },
+  {
+    "id": "scan-system-off",
+    "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+    "edits": [
+      {
+        "old": "count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${systemApprovalTemplateSql('t')})",
+        "new": "count(*) FILTER (WHERE false)"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/org-hard-rule-scanner.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "扫描不再抓住冒充系统模板的行"
+  },
+  {
+    "id": "scan-several-off",
+    "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+    "edits": [
+      {
+        "old": "GROUP BY i.template_id HAVING count(DISTINCT i.org_id) > 1",
+        "new": "GROUP BY i.template_id HAVING false"
+      }
+    ],
+    "lanes": [
+      {
+        "testFile": "tests/integration/org-hard-rule-scanner.db.test.ts",
+        "integration": true
+      }
+    ],
+    "check": "扫描不再抓住被多家使用的业务模板"
+  }
+]
