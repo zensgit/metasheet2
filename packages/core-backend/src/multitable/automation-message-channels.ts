@@ -284,15 +284,19 @@ export function resolveDingTalkSources(
   return { staticUserIds, recipientFieldPaths, memberGroupRecipientFieldPaths, recordUserIds, recordMemberGroupIds, memberGroupIds }
 }
 
-/** Batched resolution keeps the membership relation to partition rows by the groups on each record. */
-export async function loadDingTalkGroupRecipients(query: QueryFn, memberGroupIds: string[], byGroup = false) {
+/**
+ * Batched resolution keeps the membership relation to partition rows by the groups on each record. Strict mode finds the
+ * groups of the given organization only: one of another organization is missing, like one nobody has.
+ */
+export async function loadDingTalkGroupRecipients(query: QueryFn, memberGroupIds: string[], orgId: string | undefined, byGroup = false) {
   const usersByGroup = new Map<string, string[]>()
   const memberGroupUserIds = new Set<string>()
   if (!memberGroupIds.length) return { missingGroupIds: [] as string[], memberGroupUserIds: [] as string[], usersByGroup }
 
+  const strict = isMultiOrgStrict()
   const existing = await query(
-    'SELECT id::text AS id FROM platform_member_groups WHERE id::text = ANY($1::text[])',
-    [memberGroupIds],
+    `SELECT id::text AS id FROM platform_member_groups WHERE id::text = ANY($1::text[])${strict ? ' AND org_id = $2' : ''}`,
+    [memberGroupIds, ...(strict ? [orgId ?? null] : [])],
   )
   const existingGroupIds = new Set((existing.rows as { id: string }[]).map((row) => row.id?.trim()).filter(Boolean))
   const missingGroupIds = memberGroupIds.filter((groupId) => !existingGroupIds.has(groupId))

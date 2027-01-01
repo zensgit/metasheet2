@@ -298,10 +298,10 @@ suite('organization of multitable work', () => {
       expect(posted).toEqual(['chat-a'])
       const { rows } = await query(`SELECT d.id, d.destination_id, d.status, d.reason FROM meta_automation_batch_deliveries d
         JOIN meta_automation_batches b ON b.id = d.batch_id WHERE b.rule_id = $1 ORDER BY d.destination_id`, [ruleId])
-      expect(rows).toEqual([
-        { id: expect.any(String), destination_id: 'chat-a', status: 'sent', reason: null },
-        { id: expect.any(String), destination_id: 'chat-b', status: 'failed', reason: 'dingtalk_refused' },
-      ])
+      // The batch says that one of them was not reached, and holds on to nothing of the other organization.
+      expect(rows).toEqual([{ id: expect.any(String), destination_id: 'chat-a', status: 'sent', reason: null }])
+      expect((await query('SELECT status, reason FROM meta_automation_batches WHERE rule_id = $1', [ruleId])).rows)
+        .toEqual([{ status: 'partly', reason: 'dingtalk_refused' }])
       const open = (authenticatedTenantId?: string) => loadAutomationBatchRows(query, {
         deliveryId: (rows[0] as { id: string }).id, userId: memberId, sheetId: sheetA, viewId, authenticatedTenantId,
       })

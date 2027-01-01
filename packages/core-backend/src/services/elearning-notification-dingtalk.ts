@@ -317,7 +317,7 @@ export async function prepareElearningDingTalkNotification(
 
   if (!enabled()) return { outcome: 'retryable', code: 'NOTIFICATION_DISABLED' }
   const fetchAccessToken: FetchAccessToken = deps.fetchAccessToken ?? (config => fetchDingTalkAppAccessToken(config, {
-    connectionAppKey: config.appKey, connectionIntegrationId: destination.integrationId, logUpstreamMessage: false,
+    connectionAppKey: config.appKey, connectionIntegrationId: destination.integrationId, connectionOrgId: config.orgId, logUpstreamMessage: false,
   }))
   let accessToken: string
   try {

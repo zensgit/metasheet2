@@ -163,7 +163,10 @@ export class AutomationBatchWorker {
       }
       return finish(query, id, 'failed', targets.reason)
     }
-    if (!targets.recipients.length) return finish(query, id, 'cancelled', 'no_recipients')
+    const { unreachable } = targets
+    if (!targets.recipients.length) {
+      return unreachable ? finish(query, id, 'failed', unreachable) : finish(query, id, 'cancelled', 'no_recipients')
+    }
 
     const deliveries = (await query(`SELECT coalesce(recipient_id,destination_id) AS recipient_id,status,reason FROM meta_automation_batch_deliveries
       WHERE batch_id=$1`, [id])).rows as Array<{ recipient_id: string; status: string; reason: string | null }>
@@ -203,7 +206,7 @@ export class AutomationBatchWorker {
     if (deliveries.some(d => d.status === 'failed' && d.reason === 'dingtalk_unavailable')) {
       return { done: true, retry: 'dingtalk_unavailable' }
     }
-    await finish(query, id)
+    await finish(query, id, unreachable ? 'failed' : undefined, unreachable)
     return { done: true, publish }
   }
 

@@ -6536,7 +6536,8 @@ export class AutomationExecutor {
     const renderedBody = renderAutomationTemplate(bodyTemplate, templateData).trim()
     const bodyWithLinks = composeDingTalkBodyWithLinks(renderedBody, linkLines)
 
-    const { missingGroupIds, memberGroupUserIds } = await loadDingTalkGroupRecipients(this.deps.queryFn, memberGroupIds)
+    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
+    const { missingGroupIds, memberGroupUserIds } = await loadDingTalkGroupRecipients(this.deps.queryFn, memberGroupIds, actingOrgId)
     if (missingGroupIds.length > 0) {
       return {
         actionType: 'send_dingtalk_person_message',
@@ -6582,7 +6583,6 @@ export class AutomationExecutor {
       }
     }
 
-    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
     const recipientsResult = isMultiOrgStrict()
       ? await readDingTalkRecipientsInOrg(this.deps.queryFn, userIds, actingOrgId)
       : await this.deps.queryFn(

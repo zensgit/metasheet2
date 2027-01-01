@@ -51,7 +51,8 @@ interface BatchAudience {
   rows: ReadonlyArray<{ id: string; data: Record<string, unknown> }>
 }
 
-type BatchRecipients = { ok: true; recipients: BatchRecipient[] } | { ok: false; reason: string }
+// `unreachable`: why some of what the rule names is not among the recipients. The batch says so; no delivery names them.
+type BatchRecipients = { ok: true; recipients: BatchRecipient[]; unreachable?: string } | { ok: false; reason: string }
 
 /** Personal links are narrowed before sending. A group has no single reader, so its
  * membership is narrowed on every open using that session's current authority. */
@@ -89,13 +90,19 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     if (!assignments.size) return { ok: false, reason: 'no_recipients' }
     const destinations = await loadDingTalkDestinations(query, [...assignments.keys()], sheetId, createdBy)
     const recipients: BatchRecipient[] = []
+    let unreachable: string | undefined
     for (const [userId, ids] of assignments) {
       const group = destinations.get(userId)
+      // It may be a destination of another organization, which a delivery of this one must not hold on to.
+      if (!group && isMultiOrgStrict()) {
+        unreachable = 'dingtalk_refused'
+        continue
+      }
       recipients.push(group?.enabled === true
         ? { userId, recordIds: [...ids], group }
         : { userId, recordIds: [], failureReason: 'dingtalk_refused' })
     }
-    return { ok: true, recipients }
+    return { ok: true, recipients, unreachable }
   }
 
   if (input.type !== 'send_dingtalk_person_message') return { ok: false, reason: 'action_changed' }
@@ -104,7 +111,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // once, but expand them per row so a group from one record never gains another's link.
   const sources = rows.map(({ id, data }) => ({ id, ...resolveDingTalkSources(config, data) }))
   const groups = [...new Set(sources.flatMap((row) => row.memberGroupIds))]
-  const { missingGroupIds, usersByGroup } = await loadDingTalkGroupRecipients(query, groups, true)
+  const { missingGroupIds, usersByGroup } = await loadDingTalkGroupRecipients(query, groups, acting.actingOrgId, true)
   if (missingGroupIds.length) return { ok: false, reason: 'member_group_missing' }
 
   const assignments = new Map<string, Set<string>>()
