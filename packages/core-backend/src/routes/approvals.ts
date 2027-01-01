@@ -68,6 +68,7 @@ import {
 } from '../services/approval-remind-notification'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
 import { hasApprovalInstance, lockApprovalInstance } from '../services/approval-instance-org-loader'
+import { insertApprovalRecordWithNotice } from '../services/approval-personal-enqueue'
 import {
   canReadApprovalInstance,
   canAccessBoundHandoffOrg,
@@ -3831,7 +3832,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   //
   // 催办 → 站内通知：同一事务里给当前节点的用户席位（不含催办人自己）各写一条站内通知
   // （`notification.sent`，带催办人、审批标题、审批编号和审批详情路径），与催办记录同成同败。
-  // 角色席位本轮不展开成员、不发通知，只在响应里报数量。外部通道（钉钉等）不在这里发。
+  // 角色席位本轮不展开成员、不发通知，只在响应里报数量。外部个人通知开启时只在事务中登记。
   //
   // 访问校验与详情 / 历史接口保持一致。
   //
@@ -3971,7 +3972,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           bridged,
         }
 
-        await client.query(
+        await insertApprovalRecordWithNotice(client, id,
           `INSERT INTO approval_records
            (instance_id, action, actor_id, actor_name, comment, from_status, to_status, from_version, to_version, metadata, ip_address, user_agent)
            VALUES ($1, 'remind', $2, $3, NULL, $4, $4, 0, 0, $5, $6, $7)`,
@@ -3984,6 +3985,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
             req.ip || null,
             req.get('user-agent') || null,
           ],
+          instance.source_system === 'platform',
         )
 
         const activeSeatsResult = await client.query<{ assignment_type: string; assignee_id: string }>(
@@ -4833,7 +4835,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           [newVersion, id],
         )
 
-        await client.query(
+        await insertApprovalRecordWithNotice(client, id,
           `INSERT INTO approval_records
            (instance_id, action, actor_id, actor_name, comment, from_status, to_status, from_version, to_version, metadata, ip_address, user_agent)
            VALUES ($1, 'approve', $2, $3, $4, $5, 'approved', $6, $7, $8, $9, $10)`,
@@ -5157,7 +5159,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
           [newVersion, id],
         )
 
-        await client.query(
+        await insertApprovalRecordWithNotice(client, id,
           `INSERT INTO approval_records
            (instance_id, action, actor_id, actor_name, reason, comment, from_status, to_status, from_version, to_version, metadata, ip_address, user_agent)
            VALUES ($1, 'reject', $2, $3, $4, $5, $6, 'rejected', $7, $8, $9, $10, $11)`,

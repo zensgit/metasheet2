@@ -21,6 +21,12 @@ try {
     'P3_SIGNOFF_RESTART status=STOP reason=backend_target_unconfirmed'
     exit 2
   }
+  # The check can also read a backend that a scheduled task keeps in the foreground. Restart-by-name
+  # needs a PM2 daemon; without one it would start a second, empty PM2.
+  if (-not ($proof -cmatch '^LIVEENV_PM2 .*\bdaemon_alive=true\b')) {
+    'P3_SIGNOFF_RESTART status=STOP reason=scheduled_backend'
+    exit 2
+  }
 
   # PM2 restart-by-name uses the existing app definition. Updating the env or
   # starting the ecosystem file here would import the operator's shell again.

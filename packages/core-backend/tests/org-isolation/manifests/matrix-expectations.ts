@@ -899,6 +899,14 @@ export const FOCUSED_CASES: readonly { file: string; test: string; rows: readonl
     ],
   },
   {
+    file: 'integration/dingtalk-outbound-org.db.test.ts',
+    test: 'sends the notice of an approval through the connection of its organization, and none to somebody who left it',
+    rows: [
+      'start src/index.ts MetaSheetServer.startOnce startApprovalPersonalNoticeWorker((function))',
+      'timer src/services/approval-personal-worker.ts startApprovalPersonalNoticeWorker setInterval(tick)',
+    ],
+  },
+  {
     file: 'unit/dingtalk-outbound-workers-org.test.ts',
     test: 'cancels a scheduled robot notification without an organization-owned destination',
     rows: [
@@ -1197,6 +1205,14 @@ export const CLOSED_SURFACE_CASES: Readonly<Record<string, readonly [member: str
   'POST /api/changes/:id/rollback': ['403 ADMIN_REQUIRED', '500'],
   'POST /api/schemas/:viewId/snapshot': ['403 ADMIN_REQUIRED', '201'],
   'GET /api/schemas/diff': ['403 ADMIN_REQUIRED', '400'],
+  'GET /api/events': ['403 FORBIDDEN', '200'],
+  'POST /api/events/emit': ['403 FORBIDDEN', '400 VALIDATION_ERROR'],
+  'POST /api/events/replay': ['403 FORBIDDEN', '400 VALIDATION_ERROR'],
+  'GET /api/events/stats': ['403 FORBIDDEN', '200'],
+  'POST /api/events/subscribe': ['403 FORBIDDEN', '400 VALIDATION_ERROR'],
+  'DELETE /api/events/subscribe/:subscriptionId': ['403 FORBIDDEN', '200'],
+  'OVERRIDE DELETE /api/events/subscribe/:subscriptionId': ['403 FORBIDDEN', '200'],
+  'GET /api/events/types': ['403 FORBIDDEN', '200'],
   'GET /api/gantt/:viewId': ['200', '200'],
   'POST /api/gantt/:viewId/tasks': ['400', '400'],
   'DELETE /api/gantt/:viewId/tasks/:taskId': ['200', '200'],

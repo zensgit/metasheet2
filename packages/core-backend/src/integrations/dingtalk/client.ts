@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isMultiOrgStrict } from '../../org/multi-org-mode'
-import { withDingTalkConnectionOperation } from '../../directory/connection-disable'
+import { withDingTalkConnectionOperation, type DingTalkConnectionQuery } from '../../directory/connection-disable'
 import { assertDingTalkCorpAllowed } from './runtime-policy'
 import { parseDingTalkDepartmentIds } from './directory-response-ids'
 import {
@@ -100,6 +100,8 @@ interface DingTalkRequestOptions {
   connectionAppKey?: string
   connectionIntegrationId?: string
   connectionOrgId?: string
+  /** Runs on the locked connection, before starting the side-effect request. */
+  beforeWorkNotificationSend?: (query: DingTalkConnectionQuery) => Promise<void>
   fetchFn?: typeof fetch
   /** Override the default per-request timeout (DT-HARDEN-06); applies PER ATTEMPT. */
   timeoutMs?: number
@@ -246,6 +248,13 @@ async function requestDingTalkDirectoryJson(
     signal: options?.signal,
     logUpstreamMessage: options?.logUpstreamMessage,
   })
+  const beforeSend = options?.beforeWorkNotificationSend
+  if (kind === 'send' && beforeSend) {
+    return withDingTalkConnectionOperation(options.connectionAppKey, async query => {
+      await beforeSend(query)
+      return perform()
+    }, options.connectionIntegrationId, options.connectionOrgId)
+  }
   return kind === 'send' || options?.connectionAppKey !== undefined
     ? withDingTalkConnectionOperation(options?.connectionAppKey, perform, options?.connectionIntegrationId, options?.connectionOrgId)
     : perform()

@@ -537,7 +537,7 @@ async function materialFixture() {
   Object.assign(row, { material_change_rules: null, material_change_rules_version: 0, material_change_rules_history: [] })
   const audits = []
   const request = {
-    tenantId: TENANT, projectNo: scope.projectNo, expectedTargetId: row.id, expectedVersion: 0,
+    tenantId: TENANT, projectNo: scope.projectNo, expectedTargetId: row.id, expectedVersion: 0, editorVersion: 2,
     rules: { active: { preset: 'custom', name: '方案 B', overrides: { path_changed: 'warn', added: 'auto' } }, saved: [] },
     recheckAccess: async () => true,
     onUpdated: async (trx, entry) => {

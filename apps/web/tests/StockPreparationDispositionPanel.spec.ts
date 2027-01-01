@@ -1053,6 +1053,35 @@ describe('Order disposition plan history', () => {
     expect(api.save).not.toHaveBeenCalled()
   })
 
+  it('still protects a newer copy after an unsaved earlier plan is recovered in settings', async () => {
+    const drafts = createRuleDraftSession(() => true)
+    const key = ref(0)
+    const first = { ...defaultPlan('custom'), name: 'Order copy' }
+    const binding = projectState('Order A', true)
+    const [newer] = binding.rules.saved
+    const api = {
+      read: vi.fn(async () => binding),
+      save: vi.fn(async (state: MaterialRulesState, rules: Configuration) => ({ ...state, version: state.version + 1, rules })),
+      history: vi.fn(async () => [{ version: 1, active: first }]),
+    }
+    mountRoot(() => h(StockPreparationOrderDisposition, { key: key.value, binding, rows: [], api, isZh: true, settingsOnly: true }), drafts)
+    await flushUpdates()
+    await click('查看历史方案')
+    await click('v1 · Order copy')
+    const owner = host.querySelector<HTMLSelectElement>('[data-testid="stock-prep-rule-owner"]')!
+    owner.value = 'reassign'
+    owner.dispatchEvent(new Event('change'))
+    await nextTick()
+    drafts.suspend()
+    expect(drafts.suspended.value).toBe(true)
+    key.value++
+    await flushUpdates()
+    expect(host.textContent).toContain('保存后会新增一份副本「Order copy (2)」')
+    await click('保存')
+    const restored = expect.objectContaining({ name: 'Order copy (2)', manual: { owner: 'reassign' } })
+    expect(api.save).toHaveBeenCalledWith(expect.anything(), { active: restored, saved: [newer, restored] })
+  })
+
   it('requires a fresh binding after a history registration change and accepts another order at its own revision', async () => {
     const history = mockHistory().mockRejectedValueOnce(new MaterialRulesHistoryChangedError('registration'))
     const { api, projectNo, onPreview } = await mountOrder(history, true)

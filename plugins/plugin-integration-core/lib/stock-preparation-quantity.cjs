@@ -15,6 +15,17 @@ function decimalText({ units, places }) {
   return `${units}e${-places}`
 }
 
+// Plain decimal text for non-negative stock and demand, including sub-unit amounts.
+function formatDecimal(units, places) {
+  if (places === 0) return String(units)
+  const digits = String(units).padStart(places + 1, '0')
+  const point = digits.length - places
+  let end = digits.length
+  while (end > point && digits[end - 1] === '0') end--
+  const whole = digits.slice(0, point)
+  return end === point ? whole : whole + '.' + digits.slice(point, end)
+}
+
 // The sheet and the snapshot store numbers. A long fraction takes the nearest number, as it always did:
 // refusing it would drop ordinary parts, since three levels of six decimals already exceed 17 digits.
 // Past the safe integers whole units would be lost, and an amount too small to store would become zero.
@@ -50,4 +61,4 @@ function isRoundedTotal(before, after, factors) {
   return (before === binary || before === rounded) && after === storableQuantity(decimalText(product))
 }
 
-module.exports = { toDecimal, multiplyDecimals, decimalText, storableQuantity, quantityProduct, isRounding, isRoundedTotal }
+module.exports = { toDecimal, multiplyDecimals, decimalText, formatDecimal, storableQuantity, quantityProduct, isRounding, isRoundedTotal }

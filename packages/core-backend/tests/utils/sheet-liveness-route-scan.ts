@@ -610,6 +610,8 @@ export const SHEET_ID_INPUTS: RegExp[] = [
   new RegExp(String.raw`\b(body|input|payload|parsed\.data|parse\.data)\??\.${SHEET_ID_NAME}\b`),
   new RegExp(String.raw`\{[^}]*\b${SHEET_ID_NAME}\b[^}]*\}\s*=\s*(req\.(body|query|params)|parsed?\.data)\b`),
   /\b(resolveSheetCapabilities|resolveSheetReadableCapabilities|resolveSheetCapabilitiesForUser|resolveSheetCapabilitiesForAccess|requireRecordReadable|loadSheetLiveness|assertSheetLive|loadSheetRow)\(/,
+  // A batch plan is sheet-addressed even when its caller only received a push id.
+  /\b(loadBatchSources|loadBatchPushPlan|previewBatchPush|previewBatchPushRoute|sendBatchPushGroup)\(/,
   // SQL keyed by sheet: `sheet_id = $1`, `= ANY($1)`, `IN (…)`, `<> $1`
   /\bsheet_id\s*(=\s*(\$\d|ANY\s*\()|IN\s*\(|<>|!=)/i,
   // query builders: where('sheet_id', …), whereIn('t.sheet_id', …)

@@ -518,6 +518,72 @@ describe('MetaAutomationManager', () => {
     expect(container.querySelectorAll('[placeholder]')).toHaveLength(2)
   })
 
+  it('labels merged actions on each card and only offers links for ordinary messages', async () => {
+    useLocale().setLocale('zh-CN')
+    const mergeRows = { viewId: 'view_grid' }
+    const { client } = mockClient([
+      fakeRule({
+        actionType: 'send_notification',
+        actionConfig: { userIds: ['user_1'], mergeRows },
+      }),
+      fakeRule({
+        id: 'rule_2',
+        actionType: 'send_dingtalk_group_message',
+        actionConfig: { destinationId: 'dt_1', publicFormViewId: 'view_form' },
+        actions: [
+          { type: 'send_dingtalk_group_message', config: { destinationId: 'dt_1', publicFormViewId: 'view_form' } },
+          { type: 'send_dingtalk_person_message', config: { userIds: ['user_1'], mergeRows, internalViewId: 'view_grid' } },
+          { type: 'send_dingtalk_group_message', config: { destinationId: 'dt_2', mergeRows, internalViewId: 'view_grid' } },
+        ],
+      }),
+      fakeRule({
+        id: 'rule_3',
+        actionType: 'start_approval',
+        actionConfig: { mergeRows: { templateId: 'workflow' }, batchApprovalPin: 'stored-pin' },
+      }),
+      fakeRule({
+        id: 'rule_4',
+        actionType: 'start_approval',
+        actionConfig: { templateId: 'ordinary' },
+      }),
+    ])
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const summary = (id: string) => container.querySelector(`[data-automation-rule="${id}"] .meta-automation__card-desc`)?.textContent
+    expect(summary('rule_1')).toContain('发送通知 · 合并多行')
+    expect(summary('rule_2')).toContain('发送钉钉个人消息 · 合并多行')
+    expect(summary('rule_2')).toContain('发送钉钉群消息 · 合并多行')
+    expect(summary('rule_2')).not.toContain('Grid')
+    expect(summary('rule_3')).toContain('整批审批')
+    expect(summary('rule_3')).not.toContain('stored-pin')
+    expect(summary('rule_4')).toContain('发起审批')
+    expect(container.querySelector('[data-automation-card-link="internal-view:view_grid"]')).toBeNull()
+    expect(container.querySelector('[data-automation-card-link="public-form:view_form"]')).not.toBeNull()
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(summary('rule_2')).toContain('Send DingTalk person message · Merge rows')
+    expect(summary('rule_2')).toContain('Send DingTalk group message · Merge rows')
+    expect(summary('rule_3')).toContain('Batch approval')
+    expect(summary('rule_4')).toContain('Start approval')
+  })
+
+  it('routes a merged rule to the full editor even when opened through quick edit', async () => {
+    const rule = fakeRule({
+      actionType: 'send_notification',
+      actionConfig: { userIds: ['user_1'], mergeRows: { viewId: 'view_grid' } },
+    })
+    const { client } = mockClient([rule])
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const { setupState } = app._instance!.subTree.component as unknown as {
+      setupState: { openEditForm(rule: AutomationRule): void }
+    }
+    setupState.openEditForm(rule)
+    await flushPromises()
+    expect(container.querySelector('[data-automation-field="name"]')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('[data-field="name"]')?.value).toBe(rule.name)
+  })
+
   it('localizes zh-CN card-level DingTalk links and preserves raw access summaries', async () => {
     useLocale().setLocale('zh-CN')
     const zhViews = [
@@ -1368,6 +1434,56 @@ describe('MetaAutomationManager', () => {
     // UpdateRecordConfig's real shape — the legacy { fieldId, value } had no executor case at all.
     expect(body.actionType).toBe('update_record')
     expect(body.actionConfig).toEqual({ fields: { fld_1: 'Done' } })
+  })
+
+  it.each([
+    ['en', '批量下推流程或发布版本已变化，请重新选择流程。', 'Select the workflow again.'],
+    ['zh-CN', '合并审批不能使用需要填写表单或手动选择办理人的流程。', '不能使用需要填写表单'],
+    ['en', 'BATCH_POST_CHANGED', 'post-specific input'],
+    ['en', 'BATCH_WORKFLOW_UNAVAILABLE', 'Check this sheet’s batch workflow settings'],
+  ] as const)('keeps a refused batch approval open and shows readable %s feedback for %s', async (locale, message, expected) => {
+    useLocale().setLocale(locale)
+    const templateId = 'fcae3d43-9737-4a80-8696-713ad70c0771'
+    const actionConfig = { mergeRows: { templateId }, batchApprovalPin: 'server-version' }
+    const rule = fakeRule({ actionType: 'start_approval', actionConfig, executionMode: 'workflow_job_v1' })
+    const { client, fetchFn } = mockClient([rule], { patchError: { status: 400, code: 'VALIDATION_ERROR', message } })
+    vi.spyOn(client, 'getBatchWorkflowSettings').mockResolvedValue({ templateId })
+    vi.spyOn(client, 'getBatchWorkflowForm').mockResolvedValue({
+      definitionId: 'definition', template: { id: templateId, name: 'Materials', formFields: [] },
+    })
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    container.querySelector<HTMLButtonElement>('[data-automation-edit]')!.click()
+    await flushPromises()
+    container.querySelector<HTMLButtonElement>('[data-action="save"]')!.click()
+    await flushPromises()
+    const patch = fetchFn.mock.calls.find(([, init]) => init?.method === 'PATCH')
+    expect(JSON.parse(String(patch?.[1]?.body)).actionConfig).toStrictEqual(actionConfig)
+    const error = container.querySelector('.meta-rule-editor__footer [data-field="saveError"]')
+    expect(error?.textContent).toContain(expected)
+    expect(error?.textContent).not.toMatch(/BATCH_|VALIDATION_ERROR|server-version/)
+    expect(container.querySelector('[data-field="mergeApprovalReselect"]')).not.toBeNull()
+    app.unmount()
+  })
+
+  it('keeps a refused enable off, explains the creator restriction and never sends an action config', async () => {
+    const rule = fakeRule({
+      enabled: false, actionType: 'start_approval',
+      actionConfig: { mergeRows: { templateId: 'workflow' }, batchApprovalPin: 'server-version' },
+    })
+    const { client, fetchFn } = mockClient([rule], {
+      patchError: { status: 400, code: 'VALIDATION_ERROR', message: '请由规则创建人设置或启用合并审批。' },
+    })
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const toggle = () => container.querySelector<HTMLInputElement>('[data-automation-toggle] input')!
+    toggle().click()
+    await flushPromises()
+    const patch = fetchFn.mock.calls.find(([, init]) => init?.method === 'PATCH')
+    expect(JSON.parse(String(patch?.[1]?.body))).toStrictEqual({ enabled: true })
+    expect(toggle().checked).toBe(false)
+    expect(container.querySelector('[data-field="managerError"]')?.textContent).toContain('Only the rule creator')
+    app.unmount()
   })
 
   it('toggles rule enabled/disabled', async () => {
@@ -3254,6 +3370,37 @@ describe('MetaAutomationManager', () => {
 
   it('keeps the successful test-run sentence byte-identical without read or conversion steps', async () => {
     expect(await successfulTestStatus(fakeRule())).toBe('Test run succeeded (32 ms).')
+  })
+
+  it.each([
+    ['zh-CN', 'send_notification'],
+    ['en', 'send_dingtalk_group_message'],
+    ['en', 'send_dingtalk_person_message'],
+  ] as const)('explains the simulated merge on the %s test result for %s', async (locale, actionType) => {
+    useLocale().setLocale(locale)
+    const rule = fakeRule({ actionType, actionConfig: { userIds: ['user_1'], mergeRows: { viewId: 'view_grid' } } })
+    const text = await successfulTestStatus(rule, [{
+      actionType, status: 'success', simulated: true,
+      output: { dryRun: true, dispatched: false, plan: { wouldMerge: true, message: 'private title' } },
+    }])
+    expect(text).toContain('32 ms')
+    expect(text).toContain(locale === 'zh-CN'
+      ? '只模拟合并消息，不会将行加入批次，也不会发送消息'
+      : 'only simulates merged messages. No rows are batched and no message is sent')
+    expect(text).not.toContain('private title')
+    if (actionType === 'send_dingtalk_person_message') expect(text).toContain('recipients were not checked')
+  })
+
+  it.each(['zh-CN', 'en'])('explains in %s that the simulation creates no approval', async locale => {
+    useLocale().setLocale(locale)
+    const mergeRows = { templateId: 'workflow' }
+    const rule = fakeRule({ actionType: 'start_approval', actionConfig: { mergeRows, batchApprovalPin: 'server-version' } })
+    const text = await successfulTestStatus(rule, [{
+      actionType: 'start_approval', status: 'success', simulated: true,
+      output: { dryRun: true, dispatched: false, plan: { wouldMerge: true, mergeRows } },
+    }])
+    expect(text).toContain(locale === 'zh-CN' ? '只模拟整批审批，不会创建审批' : 'No approval is created.')
+    expect(text).not.toMatch(/server-version|wouldMerge|merged messages|合并消息/)
   })
 
   it('says that a top-level read was simulated', async () => {

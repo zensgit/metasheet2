@@ -89,6 +89,16 @@ describe('ElearningCertificateWalletSection', () => {
     expect(view.textContent).toContain('Course completion')
   })
 
+  it('can retrieve a newly issued certificate without reloading the whole classroom', async () => {
+    h.list.mockResolvedValueOnce([]).mockResolvedValueOnce([certificate({ backgroundImageUrl: null })])
+    const view = mountView()
+    await flushUi()
+    expect(view.textContent).not.toContain(SERIAL)
+    view.querySelector<HTMLButtonElement>('[data-testid="elearning-certificate-wallet-refresh"]')!.click()
+    await flushUi()
+    expect(view.textContent).toContain(SERIAL)
+  })
+
   it('keeps load failure distinct from an empty certificate wallet', async () => {
     h.list.mockRejectedValueOnce(new Error('network'))
     const view = mountView()

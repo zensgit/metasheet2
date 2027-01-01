@@ -968,7 +968,8 @@ async function appliedWriteFixture(fields, archived = {}, reason = fields.compon
   })
   const writeJournal = updates => {
     const intent = buildExecutionIntent({ planDigest: row.plan_digest, plan: { decisions: updates.map(update =>
-      ({ decision: 'update', idempotencyKey: update.target, patch: update.patch })) },
+      ({ decision: 'update', idempotencyKey: update.target, patch: update.patch,
+        conflictSummary: { type: 'change_plan_update', changePlanId: row.plan_id } })) },
     expectedRecords: new Map(updates.map(update => [update.target, { id: update.id, version: update.version, row: update.prior }])) })
     Object.assign(row, { intent_digest: intent.digest, intent_version: intent.version, intent_entry_count: intent.entryCount,
       intent_chunks: structuredClone(intent.chunks) })
@@ -1050,6 +1051,27 @@ test('ordinary write history binds one signed physical line and the same plan be
   assert.deepEqual(await read(undefined, []), [])
   review()
   assert.deepEqual(await read([other, expected.snapshotLineId]), [{ ...expected, reviewedAt: row.reviewed_at.toISOString() }])
+})
+
+test('a unit on the same patch preserves verified name and specification history', async () => {
+  const { readBoth, updates, writeJournal } = await appliedWriteFixture(pairedChanges())
+  const original = await readBoth()
+  assert.equal(original.appliedSpecChanges.length, 1)
+  assert.equal(original.appliedNameChanges.length, 1)
+  const [update] = updates
+  update.prior.designUnit = 'box'
+  update.patch.designUnit = 'pc'
+  writeJournal(updates)
+  assert.deepEqual(await readBoth(), original)
+  for (const damaged of [
+    { prior: { ...update.prior, componentName: 'Other' } },
+    { patch: { ...update.patch, designUnit: 'box' } },
+    { patch: { ...update.patch, componentSpec: 'M3' } },
+    { patch: { ...update.patch, material: 'extra' } },
+  ]) {
+    writeJournal([{ ...update, ...damaged }])
+    assert.deepEqual(await readBoth(), { appliedSpecChanges: [], appliedNameChanges: [] })
+  }
 })
 
 test('a direct name-only write binds the archived line before and after review in one evidence read', async () => {

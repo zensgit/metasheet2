@@ -45,7 +45,7 @@ describe('e-learning event notification collector', () => {
   it('defaults every capability option off and excludes persisted keys before the bounded order', async () => {
     const query = vi.fn(async (sql: string, params?: unknown[]) => {
       expect(marker(sql)).toBe('elearning-notification-events:collect')
-      expect(params).toEqual([SINCE, 100, false, false, false])
+      expect(params).toEqual([SINCE, 100, false, false, false, false])
       expect(sql.indexOf('WHERE NOT EXISTS')).toBeGreaterThan(sql.indexOf('FROM event_candidates candidate'))
       expect(sql.indexOf('WHERE NOT EXISTS')).toBeLessThan(sql.indexOf('LIMIT $2'))
       expect(sql).toContain('candidate.org_id ASC')
@@ -73,7 +73,7 @@ describe('e-learning event notification collector', () => {
       query: async (sql, params) => {
         calls.push({ sql, params })
         if (marker(sql) === 'elearning-notification-events:collect') {
-          expect(params).toEqual([SINCE, 7, true, true, true])
+          expect(params).toEqual([SINCE, 7, true, true, true, false])
           expect(sql).toContain('AND $3::boolean')
           expect(sql).toContain('AND $4::boolean')
           expect(sql).toContain('AND $5::boolean')

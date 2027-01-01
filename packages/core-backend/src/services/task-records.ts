@@ -65,6 +65,7 @@ import { fingerprintTaskCreate, isCreateKey, isPrintableId, isStorableText, reso
 import { taskCountsSignal } from './task-counts-realtime'
 import { subtaskProgressSql, visibleSubtasksSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskId } from './task-ids-runtime'
+import { canNudgeAny } from './task-nudge'
 import { enqueueTaskEventNotifications, type WrittenTaskEvent } from './task-notification-producer'
 import { assertActiveOrgMembers } from './task-org-members'
 import { assertTaskAccess } from './task-member-access'
@@ -157,7 +158,8 @@ function changedAssigneeRows(before: TaskAssigneeRow[], after: TaskAssigneeRow[]
 /**
  * `wholeTaskConfirmed: false` is a page saying it asked for no confirmation, because it showed a
  * write to the part of the caller alone. Assignees and mode can change without a new version, so
- * this is checked on the rows read under the lock: in `any` mode the write covers every assignee.
+ * this is checked on the rows read under the lock: in `any` mode the write covers every assignee,
+ * in `all` mode it can only reach someone else by clearing their part (reopening with scope `all`).
  * `true` covers whoever is assigned by then, as the question names no people. A client that sends
  * nothing keeps the old answer.
  */
@@ -166,12 +168,14 @@ function requireWholeTaskConfirmed(
   actorId: string,
   mode: string,
   rows: readonly TaskAssigneeRow[],
-  changes: boolean,
+  changed: readonly TaskAssigneeRow[],
+  flipped: boolean,
 ): void {
   if (confirmed !== undefined && typeof confirmed !== 'boolean') fail(422, 'INVALID_WHOLE_TASK_CONFIRMED')
-  if (confirmed === false && mode === 'any' && changes && rows.some((row) => row.userId !== actorId)) {
-    fail(409, 'WHOLE_TASK_UNCONFIRMED')
-  }
+  if (confirmed !== false) return
+  // Taking back one's own part can also flip an `all` task to open; that is still one's own part.
+  const affected = mode === 'any' && (flipped || changed.length > 0) ? rows : changed
+  if (affected.some((row) => row.userId !== actorId)) fail(409, 'WHOLE_TASK_UNCONFIRMED')
 }
 
 /** The user ids of assignee rows, for the counts signal (task-counts-realtime.ts). */
@@ -795,6 +799,9 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
   const access = { actingOrgId: input.orgId }
   const showSource = sourceRow && await isSheetInsideFence(plainDb.query, String(sourceRow.sheet_id), access)
     && (sourceRow.base_id == null || await isBaseInsideFence(plainDb.query, String(sourceRow.base_id), access))
+  const waiting = assignees.filter((entry) => entry.completedAt === null && entry.userId !== input.actorId).map((entry) => entry.userId)
+  const canNudge = String(row.created_by) === input.actorId && row.status === 'open' && waiting.length > 0
+    && await canNudgeAny(plainDb, input.orgId, waiting)
   return {
     id: String(row.id),
     title: String(row.title),
@@ -819,6 +826,8 @@ export async function getTask(input: { orgId: string; actorId: string; taskId: s
     canDelete: can(roles, 'delete'),
     canComment: can(roles, 'comment'),
     canLeave: can(roles, 'leave'),
+    // Absent where nobody could be reached: most environments send no work notifications.
+    ...(canNudge ? { canNudge: true as const } : {}),
     version: Number(row.version),
     parentId: row.parent_id === null || row.parent_id === undefined ? null : String(row.parent_id),
     depth: Number(row.depth),
@@ -1115,7 +1124,7 @@ export async function completeTask(input: {
       wasDone: task.status === 'done',
     })
     const flipped = (task.status === 'done') !== next.done
-    requireWholeTaskConfirmed(input.wholeTaskConfirmed, input.actorId, task.mode, rows, flipped || changedAssigneeRows(rows, next.rows).length > 0)
+    requireWholeTaskConfirmed(input.wholeTaskConfirmed, input.actorId, task.mode, rows, changedAssigneeRows(rows, next.rows), flipped)
     await writeChangedAssignees(db, input.taskId, rows, next.rows)
     if (flipped) await writeTaskDoneState(db, input.taskId, next.done, now)
     const written = await writeEvents(db, input.taskId, next.events, now)
@@ -1156,7 +1165,7 @@ export async function reopenTask(input: {
     })
     const done = computeTaskDone({ mode: task.mode, assigneeRows: next.rows })
     const flipped = (task.status === 'done') !== done
-    requireWholeTaskConfirmed(input.wholeTaskConfirmed, input.actorId, task.mode, rows, flipped || changedAssigneeRows(rows, next.rows).length > 0)
+    requireWholeTaskConfirmed(input.wholeTaskConfirmed, input.actorId, task.mode, rows, changedAssigneeRows(rows, next.rows), flipped)
     await writeChangedAssignees(db, input.taskId, rows, next.rows)
     if (flipped) await writeTaskDoneState(db, input.taskId, done, now)
     const written = await writeEvents(db, input.taskId, next.events, now)

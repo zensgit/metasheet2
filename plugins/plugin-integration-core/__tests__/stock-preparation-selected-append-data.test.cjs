@@ -2,7 +2,8 @@
 
 const assert = require('node:assert/strict')
 const { attest } = require('./fixtures/selected-execution-evidence.cjs')
-const test = require('node:test')
+const tests = []
+const test = (name, fn) => tests.push([name, fn])
 const { createHash } = require('node:crypto')
 const { buildSelectedAppendData } = require('../lib/stock-preparation-selected-append-data.cjs')
 const { indexSelectedAppendReceipts, indexSelectedDispatchOccurrences } = require('../lib/stock-preparation-selected-dispatch-plan.cjs')
@@ -113,7 +114,7 @@ test('2 → 5 yields a physically bound, typed add of 3 or a separate demand of 
       projectNo: scope.projectNo, active: true, idempotencyKey: recordKey, componentSourceId: 'part', parentSourceId: 'root',
       path: JSON.stringify(path), depth: 1, componentCode: 'drawing', componentName: 'name', componentSpec: 'M1',
       parentComponentCode: 'parent-drawing', parentComponentName: 'root-name', material: 'steel', sourceVersion: 'v1',
-      totalQuantity: quantity, lastPlmRefreshRunId: operationId, lastPlmRefreshAt: plannedAt,
+      totalQuantity: quantity, designUnit: 'mg', lastPlmRefreshRunId: operationId, lastPlmRefreshAt: plannedAt,
       lastPlmRefreshDecision: 'add', lastPlmConflictSummary: '',
     }
     assert.deepEqual(append, {
@@ -132,6 +133,16 @@ test('2 → 5 yields a physically bound, typed add of 3 or a separate demand of 
     assert.deepEqual(read, { ...expected, [EXISTING_ROW_RECORD_REF]: { id: 'new-record', version: 1 } })
     assert.ok(!JSON.stringify(append).includes('old-private'))
   }
+})
+
+test('a legacy sheet without a unit column keeps the same verified append receipt', () => {
+  const input = fixture()
+  const expected = materialize(input)
+  delete expected.fieldIdMap.designUnit
+  delete expected.data[map.designUnit]
+  delete input.target.fieldIdMap.designUnit
+  delete input.rows[0].row.designUnit
+  assert.deepEqual(materialize(input), expected)
 })
 
 test('changing model on a completed 4 requires explicit increment treatment, then adds only 2 in the new model', () => {
@@ -327,3 +338,5 @@ test('mismatched registration, unverifiable split stamps, copied proof or stale 
   split.appendReceipt = { ...split.appendReceipt }
   refused(input, 'APPEND_RECEIPT_UNVERIFIED')
 })
+
+require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-selected-append-data.test.cjs', tests)
