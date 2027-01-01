@@ -2713,6 +2713,96 @@ describe('UserManagementView', () => {
     expect(reads).toBe(scenario === 'retry' ? 2 : 1)
   })
 
+  it('shares a pending access preset retry with subsequent retries and the template', async () => {
+    const base = createApiImplementation(callLog)
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    onTestFinished(release)
+    let reads = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      if (String(input) !== '/api/admin/access-presets') return base(input, init)
+      if (++reads === 1) return createJsonResponse({ ok: false }, 503)
+      await pending
+      return createJsonResponse({ ok: true, data: {
+        items: [], capabilities: { explicitNamespaceAdmission: true, dingTalkOpenIdReview: true },
+      } })
+    })
+    await mountMembers()
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    const retry = findButtonByText(container!, '重试加载')
+    retry.click()
+    retry.click()
+    findButtonByText(container!, '批量导入').click()
+    await flushUi()
+    findButtonByText(container!, '下载 CSV 模板').click()
+    await flushUi(20)
+    expect(reads).toBe(2)
+    expect(clickedAnchors).toEqual([])
+    release()
+    await waitForCondition(() => clickedAnchors.length === 1)
+    expect(createdBlobParts.join('').split('\n')[0].split(',')[13]).toBe('钉钉 OpenID')
+  })
+
+  it.each([
+    ['下载 CSV 模板', 'fail'],
+    ['导出以便修改', 'fail'],
+    ['下载 CSV 模板', 'success'],
+    ['导出以便修改', 'success'],
+  ])('checks the newest access preset retry for %s (%s)', async (label, result) => {
+    const base = createApiImplementation(callLog)
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    onTestFinished(release)
+    let reads = 0
+    let finishRetry!: () => void
+    const retry = new Promise<void>(resolve => { finishRetry = resolve })
+    onTestFinished(finishRetry)
+    let hold = false
+    let waiting = false
+    const template = label === '下载 CSV 模板'
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/admin/access-presets') {
+        if (++reads === 1) return createJsonResponse({ ok: true, data: { items: [] } })
+        if (result === 'fail') return createJsonResponse({ ok: false }, 503)
+        await retry
+        return createJsonResponse({ ok: true, data: {
+          items: [], capabilities: { explicitNamespaceAdmission: true, dingTalkOpenIdReview: true },
+        } })
+      }
+      if (hold && url.pathname === (template ? '/api/admin/roles' : '/api/admin/users')) {
+        waiting = true
+        await pending
+      }
+      return base(input, init)
+    })
+    await mountMembers()
+    if (template) {
+      findButtonByText(container!, '邀请用户').click()
+      await flushUi()
+      findButtonByText(container!, '批量导入').click()
+      await flushUi()
+    }
+    hold = true
+    findButtonByText(container!, label).click()
+    await waitForCondition(() => waiting)
+    findButtonByText(container!, template ? '单个邀请' : '邀请用户').click()
+    await flushUi()
+    findButtonByText(container!, '重试加载').click()
+    await flushUi(20)
+    expect(reads).toBe(2)
+    expect(clickedAnchors).toEqual([])
+    release()
+    await flushUi(20)
+    expect(clickedAnchors).toEqual([])
+    finishRetry()
+    if (result === 'success') {
+      await waitForCondition(() => clickedAnchors.length === 1)
+      expect(createdBlobParts.join('').split('\n')[0].split(',')[template ? 13 : 7]).toBe('钉钉 OpenID')
+    }
+  })
+
   it('fails closed for a populated OpenID column when the review capability is absent', async () => {
     await mountMembers()
     findButtonByText(container!, '邀请用户').click()

@@ -4338,6 +4338,8 @@ async function loadRoles(session?: InviteSession): Promise<boolean> {
 // Downloads must distinguish a missing capability from a response still in flight.
 let accessPresetsReady: Promise<boolean> | undefined
 function loadAccessPresets(): Promise<boolean> {
+  if (accessPresetsReady && namespaceAdmissionCapability.value === 'unknown') return accessPresetsReady
+  namespaceAdmissionCapability.value = 'unknown'
   accessPresetsReady = readAccessPresets(inviteSession)
   return accessPresetsReady
 }
@@ -6465,6 +6467,11 @@ async function rowsFromUpload(file: File): Promise<Array<Record<string, string>>
   return parseCsv(text)
 }
 
+// A manual retry can replace the initial read while we load a workbook or a member list.
+function latestDownloadPresets(session: InviteSession) {
+  return inviteStillCurrent(session) && accessPresetsReady
+}
+
 async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
   if (!syncInviteSession()) return
   const session = inviteSession
@@ -6473,6 +6480,8 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
     loadAttendanceOnboardingOptions(session), loadAttendanceOrgOptions(session),
   ])
   if (!presetsLoaded || !inviteStillCurrent(session)) return
+  const xlsx = kind === 'xlsx' ? await import('xlsx').catch(() => null) : null
+  if (!(await latestDownloadPresets(session)) || !inviteStillCurrent(session)) return
   const reference = [
     ['填写说明', '在用户列填写，每行一人；邮箱必填。姓名留空将使用邮箱前缀。'],
     ['填写说明', '手机号、员工号及日期建议设为文本。日期格式 YYYY-MM-DD。'],
@@ -6492,11 +6501,12 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
   if (!profileComplete) reference.push(['部门与岗位', '目录暂不可用。请手动填写部门和岗位。'])
   if (!rolesLoaded) reference.push(['角色', '角色目录暂不可用，请刷新后重新下载。'])
   if (attendanceSetupLoadError.value) reference.push(['考勤', attendanceSetupLoadError.value])
-  const downloadCsv = () => downloadText('user-import-template.csv', buildImportTemplateCsv(reference, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
-  if (kind === 'csv') { downloadCsv(); return }
+  const downloadCsv = () => {
+    downloadText('user-import-template.csv', buildImportTemplateCsv(reference, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
+    if (kind === 'xlsx') setStatus('Excel 模板暂不可用，已改为下载 CSV', 'error')
+  }
+  if (!xlsx) { downloadCsv(); return }
   try {
-    const xlsx = await import('xlsx')
-    if (!inviteStillCurrent(session)) return
     const book = xlsx.utils.book_new()
     const sheet = buildImportSheet(xlsx.utils, openIdReviewEnabled.value)
     xlsx.utils.book_append_sheet(book, sheet, '用户')
@@ -6505,9 +6515,7 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
     xlsx.utils.book_append_sheet(book, guide, '填写参考')
     xlsx.writeFile(book, 'user-import-template.xlsx')
   } catch {
-    if (!inviteStillCurrent(session)) return
-    downloadCsv()
-    setStatus('Excel 模板暂不可用，已改为下载 CSV', 'error')
+    if (inviteStillCurrent(session)) downloadCsv()
   }
 }
 
@@ -6786,7 +6794,7 @@ async function exportUsersForUpdate(): Promise<void> {
     selectedUserIds.value.length > 0 ? selectedUsers.value : collectFilteredUsers(),
     accessPresetsReady ?? loadAccessPresets(),
   ])
-  if (!presetsLoaded || !inviteStillCurrent(session)) return
+  if (!presetsLoaded || !(await latestDownloadPresets(session)) || !inviteStillCurrent(session)) return
   downloadText('user-update.csv', buildUpdateExportCsv(source, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
   setStatus(`已导出 ${source.length} 名用户，可修改后重新导入`)
 }
