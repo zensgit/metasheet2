@@ -502,6 +502,8 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
     // The W4 variable is asserted unset INSIDE the test, not assumed: vitest
     // env leakage across files would otherwise make this leg vacuous.
     expect(process.env[W4_ENV]).toBeUndefined()
+    // Each control must work in isolation, without the posture left by T-B3.
+    await setPosture(groupOrg, 'group_authoritative')
     process.env[W7_ENV] = groupOrg.toLowerCase()
     try {
       const result = await issue(groupOrg, groupUser, groupShift)
@@ -534,6 +536,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
     // runs while the outer fingerprint is null, silently breaking the
     // source-definition conjunct on every punch.
     expect(process.env[W4_ENV], 'W4 var must be UNSET — asserted, not assumed').toBeUndefined()
+    await setPosture(groupOrg, 'group_authoritative')
     process.env[W7_ENV] = groupOrg.toLowerCase()
 
     const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as {
@@ -638,6 +641,7 @@ describeDb('W7-1b — issuance seam, mirror gate and ruling-7 controls (real hos
       // Paired positive control: the env really parses — an entry that DOES
       // match a group_authoritative org yields the group arm in the same run,
       // so `off` is not being produced by a mis-parsed variable.
+      await setPosture(groupOrg, 'group_authoritative')
       process.env[W7_ENV] = `${allowlistOnlyOrg.toLowerCase()},${groupOrg.toLowerCase()}`
       const matching = await resolveArm(groupOrg)
       expect(matching.effectiveState).toBe('group_authoritative')
