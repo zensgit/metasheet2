@@ -114,8 +114,10 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
         const unknown = await send(randomUUID())
         const refused = await send(old)
         expect.soft({ status: refused.status, text: refused.text }).toEqual({ status: unknown.status, text: unknown.text })
-        expect.soft([unknown.status, unknown.code]).toEqual([422, 'OUTDOOR_PHOTO_INVALID'])
+        // An operation is refused as a whole, whatever photo it names, until attendance enforces the organization of the session.
+        expect.soft([unknown.status, unknown.code]).toEqual(how.operation ? [403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED'] : [422, 'OUTDOOR_PHOTO_INVALID'])
         expect.soft(await requests()).toEqual([])
+        if (how.operation) return
         const reply = await send(current)
         expect(reply.status, reply.text).toBe(202)
         expect(reply.data.data.request.org_id).toBe(orgs.b)
