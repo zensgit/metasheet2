@@ -67,6 +67,7 @@
     "packages/core-backend/src/routes/elearning-manual-grading.ts",
     "packages/core-backend/src/routes/elearning-media-playback.ts",
     "packages/core-backend/src/routes/elearning-media.ts",
+    "packages/core-backend/src/routes/elearning-onboarding.ts",
     "packages/core-backend/src/routes/elearning-pilot.ts",
     "packages/core-backend/src/routes/elearning-portal.ts",
     "packages/core-backend/src/routes/elearning-profile.ts",
@@ -276,9 +277,76 @@
     {
       "root": "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
       "members": [
-        "packages/core-backend/src/integrations/integration-capability-resolve-background.ts"
+        "packages/core-backend/scripts/start-recovery-local.mts",
+        "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
+        "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+        "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+        "packages/core-backend/scripts/verify-timemachine-workbench.mts",
+        "packages/core-backend/src/index.ts",
+        "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
+        "packages/core-backend/src/services/approval-personal-channels.ts",
+        "packages/core-backend/src/services/approval-personal-worker.ts",
+        "scripts/attendance/acceptance/acp1b-browser-realdb.mts",
+        "scripts/attendance/acceptance/acp1b-full-app-realdb.mts",
+        "scripts/ops/attendance-selfservice-fixture-verify.mts"
       ],
-      "edges": []
+      "edges": [
+        [
+          "packages/core-backend/scripts/start-recovery-local.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-archive-server.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "packages/core-backend/scripts/verify-recovery-manual-checkpoint.mts",
+          "packages/core-backend/src/index.ts",
+          "require"
+        ],
+        [
+          "packages/core-backend/scripts/verify-timemachine-workbench.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "packages/core-backend/src/index.ts",
+          "packages/core-backend/src/services/approval-personal-worker.ts",
+          "import"
+        ],
+        [
+          "packages/core-backend/src/services/approval-personal-channels.ts",
+          "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
+          "import"
+        ],
+        [
+          "packages/core-backend/src/services/approval-personal-worker.ts",
+          "packages/core-backend/src/services/approval-personal-channels.ts",
+          "import"
+        ],
+        [
+          "scripts/attendance/acceptance/acp1b-browser-realdb.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "scripts/attendance/acceptance/acp1b-full-app-realdb.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ],
+        [
+          "scripts/ops/attendance-selfservice-fixture-verify.mts",
+          "packages/core-backend/src/index.ts",
+          "dynamic-import"
+        ]
+      ]
     }
   ],
   "directEdges": [
@@ -315,6 +383,12 @@
     [
       "packages/core-backend/src/routes/me-notification-wiring.ts",
       "packages/core-backend/src/integrations/integration-capability-resolve.ts",
+      "import",
+      false
+    ],
+    [
+      "packages/core-backend/src/services/approval-personal-channels.ts",
+      "packages/core-backend/src/integrations/integration-capability-resolve-background.ts",
       "import",
       false
     ]
@@ -820,8 +894,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "6bd055f99cd664d7d0ca2dbda6195efcc9a95fd713278828ee48538003b93268",
-      "review": "Re-reviewed the R87 native-flow additions: deploymentHandoffConfig still loads only the constant plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs validator from the source or compiled layout selected by existsSync. The new flow imports are type-only, and release/CC changes add no dynamic module target. Request and deployment data cannot select a module path."
+      "sourceHash": "5457baf13cab106367523ccb51d4bbd40eb217266e63b5ea1f35f4fd01080137",
+      "review": "Re-reviewed the R87 native-flow additions: deploymentHandoffConfig still loads only the constant plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs validator from the source or compiled layout selected by existsSync. The new flow imports are type-only, and release/CC changes add no dynamic module target. Re-reviewed the material version stored with each step result: it adds one numeric field and changes no load. Request and deployment data cannot select a module path."
     },
     {
       "from": "packages/core-backend/src/util/resolve-plugin-attendance-lib.ts",
@@ -1080,6 +1154,70 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "scripts/ops/stock-prep-offline-human.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "52c98328681991fb2293e73ee304f5ee334ced8fc814af1a338fcffba52c0a8a",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
+      "from": "scripts/ops/stock-prep-offline-sandbox.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "b8dcd68cf531d16c22d0233bb75602c1a6011c731bc55f7d2cf66a97ebdb5377",
+      "review": "Offline B4 recovery and human rehearsal use computed dynamic imports and requires for isolated synthetic fixtures. Targets are fixed by the offline kit and remain outside the literal-load proof, so each occurrence is pinned to this source digest for review."
+    },
+    {
       "from": "scripts/ops/stock-preparation-erp-material-sync-realdb-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
@@ -1132,7 +1270,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "58170607bab1e8dd31b87ea6bf8ccddb5e9c6ce9dde286863fead8fd1af9dedc",
+      "sourceHash": "7c652c520c8f95984ee524dbaac975b7ea485893ebfed1bea00ee5b3fd29063e",
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
@@ -1227,7 +1365,7 @@
     },
     {
       "path": "plugins/plugin-elearning/package.json",
-      "sha256": "e61561fabd8fdedec3dfd19e094d3fbaf5e7e27ee6e52d053a6fd6627ed9f5a6"
+      "sha256": "e27f0b84ffe10d82e0b0cbaafd874933d73d52bab4760eef05c8a41dca5ad9d2"
     },
     {
       "path": "plugins/plugin-integration-core/package.json",

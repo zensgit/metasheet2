@@ -6158,7 +6158,7 @@ describe('MetaAutomationRuleEditor', () => {
       const payloadSource = source.slice(source.indexOf('function buildPayload('))
       const rebuilt = new Set<string>()
       for (const match of payloadSource.matchAll(/if \(action\.type === '([a-z_]+)'\) \{([\s\S]*?)\n {4}\}/g)) {
-        if (match[2].includes('buildActionConfigFromOriginal(')) rebuilt.add(match[1])
+        if (/build(?:ActionConfigFromOriginal|MessageActionConfig)\(/.test(match[2])) rebuilt.add(match[1])
       }
       // Sanity: the scan actually found the branches (a regex that matches nothing must not pass).
       expect(rebuilt.size).toBeGreaterThanOrEqual(8)

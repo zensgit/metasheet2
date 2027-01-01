@@ -1,4 +1,6 @@
 import { requiredSuiteJobBody } from './plugin-tests-workflow-contract.mjs'
+import { inventoryFile, verifyMigrationInventory } from './onprem-migration-inventory.mjs'
+import { stageCompiledRuntime } from './onprem-stage-compiled.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -22,6 +24,70 @@ function runBash(script, root) {
     },
     encoding: 'utf8',
     input: script,
+  })
+}
+
+function migrationFixture(t) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'onprem-compiled-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const source = path.join(temp, 'source')
+  const backend = path.join(temp, 'package', 'packages', 'core-backend')
+  const write = (root, file, data) => {
+    const dest = path.join(root, file)
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.writeFileSync(dest, data)
+    return dest
+  }
+  const impl = write(source, 'src/db/migrations/001.ts', 'export function up() {}')
+  write(source, 'src/db/migrations/_shared.ts', 'export const value = 1')
+  write(source, 'src/db/migrations/002.sql', 'SELECT 1;\n')
+  write(source, 'src/db/migrations/_meta/applied.json', '[]\n')
+  const output = write(backend, 'dist/src/db/migrations/001.js', 'exports.up = () => {}')
+  write(backend, 'dist/src/db/migrations/_shared.js', 'exports.value = 1')
+  const legacy = write(backend, 'migrations/003.sql', 'SELECT 2;\n')
+  return { source, backend, impl, output, legacy, stage: () => stageCompiledRuntime(source, backend, 'attendance') }
+}
+
+test('staging ships live and legacy SQL, helpers and compiled migrations only', t => {
+  const { source, backend, impl, stage } = migrationFixture(t)
+  assert.throws(() => stageCompiledRuntime(source, source, 'attendance'), /separate package staging/)
+  stage()
+  assert.equal(fs.readFileSync(impl, 'utf8'), 'export function up() {}')
+  assert.deepEqual(fs.readdirSync(path.join(backend, 'src/db/migrations')).sort(), ['002.sql', '_meta'])
+  assert.equal(fs.readFileSync(path.join(backend, 'src/db/migrations/002.sql'), 'utf8'), 'SELECT 1;\n')
+  assert.equal(fs.existsSync(path.join(backend, 'scripts/smoke-sqlserver.mjs')), false)
+  verifyMigrationInventory(backend)
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(path.join(backend, inventoryFile))).files).length, 4)
+})
+
+test('staging refuses missing or stale compiled migrations, even with the right file count', t => {
+  const { backend, output, stage } = migrationFixture(t)
+  fs.unlinkSync(output)
+  assert.throws(stage, /Compiled migration set/)
+  fs.writeFileSync(output.replace('001.js', '000.js'), 'exports.up = () => {}')
+  assert.throws(stage, /Compiled migration set/)
+  assert.equal(fs.existsSync(path.join(backend, inventoryFile)), false)
+})
+
+test('an unexpected migration input is not silently dropped', t => {
+  const { source, stage } = migrationFixture(t)
+  fs.writeFileSync(path.join(source, 'src/db/migrations/new.mjs'), 'export function up() {}')
+  assert.throws(stage, /Unrecognized migration input/)
+})
+
+for (const [name, change, reason] of [
+  ['omitted JS', ({ output }) => fs.unlinkSync(output), /inventory mismatch/],
+  ['changed SQL', ({ legacy }) => fs.appendFileSync(legacy, 'SELECT 3;'), /inventory mismatch/],
+  ['added JS', ({ output }) => fs.writeFileSync(output + '.js', 'exports.down = () => {}'), /inventory mismatch/],
+  ['empty JS', ({ output }) => fs.truncateSync(output), /Empty migration/],
+  ['source TS', ({ backend }) => fs.writeFileSync(path.join(backend, 'src/db/migrations/a.ts'), 'export {}'), /TypeScript/],
+  ['edited inventory', ({ backend }) => fs.writeFileSync(path.join(backend, inventoryFile), '{}'), /inventory mismatch/],
+]) {
+  test('migration inventory detects ' + name, t => {
+    const files = migrationFixture(t)
+    files.stage()
+    change(files)
+    assert.throws(() => verifyMigrationInventory(files.backend), reason)
   })
 }
 

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import jwt from 'jsonwebtoken'
 import pg from 'pg'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { createTask } from '../../src/services/task-records'
+import { completeTask, createTask } from '../../src/services/task-records'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
 import { TASK_ROLES, can, type TaskRole } from '../../src/tasks/task-access'
 import { TASK_LISTS_PER_TASK_SOFT_LIMIT, TASK_LIST_MEMBER_ROLES, toTaskListMemberships, type TaskListMemberRole } from '../../src/tasks/task-lists'
@@ -790,11 +790,12 @@ describe('read', () => {
       { ...base, id: tasks[1], title: '备料1', due_at: null, due_date: '2032-03-04', due_time: null, time_zone: 'Pacific/Kiritimati' },
       { ...base, id: tasks[2], title: '备料2', due_at: '2032-03-04T12:34:56.000Z', due_date: '2032-03-04', due_time: '12:34:56', time_zone: 'UTC' },
     ]
-    expect(first).toEqual(expectedRows[0])
+    const assignees = [{ userId: owner.userId, name: 'lsowner', completedAt: null }]
+    expect(first).toEqual({ ...expectedRows[0], assignees })
     const personal = await app().get('/api/tasks').query({ view: 'created' }).set(auth(owner.bearer))
     expect(personal.status).toBe(200)
     for (const row of expectedRows) {
-      expect(all.body.items.find((item: { id: string }) => item.id === row.id)).toEqual(row)
+      expect(all.body.items.find((item: { id: string }) => item.id === row.id)).toEqual({ ...row, assignees })
       expect(personal.body.items.find((item: { id: string }) => item.id === row.id)).toEqual({
         ...row, viewerCompleted: false, viewerAssigned: expect.any(Boolean), assignee_progress: { done: 0, total: 1 }, completed_at: null,
       })
@@ -809,6 +810,34 @@ describe('read', () => {
     expect(gone.status).toBe(404)
     expect(gone.text).toBe(NOT_FOUND_TEXT)
     expect(await itemRows(listId)).toContain(tasks[4])
+  })
+
+  it('items|assignees: every member reads who a listed task is for and who has finished, with the names of the task page; someone who left keeps the name; another org’s name is not shown', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('who', stamp)
+    const foreignOrg = orgOf('who_foreign', stamp)
+    const [owner, reader, done, left] = await Promise.all(['whoa', 'whob', 'whoc', 'whod'].map((label) => actor(label, stamp, orgId)))
+    const outsider = await actor('whoe', stamp, foreignOrg)
+    const db = poolManager.get()
+    const many = await newTask(orgId, owner.userId, [owner.userId, done.userId, left.userId])
+    const none = await newTask(orgId, owner.userId, [])
+    await db.query(`INSERT INTO task_assignees (task_id, user_id) VALUES ($1, $2)`, [many, outsider.userId])
+    await completeTask({ orgId, actorId: done.userId, taskId: many })
+    await db.query(`UPDATE user_orgs SET is_active = false WHERE user_id = $1`, [left.userId])
+    const listId = await seedList(orgId, owner.userId, [[owner.userId, 'owner'], [reader.userId, 'read']], { taskIds: [many, none] })
+    const page = await app().get(`/api/task-lists/${listId}/items`).set(auth(reader.bearer))
+    expect(page.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-lists/{id}/items', page.status, page.body)
+    const rowOf = (id: string) => page.body.items.find((item: { id: string }) => item.id === id)
+    expect(rowOf(none).assignees).toEqual([])
+    expect(rowOf(many).assignees).toEqual([
+      { userId: owner.userId, name: 'whoa', completedAt: null },
+      { userId: done.userId, name: 'whoc', completedAt: expect.any(String) },
+      { userId: left.userId, name: 'whod', completedAt: null },
+      { userId: outsider.userId, name: null, completedAt: null },
+    ].sort((a, b) => (a.userId < b.userId ? -1 : 1)))
+    const people = (await app().get(`/api/tasks/${many}/people`).set(auth(reader.bearer))).body.people
+    for (const person of rowOf(many).assignees) expect(people[person.userId].name || null).toBe(person.name)
   })
 
   it('both task pages count the same visible direct children as detail for each reader', async () => {

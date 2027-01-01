@@ -9,11 +9,12 @@ import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { actingForSheet, isSheetInsideFence, sheetsInsideFence, type OrgBoundAccess } from '../org/object-org'
 import { assertAutomationPatchReferences, assertLinkValueReferences } from './link-value-references'
 import { assertPersonCells } from './person-cell-wall'
-import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
 import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
 import { mintOperation, sealOperation } from './operation-ledger'
 import { branchChildStepKey, topLevelStepKey } from './automation-step-key'
+import { collectAutomationRow } from './automation-batch-collector'
+import { batchMessageTitle, parseMergeApproval, readMergeRowsConfig, safeBatchPath } from './automation-batch-config'
 import { deriveRuleActionSetFingerprint } from './automation-rule-fingerprint'
 import {
   claimExecutionAction,
@@ -108,11 +109,37 @@ import type { FwbGateChecks } from './approval-fwb-permission-gates'
 import {
   ensureRecordWriteAllowed,
   loadRecordPermissionScopeMap,
-  loadSheetMemberUserIdSet,
   loadSheetPermissionScopeMap,
 } from './permission-service'
-// F9b: the ONE durable notification-write seam (shared with routes/multitable-button.ts).
-import { insertRecordSubscriptionNotifications } from './record-subscription-service'
+import {
+  AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR,
+  buildAppLink,
+  checkNotificationRecipients,
+  composeDingTalkBodyWithLinks,
+  DINGTALK_MESSAGE_TITLE_MAX_LENGTH,
+  loadDingTalkGroupRecipients,
+  lookupTemplateValue,
+  normalizeNotificationRecipients,
+  loadDingTalkDestinations,
+  persistAutomationNotification,
+  resolveAutomationAppBaseUrl,
+  resolveDingTalkCredentials,
+  resolveDingTalkSources,
+  resolveDingTalkGroupSources,
+  resolveDingTalkGroupWebhook,
+  sendDingTalkGroupMarkdown,
+  DINGTALK_GROUP_TIMEOUT_MS,
+  sendDingTalkPersonBatch,
+  truncateDingTalkMessageText,
+} from './automation-message-channels'
+export {
+  AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR,
+  AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR,
+  composeDingTalkBodyWithLinks,
+  lookupTemplateValue,
+  normalizeNotificationRecipients,
+  truncateDingTalkMessageText,
+} from './automation-message-channels'
 import {
   lockRecordLinkMultiTargetAuthorityPhasedOnQuery,
   resolveSheetCapabilitiesForUserOnQuery,
@@ -152,7 +179,6 @@ import {
   isSideDoorDeleteTrashEnabled,
   resolveSheetBaseIdForTrash,
 } from './side-door-delete-trash'
-import { keepPrincipals } from '../org/principal-wall'
 import { assertSheetReferences, CrossOrgReferenceError } from '../org/reference-wall'
 import { resolveCrossBaseWriteAuthority, type CrossBaseWriteAuthorityResult } from './cross-base-write-authority'
 import {
@@ -195,17 +221,6 @@ import {
 } from '../integrations/dingtalk/approval-card-deliveries'
 import { createHmac } from 'crypto'
 import type { EventBus } from '../integration/events/event-bus'
-import {
-  buildDingTalkMarkdown,
-  buildSignedDingTalkWebhookUrl,
-  normalizeDingTalkRobotSecret,
-  normalizeDingTalkRobotWebhookUrl,
-  validateDingTalkRobotResponse,
-} from '../integrations/dingtalk/robot'
-import {
-  decryptDingTalkDestinationSecret,
-  decryptDingTalkDestinationWebhookUrl,
-} from './dingtalk-group-destinations'
 import type {
   AutomationAction,
   AutomationActionType,
@@ -255,8 +270,6 @@ function warnUnreadableConditionValueOnce(ruleId: string, sheetId: string, info:
 
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 5_000
 const DEFAULT_MAX_WEBHOOK_RETRIES = 2
-// DingTalk group/person dispatch keeps its fixed timeout (unchanged by rank-6).
-const WEBHOOK_TIMEOUT_MS = DEFAULT_WEBHOOK_TIMEOUT_MS
 
 /**
  * send_webhook timeout, env-overridable via AUTOMATION_WEBHOOK_TIMEOUT_MS.
@@ -285,13 +298,6 @@ function maxWebhookRetries(): number {
 const DINGTALK_PERSON_BATCH_SIZE = 100
 const DINGTALK_FAILURE_ALERT_CONTENT_LIMIT = 1_000
 const DINGTALK_DESTINATIONS_NOT_FOUND = 'DingTalk destinations not found: '
-// DingTalk group/person message limits: robot markdown title tops out around
-// 128 chars and markdown body around 20000 chars upstream. A rendered
-// template that exceeds either would otherwise be rejected (or silently
-// mangled) by DingTalk outright; truncate with an ellipsis so delivery still
-// goes through instead of failing on oversized input.
-const DINGTALK_MESSAGE_TITLE_MAX_LENGTH = 128
-const DINGTALK_MESSAGE_BODY_MAX_LENGTH = 20_000
 const SAFE_PARALLEL_BRANCH_KEY = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_PARALLEL_BRANCHES = 10
 const MAX_PARALLEL_BRANCH_ACTIONS = 20
@@ -318,20 +324,6 @@ const STOCK_PREP_OVERVIEW_GUARDED_ACTIONS: ReadonlySet<AutomationActionType> = n
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function readJsonSafely(response: Response): Promise<unknown> {
-  return response.json().catch(() => null)
-}
-
-export function lookupTemplateValue(path: string, data: Record<string, unknown>): unknown {
-  const segments = path.split('.').filter(Boolean)
-  let current: unknown = data
-  for (const segment of segments) {
-    if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined
-    current = (current as Record<string, unknown>)[segment]
-  }
-  return current
 }
 
 export function renderTemplateValue(value: unknown): string {
@@ -417,130 +409,6 @@ function validateParallelBranchRuntimeConfig(config: unknown): { branches: Runti
   return { branches }
 }
 
-function normalizeUserIds(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  return Array.from(new Set(
-    value
-      .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
-      .filter(Boolean),
-  ))
-}
-
-function normalizeIdScalar(value: unknown, objectKeys: string[]): string[] {
-  if (typeof value === 'string') {
-    return value
-      .split(/[\n,]+/)
-      .map((entry) => entry.trim())
-      .filter(Boolean)
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return [String(value)]
-  }
-  if (typeof value === 'object' && value && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>
-    for (const key of objectKeys) {
-      const candidate = record[key]
-      if (typeof candidate === 'string' && candidate.trim()) return [candidate.trim()]
-      if (typeof candidate === 'number' && Number.isFinite(candidate)) return [String(candidate)]
-    }
-  }
-  return []
-}
-
-function normalizeUserIdScalar(value: unknown): string[] {
-  return normalizeIdScalar(value, ['localUserId', 'userId', 'id', 'value'])
-}
-
-function normalizeMemberGroupIdScalar(value: unknown): string[] {
-  return normalizeIdScalar(value, ['memberGroupId', 'groupId', 'subjectId', 'id', 'value'])
-}
-
-function normalizeGroupDestinationIdScalar(value: unknown): string[] {
-  return normalizeIdScalar(value, ['destinationId', 'groupDestinationId', 'id', 'value'])
-}
-
-function normalizeUserIdsFromUnknown(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return Array.from(new Set(
-      value.flatMap((entry) => normalizeUserIdsFromUnknown(entry)),
-    ))
-  }
-  return normalizeUserIdScalar(value)
-}
-
-function normalizeMemberGroupIdsFromUnknown(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return Array.from(new Set(
-      value.flatMap((entry) => normalizeMemberGroupIdsFromUnknown(entry)),
-    ))
-  }
-  return normalizeMemberGroupIdScalar(value)
-}
-
-function normalizeGroupDestinationIdsFromUnknown(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return Array.from(new Set(
-      value.flatMap((entry) => normalizeGroupDestinationIdsFromUnknown(entry)),
-    ))
-  }
-  return normalizeGroupDestinationIdScalar(value)
-}
-
-function normalizeRecipientFieldPath(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const trimmed = value.trim()
-  if (!trimmed) return ''
-  return trimmed.replace(/^record\./, '')
-}
-
-function normalizeRecipientFieldPaths(primary: unknown, additional: unknown): string[] {
-  const values = [
-    primary,
-    ...(Array.isArray(additional) ? additional : [additional]),
-  ]
-
-  return Array.from(new Set(
-    values
-      .flatMap((value) => {
-        if (typeof value !== 'string') return []
-        return value
-          .split(/[\n,]+/)
-          .map((entry) => normalizeRecipientFieldPath(entry))
-          .filter(Boolean)
-      }),
-  ))
-}
-
-function resolveRecipientUserIdsFromRecord(recordData: Record<string, unknown>, fieldPaths: unknown[]): string[] {
-  return Array.from(new Set(
-    fieldPaths.flatMap((fieldPath) => {
-      const normalizedPath = normalizeRecipientFieldPath(fieldPath)
-      if (!normalizedPath) return []
-      return normalizeUserIdsFromUnknown(lookupTemplateValue(normalizedPath, recordData))
-    }),
-  ))
-}
-
-function resolveRecipientMemberGroupIdsFromRecord(recordData: Record<string, unknown>, fieldPaths: unknown[]): string[] {
-  return Array.from(new Set(
-    fieldPaths.flatMap((fieldPath) => {
-      const normalizedPath = normalizeRecipientFieldPath(fieldPath)
-      if (!normalizedPath) return []
-      return normalizeMemberGroupIdsFromUnknown(lookupTemplateValue(normalizedPath, recordData))
-    }),
-  ))
-}
-
-function resolveGroupDestinationIdsFromRecord(recordData: Record<string, unknown>, fieldPaths: unknown[]): string[] {
-  return Array.from(new Set(
-    fieldPaths.flatMap((fieldPath) => {
-      const normalizedPath = normalizeRecipientFieldPath(fieldPath)
-      if (!normalizedPath) return []
-      return normalizeGroupDestinationIdsFromUnknown(lookupTemplateValue(normalizedPath, recordData))
-    }),
-  ))
-}
-
 function chunkItems<T>(items: T[], size: number): T[][] {
   if (items.length === 0) return []
   const chunks: T[][] = []
@@ -557,27 +425,6 @@ function stringifyResponseBody(payload: unknown, fallback: string | null = null)
   } catch {
     return fallback
   }
-}
-
-export function truncateDingTalkMessageText(value: string, maxLength: number): string {
-  if (value.length <= maxLength) return value
-  if (maxLength <= 1) return value.slice(0, maxLength)
-  return `${value.slice(0, maxLength - 1)}…`
-}
-
-/**
- * Assemble the message body + its 快捷入口 link block within DingTalk's body limit.
- * The link block is the actionable part of the message, so it gets its budget first
- * and the rendered body absorbs the truncation — truncating the assembled string
- * instead would silently drop the links whenever a template body ran long.
- */
-export function composeDingTalkBodyWithLinks(renderedBody: string, linkLines: string[]): string {
-  const linkSection = linkLines.length > 0 ? ['**快捷入口**', ...linkLines].join('\n') : ''
-  const separatorLength = linkSection && renderedBody ? 2 : 0
-  const bodyBudget = Math.max(0, DINGTALK_MESSAGE_BODY_MAX_LENGTH - linkSection.length - separatorLength)
-  return [truncateDingTalkMessageText(renderedBody, bodyBudget), linkSection]
-    .filter(Boolean)
-    .join('\n\n')
 }
 
 function redactDingTalkFailureAlertText(value: unknown): string {
@@ -627,20 +474,6 @@ function parsePublicFormExpiryMs(value: unknown): number | null {
   }
   const parsed = Date.parse(trimmed)
   return Number.isFinite(parsed) ? parsed : null
-}
-
-function resolveAutomationAppBaseUrl(): string | null {
-  const raw = process.env.PUBLIC_APP_URL?.trim() || process.env.APP_BASE_URL?.trim() || ''
-  if (!raw) return null
-  return raw.endsWith('/') ? raw : `${raw}/`
-}
-
-function buildAppLink(baseUrl: string, path: string, search?: Record<string, string>): string {
-  const url = new URL(path.replace(/^\//, ''), baseUrl)
-  for (const [key, value] of Object.entries(search ?? {})) {
-    url.searchParams.set(key, value)
-  }
-  return url.toString()
 }
 
 function normalizePublicFormAccessMode(value: unknown): 'public' | 'dingtalk' | 'dingtalk_granted' {
@@ -960,23 +793,6 @@ export type AutomationDispatchMode = 'live' | 'simulate'
 export const AUTOMATION_NO_RECIPIENTS_ERROR = '该规则未配置通知接收人，请在编辑器中补充（NO_RECIPIENTS）'
 
 /**
- * F9b: a rule-side send_notification whose recipients are not ALL inside the selectable-people roster
- * fails the WHOLE step — the same hard line the button route draws with RECIPIENT_NOT_AUTHORIZED, so one
- * recipient policy governs both surfaces. Never a partial delivery, never a durable row, never an emit.
- * Values-free on purpose (a count, never the ids) because the manager renders step.error verbatim.
- *
- * WHAT THAT ROSTER ACTUALLY IS (stated exactly, no wider claim): `loadSheetMemberUserIdSet`
- * (multitable/permission-service.ts:611) delegates to `listSheetPermissionCandidates` (:416), whose USER
- * branch LEFT JOINs `spreadsheet_permissions` (:440) for the access-level LABEL only — the filter that
- * survives (:594) keeps every ACTIVE user holding a GLOBAL `multitable:read`/`multitable:write` grant.
- * So this control means “a selectable person on this platform”; it is NOT “granted on THIS sheet” and NOT
- * a tenant boundary. That width is inherited ON PURPOSE from the button route (one resolver, zero drift);
- * narrowing it to per-sheet grants is a both-surfaces change and is deliberately out of this slice.
- */
-export const AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR =
-  '通知接收人不在可选人员范围内，请在编辑器中改选（RECIPIENT_NOT_AUTHORIZED）'
-
-/**
  * F9b fail-closed sink: every PRODUCTION AutomationExecutor construction injects `deps.queryFn`
  * (multitable/automation-service.ts:1067 and both routes/multitable-button.ts constructions), so a
  * missing sink is a wiring bug — the step fails instead of silently degrading back to the
@@ -984,52 +800,6 @@ export const AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR =
  */
 export const AUTOMATION_NOTIFICATION_SINK_UNAVAILABLE_ERROR =
   '通知无法落库：notification sink unavailable（NOTIFICATION_SINK_UNAVAILABLE）'
-
-/**
- * F9b r2 (refutation A, minor «错误文案错标»): reading the roster and writing the rows are two stages.
- * In r1 the roster read sat INSIDE the write try/catch, so an unreadable roster was reported as
- * “send_notification durable write failed: <driver text>” — the wrong stage, and the only path that
- * pushed a driver string into `step.error` for a READ. Both stages stay fail-closed (no roster ⇒ no
- * delivery, ever); r2 only makes the reported stage true and keeps this one values-free.
- */
-export const AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR =
-  '通知接收人名册暂时读不到，未发送通知，请稍后重试（ROSTER_UNAVAILABLE）'
-
-/**
- * F9b r2: the ONE recipient shaping for this action — trim + dedupe, byte-for-byte the button route's
- * shaping (routes/multitable-button.ts:224-228). Applied ONCE and reused by the membership gate, the
- * durable write, the emitted payload AND the dry-run preflight, so all four speak about the SAME list
- * (a duplicate id must never become two notification rows for one person).
- *
- * F9c: EXPORTED (was module-private) so the rule SAVE gate (automation-service.ts
- * `assertNotificationRecipientsAtSave`) shapes recipients with THIS function instead of a second
- * copy — save-time and run-time must never disagree about what ' u1 ' or a repeated id means.
- * Nothing on the execution path changed.
- */
-export function normalizeNotificationRecipients(userIds: unknown): string[] {
-  return Array.from(new Set(
-    (Array.isArray(userIds) ? userIds : [])
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map((entry) => entry.trim())
-      .filter(Boolean),
-  ))
-}
-
-/**
- * F9b r2: outcome of the recipient membership gate — shared by the live path and the dry-run preflight.
- * A single shape (not a discriminated union) because this package compiles with `strict:false`, where a
- * boolean discriminant does not narrow.
- */
-interface NotificationRecipientGate {
-  /** TRUE only when EVERY recipient is inside the roster; both failure modes report false. */
-  ok: boolean
-  /** Values-free operator text; set only when `ok` is false. */
-  error?: string
-  /** Count of refused recipients (all of them when the roster itself was unreadable). */
-  rejected?: number
-  /** The recipients to write to: in strict mode without those who are no active member of the sheet's organization. */
-  recipients?: string[]
-}
 
 /**
  * What a notification step says about the recipients it left out, in the keys of the DingTalk person step, so that the
@@ -1239,23 +1009,8 @@ function simulatedGenericClassBPlan(
     }
     case 'send_dingtalk_group_message': {
       const groupConfig = config as unknown as SendDingTalkGroupMessageConfig
-      const staticDestinationIds = Array.from(new Set([
-        ...(Array.isArray(groupConfig.destinationIds)
-          ? groupConfig.destinationIds
-            .filter((value): value is string => typeof value === 'string')
-            .map((value) => value.trim())
-            .filter(Boolean)
-          : []),
-        ...(typeof groupConfig.destinationId === 'string' && groupConfig.destinationId.trim()
-          ? [groupConfig.destinationId.trim()]
-          : []),
-      ]))
-      const destinationFieldPaths = normalizeRecipientFieldPaths(
-        groupConfig.destinationIdFieldPath,
-        groupConfig.destinationIdFieldPaths,
-      )
-      const recordDestinationIds = resolveGroupDestinationIdsFromRecord(context.recordData, destinationFieldPaths)
-      const destinationIds = Array.from(new Set([...staticDestinationIds, ...recordDestinationIds]))
+      const { destinationFieldPaths, destinationIds } =
+        resolveDingTalkGroupSources(groupConfig, context.recordData)
       const titleTemplate = typeof groupConfig.titleTemplate === 'string' ? groupConfig.titleTemplate.trim() : ''
       const bodyTemplate = typeof groupConfig.bodyTemplate === 'string' ? groupConfig.bodyTemplate.trim() : ''
       if (!destinationIds.length) {
@@ -1299,22 +1054,9 @@ function simulatedGenericClassBPlan(
     }
     case 'send_dingtalk_person_message': {
       const personConfig = config as unknown as SendDingTalkPersonMessageConfig
-      const recipientFieldPaths = normalizeRecipientFieldPaths(
-        personConfig.userIdFieldPath,
-        personConfig.userIdFieldPaths,
-      )
-      const memberGroupRecipientFieldPaths = normalizeRecipientFieldPaths(
-        personConfig.memberGroupIdFieldPath,
-        personConfig.memberGroupIdFieldPaths,
-      )
-      const userIds = Array.from(new Set([
-        ...normalizeUserIds(personConfig.userIds),
-        ...resolveRecipientUserIdsFromRecord(context.recordData, recipientFieldPaths),
-      ]))
-      const memberGroupIds = Array.from(new Set([
-        ...normalizeUserIds(personConfig.memberGroupIds),
-        ...resolveRecipientMemberGroupIdsFromRecord(context.recordData, memberGroupRecipientFieldPaths),
-      ]))
+      const { recipientFieldPaths, memberGroupRecipientFieldPaths, staticUserIds, recordUserIds, memberGroupIds } =
+        resolveDingTalkSources(personConfig, context.recordData)
+      const userIds = Array.from(new Set([...staticUserIds, ...recordUserIds]))
       const titleTemplate = typeof personConfig.titleTemplate === 'string'
         ? personConfig.titleTemplate.trim()
         : ''
@@ -1609,6 +1351,49 @@ const connectionStepResult = (actionType: 'call_connection' | 'transform_records
 })
 
 function simulatedStep(action: AutomationAction, context: ExecutionContext): AutomationStepResult {
+  if (action.config && Object.hasOwn(action.config, 'mergeRows')) {
+    if (action.type === 'start_approval') {
+      const mergeRows = parseMergeApproval(action.config)
+      if (typeof mergeRows === 'string') return { actionType: action.type, status: 'failed', error: mergeRows, durationMs: 0 }
+      return {
+        actionType: action.type, status: 'success', simulated: true, durationMs: 0,
+        output: {
+          dryRun: true, dispatched: false,
+          plan: {
+            wouldMerge: true, mergeRows, maxRows: 500, requester: 'rule_creator',
+            description: '将由规则创建人对整批记录发起一次审批，不分组。本次模拟不会加入批次或发起审批。',
+          },
+        },
+      }
+    }
+    const group = action.type === 'send_dingtalk_group_message'
+    const mergeRows = readMergeRowsConfig(action.config)
+    if (!mergeRows || !safeBatchPath(context.sheetId, mergeRows.viewId)
+      || (!group && action.type !== 'send_notification' && action.type !== 'send_dingtalk_person_message')) {
+      return { actionType: action.type, status: 'failed', error: '合并多行设置无效。', durationMs: 0 }
+    }
+    // Do not look up recipients or touch the collector. The count and membership
+    // depend on each person's live rights when the batch is sent.
+    return {
+      actionType: action.type,
+      status: 'success',
+      simulated: true,
+      output: {
+        dryRun: true,
+        dispatched: false,
+        plan: {
+          wouldMerge: true,
+          mergeRows,
+          maxRows: 500,
+          message: batchMessageTitle(action.config, context.ruleName ?? '') + (group ? '：有一批记录待处理' : '：有 N 行待处理'),
+          description: group
+            ? '每个钉钉群收到一条合并消息，登录后只能看到有权查看的行。本次模拟不会加入批次。'
+            : '将符合条件的行按接收人合并，每人只收到自己能查看的行。本次模拟不会加入批次。',
+        },
+      },
+      durationMs: 0,
+    }
+  }
   if (action.type === 'wait_for_callback') {
     return {
       actionType: action.type,
@@ -1689,6 +1474,8 @@ export interface ClassAActionIdentity {
 export interface ExecutionContext {
   executionId: string
   ruleId: string
+  ruleName?: string
+  ruleRevision?: string
   sheetId: string
   recordId: string
   recordData: Record<string, unknown>
@@ -2209,6 +1996,9 @@ export class AutomationExecutor {
     const context: ExecutionContext = {
       executionId,
       ruleId: rule.id,
+      ...(dispatchMode === 'simulate' ? { ruleName: rule.name } : {}),
+      ...(rule.actions.length === 1 && rule.actions[0].type === 'start_approval'
+        && rule.executionMode === 'workflow_job_v1' ? { ruleRevision: rule.updatedAt } : {}),
       sheetId: rule.sheetId,
       recordId: (payload?.recordId as string) ?? '',
       recordData: (payload?.data as Record<string, unknown>) ?? (payload?.changes as Record<string, unknown>) ?? {},
@@ -2585,7 +2375,7 @@ export class AutomationExecutor {
       }
 
       // W6-1 approval bridge. The completion event, not an admin token, resumes the tail.
-      if (action.type === 'start_approval') {
+      if (action.type === 'start_approval' && !Object.hasOwn(action.config ?? {}, 'mergeRows')) {
         if (jobLifecycle?.onStartApproval) {
           const approvalResult = await jobLifecycle.onStartApproval(index, action, context)
           if (approvalResult.suspended) return { suspended: true }
@@ -3141,6 +2931,10 @@ export class AutomationExecutor {
       const overviewRefusal = await this.refuseRecordActionOnStockPrepOverview(action, context)
       if (overviewRefusal) {
         result = overviewRefusal
+      } else if ((action.type === 'send_notification' || action.type === 'send_dingtalk_person_message'
+        || action.type === 'send_dingtalk_group_message' || action.type === 'start_approval')
+        && action.config && Object.hasOwn(action.config, 'mergeRows')) {
+        result = await collectAutomationRow(this.deps.transaction, action, context, identity)
       } else switch (action.type) {
         case 'update_record':
           result = await this.executeUpdateRecord(action.config, context, identity)
@@ -3242,7 +3036,8 @@ export class AutomationExecutor {
 
     result.durationMs = Date.now() - startMs
 
-    if (action.type === 'send_dingtalk_group_message' && result.status === 'failed') {
+    if (action.type === 'send_dingtalk_group_message' && result.status === 'failed'
+      && !Object.hasOwn(action.config ?? {}, 'mergeRows')) {
       // An unresolved destination must not start a second send to the rule creator.
       if (isMultiOrgStrict() && result.error?.startsWith(DINGTALK_DESTINATIONS_NOT_FOUND)) return result
       let failureAlert: Record<string, unknown>
@@ -6016,33 +5811,23 @@ export class AutomationExecutor {
     // F9b §1 RECIPIENT HARD-REJECT (no write) — see checkNotificationRecipients. Fail-closed on BOTH
     // its branches (outside-roster and roster-unreadable); r2 split it out of the write try/catch so the
     // reported stage is the stage that broke, and so the DRY RUN can run the identical check read-only.
-    const gate = await this.checkNotificationRecipients(queryFn, recipients, context)
+    const gate = await checkNotificationRecipients(queryFn, recipients, context)
     if (!gate.ok) {
       return { actionType: 'send_notification', status: 'failed', error: gate.error }
     }
     recipients = gate.recipients
 
-    let persisted: number
+    let persisted: Awaited<ReturnType<typeof persistAutomationNotification>>
     try {
-      // F9b §2 DURABLE WRITE FIRST — one `notification.sent` row per recipient through the SAME seam
-      // the button route uses (no parallel INSERT, no new table, no dedup ledger borrowed from the
-      // button). A missing table or a failing INSERT is NEVER swallowed (no isUndefinedTableError
-      // "0 rows = success" here): it throws into the catch below and the step fails, so a
-      // `status:'success'` always implies durable rows.
-      // r2: `inserted` is the seam's OWN count (record-subscription-service.ts re-trims/re-filters before
-      // it builds rows), so output.persisted is a MEASUREMENT of what was written, not a restatement of
-      // what we asked for.
-      const result = await insertRecordSubscriptionNotifications(queryFn, {
+      persisted = await persistAutomationNotification(queryFn, {
         userIds: recipients,
         sheetId: context.sheetId,
         recordId: context.recordId,
-        eventType: 'notification.sent',
         message,
-        actorId: context.actorId ?? null,
+        actorId: context.actorId,
       })
-      persisted = result.inserted
       // Somebody may have left since the check above: the insert names those it wrote to.
-      recipients = result.userIds ?? recipients
+      recipients = persisted.userIds ?? recipients
     } catch (err) {
       return {
         actionType: 'send_notification',
@@ -6055,20 +5840,12 @@ export class AutomationExecutor {
         actionType: 'send_notification',
         status: 'skipped',
         error: AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR,
-        output: { notifiedUsers: 0, persisted, ...skippedRecipientsOutput(named) },
+        output: { notifiedUsers: 0, persisted: persisted.inserted, ...skippedRecipientsOutput(named) },
       }
     }
 
     try {
-      // F9b §2 EMIT AFTER THE WRITE — the legacy realtime event still fires for any in-memory
-      // subscriber, but it can no longer announce a notification that was never persisted.
-      this.deps.eventBus.emit('automation.notification', {
-        userIds: recipients,
-        message,
-        sheetId: context.sheetId,
-        recordId: context.recordId,
-        actorId: context.actorId,
-      })
+      persisted.emit(this.deps.eventBus)
     } catch (err) {
       // Pre-F9b behaviour for a throwing subscriber is kept (step fails). The durable rows are
       // already committed at this point — stated plainly rather than papered over.
@@ -6078,68 +5855,13 @@ export class AutomationExecutor {
     return {
       actionType: 'send_notification',
       status: 'success',
-      output: { notifiedUsers: recipients.length, persisted, ...skippedRecipientsOutput(named - recipients.length) },
+      output: {
+        notifiedUsers: recipients.length,
+        persisted: persisted.inserted,
+        ...skippedRecipientsOutput(named - recipients.length),
+      },
     }
   }
-
-  /**
-   * F9b §1 RECIPIENT GATE — the ONE membership check for this action. LIVE PATH ONLY.
-   *
-   * r2 NOTE (refutation A, blocker 2 — why the dry run does NOT call this): the simulate path is a
-   * pinned ZERO-DATABASE path (tests/unit/automation-v1.test.ts asserts `expect(deps.queryFn)
-   * .not.toHaveBeenCalled()` for every simulated step — 14 places, e.g. :679/:805/:1164), so a
-   * read-only roster preflight in simulate cannot be added without relaxing that invariant. The
-   * consequence is stated plainly instead of papered over: a TEST RUN never validates recipients, so a
-   * pre-existing rule aimed at someone outside the roster still test-runs green and only fails on its
-   * first LIVE trigger (and then skips the actions after it). Closing that needs its own slice
-   * (preflight + the zero-DB simulate invariant re-decided together); it is NOT done here.
-   *
-   * Same resolver, same set, SAME ARGUMENT as the button route (`loadSheetMemberUserIdSet(query,
-   * sheetId)`, routes/multitable-button.ts:243) — one recipient口径 for both surfaces, no drift. ANY
-   * recipient outside the roster fails the WHOLE step: no partial delivery, no durable row, no emit.
-   * WIDTH: the roster is the platform selectable-people set, NOT a per-sheet grant — see
-   * AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR above for the exact derivation.
-   * The `context.sheetId` argument is pinned by tests/unit/automation-rule-notification-persist.test.ts
-   * (“roster is resolved for the TRIGGERING sheet” asserts $1 of the roster query), because a roster
-   * read keyed by the wrong id would still answer a plausible list and stay green otherwise.
-   *
-   * FAIL-CLOSED ON BOTH BRANCHES, by two DIFFERENT mechanisms (r2 states them separately because r1's
-   * comment described only the first): a roster that resolves to ZERO ROWS is the EMPTY set, so every
-   * recipient is outside it ⇒ rejected; a roster read that THROWS never produces a set at all ⇒ the
-   * catch below rejects with ROSTER_UNAVAILABLE. Neither branch can fall through to a write.
-   */
-  private async checkNotificationRecipients(
-    queryFn: AutomationDeps['queryFn'],
-    recipients: string[],
-    context: ExecutionContext,
-  ): Promise<NotificationRecipientGate> {
-    let memberSet: Set<string>
-    try {
-      memberSet = await loadSheetMemberUserIdSet(queryFn, context.sheetId)
-      recipients = (await keepPrincipals(queryFn, { sheetId: context.sheetId }, { userIds: recipients })).userIds
-    } catch (err) {
-      logger.warn('[automation.send_notification] recipient roster unreadable; delivery refused', {
-        sheetId: context.sheetId,
-        ruleId: context.ruleId,
-        requested: recipients.length, // counts only — never the ids, never the message
-        error: err instanceof Error ? err.name : 'unknown',
-      })
-      return { ok: false, error: AUTOMATION_NOTIFICATION_ROSTER_UNAVAILABLE_ERROR, rejected: recipients.length }
-    }
-
-    const rejected = recipients.filter((userId) => !memberSet.has(userId)).length
-    if (rejected > 0) {
-      logger.warn('[automation.send_notification] recipients rejected: outside selectable-people roster', {
-        sheetId: context.sheetId,
-        ruleId: context.ruleId,
-        requested: recipients.length,
-        rejected, // counts only — never the ids, never the message
-      })
-      return { ok: false, error: AUTOMATION_RECIPIENT_NOT_AUTHORIZED_ERROR, rejected }
-    }
-    return { ok: true, recipients }
-  }
-
 
   private async executeSendEmail(
     config: SendEmailConfig,
@@ -6765,13 +6487,10 @@ export class AutomationExecutor {
     context: ExecutionContext,
     identity?: ClassAActionIdentity,
   ): Promise<AutomationStepResult> {
-    const staticUserIds = normalizeUserIds(config.userIds)
-    const staticMemberGroupIds = normalizeUserIds(config.memberGroupIds)
-    const recipientFieldPaths = normalizeRecipientFieldPaths(config.userIdFieldPath, config.userIdFieldPaths)
-    const memberGroupRecipientFieldPaths = normalizeRecipientFieldPaths(config.memberGroupIdFieldPath, config.memberGroupIdFieldPaths)
-    const recordUserIds = resolveRecipientUserIdsFromRecord(context.recordData, recipientFieldPaths)
-    const recordMemberGroupIds = resolveRecipientMemberGroupIdsFromRecord(context.recordData, memberGroupRecipientFieldPaths)
-    const memberGroupIds = Array.from(new Set([...staticMemberGroupIds, ...recordMemberGroupIds]))
+    const {
+      staticUserIds, recipientFieldPaths, memberGroupRecipientFieldPaths,
+      recordUserIds, recordMemberGroupIds, memberGroupIds,
+    } = resolveDingTalkSources(config, context.recordData)
     const titleTemplate = typeof config.titleTemplate === 'string' ? config.titleTemplate.trim() : ''
     const bodyTemplate = typeof config.bodyTemplate === 'string' ? config.bodyTemplate.trim() : ''
     const publicFormViewId = typeof config.publicFormViewId === 'string' ? config.publicFormViewId.trim() : ''
@@ -6876,43 +6595,14 @@ export class AutomationExecutor {
     const renderedBody = renderAutomationTemplate(bodyTemplate, templateData).trim()
     const bodyWithLinks = composeDingTalkBodyWithLinks(renderedBody, linkLines)
 
-    let memberGroupUserIds: string[] = []
-    if (memberGroupIds.length > 0) {
-      const existingGroupsResult = await this.deps.queryFn(
-        'SELECT id::text AS id FROM platform_member_groups WHERE id::text = ANY($1::text[])',
-        [memberGroupIds],
-      )
-      const existingGroupIds = new Set(
-        (existingGroupsResult.rows as Array<Record<string, unknown>>)
-          .map((row) => (typeof row.id === 'string' ? row.id.trim() : ''))
-          .filter(Boolean),
-      )
-      // A group of another organization counts as missing. A place in a group outlives the membership of its holder:
-      // readDingTalkRecipientsInOrg below decides, for the people of groups and those named themselves, who is still an
-      // active member, and the rest are counted as skipped.
-      const ownGroupIds = (await keepPrincipals(this.deps.queryFn, { sheetId: context.sheetId }, { groupIds: memberGroupIds })).groupIds
-      const missingGroupIds = memberGroupIds.filter((groupId) => !existingGroupIds.has(groupId) || !ownGroupIds.includes(groupId))
-      if (missingGroupIds.length > 0) {
-        return {
-          actionType: 'send_dingtalk_person_message',
-          status: 'failed',
-          error: `Member groups not found: ${missingGroupIds.join(', ')}`,
-        }
+    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
+    const { missingGroupIds, memberGroupUserIds } = await loadDingTalkGroupRecipients(this.deps.queryFn, memberGroupIds, actingOrgId)
+    if (missingGroupIds.length > 0) {
+      return {
+        actionType: 'send_dingtalk_person_message',
+        status: 'failed',
+        error: `Member groups not found: ${missingGroupIds.join(', ')}`,
       }
-
-      const memberGroupRecipientsResult = await this.deps.queryFn(
-        `SELECT DISTINCT gm.user_id::text AS local_user_id
-           FROM platform_member_group_members gm
-           JOIN users u ON u.id = gm.user_id
-          WHERE gm.group_id::text = ANY($1::text[])
-            AND u.is_active = TRUE`,
-        [memberGroupIds],
-      )
-      memberGroupUserIds = Array.from(new Set(
-        (memberGroupRecipientsResult.rows as Array<Record<string, unknown>>)
-          .map((row) => (typeof row.local_user_id === 'string' ? row.local_user_id.trim() : ''))
-          .filter(Boolean),
-      ))
     }
 
     const userIds = Array.from(new Set([...staticUserIds, ...memberGroupUserIds, ...recordUserIds]))
@@ -6952,7 +6642,6 @@ export class AutomationExecutor {
       }
     }
 
-    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
     const recipientsResult = isMultiOrgStrict()
       ? await readDingTalkRecipientsInOrg(this.deps.queryFn, userIds, actingOrgId)
       : await this.deps.queryFn(
@@ -7059,7 +6748,7 @@ export class AutomationExecutor {
     try {
       let responseCount = 0
       // One token per integration, fetched once and reused across that integration's batches.
-      type ResolvedCredentials = { messageConfig: Awaited<ReturnType<typeof readDingTalkMessageConfigFromRuntime>>; accessToken: string }
+      type ResolvedCredentials = Awaited<ReturnType<typeof resolveDingTalkCredentials>>
       const configCache = new Map<string, ResolvedCredentials>()
 
       // Integration-scoped credentials switch ON: resolve the configuration of EVERY recipient group
@@ -7081,26 +6770,12 @@ export class AutomationExecutor {
       for (const { integrationId, batch } of batches) {
         let credentials = configCache.get(integrationId)
         if (!credentials) {
-          // Env-first resolution is preserved inside readDingTalkMessageConfigFromRuntime (switch OFF), so
-          // an env-configured deployment keeps its bootstrap behavior; only the stored-config
-          // path stops falling back to "latest active integration".
-          const messageConfig = preResolvedMessageConfigs.get(integrationId) ?? await readDingTalkMessageConfigFromRuntime(integrationId)
-          const accessToken = await fetchDingTalkAppAccessToken(messageConfig, { fetchFn: this.deps.fetchFn })
-          credentials = { messageConfig, accessToken }
+          credentials = await resolveDingTalkCredentials(integrationId, this.deps.fetchFn, preResolvedMessageConfigs.get(integrationId), actingOrgId)
           configCache.set(integrationId, credentials)
         }
 
         inFlightSendBatch = batch
-        const result = await sendDingTalkWorkNotification(
-          credentials.accessToken,
-          {
-            userIds: batch.map((recipient) => recipient.dingtalkUserId),
-            title: renderedTitle,
-            content: bodyWithLinks,
-          },
-          credentials.messageConfig,
-          { fetchFn: this.deps.fetchFn },
-        )
+        const result = await sendDingTalkPersonBatch(credentials, batch, renderedTitle, bodyWithLinks, this.deps.fetchFn)
         inFlightSendBatch = null
         const responseBody = stringifyResponseBody(result.raw)
         responseCount += 1
@@ -7378,20 +7053,8 @@ export class AutomationExecutor {
     context: ExecutionContext,
     identity?: ClassAActionIdentity,
   ): Promise<AutomationStepResult> {
-    const staticDestinationIds = Array.from(new Set([
-      ...(Array.isArray(config.destinationIds)
-        ? config.destinationIds
-          .filter((value): value is string => typeof value === 'string')
-          .map((value) => value.trim())
-          .filter(Boolean)
-        : []),
-      ...(typeof config.destinationId === 'string' && config.destinationId.trim()
-        ? [config.destinationId.trim()]
-        : []),
-    ]))
-    const destinationFieldPaths = normalizeRecipientFieldPaths(config.destinationIdFieldPath, config.destinationIdFieldPaths)
-    const recordDestinationIds = resolveGroupDestinationIdsFromRecord(context.recordData, destinationFieldPaths)
-    const destinationIds = Array.from(new Set([...staticDestinationIds, ...recordDestinationIds]))
+    const { staticDestinationIds, destinationFieldPaths, recordDestinationIds, destinationIds } =
+      resolveDingTalkGroupSources(config, context.recordData)
     const titleTemplate = typeof config.titleTemplate === 'string' ? config.titleTemplate.trim() : ''
     const bodyTemplate = typeof config.bodyTemplate === 'string' ? config.bodyTemplate.trim() : ''
     const publicFormViewId = typeof config.publicFormViewId === 'string' ? config.publicFormViewId.trim() : ''
@@ -7414,50 +7077,9 @@ export class AutomationExecutor {
       return { actionType: 'send_dingtalk_group_message', status: 'failed', error: 'DingTalk body template is required' }
     }
 
-    // W4-PRE-1b item E follow-up (#4526 review): same-shape `user_orgs` trust point as
-    // `api-tokens.ts`'s `requireOrgMemberAccess` and `attendance-admin.ts`'s
-    // `canReadAttendanceDirectoryReadiness` — this EXISTS clause authorizes org-scoped DingTalk
-    // destination USE (an actual outbound-send authorization, not a read-visibility filter) by
-    // the automation rule's creator. A deactivated platform account (`users.is_active=false`)
-    // must not keep this access via a `user_orgs` row that is still `is_active=true`, exactly per
-    // the item-E fix already applied to the other two sites — this one was missed by the
-    // original PR's grep inventory.
-    const strict = isMultiOrgStrict()
-    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
-    const owner = strict ? ` AND dg.owner_org_id = $4 AND (dg.org_id IS NULL OR dg.org_id = $4)
-          AND EXISTS (SELECT 1 FROM orgs WHERE org_id = dg.owner_org_id AND status = 'active')` : ''
-    const destinationResult = await this.deps.queryFn(
-      `SELECT id, name, webhook_url, secret, enabled
-         FROM dingtalk_group_destinations dg
-        WHERE id = ANY($1)${owner}
-          AND (
-            sheet_id = $2
-            OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3)
-            OR (
-              sheet_id IS NULL
-              AND org_id IS NOT NULL
-              AND EXISTS (
-                SELECT 1
-                FROM user_orgs uo
-                JOIN users u ON u.id = uo.user_id
-                WHERE uo.user_id = $3
-                  AND uo.org_id = dg.org_id
-                  AND uo.is_active = true
-                  AND u.is_active = true
-                  AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
-              )
-            )
-          )`,
-      [destinationIds, context.sheetId, context.ruleCreatedBy, ...(strict ? [actingOrgId ?? null] : [])],
+    const destinationsById = await loadDingTalkDestinations(
+      this.deps.queryFn, destinationIds, context.sheetId, context.ruleCreatedBy,
     )
-    const destinations = destinationResult.rows as Array<{
-      id: string
-      name: string
-      webhook_url: string
-      secret: string | null
-      enabled: boolean
-    }>
-    const destinationsById = new Map(destinations.map((destination) => [destination.id, destination]))
     const missingDestinationIds = destinationIds.filter((id) => !destinationsById.has(id))
     if (missingDestinationIds.length) {
       return {
@@ -7574,19 +7196,11 @@ export class AutomationExecutor {
       .filter((destination): destination is NonNullable<typeof destination> => Boolean(destination))
     const successfulDestinations: Array<{ id: string; name: string }> = []
     const failedDestinations: Array<{ id: string; name: string; error: string }> = []
-    const runtimeWebhookByDestinationId = new Map<string, { webhookUrl: string; secret?: string }>()
+    const runtimeWebhookByDestinationId = new Map<string, ReturnType<typeof resolveDingTalkGroupWebhook>>()
 
     for (const destination of orderedDestinations) {
       try {
-        // DT-HARDEN-03: destinations are stored encrypted; decrypt before URL
-        // validation and HMAC signing. Reading the raw column here would feed an
-        // `enc:` blob to normalizeDingTalkRobotWebhookUrl and fail every send.
-        runtimeWebhookByDestinationId.set(destination.id, {
-          webhookUrl: normalizeDingTalkRobotWebhookUrl(
-            decryptDingTalkDestinationWebhookUrl(destination.webhook_url),
-          ),
-          secret: normalizeDingTalkRobotSecret(decryptDingTalkDestinationSecret(destination.secret)),
-        })
+        runtimeWebhookByDestinationId.set(destination.id, resolveDingTalkGroupWebhook(destination))
       } catch (err) {
         failedDestinations.push({
           id: destination.id,
@@ -7655,58 +7269,23 @@ export class AutomationExecutor {
       let sendAttemptStarted = false
       let destinationSendSucceeded = false
       const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS)
+      const timeout = setTimeout(() => controller.abort(), DINGTALK_GROUP_TIMEOUT_MS)
       try {
         const runtimeWebhook = runtimeWebhookByDestinationId.get(destination.id)
         if (!runtimeWebhook) {
           throw new Error(`DingTalk destination ${destination.name || destination.id} was not validated before send`)
         }
-        const signedWebhookUrl = buildSignedDingTalkWebhookUrl(runtimeWebhook.webhookUrl, runtimeWebhook.secret)
-        sendAttemptStarted = true
-        const response = await (this.deps.fetchFn ?? globalThis.fetch)(
-          signedWebhookUrl,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': 'MetaSheet-Automation-DingTalk/1.0',
-            },
-            body: JSON.stringify(buildDingTalkMarkdown(renderedTitle, bodyWithLinks)),
-            signal: controller.signal,
-          },
+        const response = await sendDingTalkGroupMarkdown(
+          runtimeWebhook, renderedTitle, bodyWithLinks, controller.signal,
+          () => { sendAttemptStarted = true }, this.deps.fetchFn,
         )
-        const parsed = await readJsonSafely(response)
         responseStatus = response.status
-        responseBody = parsed ? JSON.stringify(parsed) : response.statusText || null
-        if (!response.ok) {
-          // The request body left this process and a response came back. Per #4196 Q-B this is
-          // ambiguous even for 4xx: never turn it into retryable `failed`.
+        responseBody = response.responseBody
+        if (response.errorMessage !== null) {
+          // Class B (#4196 Q-B) treats even an explicit provider refusal as an ambiguous
+          // action-wide result. Keep the original history and never replay this action.
           outcomeUnknownObserved = true
-          const errorMessage = `DingTalk request failed with HTTP ${response.status}`
-          deliveryRecorded = true
-          await recordDingTalkGroupDeliverySafely(this.deps.queryFn, {
-            destinationId: destination.id,
-            sourceType: 'automation',
-            subject: renderedTitle,
-            content: bodyWithLinks,
-            success: false,
-            httpStatus: response.status,
-            responseBody,
-            errorMessage,
-            automationRuleId: context.ruleId,
-            recordId: context.recordId,
-            initiatedBy: context.actorId ?? null,
-          })
-          failedDestinations.push({ id: destination.id, name: destination.name, error: errorMessage })
-          continue
-        }
-        try {
-          validateDingTalkRobotResponse(parsed)
-        } catch (err) {
-          // HTTP 2xx with a DingTalk business error still proves only that the request was received,
-          // not that no downstream effect occurred. It is therefore outcome_unknown, not retryable.
-          outcomeUnknownObserved = true
-          const errorMessage = err instanceof Error ? err.message : String(err)
+          const errorMessage = response.errorMessage
           deliveryRecorded = true
           await recordDingTalkGroupDeliverySafely(this.deps.queryFn, {
             destinationId: destination.id,

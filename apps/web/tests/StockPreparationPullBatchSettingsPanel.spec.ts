@@ -101,6 +101,7 @@ const PLUGIN_LIB = '../../../plugins/plugin-integration-core/lib/'
 const PB = nodeRequire(`${PLUGIN_LIB}stock-preparation-pull-batch.cjs`) as any
 const ST = nodeRequire(`${PLUGIN_LIB}stock-preparation-pull-batch-store.cjs`) as any
 const SETTINGS = nodeRequire(`${PLUGIN_LIB}stock-preparation-pull-batch-settings.cjs`) as any
+const DEFAULT_WAREHOUSE = nodeRequire(`${PLUGIN_LIB}stock-preparation-default-warehouse.cjs`) as any
 const backendAccess = nodeRequire(`${PLUGIN_LIB}stock-preparation-workbench-access.cjs`) as any
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -888,6 +889,13 @@ describe('PBS-COPY — the sentences', () => {
     expect(stockPrepAuditActionPlain('project_fields_update', ST.PULL_BATCH_STORE_AUDIT.modes.sheetSettingsUpdated)!.zh).toBe('改了一个项目表的批次标识设置')
     expect(Object.keys(STOCK_PREP_AUDIT_ACTION_MODE_PLAIN.project_fields_update)).toContain(ST.PULL_BATCH_STORE_AUDIT.modes.tenantSettingsUpdated)
     expect(stockPrepAuditActionPlain('project_fields_update', 'updated')).toBe(STOCK_PREP_AUDIT_ACTION_PLAIN.project_fields_update)
+  })
+
+  it('the default warehouse audit mode has its own Chinese and English explanation', () => {
+    expect(DEFAULT_WAREHOUSE.DEFAULT_WAREHOUSE_AUDIT.action).toBe('project_fields_update')
+    expect(stockPrepAuditActionPlain('project_fields_update', DEFAULT_WAREHOUSE.DEFAULT_WAREHOUSE_AUDIT.mode)).toEqual({
+      zh: '修改了默认发料仓库', en: 'Changed the default issuing warehouse',
+    })
   })
 
   it('every panel sentence has zh and en', () => {

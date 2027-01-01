@@ -190,6 +190,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { apiFetch } from '../utils/api'
+import { setExplicitLogout } from '../utils/logout'
 
 type SessionRecord = {
   id: string
@@ -446,11 +447,14 @@ async function pingCurrentSession(options: { quiet?: boolean } = {}) {
 async function revokeSession(sessionId: string) {
   busySessionId.value = sessionId
   setStatus('')
+  const signingOut = sessionId === currentSessionId.value
 
   try {
     const response = await apiFetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}/logout`, {
       method: 'POST',
+      suppressUnauthorizedRedirect: signingOut,
     })
+    if (signingOut && (response.ok || response.status === 401)) setExplicitLogout(true)
     const payload = await response.json().catch(() => null)
 
     if (response.status === 401) {
@@ -463,7 +467,7 @@ async function revokeSession(sessionId: string) {
       return
     }
 
-    if (sessionId === currentSessionId.value) {
+    if (signingOut) {
       setStatus('当前会话已退出，正在返回登录页')
       await redirectToLogin()
       return

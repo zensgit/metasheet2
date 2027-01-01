@@ -1222,6 +1222,11 @@ describe('Multitable context API', () => {
           expect(params).toEqual(['sheet_ops'])
           return { rows: [], rowCount: 1 }
         }
+        // Messages still waiting in a merged batch must not outlive the sheet.
+        if (sql.includes("UPDATE meta_automation_batches SET reason='sheet_deleted'")) {
+          expect(params).toEqual(['sheet_ops'])
+          return { rows: [], rowCount: 0 }
+        }
         // Managed-sheet guard (src/multitable/sheet-delete-guard.ts), asked AFTER the authority gate and
         // BEFORE the write: an ordinary sheet has no plugin registry row and no server-owned system_kind.
         if (sql.includes('FROM plugin_multitable_object_registry')) {

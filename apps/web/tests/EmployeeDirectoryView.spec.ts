@@ -1,5 +1,6 @@
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import EmployeeDirectoryView from '../src/views/EmployeeDirectoryView.vue'
 import DirectoryQuickSearch from '../src/components/directory/DirectoryQuickSearch.vue'
 
@@ -33,6 +34,29 @@ afterEach(() => {
   if (!nativeDialog) Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
   request.mockReset()
   localStorage.clear()
+})
+
+it.each([false, true])('stops directory reads on sign-out and resumes for the next session (compact=%s)', async compact => {
+  request.mockResolvedValueOnce(card(true)).mockResolvedValueOnce(card(false, [{ ...member, name: '新成员' }]))
+  mount(compact)
+  await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe(member.name))
+
+  localStorage.removeItem('auth_token')
+  notifyAuthPrincipalChange()
+  await Promise.resolve()
+  await nextTick()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(root.querySelector('.members')).toBeNull()
+  expect(root.querySelector('.loading')).toBeNull()
+  window.dispatchEvent(new Event('focus'))
+  button('查询').click()
+  expect(request).toHaveBeenCalledTimes(1)
+
+  localStorage.setItem('auth_token', 'second')
+  notifyAuthPrincipalChange()
+  await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('新成员'))
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(new Headers(request.mock.calls[1][1]?.headers).get('Authorization')).toBe('Bearer second')
 })
 
 it('keeps quick search read only even for a publisher and removes a department that disappeared', async () => {

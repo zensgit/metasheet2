@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import * as directory from '../../src/directory/connection-disable'
 import { dispatchElearningNotification, isElearningNotificationDispatchEnabled } from '../../src/services/elearning-notification-dispatch'
+import { prepareElearningDingTalkNotification } from '../../src/services/elearning-notification-dingtalk'
 import type { ElearningNotificationDeliveryDb } from '../../src/services/elearning-notification-delivery'
 
 const env = {
@@ -10,10 +12,16 @@ const env = {
 }
 const input = {
   orgId: 'synthetic-org', deliveryId: '11111111-1111-4111-8111-111111111111',
+  workerId: 'synthetic-worker', claimAttempt: 2,
   assignmentMemberId: '22222222-2222-4222-8222-222222222222',
   idempotencyKey: 'delivery:11111111-1111-4111-8111-111111111111',
   recipientUserId: 'synthetic-user', kind: 'assignment_reminder' as const, payload: {},
 }
+const onboardingEnv = {
+  ...env, ELEARNING_ONBOARDING_ENABLED: 'true', ELEARNING_MEDIA_ENABLED: 'true', ELEARNING_ASSESSMENT_ENABLED: 'true',
+}
+const learner = { ...input, kind: 'onboarding_due' as const }
+const owner = { ...input, kind: 'onboarding_late' as const, assignmentMemberId: null }
 
 function fixture() {
   let state = 'idle'
@@ -23,7 +31,8 @@ function fixture() {
       if (state !== 'idle') return { rows: [], rowCount: 0 }
       state = 'claimed'
     }
-    if (sql.includes(':finalize')) state = String(params?.[2])
+    if (sql.includes(':lease')) return { rows: [{ remaining_ms: '60000' }], rowCount: 1 }
+    if (sql.includes(':finalize')) state = String(params?.[4])
     return { rows: [{ id: input.deliveryId }], rowCount: 1 }
   })
   const db: ElearningNotificationDeliveryDb = { query, transaction: (fn) => fn(db) }
@@ -81,9 +90,73 @@ describe('e-learning personal notification effect fence', () => {
     expect(f.send).toHaveBeenCalledTimes(1)
     expect(f.eligible).toHaveBeenCalledTimes(2)
     expect(f.query.mock.calls[0]?.[1]).toEqual([
-      input.orgId, input.deliveryId, input.assignmentMemberId, input.recipientUserId, input.kind,
+      input.orgId, input.deliveryId, input.workerId, input.claimAttempt,
+      input.assignmentMemberId, input.recipientUserId, input.kind, 'learner',
     ])
   })
+
+  it.each([learner, owner])('requires all onboarding capabilities for $kind, including after claim', async notice => {
+    for (const flag of ['ELEARNING_ONBOARDING_ENABLED', 'ELEARNING_ASSIGNMENT_ENABLED',
+      'ELEARNING_MEDIA_ENABLED', 'ELEARNING_ASSESSMENT_ENABLED', 'ELEARNING_NOTIFICATIONS_ENABLED']) {
+      const f = fixture()
+      expect(await dispatchElearningNotification(f.db, notice, { ...f.options, env: { ...onboardingEnv, [flag]: 'TRUE' } }))
+        .toEqual({ outcome: 'retryable', code: 'NOTIFICATION_DISABLED' })
+      expect(f.query).not.toHaveBeenCalled()
+      expect(f.prepare).not.toHaveBeenCalled()
+    }
+    const f = fixture()
+    const flags = { ...onboardingEnv }
+    const original = f.query.getMockImplementation()!
+    f.query.mockImplementation(async (sql, params) => {
+      const result = await original(sql, params)
+      if (sql.includes(':claim')) flags.ELEARNING_ONBOARDING_ENABLED = 'false'
+      return result
+    })
+    expect(await dispatchElearningNotification(f.db, notice, { ...f.options, env: flags }))
+      .toEqual({ outcome: 'outcome_unknown', code: 'NOTIFICATION_EFFECT_UNKNOWN' })
+    expect(f.state()).toBe('claimed')
+    expect(f.send).not.toHaveBeenCalled()
+  })
+
+  it('rejects onboarding deliveries with an incorrect assignment basis or nonempty payload before SQL', async () => {
+    for (const notice of [
+      { ...owner, assignmentMemberId: input.assignmentMemberId },
+      { ...learner, assignmentMemberId: null },
+      { ...owner, payload: { learner: 'synthetic' } },
+      { ...learner, payload: { url: 'synthetic' } },
+    ]) {
+      const f = fixture()
+      expect(await dispatchElearningNotification(f.db, notice, { ...f.options, env: onboardingEnv }))
+        .toEqual({ outcome: 'failed', code: 'NOTIFICATION_INPUT_INVALID' })
+      expect(f.query).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each([learner, owner, { ...input, kind: 'training_available' as const }])(
+    'binds $kind to its stored role and rechecks eligibility after the last directory read', async notice => {
+      const f = fixture()
+      const lookup = vi.fn(async () => ({ rows: [{
+        integration_id: 'synthetic', dingtalk_user_id: 'synthetic',
+        integration_config: { appKey: 'synthetic', appSecret: 'synthetic', workNotificationAgentId: '123' },
+      }], rowCount: 1 }))
+      const sendWorkNotification = vi.fn()
+      f.eligible.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+      const result = await dispatchElearningNotification(f.db, notice, {
+        env: onboardingEnv,
+        eligible: f.eligible,
+        prepare: (_query, value, guards) => prepareElearningDingTalkNotification(lookup, value, {
+          ...guards, fetchAccessToken: async () => 'synthetic', sendWorkNotification,
+        }),
+      })
+      expect(result).toEqual({ outcome: 'failed', code: 'NOTIFICATION_INELIGIBLE' })
+      expect(f.query.mock.calls[0][0]).toContain('recipient_role = $8')
+      expect(f.query.mock.calls[0][1]?.[7]).toBe(notice.kind === owner.kind ? 'owner' : 'learner')
+      expect(lookup).toHaveBeenCalledTimes(3)
+      expect(f.eligible.mock.invocationCallOrder[2]).toBeGreaterThan(lookup.mock.invocationCallOrder[2])
+      expect(sendWorkNotification).not.toHaveBeenCalled()
+      expect(f.state()).toBe('failed')
+    },
+  )
 
   it('two reclaimed workers cannot both send the same effect', async () => {
     const f = fixture()
@@ -95,6 +168,58 @@ describe('e-learning personal notification effect fence', () => {
     expect(results).toContainEqual({ outcome: 'sent' })
     expect(results).toContainEqual({ outcome: 'outcome_unknown', code: 'NOTIFICATION_EFFECT_UNKNOWN' })
   })
+
+  it.each(['lease', 'authority', 'binding', 'takeover', 'unchanged'])('revalidates under the app lock with %s', async change => {
+    const transport = vi.fn(async () => new Response(JSON.stringify({ errcode: 0, task_id: 'synthetic' })))
+    vi.stubGlobal('fetch', transport)
+    const f = fixture()
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1)
+    const destination = {
+      integration_id: 'synthetic', dingtalk_user_id: 'synthetic',
+      integration_config: { appKey: 'synthetic', appSecret: 'synthetic', workNotificationAgentId: '123' },
+    }
+    const lookup = async () => ({ rows: [destination], rowCount: 1 })
+    const lockedQuery = vi.fn(async (sql: string) => {
+      if (sql.includes(':lease')) return change === 'takeover'
+        ? { rows: [], rowCount: 0 } : { rows: [{ remaining_ms: '30000' }], rowCount: 1 }
+      return change === 'binding'
+        ? { rows: [{ ...destination, dingtalk_user_id: 'changed' }], rowCount: 1 } : lookup()
+    })
+    const lock = vi.spyOn(directory, 'withDingTalkConnectionOperation').mockImplementation(async (_app, perform) => {
+      if (change === 'lease') now.mockReturnValue(60_002)
+      if (change === 'authority') f.eligible.mockResolvedValue(false)
+      return perform(lockedQuery)
+    })
+    try {
+      const result = await dispatchElearningNotification(f.db, learner, {
+        env: onboardingEnv, eligible: f.eligible,
+        prepare: (_query, value, guards) => prepareElearningDingTalkNotification(lookup, value,
+          { ...guards, fetchAccessToken: async () => 'synthetic' }),
+      })
+      if (change === 'unchanged' || change === 'takeover') {
+        expect(lockedQuery.mock.calls.at(-1)?.[0]).toContain(':lease')
+      }
+      if (change === 'unchanged') {
+        expect(result.outcome).toBe('sent')
+        expect(f.state()).toBe('sent')
+        expect(transport.mock.invocationCallOrder[0]).toBeGreaterThan(lockedQuery.mock.invocationCallOrder.at(-1)!)
+      } else if (change === 'lease' || change === 'takeover') {
+        expect(result.outcome).toBe('outcome_unknown')
+        expect(f.state()).toBe('claimed')
+      } else {
+        expect(result).toEqual({ outcome: 'failed',
+          code: change === 'binding' ? 'RECIPIENT_IDENTITY_CHANGED' : 'NOTIFICATION_INELIGIBLE' })
+        expect(f.state()).toBe('failed')
+      }
+      expect(lock).toHaveBeenCalledOnce()
+      expect(transport).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0)
+    } finally {
+      now.mockRestore()
+      lock.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('turning the kind gate OFF while claim is in flight prevents sending and keeps the fence', async () => {
     const f = fixture()
     const original = f.query.getMockImplementation()!
@@ -184,8 +309,11 @@ describe('e-learning personal notification effect fence', () => {
     expect(f.prepare).not.toHaveBeenCalled()
   })
 
-  it('rejects a different effect key and unsupported kind before SQL', async () => {
-    for (const changed of [{ idempotencyKey: 'other' }, { kind: 'unknown' }]) {
+  it('rejects invalid effect keys, kinds and lease identities before SQL', async () => {
+    for (const changed of [
+      { idempotencyKey: 'other' }, { kind: 'unknown' }, { workerId: undefined }, { workerId: ' ' },
+      { claimAttempt: undefined }, { claimAttempt: 0 }, { claimAttempt: 1.5 }, { claimAttempt: '2' },
+    ]) {
       const f = fixture()
       expect(await dispatchElearningNotification(f.db, { ...input, ...changed } as typeof input, f.options))
         .toEqual({ outcome: 'failed', code: 'NOTIFICATION_INPUT_INVALID' })

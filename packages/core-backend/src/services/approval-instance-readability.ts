@@ -294,6 +294,7 @@ export async function canReadApprovalInstance(
   viewerId: string,
   instanceId: string,
   access: OrgBoundAccess = {},
+  context: 'interactive' | 'background' = 'interactive',
 ): Promise<boolean> {
   if (!viewerId || !instanceId) return false
   // OD-S1-18 guard: never the arbiter for a PLM mirror id in v1 — both consumers that could reach
@@ -310,6 +311,10 @@ export async function canReadApprovalInstance(
   } catch (error) {
     // Fail-closed (OD-S1-1): any lookup error denies, never admits. Logged (not silent) so a
     // structural failure (e.g. a missing column) surfaces instead of reading as ordinary denial.
+    if (context === 'background') {
+      logger.error('Approval notification readability lookup failed')
+      return false
+    }
     logger.error(
       `canReadApprovalInstance lookup failed for instance ${instanceId} — denying (fail-closed)`,
       error instanceof Error ? error : new Error(String(error)),

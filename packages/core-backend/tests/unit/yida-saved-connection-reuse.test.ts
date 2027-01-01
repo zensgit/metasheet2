@@ -310,7 +310,7 @@ describe('保存启用 with a saved connection (connectionId instead of material
   const targetRef = '00000000-0000-4000-8000-000000000002', operationId = '00000000-0000-4000-8000-000000000003'
   const credentialRef = '00000000-0000-4000-8000-000000000004', draftTargetRef = '00000000-0000-4000-8000-000000000005'
   const rowKey = '00000000-0000-4000-8000-000000000006'
-  function fixture(options: { saved?: unknown; connection?: YidaSavedConnectionResolved | null; appType?: string } = {}) {
+  function fixture(options: { saved?: unknown; connection?: YidaSavedConnectionResolved | null; appType?: string; drafts?: boolean } = {}) {
     let saved: unknown = Object.hasOwn(options, 'saved') ? options.saved : 'true'
     let working: Row = { anchor: { slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null } }
     const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
@@ -341,6 +341,7 @@ describe('保存启用 with a saved connection (connectionId instead of material
     })
     const runtime = createYidaInitializationRuntime({ database,
       security: { encrypt: async (value: string) => `enc:${value}`, decrypt: async () => 'synthetic' },
+      readSetupDraftsEnablement: () => options.drafts ? 'true' : 'false',
       readSavedConnectionsEnablement: () => saved,
       resolveSavedConnection: async () => Object.hasOwn(options, 'connection') ? options.connection! : resolved() })
     const binding: YidaInitializationRuntimeBinding = { createInitializationProducer: () => ({
@@ -383,6 +384,14 @@ describe('保存启用 with a saved connection (connectionId instead of material
     const f = await active({ connection: null })
     await rejected(f.runtime.initialize(actor, body() as never), 'CONNECTION_REVOKED')
     expect(f.initialize).not.toHaveBeenCalled()
+  })
+  it('checks the observed setup version for a saved connection even after a draft was discarded', async () => {
+    const f = await active({ drafts: true })
+    await rejected(f.runtime.initialize(actor, body()), 'DRAFT_CHANGED')
+    await rejected(f.runtime.initialize(actor, body(), { expectedDraftVersion: 3 }), 'DRAFT_CHANGED')
+    expect(f.initialize).not.toHaveBeenCalled()
+    expect(await f.runtime.initialize(actor, body(), { expectedDraftVersion: 0 })).toMatchObject({ status: 'initialized' })
+    expect(f.initialize.mock.calls[0][1]).not.toHaveProperty('expectedDraftVersion')
   })
   it('seals the connection’s material and the connection’s organization and executor, keeping the review reference', async () => {
     const f = await active()

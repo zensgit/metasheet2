@@ -32,7 +32,7 @@ import {
   type AutomationStepResult,
   type ExecutionContext,
 } from './automation-executor'
-import type { AutomationAction, StartApprovalConfig } from './automation-actions'
+import type { AutomationAction, RecordStartApprovalConfig } from './automation-actions'
 
 // P2 durable-delivery P1#1: `in_progress` (completion claimed, continuation running — holds a lease + fence)
 // and `dead_letter` (continuation crashed past the attempt ceiling — terminal) are the reclaimable-lease
@@ -92,7 +92,7 @@ function normalizeString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function normalizeStartApprovalConfig(config: Record<string, unknown>): StartApprovalConfig {
+function normalizeStartApprovalConfig(config: Record<string, unknown>): RecordStartApprovalConfig {
   const templateId = normalizeString(config.templateId)
   if (!templateId) {
     throw new ServiceError('start_approval.templateId is required', 400, 'VALIDATION_ERROR')
@@ -546,7 +546,7 @@ export class AutomationApprovalBridgeService {
   }
 
   private async loadAuthorizedActor(
-    config: StartApprovalConfig,
+    config: RecordStartApprovalConfig,
     context: ExecutionContext,
     ruleCreatedBy: string,
   ): Promise<AuthorizedApprovalActor> {

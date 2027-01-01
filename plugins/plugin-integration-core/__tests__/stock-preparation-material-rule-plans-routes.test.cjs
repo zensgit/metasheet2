@@ -192,7 +192,7 @@ test('applying copies the stored plan into the sheet, audits once, and the usage
   // The sheet's own change is replaced only with the explicit choice, and the audit says so.
   const own = { ...shared, overrides: { parent_changed: 'must' } }
   assert.equal((await call(h.routes, 'POST', rulesPath, { user: admin, params: { projectNo },
-    body: { expectedTargetId: row.id, expectedVersion: 1, rules: { active: own, saved: [own] } } })).statusCode, 200)
+    body: { expectedTargetId: row.id, expectedVersion: 1, editorVersion: 2, rules: { active: own, saved: [own] } } })).statusCode, 200)
   const update = { ...body, expectedVersion: 2, expectedPlanVersion: 2 }
   refusal(await apply({ body: update }), 409, 'STOCK_PREP_RULE_PLAN_SHEET_CHANGED')
   const replaced = (await apply({ body: { ...update, replaceExisting: true } })).body.data

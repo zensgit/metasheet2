@@ -5,18 +5,42 @@
     @submit.prevent="submit"
     @keydown.enter="$event.repeat && $event.preventDefault()"
   >
-    <label for="list-create-title">{{ t.createTitlePlaceholder }}</label>
-    <input
-      id="list-create-title"
-      ref="titleField"
-      v-model="title"
-      data-testid="list-create-title"
-      type="text"
-      :readonly="retryTaskId !== null"
+    <template v-if="stage === 'single'">
+      <label for="list-create-title">{{ t.createTitlePlaceholder }}</label>
+      <input
+        id="list-create-title"
+        ref="titleField"
+        v-model="title"
+        data-testid="list-create-title"
+        type="text"
+        :readonly="retryTaskId !== null"
+        :disabled="pending"
+        :aria-describedby="overLimit || retryTaskId !== null || createFailure ? 'list-create-message' : undefined"
+        @input="createFailure = null"
+      />
+    </template>
+    <button
+      v-if="retryTaskId === null"
+      type="button"
+      data-testid="list-paste-toggle"
       :disabled="pending"
-      :aria-describedby="overLimit || retryTaskId !== null || createFailure ? 'list-create-message' : undefined"
-      @input="createFailure = null"
-    />
+      @click="$event.detail < 2 && changeMode(stage === 'single' ? 'paste' : 'single')"
+    >{{ stage === 'single' ? t.listPaste : stage === 'results' ? t.listPasteFinish : t.listPasteBack }}</button>
+    <template v-if="stage === 'paste'">
+      <label for="list-paste-input">{{ t.listPasteTitles }}</label>
+      <textarea
+        id="list-paste-input"
+        ref="pasteField"
+        v-model="pasteText"
+        data-testid="list-paste-input"
+        rows="5"
+        autocomplete="off"
+        :disabled="pending"
+        :aria-describedby="pasteError ? 'list-paste-error' : undefined"
+        @input="pasteError = null"
+      ></textarea>
+      <p v-if="pasteError" id="list-paste-error" data-testid="list-paste-error" role="alert">{{ t[pasteError] }}</p>
+    </template>
     <button
       type="button"
       data-testid="list-create-assignees-toggle"
@@ -24,7 +48,7 @@
       :disabled="pending"
       @click="expanded = !expanded"
     >{{ t.createAssigneesLabel }}</button>
-    <fieldset v-if="expanded" :disabled="pending || retryTaskId !== null" @change="createFailure = null">
+    <fieldset v-if="expanded" :disabled="pending || optionsLocked" @change="createFailure = null">
       <legend>{{ t.createAssigneesLabel }}</legend>
       <label>
         <input v-model="assignSelf" type="checkbox" data-testid="list-create-assign-self" />
@@ -44,7 +68,7 @@
       <button
         type="button"
         data-testid="list-create-pick-assignees"
-        :disabled="currentUserStatus !== 'known' || pending || retryTaskId !== null"
+        :disabled="currentUserStatus !== 'known' || pending || optionsLocked"
         @click="openPicker"
       >{{ t.pickAssignee }}</button>
       <div v-if="currentUserStatus === 'pending'" role="status">{{ t.loading }}</div>
@@ -90,6 +114,7 @@
       {{ dueError === 'ZONE_UNAVAILABLE' ? t.createDueZoneUnavailable : codeMessage(dueError, t) }}
     </p>
     <button
+      v-if="stage === 'single'"
       type="submit"
       data-testid="list-create-submit"
       :disabled="pending || !title.trim() || overLimit || (dueExpanded && dueInvalid)"
@@ -97,6 +122,39 @@
     >
       {{ retryTaskId === null ? t.listCreateAndAdd : t.listRetryAdd }}
     </button>
+    <button
+      v-else-if="stage === 'paste'"
+      type="button"
+      data-testid="list-paste-preview"
+      :disabled="pending || overLimit"
+      @click="$event.detail < 2 && previewPaste()"
+    >{{ t.listPastePreview }}</button>
+    <template v-else>
+      <ol ref="previewList" class="list-create-task__preview" tabindex="-1" :aria-label="t.listPaste" aria-live="polite">
+        <li v-for="row in pasteRows" :key="row.input.createKey" data-testid="list-paste-row">
+          <span data-testid="list-paste-title">{{ row.input.title }}</span>
+          <strong data-testid="list-paste-status">{{ t[row.status] }}</strong>
+          <span v-if="row.taskId && (row.status === 'listPasteFailed' || row.status === 'listPasteUnknown')">{{ t.listPasteRetryAdd }}</span>
+          <span v-if="row.reminderMissed">{{ t.createReminderMissed }}</span>
+        </li>
+      </ol>
+      <template v-if="stage === 'preview'">
+        <button type="button" data-testid="list-paste-edit" :disabled="pending" @click="changeMode('paste')">{{ t.edit }}</button>
+        <button
+          type="button"
+          data-testid="list-paste-confirm"
+          :disabled="pending || invalidPreview"
+          @click="$event.detail < 2 && createBatch()"
+        >{{ t.listPasteConfirm }}</button>
+      </template>
+      <button
+        v-else-if="pasteRows.some(row => row.status !== 'listPasteSuccess')"
+        type="button"
+        data-testid="list-paste-retry"
+        :disabled="pending"
+        @click="$event.detail < 2 && createBatch()"
+      >{{ t.listPasteRetry }}</button>
+    </template>
     <button
       v-if="retryTaskId !== null"
       type="button"
@@ -141,20 +199,21 @@ import { useLocale } from '../../composables/useLocale'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { codeMessage, TASKS_EN, TASKS_ZH } from '../../tasks/labels'
-import { buildCreateDue, checkTaskDates, usableViewerTimeZone, type CreateDueCode } from '../../tasks/tasksDraft'
+import { buildCreateDue, checkTaskDates, checkTaskTitle, normalizeUserText, usableViewerTimeZone, type CreateDueCode } from '../../tasks/tasksDraft'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
 import TaskPeoplePicker, { type TaskPeoplePicked } from '../../tasks/TaskPeoplePicker.vue'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { DISPATCH_ASSIGNEE_LIMIT } from '../../tasks/recordTaskDispatch'
-import { addTaskToList, createTask, type CreateTaskResult } from '../../tasks/tasksApi'
+import { addTaskToList, createTask, type CreateTaskInput, type CreateTaskResult } from '../../tasks/tasksApi'
+import { randomUuid } from '../../utils/uuid'
 
 const props = defineProps<{
   currentUserId: string | null
   currentUserStatus: 'pending' | 'known' | 'unavailable'
   identityHolds: () => boolean
   pending: boolean
-  runWrite: (action: (listId: string, isCurrent: () => boolean) => Promise<string | null>) => Promise<void>
+  runWrite: (action: (listId: string, isCurrent: () => boolean) => Promise<string[] | null>) => Promise<void>
 }>()
 const emit = defineEmits<{
   'org-missing': []
@@ -167,6 +226,22 @@ const { isZh } = useLocale()
 const t = computed(() => isZh.value ? TASKS_ZH : TASKS_EN)
 const titleField = ref<HTMLInputElement | null>(null)
 const title = ref('')
+type PasteRow = {
+  input: CreateTaskInput
+  status: 'listPasteWaiting' | 'listPasteSending' | 'listPasteSuccess' | 'listPasteFailed' | 'listPasteUnknown'
+    | 'createInvalidTitle' | 'listPasteTooLong'
+  taskId?: string
+  reminderMissed?: boolean
+}
+const stage = ref<'single' | 'paste' | 'preview' | 'results'>('single')
+const pasteField = ref<HTMLTextAreaElement | null>(null)
+const previewList = ref<HTMLOListElement | null>(null)
+const pasteText = ref('')
+const pasteRows = ref<PasteRow[]>([])
+const pasteError = ref<'listPasteLimit' | 'createInvalidTitle' | null>(null)
+const invalidPreview = computed(() => pasteRows.value.some(row =>
+  row.status === 'createInvalidTitle' || row.status === 'listPasteTooLong',
+))
 const expanded = ref(false)
 const pickerOpen = ref(false)
 const assignSelf = ref(true)
@@ -178,7 +253,8 @@ const retryHint = ref(false)
 const ordinaryCreateAttempt = createTaskAttempt()
 const createFailure = ref<Exclude<CreateTaskResult, { kind: 'ok' }> | null>(null)
 const dueExpanded = ref(false)
-const dueDisabled = computed(() => !dueExpanded.value || props.pending || retryTaskId.value !== null)
+const optionsLocked = computed(() => retryTaskId.value !== null || pasteRows.value.length > 0)
+const dueDisabled = computed(() => !dueExpanded.value || props.pending || optionsLocked.value)
 const dueDate = ref('')
 const dueTime = ref('')
 const timePicker = ref<InstanceType<typeof MsTimePicker> | null>(null)
@@ -211,13 +287,17 @@ const createFailureText = computed(() => {
     const status = failure.status ?? 0
     if (status === 409) return t.value.createKeyConflict
     // No usable answer: the task may be there, and the kept key makes sending it again safe.
-    if (status < 400 || status === 408 || status >= 500) return t.value.createUnconfirmed
+    if (unconfirmed(status)) return t.value.createUnconfirmed
   }
   return t.value.createFailed
 })
 
+function unconfirmed(status = 0): boolean {
+  return status < 400 || status === 408 || status >= 500
+}
+
 function canPick(): boolean {
-  return props.identityHolds() && !props.pending && retryTaskId.value === null && props.currentUserStatus === 'known'
+  return props.identityHolds() && !props.pending && !optionsLocked.value && props.currentUserStatus === 'known'
 }
 
 function openPicker(event: MouseEvent): void {
@@ -256,6 +336,10 @@ function clearForm(): void {
 
 function reset(): void {
   ordinaryCreateAttempt.reset()
+  stage.value = 'single'
+  pasteRows.value = []
+  pasteText.value = ''
+  pasteError.value = null
   clearForm()
 }
 
@@ -266,7 +350,127 @@ function cancelRetry(): void {
   void nextTick(() => titleField.value?.focus())
 }
 
+function createOptions() {
+  const date = dueDate.value
+  const time = dueTime.value
+  // buildCreateDue assumes the time control is disabled until a date is set.
+  if (!date && time) {
+    const check = checkTaskDates({ dueDate: date, dueTime: time, startDate: null, startTime: null, timeZone: '' })
+    if (!check.ok) {
+      dueError.value = check.code
+      dueExpanded.value = true
+      return null
+    }
+  }
+  const due = buildCreateDue(date, time, date === '' ? '' : usableViewerTimeZone())
+  if (!due.ok) {
+    dueError.value = due.code
+    dueExpanded.value = true
+    return null
+  }
+  dueError.value = null
+  const others = [...people.value.keys()]
+  const assignees = assignSelf.value
+    ? others.length === 0 ? undefined : [props.currentUserId!, ...others]
+    : others
+  return { ...(assignees === undefined ? {} : { assignees }), ...due.keys }
+}
+
+function changeMode(mode: 'single' | 'paste'): void {
+  if (props.pending || !props.identityHolds()) return
+  stage.value = mode
+  if (mode === 'single') pasteText.value = ''
+  pasteRows.value = []
+  pasteError.value = null
+  createFailure.value = null
+  void nextTick(() => (pasteField.value ?? titleField.value)?.focus())
+}
+
+function previewPaste(): void {
+  if (props.pending || pickerOpen.value || overLimit.value || !props.identityHolds()) return
+  if (dueInvalid.value) {
+    dueExpanded.value = true
+    return
+  }
+  const options = createOptions()
+  if (!options) return
+  const rows: PasteRow[] = []
+  for (const line of pasteText.value.split(/\r\n?|\n/)) {
+    const title = line.split('\t').map(normalizeUserText).find(Boolean)
+    if (!title) continue
+    if (rows.length === 50) {
+      pasteError.value = 'listPasteLimit'
+      return
+    }
+    rows.push({
+      input: { title, ...options, createKey: randomUuid() },
+      status: checkTaskTitle(title) !== 'ok' ? 'createInvalidTitle'
+        : Array.from(title).length > 200 ? 'listPasteTooLong' : 'listPasteWaiting',
+    })
+  }
+  if (!rows.length) {
+    pasteError.value = 'createInvalidTitle'
+    return
+  }
+  pasteRows.value = rows
+  stage.value = 'preview'
+  void nextTick(() => previewList.value?.focus())
+}
+
+async function createBatch(): Promise<void> {
+  if (props.pending || invalidPreview.value) return
+  await props.runWrite(async (listId, isCurrent) => {
+    stage.value = 'results'
+    emit('reminder-missed', null)
+    const added: string[] = []
+    let createdAny = false
+    for (const row of pasteRows.value) {
+      if (row.status === 'listPasteSuccess') continue
+      if (!isCurrent()) return null
+      row.status = 'listPasteSending'
+      if (!row.taskId) {
+        const result = await createTask({ ...row.input, listId })
+        if (!isCurrent()) return null
+        if (result.kind === 'org_missing') {
+          emit('org-missing')
+          return null
+        }
+        if (result.kind !== 'ok') {
+          row.status = result.kind === 'error' && (unconfirmed(result.status) || result.status === 409)
+            ? 'listPasteUnknown' : 'listPasteFailed'
+          continue
+        }
+        createdAny = true
+        row.taskId = result.id
+        row.reminderMissed = result.reminderMissed
+        if (result.listed) {
+          row.status = 'listPasteSuccess'
+          added.push(result.id)
+          continue
+        }
+      }
+      // Older servers require a separate add. Retry that step without creating again.
+      const result = await addTaskToList(listId, row.taskId)
+      if (!isCurrent()) return null
+      if (result.kind === 'org_missing') {
+        emit('org-missing')
+        return null
+      }
+      if (result.kind === 'ok') {
+        row.status = 'listPasteSuccess'
+        added.push(row.taskId)
+      } else {
+        row.status = result.kind === 'error' && unconfirmed(result.status) ? 'listPasteUnknown' : 'listPasteFailed'
+      }
+    }
+    if (createdAny) notifyTasksChanged()
+    return added
+  })
+  if (document.activeElement === document.body) previewList.value?.focus()
+}
+
 async function submit(): Promise<void> {
+  if (stage.value !== 'single') return
   const trimmedTitle = title.value.trim()
   if (!trimmedTitle || props.pending || pickerOpen.value || overLimit.value) return
   if (dueInvalid.value) {
@@ -278,30 +482,10 @@ async function submit(): Promise<void> {
     retryHint.value = false
     let taskId = retryTaskId.value
     if (taskId === null) {
-      const date = dueDate.value
-      const time = dueTime.value
-      // buildCreateDue assumes the time control is disabled until a date is set.
-      if (!date && time) {
-        const check = checkTaskDates({ dueDate: date, dueTime: time, startDate: null, startTime: null, timeZone: '' })
-        if (!check.ok) {
-          dueError.value = check.code
-          dueExpanded.value = true
-          return null
-        }
-      }
-      const due = buildCreateDue(date, time, date === '' ? '' : usableViewerTimeZone())
-      if (!due.ok) {
-        dueError.value = due.code
-        dueExpanded.value = true
-        return null
-      }
-      dueError.value = null
+      const options = createOptions()
+      if (!options) return null
       emit('reminder-missed', null)
-      const others = [...people.value.keys()]
-      const assignees = assignSelf.value
-        ? others.length === 0 ? undefined : [props.currentUserId!, ...others]
-        : others
-      const input = { title: trimmedTitle, listId, ...(assignees === undefined ? {} : { assignees }), ...due.keys }
+      const input = { title: trimmedTitle, listId, ...options }
       const createKey = ordinaryCreateAttempt.keyFor(input)
       const created = await createTask({ ...input, createKey })
       ordinaryCreateAttempt.settle(createKey, created)
@@ -320,7 +504,7 @@ async function submit(): Promise<void> {
       if (created.reminderMissed) emit('reminder-missed', created.id)
       if (created.listed === true) {
         clearForm()
-        return created.id
+        return [created.id]
       }
       // Older servers ignore listId and leave the task out of the list.
       taskId = created.id
@@ -337,7 +521,7 @@ async function submit(): Promise<void> {
       return null
     }
     clearForm()
-    return taskId
+    return [taskId]
   })
 }
 
@@ -385,11 +569,32 @@ defineExpose({ reset })
 }
 
 .list-create-task input,
+.list-create-task textarea,
+.list-create-task__preview,
 .list-create-task fieldset,
 .list-create-task button {
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+.list-create-task textarea,
+.list-create-task__preview {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.list-create-task textarea {
+  resize: vertical;
+}
+
+.list-create-task__preview {
+  margin: 0;
+  padding-inline-start: 2em;
+}
+
+.list-create-task__preview strong {
+  margin-inline-start: 8px;
 }
 
 .list-create-task p {

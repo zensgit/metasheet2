@@ -353,6 +353,12 @@ function missingLogicalFields(template, resolvedFieldIds = {}, extraFieldIds = [
     .filter((fieldId) => !optionalString(resolvedFieldIds[fieldId]))
 }
 
+// 补列仍按完整模板检查。旧主表缺单位时可以继续拉取。
+function missingPullFields(template, resolvedFieldIds, extraFieldIds) {
+  const fields = template.fields.filter(field => !field.optionalColumn)
+  return missingLogicalFields({ fields }, resolvedFieldIds, extraFieldIds)
+}
+
 /**
  * The object-scope refusal the DB-backed existence read can raise and the compute-only one cannot.
  * Matched by name/code rather than instanceof: the class lives in the HOST
@@ -462,7 +468,7 @@ async function inspectStockPreparationTarget(input = {}) {
     objectId: template.objectId,
     fieldIds: templateFieldIds(template).concat(extensionFieldIds),
   })
-  const missingFields = missingLogicalFields(template, resolved, extensionFieldIds)
+  const missingFields = missingPullFields(template, resolved, extensionFieldIds)
   if (missingFields.length) {
     return {
       ready: false,
@@ -1533,6 +1539,7 @@ module.exports = {
     templateFieldIds,
     templateFieldCounts,
     missingLogicalFields,
+    missingPullFields,
     normalizeExtensionFieldIds,
     buildCanonicalTargetBinding,
     hashEvidenceValue,

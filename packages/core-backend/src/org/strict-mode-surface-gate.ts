@@ -2,19 +2,22 @@ import type { NextFunction, Request, Response } from 'express'
 import { apiPathHasPrefix } from '../auth/api-path-policy'
 import { jsonError } from '../util/response'
 import { isRequestStrict } from './multi-org-mode'
+import { canMatchFrom } from './path-expression'
 
 /**
  * Whole mounts, also where only some of their routes need it. `/api/changes` and `/api/schemas` are platform operations
  * the plan would keep, except deploy and rollback; asking for a change, approving it, taking a schema snapshot and
  * comparing two read and write the old view and snapshot tables all the same, which know no organization. They stay
- * closed until somebody gives them one.
+ * closed until somebody gives them one. `/api/events` publishes to one bus for the whole deployment, sends what is on it
+ * to any address and lists what was stored, and an event does not say whose it is: an administrator of one organization
+ * would read and fire those of all.
  */
 export const CLOSED_SURFACE_MOUNTS: readonly string[] = Object.freeze([
   '/api/views', '/api/kanban', '/api/spreadsheets',
   '/api/snapshots', '/api/snapstats', '/api/admin/snapshots',
   '/api/workflow', '/api/workflow-designer',
   '/api/plm', '/api/plm-workbench', '/api/plm-embed', '/api/federation',
-  '/api/changes', '/api/schemas',
+  '/api/changes', '/api/schemas', '/api/events',
   '/api/gantt', '/api/v2/audit',
 ])
 
@@ -66,18 +69,11 @@ const layersOf = (value: unknown): StackLayer[] | undefined => {
   return Array.isArray(stack) ? stack as StackLayer[] : undefined
 }
 
-/** `:name` and `*` stand for whatever a request brings: such a path answers a closed one that it can be read as. */
-function answersClosedSurface(path: string): boolean {
-  if (isClosedSurface(path)) return true
-  const parts = path.toLowerCase().split('/').filter(Boolean)
-  return CLOSED_SURFACE_MOUNTS.some((mount) => {
-    for (const [i, wanted] of mount.split('/').filter(Boolean).entries()) {
-      const part = parts[i]
-      if (part?.includes('*')) return true
-      if (part === undefined || !(part.startsWith(':') || part === wanted)) return false
-    }
-    return true
-  })
+/** The expression Express made of each path of a route. Where they cannot be told apart, each stands for all of them. */
+function expressionsOf(paths: readonly unknown[], made: RegExp): RegExp[] {
+  const each = made.source.split(/\|(?=\^)/)
+  return paths.map((path, i) =>
+    path instanceof RegExp ? path : each.length === paths.length ? new RegExp(each[i]!, made.flags) : made)
 }
 
 /** What of a closed path is left below `prefix`: '' where all below it is closed, undefined where nothing is. */
@@ -91,20 +87,11 @@ function restBelow(mount: string, prefix: string): string | undefined {
   return wanted.slice(parts.length).map(part => `/${part}`).join('')
 }
 
-/**
- * For a pattern somebody wrote as an expression: it answers a closed surface if it takes a path of it or spells one.
- * Spelling one ends where a path segment ends, as in `isClosedSurface`: `/api/viewsets` does not lie under `/api/views`.
- * What cannot be told from the text (a group, a wildcard) counts as answering it.
- */
-function closedSurfacesOfPattern(pattern: RegExp, prefix = ''): string[] {
-  const text = pattern.source.replace(/\\\//g, '/')
-  const anyCase = new RegExp(pattern.source, `${pattern.flags.replace(/[giy]/g, '')}i`)
-  const goesOn = String.raw`(?:[\w~%@-]|\\[dw.~-])(?![?*]|\{0)`
+/** The closed surfaces of which an expression takes a path, the mount itself or one below it, where it stands at `prefix`. */
+function closedSurfacesOf(pattern: RegExp, prefix = ''): string[] {
   return CLOSED_SURFACE_MOUNTS.filter((mount) => {
     const rest = restBelow(mount, prefix)
-    if (!rest) return rest === ''
-    return ['', '/', '/1', '/x', '/x/1'].some(below => anyCase.test(rest + below))
-      || new RegExp(String.raw`(?<![\w~%@.-])${rest}(?!${goesOn})`, 'i').test(text)
+    return rest !== undefined && (rest === '' || canMatchFrom(pattern, rest))
   })
 }
 
@@ -122,17 +109,19 @@ function mountPathsOf(pattern: RegExp): string[] | undefined {
 function closedPathsServedBy(layers: readonly StackLayer[], at: readonly string[] = ['']): string[] {
   return layers.flatMap((layer) => {
     if (layer.route) {
-      return [layer.route.path].flat().flatMap(path => at.flatMap((prefix) => {
-        if (path instanceof RegExp) return closedSurfacesOfPattern(path, prefix)
-        const whole = path === '/' && prefix ? prefix : `${prefix}${String(path)}`
-        return answersClosedSurface(whole) ? [whole] : []
+      const paths = [layer.route.path].flat()
+      const expressions = expressionsOf(paths, layer.regexp!)
+      return paths.flatMap((path, i) => at.flatMap((prefix) => {
+        const closed = closedSurfacesOf(expressions[i]!, prefix)
+        if (path instanceof RegExp || closed.length === 0) return closed
+        return [path === '/' && prefix ? prefix : `${prefix}${String(path)}`]
       }))
     }
     const nested = layersOf(layer.handle)
     if (!nested) return []
     if (!layer.regexp || layer.regexp.fast_slash) return closedPathsServedBy(nested, at)
     const mounts = mountPathsOf(layer.regexp)
-    if (!mounts) return at.flatMap(prefix => closedSurfacesOfPattern(layer.regexp!, prefix))
+    if (!mounts) return at.flatMap(prefix => closedSurfacesOf(layer.regexp!, prefix))
     return closedPathsServedBy(nested, at.flatMap(prefix => mounts.map(mount => prefix + mount)))
   })
 }

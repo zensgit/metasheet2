@@ -856,7 +856,7 @@
     </section>
     </details>
 
-    <details class="stock-prep-install__drawer" data-testid="stock-prep-install-more">
+    <details ref="moreDrawer" class="stock-prep-install__drawer" data-testid="stock-prep-install-more">
       <summary>
         <h3 class="stock-prep-install__section-title">{{ bi('更多设置', 'More settings') }}</h3>
         <!-- Names what is inside: nothing else on the page says these live here. -->
@@ -864,6 +864,7 @@
       </summary>
       <div class="stock-prep-install__drawer-body">
     <StockPreparationManagedTableRelabelPanel class="stock-prep-install__card" />
+    <StockPreparationDefaultWarehousePanel ref="warehousePanel" tabindex="-1" class="stock-prep-install__card" :scope="props.scope" />
 
     <!-- Renders nothing while the pull-batch or project-sheets switch is off. -->
     <StockPreparationPullBatchSettingsPanel class="stock-prep-install__card" :scope="props.scope" />
@@ -933,6 +934,7 @@ import type { StockPrepSourcePanelStatus } from '../../../services/integration/s
 import StockPreparationGettingStarted from './StockPreparationGettingStarted.vue'
 import SchemaMappingCopilotPanel from './SchemaMappingCopilotPanel.vue'
 import StockPreparationManagedTableRelabelPanel from './StockPreparationManagedTableRelabelPanel.vue'
+import StockPreparationDefaultWarehousePanel from './StockPreparationDefaultWarehousePanel.vue'
 import StockPreparationPullBatchSettingsPanel from './StockPreparationPullBatchSettingsPanel.vue'
 import StockPreparationYidaSetupEntry from './StockPreparationYidaSetupEntry.vue'
 import type { SchemaMappingColumnInput, SchemaMappingSignalsInput } from '../../../services/integration/stockPreparation/schemaMappingCopilot'
@@ -1082,7 +1084,12 @@ const sourcePreflightButtonNote = STOCK_PREP_SOURCE_PREFLIGHT_BUTTON_NOTE
 const sourceBinding = ref<StockPrepGettingStartedBinding | null>(null)
 /** What the source panel shows right now; `null` until it is mounted. */
 const sourceStatus = ref<StockPrepSourcePanelStatus | null>(null)
+let bindingRevision = 0
 function onBindingRead(binding: StockPrepGettingStartedBinding | null): void {
+  // Saving publishes null, then the binding read back from the server.
+  bindingRevision++
+  lastSourcePreflight.value = null
+  lastSourcePreflightError.value = null
   sourceBinding.value = binding
 }
 
@@ -1121,15 +1128,17 @@ onBeforeUnmount(() => {
 // ---------------------------------------------------------------------------
 /** The chosen source, where this account may see it. */
 const visibleSourceId = computed(() => (sourceStatus.value?.state === 'ready' ? sourceStatus.value.externalSystemId : null))
-/** A check counts only for the connection it was made on. One that names none, or a source nobody can see here, is kept. */
-const checkedCurrentSource = (id: string | null): boolean => !id || !visibleSourceId.value || id === visibleSourceId.value
+/** When the binding is visible, only a check that identifies that source counts. */
+const checkedCurrentSource = (id: string | null): boolean =>
+  sourceStatus.value?.state === 'admin-only' || (!!visibleSourceId.value && id === visibleSourceId.value)
 const lastSourcePreflight = ref<StockPrepSourcePreflight | null>(null)
 const sourcePreflight = computed(() => (
   lastSourcePreflight.value && checkedCurrentSource(lastSourcePreflight.value.externalSystemId) ? lastSourcePreflight.value : null
 ))
 const lastSourcePreflightError = ref<{ status: number; sourceId: string | null } | null>(null)
 const sourcePreflightErrorStatus = computed(() => (
-  lastSourcePreflightError.value && checkedCurrentSource(lastSourcePreflightError.value.sourceId) ? lastSourcePreflightError.value.status : null
+  lastSourcePreflightError.value && (!lastSourcePreflightError.value.sourceId || checkedCurrentSource(lastSourcePreflightError.value.sourceId))
+    ? lastSourcePreflightError.value.status : null
 ))
 // WHICH OF 「检查这个源」's OWN REFUSALS this was, as a constant entry from plainLanguage.ts — never the
 // server's code or text. `null` keeps the generic read-failure sentence (an outage, a proxy error).
@@ -1239,13 +1248,17 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
   busy.value = true
   lastSourcePreflightError.value = null
   const sourceId = visibleSourceId.value
+  const revision = bindingRevision
   try {
     // The declaration rides as an argument, never as component state: each run says explicitly
     // whether a bridge was declared for THAT run, so a stale declaration cannot silently colour a
     // later check of a different source.
-    lastSourcePreflight.value = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
+    const answer = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
+    if (revision !== bindingRevision) return
+    lastSourcePreflight.value = answer
     if (measurementsFold.value && sourceMeasurementsMatter.value) measurementsFold.value.open = true
   } catch (error) {
+    if (revision !== bindingRevision) return
     // Only a status reaches state, plus — when the status and code name one of the route's own
     // refusals — a constant sentence chosen from plainLanguage.ts. A server message could carry a
     // value, and this page's whole contract with the customer's data is that none of it lands here.
@@ -1519,6 +1532,7 @@ const installFailure = computed(() => {
 // The batch panel shows itself only where that feature is on, and the mapping helper only to an installer.
 const moreSettings = computed(() => [
   bi('表头改中文', 'Chinese table headers'),
+  bi('默认发料仓库', 'Default issuing warehouse'),
   bi('批次标识设置（开通后才显示）', 'Pull-batch settings (shown once enabled)'),
   ...(canRun.value ? [bi('字段映射助手', 'Column mapping helper')] : []),
 ])
@@ -1701,7 +1715,18 @@ function reasonText(row: { descriptor: StockPreparationInstallStepDescriptor; re
   return bi(zh, en)
 }
 
-defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
+const moreDrawer = ref<HTMLDetailsElement | null>(null)
+const warehousePanel = ref<InstanceType<typeof StockPreparationDefaultWarehousePanel> | null>(null)
+
+function focusWarehouseSettings(): void {
+  const panel = warehousePanel.value?.$el as HTMLElement | undefined
+  if (!moreDrawer.value || !panel) return
+  moreDrawer.value.open = true
+  panel.focus({ preventScroll: true })
+  panel.scrollIntoView?.({ block: 'center' })
+}
+
+defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall, focusWarehouseSettings })
 </script>
 
 <style scoped>
