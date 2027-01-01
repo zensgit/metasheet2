@@ -57,6 +57,7 @@ interface BatchAudience {
 export interface Unreachable { reason: string; ids: string[] }
 
 type BatchRecipients = { ok: true; recipients: BatchRecipient[]; unreachable?: Unreachable } | { ok: false; reason: string }
+const notReached = (reason: string, ids: string[]): Unreachable | undefined => ids.length ? { reason, ids } : undefined
 
 /** Personal links are narrowed before sending. A group has no single reader, so its
  * membership is narrowed on every open using that session's current authority. */
@@ -85,7 +86,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
     return {
       ok: true,
       recipients: gate.recipients.map((userId) => ({ userId, recordIds: rows.map((row) => row.id) })),
-      unreachable: { reason: 'recipient_not_authorized', ids: users.filter(userId => !gate.recipients.includes(userId)) },
+      unreachable: notReached('recipient_not_authorized', users.filter(userId => !gate.recipients.includes(userId))),
     }
   }
 
@@ -113,7 +114,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
         ? { userId, recordIds: [...ids], group }
         : { userId, recordIds: [], failureReason: 'dingtalk_refused' })
     }
-    return { ok: true, recipients, unreachable: { reason: 'dingtalk_refused', ids: unreached } }
+    return { ok: true, recipients, unreachable: notReached('dingtalk_refused', unreached) }
   }
 
   if (input.type !== 'send_dingtalk_person_message') return { ok: false, reason: 'action_changed' }
@@ -162,7 +163,7 @@ export async function resolveBatchRecipients(query: QueryFn, input: BatchAudienc
   // No credential leaves this call. The client resolves the recipient's own integration again
   // after the worker commits the attempt and enforces the connection-disable lock at egress.
   if (!await preflightDingTalkIntegrations(query, integrations, acting.actingOrgId)) return { ok: false, reason: 'dingtalk_unavailable' }
-  return { ok: true, recipients, unreachable: { reason: 'recipient_not_authorized', ids: unreached } }
+  return { ok: true, recipients, unreachable: notReached('recipient_not_authorized', unreached) }
 }
 
 /** Insert in the delivery transaction. Invoke the returned callback only after commit. */
