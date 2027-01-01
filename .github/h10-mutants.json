@@ -1,0 +1,2405 @@
+[
+  {
+    "id": "assert-gate",
+    "file": "plugins/plugin-integration-core/lib/multitable-sheet-org.cjs",
+    "edits": [
+      {
+        "old": "  if (authority && authority.requiresOrganization) await authority.assertSheetsInOrganization({ tenantId, sheetIds, storedSheetIds })",
+        "new": ""
+      }
+    ],
+    "check": "表属于哪一组织的这一问不再发出去",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "tgt-test",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async testConnection() {\n      await assertOwnSheets()",
+        "new": "async testConnection() {"
+      }
+    ],
+    "check": "目标试连不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "tgt-list",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async listObjects() {\n      await assertOwnSheets()",
+        "new": "async listObjects() {"
+      }
+    ],
+    "check": "目标列对象不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "tgt-schema",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async getSchema(input = {}) {\n      await assertOwnSheets()",
+        "new": "async getSchema(input = {}) {"
+      }
+    ],
+    "check": "目标读结构不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "tgt-preview",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async previewUpsert(input = {}) {\n      await assertOwnSheets()",
+        "new": "async previewUpsert(input = {}) {"
+      }
+    ],
+    "check": "目标预览不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "tgt-upsert",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "const recordsApi = getRecordsApi(context)\n      await assertOwnSheets()",
+        "new": "const recordsApi = getRecordsApi(context)"
+      }
+    ],
+    "check": "目标写入不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "c6-test",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async test() {\n      await assertOwnSheets('read')",
+        "new": "async test() {"
+      }
+    ],
+    "check": "写源试连不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "c6-lookup",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async lookupByKey(dataSourceId, object, key, policy, principal) {\n      await assertOwnSheets('read')",
+        "new": "async lookupByKey(dataSourceId, object, key, policy, principal) {"
+      }
+    ],
+    "check": "写源按键读不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "c6-insert",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async insertRows(dataSourceId, object, rows, policy, principal) {\n      await assertOwnSheets('write')",
+        "new": "async insertRows(dataSourceId, object, rows, policy, principal) {"
+      }
+    ],
+    "check": "写源插入不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "c6-update",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-multitable-target-adapter.cjs",
+    "edits": [
+      {
+        "old": "async updateRows(dataSourceId, object, rows, policy, principal) {\n      await assertOwnSheets('write')",
+        "new": "async updateRows(dataSourceId, object, rows, policy, principal) {"
+      }
+    ],
+    "check": "写源更新不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "stg-test",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-staging-source-adapter.cjs",
+    "edits": [
+      {
+        "old": "async testConnection() {\n      await assertOwnSheets()",
+        "new": "async testConnection() {"
+      }
+    ],
+    "check": "暂存试连不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "stg-list",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-staging-source-adapter.cjs",
+    "edits": [
+      {
+        "old": "async listObjects() {\n      await assertOwnSheets()",
+        "new": "async listObjects() {"
+      }
+    ],
+    "check": "暂存列对象不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "stg-schema",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-staging-source-adapter.cjs",
+    "edits": [
+      {
+        "old": "async getSchema(input = {}) {\n      await assertOwnSheets()",
+        "new": "async getSchema(input = {}) {"
+      }
+    ],
+    "check": "暂存读结构不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "stg-read",
+    "file": "plugins/plugin-integration-core/lib/adapters/metasheet-staging-source-adapter.cjs",
+    "edits": [
+      {
+        "old": "// Asked for every page: a sheet moved during a run ends the run at the next page.\n      await assertOwnSheets()",
+        "new": "// Asked for every page: a sheet moved during a run ends the run at the next page."
+      }
+    ],
+    "check": "暂存翻页不再问表的组织",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "erp-sheet",
+    "file": "plugins/plugin-integration-core/lib/erp-feedback.cjs",
+    "edits": [
+      {
+        "old": "      await assertSheetsOfTenant(context.services?.multitableSheetOrgAuthority, normalizeString(input.tenantId), [String(sheetId)])",
+        "new": ""
+      }
+    ],
+    "check": "回写不再先问解析出来的表",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "ext-update-sheets",
+    "file": "plugins/plugin-integration-core/lib/external-systems.cjs",
+    "edits": [
+      {
+        "old": "        await assertSheetsOfTenant(sheetAuthority, normalized.tenantId, configuredSheetIds(updateRow), configuredSheetIds(existing))",
+        "new": ""
+      }
+    ],
+    "check": "改外部系统时不再问新点的表",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ext-insert-sheets",
+    "file": "plugins/plugin-integration-core/lib/external-systems.cjs",
+    "edits": [
+      {
+        "old": "    await assertSheetsOfTenant(sheetAuthority, normalized.tenantId, configuredSheetIds(insertRow))",
+        "new": ""
+      }
+    ],
+    "check": "新建外部系统时不再问点的表",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "run-sheets",
+    "file": "plugins/plugin-integration-core/lib/pipeline-runner.cjs",
+    "edits": [
+      {
+        "old": "    await assertPipelineSheetsOfTenant(deps.sheetAuthority, tenantId, {\n      source: sourceSystem, target: targetSystem, stagingSheetId: pipeline.stagingSheetId, storedStagingSheetId: pipeline.stagingSheetId,\n    })\n",
+        "new": ""
+      }
+    ],
+    "check": "开跑之前不再问管道碰得到的表",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "pipe-missing",
+    "file": "plugins/plugin-integration-core/lib/pipelines.cjs",
+    "edits": [
+      {
+        "old": "    if (requiresOrganization(sheetAuthority)) throw crossOrgReference()",
+        "new": ""
+      }
+    ],
+    "check": "缺少的源或目标不再按跨组织拒绝",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "pipe-sheets",
+    "file": "plugins/plugin-integration-core/lib/pipelines.cjs",
+    "edits": [
+      {
+        "old": "  await assertPipelineSheetsOfTenant(sheetAuthority, normalized.tenantId, {\n    source, target, stagingSheetId: normalized.stagingSheetId, storedStagingSheetId: existing?.staging_sheet_id,\n  })\n",
+        "new": ""
+      }
+    ],
+    "check": "保存管道之前不再问它碰得到的表",
+    "lanes": [
+      {
+        "kind": "node",
+        "testFile": "plugins/plugin-integration-core/__tests__/pipeline-organization.test.cjs"
+      }
+    ]
+  },
+  {
+    "id": "project-of",
+    "file": "plugins/plugin-after-sales/lib/host-tenant.cjs",
+    "edits": [
+      {
+        "old": "  return projectId.lastIndexOf(':') === tenantId.length && projectId.startsWith(tenantId)",
+        "new": "return true"
+      }
+    ],
+    "check": "项目号不再要求属于宿主组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "names-tenant",
+    "file": "plugins/plugin-after-sales/lib/host-tenant.cjs",
+    "edits": [
+      {
+        "old": "  return tenants.some((named) => named !== tenantId) || projects.some((named) => !isProjectOf(tenantId, named))",
+        "new": "  return projects.some((named) => !isProjectOf(tenantId, named))"
+      }
+    ],
+    "check": "参数里的别的组织号不再拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "names-project",
+    "file": "plugins/plugin-after-sales/lib/host-tenant.cjs",
+    "edits": [
+      {
+        "old": "  return tenants.some((named) => named !== tenantId) || projects.some((named) => !isProjectOf(tenantId, named))",
+        "new": "  return tenants.some((named) => named !== tenantId)"
+      }
+    ],
+    "check": "参数里的项目前缀不再拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "require-active",
+    "file": "plugins/plugin-after-sales/lib/host-tenant.cjs",
+    "edits": [
+      {
+        "old": "  if (tenantId && !foreign && await context.api.tenant.isOrgActive(tenantId)) return",
+        "new": "  if (tenantId && !foreign) return"
+      }
+    ],
+    "check": "宿主组织暂停也放行",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "require-foreign",
+    "file": "plugins/plugin-after-sales/lib/host-tenant.cjs",
+    "edits": [
+      {
+        "old": "  if (tenantId && !foreign && await context.api.tenant.isOrgActive(tenantId)) return",
+        "new": "  if (tenantId && await context.api.tenant.isOrgActive(tenantId)) return"
+      }
+    ],
+    "check": "点了别的组织也放行",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "for-host",
+    "file": "plugins/plugin-after-sales/lib/host-tenant.cjs",
+    "edits": [
+      {
+        "old": "    (args) => (isMultiOrgStrict(context) ? requireHostTenant(context, args).then(() => method(args)) : method(args)),",
+        "new": "    (args) => method(args),"
+      }
+    ],
+    "check": "每个方法不再先问宿主组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "get-tenant",
+    "file": "plugins/plugin-after-sales/index.cjs",
+    "edits": [
+      {
+        "old": "  if (isMultiOrgStrict(context)) return context.api.tenant.requireActingOrg(req, res)",
+        "new": ""
+      }
+    ],
+    "check": "严格模式的 HTTP 不再用已经核对过的会话组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict HTTP uses the verified"
+      }
+    ]
+  },
+  {
+    "id": "callback-tenant",
+    "file": "plugins/plugin-after-sales/index.cjs",
+    "edits": [
+      {
+        "old": "    tenantId: isMultiOrgStrict(context) ? context.api.tenant.getTenantId() : resolveTenantIdFromProject(projectId),",
+        "new": "    tenantId: resolveTenantIdFromProject(projectId),"
+      }
+    ],
+    "check": "退款回调在严格模式仍用项目号里的组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "as-register",
+    "file": "plugins/plugin-after-sales/index.cjs",
+    "edits": [
+      {
+        "old": "context.communication.register('after-sales', forHostTenant(context, {",
+        "new": "context.communication.register('after-sales', {"
+      },
+      {
+        "old": "    }))\n\n    const workflowRuntime = registerAfterSalesWorkflowHandlers(context, {",
+        "new": "    })\n\n    const workflowRuntime = registerAfterSalesWorkflowHandlers(context, {"
+      }
+    ],
+    "check": "售后的插件调用不再包宿主组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-plugin-routes.test.ts",
+        "filter": "strict communication refuses"
+      }
+    ]
+  },
+  {
+    "id": "installer-fields",
+    "file": "plugins/plugin-after-sales/lib/installer.cjs",
+    "edits": [
+      {
+        "old": "            descriptor: isMultiOrgStrict(context) ? await withStoredFieldIds(provisioning, projectId, blueprint, view) : view,",
+        "new": "            descriptor: view,"
+      }
+    ],
+    "check": "严格模式下视图仍用蓝图里的字段号",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-installer.test.ts",
+        "filter": "stored fields"
+      }
+    ]
+  },
+  {
+    "id": "wf-host",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  const hostTenantId = isMultiOrgStrict(context) ? contextTenantId : ''",
+        "new": "const hostTenantId = ''"
+      }
+    ],
+    "check": "严格模式的流程仍信载荷里的组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-project",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "    if (hostTenantId && currentProjectId && !isProjectOf(hostTenantId, currentProjectId)) {\n      throw createValidationError('installed project does not belong to the tenant')\n    }\n",
+        "new": ""
+      }
+    ],
+    "check": "已安装的项目可以不属于宿主组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-wrap",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  return forHostTenant(context, {",
+        "new": "  return {"
+      },
+      {
+        "old": "        roleRecipients: {},\n      })\n    },\n  })\n}\n",
+        "new": "        roleRecipients: {},\n      })\n    },\n  }\n}\n"
+      }
+    ],
+    "check": "流程方法不再包宿主组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-heard",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "    return handled.catch((error) => {\n      if (!error || error.code !== 'VALIDATION_ERROR') throw error\n      context.logger?.warn?.('after-sales workflow event refused', error)\n    })\n",
+        "new": "    return handled\n"
+      }
+    ],
+    "check": "别的组织的事件拒绝不再停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-on-onTicketCreated",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  subscriptions.push(events.on('ticket.created', heard(runtime.onTicketCreated)))",
+        "new": "  subscriptions.push(events.on('ticket.created', runtime.onTicketCreated))"
+      }
+    ],
+    "check": "ticket.created 不再把拒绝停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-on-onTicketAssigned",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  subscriptions.push(events.on('ticket.assigned', heard(runtime.onTicketAssigned)))",
+        "new": "  subscriptions.push(events.on('ticket.assigned', runtime.onTicketAssigned))"
+      }
+    ],
+    "check": "ticket.assigned 不再把拒绝停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-on-onServiceRecorded",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  subscriptions.push(events.on('service.recorded', heard(runtime.onServiceRecorded)))",
+        "new": "  subscriptions.push(events.on('service.recorded', runtime.onServiceRecorded))"
+      }
+    ],
+    "check": "service.recorded 不再把拒绝停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-on-onTicketOverdue",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  subscriptions.push(events.on('ticket.overdue', heard(runtime.onTicketOverdue)))",
+        "new": "  subscriptions.push(events.on('ticket.overdue', runtime.onTicketOverdue))"
+      }
+    ],
+    "check": "ticket.overdue 不再把拒绝停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-on-onTicketRefundRequested",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  subscriptions.push(events.on('ticket.refundRequested', heard(runtime.onTicketRefundRequested)))",
+        "new": "  subscriptions.push(events.on('ticket.refundRequested', runtime.onTicketRefundRequested))"
+      }
+    ],
+    "check": "ticket.refundRequested 不再把拒绝停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-on-onApprovalPending",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  subscriptions.push(events.on('approval.pending', heard(runtime.onApprovalPending)))",
+        "new": "  subscriptions.push(events.on('approval.pending', runtime.onApprovalPending))"
+      }
+    ],
+    "check": "approval.pending 不再把拒绝停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "wf-on-onFollowUpDue",
+    "file": "plugins/plugin-after-sales/lib/workflow-adapter.cjs",
+    "edits": [
+      {
+        "old": "  subscriptions.push(events.on('followup.due', heard(runtime.onFollowUpDue)))",
+        "new": "  subscriptions.push(events.on('followup.due', runtime.onFollowUpDue))"
+      }
+    ],
+    "check": "followup.due 不再把拒绝停在订阅上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": false,
+        "testFile": "tests/unit/after-sales-workflow-adapter.test.ts",
+        "filter": "strict workflow|refused event"
+      }
+    ]
+  },
+  {
+    "id": "home-revoke",
+    "file": "packages/core-backend/src/org/home-org.ts",
+    "edits": [
+      {
+        "old": "      if (current && isMultiOrgStrict()) {\n        await client.query(\n          `UPDATE user_invites SET status = 'revoked', updated_at = NOW() WHERE user_id = $1::text AND status = 'pending'`, [change.userId],\n        )\n      }\n",
+        "new": ""
+      }
+    ],
+    "check": "账号换组织时不再收回待接受的邀请",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "filter": "invitation"
+      }
+    ]
+  },
+  {
+    "id": "invite-list",
+    "file": "packages/core-backend/src/routes/admin-users.ts",
+    "edits": [
+      {
+        "old": "      const roster = orgRosterCondition(req, 'inv.user_id', values)",
+        "new": "const roster = ''"
+      }
+    ],
+    "check": "邀请列表不再按花名册收",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "filter": "invitation"
+      }
+    ]
+  },
+  {
+    "id": "invite-sender",
+    "file": "packages/core-backend/src/routes/admin-users.ts",
+    "edits": [
+      {
+        "old": "      const sender = orgRosterCondition(req, 'inviter.id', values)",
+        "new": "const sender = ''"
+      }
+    ],
+    "check": "邀请发送人不再要求也在花名册上",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "filter": "invitation"
+      }
+    ]
+  },
+  {
+    "id": "invite-revoke",
+    "file": "packages/core-backend/src/routes/admin-users.ts",
+    "edits": [
+      {
+        "old": "           AND status = 'pending'${orgRosterCondition(req, 'user_id', params)}",
+        "new": "           AND status = 'pending'"
+      }
+    ],
+    "check": "撤回邀请不再按花名册收",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "filter": "invitation"
+      }
+    ]
+  },
+  {
+    "id": "invite-read",
+    "file": "packages/core-backend/src/routes/admin-users.ts",
+    "edits": [
+      {
+        "old": "         WHERE inv.id = $1${orgRosterCondition(req, 'inv.user_id', readParams)}`,",
+        "new": "         WHERE inv.id = $1`,"
+      }
+    ],
+    "check": "重发前的读取不再按花名册收",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "filter": "invitation"
+      }
+    ]
+  },
+  {
+    "id": "invite-write",
+    "file": "packages/core-backend/src/routes/admin-users.ts",
+    "edits": [
+      {
+        "old": "           AND NOT ${inviteAccountOnboardedSql('user_invites')}${orgRosterCondition(req, 'user_id', writeParams)}",
+        "new": "           AND NOT ${inviteAccountOnboardedSql('user_invites')}"
+      }
+    ],
+    "check": "重写邀请不再按花名册收",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-people-candidates.db.test.ts",
+        "filter": "invitation"
+      }
+    ]
+  },
+  {
+    "id": "deliver-active",
+    "file": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+    "edits": [
+      {
+        "old": "    if (!(await isOrgActive(q, tenantId)) || !(await isSheetInsideFence(q, sheetId, { actingOrgId: tenantId }))) return",
+        "new": "    if (!(await isSheetInsideFence(q, sheetId, { actingOrgId: tenantId }))) return"
+      }
+    ],
+    "check": "投递不再看组织是不是在用",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-root-tables.db.test.ts",
+        "filter": "recovers notices and flows"
+      }
+    ]
+  },
+  {
+    "id": "deliver-fence",
+    "file": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+    "edits": [
+      {
+        "old": "    if (!(await isOrgActive(q, tenantId)) || !(await isSheetInsideFence(q, sheetId, { actingOrgId: tenantId }))) return",
+        "new": "    if (!(await isOrgActive(q, tenantId))) return"
+      }
+    ],
+    "check": "投递不再看表是不是该组织的",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-root-tables.db.test.ts",
+        "filter": "recovers notices and flows"
+      }
+    ]
+  },
+  {
+    "id": "active-sql",
+    "file": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+    "edits": [
+      {
+        "old": "  if (!isMultiOrgStrict()) return ''",
+        "new": "return ''"
+      }
+    ],
+    "check": "没有会话的交接语句不再附上在用组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-root-tables.db.test.ts",
+        "filter": "recovers notices and flows"
+      }
+    ]
+  },
+  {
+    "id": "reconcile-sql",
+    "file": "packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts",
+    "edits": [
+      {
+        "old": "    `${flowSource} AND f.status IN ('creating','pending')${ofActiveOrganizationSql('b')}",
+        "new": "    `${flowSource} AND f.status IN ('creating','pending')"
+      }
+    ],
+    "check": "对账不再只取在用组织的批次",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-root-tables.db.test.ts",
+        "filter": "recovers notices and flows"
+      }
+    ]
+  },
+  {
+    "id": "recover-sql",
+    "file": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+    "edits": [
+      {
+        "old": "    WHERE h.project_sealed_at IS NULL AND n.status='pending' AND n.changed_at < now()-interval '15 seconds'${ofActiveOrganizationSql('h')}",
+        "new": "    WHERE h.project_sealed_at IS NULL AND n.status='pending' AND n.changed_at < now()-interval '15 seconds'"
+      }
+    ],
+    "check": "补投不再只取在用组织的批次",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-root-tables.db.test.ts",
+        "filter": "recovers notices and flows"
+      }
+    ]
+  },
+  {
+    "id": "project-org",
+    "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+    "edits": [
+      {
+        "old": "export const projectOrgSql = (projectId: string): string => `substring(${projectId} from '^(.+):[^:]+$')`",
+        "new": "export const projectOrgSql = (projectId: string): string => `(CASE WHEN ${projectId} ~ '^[^:]+:.+' THEN split_part(${projectId}, ':', 1) END)`"
+      }
+    ],
+    "check": "项目号只取第一个冒号前的一段，组织自己的冒号被切掉",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-hard-rule-scanner.db.test.ts",
+        "filter": "last colon"
+      }
+    ]
+  },
+  {
+    "id": "auth-empty",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "    return Boolean(tenantId) && (!requestOrgId || requestOrgId === tenantId) && isOrgActive(orgQuery, tenantId)",
+        "new": "    return (!requestOrgId || requestOrgId === tenantId) && isOrgActive(orgQuery, tenantId)"
+      }
+    ],
+    "check": "空的组织号也算能代表它",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-request",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "    return Boolean(tenantId) && (!requestOrgId || requestOrgId === tenantId) && isOrgActive(orgQuery, tenantId)",
+        "new": "    return Boolean(tenantId) && isOrgActive(orgQuery, tenantId)"
+      }
+    ],
+    "check": "请求上的组织可以和表的组织不同",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-active",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "    return Boolean(tenantId) && (!requestOrgId || requestOrgId === tenantId) && isOrgActive(orgQuery, tenantId)",
+        "new": "    return Boolean(tenantId) && (!requestOrgId || requestOrgId === tenantId)"
+      }
+    ],
+    "check": "暂停的组织也算能代表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-requires",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "get requiresOrganization() { return isMultiOrgStrict() }",
+        "new": "get requiresOrganization() { return false }"
+      }
+    ],
+    "check": "插件看到的组织要求一直是关的",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-sheets-all",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "if (!isMultiOrgStrict()) return [...sheetIds]",
+        "new": "if (true) return [...sheetIds]"
+      }
+    ],
+    "check": "严格模式下列表也把别的组织的表算进去",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-sheets-act",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "      return (await canActFor(tenantId)) ? [...(await sheetsInsideFence(orgQuery, sheetIds, { actingOrgId: tenantId }))] : []",
+        "new": "return [...(await sheetsInsideFence(orgQuery, sheetIds, { actingOrgId: tenantId }))]"
+      }
+    ],
+    "check": "不能代表该组织时仍返回围栏里的表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-sheets-fence",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "      return (await canActFor(tenantId)) ? [...(await sheetsInsideFence(orgQuery, sheetIds, { actingOrgId: tenantId }))] : []",
+        "new": "return (await canActFor(tenantId)) ? [...sheetIds] : []"
+      }
+    ],
+    "check": "能代表该组织时不再看表在不在围栏里",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-assert-off",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "if (!isMultiOrgStrict()) return\n      if (!(await canActFor(tenantId)))",
+        "new": "return\n      if (!(await canActFor(tenantId)))"
+      }
+    ],
+    "check": "严格模式下表的断言直接放过",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-assert-act",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "      if (!(await canActFor(tenantId))) throw new CrossOrgReferenceError()",
+        "new": ""
+      }
+    ],
+    "check": "不能代表该组织时不再拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-assert-foreign",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "      if (others.some((id) => !storedSheetIds.includes(id))) throw new CrossOrgReferenceError()",
+        "new": ""
+      }
+    ],
+    "check": "没记下的别的表不再拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "auth-assert-taken",
+    "file": "packages/core-backend/src/multitable/plugin-sheet-org-authority.ts",
+    "edits": [
+      {
+        "old": "      if ((rows[0] as { taken?: boolean } | undefined)?.taken !== false) throw new CrossOrgReferenceError()",
+        "new": ""
+      }
+    ],
+    "check": "已经存在的表，即使不在本组织，只要被说成记下的名字就放过",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "facade-ref",
+    "file": "packages/core-backend/src/data-adapters/data-source-plugin-facade.ts",
+    "edits": [
+      {
+        "old": "        if (isMultiOrgStrict()) throw new CrossOrgReferenceError()",
+        "new": ""
+      }
+    ],
+    "check": "绑别人的数据源时不再改成跨组织拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "facade-in-org",
+    "file": "packages/core-backend/src/data-adapters/data-source-plugin-facade.ts",
+    "edits": [
+      {
+        "old": "      if (!isMultiOrgStrict()) return",
+        "new": "return"
+      }
+    ],
+    "check": "保存时不再问数据源是不是本组织的",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-strict",
+    "file": "packages/core-backend/src/index.ts",
+    "edits": [
+      {
+        "old": "        isMultiOrgStrict: () => isMultiOrgStrict(),",
+        "new": "        isMultiOrgStrict: () => false,"
+      }
+    ],
+    "check": "宿主告诉插件：不是多组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-active",
+    "file": "packages/core-backend/src/index.ts",
+    "edits": [
+      {
+        "old": "        isOrgActive: (tenantId) => isOrgActive((sql, params) => poolManager.get().query(sql, params), tenantId),",
+        "new": "        isOrgActive: (tenantId) => true,"
+      }
+    ],
+    "check": "宿主对插件说每个组织都在用",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-authority",
+    "file": "packages/core-backend/src/index.ts",
+    "edits": [
+      {
+        "old": "        multitableSheetOrgAuthority: integrationDirectory\n          ? createPluginSheetOrgAuthority((sql, params) => poolManager.get().query(sql, params) as ReturnType<QueryFn>, integrationDirectory.query)\n          : undefined",
+        "new": "        multitableSheetOrgAuthority: undefined"
+      }
+    ],
+    "check": "集成插件拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "dir-query",
+    "file": "packages/core-backend/src/services/integration-tenant-directory-context.ts",
+    "edits": [
+      {
+        "old": "    ({ rows: await (scopes.getStore()?.query ?? poolQuery)(sql, params) })",
+        "new": "    ({ rows: await poolQuery(sql, params) })"
+      }
+    ],
+    "check": "组织检查不走插件事务上的那条连接",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "manual-fence",
+    "file": "packages/core-backend/src/multitable/stock-preparation-manual-rows-gate.ts",
+    "edits": [
+      {
+        "old": "    if (!row || !(await isSheetInsideFence(query, sheetId, { actingOrgId: row.tenant_id as string }))) {",
+        "new": "    if (!row) {"
+      }
+    ],
+    "check": "手工行登记不再要求表属于该组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "handoff-flow-id",
+    "file": "packages/core-backend/src/routes/stock-preparation-row-handoffs.ts",
+    "edits": [
+      {
+        "old": "        if (isMultiOrgStrict() && !(await query(\n          `SELECT 1 FROM approval_instances WHERE id=$1 AND metadata ? 'stockPreparationFlowId'`, [req.params.instanceId],\n        )).rows.length) missing()\n",
+        "new": ""
+      }
+    ],
+    "check": "不是交接的审批也按交接的组织来答",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "v40-children",
+    "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+    "edits": [
+      {
+        "old": "  'V-40': of('x:integration_pipelines.source_system_id', 'x:integration_pipelines.target_system_id', 'x:integration_pipelines.staging_sheet_id',\n    'json:integration_external_systems.config', 'x:integration_field_mappings.pipeline_id', 'x:integration_runs.pipeline_id',\n    'x:integration_watermarks.pipeline_id', 'x:integration_dead_letters.pipeline_id', 'x:integration_schedules.pipeline_id'),",
+        "new": "  'V-40': of('x:integration_pipelines.source_system_id', 'x:integration_pipelines.target_system_id', 'x:integration_pipelines.staging_sheet_id',\n    'json:integration_external_systems.config'),"
+      }
+    ],
+    "check": "管道向量不再计入字段映射、运行、水位、死信和日程",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "caller-org",
+    "file": "packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts",
+    "edits": [
+      {
+        "old": "  if (!isMultiOrgStrict()) return ''",
+        "new": "  return ''"
+      }
+    ],
+    "check": "调用方组织不再写进退款审批的查询",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "caller-string",
+    "file": "packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts",
+    "edits": [
+      {
+        "old": "              )${ofCallerOrg(params)}",
+        "new": "              )"
+      }
+    ],
+    "check": "按单号找退款审批时不再限调用方组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "caller-id",
+    "file": "packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts",
+    "edits": [
+      {
+        "old": "              AND id = $2${ofCallerOrg(params)}",
+        "new": "              AND id = $2"
+      }
+    ],
+    "check": "按审批号找时不再限调用方组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "caller-cond",
+    "file": "packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts",
+    "edits": [
+      {
+        "old": "            AND ${conditions.join(' AND ')}${ofCallerOrg(params)}",
+        "new": "            AND ${conditions.join(' AND ')}"
+      }
+    ],
+    "check": "按条件找时不再限调用方组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "caller-pending",
+    "file": "packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts",
+    "edits": [
+      {
+        "old": "         AND status = 'pending'${ofCallerOrg(params)}",
+        "new": "         AND status = 'pending'"
+      }
+    ],
+    "check": "提交前查未决审批时不再限调用方组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "submit-project",
+    "file": "packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts",
+    "edits": [
+      {
+        "old": "    if (isMultiOrgStrict()) {\n      const orgId = tenantContext.getTenantId()\n      if (!orgId || pluginProjectAccess(command.subject.projectId).actingOrgId !== orgId) throw new CrossOrgReferenceError()\n    }\n",
+        "new": ""
+      }
+    ],
+    "check": "提交退款时不再核对项目号上的组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ic-for-host",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "    if (sheetAuthority && sheetAuthority.requiresOrganization && !TENANT_FREE_METHODS.has(name)) {",
+        "new": "    if (false) {"
+      }
+    ],
+    "check": "别的插件打进来不再核对宿主组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ic-named",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "      const named = name === 'installStaging' ? String(projectId || '').replace(/:[^:]*$/, '') : tenantId",
+        "new": "      const named = tenantId"
+      }
+    ],
+    "check": "安装暂存区时不再从项目号取组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ic-match",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "      await assertSheetsOfTenant(sheetAuthority, named === hostTenantId ? hostTenantId : '', [])",
+        "new": "      await assertSheetsOfTenant(sheetAuthority, hostTenantId, [])"
+      }
+    ],
+    "check": "点名的组织和宿主不同也按宿主放行",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ic-register",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "context.communication.register(COMMUNICATION_NAMESPACE, forHostTenant(context, sheetAuthority, buildCommunicationApi()))",
+        "new": "context.communication.register(COMMUNICATION_NAMESPACE, buildCommunicationApi())"
+      }
+    ],
+    "check": "集成的插件调用不再包宿主组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-ext",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "connectionResolver,\n      sheetAuthority,",
+        "new": "connectionResolver,"
+      }
+    ],
+    "check": "外部系统登记拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-read",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "    readSourceConfigStore = createReadSourceConfigStore({ db, sheetAuthority })",
+        "new": "    readSourceConfigStore = createReadSourceConfigStore({ db })"
+      }
+    ],
+    "check": "读源配置拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-target",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "    stockPreparationProjectTargetStore = createStockPreparationProjectTargetStore({ db, sheetAuthority })",
+        "new": "    stockPreparationProjectTargetStore = createStockPreparationProjectTargetStore({ db })"
+      }
+    ],
+    "check": "备料项目登记拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-comp",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "    readSourceCompositionConfigStore = createReadSourceCompositionConfigStore({ db, readSourceConfigStore, sheetAuthority })",
+        "new": "    readSourceCompositionConfigStore = createReadSourceCompositionConfigStore({ db, readSourceConfigStore })"
+      }
+    ],
+    "check": "读源组合拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-pipe",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "    pipelineRegistry = createPipelineRegistry({ db, sheetAuthority })",
+        "new": "    pipelineRegistry = createPipelineRegistry({ db })"
+      }
+    ],
+    "check": "管道登记拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-tpl",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "    templateRegistry = createIntegrationTemplateRegistry({ db, externalSystemRegistry, sheetAuthority })",
+        "new": "    templateRegistry = createIntegrationTemplateRegistry({ db, externalSystemRegistry })"
+      }
+    ],
+    "check": "模板登记拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "wire-run",
+    "file": "plugins/plugin-integration-core/index.cjs",
+    "edits": [
+      {
+        "old": "erpFeedbackWriter,\n      sheetAuthority,",
+        "new": "erpFeedbackWriter,"
+      }
+    ],
+    "check": "管道运行拿不到表的组织裁决",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "requires-helper",
+    "file": "plugins/plugin-integration-core/lib/multitable-sheet-org.cjs",
+    "edits": [
+      {
+        "old": "  return Boolean(authority && authority.requiresOrganization)",
+        "new": "return false"
+      }
+    ],
+    "check": "需要组织的这一问一直回答否",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ext-rethrow",
+    "file": "plugins/plugin-integration-core/lib/external-systems.cjs",
+    "edits": [
+      {
+        "old": "      if (err && err.code === 'CROSS_ORG_REFERENCE') throw err",
+        "new": ""
+      }
+    ],
+    "check": "跨组织的数据源拒绝被改写成普通校验错误",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ext-kept",
+    "file": "plugins/plugin-integration-core/lib/external-systems.cjs",
+    "edits": [
+      {
+        "old": "    if (!sheetAuthority || !sheetAuthority.requiresOrganization) return\n    const dataSourceId = isPlainObject(config)",
+        "new": "    return\n    const dataSourceId = isPlainObject(config)"
+      }
+    ],
+    "check": "留下的数据源不再要求属于本组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "ext-update-kept",
+    "file": "plugins/plugin-integration-core/lib/external-systems.cjs",
+    "edits": [
+      {
+        "old": "        await assertKeptSourceOfTenant(updateRow.config, normalized.tenantId)",
+        "new": ""
+      }
+    ],
+    "check": "改外部系统时不再问留下的数据源",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-off",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "  if (!context.services?.multitableSheetOrgAuthority?.requiresOrganization) return",
+        "new": "return"
+      }
+    ],
+    "check": "会话组织这道门直接走开",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-project",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "  for (const { projectId } of [requestQuery(req), requestBody(req)]) {\n    if (isIntegrationCoreProjectId(projectId) && projectId.trim().replace(/:[^:]*$/, '') !== tenantId) {\n      throw new HttpRouteError(403, 'TENANT_MISMATCH', 'tenant scope mismatch')\n    }\n  }\n",
+        "new": ""
+      }
+    ],
+    "check": "请求里点的别的组织不再拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-user",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "  if (user && !firstString(user.tenantId)) user.tenantId = tenantId",
+        "new": ""
+      }
+    ],
+    "check": "没有组织的管理员不再被收成会话组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-pull",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "    const governedEntry = normalizeGovernedEntryOptions(options)\n    bindSessionTenant(context, principalContext)\n",
+        "new": "    const governedEntry = normalizeGovernedEntryOptions(options)\n"
+      }
+    ],
+    "check": "备料拉取不再先绑会话组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-run",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "    const req = principalContext\n    bindSessionTenant(context, req)\n    requireAccess(req, 'write')\n",
+        "new": "    const req = principalContext\n    requireAccess(req, 'write')\n"
+      }
+    ],
+    "check": "受治理的管道运行不再先绑会话组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-read",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "    const req = principalContext\n    bindSessionTenant(context, req)\n    requireAccess(req, 'read')\n    // The closed request shape:",
+        "new": "    const req = principalContext\n    requireAccess(req, 'read')\n    // The closed request shape:"
+      }
+    ],
+    "check": "受治理的配置读取不再先绑会话组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-describe",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "    const req = principalContext\n    bindSessionTenant(context, req)\n    requireAccess(req, 'read')\n    let row\n",
+        "new": "    const req = principalContext\n    requireAccess(req, 'read')\n    let row\n"
+      }
+    ],
+    "check": "描述配置读取不再先绑会话组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "bind-route",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "        bindSessionTenant(context, req)\n        return await handler(req, res)\n",
+        "new": "        return await handler(req, res)\n"
+      }
+    ],
+    "check": "每条集成路由不再先绑会话组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "env-target",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "      await assertSheetsOfTenant(context.services?.multitableSheetOrgAuthority, tenantId, [action.target.sheetId])\n",
+        "new": ""
+      }
+    ],
+    "check": "部署级备料目标不再问表属于哪一组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "holds-call",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "      if (!existing && typeof store.holdsUnusableRegistration === 'function' && await store.holdsUnusableRegistration({ tenantId, projectNo })) {\n        throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_TARGET_UNUSABLE', 'this project\\'s registration names a sheet that is not of this organization; it has to be repaired before the project can have a sheet', { field: 'projectNo' })\n      }\n",
+        "new": ""
+      }
+    ],
+    "check": "建表前不再拒绝数不进的登记",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "unusable-call",
+    "file": "plugins/plugin-integration-core/lib/http-routes.cjs",
+    "edits": [
+      {
+        "old": "      const unusableCount = typeof store.countUnusableRegistrations === 'function'\n        ? await store.countUnusableRegistrations({ tenantId: scope.tenantId })\n        : 0\n",
+        "new": "      const unusableCount = 0\n"
+      }
+    ],
+    "check": "列表不再报出数不进的登记",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "tpl-catch",
+    "file": "plugins/plugin-integration-core/lib/integration-templates.cjs",
+    "edits": [
+      {
+        "old": "      if (absent(error)) throw crossOrgReference()",
+        "new": ""
+      }
+    ],
+    "check": "绑不到的系统在抛错时不再改成跨组织拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "tpl-empty",
+    "file": "plugins/plugin-integration-core/lib/integration-templates.cjs",
+    "edits": [
+      {
+        "old": "      if (absent()) throw crossOrgReference()",
+        "new": ""
+      }
+    ],
+    "check": "绑到空系统时不再改成跨组织拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "dead-letter",
+    "file": "plugins/plugin-integration-core/lib/pipeline-runner.cjs",
+    "edits": [
+      {
+        "old": "      if (requiresOrganization(deps.sheetAuthority)) throw Object.assign(new Error('dead letter not found'), { name: 'DeadLetterNotFoundError' })",
+        "new": ""
+      }
+    ],
+    "check": "别人的死信不再按找不到来答",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "comp-missing",
+    "file": "plugins/plugin-integration-core/lib/read-source-composition-config-store.cjs",
+    "edits": [
+      {
+        "old": "      if (requiresOrganization(sheetAuthority) && error && error.name === 'ReadSourceConfigNotFoundError') throw crossOrgReference()",
+        "new": ""
+      }
+    ],
+    "check": "组合引用别人的读源不再按跨组织拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "comp-history",
+    "file": "plugins/plugin-integration-core/lib/read-source-composition-config-store.cjs",
+    "edits": [
+      {
+        "old": "    if (requiresOrganization(sheetAuthority) && !(await db.selectOne(CONFIG_TABLE, { ...scopeWhere({ tenantId, workspaceId }), id: configId }))) {\n      throw new ReadSourceCompositionConfigNotFoundError('read-source composition config not found')\n    }\n",
+        "new": ""
+      }
+    ],
+    "check": "别人的组合历史不再按找不到来答",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "read-missing",
+    "file": "plugins/plugin-integration-core/lib/read-source-config-store.cjs",
+    "edits": [
+      {
+        "old": "            if (requiresOrganization(sheetAuthority)) throw crossOrgReference()",
+        "new": ""
+      }
+    ],
+    "check": "读源指向别人的系统不再按跨组织拒绝",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "read-history",
+    "file": "plugins/plugin-integration-core/lib/read-source-config-store.cjs",
+    "edits": [
+      {
+        "old": "    if (requiresOrganization(sheetAuthority) && !(await db.selectOne(CONFIG_TABLE, { ...scopeWhere({ tenantId, workspaceId }), id: configId }))) {\n      throw new ReadSourceConfigNotFoundError('read-source config not found')\n    }\n",
+        "new": ""
+      }
+    ],
+    "check": "别人的读源历史不再按找不到来答",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-rows",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    return rows.filter((row) => own.has(row.sheet_id))",
+        "new": "return rows"
+      }
+    ],
+    "check": "读到的登记不再按表属于哪一组织来滤",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-get",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    return rowToPublicTarget(await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))",
+        "new": "    return rowToPublicTarget(await await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))"
+      }
+    ],
+    "check": "按项目读登记不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-reg",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    const row = await ownRow(await selectOne(PROJECT_TARGET_TABLE, {\n      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,\n    }))",
+        "new": "    const row = await await selectOne(PROJECT_TARGET_TABLE, {\n      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,\n    })"
+      }
+    ],
+    "check": "按表对上的登记不再滤组织",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-rules-read",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    const row = await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, {\n      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,\n    }))",
+        "new": "    const row = await await db.selectOne(PROJECT_TARGET_TABLE, {\n      tenant_id: tenantId, project_no: projectNo, sheet_id: sheetId,\n    })"
+      }
+    ],
+    "check": "读材料规则不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-rules-write",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "      const row = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))\n      await requireMaterialRulesAccess(recheckAccess)",
+        "new": "      const row = await await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)\n      await requireMaterialRulesAccess(recheckAccess)"
+      }
+    ],
+    "check": "写材料规则不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-list",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    return ownRows(allRows(await db.select(PROJECT_TARGET_TABLE, {\n      where: { tenant_id: tenantId },\n      orderBy: ['created_at', 'ASC'],\n      limit: 1000,\n    })))",
+        "new": "    return allRows(await db.select(PROJECT_TARGET_TABLE, {\n      where: { tenant_id: tenantId },\n      orderBy: ['created_at', 'ASC'],\n      limit: 1000,\n    }))"
+      }
+    ],
+    "check": "列出的登记不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-confirm",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "      if (fence) await fence.holderWithin(trx)\n      const key = { tenant_id: tenantId, project_no: projectNo }\n      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))",
+        "new": "      if (fence) await fence.holderWithin(trx)\n      const key = { tenant_id: tenantId, project_no: projectNo }\n      const current = await await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)"
+      }
+    ],
+    "check": "确认登记不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-lock",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))",
+        "new": "      const current = await await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })"
+      }
+    ],
+    "check": "锁住在用的登记不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-fields-write",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    const { set, changed } = normalizeProjectFieldsPatch(input.fields)\n    const at = now()\n    return db.transaction(async (trx) => {\n      if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function' || typeof trx.updateRow !== 'function') {\n        throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock, selectOneForUpdate and updateRow')\n      }\n      await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)\n      const key = { tenant_id: tenantId, project_no: projectNo }\n      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))",
+        "new": "    const { set, changed } = normalizeProjectFieldsPatch(input.fields)\n    const at = now()\n    return db.transaction(async (trx) => {\n      if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function' || typeof trx.updateRow !== 'function') {\n        throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock, selectOneForUpdate and updateRow')\n      }\n      await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)\n      const key = { tenant_id: tenantId, project_no: projectNo }\n      const current = await await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)"
+      }
+    ],
+    "check": "改项目列不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-fields-read",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    return rowToProjectFields(await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))",
+        "new": "    return rowToProjectFields(await await db.selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))"
+      }
+    ],
+    "check": "读项目列不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-pull",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "      const row = await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, key))\n      if (!row) return false",
+        "new": "      const row = await await db.selectOne(PROJECT_TARGET_TABLE, key)\n      if (!row) return false"
+      }
+    ],
+    "check": "记下拉取结果不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-counts",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "      const row = await ownRow(await db.selectOne(PROJECT_TARGET_TABLE, key))\n      if (!row || row.sheet_id !== onlyIfStill.sheetId || isoOrNull(row.created_at) !== onlyIfStill.createdAt) return false",
+        "new": "      const row = await await db.selectOne(PROJECT_TARGET_TABLE, key)\n      if (!row || row.sheet_id !== onlyIfStill.sheetId || isoOrNull(row.created_at) !== onlyIfStill.createdAt) return false"
+      }
+    ],
+    "check": "记下行数不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-pilot",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    return rowToPilotState(await ownRow(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo })))",
+        "new": "    return rowToPilotState(await await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { tenant_id: tenantId, project_no: projectNo }))"
+      }
+    ],
+    "check": "按项目读试点不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-pilot-sheet",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    return rowToPilotState(await ownRow(await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { sheet_id: sheetId })))",
+        "new": "    return rowToPilotState(await await pilotReadHandle(options).selectOne(PROJECT_TARGET_TABLE, { sheet_id: sheetId }))"
+      }
+    ],
+    "check": "按表读试点不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "own-pilot-mark",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "      throw new StockPreparationProjectTargetStoreError(422, 'STOCK_PREPARATION_PROJECT_TARGET_SCOPE_INVALID', 'onMarked must be a function', { field: 'onMarked' })\n    }\n    const at = now()\n    return db.transaction(async (trx) => {\n      if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function' || typeof trx.updateRow !== 'function') {\n        throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock, selectOneForUpdate and updateRow')\n      }\n      await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)\n      const key = { tenant_id: tenantId, project_no: projectNo }\n      const current = await ownRow(await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key))",
+        "new": "      throw new StockPreparationProjectTargetStoreError(422, 'STOCK_PREPARATION_PROJECT_TARGET_SCOPE_INVALID', 'onMarked must be a function', { field: 'onMarked' })\n    }\n    const at = now()\n    return db.transaction(async (trx) => {\n      if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function' || typeof trx.updateRow !== 'function') {\n        throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock, selectOneForUpdate and updateRow')\n      }\n      await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)\n      const key = { tenant_id: tenantId, project_no: projectNo }\n      const current = await await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)"
+      }
+    ],
+    "check": "标上试点不再滤表",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "holds-body",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    if (!sheetAuthority || !sheetAuthority.requiresOrganization) return false",
+        "new": "return false"
+      }
+    ],
+    "check": "数不进的登记不再被认出来",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      }
+    ]
+  },
+  {
+    "id": "count-body",
+    "file": "plugins/plugin-integration-core/lib/stock-preparation-project-target-store.cjs",
+    "edits": [
+      {
+        "old": "    if (!sheetAuthority || !sheetAuthority.requiresOrganization) return 0",
+        "new": "return 0"
+      }
+    ],
+    "check": "数不进的登记不再被计数",
+    "lanes": [
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/integration-core-org-doors.db.test.ts"
+      },
+      {
+        "kind": "vitest",
+        "integration": true,
+        "testFile": "tests/integration/org-entry-points-matrix.db.test.ts"
+      }
+    ]
+  }
+]
