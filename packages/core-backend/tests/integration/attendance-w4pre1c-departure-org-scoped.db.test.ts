@@ -138,9 +138,12 @@ describeIfDatabase('W4-PRE-1c cases ②③ — org-scoped user_orgs deactivation
     })
 
     expect(outcome.candidateCount).toBe(1)
-    expect(outcome.usersDeactivatedCount).toBe(1)
     await expect(membershipIsActive(user, orgA)).resolves.toBe(false)
     await expect(membershipIsActive(user, orgB)).resolves.toBe(true)
+    // The account goes on for the organization that still has the person (MO-H9).
+    const accountIsActive = async () => (await query<{ is_active: boolean }>('SELECT is_active FROM users WHERE id = $1', [user])).rows[0]?.is_active
+    expect(outcome.usersDeactivatedCount).toBe(0)
+    await expect(accountIsActive()).resolves.toBe(true)
   })
 
   it('case ③ active sibling (same org): a person with another linked+active account is not even a candidate, so the pre-seeded active user_orgs row stays untouched', async () => {
