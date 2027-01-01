@@ -259,14 +259,15 @@ async function main(argv) {
       credentials: { username: source.username, password: source.password },
       options: { readOnly: true, autoConnect: true },
     }, token, 201, stage)
-    requireCheck(created?.id === source.dataSourceId && created.options?.readOnly === true, 'SYNTHETIC_SQL_ADAPTER_NOT_CREATED')
+    // A server in strict organization mode names the source itself: what follows uses the id of its answer.
+    requireCheck(typeof created?.id === 'string' && created.options?.readOnly === true, 'SYNTHETIC_SQL_ADAPTER_NOT_CREATED')
     stage = 'SYNTHETIC_EXTERNAL_SYSTEM_SETUP_FAILED'
     const external = await request(origin.origin, '/api/integration/external-systems', {
       id: source.externalSystemId, name: 'Synthetic Qian source', kind: 'data-source:sql-readonly',
-      role: 'source', status: 'active', connectionId: source.dataSourceId,
+      role: 'source', status: 'active', connectionId: created.id,
       config: { schema: source.schema },
     }, token, 201, stage)
-    requireCheck(external?.id === source.externalSystemId && external.connectionId === source.dataSourceId, stage)
+    requireCheck(external?.id === source.externalSystemId && external.connectionId === created.id, stage)
 
     stage = 'SYNTHETIC_FIRST_APPLY_FAILED'
     await previewAndApply(q, origin.origin, token, stock, fixture, 3)

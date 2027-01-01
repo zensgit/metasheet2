@@ -10653,7 +10653,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
     }
 
-    const baseId = parsed.data.id ?? buildId('base').slice(0, 50)
+    // Strict organization mode: the server names it. One the request names would say whether another organization has it.
+    const baseId = isMultiOrgStrict() || parsed.data.id === undefined ? buildId('base').slice(0, 50) : parsed.data.id
     if (isAssignmentResultsStorageId(baseId)) return sendForbidden(res)
     const ownerId = parsed.data.ownerId ?? req.user?.id?.toString() ?? null
     if (isElearningProjectionBaseIdCandidate(baseId)) {

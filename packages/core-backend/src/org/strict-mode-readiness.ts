@@ -47,13 +47,17 @@ export interface SignInApplication {
 }
 
 export interface StrictModeReadiness {
-  /** Every switch and sign-in requirement is met, no sample or test plugin is active and the closed surfaces are closed. */
+  /** Every switch and sign-in requirement is met, no sample or test plugin is active, the closed surfaces are closed and the
+   *  names of member groups are kept apart by organization. */
   ready: boolean
   activePlugins: string[]
   /** The sample and test plugins among them. Their routes look at no organization, so each has to be switched off. */
   pluginsToDisable: string[]
   /** The surfaces that close in strict mode, and whether this server closes them. */
   closedSurfaces: ClosedSurfaceReadiness
+  /** A name of a member group is taken inside its organization only. False while the older index over all of them is
+   *  there: it refuses a name because another organization uses it. */
+  memberGroupNamesPerOrganization: boolean
   switches: SwitchReadiness[]
   /** Every DingTalk application users can sign in with must resolve. */
   loginSource: {
@@ -197,6 +201,16 @@ async function readLoginSource(query: IsolationRulesQuery, registry: boolean): P
   return { webSelection, environment, met }
 }
 
+// By what an index does and not by its name: a unique one over the name alone refuses across organizations whatever it is called.
+const UNIQUE_MEMBER_GROUP_NAMES_SQL = `SELECT array_agg((SELECT string_agg(pg_get_indexdef(i.indexrelid, n, true), ',' ORDER BY n)
+    FROM generate_series(1, i.indnkeyatts) AS n)) AS keys
+  FROM pg_index i WHERE i.indrelid = to_regclass('platform_member_groups') AND i.indisunique AND i.indisvalid`
+
+async function readMemberGroupNames(query: IsolationRulesQuery): Promise<boolean> {
+  const keys = ((await query(UNIQUE_MEMBER_GROUP_NAMES_SQL)).rows[0]?.keys ?? []) as string[]
+  return keys.includes('org_id,name') && !keys.includes('name')
+}
+
 const SAMPLE_AND_TEST_PLUGINS = new Set(['hello-world', 'plugin-test-a', 'plugin-test-b', 'sample-basic'])
 
 /** `registry`: the database has the organization registry (MO-A2a). Without `closedSurfaces` nobody looked: not met. */
@@ -207,12 +221,15 @@ export async function readStrictModeReadiness(
   const switches = SWITCHES.map(readSwitch)
   const loginSource = await readLoginSource(query, registry)
   const admins = (await query(platformAdminWithoutOrgSql(registry))).rows[0]
+  const memberGroupNamesPerOrganization = await readMemberGroupNames(query)
   const pluginsToDisable = activePlugins.filter(name => SAMPLE_AND_TEST_PLUGINS.has(name)).sort()
   return {
-    ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0 && closedSurfaces.met,
+    ready: loginSource.met && switches.every(item => item.met) && pluginsToDisable.length === 0 && closedSurfaces.met
+      && memberGroupNamesPerOrganization,
     activePlugins: [...activePlugins].sort(),
     pluginsToDisable,
     closedSurfaces,
+    memberGroupNamesPerOrganization,
     switches,
     loginSource,
     platformAdministratorsWithoutOrganization: Number(admins?.count ?? 0),

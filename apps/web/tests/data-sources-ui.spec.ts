@@ -35,6 +35,9 @@ vi.mock('../src/data-sources/api', () => ({
   previewDataSourceRows: previewRowsMock,
 }))
 
+const features = vi.hoisted(() => ({ on: new Set<string>() }))
+vi.mock('../src/stores/featureFlags', () => ({ useFeatureFlags: () => ({ hasFeature: (key: string) => features.on.has(key) }) }))
+
 import { useDataSourcesStore } from '../src/stores/dataSources'
 import DataSourcesView from '../src/views/DataSourcesView.vue'
 import { DATA_SOURCE_TYPES, DATA_SOURCE_TYPE_LABELS } from '../src/data-sources/types'
@@ -375,6 +378,38 @@ describe('DataSourcesView (UI-2 connection test reachability)', () => {
     await flush()
     return container
   }
+
+  it('asks for an id where the request names the source, and not where the server does', async () => {
+    listMock.mockResolvedValue([])
+    createMock.mockResolvedValue('the-server-named-it')
+    const fill = (container: HTMLElement, field: string, value: string) => {
+      const input = container.querySelector(`[data-testid="ds-field-${field}"]`) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+    }
+    const create = async (id?: string) => {
+      const container = await mountView()
+      ;(container.querySelector('[data-testid="ds-new-button"]') as HTMLButtonElement).click()
+      await flush()
+      const asked = container.querySelector('[data-testid="ds-field-id"]') !== null
+      for (const [field, value] of Object.entries({ ...(id ? { id } : {}), name: 'ERP', host: 'db.internal', database: 'erp' })) fill(container, field, value)
+      await flush()
+      ;(container.querySelector('[data-testid="ds-submit"]') as HTMLButtonElement).click()
+      await flush()
+      cleanup?.()
+      cleanup = null
+      return [asked, createMock.mock.calls.at(-1)?.[0]]
+    }
+    const payload = { name: 'ERP', type: 'postgres', connection: { host: 'db.internal', database: 'erp' }, options: { readOnly: true } }
+    expect(await create('my-erp')).toEqual([true, { id: 'my-erp', ...payload }])
+    features.on.add('multiOrgStrict')
+    try {
+      expect(await create()).toEqual([false, payload])
+    } finally {
+      features.on.clear()
+    }
+    expect(createMock).toHaveBeenCalledTimes(2)
+  })
 
   it('clicking a row test button calls the test endpoint and renders the row result', async () => {
     listMock.mockResolvedValue([{ id: 'a', name: 'A', type: 'postgres', connected: false }])

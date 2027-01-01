@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture } from '../helpers/multi-org-fixture'
 
+const mode = vi.hoisted(() => ({ strict: true }))
 vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
-  isMultiOrgStrict: () => true,
+  isMultiOrgStrict: () => mode.strict,
 }))
 
 vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
@@ -373,16 +374,72 @@ suite('Multitable bases in strict mode', () => {
     }
   })
 
-  it('takes the organization from the verified session on creation and leaves an occupied id alone', async () => {
-    const created = await call('bMember', 'POST', '/bases?orgId=default', { id: 'from-b', name: 'B', orgId: fx.orgs.a })
-    expect(created.status, created.text).toBe(201)
-    expect((await call('aAdmin', 'POST', '/bases', { id: 'from-b', name: 'A' })).status).toBe(409)
-    expect((await fx.db.query("SELECT name, org_id FROM meta_bases WHERE id = 'from-b'")).rows).toEqual([{ name: 'B', org_id: fx.orgs.b }])
+  it('takes the organization from the verified session on creation, and names the base itself whatever id is asked for', async () => {
+    const [own, theirs] = [fx.objects.b.ids.base!, fx.objects.a.ids.base!]
+    const stored = async (ids: string[]) => (await fx.db.query('SELECT to_jsonb(b) AS row FROM meta_bases b WHERE id = ANY($1) ORDER BY id', [ids])).rows
+    const before = await stored([own, theirs])
+    const made: string[] = []
+    // One nobody has, one the other organization has, one the own organization has: the answers do not tell them apart.
+    for (const id of ['from-b', theirs, own]) {
+      const created = await call('bMember', 'POST', '/bases?orgId=default', { id, name: 'B', orgId: fx.orgs.a })
+      expect(created.status, created.text).toBe(201)
+      made.push(created.data.data.base.id)
+    }
+    expect(new Set([...made, 'from-b', theirs, own]).size).toBe(6)
+    expect((await fx.db.query("SELECT name, org_id FROM meta_bases WHERE id = ANY($1) OR id = 'from-b'", [made])).rows)
+      .toEqual(made.map(() => ({ name: 'B', org_id: fx.orgs.b })))
+    // A template never takes an id from a request. Nor does the code that installs it.
+    const { installMultitableTemplate } = await import('../../src/multitable/template-library')
+    const { base } = await installMultitableTemplate({
+      query: (statement, params) => fx.db.query(statement, params), access: { authenticatedTenantId: fx.orgs.b }, templateId: 'project-tracker',
+      baseId: theirs, baseName: 'Installed',
+    })
+    expect([theirs, own, ...made]).not.toContain(base.id)
+    expect((await fx.db.query('SELECT org_id FROM meta_bases WHERE id = $1', [base.id])).rows).toEqual([{ org_id: fx.orgs.b }])
+    expect(await stored([own, theirs])).toEqual(before)
     expect((await call('noOrg', 'POST', '/bases', { name: 'unbound' })).code).toBe('SESSION_ORG_REQUIRED')
     const assigned = await call('aAdmin', 'POST', '/bases', { name: 'Assigned', ownerId: fx.users.aMember })
     expect(assigned.status).toBe(201)
     const foreign = await call('aAdmin', 'POST', '/bases', { name: 'Assigned', ownerId: fx.users.bMember })
     expect(foreign.status).toBe(404)
+  })
+
+  it('names a new data source itself, and tries one that is not saved without asking for an id', async () => {
+    const [own, theirs] = [fx.objects.b.ids.dataSource!, fx.objects.a.ids.dataSource!]
+    const stored = async () => (await fx.db.query('SELECT to_jsonb(d) AS row FROM data_sources d WHERE id = ANY($1) ORDER BY id', [[own, theirs]])).rows
+    const source = { name: 'Made by b', type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: 'nowhere' } }
+    const make = (id?: unknown) => fx.call('bMember', 'POST', '/api/data-sources', { body: { ...(id === undefined ? {} : { id }), ...source } })
+    const before = await stored()
+    const made: string[] = []
+    for (const id of [undefined, '', 7, 'from-b', theirs, own]) {
+      const reply = await make(id)
+      expect(reply.status, `${id} ${reply.text}`).toBe(201)
+      made.push(reply.data.data.id)
+      expect((await fx.call('bMember', 'GET', `/api/data-sources/${reply.data.data.id}`)).data.data).toMatchObject({ id: reply.data.data.id, name: source.name })
+    }
+    expect(new Set([...made, 'from-b', theirs, own]).size).toBe(9)
+    expect((await fx.db.query("SELECT tenant_id FROM data_sources WHERE id = ANY($1) OR id = 'from-b'", [made])).rows)
+      .toEqual(made.map(() => ({ tenant_id: fx.orgs.b })))
+    expect(await stored()).toEqual(before)
+    expect((await fx.call('bMember', 'POST', '/api/data-sources/test', { body: source })).data.data.success).toBe(false)
+  })
+
+  it('keeps the id a request asks for in compatibility mode, and says when it is taken', async () => {
+    const source = { name: 'Asked', type: 'postgres', connection: { host: '127.0.0.1', port: 1, database: 'nowhere' } }
+    const id = `asked-${randomUUID()}`
+    mode.strict = false
+    try {
+      for (const [path, body] of [['/api/multitable/bases', { name: 'Asked' }], ['/api/data-sources', source]] as const) {
+        const made = await fx.call('bMember', 'POST', path, { body: { id, ...body } })
+        expect([made.status, made.data.data.base?.id ?? made.data.data.id], path).toEqual([201, id])
+        const again = await fx.call('bMember', 'POST', path, { body: { id, ...body } })
+        expect([again.status, again.code], path).toEqual([409, 'CONFLICT'])
+      }
+      expect((await fx.call('bMember', 'POST', '/api/data-sources', { body: source })).status).toBe(400)
+      expect((await fx.call('bMember', 'POST', '/api/data-sources/test', { body: source })).status).toBe(400)
+    } finally {
+      mode.strict = true
+    }
   })
 
   it('uses one organization default for two simultaneous first sheets and reuses it on the next request', async () => {

@@ -6,6 +6,7 @@ import { Pool } from 'pg'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as groups from '../../src/db/migrations/zzzz20261229231000_org_member_groups'
+import { readStrictModeReadiness } from '../../src/org/strict-mode-readiness'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { expectDownRefused, expectMigrationGivesUp } from '../helpers/org-migrations-after'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -183,6 +184,20 @@ suite('member groups belong to one organization', () => {
           .rejects.toMatchObject({ constraint: 'idx_platform_member_groups_name' })
         expect(await q(`SELECT indexname FROM pg_indexes WHERE tablename = 'platform_member_groups'
           AND indexdef LIKE 'CREATE UNIQUE INDEX % (org_id, name)'`)).toEqual([{ indexname: 'idx_platform_member_groups_org_name' }])
+        // While the older one is there, a name is refused because another organization uses it: not ready for strict mode.
+        const apart = async () => (await readStrictModeReadiness(async (statement, params) => pool.query(statement, params as unknown[])))
+          .memberGroupNamesPerOrganization
+        expect(await apart()).toBe(false)
+        await q('DROP INDEX idx_platform_member_groups_name')
+        try {
+          expect(await apart()).toBe(true)
+          await q(`INSERT INTO platform_member_groups (name, org_id) VALUES ('Local', 'other')`)
+          await expect(q(`INSERT INTO platform_member_groups (name, org_id) VALUES ('Local', 'other')`))
+            .rejects.toMatchObject({ constraint: 'idx_platform_member_groups_org_name' })
+        } finally {
+          await q(`DELETE FROM platform_member_groups WHERE name = 'Local' AND org_id = 'other'`)
+          await q('CREATE UNIQUE INDEX idx_platform_member_groups_name ON platform_member_groups(name)')
+        }
       } finally {
         strict.value = true
       }

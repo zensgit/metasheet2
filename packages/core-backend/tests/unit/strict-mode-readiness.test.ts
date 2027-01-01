@@ -37,8 +37,9 @@ afterEach(() => {
 
 type Row = Record<string, unknown>
 /** `connections`: what the sign-in selection returns, by application key. `saved`: the web selection row.
- *  `movedToStrict`: connection ids moved to strict DingTalk login. */
-function reads(options: { connections?: Record<string, Row[]>; bound?: boolean; admins?: string; saved?: Row; movedToStrict?: string[] } = {}) {
+ *  `movedToStrict`: connection ids moved to strict DingTalk login. `groupKeys`: what the unique indexes of the member
+ *  groups are over. */
+function reads(options: { connections?: Record<string, Row[]>; bound?: boolean; admins?: string; saved?: Row; movedToStrict?: string[]; groupKeys?: string[] | null } = {}) {
   return vi.fn(async (sql: string, params?: unknown[]) => {
     if (/FROM directory_web_login/.test(sql)) return { rows: options.saved ? [options.saved] : [] }
     if (/FROM directory_integrations/.test(sql)) return { rows: options.connections?.[String(params?.[0])] ?? [] }
@@ -46,6 +47,9 @@ function reads(options: { connections?: Record<string, Row[]>; bound?: boolean; 
     if (/to_regclass\('directory_connection_login_scope'\)/.test(sql)) return { rows: [{ present: options.movedToStrict !== undefined }] }
     if (/FROM directory_connection_login_scope/.test(sql)) return { rows: options.movedToStrict?.includes(String(params?.[0])) ? [{ found: 1 }] : [] }
     if (/FROM users u/.test(sql)) return { rows: [{ count: options.admins ?? '0' }] }
+    if (/to_regclass\('platform_member_groups'\)/.test(sql)) {
+      return { rows: [{ keys: options.groupKeys === undefined ? ['id', 'org_id,name'] : options.groupKeys }] }
+    }
     throw new Error(`unexpected statement: ${sql}`)
   })
 }
@@ -96,6 +100,17 @@ describe('MO-S1 readiness: switches', () => {
     expect(unseen).toMatchObject({ ready: false, closedSurfaces: { gateMounted: false, met: false } })
     const open = { ...closed, servedBeforeGate: ['/api/views'], met: false }
     expect(await readStrictModeReadiness(reads(), true, [], open)).toMatchObject({ ready: false, closedSurfaces: open })
+  })
+
+  it.each([
+    ['the older index over all names is there', ['id', 'name', 'org_id,name']],
+    ['nothing keeps the names of an organization apart', ['id']],
+    ['there is no such table', null],
+  ] as const)('is not ready while %s', async (_what, groupKeys) => {
+    satisfy()
+    expect(await readStrictModeReadiness(reads(), true, [], closed)).toMatchObject({ ready: true, memberGroupNamesPerOrganization: true })
+    expect(await readStrictModeReadiness(reads({ groupKeys: groupKeys && [...groupKeys] }), true, [], closed))
+      .toMatchObject({ ready: false, memberGroupNamesPerOrganization: false })
   })
 
   it.each(Object.keys(SAMPLE_PLUGIN_CASES))('an active %s blocks strict mode', async name => {

@@ -54,6 +54,7 @@ describe('MO-S1 readiness and flag manifest: what must not pass', () => {
     const query = vi.fn(async (sql: string) => {
       if (/FROM directory_web_login/.test(sql)) return { rows: [] }
       if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
+      if (/to_regclass\('platform_member_groups'\)/.test(sql)) return { rows: [{ keys: ['org_id,name'] }] }
       throw new Error(`unexpected statement: ${sql}`)
     })
     await readStrictModeReadiness(query)
@@ -73,6 +74,7 @@ describe('MO-S1 readiness and flag manifest: what must not pass', () => {
       if (/FROM org_directory_sources/.test(sql)) return { rows: [{ found: 1 }] }
       if (/to_regclass/.test(sql)) return { rows: [{ present: false }] }
       if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
+      if (/to_regclass\('platform_member_groups'\)/.test(sql)) return { rows: [{ keys: ['org_id,name'] }] }
       throw new Error(`unexpected statement: ${sql}`)
     })
     await readStrictModeReadiness(query)
@@ -106,6 +108,7 @@ describe('MO-S1 readiness and flag manifest: what must not pass', () => {
       if (/to_regclass\('directory_connection_login_scope'\)/.test(sql)) return { rows: [{ present: true }] }
       if (/FROM directory_connection_login_scope/.test(sql)) return { rows: [{ found: 1 }] }
       if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
+      if (/to_regclass\('platform_member_groups'\)/.test(sql)) return { rows: [{ keys: ['org_id,name'] }] }
       throw new Error(`unexpected statement: ${sql}`)
     })
     const report = await readStrictModeReadiness(query)
@@ -124,6 +127,7 @@ describe('MO-S1 readiness and flag manifest: what must not pass', () => {
       }
       if (/FROM org_directory_sources/.test(sql)) return { rows: [{ found: 1 }] }
       if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
+      if (/to_regclass\('platform_member_groups'\)/.test(sql)) return { rows: [{ keys: ['org_id,name'] }] }
       throw new Error(`unexpected statement: ${sql}`)
     })
     const report = await readStrictModeReadiness(query)
@@ -142,6 +146,7 @@ describe('MO-S1 readiness and flag manifest: what must not pass', () => {
       }
       if (/FROM org_directory_sources/.test(sql)) return { rows: [{ found: 1 }] }
       if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
+      if (/to_regclass\('platform_member_groups'\)/.test(sql)) return { rows: [{ keys: ['org_id,name'] }] }
       throw new Error(`unexpected statement: ${sql}`)
     })
     const report = await readStrictModeReadiness(query)

@@ -119,11 +119,14 @@ export async function getDataSource(id: string): Promise<DataSourceDetail> {
   return res.data
 }
 
-export async function createDataSource(payload: CreateDataSourcePayload): Promise<void> {
+/** Answers the id the source has: in strict organization mode the server names it, whatever the payload says. */
+export async function createDataSource(payload: CreateDataSourcePayload): Promise<string | undefined> {
   const res = await apiFetch('/api/data-sources', { method: 'POST', body: JSON.stringify(payload) })
   if (!res.ok) {
     throw new Error(await errorFrom(res, 'Failed to create data source'))
   }
+  const body = await res.json().catch(() => null) as { data?: { id?: unknown } } | null
+  return typeof body?.data?.id === 'string' ? body.data.id : payload.id
 }
 
 export async function updateDataSource(id: string, payload: UpdateDataSourcePayload): Promise<void> {

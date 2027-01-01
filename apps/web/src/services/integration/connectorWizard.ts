@@ -340,11 +340,11 @@ export async function createSqlDataSourceAfterDraftTest(fields: SqlConnectorFiel
   const payload = buildSqlCreatePayload(fields, dataSourceId)
   await assertSqlDraftConnection(payload)
   try {
-    await createDataSource(payload)
+    // What follows refers to the source by the id the server gave it, which need not be the one asked for.
+    return { dataSourceId: await createDataSource(payload) ?? dataSourceId }
   } catch {
     throw new ConnectorConnectError('create')
   }
-  return { dataSourceId }
 }
 
 export async function loadSqlConnectorObjects(dataSourceId: string): Promise<ConnectorSchemaObject[]> {

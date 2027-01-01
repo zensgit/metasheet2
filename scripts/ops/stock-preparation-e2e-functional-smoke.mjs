@@ -927,9 +927,11 @@ function closedErrorCode(body) {
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(code) ? code : '<none>'
 }
 
-// The canonical core Connection the S6-A binding references (id derived from the binding's own id).
+// The canonical core Connection the S6-A binding references. The id is derived from the binding's own id and asked for; a
+// server in strict organization mode names the Connection itself, so what its answer says is kept and used from then on.
+const s6aConnectionIds = new Map()
 function s6aConnectionIdFor(systemId) {
-  return `${systemId}-connection`
+  return s6aConnectionIds.get(systemId) ?? `${systemId}-connection`
 }
 
 // Two writes since #5452 ("unify SQL connection bindings"): a new data-source:sql-readonly binding must
@@ -953,14 +955,13 @@ function s6aConnectionIdFor(systemId) {
 // omits it, the scale legs pass their own (their token carries the same tenant claim).
 // Returns the binding write's { status, ok, body } plus the Connection write's outcome and both codes.
 async function registerExternalSystem(token, systemId, tenantId) {
-  const connectionId = s6aConnectionIdFor(systemId)
   const connection = await requestJson('/api/data-sources', {
     method: 'POST',
     token,
     tenantId,
     accept: [201],
     body: {
-      id: connectionId,
+      id: s6aConnectionIdFor(systemId),
       name: 'e2e-func-s6a-connection',
       type: 'sqlserver',
       connection: {
@@ -977,6 +978,8 @@ async function registerExternalSystem(token, systemId, tenantId) {
       },
     },
   })
+  if (typeof connection.body?.data?.id === 'string') s6aConnectionIds.set(systemId, connection.body.data.id)
+  const connectionId = s6aConnectionIdFor(systemId)
   const connectionResult = {
     connectionId,
     connectionStatus: connection.status,

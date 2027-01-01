@@ -669,14 +669,15 @@ describe('IntegrationConnectorWizard', () => {
     expect(document.querySelector('[data-testid="connector-wizard-object"]')).not.toBeNull()
   })
 
-  it('reuses the same data source id when registration fails after the data source exists', async () => {
+  it.each([['the one it asked for', undefined], ['the one the server gave it', 'ds-from-the-server']])(
+    'registers the data source by %s, again after a failure', async (_which, given) => {
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
       if (String(url).startsWith('/api/integration/external-systems') && method === 'GET') {
         return jsonResponse({ ok: true, data: [] })
       }
       if (url === '/api/data-sources/test' && method === 'POST') return jsonResponse({ ok: true, data: { success: true } })
-      if (url === '/api/data-sources' && method === 'POST') return jsonResponse({ ok: true })
+      if (url === '/api/data-sources' && method === 'POST') return jsonResponse({ ok: true, ...(given ? { data: { id: given } } : {}) })
       if (String(url).includes('/schema')) return jsonResponse({ ok: true, data: { tables: [{ name: 'orders' }], views: [] } })
       if (url === '/api/integration/external-systems' && method === 'POST') return nameConflictResponse()
       throw new Error(`unexpected apiFetch ${method} ${url}`)
@@ -694,7 +695,7 @@ describe('IntegrationConnectorWizard', () => {
 
     expect(postedBodies('/api/data-sources')).toHaveLength(1)
     expect(postedBodies('/api/data-sources/test')).toHaveLength(1)
-    const createdId = (postedBodies('/api/data-sources')[0] as { id: string }).id
+    const createdId = given ?? (postedBodies('/api/data-sources')[0] as { id: string }).id
     const upserts = postedBodies('/api/integration/external-systems') as Array<Record<string, unknown>>
     expect(upserts).toHaveLength(2)
     expect(upserts[0].connectionId).toBe(createdId)
