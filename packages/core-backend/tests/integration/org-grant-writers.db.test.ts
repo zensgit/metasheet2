@@ -800,7 +800,7 @@ describe.skipIf(!url)('rights are given inside the acting organization', () => {
 
     it('the cache of the role catalogue: a stale right would stay in force', async () => {
       await seeded()
-      const reply = await fx.call('aAdmin', 'PUT', `/api/roles/${role}`, { body: { permissions: [] } })
+      const reply = await fx.call('aAdmin', 'PUT', `/api/roles/${role}`, { body: { permissions: [], expectedPermissions: ['stock-prep:read'] } })
       expect(reply.status, reply.text).toBe(200)
       expect(dropped).toEqual([people.foreign])
     })
