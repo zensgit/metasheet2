@@ -51,6 +51,8 @@ import { DirectoryConnectionError } from '../directory/connection-disable'
  * [own-3b-21] the outbound base URL allowlist.
  */
 import { query as defaultQuery } from '../db/pg'
+import { dingTalkAccountSourceJoin, dingTalkLiveConnectionSql } from '../integrations/dingtalk/runtime-policy'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import {
   DingTalkBusinessError,
   DingTalkRequestError,
@@ -427,7 +429,7 @@ export class DingTalkTaskDeliveryChannel implements TaskDeliveryChannel {
          JOIN directory_accounts a
            ON a.id = l.directory_account_id AND a.provider = 'dingtalk' AND a.is_active = true
          JOIN directory_integrations i
-           ON i.id = a.integration_id AND i.provider = 'dingtalk' AND i.status = 'active' AND i.org_id = $2
+           ON i.id = a.integration_id AND i.provider = 'dingtalk' AND i.status = 'active' AND i.org_id = $2${dingTalkAccountSourceJoin()}
         WHERE l.local_user_id = $1 AND l.link_status = 'linked'
         ORDER BY i.updated_at DESC, a.updated_at DESC, a.id ASC
         LIMIT 2`,
@@ -435,8 +437,12 @@ export class DingTalkTaskDeliveryChannel implements TaskDeliveryChannel {
     )
     if (rows.length === 0) {
       // ASSUMPTION(task-m4): [D4] [own-3b-18] three different reasons for no identity, each skipped.
+      // Strict mode: an active connection counts only while its organization is active and holds the enterprise.
+      const status = isMultiOrgStrict()
+        ? `CASE WHEN ${dingTalkLiveConnectionSql('directory_integrations.id')} THEN status END AS status`
+        : 'status'
       const integrations = await this.query(
-        `SELECT status FROM directory_integrations WHERE org_id = $1 AND provider = 'dingtalk'`,
+        `SELECT ${status} FROM directory_integrations WHERE org_id = $1 AND provider = 'dingtalk'`,
         [target.orgId],
       )
       if (integrations.rows.length === 0) return { ok: false, result: skip(codes.orgIntegrationMissing) }
@@ -449,6 +455,11 @@ export class DingTalkTaskDeliveryChannel implements TaskDeliveryChannel {
     if (!dingTalkUserId) return { ok: false, result: skip(codes.recipientNotBound) }
     const config = readIntegrationConfig(row.integration_config)
     if (!config) return { ok: false, result: retryable(codes.configUnavailable) }
-    return { ok: true, destination: { integrationId: String(row.integration_id), dingTalkUserId, config } }
+    const integrationId = String(row.integration_id)
+    if (isMultiOrgStrict()) {
+      config.orgId = target.orgId
+      config.integrationId = integrationId
+    }
+    return { ok: true, destination: { integrationId, dingTalkUserId, config } }
   }
 }

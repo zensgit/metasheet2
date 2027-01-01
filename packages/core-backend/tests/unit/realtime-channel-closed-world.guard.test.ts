@@ -227,7 +227,7 @@ const NOT_ROOM_CALLS: Record<string, string[]> = {
 
 const EXPECTED: Record<string, Entry> = {
   [`${B}/services/CollabService.ts`]: {
-    role: 'PROTECTED BOUNDARY. The default collaboration channel: every send goes through emitToRoom or the delivery boundary of the protected connections; the three cluster-style calls are the baseline room join, room leave and member listing, each with a protected branch in front of it. Every inbound handler listed here resolves the identity of its connection through resolveTrustedUserId (which re-reads the session in protected mode) before it joins a room, except the leave handlers and ping, which give nothing.',
+    role: 'PROTECTED BOUNDARY. Strict mode requires an organization at the handshake and disables global broadcasts. The default collaboration channel: every send goes through emitToRoom or the delivery boundary of the protected connections; the three cluster-style calls are the baseline room join, room leave and member listing, each with a protected branch in front of it. Every inbound handler listed here resolves the identity of its connection through resolveTrustedUserId (which re-reads the session in protected mode) before it joins a room, except the leave handlers and ping, which give nothing.',
     counts: { socketIoImport: 2, serverConstruct: 1, connectionHandler: 2, clusterOrRecovery: 3, roomSend: 4, serverSend: 1, connectionRoomCall: 16, roomCall: 18, emit: 16 },
     inbound: [
       'socket.on(\'disconnect\')',
@@ -248,6 +248,7 @@ const EXPECTED: Record<string, Entry> = {
       'socket.once(\'disconnect\')',
       'this.io.on(\'connection\')',
       'this.io.on(\'connection\')',
+      'this.io.use()',
     ],
     rooms: [
       '(socket as Socket).join(room)',
@@ -271,7 +272,7 @@ const EXPECTED: Record<string, Entry> = {
     ],
   },
   [`${B}/collab/yjs-websocket-adapter.ts`]: {
-    role: 'PROTECTED BOUNDARY. The record editing namespace: the handshake, every message and every send of record content to a record room are checked; an incoming change is applied only after its sender was checked. A sync message for the connection that asked for it leaves through the same delivery boundary, from one function. One send goes outside the delivery boundary on purpose: the invalidation notice, a control message without record content that tells subscribers their copy is no longer the shared one; it is sent to the whole record room also while deliveries are withheld. The resync notice to one subscriber that a relayed change did not reach is the same kind of control message.',
+    role: 'PROTECTED BOUNDARY. The record editing namespace: the handshake, every message and every send of record content to a record room are checked; an incoming change is applied only after its sender was checked. A sync message for the connection that asked for it leaves through the same delivery boundary, from one function. Strict mode also checks invalidation and resync notices. In compatibility mode these control messages go to the record room or the subscriber that missed a change even when content is withheld.',
     // emit: four more than before the subscription named a protocol version and a generation. Three are
     // refusals of a subscription to the connection that sent it (an outdated page, a generation that is not
     // understood, a document that ended while it was opened); one is the answer to a subscription that was
@@ -408,7 +409,7 @@ const EXPECTED: Record<string, Entry> = {
     ],
   },
   'plugins/plugin-view-gantt/dist/api.js': {
-    role: 'PLUGIN BRIDGE CONSUMER. Built plugin routes that call the bridge broadcast; the broadcast is filtered by recipient in protected mode. Its one join site joins strings, not rooms.',
+    role: 'PLUGIN BRIDGE CONSUMER. Built plugin routes that call the bridge broadcast; strict mode drops global broadcasts, otherwise protected mode checks recipients. Its one join site joins strings, not rooms.',
     counts: { pluginBridge: 5 },
     inbound: [
     ],
@@ -417,7 +418,7 @@ const EXPECTED: Record<string, Entry> = {
     ],
   },
   'plugins/plugin-view-gantt/dist/handlers.js': {
-    role: 'PLUGIN BRIDGE CONSUMER. Built plugin handlers that call the bridge broadcast; the broadcast is filtered by recipient in protected mode.',
+    role: 'PLUGIN BRIDGE CONSUMER. Built plugin handlers that call the bridge broadcast; strict mode drops global broadcasts, otherwise protected mode checks recipients.',
     counts: { pluginBridge: 8 },
     inbound: [
     ],
@@ -467,7 +468,7 @@ describe('closed world of realtime channels', () => {
       "this.emitToRecordRoom(recordId, 'yjs:update', { recordId, data: relayData }, socket)",
       // A value the server took into the document from the record, to every subscriber.
       "this.emitToRecordRoom(recordId, 'yjs:update', { recordId, data: Array.from(update) })",
-      "this.emitToRecordRoom(recordId, 'yjs:presence', this.getPresenceSnapshot(recordId))",
+      "this.emitToRecordRoom(recordId, 'yjs:presence', isMultiOrgStrict() ? undefined : this.getPresenceSnapshot(recordId))",
     ])
     // The sends to a room that the counts above register all stand inside that one sender.
     const from = lines.findIndex((line) => line.includes('private emitToRecordRoom('))

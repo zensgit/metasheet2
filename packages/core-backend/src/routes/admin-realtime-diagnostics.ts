@@ -10,6 +10,8 @@
  */
 import type { Request, Response } from 'express'
 import { Router } from 'express'
+import { requireAdminRole } from '../guards/audit-integration'
+import { isRequestStrict } from '../org/multi-org-mode'
 import { realtimeDiagnostics, type RealtimeDiagnostics } from '../realtime-authz/diagnostics'
 import { jsonOk } from '../util/response'
 import { ensurePlatformAdmin } from './admin-directory'
@@ -21,11 +23,12 @@ export function adminRealtimeDiagnosticsRouter(
 ): Router {
   const diagnostics = deps.diagnostics ?? realtimeDiagnostics
   const ensureAdmin = deps.ensureAdmin ?? ensurePlatformAdmin
+  const checkAdmin = requireAdminRole()
   const router = Router()
   router.get('/diagnostics', async (req: Request, res: Response) => {
-    const adminUserId = await ensureAdmin(req, res)
-    if (!adminUserId) return
-    jsonOk(res, diagnostics.snapshot())
+    const send = () => jsonOk(res, diagnostics.snapshot())
+    if (isRequestStrict(req)) return checkAdmin(req, res, send)
+    if (await ensureAdmin(req, res)) send()
   })
   return router
 }

@@ -1,4 +1,16 @@
+import { dingTalkAccountSourceJoin, dingTalkLiveSourceJoin } from '../../org/directory-source-sql'
+
+export { dingTalkAccountSourceJoin, dingTalkLiveSourceJoin }
+
 const DINGTALK_WEBHOOK_SENSITIVE_QUERY_KEYS = new Set(['access_token', 'timestamp', 'sign'])
+
+export const DINGTALK_LIVE_SOURCE_JOIN = dingTalkLiveSourceJoin('i')
+
+/** The same as a condition on the connection with this id. The argument is an SQL expression, never a request value. */
+export function dingTalkLiveConnectionSql(integrationId: string): string {
+  return `EXISTS (SELECT 1 FROM directory_integrations source
+    ${dingTalkLiveSourceJoin('source')} WHERE source.id = ${integrationId})`
+}
 
 export class DingTalkCorpNotAllowedError extends Error {
   readonly statusCode = 403

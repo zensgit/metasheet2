@@ -379,7 +379,59 @@ const DIRECTORY_WRITES: Readonly<Record<string, SealedWrite>> = {
   }),
 }
 
+// ── API tokens ────────────────────────────────────────────────────────────────────────────────────────
+
+const scopedToken = (kind: 'base' | 'sheet'): SealedWrite => ({
+  owner: 'aMember',
+  refusal: 'NOT_FOUND',
+  prepare: async (fx, set) => {
+    await fx.db.query('UPDATE meta_bases SET org_id = $1 WHERE id = $2 AND org_id IS NULL',
+      [fx.orgs[set === 'b' ? 'b' : 'a'], idOf(fx, set, 'base')])
+  },
+  body: (fx, set) => ({
+    name: `${fx.objects[set].marker}-token-${kind}`, scopes: ['records:read'], [`${kind}Ids`]: [idOf(fx, set, kind)],
+  }),
+  state: objects => [[
+    'SELECT to_jsonb(t) AS row FROM (SELECT id, org_id, base_ids, sheet_ids FROM multitable_api_tokens WHERE name = $1) t',
+    `${objects.marker}-token-${kind}`,
+  ]],
+  shows: (rows, sent, fx) => rows.some(row => row.org_id === fx.orgs.a && row[`${kind}_ids`]?.[0] === sent[`${kind}Ids`][0]),
+})
+
+const tokenChange = (rotate: boolean): SealedWrite => ({
+  owner: 'aMember',
+  refusal: 'NOT_FOUND',
+  state: objects => [[
+    `SELECT to_jsonb(t) AS row FROM (SELECT id, org_id, revoked, created_by FROM multitable_api_tokens
+      WHERE name = (SELECT name FROM multitable_api_tokens WHERE id = $1)) t`, objects.ids.apiToken,
+  ]],
+  seat: async (fx, actor, set) => {
+    const id = idOf(fx, set, 'apiToken')
+    const creator = await column(fx, 'SELECT created_by FROM multitable_api_tokens WHERE id = $1', [id])
+    await fx.db.query('UPDATE multitable_api_tokens SET created_by = $1 WHERE id = $2', [fx.users[actor], id])
+    return async () => {
+      await fx.db.query('UPDATE multitable_api_tokens SET created_by = $1 WHERE id = $2', [creator, id])
+    }
+  },
+  shows: (rows, _sent, fx) => rows.some(row => row.id === fx.objects.a.ids.apiToken && row.revoked)
+    && (!rotate || rows.some(row => !row.revoked && row.org_id === fx.orgs.a && row.created_by === fx.users.aMember)),
+  restore: async fx => {
+    const id = idOf(fx, 'a', 'apiToken')
+    if (rotate) await fx.db.query(`DELETE FROM multitable_api_tokens
+      WHERE id <> $1 AND name = (SELECT name FROM multitable_api_tokens WHERE id = $1)`, [id])
+    await fx.db.query('UPDATE multitable_api_tokens SET revoked = false, revoked_at = NULL WHERE id = $1', [id])
+  },
+})
+
 export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
+  'POST /api/multitable/api-tokens': scopedToken('base'),
+  'DELETE /api/multitable/api-tokens/:id': tokenChange(false),
+  'OVERRIDE DELETE /api/multitable/api-tokens/:id': tokenChange(false),
+  'POST /api/multitable/api-tokens/:id/rotate': tokenChange(true),
+  'POST /api/multitable/tokens': scopedToken('sheet'),
+  'DELETE /api/multitable/tokens/:id': tokenChange(false),
+  'OVERRIDE DELETE /api/multitable/tokens/:id': tokenChange(false),
+  'POST /api/multitable/tokens/:id/rotate': tokenChange(true),
   ...DIRECTORY_WRITES,
   'PATCH /api/approval-template-groups/:id': {
     state: rowsOf('approval_template_groups', 'id', 'templateGroup'),

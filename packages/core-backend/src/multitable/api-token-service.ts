@@ -10,8 +10,10 @@ import { Logger } from '../core/logger'
 import { refuseZeroReturning } from '../auth/strict-credential-chain'
 import { evaluateUserAuthenticationGate } from '../auth/user-activation'
 import { isSessionRenewalBusyError, lockUserAccessShared } from '../auth/user-access-lock'
+import { basesInsideFence, fenceOrgOf, sheetsInsideFence, type ObjectOrgQuery } from '../org/object-org'
 import type { Database } from '../db/types'
 import { nowTimestamp, toJsonValue } from '../db/type-helpers'
+import type { ListPage } from '../util/response'
 import type {
   ApiToken,
   ApiTokenCreateInput,
@@ -140,6 +142,12 @@ function rowToToken(row: {
   }
 }
 
+function managementOrg(authenticatedTenantId?: string): string | undefined {
+  const org = fenceOrgOf({ authenticatedTenantId })
+  if (org === null) throw new Error('Session organization is required')
+  return org
+}
+
 export class ApiTokenService {
   private db: Kysely<Database>
 
@@ -188,6 +196,7 @@ export class ApiTokenService {
     userId: string,
     input: ApiTokenCreateInput,
     credential: ApiTokenIssuanceCredential,
+    authenticatedTenantId?: string,
   ): Promise<ApiTokenCreateResult> {
     const issuance = requireIssuanceCredential(credential)
     if (!input.name || input.name.trim().length === 0) {
@@ -206,24 +215,38 @@ export class ApiTokenService {
     const baseIds = normalizeScopeArray(input.baseIds)
     const sheetIds = normalizeScopeArray(input.sheetIds)
 
+    const org = managementOrg(authenticatedTenantId)
     await this.db.transaction().execute(async trx => {
       await this.fenceCredentialIssuance(trx, userId, issuance)
+      if (org !== undefined) {
+        const query: ObjectOrgQuery = (text, params) => trx.executeQuery(CompiledQuery.raw(text, params ?? []))
+        const access = { authenticatedTenantId: org }
+        if (input.baseIds?.some(id => !id.trim())
+          || (baseIds && (await basesInsideFence(query, baseIds, access)).size !== baseIds.length)) {
+          throw new Error('Base not found')
+        }
+        if (input.sheetIds?.some(id => !id.trim())
+          || (sheetIds && (await sheetsInsideFence(query, sheetIds, access)).size !== sheetIds.length)) {
+          throw new Error('Sheet not found')
+        }
+      }
       await trx
-      .insertInto('multitable_api_tokens')
-      .values({
-        id,
-        name: input.name.trim(),
-        token_hash: tokenHashValue,
-        token_prefix: tokenPrefix,
-        scopes: toJsonValue([...input.scopes]),
-        created_by: userId,
-        created_at: now,
-        expires_at: input.expiresAt ?? undefined,
-        revoked: false,
-        base_ids: baseIds,
-        sheet_ids: sheetIds,
-      })
-      .execute()
+        .insertInto('multitable_api_tokens')
+        .values({
+          id,
+          org_id: authenticatedTenantId ?? null,
+          name: input.name.trim(),
+          token_hash: tokenHashValue,
+          token_prefix: tokenPrefix,
+          scopes: toJsonValue([...input.scopes]),
+          created_by: userId,
+          created_at: now,
+          expires_at: input.expiresAt ?? undefined,
+          revoked: false,
+          base_ids: baseIds,
+          sheet_ids: sheetIds,
+        })
+        .execute()
     })
 
     const token: ApiToken = {
@@ -245,13 +268,41 @@ export class ApiTokenService {
     return { token, plainTextToken }
   }
 
+  private tokensForManagement(org: string | undefined) {
+    const tokens = this.db.selectFrom('multitable_api_tokens').selectAll()
+    return org === undefined ? tokens : tokens.where('org_id', '=', org)
+  }
+
+  private revokeUpdate(db: Kysely<Database>, tokenId: string, userId: string, org: string | undefined) {
+    let update = db.updateTable('multitable_api_tokens')
+      .set({ revoked: true, revoked_at: nowTimestamp() })
+      .where('id', '=', tokenId)
+      .where('revoked', '=', false)
+    if (org !== undefined) update = update.where('created_by', '=', userId).where('org_id', '=', org)
+    return update
+  }
+
   /**
-   * List all tokens belonging to a user (non-revoked). Token hashes are redacted.
+   * List all tokens belonging to a user (non-revoked). Token hashes are redacted; in strict mode they are not read
+   * either, and it is one page, newest first, with one more row than the page holds where there are more.
    */
-  async listTokens(userId: string): Promise<Omit<ApiToken, 'tokenHash'>[]> {
-    const rows = await this.db
-      .selectFrom('multitable_api_tokens')
-      .selectAll()
+  async listTokens(userId: string, authenticatedTenantId?: string, page?: ListPage): Promise<Omit<ApiToken, 'tokenHash'>[]> {
+    const org = managementOrg(authenticatedTenantId)
+    if (page && org !== undefined) {
+      const rows = await this.db.selectFrom('multitable_api_tokens')
+        .select(['id', 'name', 'token_prefix', 'scopes', 'base_ids', 'sheet_ids', 'created_by', 'created_at', 'last_used_at', 'expires_at', 'revoked', 'revoked_at'])
+        .where('org_id', '=', org)
+        .where('created_by', '=', userId)
+        .where('revoked', '=', false)
+        .orderBy('created_at', 'desc').orderBy('id')
+        .limit(page.limit + 1).offset(page.offset)
+        .execute()
+      return rows.map((row) => {
+        const { tokenHash: _none, ...rest } = rowToToken({ ...row, token_hash: '' } as Parameters<typeof rowToToken>[0])
+        return rest
+      })
+    }
+    const rows = await this.tokensForManagement(org)
       .where('created_by', '=', userId)
       .where('revoked', '=', false)
       .execute()
@@ -266,12 +317,9 @@ export class ApiTokenService {
   /**
    * Soft-revoke a token. Only the token owner can revoke.
    */
-  async revokeToken(tokenId: string, userId: string): Promise<void> {
-    const row = await this.db
-      .selectFrom('multitable_api_tokens')
-      .selectAll()
-      .where('id', '=', tokenId)
-      .executeTakeFirst()
+  async revokeToken(tokenId: string, userId: string, authenticatedTenantId?: string): Promise<void> {
+    const org = managementOrg(authenticatedTenantId)
+    const row = await this.tokensForManagement(org).where('id', '=', tokenId).executeTakeFirst()
 
     if (!row) {
       throw new Error('Token not found')
@@ -283,13 +331,7 @@ export class ApiTokenService {
       return // already revoked, idempotent
     }
 
-    const revokedRows = await this.db
-      .updateTable('multitable_api_tokens')
-      .set({ revoked: true, revoked_at: nowTimestamp() })
-      .where('id', '=', tokenId)
-      .where('revoked', '=', false)
-      .returning('id')
-      .execute()
+    const revokedRows = await this.revokeUpdate(this.db, tokenId, userId, org).returning('id').execute()
     refuseZeroReturning(revokedRows.length, 'API token was revoked concurrently')
 
     logger.info(
@@ -382,13 +424,11 @@ export class ApiTokenService {
     tokenId: string,
     userId: string,
     credential: ApiTokenIssuanceCredential,
+    authenticatedTenantId?: string,
   ): Promise<ApiTokenCreateResult> {
     const issuance = requireIssuanceCredential(credential)
-    const row = await this.db
-      .selectFrom('multitable_api_tokens')
-      .selectAll()
-      .where('id', '=', tokenId)
-      .executeTakeFirst()
+    const org = managementOrg(authenticatedTenantId)
+    const row = await this.tokensForManagement(org).where('id', '=', tokenId).executeTakeFirst()
 
     if (!row) {
       throw new Error('Token not found')
@@ -402,14 +442,10 @@ export class ApiTokenService {
     // Revoke old + create new in a transaction
     return this.db.transaction().execute(async (trx) => {
       await this.fenceCredentialIssuance(trx, userId, issuance)
-      const revokedRows = await trx
-        .updateTable('multitable_api_tokens')
-        .set({ revoked: true, revoked_at: nowTimestamp() })
-        .where('id', '=', tokenId)
-        .where('revoked', '=', false)
-        .returning('id')
-        .execute()
+      // A shadow-mode correction can change ownership between the initial read and the update.
+      const revokedRows = await this.revokeUpdate(trx, tokenId, userId, org).returning('org_id').execute()
       refuseZeroReturning(revokedRows.length, 'API token was revoked concurrently')
+      const originalOrg = revokedRows[0]!.org_id
 
       // Create new token with same name and scopes
       const plainTextToken = generatePlainTextToken()
@@ -426,6 +462,7 @@ export class ApiTokenService {
         .insertInto('multitable_api_tokens')
         .values({
           id,
+          org_id: originalOrg,
           name: token.name,
           token_hash: tokenHashValue,
           token_prefix: tokenPrefix,

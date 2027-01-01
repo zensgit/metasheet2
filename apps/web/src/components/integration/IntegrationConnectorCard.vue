@@ -60,7 +60,7 @@
       {{ bi('请在备料工作台配置', 'Configure in the stock-prep workbench') }}
       <router-link class="connector-card__link" to="/stock-prep">{{ bi('去配置', 'Configure') }}</router-link>
     </p>
-    <p v-else-if="isPlmKind" class="connector-card__configure">
+    <p v-else-if="isPlmKind && !hasFeature('multiOrgStrict')" class="connector-card__configure">
       <router-link class="connector-card__link" to="/plm">{{ bi('去配置', 'Configure') }}</router-link>
     </p>
     <p
@@ -174,6 +174,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { useFeatureFlags } from '../../stores/featureFlags'
 import type { ReadSourceConfigRow } from '../../services/integration/readSourceConfigs'
 import type {
   IntegrationAdapterMetadata,
@@ -219,6 +220,7 @@ const renameOpen = ref(false)
 const renameDraft = ref('')
 
 const { locale } = useLocale()
+const { hasFeature } = useFeatureFlags()
 
 function bi(zh: string, en: string): string {
   return locale.value === 'zh-CN' ? zh : en

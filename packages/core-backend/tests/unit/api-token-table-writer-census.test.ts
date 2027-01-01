@@ -42,10 +42,10 @@ const WRITERS: readonly WriterRow[] = [
   },
   {
     file: `${CORE}/multitable/api-token-service.ts`,
-    writer: 'ApiTokenService.revokeToken (owner delete)',
+    writer: 'ApiTokenService.revokeUpdate (owner delete, and the old token of a rotation)',
     kind: 'UPDATE',
-    fenceSignal: 'none',
-    usersRowLock: 'none',
+    fenceSignal: 'owner delete: none; rotation: the issuance fence ran before it',
+    usersRowLock: 'owner delete: none; rotation: shared user access key, then FOR SHARE',
     readCommitted: 'single-statement',
     flagGated: false,
   },
@@ -56,15 +56,6 @@ const WRITERS: readonly WriterRow[] = [
     fenceSignal: 'none',
     usersRowLock: 'none',
     readCommitted: 'single-statement',
-    flagGated: false,
-  },
-  {
-    file: `${CORE}/multitable/api-token-service.ts`,
-    writer: 'ApiTokenService.rotateToken (revoke old)',
-    kind: 'UPDATE',
-    fenceSignal: 'issuer: runs the issuance fence before the revoke',
-    usersRowLock: 'shared user access key, then FOR SHARE',
-    readCommitted: 'pinned',
     flagGated: false,
   },
   {
@@ -112,7 +103,19 @@ const WRITERS: readonly WriterRow[] = [
     readCommitted: 'pinned',
     flagGated: false,
   },
+  {
+    file: `${CORE}/db/migrations/zzzz20261229233000_org_api_tokens.ts`,
+    writer: 'APPLY_API_TOKEN_VERDICTS (the organization of existing tokens, MO-H3)',
+    kind: 'UPDATE',
+    fenceSignal: 'none: sets org_id only',
+    usersRowLock: 'none',
+    readCommitted: 'caller-transaction',
+    flagGated: false,
+  },
 ]
+
+const orgMigration = `${CORE}/db/migrations/zzzz20261229233000_org_api_tokens.ts`
+const orgColumns = `${CORE}/db/migrations/_org-registry-columns.ts`
 
 const triggerMigration = `${CORE}/db/migrations/zzzz20261128090000_stock_prep_project_delete_scoped_fences.ts`
 
@@ -123,6 +126,7 @@ const hardRuleVectors = `${CORE}/org/hard-rule-vectors.ts`
 
 /** Files that name the table without writing rows. */
 const NON_WRITERS: readonly string[] = [
+  orgColumns,
   dependencyInventory,
   hardRuleSpec,
   hardRuleVectors,
@@ -226,9 +230,24 @@ const OTHER_REFERENCES: ReadonlyArray<{ file: string; line: string; why: string 
     line: '  // ── multitable_api_tokens ───────────────────────────────────────────',
     why: 'section comment in the migration that creates the table',
   },
+  // MO-H3: the migration that gives a token its organization names the table in the registry tables and in its own evidence.
+  { file: orgColumns, line: '  \'multitable_api_tokens.org_id\': \'zzzz20261229233000_org_api_tokens.ts\',', why: 'the column list of the organization registry' },
+  { file: orgMigration, line: '    WHERE table_name = \'multitable_api_tokens\' AND noted_by = \'migration:api-tokens\' AND level = \'direct\'`,', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '   SELECT \'multitable_api_tokens\', e.id, e.org_id, e.source, \'migration:api-tokens\' FROM (${EVIDENCE}) e`,', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '    WHERE v.table_name = \'multitable_api_tokens\' AND v.row_id = t.id AND v.verdict = \'assigned\'', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '     SELECT b.* FROM mo.mo_scoped_table_blockers_before_api_tokens() b WHERE b.table_name <> \'multitable_api_tokens\'', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '                                   WHERE d.table_name = \'multitable_api_tokens\' AND d.row_id = t.id', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '       LEFT JOIN public.org_backfill_verdict v ON v.table_name = \'multitable_api_tokens\' AND v.row_id = t.id', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '      WHERE s.table_name = \'multitable_api_tokens\'', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '   VALUES (\'multitable_api_tokens\', \'org_id\', \'forbidden\')`,', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '     IF EXISTS (SELECT 1 FROM org_backfill_evidence WHERE table_name = \'multitable_api_tokens\'', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '  `DELETE FROM org_scoped_tables WHERE table_name = \'multitable_api_tokens\'`,', why: 'the table as a value: evidence, registration and the switch guard' },
+  { file: orgMigration, line: '  `DELETE FROM org_backfill_evidence WHERE table_name = \'multitable_api_tokens\'`,', why: 'the table as a value: evidence, registration and the switch guard' },
   // MO-H0: the hard-rule scan counts the table's references; its specification is generated (regenerate, then re-list).
-  { file: hardRuleSpec, line: '    "multitable_api_tokens": {"via":"column","column":"org_id","addedBy":"MO-H3"},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    "multitable_api_tokens": {"via":"column","column":"org_id"},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
   { file: hardRuleSpec, line: '    "oapi_write_audit": {"via":"parent","parent":"multitable_api_tokens","on":[["token_id",null]]},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    {"id":"org:multitable_api_tokens.org_id","table":"multitable_api_tokens","column":"org_id","owner":"MO-H3","kind":"org"},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    {"id":"org:multitable_api_tokens.org_id","table":"multitable_api_tokens","column":"org_id","owner":"MO-H3","kind":"org"},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
   { file: hardRuleSpec, line: '    {"id":"x:multitable_api_tokens.base_ids","table":"multitable_api_tokens","column":"base_ids","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"meta_bases","on":[["base_ids",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
   { file: hardRuleSpec, line: '    {"id":"x:multitable_api_tokens.base_ids","table":"multitable_api_tokens","column":"base_ids","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"meta_bases","on":[["base_ids",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
   { file: hardRuleSpec, line: '    {"id":"x:multitable_api_tokens.sheet_ids","table":"multitable_api_tokens","column":"sheet_ids","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"meta_sheets","on":[["sheet_ids",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
@@ -416,8 +435,8 @@ describe('U15 API token issuance call sites', () => {
   it('both route call sites pass the credential built from the authenticating bearer token', () => {
     const source = fs.readFileSync(path.join(REPO, CORE, 'routes/api-tokens.ts'), 'utf8')
     const create = source.slice(source.indexOf('apiTokenService.createToken('))
-    expect(create.slice(0, create.indexOf('res.status(201)'))).toContain('}, issuanceCredential(req, userId))')
-    expect(source).toContain('apiTokenService.rotateToken(req.params.id, userId, issuanceCredential(req, userId))')
+    expect(create.slice(0, create.indexOf('res.status(201)'))).toContain('}, issuanceCredential(req, userId), org)')
+    expect(source).toContain('apiTokenService.rotateToken(req.params.id, userId, issuanceCredential(req, userId), org)')
     expect([...source.matchAll(/issuanceCredential\(req, userId\)/g)]).toHaveLength(2)
   })
 

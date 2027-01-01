@@ -645,6 +645,8 @@ suite('MO-H0 hard-rule scan', () => {
      */
     async function proves(check: ScanCheck, plant: (other: string) => Promise<void>, expected: Plant = { violations: 1 }): Promise<void> {
       const bad = await planted(check, () => plant(B))
+      if (check.kind === 'x' && check.history) expected = { listed: 1 }
+      if (check.kind === 'x' && check.history) expect(bad, `${check.id}: history holds nothing up`).toMatchObject({ violations: 0, dangling: 0, unresolved: 0 })
       for (const [name, n] of Object.entries(expected)) expect(bad[name as keyof HardRuleCounts], `${check.id}: ${name}`).toBeGreaterThanOrEqual(n)
       const good = await planted(check, () => plant(A))
       // A JSON document can be read by several paths of one row, so only what crosses organizations is compared there.
@@ -783,6 +785,21 @@ suite('MO-H0 hard-rule scan', () => {
           [by]: 'mo-h0-kind', [check.column]: seeder.value(catalog.get(check.table)!.get(check.column)!),
         }))
         expect(found, check.id).toEqual({ violations: 0, dangling: 0, unresolved: 1, listed: 0 })
+      }
+    })
+
+    it('lists what became of the rule and the record of a sent message, and holds nothing up for it', async () => {
+      const history = referenceChecks.filter(check => check.history)
+      expect(history.map(check => check.id).sort()).toEqual(['x:dingtalk_person_deliveries.automation_rule_id', 'x:dingtalk_person_deliveries.record_id'])
+      for (const check of history) {
+        const target = check.target as Extract<ScanTarget, { kind: 'table' }>
+        for (const [name, org, other] of [['gone', A, null], ['elsewhere by now', A, B], ['of a message that says nobody', null, B]] as const) {
+          const found = await planted(check, async () => {
+            const named = other ? (await targetRow(target, check.column, other))[check.column] : 'h0-gone'
+            await seeder.insert(check.table, { org_id: org, [check.column]: named })
+          })
+          expect(found, `${check.id}: ${name}`).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 1 })
+        }
       }
     })
 

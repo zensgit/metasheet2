@@ -14,7 +14,23 @@
 import { randomUUID } from 'node:crypto'
 import { expect, vi } from 'vitest'
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
+import { REALTIME_CASES } from '../manifests/matrix-expectations'
+import { entryRows } from './rows'
 import { rowsOf, type StateQuery } from './state'
+
+/** Socket cases share a live connection across several rows, including the server-side callbacks. */
+export function realtimeCase(name: keyof typeof REALTIME_CASES): string {
+  const { family, rows } = REALTIME_CASES[name]
+  const entries = entryRows().filter(row => row.family === family)
+  const keys = new Set<string>(rows)
+  const target = name === 'broadcast' ? 'close' : 'isolate'
+  if (entries.length !== keys.size || keys.size !== rows.length
+    || entries.some(row => !keys.has(row.key) || row.kind !== 'non-http' || row.status !== 'sealed'
+      || row.target !== target || (row.auth === 'session' && row.org !== 'session'))) {
+    throw new Error(`Realtime case does not match the sealed entries of ${family}`)
+  }
+  return `${family} ${name}`
+}
 
 export type Leak = 'b' | 'injected' | 'admin' | 'moved' | 'token'
 
@@ -66,10 +82,9 @@ const BY_PREFIX: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/api\/tasks\/:id/, 'task'],
   [/^\/api\/task-lists\/:id/, 'taskList'],
   [/^\/api\/data-sources\/:id/, 'dataSource'],
-  [/^\/api\/spreadsheets\/:id/, 'spreadsheet'],
   [/^\/api\/multitable\/webhooks\/:id/, 'webhook'],
   [/^\/api\/multitable\/dingtalk-groups\/:id/, 'dingtalkGroup'],
-  [/^\/api\/multitable\/api-tokens\/:id/, 'apiToken'],
+  [/^\/api\/multitable\/(?:api-)?tokens\/:id/, 'apiToken'],
   [/^\/api\/approval-template-groups\/:id/, 'templateGroup'],
 ]
 
@@ -260,8 +275,6 @@ export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
     state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'), shows: 'filed-by-someone-else',
   },
   { row: 'PATCH /api/approval-templates/:id', body: renamed, state: rowsOf('approval_templates', 'id', 'approvalTemplate'), shows: RENAMED },
-  { row: 'PUT /api/spreadsheets/:id', body: renamed, state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: RENAMED },
-  { row: 'DELETE /api/spreadsheets/:id', state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: null },
 ]
 
 /** A write to one row's URL: the override twin travels as POST with the override header. */

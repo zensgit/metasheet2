@@ -11,6 +11,7 @@ import { db } from '../db/db'
 import { Logger } from '../core/logger'
 import { authenticate } from '../middleware/auth'
 import { isAdmin as isRbacAdmin } from '../rbac/service'
+import { isRequestStrict } from '../org/multi-org-mode'
 
 const logger = new Logger('EventsRouter')
 
@@ -91,7 +92,7 @@ export function eventsRouter(): Router {
       (Array.isArray(user?.roles) && user.roles.includes('admin')) ||
       (Array.isArray(user?.perms) && (user.perms.includes('*:*') || user.perms.includes('admin:all') || user.perms.includes('admin')))
 
-    if (hasLegacyAdminClaim) {
+    if (!isRequestStrict(req) && hasLegacyAdminClaim) {
       next()
       return
     }

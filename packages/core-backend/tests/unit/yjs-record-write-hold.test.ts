@@ -235,6 +235,13 @@ describe('who supplies what a write made from a record document does inside the 
       'const current = await query(lockYjsRecordSql, [recordId, owner.incarnation])',
       'if (!current.rows.length) throw new YjsRecordRetiredError()',
       '}',
+      'if (isMultiOrgStrict()) {',
+      'const orgId = input.access.authenticatedTenantId',
+      'if (!orgId || !await isSheetInsideFence(query, input.sheetId, input.access)) throw new YjsContributionRefusedError()',
+      'for (const actorId of allActorIds) {',
+      "if (await readSessionOrgState(query, actorId, orgId) !== 'active') throw new YjsContributionRefusedError()",
+      '}',
+      '}',
       '}, ...(onVersionMismatch ? { onVersionMismatch } : {}) } }',
     ])
     const service = code(files.find(({ file }) => file === 'multitable/record-write-service.ts')!.text)

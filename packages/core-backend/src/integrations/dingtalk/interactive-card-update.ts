@@ -20,6 +20,9 @@
  *   error bodies) and surface as a typed outcome the caller may ignore.
  */
 import { Logger } from '../../core/logger'
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
+import { resolveApprovalCardUpdateConfig } from './approval-card-config'
+import { DingTalkMessageConfigError } from './config-validation-error'
 import {
   fetchDingTalkAppAccessToken,
   updateDingTalkInteractiveApprovalCard,
@@ -220,6 +223,10 @@ export function buildDingTalkApprovalCardWebTerminalUpdate(
  * Production sender: same env-gated Stream credentials the B-2 send used (`resolve…StreamConfig`),
  * app-token via the shared cache, official update endpoint. Returns `null` when the stream gate is
  * off — with the flag off no card was ever sent by this channel, so there is nothing to update.
+ *
+ * Strict multi-organization mode sends with the stored application of the integration the card went
+ * out with, and only when that integration belongs to the approval's organization and is the one the
+ * Stream gate names.
  */
 export function createDingTalkApprovalCardStreamUpdateSender(
   env: NodeJS.ProcessEnv = process.env,
@@ -228,6 +235,17 @@ export function createDingTalkApprovalCardStreamUpdateSender(
   const config = resolveDingTalkInteractiveCardStreamConfig(env)
   if (config.enabled === false) return null
   return async (update) => {
+    if (isMultiOrgStrict()) {
+      const source = integrationId && integrationId === config.integrationId
+        ? await resolveApprovalCardUpdateConfig(update.outTrackId, integrationId)
+        : null
+      if (!source || source.appKey !== config.clientId) {
+        throw new DingTalkMessageConfigError('integration_not_found', 'DingTalk card update integration is not configured')
+      }
+      const accessToken = await fetchDingTalkAppAccessToken(source)
+      await updateDingTalkInteractiveApprovalCard(accessToken, update, source)
+      return
+    }
     const accessToken = await fetchDingTalkAppAccessToken({
       appKey: config.clientId,
       appSecret: config.clientSecret,
@@ -253,6 +271,9 @@ async function applyBuiltDingTalkApprovalCardTerminalUpdate(
     await send(update)
     return { status: 'updated', outTrackId: update.outTrackId }
   } catch (error) {
+    if (isMultiOrgStrict() && error instanceof DingTalkMessageConfigError) {
+      return { status: 'skipped', reason: 'source_integration_unresolved' }
+    }
     const reason = error instanceof Error ? error.name : 'UnknownError'
     // Values-free: stable error class + ledger id only. Never log error messages, API bodies,
     // comments, approval titles, or card parameter values.

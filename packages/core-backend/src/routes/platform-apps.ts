@@ -1,6 +1,8 @@
 import { Router, type Request, type Response } from 'express'
 import { poolManager } from '../integration/db/connection-pool'
 import { tenantContext } from '../db/sharding/tenant-context'
+import { requireActingOrg } from '../org/acting-org'
+import { isRequestStrict } from '../org/multi-org-mode'
 import { isElearningGlobalAdminRequest } from './elearning-admin-access'
 import { isElearningEnabled } from '../elearning/feature-flags'
 import { matchesAnyPermission, normalizePermissionCodes } from '../auth/permission-match'
@@ -126,10 +128,9 @@ async function queryPlatformAppInstances(
 }
 
 async function attachInstance(
-  req: Request,
+  tenantId: string,
   app: PlatformAppSummary,
 ): Promise<PlatformAppResponse> {
-  const tenantId = resolveTenantId(req)
   if (!tenantId) return { ...app, instance: null }
 
   const instance = await getPlatformAppInstance(
@@ -141,7 +142,7 @@ async function attachInstance(
   )
   return {
     ...app,
-    instance: catalogInstance(req, instance),
+    instance,
   }
 }
 
@@ -150,6 +151,8 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
 
   router.get('/', async (req: Request, res: Response) => {
     try {
+      const orgId = isRequestStrict(req) ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
       // The injected predicate is authoritative for every caller. No role may turn its `false` into
       // `true`: that override once showed global admins the elearning card with the switch off.
       const catalog = await collectPlatformApps({
@@ -167,7 +170,7 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
         // must not be the one who widens that read.
         return res.json({ list: [] })
       }
-      const tenantId = resolveTenantId(req)
+      const tenantId = orgId ?? resolveTenantId(req)
       if (!tenantId) {
         return res.json({
           list: apps.map((item) => ({
@@ -182,9 +185,13 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
         {
           workspaceId: tenantId,
           appIds: apps.map((item) => item.id),
+          // The registry looks up the workspace. Its tenant is a separate column.
+          ...(orgId ? { tenantId: orgId } : {}),
         },
       )
-      const instanceByAppId = new Map(instances.map((item) => [item.appId, item]))
+      const instanceByAppId = new Map(instances
+        .filter(item => !orgId || item.tenantId === orgId)
+        .map(item => [item.appId, item]))
       return res.json({
         list: apps.map((item) => ({
           ...item,
@@ -200,6 +207,8 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
 
   router.get('/:appId', async (req: Request, res: Response) => {
     try {
+      const orgId = isRequestStrict(req) ? requireActingOrg(req, res) : undefined
+      if (orgId === null) return
       const apps = await collectPlatformApps({
         loadedPlugins: options.pluginLoader.getPlugins().values(),
         pluginStatus: options.pluginStatus,
@@ -212,7 +221,9 @@ export function createPlatformAppsRouter(options: PlatformAppsRouterOptions): Ro
       if (!app || !canSeePlatformApp(req, app)) {
         return res.status(404).json({ error: 'Platform app not found' })
       }
-      const attached = await attachInstance(req, app)
+      const attached = await attachInstance(orgId ?? resolveTenantId(req), app)
+      if (orgId && attached.instance?.tenantId !== orgId) attached.instance = null
+      attached.instance = catalogInstance(req, attached.instance)
       if (!visibleInstallation(req, attached)) return res.status(404).json({ error: 'Platform app not found' })
       return res.json(attached)
     } catch (error) {

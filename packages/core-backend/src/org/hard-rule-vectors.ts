@@ -145,7 +145,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-06': of(actions, action, 'x:automation_rules.sheet_id'),
   'V-07': of(actions, action),
   'V-08': of(actions, 'x:multitable_automation_approval_bridges.approval_template_id', 'x:multitable_automation_approval_bridges.record_id'),
-  'V-09': of(actions, action, 'p-live:dingtalk_person_deliveries.local_user_id'),
+  'V-09': of(actions, action),
   'V-10': of(actions, 'x:dingtalk_group_deliveries.destination_id', 'x:dingtalk_group_destinations.sheet_id', 'org:dingtalk_group_destinations.owner_org_id', 'x:dingtalk_group_destinations.org_id'),
   'V-11': of(actions, 'x:integration_pipelines.project_id'),
   'V-12': none('the data leaves the platform under the send switches; no reference crosses organizations'),

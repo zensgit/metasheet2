@@ -13,7 +13,7 @@ import { PERSISTED_REFERENCES } from './manifests/persisted-references'
 import { REFERENCE_COLUMNS } from './manifests/reference-columns'
 import { SCAN_JSON_PATHS, type JsonScanDecl } from './manifests/scan-json-paths'
 import {
-  SCAN_ANCHORS, SCAN_NOTHING_TO_COMPARE, SCAN_OPTIONAL_ORG_COLUMNS, SCAN_ORG_COLUMNS, SCAN_ORG_THROUGH, SCAN_ORGLESS_ROWS,
+  SCAN_ANCHORS, SCAN_HISTORY, SCAN_NOTHING_TO_COMPARE, SCAN_OPTIONAL_ORG_COLUMNS, SCAN_ORG_COLUMNS, SCAN_ORG_THROUGH, SCAN_ORGLESS_ROWS,
   SCAN_PERSON_ROWS, SCAN_PERSON_WHEN, SCAN_RETIRED, SCAN_TARGETS,
 } from './manifests/scan-overrides'
 import { TABLE_CLASSES } from './manifests/table-classes'
@@ -171,9 +171,10 @@ export function buildHardRuleSpec(inputs: SpecInputs = SPEC_INPUTS): ScanSpec {
         checks.push({ ...base, kind: 'p-live', person, ...when, ...retired })
       }
     } else if (kind === 'x') {
-      if (override) checks.push({ ...base, kind: 'x', target: overrideTarget(column, override) })
+      const history = SCAN_HISTORY[key] ? { history: true as const } : {}
+      if (override) checks.push({ ...base, kind: 'x', target: overrideTarget(column, override), ...history })
       else if (special) throw new Error(`${key}: ${row.target} needs an entry in scan-overrides.ts`)
-      else if (inputs.classes[row.target]) checks.push({ ...base, kind: 'x', target: tableTarget(inputs, table, column, row.target) })
+      else if (inputs.classes[row.target]) checks.push({ ...base, kind: 'x', target: tableTarget(inputs, table, column, row.target), ...history })
       else throw new Error(`${key}: target ${row.target} is not a table`)
     } else {
       throw new Error(`${key}: unknown scan kind ${kind}`)

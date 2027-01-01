@@ -16,6 +16,7 @@ import { apiFetch } from '../../utils/api'
 import { isPlmBomMultitableContext, type PlmBomMultitableContext } from './workbench'
 
 export interface PlmEmbedConfig {
+  disabled?: boolean
   // exact-match allowlist of parent origins permitted to deliver the embed token (never '*')
   allowedOrigins: string[]
   // the CSP frame-ancestors directive value the edge layer should set on the embed HTML document
@@ -35,6 +36,9 @@ export async function getPlmEmbedConfig(): Promise<PlmEmbedConfig> {
     // whole frame to /login).
     const response = await apiFetch('/api/plm-embed/config', { suppressUnauthorizedRedirect: true })
     const body = await response.json().catch(() => null)
+    if (response.status === 404 && body?.error?.code === 'SURFACE_DISABLED_IN_MULTI_ORG') {
+      return { ...FAIL_CLOSED_CONFIG, disabled: true }
+    }
     if (response.ok && body && body.ok === true && body.data && typeof body.data === 'object') {
       const data = body.data as Record<string, unknown>
       const allowedOrigins = Array.isArray(data.allowed_origins)

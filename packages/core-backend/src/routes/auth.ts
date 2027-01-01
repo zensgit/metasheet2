@@ -149,7 +149,7 @@ export type LocalStrictDingTalkAuthRouterInput = {
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-export function buildFeaturePayload(authUser: User) {
+export function buildFeaturePayload(req: Request, authUser: User) {
   const permissions = Array.isArray(authUser.permissions) ? authUser.permissions : []
   const license = evaluateCommercialLicenseRuntime()
   const attendanceEntitled = isCommercialEditionEntitledInRuntime('attendance', license)
@@ -165,6 +165,7 @@ export function buildFeaturePayload(authUser: User) {
   const mode = resolveEffectiveProductMode(process.env.PRODUCT_MODE, process.env.ENABLE_PLM)
 
   return {
+    multiOrgStrict: isRequestStrict(req) || undefined,
     attendance,
     workflow,
     attendanceAdmin,
@@ -1025,7 +1026,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
         user: result.user,
         token: result.token,
         passwordChangeRequired: requiresPasswordChange(result.user),
-        features: buildFeaturePayload(result.user),
+        features: buildFeaturePayload(req, result.user),
       }
     })
   } catch (error) {
@@ -1348,7 +1349,7 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
           temporaryPassword: null,
           inviteToken: null,
         }),
-        features: buildFeaturePayload(result.user),
+        features: buildFeaturePayload(req, result.user),
       },
     })
   } catch (error) {
@@ -1487,7 +1488,7 @@ authRouter.post('/password/change', async (req: Request, res: Response) => {
         user: refreshedUser,
         token,
         passwordChangeRequired: false,
-        features: buildFeaturePayload(refreshedUser),
+        features: buildFeaturePayload(req, refreshedUser),
       },
     })
   } catch (error) {
@@ -2145,7 +2146,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
           },
           token,
           redirectPath: stateCheck.redirectPath || null,
-          features: buildFeaturePayload(user),
+          features: buildFeaturePayload(req, user),
         },
       })
     }
@@ -2176,7 +2177,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
               user: { id: authUser.id, email: authUser.email, name: authUser.name, role: authUser.role, permissions: authUser.permissions },
               token: strictOutcome.token,
               redirectPath: stateCheck.redirectPath || null,
-              features: buildFeaturePayload(authUser),
+              features: buildFeaturePayload(req, authUser),
             },
           })
         }
@@ -2220,7 +2221,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
         },
         token,
         redirectPath: stateCheck.redirectPath || null,
-        features: buildFeaturePayload(user),
+        features: buildFeaturePayload(req, user),
       },
     })
   } catch (error) {
@@ -2352,7 +2353,7 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
           permissions: user.permissions,
         },
         token,
-        features: buildFeaturePayload(user),
+        features: buildFeaturePayload(req, user),
       },
     })
   } catch (error) {
@@ -2425,7 +2426,7 @@ authRouter.get('/me', async (req: Request, res: Response) => {
       success: true,
       data: {
         user: authUser,
-        features: buildFeaturePayload(authUser),
+        features: buildFeaturePayload(req, authUser),
       }
     })
   } catch (error) {

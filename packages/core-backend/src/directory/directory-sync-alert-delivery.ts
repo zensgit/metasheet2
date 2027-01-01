@@ -25,6 +25,7 @@ import {
   validateDingTalkRobotResponse,
 } from '../integrations/dingtalk/robot'
 import { maskDingTalkWebhookUrl } from '../integrations/dingtalk/runtime-policy'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
 const logger = new Logger('DirectorySyncAlertDelivery')
 
@@ -109,6 +110,8 @@ export async function deliverDirectorySyncFailureAlert(
     queryFn?: typeof query
   } = {},
 ): Promise<boolean> {
+  // The deployment-wide robot has no verified destination organization.
+  if (isMultiOrgStrict()) return false
   const config = deps.config !== undefined ? deps.config : readDirectorySyncAlertWebhookConfig()
   if (!config) return false
 
@@ -421,6 +424,7 @@ export async function deliverDirectoryInactiveLinkedAlert(
     queryFn?: typeof query
   } = {},
 ): Promise<boolean> {
+  if (isMultiOrgStrict()) return false
   const thresholdDays = deps.thresholdDays !== undefined ? deps.thresholdDays : readDirectoryInactiveLinkedAlertThresholdDays()
   if (!thresholdDays) return false
 

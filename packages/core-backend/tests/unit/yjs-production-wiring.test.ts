@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { actingForSheet, fenceOrgOf } from '../../src/org/object-org'
+import { isSheetInsideFence, SHEETS_OF_ORG_SQL } from '../../src/org/object-org'
 import * as orgMode from '../../src/org/multi-org-mode'
 import { fieldPermissionsOfWriters } from '../../src/collab/yjs-contribution-writers'
 import { YjsRecordGoneError, type YjsContribution } from '../../src/collab/yjs-record-bridge'
@@ -28,7 +28,7 @@ import {
   isFieldReadOnlyForPeople,
   isFieldWriteForbidden,
 } from '../../src/multitable/permission-derivation'
-import { SheetNotLiveError } from '../../src/multitable/sheet-liveness'
+import { SheetNotLiveError, assertSheetLive } from '../../src/multitable/sheet-liveness'
 import { settle, until } from '../helpers/realtime-protection-harness'
 import { RECORD, change, editor, sendUpdate, shared, stage, teardown, type Stage } from '../helpers/yjs-realtime-stage'
 
@@ -71,6 +71,7 @@ interface FieldRow { id: string; name: string; type: string; property: Record<st
 interface Subject { canRead: boolean; canEditRecord: boolean; scope: Map<string, { visible?: boolean; readOnly?: boolean }> }
 interface Facts {
   sheetOrg?: string
+  contributorOrg?: string
   fields: FieldRow[]
   live: boolean
   recordExists: boolean
@@ -109,9 +110,10 @@ function facts(overrides: Partial<Facts> = {}): Facts {
 
 function bindingsOf(f: Facts): Record<string, unknown> {
   const pool = {
-    async query(sql: string) {
+    async query(sql: string, params?: unknown[]) {
+      if (sql === SHEETS_OF_ORG_SQL) return { rows: params?.[1] === f.sheetOrg ? [{ id: 'sheet-1' }] : [] }
+      if (sql.startsWith('SELECT deleted_at FROM meta_sheets')) return { rows: [{ deleted_at: f.live ? null : new Date() }] }
       if (f.readFails) throw new Error('connection reset')
-      if (sql.startsWith('SELECT b.org_id FROM meta_sheets')) return { rows: f.sheetOrg ? [{ org_id: f.sheetOrg }] : [] }
       if (/FROM meta_records/.test(sql)) return { rows: f.recordExists ? [{ id: RECORD, sheet_id: 'sheet-1', created_by: 'u' }] : [] }
       if (/FROM meta_fields/.test(sql)) {
         if (f.fieldsReadFails) throw new Error('timeout exceeded when trying to connect')
@@ -123,14 +125,15 @@ function bindingsOf(f: Facts): Record<string, unknown> {
   const subjectOf = (userId: string): Subject => f.subjects.get(userId) ?? subject({ canEditRecord: false })
   return {
     pool,
-    actingForSheet,
-    fenceOrgOf,
+    isMultiOrgStrict: orgMode.isMultiOrgStrict,
+    isSheetInsideFence,
+    yjsWsAdapter: { contributionOrganization: () => f.contributorOrg },
     poolManager: { get: () => pool },
     loadSheetLiveness: async () => (f.live ? 'live' : 'deleted'),
-    assertSheetLive: async () => { if (!f.live) throw new SheetNotLiveError('sheet-1', 'deleted' as never) },
+    assertSheetLive,
     YjsRecordGoneError,
-    resolveSheetCapabilitiesForUser: async (_query: unknown, _sheetId: string, userId: string) => {
-      f.reads.push(`capabilities:${userId}`)
+    resolveSheetCapabilitiesForUser: async (_query: unknown, _sheetId: string, userId: string, tenantId?: string) => {
+      f.reads.push(`capabilities:${userId}${tenantId ? ':' + tenantId : ''}`)
       return {
         capabilities: { canRead: subjectOf(userId).canRead, canEditRecord: subjectOf(userId).canEditRecord, canCreateRecord: true },
         sheetScope: undefined,
@@ -202,20 +205,26 @@ const MATRIX: Array<[string, Facts, string[], boolean]> = [
 
 describe('the closures are taken from the start-up code as written', () => {
   it('each closure is found exactly once and has the expected parameters', () => {
-    expect(AUTH_CHECKER_TEXT.startsWith('async (userId, recordId) =>')).toBe(true)
-    expect(FIELD_WRITE_CHECKER_TEXT.startsWith('async (userId, recordId, fieldIds, fieldTypes) =>')).toBe(true)
+    expect(AUTH_CHECKER_TEXT.startsWith('async (userId, recordId, authenticatedTenantId) =>')).toBe(true)
+    expect(FIELD_WRITE_CHECKER_TEXT.startsWith('async (userId, recordId, fieldIds, fieldTypes, authenticatedTenantId) =>')).toBe(true)
     expect(WRITE_INPUT_BUILDER_TEXT.startsWith('async (recordId, patch, actorId, _allActorIds, contributions) =>')).toBe(true)
   })
 })
 
 describe('fresh field-write check of the start-up code', () => {
-  it('builds a flush for the record sheet organization and refuses a sheet without one', async () => {
+  it('checks every writer in the bound organization, refusing missing attribution or a moved sheet', async () => {
     const strict = vi.spyOn(orgMode, 'isMultiOrgStrict').mockReturnValue(true)
     try {
-      const build = writeInputBuilderOf(facts({ sheetOrg: 'source' }))
-      const input = await build(RECORD, { f1: 'x' }, 'u', ['u'])
-      expect(input?.access).toEqual({ userId: 'u', permissions: [], isAdminRole: false, actingOrgId: 'source' })
-      expect(await builderVerdict(facts({ admin: true }), ['f1'])).toBe('not-live')
+      const f = facts({ sheetOrg: 'source', contributorOrg: 'source', subjects: new Map([['u', subject()], ['v', subject()]]) })
+      const input = await writeInputBuilderOf(f)(RECORD, { f1: 'x', f2: 'y' }, 'u', ['u', 'v'], [
+        { originId: 'one', actorId: 'u', fieldIds: ['f1'] }, { originId: 'two', actorId: 'v', fieldIds: ['f2'] },
+      ])
+      expect(input?.access).toEqual({ userId: 'u', permissions: [], isAdminRole: false, authenticatedTenantId: 'source' })
+      expect(f.reads).toContain('capabilities:u:source')
+      expect(f.reads).toContain('capabilities:v:source')
+      expect(await builderVerdict(facts({ admin: true, sheetOrg: 'source' }), ['f1'])).toBe('not-live')
+      expect(await builderVerdict(facts({ admin: true, sheetOrg: 'other', contributorOrg: 'source' }), ['f1'])).toBe('not-live')
+      expect(await builderVerdict(facts({ admin: true, contributorOrg: 'source' }), ['f1'])).toBe('not-live')
     } finally {
       strict.mockRestore()
     }

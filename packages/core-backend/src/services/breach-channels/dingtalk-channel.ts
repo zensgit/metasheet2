@@ -15,6 +15,7 @@
  */
 
 import { Logger } from '../../core/logger'
+import { isMultiOrgStrict } from '../../org/multi-org-mode'
 import {
   buildDingTalkMarkdown,
   buildSignedDingTalkWebhookUrl,
@@ -75,7 +76,7 @@ export class ApprovalBreachDingTalkChannel implements BreachNotificationChannel 
   }
 
   async send(message: BreachMessage): Promise<BreachChannelResult> {
-    if (!this.webhookUrl) {
+    if (isMultiOrgStrict() || !this.webhookUrl) {
       return { ok: false, error: 'webhook not configured' }
     }
     const payload = buildDingTalkMarkdown(message.title, this.composeBody(message))

@@ -24,6 +24,9 @@ import * as Y from 'yjs'
 import type { YjsTransactionQuery } from './yjs-document-store'
 import { YJS_SERVER_MERGE_ORIGIN, type YjsSyncService, type YjsWriteMark } from './yjs-sync-service'
 import type { RecordWriteService, RecordPatchInput, FieldMutationGuard, RecordVersionMismatchFacts } from '../multitable/record-write-service'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isSheetInsideFence } from '../org/object-org'
+import { readSessionOrgState } from '../org/org-membership'
 
 export interface YjsRecordBridgeConfig {
   /** Minimum delay (ms) between flushes to RecordWriteService. */
@@ -707,6 +710,14 @@ export class YjsRecordBridge {
           if (owner) {
             const current = await query(lockYjsRecordSql, [recordId, owner.incarnation])
             if (!current.rows.length) throw new YjsRecordRetiredError()
+          }
+          // Ownership or membership can change while the transaction waits for the document and record.
+          if (isMultiOrgStrict()) {
+            const orgId = input.access.authenticatedTenantId
+            if (!orgId || !await isSheetInsideFence(query, input.sheetId, input.access)) throw new YjsContributionRefusedError()
+            for (const actorId of allActorIds) {
+              if (await readSessionOrgState(query, actorId, orgId) !== 'active') throw new YjsContributionRefusedError()
+            }
           }
         }, ...(onVersionMismatch ? { onVersionMismatch } : {}) } }
       : input

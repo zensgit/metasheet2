@@ -14,6 +14,7 @@ import {
 import { DingTalkWorkNotificationAdapter, sameTarget } from '../notifications/adapters/dingtalk-work-notification-adapter'
 import { createRecipientResolver, type Db } from '../notifications/recipient-resolver'
 import { checkNotificationVerification } from '../notifications/verification-evidence'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { filterActiveMembers, isActiveMember } from '../org/org-membership'
 import { TASK_DELIVERY_PREPARE_BUDGET_MS } from '../tasks/task-delivery-protocol'
 import { approvalNoticeChannel, type ApprovalNoticeRow, type PreparedApprovalNotice } from './approval-personal-policy'
@@ -136,7 +137,9 @@ async function readDingTalkDestination(
   if (!resolved.ok) return null
   const { target } = resolved
   if (target.boundTenant !== account.corpId || target.proofId !== account.linkId || target.address.reveal() !== account.address) return null
-  const tuple = await readDingTalkIntegrationScopedMessageTuple(connectionId, db)
+  const tuple = isMultiOrgStrict()
+    ? await readDingTalkIntegrationScopedMessageTuple(connectionId, db, row.org_id)
+    : await readDingTalkIntegrationScopedMessageTuple(connectionId, db)
   if (tuple.source !== 'integration' || tuple.config.integrationId !== connectionId || tuple.sourceScope?.orgId !== row.org_id
     || tuple.sourceScope.corpId !== target.boundTenant || tuple.config.appKey !== target.boundAppScope
     || !/^[1-9]\d*$/.test(tuple.config.agentId) || !Number.isSafeInteger(Number(tuple.config.agentId))) return null
@@ -171,7 +174,7 @@ async function prepareDingTalk(row: ApprovalNoticeRow, message: Message): Promis
       sendDingTalkWorkNotification(token, input, config, { ...options, fetchFn: noRedirect }),
   })
   const prepared = await adapter.prepare({
-    connectionId: first.target.connectionId, target: first.target, dedupeHint: row.id, budgetMs: TASK_DELIVERY_PREPARE_BUDGET_MS,
+    orgId: row.org_id, connectionId: first.target.connectionId, target: first.target, dedupeHint: row.id, budgetMs: TASK_DELIVERY_PREPARE_BUDGET_MS,
     reverify: async () => {
       const current = await dingTalkDestination(row)
       if (!current || current.witness !== first.witness) return { ok: false, code: 'proof_changed' }

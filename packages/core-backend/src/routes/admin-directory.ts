@@ -83,6 +83,7 @@ import {
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { query, transaction } from '../db/pg'
 import { listDirectorySourcesSnapshot, readReadinessSnapshot } from '../org/readiness'
+import { readClosedSurfaces } from '../org/strict-mode-surface-gate'
 import { HardRuleScanBusyError, HardRuleScanCancelledError, runHardRuleScan } from '../org/hard-rule-scan-run'
 import {
   actingOrgPreferredDingTalkIntegration, integrationInActingOrg, ownedByActingOrg, requireDirectoryActingOrg, userInActingOrg,
@@ -467,12 +468,14 @@ export async function ensurePlatformAdmin(req: Request, res: Response): Promise<
 }
 
 /**
- * MO-A2b: `options` is passed by code only (tests reach strict mode through it); src/index.ts mounts the router without
- * it. In compatibility mode every surface below works in `default` exactly as before; in strict mode the list and
+ * Mode options are passed by code only in tests. The server supplies the live plugin states for readiness.
+ * In compatibility mode every surface below works in `default` exactly as before; in strict mode the list and
  * the create work in the verified session organization and an integration of another organization named by id is 404
  * (src/org/directory-acting-org.ts).
  */
-export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router {
+export function adminDirectoryRouter(options: MultiOrgModeOptions & {
+  pluginStatus?: ReadonlyMap<string, { status: string }>
+} = {}): Router {
   const router = Router()
 
   // Every id below is a uuid column (gen_random_uuid()). A malformed one in the path used to reach Postgres as
@@ -516,15 +519,15 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
   // The work-notification routes may name no integration and then use "the preferred one". Strict mode: a named one must
   // be the acting organization's, and none named means the acting organization's preferred one (404 when it has none).
   // Compatibility mode passes the request's own value through untouched. Null when it answered.
-  async function workNotificationIntegration(req: Request, res: Response, named: unknown, preferWhenNone: boolean): Promise<{ id: unknown } | null> {
+  async function workNotificationIntegration(req: Request, res: Response, named: unknown, preferWhenNone: boolean): Promise<{ id: unknown; orgId?: string } | null> {
     const acting = requireDirectoryActingOrg(req, res, options)
     if (!acting) return null
     if (!acting.strict) return { id: named }
     const id = serviceIdOf(named)
-    if (id) return await owned(req, res, 'integration', id, INTEGRATION_NOT_FOUND) ? { id } : null
-    if (!preferWhenNone) return { id: named }
+    if (id) return await owned(req, res, 'integration', id, INTEGRATION_NOT_FOUND) ? { id, orgId: acting.orgId } : null
+    if (!preferWhenNone) return { id: named, orgId: acting.orgId }
     const preferred = await actingOrgPreferredDingTalkIntegration(acting.orgId, (sql, params) => query(sql, params))
-    if (preferred) return { id: preferred }
+    if (preferred) return { id: preferred, orgId: acting.orgId }
     jsonError(res, 404, INTEGRATION_NOT_FOUND.code, INTEGRATION_NOT_FOUND.message)
     return null
   }
@@ -570,14 +573,16 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
 
     try {
       const integrationId = scoped.id as string | undefined
-      const status = await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId)
+      const status = scoped.orgId
+        ? await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId, scoped.orgId)
+        : await getDingTalkWorkNotificationRuntimeStatusFromStore(integrationId)
       jsonOk(res, { status })
     } catch (error) {
       sendDirectoryFailure(res, error, 'DINGTALK_WORK_NOTIFICATION_STATUS_FAILED', 'Failed to load DingTalk work notification status')
     }
   })
 
-  // PRE-SWITCH check, unchanged: the service builds the tuple env-first per field (and lets the request
+  // In compatibility mode the service builds the tuple env-first per field (and lets the request
   // override the Agent ID), which is not the integration-scoped resolution. Its result says so
   // (`credentialResolution: 'pre_switch_env_first'`, `integrationScopedEvidence: false`); the check for
   // that resolution is POST /dingtalk/work-notification/verify below.
@@ -589,7 +594,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     if (!scoped) return
 
     try {
-      const body = scoped.id === (req.body as Record<string, unknown> | undefined)?.integrationId ? req.body : { ...req.body, integrationId: scoped.id }
+      const body = scoped.orgId ? { ...req.body, integrationId: scoped.id, orgId: scoped.orgId } : req.body
       const result = await testDingTalkWorkNotificationAgentId(body as never)
       jsonOk(res, { result })
     } catch (error) {
@@ -615,7 +620,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     }
   })
 
-  // PRE-SWITCH check before the save, unchanged (same env-first rule as /test; see the note there).
+  // The same credential selection as /test applies before the save.
   router.put('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -624,7 +629,8 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     if (!scoped) return
 
     try {
-      const result = await saveDingTalkWorkNotificationAgentId(req.body as never)
+      const body = scoped.orgId ? { ...req.body, integrationId: scoped.id, orgId: scoped.orgId } : req.body
+      const result = await saveDingTalkWorkNotificationAgentId(body as never)
       await auditLog({
         actorId: adminUserId,
         actorType: 'user',
@@ -684,11 +690,13 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
       jsonError(res, 400, ID_PARAM_INVALID.integrationId.code, ID_PARAM_INVALID.integrationId.message)
       return
     }
-    if (!await owned(req, res, 'integration', integrationId, INTEGRATION_NOT_FOUND)) return
+    const scoped = await workNotificationIntegration(req, res, integrationId, false)
+    if (!scoped) return
 
     try {
       const result = await verifyDingTalkWorkNotificationIntegration({
         integrationId,
+        ...(scoped.orgId ? { orgId: scoped.orgId } : {}),
         level: body.level,
         recipientUserId: body.recipientUserId,
       })
@@ -747,7 +755,9 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
   router.get('/sources/readiness', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
-      const report = await readReadinessSnapshot(transaction)
+      const activePlugins = Array.from(options.pluginStatus ?? [])
+        .filter(([, state]) => state.status === 'active').map(([name]) => name)
+      const report = await readReadinessSnapshot(transaction, activePlugins, readClosedSurfaces(req.app))
       if (req.query?.scan !== 'hard-rules') {
         jsonOk(res, report)
         return

@@ -154,7 +154,7 @@ import {
   webhookHostFamily,
   type WebhookFailureInput,
 } from './webhook-refusal-class'
-import { DINGTALK_PERSON_RECIPIENT_STATUS_SQL, resolveDingTalkPersonRecipientRows } from './dingtalk-person-recipient-status'
+import { DINGTALK_PERSON_RECIPIENT_STATUS_SQL, readDingTalkRecipientsInOrg, resolveDingTalkPersonRecipientRows } from './dingtalk-person-recipient-status'
 import { computeActionFingerprint } from './automation-suspension-service'
 import type { ConditionBranchResumeCursor } from './automation-resume-cursor'
 import { isRichLongTextProperty, normalizeJson, sanitizeRichLongText } from './field-codecs'
@@ -600,17 +600,20 @@ async function recordDingTalkPersonDelivery(
     automationRuleId?: string | null
     recordId?: string | null
     initiatedBy?: string | null
+    /** The organization the message goes out for. Named in strict mode only. */
+    orgId: string | undefined
   },
 ): Promise<void> {
+  const strict = isMultiOrgStrict()
   await queryFn(
     `INSERT INTO dingtalk_person_deliveries (
        id, local_user_id, dingtalk_user_id, source_type, subject, content, success,
        status, http_status, response_body, error_message, automation_rule_id,
-       record_id, initiated_by, delivered_at
+       record_id, initiated_by, delivered_at${strict ? ', org_id' : ''}
      ) VALUES (
        $1, $2, $3, $4, $5, $6, $7,
        $8, $9, $10, $11, $12,
-       $13, $14, $15
+       $13, $14, $15${strict ? ', $16' : ''}
      )`,
     [
       randomUUID(),
@@ -628,6 +631,7 @@ async function recordDingTalkPersonDelivery(
       input.recordId ?? null,
       input.initiatedBy ?? null,
       input.success ? new Date().toISOString() : null,
+      ...(strict ? [input.orgId ?? null] : []),
     ],
   )
 }
@@ -3102,7 +3106,10 @@ export class AutomationExecutor {
       return { status: 'skipped', reason: 'missing_rule_creator' }
     }
 
-    const recipientResult = await this.deps.queryFn(
+    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
+    const recipientResult = isMultiOrgStrict()
+      ? await readDingTalkRecipientsInOrg(this.deps.queryFn, [ruleCreatorId], actingOrgId)
+      : await this.deps.queryFn(
       // DT-OPS-04: the rule creator's userid is only meaningful inside their own corp, so
       // carry the integration they are bound under and notify them with its credentials.
       `SELECT u.id AS local_user_id,
@@ -3141,12 +3148,15 @@ export class AutomationExecutor {
         automationRuleId: context.ruleId,
         recordId: context.recordId,
         initiatedBy: context.actorId ?? null,
+        orgId: actingOrgId,
       })
       return { status: 'skipped', reason: 'rule_creator_not_linked' }
     }
 
     try {
-      const messageConfig = await readDingTalkMessageConfigFromRuntime(ruleCreatorIntegrationId || undefined)
+      const messageConfig = isMultiOrgStrict()
+        ? await readDingTalkMessageConfigFromRuntime(ruleCreatorIntegrationId || undefined, { orgId: actingOrgId })
+        : await readDingTalkMessageConfigFromRuntime(ruleCreatorIntegrationId || undefined)
       const accessToken = await fetchDingTalkAppAccessToken(messageConfig, { fetchFn: this.deps.fetchFn })
       const result = await sendDingTalkWorkNotification(
         accessToken,
@@ -3171,6 +3181,7 @@ export class AutomationExecutor {
         automationRuleId: context.ruleId,
         recordId: context.recordId,
         initiatedBy: context.actorId ?? null,
+        orgId: actingOrgId,
       })
       return { status: 'success', notifiedUsers: 1 }
     } catch (error) {
@@ -3198,6 +3209,7 @@ export class AutomationExecutor {
         automationRuleId: context.ruleId,
         recordId: context.recordId,
         initiatedBy: context.actorId ?? null,
+        orgId: actingOrgId,
       })
       return { status: 'failed', reason: errorMessage }
     }
@@ -6055,7 +6067,8 @@ export class AutomationExecutor {
 
     // Integration-scoped credentials switch, read ONCE for this step so every decision below agrees.
     // OFF: the public URL, the OA card credentials and their failure bookkeeping are exactly as before.
-    const integrationScoped = isDingTalkIntegrationScopedCredentialsEnabled()
+    const strict = isMultiOrgStrict()
+    const integrationScoped = strict || isDingTalkIntegrationScopedCredentialsEnabled()
 
     // CFG-1: env first, stored directory-integration config as fallback (same-source with the
     // wrapper's verify — see approval-card-config.ts). Empty still fail-closes the send.
@@ -6069,9 +6082,11 @@ export class AutomationExecutor {
     }
 
     // Instance metadata for the card summary — ids/title/request_no only, NO form values.
+    // Strict mode: an approval of another organization than the rule's sheet is answered like a missing one.
+    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
     const instanceResult = await this.deps.queryFn(
-      `SELECT title, request_no FROM approval_instances WHERE id = $1`,
-      [instanceId],
+      `SELECT title, request_no FROM approval_instances WHERE id = $1${strict ? ' AND org_id = $2' : ''}`,
+      strict ? [instanceId, actingOrgId ?? null] : [instanceId],
     )
     const instanceRow = (instanceResult.rows[0] ?? null) as { title?: string | null; request_no?: string | null } | null
     if (!instanceRow) {
@@ -6081,7 +6096,9 @@ export class AutomationExecutor {
     const requestNo = typeof instanceRow.request_no === 'string' ? instanceRow.request_no.trim() : ''
 
     // Recipient mapping: same directory-link lateral the person-message action uses; fail-closed.
-    const recipientResult = await this.deps.queryFn(
+    const recipientResult = strict
+      ? await readDingTalkRecipientsInOrg(this.deps.queryFn, [assigneeUserId], actingOrgId)
+      : await this.deps.queryFn(
       `SELECT u.id AS local_user_id,
               u.is_active AS local_user_active,
               linked.external_user_id AS dingtalk_user_id,
@@ -6120,6 +6137,7 @@ export class AutomationExecutor {
         automationRuleId: context.ruleId,
         recordId: context.recordId,
         initiatedBy: context.actorId ?? null,
+        orgId: actingOrgId,
       })
       return { actionType, status: 'failed', error: 'Recipient has no linked, active DingTalk account (skipped — mappings are never guessed)' }
     }
@@ -6178,7 +6196,7 @@ export class AutomationExecutor {
     // falls through to the per-corp OA `work_notice_action_card` (the doc's "other corps
     // auto-fallback to OA"), never a card sent through the wrong corp's app.
     const streamIntegrationId = interactiveCardConfig.enabled === true ? interactiveCardConfig.integrationId : ''
-    const useInteractiveCard =
+    let useInteractiveCard =
       interactiveCardConfig.enabled === true
       && streamIntegrationId.length > 0
       && assigneeIntegrationId.length > 0
@@ -6187,10 +6205,15 @@ export class AutomationExecutor {
     // Switch ON: the OA work-notification card's credentials are resolved HERE — before the outbound claim
     // and before the card-delivery row — so a configuration failure leaves no card row and no claim (the
     // step fails with the typed sentence). Switch OFF: resolved inside the send below, as before.
-    let preResolvedOaMessageConfig: Awaited<ReturnType<typeof readDingTalkMessageConfigFromRuntime>> | null = null
-    if (integrationScoped && !useInteractiveCard) {
+    let preResolvedMessageConfig: Awaited<ReturnType<typeof readDingTalkMessageConfigFromRuntime>> | null = null
+    if (strict || (integrationScoped && !useInteractiveCard)) {
       try {
-        preResolvedOaMessageConfig = await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined)
+        preResolvedMessageConfig = strict
+          ? await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined, { orgId: actingOrgId })
+          : await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined)
+        if (strict && interactiveCardConfig.enabled && interactiveCardConfig.clientId !== preResolvedMessageConfig.appKey) {
+          useInteractiveCard = false
+        }
       } catch (error) {
         return { actionType, status: 'failed', error: error instanceof Error ? error.message : String(error) }
       }
@@ -6266,9 +6289,9 @@ export class AutomationExecutor {
     let sendReturned = false
     try {
       const result = await (async () => {
-        if (useInteractiveCard) {
+        if (useInteractiveCard && interactiveCardConfig.enabled) {
           const accessToken = await fetchDingTalkAppAccessToken(
-            {
+            preResolvedMessageConfig ?? {
               appKey: interactiveCardConfig.clientId,
               appSecret: interactiveCardConfig.clientSecret,
             },
@@ -6287,12 +6310,12 @@ export class AutomationExecutor {
               statusText: '等待你处理',
               rejectUrl: decisionUrl,
             },
-            { appKey: interactiveCardConfig.clientId, integrationId: assigneeIntegrationId || undefined },
+            preResolvedMessageConfig ?? { appKey: interactiveCardConfig.clientId, integrationId: assigneeIntegrationId || undefined },
             { fetchFn: this.deps.fetchFn },
           )
         }
 
-        const messageConfig = preResolvedOaMessageConfig ?? await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined)
+        const messageConfig = preResolvedMessageConfig ?? await readDingTalkMessageConfigFromRuntime(assigneeIntegrationId || undefined)
         const accessToken = await fetchDingTalkAppAccessToken(messageConfig, { fetchFn: this.deps.fetchFn })
         return sendDingTalkWorkNotificationActionCard(
           accessToken,
@@ -6513,7 +6536,8 @@ export class AutomationExecutor {
     const renderedBody = renderAutomationTemplate(bodyTemplate, templateData).trim()
     const bodyWithLinks = composeDingTalkBodyWithLinks(renderedBody, linkLines)
 
-    const { missingGroupIds, memberGroupUserIds } = await loadDingTalkGroupRecipients(this.deps.queryFn, memberGroupIds)
+    const { actingOrgId } = await actingForSheet(this.deps.queryFn, context.sheetId)
+    const { missingGroupIds, memberGroupUserIds } = await loadDingTalkGroupRecipients(this.deps.queryFn, memberGroupIds, actingOrgId)
     if (missingGroupIds.length > 0) {
       return {
         actionType: 'send_dingtalk_person_message',
@@ -6559,7 +6583,9 @@ export class AutomationExecutor {
       }
     }
 
-    const recipientsResult = await this.deps.queryFn(
+    const recipientsResult = isMultiOrgStrict()
+      ? await readDingTalkRecipientsInOrg(this.deps.queryFn, userIds, actingOrgId)
+      : await this.deps.queryFn(
       // DT-OPS-04: carry the integration the recipient is actually bound under. A
       // DingTalk userid is only meaningful inside its own corp, so the credentials used
       // to notify them must come from that integration — not from whichever integration
@@ -6596,6 +6622,7 @@ export class AutomationExecutor {
         automationRuleId: context.ruleId,
         recordId: context.recordId,
         initiatedBy: context.actorId ?? null,
+        orgId: actingOrgId,
       })))
     }
 
@@ -6672,16 +6699,19 @@ export class AutomationExecutor {
       // group after an earlier group was sent is still a partial delivery (DT-HARDEN-06, not auto-resent).
       // OFF: the map stays empty and each group is resolved lazily in the loop, as before.
       const preResolvedMessageConfigs = new Map<string, ResolvedCredentials['messageConfig']>()
-      if (isDingTalkIntegrationScopedCredentialsEnabled()) {
+      const strict = isMultiOrgStrict()
+      if (strict || isDingTalkIntegrationScopedCredentialsEnabled()) {
         for (const integrationId of recipientsByIntegration.keys()) {
-          preResolvedMessageConfigs.set(integrationId, await readDingTalkMessageConfigFromRuntime(integrationId))
+          preResolvedMessageConfigs.set(integrationId, strict
+            ? await readDingTalkMessageConfigFromRuntime(integrationId, { orgId: actingOrgId })
+            : await readDingTalkMessageConfigFromRuntime(integrationId))
         }
       }
 
       for (const { integrationId, batch } of batches) {
         let credentials = configCache.get(integrationId)
         if (!credentials) {
-          credentials = await resolveDingTalkCredentials(integrationId, this.deps.fetchFn, preResolvedMessageConfigs.get(integrationId))
+          credentials = await resolveDingTalkCredentials(integrationId, this.deps.fetchFn, preResolvedMessageConfigs.get(integrationId), actingOrgId)
           configCache.set(integrationId, credentials)
         }
 
@@ -6704,6 +6734,7 @@ export class AutomationExecutor {
           automationRuleId: context.ruleId,
           recordId: context.recordId,
           initiatedBy: context.actorId ?? null,
+          orgId: actingOrgId,
         })))
         for (const recipient of batch) sentRecipients.add(recipient)
       }
@@ -6810,6 +6841,7 @@ export class AutomationExecutor {
         automationRuleId: context.ruleId,
         recordId: context.recordId,
         initiatedBy: context.actorId ?? null,
+        orgId: actingOrgId,
       })))
 
       return {

@@ -460,6 +460,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
+import { useFeatureFlags } from '../stores/featureFlags'
 import PageShell from '../components/layout/PageShell.vue'
 import PageHeader from '../components/layout/PageHeader.vue'
 import { integrationErrorCodeDisplayLabel, integrationErrorCodeHint, integrationErrorCodeMessageOr } from '../services/integration/errorCodeLabels'
@@ -677,6 +678,7 @@ const flowSteps = [
 ]
 const auth = useAuth()
 const { locale } = useLocale()
+const { hasFeature } = useFeatureFlags()
 
 // IU-6a: bilingual guidance copy helper — same locale pattern as the IU-1 error labels elsewhere in
 // this file (deadLetterErrorLabel/deadLetterErrorHint read `locale.value`); safe to call directly from
@@ -1252,7 +1254,7 @@ function bridgeConfigString(config: unknown, key: string): string {
 }
 
 function bridgeDataSourceIdForSystem(system: WorkbenchExternalSystem | null): string {
-  if (!system || system.kind !== DATA_SOURCE_BRIDGE_KIND) return ''
+  if (hasFeature('multiOrgStrict') || !system || system.kind !== DATA_SOURCE_BRIDGE_KIND) return ''
   return (system.connectionId || bridgeConfigString(system.config, 'dataSourceId')).trim()
 }
 

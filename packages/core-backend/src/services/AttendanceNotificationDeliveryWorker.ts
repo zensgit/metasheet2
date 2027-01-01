@@ -1,5 +1,8 @@
 import { ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL, INACTIVE_RECIPIENT_ERROR } from '../attendance/notification-membership'
 import { DirectoryConnectionError } from '../directory/connection-disable'
+import { dingTalkAccountSourceJoin, dingTalkLiveConnectionSql } from '../integrations/dingtalk/runtime-policy'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isOrgActive } from '../org/org-membership'
 import { randomBytes } from 'crypto'
 import { query as defaultQuery } from '../db/pg'
 import { Logger } from '../core/logger'
@@ -133,7 +136,7 @@ export interface AttendanceNotificationDeliveryWorkerOptions {
 
 export interface DingTalkAttendanceDeliveryChannelOptions {
   query?: AttendanceNotificationDeliveryQuery
-  readConfig?: (integrationId?: string) => Promise<DingTalkMessageConfig>
+  readConfig?: typeof readDingTalkMessageConfigFromRuntime
   fetchAccessToken?: (config: DingTalkMessageConfig) => Promise<string>
   sendWorkNotification?: (
     accessToken: string,
@@ -434,7 +437,7 @@ interface DingTalkRecipientRow {
 export class DingTalkAttendanceDeliveryChannel implements AttendanceDeliveryChannel {
   readonly name = DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME
   private readonly query: AttendanceNotificationDeliveryQuery
-  private readonly readConfig: (integrationId?: string) => Promise<DingTalkMessageConfig>
+  private readonly readConfig: typeof readDingTalkMessageConfigFromRuntime
   private readonly fetchAccessToken: (config: DingTalkMessageConfig) => Promise<string>
   private readonly sendWorkNotification: (
     accessToken: string,
@@ -462,7 +465,10 @@ export class DingTalkAttendanceDeliveryChannel implements AttendanceDeliveryChan
 
     let config: DingTalkMessageConfig
     try {
-      config = { ...await this.readConfig(recipient.integrationId), integrationId: recipient.integrationId }
+      const stored = isMultiOrgStrict()
+        ? await this.readConfig(recipient.integrationId, { orgId: message.orgId })
+        : await this.readConfig(recipient.integrationId)
+      config = { ...stored, integrationId: recipient.integrationId }
     } catch (error) {
       return classifyConfigError(error)
     }
@@ -519,7 +525,7 @@ export class DingTalkAttendanceDeliveryChannel implements AttendanceDeliveryChan
            ON i.id = a.integration_id
           AND i.provider = 'dingtalk'
           AND i.status = 'active'
-          AND i.org_id = $2
+          AND i.org_id = $2${dingTalkAccountSourceJoin()}
         WHERE l.local_user_id = $1
           AND l.link_status = 'linked'
         ORDER BY i.updated_at DESC, a.updated_at DESC, a.id ASC
@@ -542,7 +548,7 @@ export class DingTalkAttendanceDeliveryChannel implements AttendanceDeliveryChan
              FROM directory_integrations
             WHERE org_id = $1
               AND provider = 'dingtalk'
-              AND status = 'active'
+              AND status = 'active'${isMultiOrgStrict() ? ' AND ' + dingTalkLiveConnectionSql('directory_integrations.id') : ''}
          ) AS org_has_active_integration`,
         [message.orgId],
       )
@@ -987,8 +993,12 @@ export class AttendanceNotificationDeliveryWorker {
   private async deliver(row: DeliveryRow): Promise<'sent' | 'retrying' | 'failed' | 'skipped' | 'outcome_unknown' | 'deferred' | 'lost-lease'> {
     const channel = this.channelsByName.get(row.channel)
     const attemptCount = Number(row.attempt_count)
+    // Nothing goes out for an organization that is not active, on any channel; no answer counts as not active.
+    if (isMultiOrgStrict() && !(await isOrgActive(this.query, row.org_id).catch(() => false))) {
+      return this.retryOrFail(row.id, 'attendance_org_not_active', attemptCount)
+    }
     if (
-      this.enforceSessionOrg
+      (this.enforceSessionOrg || isMultiOrgStrict())
       && (row.channel === DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME || row.channel === WECOM_WORK_NOTIFICATION_CHANNEL_NAME)
     ) {
       let isMember: boolean
@@ -999,11 +1009,7 @@ export class AttendanceNotificationDeliveryWorker {
         )
         isMember = rows.length > 0
       } catch {
-        const reason = 'attendance_recipient_membership_lookup_failed'
-        if (attemptCount >= this.maxAttempts) {
-          return await this.markFailed(row.id, reason, attemptCount) ? 'failed' : 'lost-lease'
-        }
-        return await this.markRetrying(row.id, reason, attemptCount) ? 'retrying' : 'lost-lease'
+        return this.retryOrFail(row.id, 'attendance_recipient_membership_lookup_failed', attemptCount)
       }
       if (!isMember) {
         return await this.markSkipped(row.id, INACTIVE_RECIPIENT_ERROR, attemptCount) ? 'skipped' : 'lost-lease'
@@ -1071,6 +1077,14 @@ export class AttendanceNotificationDeliveryWorker {
     }
 
     return await this.markRetrying(row.id, failure.error, attemptCount) ? 'retrying' : 'lost-lease'
+  }
+
+  // Nothing was sent: the next attempt, or `failed` when there is none left.
+  private async retryOrFail(id: string, error: string, attemptCount: number): Promise<'retrying' | 'failed' | 'lost-lease'> {
+    if (attemptCount >= this.maxAttempts) {
+      return await this.markFailed(id, error, attemptCount) ? 'failed' : 'lost-lease'
+    }
+    return await this.markRetrying(id, error, attemptCount) ? 'retrying' : 'lost-lease'
   }
 
   // A deferral past its window ends as `skipped`; otherwise the row goes back to `pending`.

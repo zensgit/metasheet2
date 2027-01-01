@@ -1187,7 +1187,7 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     // Positioned within the Yjs write-input-builder region: after real-capability resolution, before the
     // callback's `return { sheetId, ... }` (the shape patchRecords ultimately receives as its input).
     expect(indexTs).toMatch(
-      /resolveSheetCapabilitiesForUser\(pool\.query\.bind\(pool\), sheetId, actorId\)[\s\S]{0,1500}isFieldWriteForbidden\([\s\S]{0,900}return \{\s*\n\s*sheetId,/,
+      /resolveSheetCapabilitiesForUser\(pool\.query\.bind\(pool\), sheetId, actorId, org\.authenticatedTenantId\)[\s\S]{0,1500}isFieldWriteForbidden\([\s\S]{0,900}return \{\s*\n\s*sheetId,/,
     )
   })
 

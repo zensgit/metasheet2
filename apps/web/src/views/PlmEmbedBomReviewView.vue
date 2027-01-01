@@ -1,5 +1,5 @@
 <template>
-  <section class="plm-embed-bom" data-testid="plm-embed-bom-review">
+  <section v-if="!disabled" class="plm-embed-bom" data-testid="plm-embed-bom-review">
     <header class="plm-embed-bom__head">
       <strong>BOM Review（只读）</strong>
       <small>嵌入视图 · 来自 PLM 的受治理只读快照；不可在此编辑或写回。</small>
@@ -70,6 +70,7 @@ import PlmEmbedDiscussionPanel from '../components/plm/PlmEmbedDiscussionPanel.v
 const EMBED_TOKEN_MESSAGE_TYPE = 'plm-embed:token'
 
 const configReady = ref(false)
+const disabled = ref(false)
 const allowedOrigins = ref<string[]>([])
 // pinned to the first allowlisted sender; kept for any future outbound use (none today)
 const parentOrigin = ref<string | null>(null)
@@ -157,6 +158,12 @@ onMounted(async () => {
   // Attach the listener FIRST so a token posted while /config is in flight is not missed.
   window.addEventListener('message', onMessage)
   const config = await getPlmEmbedConfig()
+  if (config.disabled) {
+    disabled.value = true
+    window.removeEventListener('message', onMessage)
+    pendingMessages = []
+    return
+  }
   allowedOrigins.value = config.allowedOrigins
   configReady.value = true
   const buffered = pendingMessages

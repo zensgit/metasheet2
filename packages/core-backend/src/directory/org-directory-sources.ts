@@ -387,7 +387,7 @@ export const DISCARD_SOFT_REFERENCES: Readonly<Record<string, Readonly<Record<st
     integration_id: {
       holds: 'connection',
       blocksWhile: OPEN_TODO_MIRROR,
-      // Residue (MO-H11): the worker reads the connection without a lock and stores its id only after DingTalk answered.
+      // The worker stores the connection before the request leaves in strict mode, with DingTalk's answer otherwise.
       reason: 'an open todo is completed with the operator and credentials of this connection',
     },
   },

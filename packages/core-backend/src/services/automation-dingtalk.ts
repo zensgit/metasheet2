@@ -28,9 +28,10 @@ import {
   decryptDingTalkDestinationWebhookUrl,
 } from '../multitable/dingtalk-group-destinations'
 import type { QueryFn } from '../multitable/permission-service'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
 
-export async function preflightDingTalkIntegrations(query: QueryFn, integrations: ReadonlySet<string>): Promise<boolean> {
-  if (!isDingTalkIntegrationScopedCredentialsEnabled()) return true
+export async function preflightDingTalkIntegrations(query: QueryFn, integrations: ReadonlySet<string>, orgId?: string): Promise<boolean> {
+  if (!isMultiOrgStrict() && !isDingTalkIntegrationScopedCredentialsEnabled()) return true
   try {
     for (const integrationId of integrations) {
       await readDingTalkIntegrationScopedMessageTuple(integrationId, {
@@ -38,7 +39,7 @@ export async function preflightDingTalkIntegrations(query: QueryFn, integrations
           const { rows } = await query(sql, params)
           return { rows: rows as Record<string, unknown>[] }
         },
-      })
+      }, orgId)
     }
     return true
   } catch {
@@ -61,8 +62,11 @@ export async function resolveDingTalkCredentials(
   integrationId: string,
   fetchFn?: typeof fetch,
   preResolved?: DingTalkMessageConfig,
+  orgId?: string,
 ) {
-  const messageConfig = preResolved ?? await readDingTalkMessageConfigFromRuntime(integrationId)
+  const messageConfig = preResolved ?? (isMultiOrgStrict()
+    ? await readDingTalkMessageConfigFromRuntime(integrationId, { orgId })
+    : await readDingTalkMessageConfigFromRuntime(integrationId))
   const accessToken = await fetchDingTalkAppAccessToken(messageConfig, { fetchFn })
   return { messageConfig, accessToken }
 }

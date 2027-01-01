@@ -9,8 +9,9 @@
  *   - dangling: the referenced row does not exist;
  *   - unresolved: the row or the referenced row has no organization to compare (not yet attributed), or a sibling
  *     column names a kind no case declares;
- *   - listed: a person who is a member of no organization, a historical signature of a non-member, or a row that has no
- *     organization by design. Counted, never a violation (who acted then stays attributed to them).
+ *   - listed: a person who is a member of no organization, a historical signature of a non-member, a row that has no
+ *     organization by design, or an object that a record of the past names and that is gone, moved or nobody's by now.
+ *     Counted, never a violation (who acted then stays attributed to them).
  * A check whose tables or organization columns the database does not have yet is reported as pending, by the slice that
  * adds them; it starts running by itself once they exist.
  *
@@ -788,6 +789,9 @@ class Builder {
       const rowOrg = this.org(check.table, alias)
       this.rowWithout = this.orgless(check.table, alias)
       sql = this.reference(check.table, check.column, alias, rowOrg, check.target)
+      if (check.history) {
+        sql = `SELECT 0 AS violations, 0 AS dangling, 0 AS unresolved, h.violations + h.dangling + h.unresolved + h.listed AS listed FROM (${sql}) h`
+      }
     }
     return { sql, partial: this.partial }
   }
