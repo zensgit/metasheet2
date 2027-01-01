@@ -390,12 +390,12 @@ suite('Multitable bases in strict mode', () => {
       .toEqual(made.map(() => ({ name: 'B', org_id: fx.orgs.b })))
     // A template never takes an id from a request. Nor does the code that installs it.
     const { installMultitableTemplate } = await import('../../src/multitable/template-library')
-    const { base } = await installMultitableTemplate({
+    const installed = await installMultitableTemplate({
       query: (statement, params) => fx.db.query(statement, params), access: { authenticatedTenantId: fx.orgs.b }, templateId: 'project-tracker',
       baseId: theirs, baseName: 'Installed',
-    })
-    expect([theirs, own, ...made]).not.toContain(base.id)
-    expect((await fx.db.query('SELECT org_id FROM meta_bases WHERE id = $1', [base.id])).rows).toEqual([{ org_id: fx.orgs.b }])
+    }).then(({ base }) => base.id, (error: Error) => error.message)
+    expect((await fx.db.query('SELECT name, org_id FROM meta_bases WHERE id = $1', [installed])).rows, installed).toEqual([{ name: 'Installed', org_id: fx.orgs.b }])
+    expect([theirs, own, ...made]).not.toContain(installed)
     expect(await stored([own, theirs])).toEqual(before)
     expect((await call('noOrg', 'POST', '/bases', { name: 'unbound' })).code).toBe('SESSION_ORG_REQUIRED')
     const assigned = await call('aAdmin', 'POST', '/bases', { name: 'Assigned', ownerId: fx.users.aMember })
