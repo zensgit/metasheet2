@@ -19,10 +19,10 @@ interface Definition { id: string; type: string | null; property: unknown }
 /** Earlier definitions are read this many at a time, in the order in which they were replaced. */
 const DEFINITIONS_PER_READ = 500
 
-const EARLIER_SQL = `SELECT entity_id AS id, NULL AS type, before -> 'property' AS property, created_at::text AS at, id AS revision
-   FROM meta_config_revisions
-  WHERE sheet_id = $1 AND entity_type = 'field' AND before ? 'property' AND (created_at, id) > ($2::timestamptz, $3::uuid)
-  ORDER BY created_at, id LIMIT ${DEFINITIONS_PER_READ}`
+const EARLIER_SQL = `SELECT r.entity_id AS id, NULL AS type, r.before -> 'property' AS property, r.created_at::text AS at, r.id AS revision
+   FROM meta_config_revisions r
+  WHERE r.sheet_id = $1 AND r.entity_type = 'field' AND r.before ? 'property' AND (r.created_at, r.id) > ($2::timestamptz, $3::uuid)
+  ORDER BY r.created_at, r.id LIMIT ${DEFINITIONS_PER_READ}`
 
 /** The definitions the fields of a sheet have, and those they had before. */
 async function* definitionsOf(query: ObjectOrgQuery, sheetId: string): AsyncGenerator<readonly Definition[]> {
