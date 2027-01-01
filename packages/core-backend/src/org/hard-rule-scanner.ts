@@ -216,13 +216,12 @@ class Builder {
   private learningNoticeLookup(alias: string): string {
     const spec = this.spec.tables[NOTICES]
     if (spec.via !== 'parent' || !spec.learningVersionMessages?.length) throw new Error('missing learning notice variants')
-    const version = `${alias}.message IN (${spec.learningVersionMessages.map(literal).join(', ')})`
+    const names = learningNoticeTargets(alias, spec.learningVersionMessages)
     const id = `${alias}.record_id`
     const course = this.lookup([{ table: 'elearning_course_versions' }], id, 'text', true)
     const assignment = this.lookup([{ table: 'elearning_assignments' }], id, 'text', true)
-    return `${course} AND ${version}
-      UNION ALL ${assignment} AND NOT (${version})
-        AND ${alias}.message ~ ${literal('\n/(learn|admin/elearning)$')}`
+    return `${course} AND ${names.elearning_course_versions}
+      UNION ALL ${assignment} AND ${names.elearning_assignments}`
   }
 
   /**
@@ -797,8 +796,28 @@ class Builder {
   }
 }
 
-function isLearningNotice(alias: string): string {
+/** The notifications of a course, which live in the same table with no sheet and name what they are about as their record. */
+export function isLearningNotice(alias: string): string {
   return `COALESCE(${alias}.sheet_id = '' AND ${alias}.record_id <> '' AND ${alias}.event_type = 'notification.sent', false)`
+}
+
+/** When a learning notice names a course version, and when an assignment: its message decides. */
+export function learningNoticeTargets(
+  alias: string, versionMessages: readonly string[] = learningVersionMessages(),
+): Record<LearningNoticeTarget, string> {
+  const version = `${alias}.message IN (${versionMessages.map(literal).join(', ')})`
+  return {
+    elearning_course_versions: version,
+    elearning_assignments: `NOT (${version}) AND ${alias}.message ~ ${literal('\n/(learn|admin/elearning)$')}`,
+  }
+}
+
+export type LearningNoticeTarget = 'elearning_course_versions' | 'elearning_assignments'
+
+function learningVersionMessages(): readonly string[] {
+  const spec = HARD_RULE_SPEC.tables[NOTICES]
+  if (spec?.via !== 'parent' || !spec.learningVersionMessages?.length) throw new Error('missing learning notice variants')
+  return spec.learningVersionMessages
 }
 
 /** The notifications of an approval, which live in the sheets' notification table with no sheet and no record. */

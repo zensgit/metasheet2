@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 import { CompiledQuery, sql, type Kysely } from 'kysely'
-import { isApprovalNotice, noticeInstance } from '../org/hard-rule-scanner'
+import { isApprovalNotice, isLearningNotice, learningNoticeTargets, noticeInstance } from '../org/hard-rule-scanner'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
 import { fenceOrgOf, type OrgBoundAccess } from '../org/object-org'
 import { activeMemberInOrgSql } from '../org/org-membership'
@@ -69,6 +69,17 @@ const ACTIVE_SHEETS = `FROM meta_sheets s JOIN meta_bases b ON b.id = s.base_id
     JOIN orgs o ON o.org_id = b.org_id AND o.status = 'active'`
 
 /**
+ * The organization of the course a learning notice is about: of the assignment or the course version it names as its
+ * record, as its message says. Like the scan, no notice is looked for among the other kind.
+ */
+function learningOrgs(notice: string): string {
+  const uuid = "'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'"
+  const id = `CASE WHEN ${isLearningNotice(notice)} AND ${notice}.record_id ~ ${uuid} THEN ${notice}.record_id::uuid END`
+  return Object.entries(learningNoticeTargets(notice))
+    .map(([table, named]) => `SELECT org_id FROM ${table} WHERE id = ${id} AND ${named}`).join(' UNION ALL ')
+}
+
+/**
  * One statement for the input and for those of the same event in `others`: their recipients, message and key are their
  * own, all the rest is that of the input.
  */
@@ -100,11 +111,14 @@ export async function insertRecordSubscriptionNotifications(
   const params = [JSON.stringify(values)]
   let recipients = ''
   if (strict) {
-    const approval = input.sheetId === '' && recordId === '' && input.eventType === 'notification.sent' && input.approvalInstanceId
+    const sheetless = input.sheetId === '' && input.eventType === 'notification.sent'
+    const approval = sheetless && recordId === '' && input.approvalInstanceId
     if (approval) params.push(approval)
     const parent = approval
       ? `FROM approval_instances a JOIN orgs o ON o.org_id = a.org_id AND o.status = 'active' WHERE a.id = $2`
-      : `${ACTIVE_SHEETS} WHERE s.id = item.sheet_id`
+      : sheetless && recordId !== ''
+        ? `FROM (${learningOrgs('item')}) course JOIN orgs o ON o.org_id = course.org_id AND o.status = 'active' WHERE true`
+        : `${ACTIVE_SHEETS} WHERE s.id = item.sheet_id`
     recipients = ` WHERE EXISTS (SELECT 1 ${parent} AND ${activeMemberInOrgSql('item.user_id', 'o.org_id')})`
   }
   const conflict = input.idempotencyKey ? ' ON CONFLICT (id) DO NOTHING' : ''
@@ -319,6 +333,7 @@ function notificationOrgFilter(params: unknown[], access: OrgBoundAccess = {}): 
   const kinds = [
     `sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = ${org})`,
     about(isApprovalNotice('notice'), `approval_instances target ON target.id = ${noticeInstance('notice')}`),
+    about(isLearningNotice('notice'), `LATERAL (${learningOrgs('notice')}) target ON true`),
   ]
   return ` AND (${kinds.join(' OR ')})`
 }

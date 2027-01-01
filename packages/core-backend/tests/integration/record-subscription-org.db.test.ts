@@ -14,6 +14,7 @@ import {
 import { batchPostPath, notifyBatchPostInbox } from '../../src/services/approval-batch-inbox'
 import { buildApprovalRemindNotificationMessage } from '../../src/services/approval-remind-notification'
 import { createMultiOrgFixture, type MultiOrgFixture } from '../helpers/multi-org-fixture'
+import { publishTrainingCourse } from '../org-isolation/entry-points/onboarding-course'
 
 const mode = vi.hoisted(() => ({ strict: true }))
 vi.mock('../../src/org/multi-org-mode', async (original) => ({
@@ -135,6 +136,61 @@ describe.skipIf(!url)('record subscriptions and notifications by organization', 
     expect(await mark('mark-read', [visible[0]!, ...hidden])).toBe(1)
     expect(await mark('mark-all-read')).toBe(visible.length - 1)
     const unread = await query('SELECT id FROM meta_record_subscription_notifications WHERE user_id = $1 AND read_at IS NULL', [userId])
+    expect(unread.rows.map(row => row.id).sort()).toEqual([...hidden].sort())
+  })
+
+  it('writes, lists, counts and marks the notices of a course in the organization of the course', async () => {
+    const task = '你有新的学习任务，请前往学习中心查看。\n/learn'
+    const rule = '新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning'
+    const course = async (orgId: string, actorId: string) => {
+      const client = await fx.db.connect()
+      try {
+        await client.query('BEGIN')
+        const version = await publishTrainingCourse(client, orgId, actorId, `notice-${randomUUID()}`)
+        const assignment = randomUUID()
+        await client.query(`INSERT INTO elearning_assignments (id, org_id, course_version_id, assigned_by, source_key, request_hash, request_hash_version)
+          VALUES ($1, $2, $3, $4, $5, repeat('d', 64), 1)`, [assignment, orgId, version, actorId, randomUUID()])
+        await client.query('COMMIT')
+        return { version, assignment }
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        client.release()
+      }
+    }
+    const own = await course(fx.orgs.a, fx.users.aAdmin)
+    const foreign = await course(fx.orgs.b, fx.users.bAdmin)
+    const suspended = await course(fx.orgs.c, fx.users.suspended)
+    const { aMember, moved, suspended: waiting } = fx.users
+    await query('DELETE FROM meta_record_subscription_notifications WHERE user_id = ANY($1)', [[aMember, moved, waiting]])
+
+    const write = async (recordId: string, message: string) => (await insertRecordSubscriptionNotifications(query, {
+      userIds: [aMember, moved, waiting], sheetId: '', recordId, eventType: 'notification.sent', message,
+    })).userIds
+    expect.soft(await write(own.assignment, task)).toEqual([aMember])
+    expect.soft(await write(own.version, rule)).toEqual([aMember])
+    expect.soft(await write(foreign.assignment, task)).toEqual([moved])
+    expect.soft(await write(foreign.version, rule)).toEqual([moved])
+    // Nobody is found for a suspended organization, an id of the other kind, nothing at all, or a message of no course.
+    for (const [recordId, message] of [[suspended.assignment, task], [suspended.version, rule], [own.version, task], [own.assignment, rule],
+      [randomUUID(), task], ['not-a-uuid', task], [own.assignment, 'Review']]) {
+      expect.soft(await write(recordId!, message!), `${recordId} ${message}`).toEqual([])
+    }
+
+    const add = async (recordId: string, message: string) => (await query(`INSERT INTO meta_record_subscription_notifications
+      (user_id, sheet_id, record_id, event_type, message) VALUES ($1, '', $2, 'notification.sent', $3) RETURNING id`, [aMember, recordId, message])).rows[0].id as string
+    const hidden = [
+      await add(foreign.assignment, task), await add(foreign.version, rule), await add(suspended.assignment, task), await add(own.version, task),
+      await add(randomUUID(), task), await add('not-a-uuid', task), await add(own.assignment, 'Review'),
+    ]
+    const items = (await fx.call('aMember', 'GET', inbox)).data.data.items as Array<{ id: string; recordId: string; message: string }>
+    expect.soft(items.map(({ recordId, message }) => [recordId, message]).sort()).toEqual([[own.assignment, task], [own.version, rule]].sort())
+    expect.soft((await fx.call('aMember', 'GET', inbox + '/unread-count')).data.data.count).toBe(2)
+    const mark = async (action: string, ids?: string[]) => (await fx.call('aMember', 'POST', `${inbox}/${action}`, { body: { ids } })).data.data.updated
+    expect.soft(await mark('mark-read', hidden)).toBe(0)
+    expect.soft(await mark('mark-all-read')).toBe(2)
+    const unread = await query('SELECT id FROM meta_record_subscription_notifications WHERE user_id = $1 AND read_at IS NULL', [aMember])
     expect(unread.rows.map(row => row.id).sort()).toEqual([...hidden].sort())
   })
 
