@@ -281,7 +281,15 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     expect(await asked(() => rights.loadApprovalProjectionSheetIds(run, [ordinary, first]))).toEqual([new Set([first]), 1])
     expect(await asked(denied(ordinary))).toEqual([false, 1])
     expect(await asked(denied(first))).toEqual([true, 1])
+    const { loadApprovalProjectionBaseIds } = await import('../../src/multitable/approval-projection-constants')
+    // For sheets read in one batch: the bases are asked about together, and an ordinary one of the same shape is none.
+    const inBatch = async (...bases: string[]) => {
+      const projections = await loadApprovalProjectionBaseIds(run, bases)
+      return bases.map(id => [rights.rowLevelReadDenyEnabledForSheet({ base_id: id }, projections), rights.rowLevelReadDenyEnabledForSheet({ base_id: id, enabled: true }, projections)])
+    }
+    expect(await asked(() => inBatch(lookalike, DEFAULT_BASE))).toEqual([[[false, true], [true, true]], 0])
     vi.unstubAllEnvs()
+    expect(await asked(() => inBatch(lookalike, base, fx.objects.b.ids.base!))).toEqual([[[false, true], [true, true], [false, true]], 1])
     await fx.db.query('DELETE FROM meta_records WHERE id = $1', [row])
     await fx.db.query('DELETE FROM meta_sheets WHERE id = $1', [plain])
     await fx.db.query('DELETE FROM meta_bases WHERE id = $1', [lookalike])
@@ -325,6 +333,16 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     const comment = (id: string) => fx.db.query(
       `INSERT INTO meta_comments (id, spreadsheet_id, row_id, target_id, container_id, content, author_id)
        VALUES ($1, $2, $3, $3, $2, 'Note', 'somebody')`, [randomUUID(), sheet, id])
+    const batch = randomUUID()
+    /** One row of a batch and of its delivery: what the message was about, and the row it still opens, if it does. */
+    const mergedMessage = async (id: string, live: string | null) => {
+      const delivery = randomUUID()
+      await fx.db.query(`INSERT INTO meta_automation_batches (id, sheet_id, rule_id, action_key, action_type, status, due_at)
+        VALUES ($1, $2, 'rule', '0', 'send_notification', 'sent', now()) ON CONFLICT DO NOTHING`, [batch, sheet])
+      await fx.db.query('INSERT INTO meta_automation_batch_rows (batch_id, record_id, live_record_id, root_hash) VALUES ($1, $2, $3, $4)', [batch, id, live, randomUUID()])
+      await fx.db.query(`INSERT INTO meta_automation_batch_deliveries (id, batch_id, recipient_id, view_id, status) VALUES ($1, $2, $3, 'view', 'sent')`, [delivery, batch, `reader-${delivery}`])
+      await fx.db.query('INSERT INTO meta_automation_batch_delivery_rows (delivery_id, record_id, live_record_id) VALUES ($1, $2, $3)', [delivery, id, live])
+    }
     const cases: Array<[hangs: string, add: (id: string) => Promise<unknown>]> = [
       ['comments 2', async id => { await comment(id); await comment(id) }],
       ['links 1', id => link(id, own)],
@@ -347,6 +365,17 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
           VALUES ('token', 'somebody', 'update', 'records:write', $1, $2, 'committed')`,
           [sheet, [id]])
       }],
+      // A plan somebody has looked at and not sent yet: it names its rows, and nothing else does.
+      ['batch plans 1', async id => {
+        const push = randomUUID()
+        await fx.db.query(`INSERT INTO multitable_batch_pushes (id, sheet_id, actor_id, selection_hash, group_field_ids) VALUES ($1, $2, 'somebody', 'hash', '[]')`, [push, sheet])
+        await fx.db.query(`INSERT INTO multitable_batch_push_groups (id, push_id, position, group_values, records)
+          VALUES ($1, $2, 0, '[]', $3)`, [randomUUID(), push, JSON.stringify([{ id, version: 1 }])])
+      }],
+      // A merged message whose link still opens the row: it waits for its batch, and it has been sent.
+      ['automation 2', id => mergedMessage(id, id)],
+      ['automation 1', id => fx.db.query(`INSERT INTO automation_rules (id, sheet_id, name, trigger_type, action_type, action_config, enabled)
+        VALUES ($1, $2, 'rule', 'record.created', 'update_record', $3, false)`, [randomUUID(), sheet, JSON.stringify({ targetRecordId: id })])],
     ]
     const ids: string[] = []
     vi.stubEnv('MULTI_ORG_ENABLED', 'false')
@@ -358,13 +387,17 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     vi.unstubAllEnvs()
     const [plain, ...held] = ids as [string, ...string[]]
     for (const [index, [, add]] of cases.entries()) await add(record(held[index]!))
-    const tables = ['meta_links', 'meta_comments', 'multitable_attachments', 'record_permissions', 'meta_record_subscriptions']
+    // A message whose link was emptied opens nothing any more: it keeps what it was about, and nobody's row in its place.
+    await mergedMessage(record(plain), null)
+    const tables = ['meta_links', 'meta_comments', 'multitable_attachments', 'record_permissions', 'meta_record_subscriptions',
+      'multitable_batch_pushes', 'multitable_batch_push_groups', 'meta_automation_batch_rows', 'meta_automation_batch_delivery_rows']
     const hanging = async () => Promise.all([...tables.map(table => `SELECT to_jsonb(t) AS row FROM ${table} t`),
       `SELECT to_jsonb(r) AS row FROM meta_records r WHERE id IN (${held.map(id => `'${record(id)}'`).join(', ')})`]
       .map(async statement => (await fx.db.query(`${statement} ORDER BY 1`)).rows))
     const before = await hanging()
     const kept = { ...summary, found: ids.length, kept: held.length, attached: {
       comments: 2, links: 2, attachments: 1, permissions: 1, subscriptions: 1, values: 1, lock: 1, 'unsaved edits': 2, 'API writes': 1, history: 1,
+      'batch plans': 1, automation: 3,
     } }
     const lines: string[] = []
     const log = (message: string) => { lines.push(message) }
@@ -382,6 +415,10 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     for (const table of ['meta_comments', 'record_permissions', 'meta_record_subscriptions', 'meta_record_revisions']) {
       await fx.db.query(`DELETE FROM ${table} WHERE ${table === 'meta_comments' ? 'row_id' : 'record_id'} = ANY($1::text[])`, [held.map(record)])
     }
+    await fx.db.query('DELETE FROM multitable_batch_push_groups WHERE push_id IN (SELECT id FROM multitable_batch_pushes WHERE sheet_id = $1)', [sheet])
+    await fx.db.query('DELETE FROM multitable_batch_pushes WHERE sheet_id = $1', [sheet])
+    await fx.db.query('DELETE FROM meta_automation_batches WHERE id = $1', [batch])
+    await fx.db.query('DELETE FROM automation_rules WHERE sheet_id = $1', [sheet])
     await fx.db.query('DELETE FROM meta_links WHERE field_id = $1', [`${sheet}__status`])
     await fx.db.query('DELETE FROM oapi_write_audit WHERE sheet_id = $1', [sheet])
     await fx.db.query('UPDATE multitable_attachments SET deleted_at = now() WHERE sheet_id = $1', [sheet])
@@ -398,8 +435,8 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       'approval_record_projection.record_id': 'the mapping, written anew with the row',
       'oapi_write_audit.record_ids': 'a list: counted by a statement of its own',
       'meta_comments.target_id': 'names the same row as row_id',
-      'meta_automation_batch_rows.record_id': 'names the same row as live_record_id',
-      'meta_automation_batch_delivery_rows.record_id': 'names the same row as live_record_id',
+      'meta_automation_batch_rows.record_id': 'says what the message was about; the row it still stands for is live_record_id',
+      'meta_automation_batch_delivery_rows.record_id': 'says what the message was about; the row its link still opens is live_record_id',
       'meta_record_yjs_control.record_id': 'counted while it holds edits the row does not have',
       'meta_record_yjs_states.record_id': 'made from the row, and not opened again for the one that takes its place',
       'meta_record_yjs_updates.record_id': 'made from the row, and not opened again for the one that takes its place',
@@ -415,6 +452,27 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
       .map(([column]) => column)
     const counted = NAMES_A_RECORD.map(([, table, column]) => `${table}.${column}`)
     expect([...counted, ...Object.keys(notCounted)].sort()).toEqual(names.sort())
+  })
+
+  it('counts every document that names a record, or says why not', async () => {
+    const { NAMES_A_RECORD_IN_JSON } = await import('../../scripts/move-approval-projection-rows')
+    const { HARD_RULE_SPEC } = await import('../../src/org/hard-rule-scanner')
+    const ticket = 'the ticket an approval was asked for: a row of a sheet of the after-sales plugin'
+    const then = 'what an event said when it happened'
+    const notCounted: Record<string, string> = {
+      'approval_instances.metadata': ticket,
+      'approval_instances.subject_snapshot': ticket,
+      'meta_automation_outbox.payload': then,
+      'multitable_automation_executions.trigger_event': then,
+      'multitable_webhook_deliveries.payload': then,
+      'multitable_automation_approval_bridges.trigger_event': 'names the same row as record_id',
+      'multitable_automation_suspensions.trigger_event': 'names the same row as record_id',
+      'meta_recovery_archive_derived_effects.link_invalidations': 'rows a recovery had to tell others about; the recovered one is record_id',
+    }
+    const names = HARD_RULE_SPEC.checks.flatMap(check => (check.kind === 'json' && check.paths.some(([, target]) => target === 'record')
+      && !/^(integration_)?stock_prep_/.test(check.table) ? [`${check.table}.${check.column}`] : []))
+    const counted = NAMES_A_RECORD_IN_JSON.map(([, table, column]) => `${table}.${column}`)
+    expect([...new Set([...counted, ...Object.keys(notCounted)])].sort()).toEqual([...new Set(names)].sort())
   })
 
   it('leaves older rows to the operator, whose command moves each of them once', async () => {

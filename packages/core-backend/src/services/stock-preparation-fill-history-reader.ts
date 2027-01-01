@@ -4,6 +4,7 @@ import type { StockPreparationReadDependencies } from '../routes/stock-preparati
 import { createTenantPrincipalDirectoryBoundaryV1 } from './tenant-principal-directory-boundary'
 import type { ResolvedRequestAccess } from '../multitable/access'
 import { serializeFieldRow, type MultitableField } from '../multitable/field-codecs'
+import { loadApprovalProjectionBaseIds } from '../multitable/approval-projection-constants'
 import { tryResolveView } from '../multitable/loaders'
 import {
   deriveFieldPermissions, deriveViewPermissions, type MultitableFieldPermission, type ViewPermissionScope,
@@ -214,7 +215,7 @@ async function selectedRows(
   sheet: Registered, fields: HistoryFields, recordIds: string[],
 ) {
   const { access, capabilities, sheetScope } = auth
-  const denied = !access.isAdminRole && rowLevelReadDenyEnabledForSheet(sheet)
+  const denied = !access.isAdminRole && rowLevelReadDenyEnabledForSheet(sheet, await loadApprovalProjectionBaseIds(query, [sheet.base_id]))
     ? await loadDeniedRecordIds(query, [sheet.sheet_id], access.userId, recordIds) : new Set<string>()
   const { rows } = await query(
     `SELECT r.id,r.version,r.created_by,r.locked,r.locked_by,
@@ -249,6 +250,7 @@ type SourceSheet = {
 async function sourceSheets(query: QueryFn, access: ResolvedRequestAccess, destination: Registered, target: HistoryFields) {
   const sources = await readableRegistrations(query, destination, access)
   const readable = sources.map(sheet => sheet.sheet_id)
+  const projectionBases = await loadApprovalProjectionBaseIds(query, sources.map(sheet => sheet.base_id))
   const fieldScopeMap = await loadFieldPermissionScopeMap(query, readable, access.userId)
   const { rows } = await query(
     'SELECT sheet_id,id,type,property FROM meta_fields WHERE sheet_id=ANY($1::text[]) AND id=ANY($2::text[])',
@@ -270,7 +272,7 @@ async function sourceSheets(query: QueryFn, access: ResolvedRequestAccess, desti
     if (!fields) continue
     result.push({
       sheet_id: sheet.sheet_id, project_no: sheet.project_no, fields,
-      gated: !access.isAdminRole && rowLevelReadDenyEnabledForSheet(sheet),
+      gated: !access.isAdminRole && rowLevelReadDenyEnabledForSheet(sheet, projectionBases),
     })
   }
   return result

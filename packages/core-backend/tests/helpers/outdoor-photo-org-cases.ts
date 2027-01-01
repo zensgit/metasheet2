@@ -19,9 +19,11 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
     beforeAll(async () => {
       const { db, orgs, users, call } = fixture()
       settings = await snapshotAttendanceSettingsRow(db)
-      await db.query(`INSERT INTO attendance_rules (id, org_id, name, timezone, timezone_version, work_start_time, work_end_time, working_days, is_default)
-        SELECT $1, $2, 'photo', 'UTC', 1, '09:00', '18:00', '[1,2,3,4,5]'::jsonb, true
-         WHERE NOT EXISTS (SELECT 1 FROM attendance_rules WHERE org_id = $2 AND is_default)`, [randomUUID(), orgs.a])
+      for (const org of [orgs.a, orgs.b]) {
+        await db.query(`INSERT INTO attendance_rules (id, org_id, name, timezone, timezone_version, work_start_time, work_end_time, working_days, is_default)
+          SELECT $1, $2, 'photo', 'UTC', 1, '09:00', '18:00', '[1,2,3,4,5]'::jsonb, true
+           WHERE NOT EXISTS (SELECT 1 FROM attendance_rules WHERE org_id = $2 AND is_default)`, [randomUUID(), org])
+      }
       await db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [users.aMember, orgs.b])
       setStrict(false)
       const ready = [
@@ -65,8 +67,10 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
       expect(reply.status, reply.text).toBe(200)
       return reply.data.file.id
     }
-    const punch = (photoFileId: string): Promise<Reply> => fixture().call(null, 'POST', '/api/attendance/punch',
-      { body: { eventType: 'check_in', location: { lat: 0, lng: 0 }, photoFileId }, headers: { authorization: session.a } })
+    const punch = (photoFileId: string, org: 'a' | 'b' = 'a', more: { body?: object; headers?: Record<string, string> } = {}): Promise<Reply> =>
+      fixture().call(null, 'POST', '/api/attendance/punch', {
+        body: { eventType: 'check_in', location: { lat: 0, lng: 0 }, photoFileId, ...more.body }, headers: { authorization: session[org], ...more.headers },
+      })
     const requests = async () => (await fixture().db.query(
       `SELECT metadata -> 'outdoorPunch' ->> 'photoFileId' AS photo FROM attendance_requests WHERE user_id = $1`, [fixture().users.aMember])).rows
 
@@ -83,6 +87,46 @@ export function outdoorPhotoOrgCases(fixture: () => MultiOrgFixture, setStrict: 
       const reply = await punch(own)
       expect(reply.status, reply.text).toBe(202)
       expect(await requests()).toEqual([{ photo: own }])
+    })
+
+    // The punch is of the organization the person is in now, whatever the request names.
+    it.each([
+      ['plainly', {}], ['naming the old organization', { named: true }], ['as an operation', { operation: true }], ['where no photo is needed', { optional: true }],
+    ] as const)('is not taken along by somebody who moved to another organization: %s', async (_, how: { named?: boolean; operation?: boolean; optional?: boolean }) => {
+      const { db, orgs, users, call } = fixture()
+      const requirePhoto = async (required: boolean) => {
+        setStrict(false)
+        const reply = await call('aAdmin', 'PUT', '/api/attendance/settings', { body: { punchPolicy: { outdoor: { requirePhoto: required } } } })
+        setStrict(true)
+        expect(reply.status, reply.text).toBe(200)
+        plugin.resetAttendanceSettingsCacheForTests?.()
+      }
+      const member = (org: string, active: boolean) =>
+        db.query('UPDATE user_orgs SET is_active = $3 WHERE user_id = $1 AND org_id = $2', [users.aMember, org, active])
+      const send = (photoFileId: string) => punch(photoFileId, 'b', {
+        body: how.operation ? { operationId: randomUUID() } : {}, headers: how.named ? { 'x-tenant-id': orgs.a } : {},
+      })
+      const [old, current] = [await photo('a'), await photo('b')]
+      if (how.optional) await requirePhoto(false)
+      await member(orgs.a, false)
+      await member(orgs.b, true)
+      try {
+        const unknown = await send(randomUUID())
+        const refused = await send(old)
+        expect.soft({ status: refused.status, text: refused.text }).toEqual({ status: unknown.status, text: unknown.text })
+        // An operation is refused as a whole, whatever photo it names, until attendance enforces the organization of the session.
+        expect.soft([unknown.status, unknown.code]).toEqual(how.operation ? [403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED'] : [422, 'OUTDOOR_PHOTO_INVALID'])
+        expect.soft(await requests()).toEqual([])
+        if (how.operation) return
+        const reply = await send(current)
+        expect(reply.status, reply.text).toBe(202)
+        expect(reply.data.data.request.org_id).toBe(orgs.b)
+        expect(await requests()).toEqual([{ photo: current }])
+      } finally {
+        await member(orgs.b, false)
+        await member(orgs.a, true)
+        if (how.optional) await requirePhoto(true)
+      }
     })
 
     it('is taken from the other organization in compatibility mode, as before', async () => {

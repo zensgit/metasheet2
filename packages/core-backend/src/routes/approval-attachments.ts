@@ -228,8 +228,9 @@ export function createApprovalAttachmentRouter(deps: ApprovalAttachmentRouteDeps
       const templateId = typeof req.body?.templateId === 'string' && /[!-~]/.test(req.body.templateId) ? req.body.templateId : null
       if (!fieldId || !templateId) return res.status(400).json({ error: 'template_and_field_required' })
       // §4.1 authorization: the uploader must be able to SEE the target template (the same visibility_scope
-      // predicate the create path enforces). Fail-closed to a values-free 404 (no template-existence oracle),
-      // and BEFORE the field-type resolve so an outsider cannot probe a hidden template's schema.
+      // predicate the create path enforces). Fail-closed to one values-free answer (no template-existence
+      // oracle) — 404, in strict organization mode 422 CROSS_ORG_REFERENCE — and BEFORE the field-type
+      // resolve so an outsider cannot probe a hidden template's schema.
       const visible = await deps.templateVisible(req, templateId).catch(() => false)
       if (!visible) {
         // Strict organization mode: the form names the template, so one that is not there is a wrong reference.

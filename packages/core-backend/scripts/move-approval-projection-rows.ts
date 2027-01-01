@@ -83,11 +83,25 @@ export const NAMES_A_RECORD: ReadonlyArray<readonly [kind: string, table: string
   ['archives', 'meta_recovery_archive_derived_effects', 'record_id'],
 ]
 
+/** The same inside a document: kind, table, column. A plan of a batch push names its rows before any of them has a result. */
+export const NAMES_A_RECORD_IN_JSON: ReadonlyArray<readonly [kind: string, table: string, column: string]> = [
+  ['batch plans', 'multitable_batch_push_groups', 'records'],
+  ['automation', 'automation_rules', 'action_config'],
+  ['automation', 'automation_rules', 'actions'],
+  ['follow-ups', 'business_assistant_follow_up_drafts', 'definition'],
+  ['follow-ups', 'business_assistant_follow_up_tables', 'disclosure'],
+]
+
 const ATTACHED_SQL = `SELECT record_id, kind, sum(n)::int AS n FROM (
   ${NAMES_A_RECORD.map(([kind, table, column]) =>
     `SELECT ${column} AS record_id, '${kind}' AS kind, count(*) AS n FROM ${table}
       WHERE ${column} = ANY($1::text[])${table === 'multitable_attachments' ? ' AND deleted_at IS NULL' : ''} GROUP BY 1`,
   ).join('\n  UNION ALL ')}
+  ${NAMES_A_RECORD_IN_JSON.map(([kind, table, column]) =>
+    // Every id is a string of its own in the document, whatever holds it.
+    `UNION ALL SELECT named.id, '${kind}', count(*) FROM ${table} t JOIN unnest($1::text[]) AS named(id)
+      ON position('"' || named.id || '"' IN t.${column}::text) > 0 GROUP BY 1`,
+  ).join('\n  ')}
   UNION ALL SELECT named.id, 'API writes', count(*)
     FROM oapi_write_audit a JOIN unnest($1::text[]) AS named(id) ON named.id = ANY(a.record_ids) GROUP BY 1
   UNION ALL SELECT r.id, 'values', count(*)

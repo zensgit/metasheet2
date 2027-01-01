@@ -325,7 +325,8 @@ export async function canReadApprovalInstance(
 
 /**
  * The same answer for many instances at once: those of `instanceIds` that `canReadApprovalInstance` admits. The roles are
- * read once and the instances in one statement, so the cost does not grow with their number. A failed lookup admits none.
+ * read once and the instances in one statement, so the cost does not grow with their number. A failed lookup throws: an
+ * empty answer says that the viewer may read none of them, which nobody can tell from not having been able to ask.
  */
 export async function readableApprovalInstances(
   db: Queryable,
@@ -335,15 +336,7 @@ export async function readableApprovalInstances(
 ): Promise<ReadonlySet<string>> {
   const ids = [...new Set(instanceIds)].filter((id) => id && !isPlmApprovalId(id))
   if (!viewerId || ids.length === 0) return new Set()
-  try {
-    const { sql, params } = await admissionStatement(db, viewerId, ids, access)
-    const result = await db.query(sql, params)
-    return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
-  } catch (error) {
-    logger.error(
-      `readableApprovalInstances lookup failed for ${ids.length} instance(s) — denying (fail-closed)`,
-      error instanceof Error ? error : new Error(String(error)),
-    )
-    return new Set()
-  }
+  const { sql, params } = await admissionStatement(db, viewerId, ids, access)
+  const result = await db.query(sql, params)
+  return new Set((result.rows as Array<{ id: string }>).map((row) => row.id))
 }
