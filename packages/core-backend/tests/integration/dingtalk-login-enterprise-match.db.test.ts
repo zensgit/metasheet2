@@ -424,6 +424,43 @@ suite('a sign-in with DingTalk stays inside the enterprise it came from (real ta
     expect(await everything()).toBe(before)
   })
 
+  /** The three records of the permission to sign in, on both ways in, for a person whose identity is stored. */
+  describe.each(['web', 'container'] as const)('%s: the record of the permission to sign in', (surface) => {
+    const RECORDS = { 'no record': null, 'switched off': false, 'switched on': true } as const
+    const DISABLED = { success: false, error: 'DingTalk login is disabled for this user', code: 'grant_disabled' }
+    const REQUIRED = { success: false, error: 'DingTalk login is not enabled for this user', code: 'grant_required' }
+    /** One organization with the switch left at its default; several organizations with the switch they require. */
+    const DEPLOYMENTS = {
+      'one organization, the switch at its default': { strict: false, required: undefined, answers: { 'no record': null, 'switched off': DISABLED, 'switched on': null } },
+      'several organizations, the switch on': { strict: true, required: 'true', answers: { 'no record': REQUIRED, 'switched off': REQUIRED, 'switched on': null } },
+    } as const
+    const CASES = (Object.keys(DEPLOYMENTS) as Array<keyof typeof DEPLOYMENTS>).flatMap((deployment) =>
+      (Object.keys(RECORDS) as Array<keyof typeof RECORDS>).map((record) => [deployment, record] as const))
+
+    it.each(CASES)('%s, %s', async (deployment, record) => {
+      const { strict, required, answers } = DEPLOYMENTS[deployment]
+      mode.strict = strict
+      setting({ DINGTALK_AUTH_REQUIRE_GRANT: required })
+      const { who, user } = await known()
+      if (RECORDS[record] !== null) await people.grant(user.id, RECORDS[record])
+      const records = () => people.q('SELECT enabled FROM user_external_auth_grants WHERE local_user_id = $1', [user.id])
+      const sessions = () => people.q('SELECT count(*)::int AS n FROM user_sessions WHERE user_id = $1', [user.id])
+      const before = await records()
+      expect(before).toEqual(RECORDS[record] === null ? [] : [{ enabled: RECORDS[record] }])
+      const refusal = answers[record]
+      if (refusal) {
+        await refused(() => login(surface, who), refusal)
+        expect(await sessions()).toEqual([{ n: 0 }])
+      } else {
+        const answer = await login(surface, who)
+        expect([answer.status, answer.body.data?.user.id]).toEqual([200, user.id])
+        expect(await sessions()).toEqual([{ n: 1 }])
+      }
+      // A sign-in writes no record of its own for a person who is known.
+      expect(await records()).toEqual(before)
+    })
+  })
+
   describe('compatibility mode is as before', () => {
     beforeEach(() => { mode.strict = false })
 
