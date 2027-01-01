@@ -702,6 +702,19 @@ describe('StockPreparationShortageView', () => {
     },
   )
 
+  it.each([422, 503])('distinguishes a failed stock query from invalid source data (%i)', async status => {
+    h.permissions = ['integration:admin']
+    const { root } = await mounted()
+    h.apiFetch.mockResolvedValueOnce(Response.json({
+      ok: false, error: { code: 'STOCK_PREP_INVENTORY_REFRESH_FAILED', details: { reason: 'source_read_failed' } },
+    }, { status })).mockResolvedValueOnce(ok(page()))
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-shortage-refresh-inventory"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-shortage-inventory-notice"]')?.textContent)
+      .toContain('未能读取库存来源，请稍后重试。')
+    expect(h.apiFetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1)
+  })
+
   it.each([
     ['multiple_sources', '库存来源不止一个，请只保留一个。'],
     ['source_config_invalid', '请检查库存来源设置。'],

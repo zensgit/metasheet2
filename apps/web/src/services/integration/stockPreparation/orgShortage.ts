@@ -134,7 +134,7 @@ export class StockPreparationOrgShortageCallError extends Error {
   refreshConflict: RefreshConflict | null
 
   constructor(status: number, code: string | null, details: StockPrepShortageConflictDetails | null = null,
-    refreshConflict: RefreshConflict | null = null) {
+    refreshConflict: RefreshConflict | null = null, readonly sourceReadFailed = false) {
     super(`stock-preparation organization shortage call failed (${status})`)
     this.name = 'StockPreparationOrgShortageCallError'
     this.status = status
@@ -336,7 +336,10 @@ async function readEnvelope<T>(response: Response, clamp: (raw: unknown) => T | 
     const code = clampErrorCode(envelope?.error?.code)
     const details = status === 409 ? envelope?.error?.details : null
     const refresh = code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED' ? clampRefreshConflict(details?.reason) : null
-    throw new StockPreparationOrgShortageCallError(status, code, clampConflictDetails(details), refresh)
+    // A source query can fail before capture (503) or while reading a snapshot (422).
+    const sourceReadFailed = code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED' && (status === 422 || status === 503)
+      && envelope?.error?.details?.reason === 'source_read_failed'
+    throw new StockPreparationOrgShortageCallError(status, code, clampConflictDetails(details), refresh, sourceReadFailed)
   }
   const data = envelope && envelope.ok === true ? clamp(envelope.data) : null
   if (!data) throw new StockPreparationOrgShortageCallError(status, null)

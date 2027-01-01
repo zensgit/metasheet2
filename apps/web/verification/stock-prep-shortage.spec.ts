@@ -80,7 +80,7 @@ test('首屏读取时禁止刷新库存，重算后缺口版本不变仍可翻�
   const pages: number[] = []
   let releaseFirst!: () => void
   const firstRead = new Promise<void>(resolve => { releaseFirst = resolve })
-  await page.route(url => url.pathname === '/api/integration/stock-preparation/shortage', async route => {
+  await page.route(/^https?:\/\/[\w.:-]+\/api\/integration\/stock-preparation\/shortage(?:\?.*)?$/, async route => {
     const request = route.request()
     if (request.method() !== 'GET') return route.fallback()
     const requestedPage = Number(new URL(request.url()).searchParams.get('page'))

@@ -461,7 +461,9 @@ async function refreshInventory(): Promise<void> {
     inventoryProblem.value = true
     const reason = error instanceof StockPreparationOrgShortageCallError ? error.refreshConflict : null
     if (reason && reason !== 'updating') clearSummary()
-    if (reason === 'updating') {
+    if (error instanceof StockPreparationOrgShortageCallError && error.sourceReadFailed) {
+      inventoryNotice.value = bi('未能读取库存来源，请稍后重试。', 'Could not read the inventory source. Try again later.')
+    } else if (reason === 'updating') {
       inventoryNotice.value = bi('已有库存刷新任务在进行，请稍后重试。', 'An inventory refresh is already running. Try again later.')
     } else if (reason === 'source_changed') {
       inventoryNotice.value = bi('库存来源已变更，请重新刷新。', 'The inventory source changed. Refresh again.')
