@@ -562,6 +562,7 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
         await seed('a', 'seat', id)
         expect(await say()).toEqual(nobodys)
         await fx.db.query('DELETE FROM approval_instances WHERE id = $1', [id])
+        rmSync(path.join(files, attachmentOf(id)))
         await seed('b', 'seat', id)
         expect((await say()).status).toBe(200)
       } finally {
