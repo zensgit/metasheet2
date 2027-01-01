@@ -63,6 +63,8 @@ const PEOPLE = ['bMember', 'bAdmin'] as const
 type Ask = readonly [method: string, route: string, body?: unknown]
 type Seat = readonly [type: 'user' | 'role', id: string, metadata?: object]
 interface Kind {
+  /** Its id, when the case says it. */
+  id?: string
   org?: 'a' | 'b' | 'c' | null
   /** Put before the id, as other systems do. */
   prefix?: string
@@ -211,7 +213,7 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
   /** A pending approval with its seats, and a card for the holder. */
   async function make(kind: Kind = {}): Promise<string> {
     const { org = 'a', node = 'first' } = kind
-    const id = `${kind.prefix ?? ''}act-${suffix}-${count += 1}`
+    const id = kind.id ?? `${kind.prefix ?? ''}act-${suffix}-${count += 1}`
     const holder = fx.users[kind.holder ?? 'bMember']
     const from = kind.plain ? undefined : templates[org ?? 'a']
     const seats: readonly Seat[] = kind.seats ?? [['user', holder], ['role', 's2a_member'], ...(kind.cosigned ? [['user', 'cosigner', { addSign: true }] as const] : [])]
@@ -292,6 +294,17 @@ describe.skipIf(!url)('approvals are acted on by the organization of the session
         expect.soft(answer(reply, id), person).toEqual(expected)
         expect.soft(notices, person).toEqual([])
         expect.soft(await stateOf(id), person).toEqual(before)
+      }
+    })
+
+    it.each(ENTRIES)('$name: the same answer to the letter for one id before and after the other organization has it', async ({ ask, kind, refused = 'APPROVAL_NOT_FOUND' }) => {
+      for (const person of PEOPLE) {
+        const id = `${kind?.prefix ?? ''}once-${randomUUID()}`
+        const say = async () => { const { status, code, text } = await send(person, ask(id)); return { status, code, text } }
+        const nobodys = await say()
+        expect(nobodys, person).toMatchObject({ status: 404, code: refused })
+        await make({ ...kind, id })
+        expect(await say(), person).toEqual(nobodys)
       }
     })
 
