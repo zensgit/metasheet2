@@ -6,7 +6,6 @@ import { Pool } from 'pg'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as groups from '../../src/db/migrations/zzzz20261229231000_org_member_groups'
-import { readStrictModeReadiness } from '../../src/org/strict-mode-readiness'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 import { expectDownRefused, expectMigrationGivesUp } from '../helpers/org-migrations-after'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -185,6 +184,8 @@ suite('member groups belong to one organization', () => {
         expect(await q(`SELECT indexname FROM pg_indexes WHERE tablename = 'platform_member_groups'
           AND indexdef LIKE 'CREATE UNIQUE INDEX % (org_id, name)'`)).toEqual([{ indexname: 'idx_platform_member_groups_org_name' }])
         // While the older one is there, a name is refused because another organization uses it: not ready for strict mode.
+        // Loaded here: what it imports reads the address of the database, which is that of the scratch one since the setup.
+        const { readStrictModeReadiness } = await import('../../src/org/strict-mode-readiness')
         const apart = async () => (await readStrictModeReadiness(async (statement, params) => pool.query(statement, params as unknown[])))
           .memberGroupNamesPerOrganization
         expect(await apart()).toBe(false)
