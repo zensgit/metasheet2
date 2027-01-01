@@ -100,6 +100,7 @@ export interface StockPrepOrgShortagePage {
   incompleteProjectCount: number
   incompleteProjects: StockPrepShortageIncompleteProject[]
   computedAt: string
+  resultVersion?: string
   total: number
   reviewCount: number
   codeMatch: StockPrepCodeMatch | null
@@ -131,15 +132,17 @@ export class StockPreparationOrgShortageCallError extends Error {
   code: string | null
   details: StockPrepShortageConflictDetails | null
   refreshConflict: RefreshConflict | null
+  readonly sourceReadFailed: boolean
 
   constructor(status: number, code: string | null, details: StockPrepShortageConflictDetails | null = null,
-    refreshConflict: RefreshConflict | null = null) {
+    refreshConflict: RefreshConflict | null = null, sourceReadFailed = false) {
     super(`stock-preparation organization shortage call failed (${status})`)
     this.name = 'StockPreparationOrgShortageCallError'
     this.status = status
     this.code = code
     this.details = details
     this.refreshConflict = refreshConflict
+    this.sourceReadFailed = sourceReadFailed
   }
 }
 
@@ -235,6 +238,7 @@ function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePag
   if (!isRecord(raw) || !isText(raw.inventorySnapshot) || !isDate(raw.dataAsOf) || !isText(raw.warehouseCode)
     || typeof raw.warehouseInStock !== 'boolean' || !isCount(raw.projectCount) || !isCount(raw.excludedIssuedRowCount)
     || typeof raw.complete !== 'boolean' || !isCount(raw.incompleteProjectCount) || !Array.isArray(raw.incompleteProjects)
+    || (raw.resultVersion !== undefined && (typeof raw.resultVersion !== 'string' || !/^[a-f0-9]{64}$/.test(raw.resultVersion)))
     || !isDate(raw.computedAt) || !isCount(raw.total) || !isCount(raw.reviewCount) || !isCount(raw.projectDetailLimit)
     || raw.projectDetailLimit < 1 || raw.page !== requestedPage || raw.pageSize !== STOCK_PREP_SHORTAGE_PAGE_SIZE
     || !Array.isArray(raw.items) || raw.items.length > STOCK_PREP_SHORTAGE_PAGE_SIZE || raw.items.length > raw.total
@@ -279,6 +283,7 @@ function clampPage(raw: unknown, requestedPage: number): StockPrepOrgShortagePag
     incompleteProjectCount: raw.incompleteProjectCount,
     incompleteProjects,
     computedAt: raw.computedAt,
+    resultVersion: raw.resultVersion,
     total: raw.total,
     reviewCount: raw.reviewCount,
     codeMatch,
@@ -333,7 +338,10 @@ async function readEnvelope<T>(response: Response, clamp: (raw: unknown) => T | 
     const code = clampErrorCode(envelope?.error?.code)
     const details = status === 409 ? envelope?.error?.details : null
     const refresh = code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED' ? clampRefreshConflict(details?.reason) : null
-    throw new StockPreparationOrgShortageCallError(status, code, clampConflictDetails(details), refresh)
+    // A source query can fail before capture (503) or while reading a snapshot (422).
+    const sourceReadFailed = code === 'STOCK_PREP_INVENTORY_REFRESH_FAILED' && (status === 422 || status === 503)
+      && envelope?.error?.details?.reason === 'source_read_failed'
+    throw new StockPreparationOrgShortageCallError(status, code, clampConflictDetails(details), refresh, sourceReadFailed)
   }
   const data = envelope && envelope.ok === true ? clamp(envelope.data) : null
   if (!data) throw new StockPreparationOrgShortageCallError(status, null)
