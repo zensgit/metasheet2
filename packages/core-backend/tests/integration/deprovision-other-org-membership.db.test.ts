@@ -16,6 +16,20 @@ vi.mock('../../src/org/multi-org-mode', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/org/multi-org-mode')>(),
   isMultiOrgStrict: () => mode.strict,
 }))
+// A sign-in of its own that a connection gave somebody takes an installation to make. Here one answers that it took one back.
+const signIn = vi.hoisted(() => ({ takenBack: false }))
+vi.mock('../../src/auth/strict-login-grant-store', async (importOriginal) => {
+  const store = await importOriginal<typeof import('../../src/auth/strict-login-grant-store')>()
+  const unless = <T extends (...args: never[]) => Promise<unknown>>(real: T, answer: unknown): T =>
+    (async (...args: Parameters<T>) => signIn.takenBack ? answer : real(...args)) as unknown as T
+  return {
+    ...store,
+    readConnectionLoginScope: unless(store.readConnectionLoginScope, { installation: 'installed', scope: {} }),
+    revokeForUserInScope: unless(store.revokeForUserInScope, { grantIds: ['taken-back'] }),
+    collectStrictGrantSessionUsers: unless(store.collectStrictGrantSessionUsers, []),
+    revokeSessionsForExactGrants: unless(store.revokeSessionsForExactGrants, { userIds: [], sessionIds: [] }),
+  }
+})
 const clientMocks = vi.hoisted(() => ({
   fetchDingTalkAppAccessToken: vi.fn(),
   listDingTalkDepartments: vi.fn(),
@@ -226,6 +240,21 @@ suite('departure from one of several organizations', () => {
     await scratch?.drop()
   }, 60_000)
 
+  /** Turns the rule of the one home on and back. The database lets nobody do that once it is on, hence the replica role. */
+  async function withOneHomeEnforced(work: () => Promise<unknown>): Promise<void> {
+    const client = new Client({ connectionString: scratch.url })
+    await client.connect()
+    try {
+      await client.query('SET session_replication_role = replica')
+      const { rows } = await client.query("SELECT mode FROM org_isolation_rules WHERE rule = 'single_home'")
+      const set = (value: string) => client.query("UPDATE org_isolation_rules SET mode = $1 WHERE rule = 'single_home'", [value])
+      await set('enforcing')
+      try { await work() } finally { await set(rows[0].mode) }
+    } finally {
+      await client.end()
+    }
+  }
+
   describe.each([['compatibility', false], ['strict', true]] as const)('%s mode', (_name, strict) => {
     beforeAll(() => { mode.strict = strict })
     afterAll(() => { mode.strict = false })
@@ -252,6 +281,40 @@ suite('departure from one of several organizations', () => {
       const event = await lastEvent(userId)
       expect(effectsOf(event)).toEqual(['grant_changed:-', `membership_changed:${left}`, 'user_changed:-'])
       expect(event).toMatchObject({ status: 'applied', globally_clear: true, resolve_note: null })
+    })
+
+    it.each([false, true])('an active membership away from home keeps the account only until everybody has one home (enforced: %s)', async (enforced) => {
+      const [left, other] = [await newOrg(), await newOrg()]
+      const userId = await newUser()
+      const connection = await connect(left)
+      const ext = await employ(connection, userId)
+      await run(connection)
+      await join(userId, other)
+      expect(await q('SELECT org_id FROM user_home_org WHERE user_id = $1', [userId])).toEqual([{ org_id: left }])
+      if (enforced) await withOneHomeEnforced(() => leave(connection, ext))
+      else await leave(connection, ext)
+      expect([await access(userId), await activeOrgs(userId)]).toEqual([enforced ? ENDED : KEPT, [other]])
+      expect((await lastEvent(userId)).globally_clear).toBe(enforced)
+    })
+
+    it('a departure that takes back the sign-in of its connection ends nothing of somebody who stays a member elsewhere', async () => {
+      const [left, other] = [await newOrg(), await newOrg()]
+      const connection = await connect(left)
+      const [stays, goes] = [await newUser(), await newUser()]
+      await join(stays, other)
+      const exts = [await employ(connection, stays), await employ(connection, goes)]
+      // No way to sign in is left to either of them.
+      await q("UPDATE users SET password_hash = 'unusable:test', local_password_set = false WHERE id = ANY($1)", [[stays, goes]])
+      await firstRun(connection)
+      signIn.takenBack = true
+      try {
+        await leave(connection, exts[0])
+        await leave(connection, exts[1])
+      } finally {
+        signIn.takenBack = false
+      }
+      expect([await access(stays), await activeOrgs(stays)]).toEqual([KEPT, [other]])
+      expect([await access(goes), await activeOrgs(goes)]).toEqual([ENDED, []])
     })
 
     it('an old link reaches nobody who is at home in another organization, although the home rule only watches', async () => {
@@ -686,6 +749,37 @@ suite('departure from one of several organizations', () => {
         await Promise.all([holder.end(), unbinder.end()])
       }
       expect([await access(userId), await activeOrgs(userId), (await lastEvent(userId)).status]).toEqual([ENDED, [], 'applied'])
+    })
+
+    it('the enterprise is not taken from the organization between the check of a rehire and its end', async () => {
+      const left = await newOrg()
+      const userId = await newUser()
+      const connection = await connect(left)
+      const ext = await employ(connection, userId)
+      await run(connection)
+      // No membership to give back: then no other statement of the restore reads the source.
+      await q('UPDATE user_orgs SET is_active = false WHERE user_id = $1', [userId])
+      await leave(connection, ext)
+      await comeBack(connection, ext)
+      const { id } = await lastEvent(userId)
+      const holder = new Client({ connectionString: scratch.url })
+      const unbinder = new Client({ connectionString: scratch.url })
+      await Promise.all([holder.connect(), unbinder.connect()])
+      try {
+        await holder.query('BEGIN')
+        await holder.query('SELECT 1 FROM user_external_auth_grants WHERE local_user_id = $1 FOR UPDATE', [userId])
+        const answer = restore(id, 'rehire').then(() => 'restored', (error: { code?: string }) => error.code)
+        await blocked(1)
+        await unbinder.query('SET session_replication_role = replica')
+        const taken = unbinder.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1 AND provider = 'dingtalk'`, [left])
+        await blocked(2)
+        await holder.query('COMMIT')
+        expect(await answer).toBe('restored')
+        await taken
+      } finally {
+        await Promise.all([holder.end(), unbinder.end()])
+      }
+      expect([await accountOn(userId), (await lastEvent(userId)).status]).toEqual([true, 'fully_resolved'])
     })
 
     it.each(['rehire', 'admin_force'] as const)('%s gives nothing back to somebody at home elsewhere by now, whatever the departure ended', async (how) => {
