@@ -8,6 +8,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { isInputMethodKey } from '../../tasks/focusTrap'
 import MsDateTimePicker from '../../shared/date/MsDateTimePicker.vue'
 
 const props = defineProps<{
@@ -31,6 +32,8 @@ const anchorIso = ref<string | null>(null)
 const pickerInvalid = ref(false)
 const slotInvalid = ref(false)
 let lastEmitted: string | null = null
+const held = { date: false, time: false }
+let heldPair: { date: string; time: string } | null = null
 
 const pad = (value: number, width = 2): string => String(value).padStart(width, '0')
 
@@ -88,7 +91,7 @@ function readInstant(value: string): void {
 }
 
 function cancelSkippedTime(event: KeyboardEvent): void {
-  if (!slotInvalid.value || event.isComposing) return
+  if (!slotInvalid.value || isInputMethodKey(event)) return
   event.preventDefault()
   event.stopPropagation()
   readInstant(props.remindAt)
@@ -104,8 +107,21 @@ function reportInvalid(): void {
   emit('invalid', pickerInvalid.value || slotInvalid.value)
 }
 
+// Each picker reports its own validity before accepting a correction. The combined
+// invalid event arrives after rendering and cannot identify which part is still held.
+function onPartInvalid(part: 'date' | 'time', value: boolean): void {
+  held[part] = value
+  if (held.date && held.time) heldPair ??= { date: datePart.value, time: timePart.value }
+}
+
 function onPickerInvalid(value: boolean): void {
   if (pickerInvalid.value === value) return
+  // An explicit completion already published. Escape leaves the pair uncommitted.
+  if (!value && heldPair) {
+    datePart.value = heldPair.date
+    timePart.value = heldPair.time
+    heldPair = null
+  }
   pickerInvalid.value = value
   reportInvalid()
 }
@@ -124,7 +140,30 @@ watch(() => props.remindAt, (value) => {
   lastEmitted = null
 }, { immediate: true })
 
+// A corrected draft or a deliberate calendar reselection can confirm the same instant.
+// Publish would drop it, even if a reload moved or cleared the draft underneath.
+function reconfirm(date: string, time: string): void {
+  if (!date || !time) return
+  if (heldPair) return publish()
+  const next = compose(date, time)
+  if (next === null) return
+  emit('update:remindAt', next)
+}
+
+function onDateReconfirm(date: string): void {
+  reconfirm(date, timePart.value)
+}
+
+function onTimeReconfirm(time: string): void {
+  reconfirm(datePart.value, time)
+}
+
 const dateAttrs = computed(() => ({
+  dateWords: true,
+  // While the clock is incomplete, timePart still holds its last accepted minute.
+  reconfirmOnReselect: !pickerInvalid.value && !slotInvalid.value,
+  onInvalid: (value: boolean) => onPartInvalid('date', value),
+  onReconfirm: onDateReconfirm,
   id: 'tasks-detail-editor-remind-at-input',
   'data-testid': 'tasks-detail-editor-remind-at-input',
   'aria-invalid': markedInvalid.value,
@@ -132,6 +171,8 @@ const dateAttrs = computed(() => ({
 }))
 
 const timeAttrs = computed(() => ({
+  onInvalid: (value: boolean) => onPartInvalid('time', value),
+  onReconfirm: onTimeReconfirm,
   id: 'tasks-detail-editor-remind-at-time',
   'data-testid': 'tasks-detail-editor-remind-at-time',
   'aria-invalid': markedInvalid.value,
@@ -139,9 +180,19 @@ const timeAttrs = computed(() => ({
 }))
 
 function publish(): void {
+  const completingPair = heldPair !== null
+  // The clock accepts an empty value, but the pair still requires a time until the date is cleared.
+  if (completingPair && datePart.value && (!timePart.value || held.date || held.time)) return
+  heldPair = null
   const next = datePart.value && timePart.value ? compose(datePart.value, timePart.value) : ''
+  const wasSlotInvalid = slotInvalid.value
   setSlotInvalid(next === null)
-  if (next === null || next === (lastEmitted ?? props.remindAt)) return
+  if (next === null) return
+  if (next === (lastEmitted ?? props.remindAt)) {
+    // A pinned instant can differ from the reloaded parent draft. The parent dedupes it.
+    if ((wasSlotInvalid || completingPair) && next !== '') emit('update:remindAt', next)
+    return
+  }
   sourceIso.value = next || null
   lastEmitted = next
   emit('update:remindAt', next)

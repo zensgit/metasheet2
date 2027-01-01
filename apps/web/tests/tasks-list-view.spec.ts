@@ -1999,6 +1999,77 @@ describe('TasksView create form — optional due date', () => {
     expect(bubbled).toEqual([])
   })
 
+  it('commits only complete date words after confirmation, then submits the correction without parsing the title', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      h.createTask.mockResolvedValue({ kind: 'ok', id: 'date-word-create' })
+      const el = await mountReady()
+      await fillTitle(el, '今天 17:30')
+      const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+      const time = shown(el, 'tasks-create-due-time') as HTMLInputElement
+
+      for (const raw of ['今', '今天']) {
+        date.value = raw
+        date.dispatchEvent(new Event('input', { bubbles: true }))
+        await flush()
+        expect(date.value).toBe(raw)
+        expect(time.disabled).toBe(true)
+        expect(shown(el, 'tasks-create-due-note')).toBeNull()
+      }
+      date.value = ' 今天 '
+      date.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(date.value).toBe('2026-12-21')
+      expect(time.disabled).toBe(false)
+      await setControl(el, 'tasks-create-due-time', '17:30')
+
+      date.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      for (const raw of ['今', '今天', '今天或', '今天或明天']) {
+        date.value = raw
+        date.dispatchEvent(new InputEvent('input', { bubbles: true, data: raw, isComposing: true }))
+        await flush()
+        expect(date.value).toBe(raw)
+        expect(time.value).toBe('17:30')
+      }
+      date.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      for (const raw of ['今天或明天', '今天 17:30', 'please schedule today']) {
+        date.value = raw
+        date.dispatchEvent(new Event('change', { bubbles: true }))
+        await flush()
+        expect(date.value).toBe(raw)
+        expect(date.getAttribute('aria-invalid')).toBe('true')
+        expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+        await submit(el)
+        expect(h.createTask).not.toHaveBeenCalled()
+      }
+
+      date.value = ' ToMoRrOw '
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+      expect(date.value).toBe(' ToMoRrOw ')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      // Vue ignores a bubbling key event stamped at the capture listener's mount time.
+      vi.setSystemTime(Date.now() + 1)
+      date.dispatchEvent(enter)
+      await flush()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(date.value).toBe('2026-12-22')
+      expect(time.value).toBe('17:30')
+      await submit(el)
+      expect(sentBody()).toMatchObject({
+        title: '今天 17:30',
+        dueDate: '2026-12-22',
+        dueTime: '17:30',
+        timeZone: 'UTC',
+      })
+      expect(sentBody()).not.toHaveProperty('remindAt')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('writes neither an invalid nor an unfinished date draft, then submits the corrected date and kept time', async () => {
     h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
     h.createTask.mockResolvedValue({ kind: 'ok', id: 'corrected-date' })
@@ -2103,6 +2174,40 @@ describe('TasksView create form — optional due date', () => {
       if (previous === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', previous)
     }
+  })
+
+  it.each([false, true])('preserves a pending date word when an older create succeeds (IME %s)', async ime => {
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+    const pending = deferred<{ kind: 'ok'; id: string }>()
+    h.createTask.mockReturnValueOnce(pending.promise)
+    const el = await mountReady()
+    await fillTitle(el, 'Still editing')
+    await setControl(el, 'tasks-create-due-date', '2031-03-04')
+    await submit(el)
+    expect(h.createTask).toHaveBeenCalledOnce()
+    const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
+    date.focus()
+    if (ime) date.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+    date.value = '明天'
+    date.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: ime }))
+    await flush()
+    pending.resolve({ kind: 'ok', id: 'created-before-word' })
+    await flush()
+    expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Still editing')
+    expect(shown(el, 'tasks-create-due-date')).toBe(date)
+    expect(date.value).toBe('明天')
+    if (ime) {
+      date.blur()
+      date.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+    }
+    await submit(el)
+    expect(h.createTask).toHaveBeenCalledOnce()
+    date.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(date.value).toBe('2031-03-04')
+    expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('keeps a changed child error draft and its popup when the preceding valid create finishes', async () => {

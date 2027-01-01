@@ -3287,6 +3287,643 @@ describe('FE-4 lists section', () => {
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 4, title: 'Mine' }])
   })
 
+  it.each(['today', 'numeric', 'escape'] as const)('handles %s after a same-task reload with a pending date', async (recovery) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T03:00:00Z'))
+      const original = '2026-12-21'
+      const latest = '2026-12-22'
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        const dueDate = reads === 2 ? latest : original
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueAt: `${dueDate}T02:00:00.000Z`,
+          dueDate,
+          listIds: reads === 1 ? ['tl_a'] : ['tl_a', 'tl_b'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      const draftText = recovery === 'numeric' ? '2026-12-' : '明天'
+      await typeInto(el, 'due-date', draftText)
+      expect(control(el, 'due-date').value).toBe(draftText)
+      await pick(el, 'tl_b')
+      await click(el, 'tasks-detail-lists-add-submit')
+      expect(detailReads()).toBe(2)
+      expect(control(el, 'due-date').value).toBe(draftText)
+
+      if (recovery === 'today') {
+        await typeInto(el, 'due-date', '今天')
+        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'due-date').dispatchEvent(enter)
+        await flush()
+        expect(enter.defaultPrevented).toBe(true)
+      } else if (recovery === 'numeric') {
+        await typeInto(el, 'due-date', '20261221')
+      } else {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'due-date').dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+      }
+
+      expect(control(el, 'due-date').value).toBe(recovery === 'escape' ? latest : original)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(recovery === 'escape')
+      await save(el)
+      if (recovery === 'escape') {
+        expect(patchBodies()).toEqual([])
+        expect(detailReads()).toBe(2)
+      } else {
+        expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+          expectedVersion: 4,
+          dueDate: original,
+          timeZone: 'Asia/Shanghai',
+        }])
+        expect(detailReads()).toBe(3)
+        expect(control(el, 'due-date').value).toBe(original)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  const REMINDER_RELOADS = [
+    ['today', 'moved'],
+    ['today', 'cleared'],
+    ['numeric', 'moved'],
+    ['numeric', 'cleared'],
+    ['escape', 'moved'],
+    ['escape', 'cleared'],
+    ['today', 'unchanged'],
+  ] as const
+
+  async function handlesReminderAfterSameTaskReload(
+    recovery: (typeof REMINDER_RELOADS)[number][0],
+    server: (typeof REMINDER_RELOADS)[number][1],
+    scene: {
+      now: Date
+      original: string
+      moved: string
+      numericDraft: string
+      numericDone: string
+      missingMinute: boolean
+      held?: 'date' | 'time'
+    },
+  ): Promise<void> {
+    vi.setSystemTime(scene.now)
+    const { original, moved } = scene
+    const serverRemindAt = server === 'cleared' ? null : server === 'moved' ? moved : original
+    const reconfirm = recovery !== 'escape' && server !== 'unchanged'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => {
+      reads += 1
+      const remindAt = reads === 2 || (reads > 2 && !reconfirm) ? serverRemindAt : original
+      return jsonResponse(200, detailBody({
+        version: reads + 2,
+        title: reads > 2 ? 'Mine' : 'Plan',
+        remindAt,
+        listIds: reads === 1 ? ['tl_a'] : ['tl_a', 'tl_b'],
+      }))
+    })
+    const el = await mountAt('/tasks/t1')
+    expectReminder(el, original)
+    await typeInto(el, 'title', 'Mine')
+    if (scene.held) {
+      const holdingDate = scene.held === 'date'
+      const field = holdingDate ? 'remind-at-input' : 'remind-at-time'
+      const other = holdingDate ? 'remind-at-time' : 'remind-at-input'
+      const partial = holdingDate ? scene.numericDraft : '02:'
+      await typeInto(el, field, partial)
+      await typeInto(el, other, holdingDate ? '04:50' : '2027-03-16')
+      await typeInto(el, other, holdingDate ? '02:30' : localParts(original).date)
+      expect(control(el, field).value).toBe(partial)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (!holdingDate) {
+        const retract = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'remind-at-time').dispatchEvent(retract)
+        await flush()
+        expect(retract.defaultPrevented).toBe(true)
+        expect(control(el, field).value).toBe('02:30')
+      }
+    }
+    if (scene.missingMinute) {
+      await setReminder(el, '2027-03-14T02:30')
+      expect(control(el, 'remind-at-input').value).toBe('2027-03-14')
+      expect(control(el, 'remind-at-time').value).toBe('02:30')
+      expect(control(el, 'remind-at-time').getAttribute('aria-invalid')).toBe('true')
+      expect(text(el, 'tasks-detail-editor-remind-at-gap')).toBe('本地时区不存在这个时间，请另选提醒时间。')
+      expect(patchBodies()).toEqual([])
+    }
+    const draftText = recovery === 'numeric' ? scene.numericDraft : '今'
+    await typeInto(el, 'remind-at-input', draftText)
+    expect(control(el, 'remind-at-input').value).toBe(draftText)
+    await pick(el, 'tl_b')
+    await click(el, 'tasks-detail-lists-add-submit')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'remind-at-input').value).toBe(draftText)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+
+    const press = (key: 'Enter' | 'Escape'): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      vi.setSystemTime(Date.now() + 1)
+      control(el, 'remind-at-input').dispatchEvent(event)
+      return event
+    }
+    if (recovery === 'today') {
+      await typeInto(el, 'remind-at-input', '今天')
+      const enter = press('Enter')
+      await flush()
+      expect(enter.defaultPrevented).toBe(true)
+    } else if (recovery === 'numeric') {
+      await typeInto(el, 'remind-at-input', scene.numericDone)
+    } else if (scene.missingMinute) {
+      const retract = press('Escape')
+      await flush()
+      expect(retract.defaultPrevented).toBe(true)
+      expect(control(el, 'remind-at-input').value).toBe('2027-03-14')
+      expect(control(el, 'remind-at-time').value).toBe('02:30')
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      const escape = press('Escape')
+      await flush()
+      expect(escape.defaultPrevented).toBe(true)
+    } else {
+      const escape = press('Escape')
+      await flush()
+      expect(escape.defaultPrevented).toBe(true)
+    }
+
+    if (recovery === 'escape' && server === 'cleared') {
+      expect(control(el, 'remind-none').checked).toBe(true)
+      expect(shown(el, 'tasks-detail-editor-remind-at-input')).toBeNull()
+    } else if (recovery === 'escape') {
+      expectReminder(el, moved)
+    } else {
+      expectReminder(el, original)
+    }
+    expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      reconfirm
+        ? { expectedVersion: 4, title: 'Mine', remindAt: original }
+        : { expectedVersion: 4, title: 'Mine' },
+    ])
+    expect(detailReads()).toBe(3)
+    if (reconfirm) expectReminder(el, original)
+  }
+
+  it.each(REMINDER_RELOADS)('handles %s after a same-task reload (server reminder %s)', async (recovery, server) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      await handlesReminderAfterSameTaskReload(recovery, server, {
+        now: new Date(2026, 11, 21, 11, 0, 0),
+        original: new Date(2026, 11, 21, 9, 30, 47, 123).toISOString(),
+        moved: new Date(2026, 11, 22, 15, 45, 8, 9).toISOString(),
+        numericDraft: '2026-12-',
+        numericDone: '20261221',
+        missingMinute: false,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  async function handlesMissingLocalMinute(
+    recovery: (typeof REMINDER_RELOADS)[number][0],
+    server: (typeof REMINDER_RELOADS)[number][1],
+    held?: 'date' | 'time',
+  ): Promise<void> {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const proto = Date.prototype
+    const nativeSetHours = proto.setHours
+    proto.setHours = function (this: Date, ...args: Parameters<Date['setHours']>): number {
+      const [hours, ...rest] = args
+      const nextHour = this.getFullYear() === 2027 && this.getMonth() === 2 && this.getDate() === 14 && hours === 2 && rest[0] === 30 ? 3 : hours
+      return nativeSetHours.apply(this, [nextHour, ...rest])
+    }
+    try {
+      await handlesReminderAfterSameTaskReload(recovery, server, {
+        now: new Date(2027, 2, 13, 11, 0, 0),
+        original: new Date(2027, 2, 13, 2, 30, 47, 123).toISOString(),
+        moved: new Date(2027, 2, 15, 15, 45, 8, 9).toISOString(),
+        numericDraft: '2027-03-',
+        numericDone: '20270313',
+        missingMinute: true,
+        held,
+      })
+    } finally {
+      proto.setHours = nativeSetHours
+      vi.useRealTimers()
+    }
+  }
+
+  it.each(REMINDER_RELOADS)('handles %s after a missing local minute and a same-task reload (server reminder %s)', async (recovery, server) => {
+    await handlesMissingLocalMinute(recovery, server)
+  })
+
+  it.each([
+    ['today', 'moved', 'date'],
+    ['numeric', 'cleared', 'time'],
+  ] as const)('handles %s after a missing local minute and a same-task reload (server reminder %s, held %s)', async (recovery, server, held) => {
+    await handlesMissingLocalMinute(recovery, server, held)
+  })
+
+  it.each([
+    ['a direct correction', 'direct'],
+    ['a correction after adding a list', 'reload'],
+    ['a compact correction', 'compact'],
+    ['Escape', 'escape'],
+    ['a reverted deadline', 'revert'],
+  ] as const)('reconfirming the original reminder during a deadline edit: %s', async (_label, how) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 11, 0, 0))
+      const saved = new Date(2026, 11, 21, 9, 30, 47, 123).toISOString()
+      const clock = localParts(saved).time
+      const incomplete = clock.slice(0, -1)
+      const reload = how === 'reload'
+      const expectedVersion = reload ? 4 : 3
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueTime: reads + 2 > expectedVersion ? '11:00:00' : '10:00:00',
+          remindAt: saved,
+          listIds: reload && reads > 1 ? ['tl_a', 'tl_b'] : ['tl_a'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, saved)
+      await changeTo(el, 'due-time', '11:00')
+      const keep = 'tasks-detail-editor-keep-reminder'
+      expect(must(el, keep).getAttribute('aria-pressed')).toBe('false')
+      expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
+      await typeInto(el, 'remind-at-time', incomplete)
+      if (reload) {
+        await pick(el, 'tl_b')
+        await click(el, 'tasks-detail-lists-add-submit')
+        expect(detailReads()).toBe(2)
+        expect(patchBodies()).toEqual([])
+      }
+      expect(control(el, 'due-time').value).toBe('11:00')
+      expect(control(el, 'remind-at-time').value).toBe(incomplete)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (how === 'escape') {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'remind-at-time').dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+        expect(must(el, keep).getAttribute('aria-pressed')).toBe('false')
+        expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
+      } else {
+        const field = control(el, 'remind-at-time')
+        await typeInto(el, 'remind-at-time', how === 'compact' ? clock.replace(':', '') : clock)
+        field.dispatchEvent(new Event('change', { bubbles: true }))
+        field.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+        await flush()
+        expect(must(el, keep).getAttribute('aria-pressed')).toBe('true')
+        expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+      }
+      expectReminder(el, saved)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      if (how === 'revert') {
+        await changeTo(el, 'due-time', '10:00')
+        expect(control(el, 'due-time').value).toBe('10:00')
+        expect(shown(el, keep)).toBeNull()
+        expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+        expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+        expect(patchBodies()).toEqual([])
+        expect(detailReads()).toBe(1)
+        return
+      }
+      expect(patchBodies()).toEqual([])
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion,
+        dueTime: '11:00',
+        timeZone: 'Asia/Shanghai',
+        ...(how === 'escape' ? {} : { remindAt: saved }),
+      }])
+      expect(detailReads()).toBe(reload ? 3 : 2)
+      expectReminder(el, saved)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['click', 'Enter', 'Escape'] as const)('calendar reselection during a deadline edit: %s', async (action) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const remindAt = '2031-03-15T01:30:47.123Z'
+      h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt })))
+      const el = await mountAt('/tasks/t1')
+      await changeTo(el, 'due-time', '11:00')
+      const keep = 'tasks-detail-editor-keep-reminder'
+      const calendar = control(el, 'remind-at-input').closest('[data-ms-date]')!
+      calendar.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+      await flush()
+      const day = calendar.querySelector<HTMLButtonElement>('[data-date][aria-selected="true"]')!
+      expect(day.dataset.date).toBe(localParts(remindAt).date)
+      expect(must(el, keep).getAttribute('aria-pressed')).toBe('false')
+      if (action === 'click') day.click()
+      else {
+        expect(document.activeElement).toBe(day)
+        for (const key of action === 'Escape' ? ['ArrowRight', 'Escape'] : ['Enter']) {
+          vi.setSystemTime(Date.now() + 1)
+          document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+          await flush()
+          if (key === 'ArrowRight') expect(document.activeElement?.getAttribute('aria-selected')).toBe('false')
+        }
+      }
+      await flush()
+      expect(calendar.querySelector('[data-ms-date-popup]')).toBeNull()
+      expect(must(el, keep).getAttribute('aria-pressed')).toBe(String(action !== 'Escape'))
+      expectReminder(el, remindAt)
+      expect(patchBodies()).toEqual([])
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion: 3, dueTime: '11:00', timeZone: 'Asia/Shanghai', ...(action === 'Escape' ? {} : { remindAt }),
+      }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('calendar reselection ignores an incomplete reminder clock', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 11, 0, 0))
+      const saved = new Date(2026, 11, 21, 9, 30, 47, 123).toISOString()
+      const savedDate = localParts(saved).date
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueTime: reads > 1 ? '11:00:00' : '10:00:00',
+          remindAt: saved,
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, saved)
+      await changeTo(el, 'due-time', '11:00')
+      await typeInto(el, 'remind-at-time', '09:3')
+
+      const calendar = control(el, 'remind-at-input').closest('[data-ms-date]') as HTMLElement
+      ;(calendar.querySelector('[data-ms-date-button]') as HTMLButtonElement).click()
+      await flush()
+      const selectedDay = calendar.querySelector(
+        `[data-ms-date-popup] [data-date="${savedDate}"]`,
+      ) as HTMLElement
+      expect(selectedDay.getAttribute('aria-selected')).toBe('true')
+      selectedDay.click()
+      await flush()
+      expect(control(el, 'remind-at-time').value).toBe('09:3')
+      expect(control(el, 'remind-at-input').value).toBe(savedDate)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      expect(patchBodies()).toEqual([])
+
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      vi.setSystemTime(Date.now() + 1)
+      control(el, 'remind-at-time').dispatchEvent(escape)
+      await flush()
+      expect(escape.defaultPrevented).toBe(true)
+      expectReminder(el, saved)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      expect(patchBodies()).toEqual([])
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion: 3,
+        dueTime: '11:00',
+        timeZone: 'Asia/Shanghai',
+      }])
+      expect(detailReads()).toBe(2)
+      expectReminder(el, saved)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['calendar', 'moved', 'Escape'],
+    ['calendar', 'cleared', 'Escape'],
+    ['calendar', 'no peer', 'Escape'],
+    ['date', 'moved', 'Escape'],
+    ['clock', 'moved', 'Escape'],
+    ['clock', 'cleared', 'Escape'],
+    ['new date', 'moved', 'Escape'],
+    ['new clock', 'cleared', 'Escape'],
+    ['new clock', 'no peer', 'Escape'],
+    ['new date', 'moved', 'complete'],
+    ['calendar', 'moved', 'complete'],
+    ['clock', 'cleared', 'complete'],
+    ['clear and restore clock', 'moved', 'Escape'],
+    ['clear and restore clock', 'cleared', 'Escape'],
+    ['clear and type new clock', 'moved', 'Escape'],
+    ['clear and type new clock', 'cleared', 'Escape'],
+    ['clear and type new clock', 'no peer', 'Escape'],
+    ['clear and restore clock', 'cleared', 'complete'],
+    ['clear and type new clock', 'moved', 'complete'],
+    ['clear and type new clock', 'moved', 'clear date'],
+    ['clear and confirm date', 'moved', 'complete'],
+  ] as const)('two incomplete reminder fields during a deadline edit: %s first, %s, %s last', async (first, server, last) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2031, 2, 15, 11))
+      const reload = server !== 'no peer'
+      const expectedVersion = reload ? 4 : 3
+      const original = reload ? '2031-03-15T01:30:47.123Z' : '2031-03-15T01:30:00.000Z'
+      const latest = server === 'cleared' ? null : reload ? '2031-03-16T04:45:08.009Z' : original
+      const restore = first === 'clear and restore clock'
+      const retype = first === 'clear and type new clock'
+      const leaveClockEmpty = first === 'clear and confirm date'
+      const choice = new Date(original)
+      if (first === 'new date') choice.setDate(choice.getDate() + 2)
+      if (first === 'new clock' || retype) choice.setMinutes(choice.getMinutes() + 1, 0, 0)
+      const selected = choice.toISOString()
+      const beforeSave = last === 'complete' ? selected : latest
+      const afterSave = reload ? beforeSave : '2031-03-16T01:30:00.000Z'
+      const { date, time } = localParts(original)
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        const version = ++reads + 2
+        const saved = version > expectedVersion
+        return jsonResponse(200, detailBody({
+          version,
+          dueDate: saved ? '2031-03-16' : '2031-03-15',
+          dueAt: saved ? '2031-03-16T02:00:00.000Z' : '2031-03-15T02:00:00.000Z',
+          remindAt: saved ? afterSave : reads === 1 ? original : latest,
+          listIds: reload && reads > 1 ? ['tl_a', 'tl_b'] : ['tl_a'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, original)
+      await changeTo(el, 'due-date', '2031-03-16')
+      await typeInto(el, 'remind-at-time', time.slice(0, -1))
+      await typeInto(el, 'remind-at-input', date.slice(0, -1))
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (reload) {
+        await pick(el, 'tl_b')
+        await click(el, 'tasks-detail-lists-add-submit')
+        expect(detailReads()).toBe(2)
+      }
+      expect(control(el, 'remind-at-input').value).toBe(date.slice(0, -1))
+      expect(control(el, 'remind-at-time').value).toBe(time.slice(0, -1))
+
+      const clockFirst = first === 'clock' || first === 'new clock' || restore || retype
+      const corrected = clockFirst ? 'remind-at-time' : 'remind-at-input'
+      const part = clockFirst ? localParts(selected).time : localParts(selected).date
+      if (restore || retype || leaveClockEmpty) {
+        if (restore) {
+          await typeInto(el, 'remind-at-time', time)
+          expect(control(el, 'remind-at-time').value).toBe(time)
+        }
+        // Clearing is a separate input event while the date is still incomplete.
+        await typeInto(el, 'remind-at-time', '')
+        expect(control(el, 'remind-at-time').value).toBe('')
+        expect(control(el, 'remind-at-time').getAttribute('aria-invalid')).toBe('true')
+        expect(control(el, 'remind-at-input').value).toBe(date.slice(0, -1))
+        expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+        if (retype) {
+          for (let i = 1; i < part.length; i++) await typeInto(el, corrected, part.slice(0, i))
+        }
+      }
+      if (first === 'calendar') {
+        const calendar = control(el, 'remind-at-input').closest('[data-ms-date]')!
+        calendar.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+        await flush()
+        const day = calendar.querySelector<HTMLButtonElement>('[data-date][aria-selected="true"]')!
+        expect(day.dataset.date).toBe(date)
+        day.click()
+        await flush()
+      } else {
+        await typeInto(el, corrected, part)
+      }
+      const held = clockFirst ? 'remind-at-input' : 'remind-at-time'
+      const value = clockFirst ? date : time
+      expect(control(el, corrected).value).toBe(part)
+      if (leaveClockEmpty) expect(control(el, held).value).toBe('')
+      else expect(control(el, held).value).toBe(value.slice(0, -1))
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      expect(patchBodies()).toEqual([])
+      if (last === 'clear date') {
+        await typeInto(el, held, '')
+        expect(control(el, 'remind-at-input').value).toBe('')
+        expect(control(el, 'remind-at-time').value).toBe('')
+        await save(el)
+        expect(patchBodies()).toEqual([])
+        expect(text(el, 'tasks-detail-editor-remind-at-error')).toBe('提醒时刻格式不正确')
+        return
+      }
+      if (last === 'Escape') {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, held).dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+      } else {
+        await typeInto(el, held, value)
+      }
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      const follows = shown(el, 'tasks-detail-editor-remind-hint') !== null
+      const visible = control(el, 'remind-none').checked ? null : {
+        date: control(el, 'remind-at-input').value,
+        time: control(el, 'remind-at-time').value,
+      }
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion, dueDate: '2031-03-16', timeZone: 'Asia/Shanghai',
+        ...(last === 'complete' ? { remindAt: selected } : {}),
+      }])
+      expect(follows).toBe(last === 'Escape')
+      expect(visible).toEqual(beforeSave === null ? null : localParts(beforeSave))
+      expect(detailReads()).toBe(reload ? 3 : 2)
+      if (afterSave === null) expect(control(el, 'remind-none').checked).toBe(true)
+      else expectReminder(el, afterSave)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['a moved reminder with an edited title', 'moved', '0930', true, 'original', 'original'],
+    ['a cleared reminder without a title edit', 'cleared', '09:30', false, 'original', 'original'],
+    ['Escape', 'moved', 'escape', true, 'moved', 'none'],
+    ['an unchanged server reminder', 'original', '09:30', true, 'original', 'none'],
+    ['a different minute', 'moved', '09:31', false, 'other', 'other'],
+  ] as const)('handles %s after a list reload with an incomplete time', async (_label, server, typed, editTitle, show, send) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 11, 0, 0))
+      const instant = {
+        original: new Date(2026, 11, 21, 9, 30, 47, 123).toISOString(),
+        moved: new Date(2026, 11, 22, 15, 45, 8, 9).toISOString(),
+        other: new Date(2026, 11, 21, 9, 31, 0, 0).toISOString(),
+      }
+      const originalDate = localParts(instant.original).date
+      const awayDate = localParts(instant.moved).date
+      const expectedReminder = instant[show]
+      const serverRemindAt = server === 'cleared' ? null : instant[server]
+      const patch: { expectedVersion: number; title?: string; remindAt?: string } = { expectedVersion: 4 }
+      if (editTitle) patch.title = 'Mine'
+      if (send !== 'none') patch.remindAt = instant[send]
+      const replies = [instant.original, serverRemindAt, expectedReminder]
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          title: reads > 2 && editTitle ? 'Mine' : 'Plan',
+          remindAt: replies[reads - 1],
+          listIds: reads === 1 ? ['tl_a'] : ['tl_a', 'tl_b'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, instant.original)
+      if (editTitle) await typeInto(el, 'title', 'Mine')
+      await typeInto(el, 'remind-at-time', '09:3')
+      await typeInto(el, 'remind-at-input', awayDate)
+      expect(control(el, 'remind-at-input').value).toBe(awayDate)
+      await typeInto(el, 'remind-at-input', originalDate)
+      expect(control(el, 'remind-at-time').value).toBe('09:3')
+      expect(control(el, 'remind-at-input').value).toBe(originalDate)
+      await pick(el, 'tl_b')
+      await click(el, 'tasks-detail-lists-add-submit')
+      expect(detailReads()).toBe(2)
+      expect(patchBodies()).toEqual([])
+      expect(control(el, 'remind-at-time').value).toBe('09:3')
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      if (typed === 'escape') {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'remind-at-time').dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+      } else {
+        const field = control(el, 'remind-at-time')
+        await typeInto(el, 'remind-at-time', typed)
+        field.dispatchEvent(new Event('change', { bubbles: true }))
+        field.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+        await flush()
+      }
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+      expectReminder(el, expectedReminder)
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([patch])
+      expect(detailReads()).toBe(3)
+      expectReminder(el, expectedReminder)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['no reminder', 'escape'] as const)('keeps a directly invalidated reminder through a list refresh that clears it: %s restores saving', async (recovery) => {
     let reads = 0
     h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : {
@@ -3390,6 +4027,121 @@ describe('FE-4 lists section', () => {
       }
       expect(patchBodies()).toEqual([])
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves the next Monday at confirmation across midnight in the task zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-20T15:59:00Z'))
+      const el = await mountAt('/tasks/t1')
+      await typeInto(el, 'time-zone', 'Asia/Shanghai')
+      control(el, 'due-date').focus()
+      await typeInto(el, 'due-date', '下周一')
+      expect(control(el, 'due-date').value).toBe('下周一')
+      vi.setSystemTime(new Date('2026-12-20T16:01:00Z'))
+      control(el, 'due-date').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flush()
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(control(el, 'due-time').value).toBe('10:00')
+      expect(patchBodies()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the task calendar for start and due date words on blur and Enter, then saves both dates', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T03:00:00Z'))
+      const el = await mountAt('/tasks/t1')
+      control(el, 'start-date').focus()
+      await typeInto(el, 'start-date', '明天')
+      expect(control(el, 'start-date').value).toBe('明天')
+      control(el, 'start-date').blur()
+      await flush()
+      expect(control(el, 'start-date').value).toBe('2026-12-22')
+      expect(control(el, 'start-time').value).toBe('')
+
+      await typeInto(el, 'due-date', 'next MONDAY')
+      expect(control(el, 'due-date').value).toBe('next MONDAY')
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      // Vue ignores a bubbling key event stamped at the capture listener's mount time.
+      vi.setSystemTime(Date.now() + 1)
+      control(el, 'due-date').dispatchEvent(enter)
+      await flush()
+      expect(enter.defaultPrevented).toBe(true)
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(control(el, 'due-time').value).toBe('10:00')
+      expect(patchBodies()).toEqual([])
+
+      await save(el)
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+        expectedVersion: 3,
+        dueDate: '2026-12-28',
+        startDate: '2026-12-22',
+        timeZone: 'Asia/Shanghai',
+      }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['word', 'button'] as const)('uses the padded task zone for quick-date %ss when the browser is still Sunday', async (channel) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const localDate = [
+      vi.spyOn(Date.prototype, 'getFullYear').mockReturnValue(2026),
+      vi.spyOn(Date.prototype, 'getMonth').mockReturnValue(11),
+      vi.spyOn(Date.prototype, 'getDate').mockReturnValue(20),
+    ]
+    try {
+      vi.setSystemTime(new Date('2026-12-20T16:01:00Z'))
+      h_.resolveViewerTimeZone.mockReturnValue('America/Los_Angeles')
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        const dueDate = reads === 1 ? '2031-03-15' : reads === 2 ? '2026-12-21' : '2026-12-28'
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueAt: `${dueDate}T02:00:00.000Z`,
+          dueDate,
+          timeZone: ' Asia/Shanghai ',
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expect(control(el, 'time-zone').value).toBe(' Asia/Shanghai ')
+
+      const choose = async (word: string, quick: string) => {
+        if (channel === 'word') {
+          await typeInto(el, 'due-date', word)
+          const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+          vi.setSystemTime(Date.now() + 1)
+          control(el, 'due-date').dispatchEvent(enter)
+          await flush()
+          expect(enter.defaultPrevented).toBe(true)
+        } else {
+          control(el, 'due-date').click()
+          await flush()
+          el.querySelector<HTMLButtonElement>(`[data-ms-date-quick="${quick}"]`)!.click()
+          await flush()
+        }
+      }
+
+      await choose('今天', 'today')
+      expect(control(el, 'due-date').value).toBe('2026-12-21')
+      await save(el)
+      expect(control(el, 'due-date').value).toBe('2026-12-21')
+      await choose('下周一', 'next-monday')
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      await save(el)
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+        { expectedVersion: 3, dueDate: '2026-12-21', timeZone: ' Asia/Shanghai ' },
+        { expectedVersion: 4, dueDate: '2026-12-28', timeZone: ' Asia/Shanghai ' },
+      ])
+    } finally {
+      for (const spy of localDate) spy.mockRestore()
       vi.useRealTimers()
     }
   })
@@ -6444,6 +7196,32 @@ describe('D2 detail editor — shared date and time inputs', () => {
     expect(sent.getMinutes()).toBe(previous.getMinutes())
     expect(sent.getSeconds()).toBe(previous.getSeconds())
     expect(sent.getMilliseconds()).toBe(previous.getMilliseconds())
+  })
+
+  it('uses the local calendar for a reminder date word and keeps the saved seconds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      const original = '2031-03-15T01:30:47.123Z'
+      h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt: original })))
+      const el = await mountAt('/tasks/t1')
+      expectReminder(el, original)
+      await changeTo(el, 'remind-at-input', ' ToDay ')
+      expect(control(el, 'remind-at-input').value).toBe('2026-12-21')
+      expect(control(el, 'remind-at-time').value).toBe(localParts(original).time)
+      await save(el)
+
+      expect(patchBodies()).toHaveLength(1)
+      const patch = JSON.parse(patchBodies()[0]) as { expectedVersion: number; remindAt: string }
+      expect(Object.keys(patch).sort()).toEqual(['expectedVersion', 'remindAt'])
+      const sent = new Date(patch.remindAt)
+      const previous = new Date(original)
+      expect(localParts(sent.toISOString())).toEqual({ date: '2026-12-21', time: localParts(original).time })
+      expect(sent.getSeconds()).toBe(previous.getSeconds())
+      expect(sent.getMilliseconds()).toBe(previous.getMilliseconds())
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('clearing the reminder date clears its time and does not submit the previous instant', async () => {

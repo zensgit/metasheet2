@@ -69,7 +69,7 @@
         >{{ codeMessage(fieldErrors.description, t) }}</p>
       </div>
 
-      <div v-for="pair in DATE_PAIRS" :key="pair.date" class="tasks-detail-editor__field" @focusin="calendarNow = Date.now()">
+      <div v-for="pair in DATE_PAIRS" :key="pair.date" class="tasks-detail-editor__field">
         <label :for="`tasks-detail-editor-${pair.testid}-date`">{{ t[pair.dateLabel] }}</label>
         <MsDatePicker
           :key="`${pair.date}-${pickerEpoch}`"
@@ -78,10 +78,12 @@
           :model-value="modelOf(pair.date)"
           :disabled="pending"
           quick
+          date-words
           :today="taskToday"
           :aria-invalid="fieldErrors[pair.date] ? 'true' : undefined"
           :aria-describedby="fieldErrors[pair.date] ? `tasks-detail-editor-${pair.testid}-date-error` : undefined"
           @update:model-value="onDateValue(pair.date, $event)"
+          @reconfirm="onDateReconfirm(pair.date, $event)"
           @invalid="onEntryInvalid(pair.date, $event)"
         />
         <label :for="`tasks-detail-editor-${pair.testid}-time`">{{ t[pair.timeLabel] }}</label>
@@ -341,8 +343,7 @@ const fmt = computed(() => (isZh.value ? TASKS_FMT_ZH : TASKS_FMT_EN))
 
 const root = ref<HTMLElement | null>(null)
 const pickerEpoch = ref(0)
-const calendarNow = ref(Date.now())
-const taskToday = computed(() => calendarDay(calendarNow.value, props.draft.timeZone) ?? undefined)
+const taskToday = () => calendarDay(Date.now(), props.draft.timeZone.trim()) ?? undefined
 const reminderEpoch = ref(0)
 const timeNonce = ref<Record<'dueTime' | 'startTime', number>>({ dueTime: 0, startTime: 0 })
 
@@ -491,6 +492,10 @@ function onDateValue(field: DateField, value: string): void {
   update(changes)
 }
 
+function onDateReconfirm(field: DateField, value: string): void {
+  if ((currentDraft()[field] ?? '') !== value) onDateValue(field, value)
+}
+
 function onTimeValue(field: TimeField, value: string): void {
   update({ [field]: value === '' ? null : clockMinutes(value) })
 }
@@ -521,7 +526,8 @@ function onReminderMode(mode: 'none' | 'at'): void {
 }
 
 function onReminderAt(value: string): void {
-  if (value === currentDraft().remindAt) return
+  const draft = currentDraft()
+  if (value === draft.remindAt && (!deadlineChanged.value || draft.remindTouched)) return
   update({ remindAt: value, remindTouched: true })
 }
 
