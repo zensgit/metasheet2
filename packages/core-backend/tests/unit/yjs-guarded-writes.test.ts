@@ -16,6 +16,7 @@ import { SESSION_ENDED_EVENT } from '../../src/realtime-authz/protected-connecti
 import { bindVerifiedSessionClaims } from '../../src/realtime-authz/session-binding'
 import {
   REVALIDATION,
+  allow,
   collect,
   connectClient,
   once,
@@ -749,10 +750,32 @@ describe('strict organization checks on the record editing namespace', () => {
     await until(() => shared(s).f1 === 'pending')
     delete s.harness!.facts.env[REVALIDATION]
     await s.harness!.protection.refresh()
-    await until(() => !writer.socket.connected || s.world.patches.length > 0)
-    expect(writer.socket.connected).toBe(false)
-    await until(() => !s.bridge.hasPendingRecord(RECORD))
-    expect(s.world.patches).toEqual([])
+    await allow(() => !writer.socket.connected || s.world.patches.length > 0)
+    expect([writer.socket.connected, s.world.patches]).toEqual([false, []])
+    await allow(() => !s.bridge.hasPendingRecord(RECORD))
+    expect([s.bridge.hasPendingRecord(RECORD), s.world.patches]).toEqual([false, []])
+  })
+
+  it('lets nobody write without an organization, a listener or the two checks, whoever asks', async () => {
+    const s = await open()
+    const adapter = s.adapter as unknown as {
+      mayWrite(userId: string, recordId: string, fieldIds: string[], binding: unknown): Promise<string>
+      authChecker: unknown; fieldWriteChecker: unknown
+    }
+    s.adapter.setAuthChecker(async () => ({ canRead: true, canWrite: true }))
+    s.adapter.setFieldWriteChecker(async () => true)
+    const bound = bindVerifiedSessionClaims({ userId: 'writer', tenantId: 'a' }, () => 'standard')
+    const ask = (binding: unknown = bound) => adapter.mayWrite('writer', RECORD, ['f1'], binding)
+    expect(await ask()).toBe('allowed')
+    expect([await ask(null), await ask({ ...bound, organizationId: null })]).toEqual(['denied', 'denied'])
+    for (const check of ['authChecker', 'fieldWriteChecker'] as const) {
+      const set = adapter[check]
+      adapter[check] = null
+      expect(await ask(), check).toBe('denied')
+      adapter[check] = set
+    }
+    vi.spyOn(s.harness!.protection, 'decision').mockReturnValue({ ...s.harness!.protection.decision(), listenerRequired: false })
+    expect(await ask()).toBe('denied')
   })
 
   it('uses the verified organization for the open, sync, field check, retained writer and save', async () => {
@@ -831,6 +854,8 @@ describe('strict organization checks on the record editing namespace', () => {
     await until(() => s.adapter.getPresenceSnapshot(RECORD).users.filter(user => user.fieldIds.length > 0).length === 2)
     expect(s.adapter.getPresenceSnapshot(RECORD, 'a').users).toEqual([{ id: 'writer', fieldIds: ['f1'] }])
     expect(s.adapter.getPresenceSnapshot(RECORD, 'b').users).toEqual([{ id: 'other', fieldIds: ['f2'] }])
+    await until(() => seen.every(snapshots => snapshots.length > 0))
+    for (const snapshots of seen) expect(snapshots[0]).toMatchObject({ users: expect.any(Array) })
     await until(() => seen.every(snapshots => snapshots.some(snapshot => snapshot.users.some(user => user.fieldIds.length > 0))))
     await settle()
     expect(seen.map(snapshots => [...new Set(snapshots.flatMap(snapshot => snapshot.users.map(user => user.id)))])).toEqual([['writer'], ['other']])

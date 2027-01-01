@@ -15,6 +15,7 @@ import { CollabService, buildAuthenticatedUserRoom, type ConstrainedPluginSocket
 import { publishTodoCountsUpdate } from '../../src/services/todo-realtime'
 import {
   REVALIDATION,
+  allow,
   collect,
   connectClient,
   createProtectionHarness,
@@ -796,8 +797,10 @@ describe('strict organization admission', () => {
     const decided = s.harness.protection.decision()
     expect(decided.established).toBe('revalidate')
     const decision = vi.spyOn(s.harness.protection, 'decision').mockReturnValue({ ...decided, established: 'suspend' })
-    const refused = collect(client(s, 'strict:a:9999999999'), 'connect_error')
-    await until(() => refused.length > 0)
+    const socket = client(s, 'strict:a:9999999999')
+    const [accepted, refused] = [collect(socket, 'connect'), collect(socket, 'connect_error')]
+    await until(() => accepted.length + refused.length > 0)
+    expect(accepted).toEqual([])
     expect(refused).toMatchObject([{ data: { code: 'REALTIME_UNAVAILABLE', retry: true } }])
     expect(admit).not.toHaveBeenCalled()
     decision.mockRestore()
@@ -847,7 +850,11 @@ describe('strict organization admission', () => {
     s.collab.onConnection(socket => { socket.join('sheet:foreign') })
     const socket = await connected(s, 'strict:a:9999999999')
     await s.collab.join('sheet:other', { userId: 'a' })
-    await joinSheet(socket, 'local')
+    // The check of a room is told the organization of the session; without it nobody gets in.
+    const [joined, denied] = [collect(socket, 'joined'), collect(socket, 'join-denied')]
+    socket.emit('join-sheet', 'local')
+    await allow(() => joined.length + denied.length > 0)
+    expect([joined.length, denied]).toEqual([1, []])
     const rooms = s.collab.getIO()!.sockets.sockets.get(socket.id!)!.rooms
     expect(rooms.has('sheet:foreign')).toBe(false)
     expect(rooms.has('sheet:other')).toBe(false)
@@ -858,8 +865,8 @@ describe('strict organization admission', () => {
     delete s.harness.facts.env[REVALIDATION]
     await s.harness.protection.refresh()
     s.collab.broadcastTo('sheet:local', 'later', {})
-    await until(() => !socket.connected)
-    expect(events).toEqual([])
+    await allow(() => !socket.connected)
+    expect([socket.connected, events]).toEqual([false, []])
   })
 
   it('clears the cursor of a sender whose session ended for the rest of its room', async () => {
